@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -15,6 +23,25 @@ const read = (file) =>
 const ci = parse(read('.github/workflows/ci.yml'));
 const java = parse(read('.github/workflows/sdk-java.yml'));
 const pkg = JSON.parse(read('package.json'));
+const hostedRoster = JSON.parse(read('scripts/hosted-failsafe-shards.json'));
+const hostedActive = "${{ steps.hosted_shard.outputs.active == 'true' }}";
+const hostedGateShards = {
+  'Run Runtime Broker fault gates': 'runtime-relay',
+  'Verify Hosted admission gates': 'workflow-extensions',
+  'Verify O4 filesystem process and capacity gates': 'workspace',
+};
+const hostedGateCondition = (shard) => {
+  const owner = "matrix.shard == '" + shard + "'";
+  const scope =
+    shard === 'workspace'
+      ? owner
+      : '(' + owner + " || steps.hosted_shard.outputs.sharded == 'false')";
+  return (
+    "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' && " +
+    scope +
+    ' }}'
+  );
+};
 const focused = 'test:integration:hosted:sandbox:none';
 const windowsRun = [
   `npm run ${focused} -- --reporter=default --reporter=json --outputFile.json=hosted-process-suite.json`,
@@ -397,8 +424,15 @@ describe('Hosted real-process gates', () => {
     const job = java.jobs['hosted-harness-mysql'];
     expect(job.services).toBeUndefined();
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
+    const shards = Object.keys(hostedRoster);
+    expect(shards).toHaveLength(3);
+    expect(job.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { shard: shards },
+    });
+    expect(job.name).toContain('${{ matrix.shard }}');
     expect(job.env.MYSQL_CONTAINER).toBe(
-      'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}',
+      'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}',
     );
     const mysql = job.steps.find(
       (step) => step.name === 'Start MySQL without native AIO',
@@ -425,7 +459,10 @@ describe('Hosted real-process gates', () => {
     expect(job.steps.at(-1).name).toBe('Remove the MySQL container');
     // Hosted*IT executes only in the separate Hosted lane.
     const nonHostedLane = java.jobs['mysql-integration'];
-    expect(nonHostedLane.strategy).toBeUndefined();
+    expect(nonHostedLane.strategy.matrix.suite).toEqual([
+      'unit',
+      'integration',
+    ]);
     expect(
       nonHostedLane.steps.find(
         (step) => step.name === 'Start the database without native AIO',
@@ -442,8 +479,33 @@ describe('Hosted real-process gates', () => {
     );
     expect(run.run).toContain('-Phosted-harness-mysql');
     expect(run.run).toContain('-Dnode.executable="$(command -v node)"');
-    // The profile's include selects the tests; -Dit.test would override it.
-    expect(run.run).not.toContain('-Dit.test');
+    const select = job.steps.find((step) => step.id === 'hosted_selector');
+    expect(select.run).toContain(
+      'node scripts/check-failsafe-reports.js hosted-shard-selector "${HOSTED_SHARD}" packages/managed-agent-server',
+    );
+    expect(run.env.HOSTED_SELECTOR).toBe(
+      '${{ steps.hosted_selector.outputs.selector }}',
+    );
+    expect(run.run).toContain('selection+=("-Dit.test=${HOSTED_SELECTOR}")');
+    expect(run.run).toContain('-Phosted-harness-mysql "${selection[@]}"');
+    const coverage = job.steps.find(
+      (step) =>
+        step.name === 'Check that every Hosted integration test class ran',
+    );
+    expect(coverage.env).toEqual({
+      HOSTED_SHARD: '${{ matrix.shard }}',
+      HOSTED_SHARDED: '${{ steps.hosted_shard.outputs.sharded }}',
+    });
+    expect(coverage.if).toBe(hostedActive);
+    const latency = job.steps.find(
+      (step) => step.name === 'Check Hosted latency measurements',
+    );
+    expect(latency.if).toBe(
+      "${{ steps.hosted_shard.outputs.active == 'true' && matrix.shard == 'workspace' }}",
+    );
+    expect(hostedRoster.workspace).toContain(
+      'com.alibaba.qwen.code.managedagent.HostedWorkspaceToolTurnIT',
+    );
     expect(run.run).toContain(
       '-Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js"',
     );
@@ -462,7 +524,7 @@ describe('Hosted real-process gates', () => {
         'npx vitest run helpers/hosted-relay-headers.test.ts',
     );
     expect(job.steps[relay]['continue-on-error']).toBeUndefined();
-    expect(job.steps[relay].if).toBeUndefined();
+    expect(job.steps[relay].if).toBe(hostedActive);
     expect(job.steps[relay].shell).toBeUndefined();
     expect(job.steps[relay]['working-directory']).toBeUndefined();
     expect(relay).toBeLessThan(job.steps.indexOf(run));
@@ -473,7 +535,12 @@ describe('Hosted real-process gates', () => {
     // user property. Set in the workflow (MAVEN_OPTS included) or in a POM,
     // it would narrow the run unrecorded.
     const selection = /it\.test|includesFile|excludesFile|<test>/;
-    expect(read('.github/workflows/sdk-java.yml')).not.toMatch(selection);
+    expect(
+      read('.github/workflows/sdk-java.yml').replace(
+        'selection+=("-Dit.test=${HOSTED_SELECTOR}")',
+        '',
+      ),
+    ).not.toMatch(selection);
     const multiNode = pom
       .split('<id>event-transport-multi-node-gates</id>')[1]
       .split('</profile>')[0];
@@ -577,26 +644,15 @@ describe('Hosted real-process gates', () => {
     // Those checks read only the command lines, so each job also compares
     // the reports of its run with the source tree, right after its last
     // integration-test step.
-    for (const [name, after, check] of [
-      [
-        'mysql-integration',
-        mysqlRun.name,
-        'non-hosted packages/managed-agent-server',
-      ],
-      [
-        'hosted-harness-mysql',
-        run.name,
-        'hosted packages/managed-agent-server',
-      ],
-    ]) {
-      const steps = java.jobs[name].steps;
-      const index = steps.findIndex((step) => step.name === after) + 1;
-      expect(steps[index].run, name).toBe(
-        `node scripts/check-failsafe-reports.js ${check}`,
-      );
-      expect(steps[index].if, name).toBeUndefined();
-      expect(steps[index]['continue-on-error'], name).toBeUndefined();
-    }
+    const mysqlCheck =
+      nonHostedLane.steps[nonHostedLane.steps.indexOf(mysqlRun) + 1];
+    expect(mysqlCheck.run).toBe(
+      'node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server',
+    );
+    expect(mysqlCheck.if).toBe("${{ matrix.suite == 'integration' }}");
+    expect(mysqlCheck['continue-on-error']).toBeUndefined();
+    expect(job.steps[job.steps.indexOf(run) + 1]).toBe(coverage);
+    expect(coverage['continue-on-error']).toBeUndefined();
     // Keep the existing integration tests in their families: a renamed Hosted
     // test would move to non-Hosted MySQL, a renamed non-Hosted test to the Hosted job.
     const its = readdirSync(
@@ -620,7 +676,17 @@ describe('Hosted real-process gates', () => {
     const upload = job.steps.find(
       (step) => step.name === 'Upload Hosted process reports',
     );
-    expect(upload.if).toBe('always()');
+    expect(upload.if).toBe(
+      "${{ always() && steps.hosted_shard.outputs.active == 'true' }}",
+    );
+    expect(upload.with.name).toContain(
+      "format('hosted-harness-mysql-reports-{0}', matrix.shard)",
+    );
+    expect(
+      job.steps.find((step) => step.name === 'Upload O4 gate reports').if,
+    ).toBe(
+      "${{ always() && steps.o4_mysql.outcome != 'skipped' && matrix.shard == 'workspace' }}",
+    );
     expect(upload.with.path).toContain('failsafe-reports');
     // The admission and O4 steps both run `clean verify` on the module, so
     // an upload below either ships an empty artifact with only a warning.
@@ -702,7 +768,7 @@ describe('Hosted real-process gates', () => {
     // driver budget before red — so the delegation must land first.
     expect(job.steps.indexOf(delegate)).toBeLessThan(job.steps.indexOf(verify));
     expect(job.env.QWEN_MANAGED_HOOK_CGROUP_ROOT).toBe(
-      '/sys/fs/cgroup/fg8-${{ github.run_id }}-${{ github.run_attempt }}',
+      '/sys/fs/cgroup/fg8-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}',
     );
     // Create/export coupling: a path rename on only one side fails the gates
     // as a missing root, never as a red pin.
@@ -724,6 +790,97 @@ describe('Hosted real-process gates', () => {
       '${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke/cgroup.procs',
     );
   });
+
+  it('selects all three class rosters and runs legacy refs on Workspace only', () => {
+    const steps = java.jobs['hosted-harness-mysql'].steps;
+    const detect = steps.find((step) => step.id === 'hosted_shard');
+    const select = steps.find((step) => step.id === 'hosted_selector');
+    expect(steps.indexOf(detect)).toBe(
+      steps.findIndex((step) => step.name === 'Checkout') + 1,
+    );
+    expect(select.if).toBe(
+      "${{ steps.hosted_shard.outputs.sharded == 'true' }}",
+    );
+    for (const name of [
+      'Disk floor gate (self-hosted)',
+      'Restore runner-local Java tool cache',
+      'Set up Java',
+      'Point Maven at the pool mirror',
+      'Set up Maven (self-hosted)',
+      'Set up Node.js 22 (hosted)',
+      'Use pre-installed Node.js (self-hosted)',
+      'Seed the job-local Maven repository (self-hosted)',
+      'Start MySQL without native AIO',
+      'Enable Corepack',
+    ]) {
+      expect(steps.find((step) => step.name === name).if, name).toContain(
+        "steps.hosted_shard.outputs.active == 'true'",
+      );
+    }
+    const temp = mkdtempSync(path.join(tmpdir(), 'hosted-shard-selection-'));
+    const output = path.join(temp, 'github-output');
+    const runStep = (step, shard, cwd) => {
+      rmSync(output, { force: true });
+      const result = spawnSync('bash', ['-e', '-c', step.run], {
+        cwd,
+        env: { ...process.env, HOSTED_SHARD: shard, GITHUB_OUTPUT: output },
+        encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return readFileSync(output, 'utf8').trim().split('\n');
+    };
+    try {
+      for (const [shard, classes] of Object.entries(hostedRoster)) {
+        expect(runStep(detect, shard, process.cwd())).toEqual([
+          'active=true',
+          'sharded=true',
+        ]);
+        expect(runStep(select, shard, process.cwd())).toEqual([
+          'selector=' + classes.join(','),
+        ]);
+        expect(runStep(detect, shard, temp)).toEqual([
+          'active=' + (shard === 'workspace'),
+          'sharded=false',
+        ]);
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    {
+      sharded: 'true',
+      shard: 'runtime-relay',
+      args: ['hosted-shard', 'runtime-relay'],
+    },
+    { sharded: 'false', shard: 'workspace', args: ['hosted'] },
+  ])(
+    'checks coverage for the $shard job (sharded: $sharded)',
+    ({ sharded, shard, args }) => {
+      const coverage = java.jobs['hosted-harness-mysql'].steps.find(
+        (step) =>
+          step.name === 'Check that every Hosted integration test class ran',
+      );
+      const stub = `node() { printf '%s\\n' "$@"; }`;
+      const result = spawnSync(
+        'bash',
+        ['-e', '-c', `${stub}\n${coverage.run}`],
+        {
+          env: { ...process.env, HOSTED_SHARD: shard, HOSTED_SHARDED: sharded },
+          encoding: 'utf8',
+          timeout: 5000,
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split('\n')).toEqual([
+        'scripts/check-failsafe-reports.js',
+        ...args,
+        'packages/managed-agent-server',
+      ]);
+    },
+  );
 
   it('delegates and enters the rewritten-command arm cgroup before its real stack starts', () => {
     const job = java.jobs['hosted-failover-e2e'];
@@ -1114,9 +1271,7 @@ describe('Hosted real-process gates', () => {
     const steps = java.jobs['hosted-harness-mysql'].steps;
     const gates = steps.find((step) => step.name === name);
     expect(gates, name).toBeDefined();
-    expect(gates.if).toBe(
-      "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' }}",
-    );
+    expect(gates.if).toBe(hostedGateCondition(hostedGateShards[name]));
     expect(gates['continue-on-error'], name).toBeUndefined();
     // An unknown step id reads as '' and would skip the gates on every run.
     const install = steps.find((step) => step.id === 'managed_dependencies');
@@ -1147,9 +1302,15 @@ describe('Hosted real-process gates', () => {
       'Set up Node.js 22 (hosted)',
       'Use pre-installed Node.js (self-hosted)',
       'Seed the job-local Maven repository (self-hosted)',
+      'Select the Hosted test classes',
     ]);
     const conditioned = setup
-      .filter((step) => 'if' in step && !runnerSetup.has(step.name))
+      .filter(
+        (step) =>
+          'if' in step &&
+          !runnerSetup.has(step.name) &&
+          step.if !== hostedActive,
+      )
       .map((step) => step.name ?? step.id ?? step.uses);
     expect(
       conditioned,
@@ -1161,6 +1322,8 @@ describe('Hosted real-process gates', () => {
     expect(bundle).toBeGreaterThan(-1);
     expect(bundle).toBeLessThan(steps.indexOf(install));
     expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(gates));
+    expect(steps[bundle].if).toBe(hostedActive);
+    expect(install.if).toBe(hostedActive);
     // After the verify, a red verify would skip the install, and with it
     // the gates, on exactly the nights this condition is for.
     const verify = steps.findIndex(
@@ -1193,7 +1356,7 @@ describe('Hosted real-process gates', () => {
     // `failure()`. Static checks can't see what that step reads, only when
     // it runs. None carries continue-on-error.
     const runsAfterRedVerify =
-      /^(always\(\)|\$\{\{ (always\(\)|!cancelled\(\)|failure\(\))( && steps\.([\w-]+)\.outcome [!=]= '\w+')? \}\})$/;
+      /^(always\(\)|\$\{\{ (always\(\)|!cancelled\(\)|failure\(\))(?: && steps\.([\w-]+)\.outcome [!=]= '\w+')?(?: && (?:matrix\.shard == '[\w-]+'|\(matrix\.shard == '[\w-]+' \|\| steps\.(hosted_shard)\.outputs\.sharded == 'false'\)|steps\.(hosted_shard)\.outputs\.active == 'true'))? \}\})$/;
     const riding = after
       .filter((step) => !runsAfterRedVerify.test(String(step.if ?? '')))
       .map(label);
@@ -1213,8 +1376,7 @@ describe('Hosted real-process gates', () => {
     for (const step of after) {
       const match = runsAfterRedVerify.exec(String(step.if ?? ''));
       if (!match) continue;
-      const narrowing = match[4];
-      if (narrowing) {
+      for (const narrowing of match.slice(3).filter(Boolean)) {
         expect(
           running.has(narrowing),
           `${label(step)} narrows on ${narrowing}, whose outcome may depend on the verify`,
@@ -1247,7 +1409,7 @@ describe('Hosted real-process gates', () => {
     );
     for (const step of gates) {
       expect(step.if, label(step)).toBe(
-        "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' }}",
+        hostedGateCondition(hostedGateShards[label(step)]),
       );
       // A ceiling enters the summed step budget above, so a new gate has to
       // re-derive the setup allowance instead of quietly spending it.
@@ -1513,11 +1675,17 @@ describe('Hosted real-process gates', () => {
   // ceiling plus 60s for process/context cleanup), so it becomes 10964s until
   // CI measures it. The client-files relay joint fixture adds 204s (2x its
   // measured 101.6s for the registration-loop and turn cases), so it becomes
-  // 11168s until CI measures it. The largest ceiling (600s) plus
-  // that healthy sum still fits the fork. A larger ceiling lets failsafe
-  // kill the fork mid-run, and the classes left unrun never report, failing
-  // the gate undiagnosably (#13780).
-  const hostedForkHealthySeconds = 11168;
+  // 11168s until CI measures it. Removing the push-only
+  // HostedEventStreamLivenessIT (-440s) and HostedHarnessPoolMySqlIT (-180s)
+  // brings the healthy sum to 10548s. The rolling Harness upgrade case
+  // provisionally reserves 200s (141s measured on one macOS host), so it
+  // becomes 10748s until CI measures it. The ACP end-to-end fixture
+  // provisionally reserves 180s (its 120s method ceiling plus 60s for
+  // process/context cleanup), so it becomes 10928s until CI measures it. The
+  // largest ceiling (900s) plus that healthy sum still fits the fork. A
+  // larger ceiling lets failsafe kill the fork mid-run, and the classes left
+  // unrun never report, failing the gate undiagnosably (#13780).
+  const hostedForkHealthySeconds = 10928;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1576,6 +1744,7 @@ describe('Hosted real-process gates', () => {
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).
     expect(hostedTestClasses().map(({ name }) => name)).toEqual([
+      'HostedAcpIT',
       'HostedAutomationFaultGatesIT',
       'HostedAutomationSpringCrashIT',
       'HostedChannelFaultGatesIT',
@@ -1584,10 +1753,8 @@ describe('Hosted real-process gates', () => {
       'HostedClientFilesRelayIT',
       'HostedCommittedEventLineReplayIT',
       'HostedConcurrentTurnBurstMySqlIT',
-      'HostedEventStreamLivenessIT',
       'HostedExtensionsIT',
       'HostedHarnessMySqlIT',
-      'HostedHarnessPoolMySqlIT',
       'HostedHookCancelFaultGatesIT',
       'HostedHookFaultGatesIT',
       'HostedHookMessageDisplayReloadIT',

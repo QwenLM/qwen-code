@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Box, Text } from 'ink';
+import { Box, Text, useIsScreenReaderEnabled } from 'ink';
+import { getDialogSurfaceColor } from '../utils/theme-background.js';
 import { IdeIntegrationNudge } from '../IdeIntegrationNudge.js';
 import { CommandFormatMigrationNudge } from '../CommandFormatMigrationNudge.js';
 import { FolderTrustDialog } from './FolderTrustDialog.js';
@@ -61,6 +62,8 @@ import { BackgroundTasksDialog } from './background-view/BackgroundTasksDialog.j
 import { useBackgroundTaskViewState } from '../contexts/BackgroundTaskViewContext.js';
 import { t } from '../../i18n/index.js';
 import { getDialogMaxHeight } from '../utils/layoutUtils.js';
+import { STATUS_LINE_COMPOSER_ROWS } from '../status-line-model.js';
+import { isStatusLineDialogActive } from '../status-line-dialog-active.js';
 import {
   getReasoningEffortsForConfig,
   getThinkingStrengthForConfig,
@@ -70,23 +73,33 @@ import {
 interface DialogManagerProps {
   addItem: UseHistoryManagerReturn['addItem'];
   terminalWidth: number;
+  availableTerminalHeight?: number;
+  statusLineReservedRows?: number;
 }
 
 // Props for DialogManager
 export const DialogManager = ({
   addItem,
   terminalWidth,
+  availableTerminalHeight,
+  statusLineReservedRows = STATUS_LINE_COMPOSER_ROWS,
 }: DialogManagerProps) => {
   const config = useConfig();
   const settings = useSettings();
 
   const uiState = useUIState();
+  const screenReader = useIsScreenReaderEnabled();
   const uiActions = useUIActions();
   const { dialogOpen: bgTasksDialogOpen } = useBackgroundTaskViewState();
-  const { constrainHeight, terminalHeight, staticExtraHeight, mainAreaWidth } =
-    uiState;
-  const dialogMaxHeight = getDialogMaxHeight(terminalHeight, staticExtraHeight);
-  const constrainedDialogHeight = constrainHeight ? dialogMaxHeight : undefined;
+  const { constrainHeight, terminalHeight, staticExtraHeight } = uiState;
+  const mainAreaWidth = Math.min(uiState.mainAreaWidth, terminalWidth);
+  const dialogMaxHeight =
+    availableTerminalHeight ??
+    getDialogMaxHeight(terminalHeight, staticExtraHeight);
+  const constrainedDialogHeight =
+    constrainHeight || availableTerminalHeight !== undefined
+      ? dialogMaxHeight
+      : undefined;
   // Long list-style dialogs use this finite budget for their own internal
   // virtualization even when the outer app layout is not height-constrained.
   const listDialogHeight = dialogMaxHeight;
@@ -330,16 +343,20 @@ export const DialogManager = ({
       </Box>
     );
   }
-  if (uiState.isStatusLineDialogOpen) {
+  if (isStatusLineDialogActive(uiState)) {
     return (
       <StatusLineDialog
         settings={settings}
         config={config}
-        uiState={uiState}
         addItem={addItem}
         onSaved={uiActions.notifyStatusLineSettingsChanged}
+        onPreviewChange={uiActions.setStatusLinePreviewConfig}
         onClose={uiActions.closeStatusLineDialog}
-        availableTerminalHeight={listDialogHeight}
+        availableTerminalHeight={Math.max(
+          1,
+          listDialogHeight -
+            (uiState.constrainHeight ? statusLineReservedRows : 0),
+        )}
       />
     );
   }
@@ -491,7 +508,18 @@ export const DialogManager = ({
   }
 
   if (uiState.isPermissionsDialogOpen) {
-    return <PermissionsDialog onExit={uiActions.closePermissionsDialog} />;
+    return (
+      <Box
+        flexDirection="column"
+        backgroundColor={screenReader ? undefined : getDialogSurfaceColor()}
+      >
+        <PermissionsDialog
+          onExit={uiActions.closePermissionsDialog}
+          availableTerminalHeight={listDialogHeight}
+          width={mainAreaWidth}
+        />
+      </Box>
+    );
   }
 
   if (uiState.isSubagentCreateDialogOpen) {
@@ -539,7 +567,11 @@ export const DialogManager = ({
   }
   if (uiState.isStatsDialogOpen) {
     return (
-      <StatsDialog onClose={uiActions.closeStatsDialog} width={mainAreaWidth} />
+      <StatsDialog
+        onClose={uiActions.closeStatsDialog}
+        width={mainAreaWidth}
+        availableHeight={availableTerminalHeight}
+      />
     );
   }
   if (uiState.isMcpDialogOpen) {

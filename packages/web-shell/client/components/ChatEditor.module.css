@@ -697,6 +697,54 @@
   display: none;
 }
 
+/* Mobile density. The visible room above the soft keyboard is only a few
+   rows tall, so spend it on rows instead of chrome: no inter-row gap, no
+   group divider, a one-line group header and a one-line selected description.
+   The 12px reserve mirrors the compact overlay's 6px padding, which the
+   desktop rule's 20px (p-2.5) would over-charge here. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashPanel {
+  max-height: min(
+    460px,
+    calc(var(--radix-popover-content-available-height) - 12px),
+    var(--slash-panel-viewport-max-height, 460px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  gap: 0;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSection {
+  display: none;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSectionHeader {
+  padding: 2px 8px 0;
+  line-height: 12px;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashDescription {
+  font-size: 11px;
+  line-height: 16px;
+  -webkit-line-clamp: 1;
+}
+
+/* Real catalogs carry long names and argument hints; letting them wrap makes
+   row height unpredictable and spends the scarce keyboard-room on a second
+   line of one row. Ellipsize like desktop so every row stays one 44px target. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashCommand {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 .slashItem:hover,
 .slashItemActive {
   background: var(--accent);
@@ -1392,6 +1440,69 @@
   align-items: center;
   gap: 4px;
   min-height: 44px;
+}
+
+.followupChips {
+  flex-shrink: 0;
+  padding: 8px 0 2px;
+}
+
+.editorShell[data-web-shell-composer-variant='simple'] .followupChips {
+  padding: 4px 6px 6px;
+}
+
+.followupChipList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.followupChip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 4px 12px;
+  border: 1px solid var(--chat-editor-border-color);
+  border-radius: 999px;
+  background: var(--chat-editor-bg-tertiary);
+  color: var(--chat-editor-text-primary);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.followupChip:not(:disabled):hover {
+  background: var(--chat-editor-bg-primary);
+  border-color: var(--chat-editor-text-dimmed, #666);
+}
+
+.followupChip:focus-visible {
+  outline: 2px solid var(--chat-editor-accent-color, #4a9eff);
+  outline-offset: 2px;
+}
+
+.followupChip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+@media (pointer: coarse) {
+  .followupChip {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+}
+
+.followupChipText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* Chip styling so the bar reads as a tappable button on touch (no hover to
