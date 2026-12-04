@@ -47,6 +47,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -130,6 +131,8 @@ public class HarnessCoordinator {
     // A pull holder keeps a cancelling Turn, so its cancel is re-sent at this
     // pace until the holder's pusher ingests the terminal.
     private static final Duration HELD_CANCEL_PACE = Duration.ofSeconds(5);
+    private static final Duration PLACEMENT_DRAIN_RETRY_DELAY =
+            Duration.ofMillis(100);
 
     public HarnessCoordinator(AgentStateStore store,
             HarnessConnector harness, HarnessEventProjector projector,
@@ -1223,6 +1226,7 @@ public class HarnessCoordinator {
             return true;
         }
         long retryAt = 0;
+        int placementDrainRetries = 0;
         boolean ready = false;
         try {
             while (true) {
@@ -1255,9 +1259,22 @@ public class HarnessCoordinator {
                 long remaining = preparationTimeout.toNanos()
                         - (System.nanoTime() - started);
                 if (remaining <= 0) {
+                    if (placementDrainRetries > 0) {
+                        LOG.warn("Managed Runtime preparation timed out while"
+                                        + " waiting on draining placement"
+                                        + " tenant={} session={} turn={}"
+                                        + " retries={}",
+                                session.tenantId(), session.sessionId(),
+                                turn.turnId(), placementDrainRetries);
+                    }
                     throw new RuntimeBrokerException(503,
                             "runtime_preparation_timeout",
-                            "Managed Runtime preparation timed out.", false);
+                            placementDrainRetries > 0
+                                    ? "Managed Runtime preparation timed out"
+                                            + " while waiting on draining"
+                                            + " placement."
+                                    : "Managed Runtime preparation timed out.",
+                            false);
                 }
                 long waitNanos = Math.min(remaining, TimeUnit.SECONDS.toNanos(1));
                 if (claimLeft < 1_000) {
@@ -1290,7 +1307,22 @@ public class HarnessCoordinator {
                     if (!broker.isRetryable()) {
                         throw broker;
                     }
-                    retryAt = System.nanoTime() + retryInitialDelay.toNanos();
+                    long retryDelayNanos;
+                    if (isRetryablePlacementDrain(broker)) {
+                        if (placementDrainRetries == 0) {
+                            LOG.info("Managed Runtime warm waiting on draining"
+                                            + " placement tenant={} session={}"
+                                            + " turn={}",
+                                    session.tenantId(), session.sessionId(),
+                                    turn.turnId());
+                        }
+                        retryDelayNanos = placementDrainRetryDelayNanos(
+                                placementDrainRetries++);
+                    } else {
+                        placementDrainRetries = 0;
+                        retryDelayNanos = retryInitialDelay.toNanos();
+                    }
+                    retryAt = System.nanoTime() + retryDelayNanos;
                     warming = null;
                 }
             }
@@ -1298,6 +1330,32 @@ public class HarnessCoordinator {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Managed Runtime preparation was interrupted", error);
         }
+    }
+
+    long placementDrainRetryDelayNanos(int retryCount) {
+        Duration initial = retryInitialDelay.compareTo(
+                PLACEMENT_DRAIN_RETRY_DELAY) < 0
+                ? retryInitialDelay : PLACEMENT_DRAIN_RETRY_DELAY;
+        long baseMillis = retryDelay(initial, retryInitialDelay, retryCount);
+        if (baseMillis <= 0) {
+            return 0L;
+        }
+        long baseNanos = TimeUnit.MILLISECONDS.toNanos(baseMillis);
+        long jitterWindow = baseNanos / 4;
+        return jitterWindow <= 0 ? baseNanos
+                : baseNanos - jitterWindow
+                        + ThreadLocalRandom.current().nextLong(
+                                jitterWindow + 1);
+    }
+
+    static boolean isRetryablePlacementDrain(Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause instanceof RuntimeBrokerException broker
+                && broker.isRetryable()
+                && "runtime_placement_recovery_required".equals(broker.getCode());
     }
 
     static boolean identityProbeTimedOut(Throwable error) {
@@ -1314,6 +1372,17 @@ public class HarnessCoordinator {
 
     void runtimeWarmResult(SessionRecord session, TurnRecord turn,
             Throwable error) {
+        if (error != null && isRetryablePlacementDrain(error)) {
+            // Suppress environment.failed while retrying a draining placement;
+            // the event uses the per-Turn idempotency key runtime:failed:<turnId>
+            // and would pollute the stream even when the next attempt succeeds.
+            LOG.debug(
+                    "Managed Runtime warm waiting on draining placement"
+                            + " tenant={} session={} turn={}",
+                    session.tenantId(), session.sessionId(), turn.turnId(),
+                    error);
+            return;
+        }
         if (error != null && identityProbeTimedOut(error)) {
             LOG.warn(
                     "Managed Runtime warm probe timed out tenant={} session={} turn={}",

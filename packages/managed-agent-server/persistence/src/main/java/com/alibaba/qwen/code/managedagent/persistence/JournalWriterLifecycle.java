@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -542,7 +543,7 @@ final class JournalWriterLifecycle {
                 + " AND domain = ? AND record_id = ? AND record_kind = 'DOMAIN'",
                 (row, index) -> row.getString(1), tenantId, sessionId, JdbcHarnessPlacementStore.RELEASE_DOMAIN, recordId);
         if (!saved.isEmpty()) {
-            var resource = storeRows.findResource(tenantId, sessionId, saved.getFirst(), false);
+            var resource = storeRows.findResource(tenantId, sessionId, saved.getFirst(), LockMode.NONE);
             if (resource == null) {
                 throw JdbcHarnessPlacementStore.blocked("harness_release_receipt_missing");
             }
