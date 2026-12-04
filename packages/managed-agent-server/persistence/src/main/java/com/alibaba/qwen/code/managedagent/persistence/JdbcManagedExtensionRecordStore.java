@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -725,7 +726,7 @@ public class JdbcManagedExtensionRecordStore
         List<String> lineage = jdbc.query(
                         "SELECT session_id FROM ma_session WHERE session_kind = 'PUBLIC' AND"
                             + " tenant_id = ? AND parent_session_id = ? AND parent_child_run_id = ?"
-                            + " FOR UPDATE",
+                            + JdbcLockClauses.share(jdbc),
                 (result, rowNum) -> result.getString(1), tenantId,
                 sessionId, recordId);
         JsonNode named = record.get("childSessionId");

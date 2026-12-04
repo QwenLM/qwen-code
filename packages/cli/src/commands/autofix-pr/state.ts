@@ -25,9 +25,14 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import {
+  access as accessAsync,
+  lstat as lstatAsync,
+  readFile as readFileAsync,
+  realpath as realpathAsync,
+} from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
-import { isWithinRoot } from '../../config/path-comparison.js';
 import {
   HOSTNAME_RE,
   isOwnerRepo,
@@ -597,6 +602,35 @@ export function trustAnchor(state: {
   return anchor.trustRoot;
 }
 
+const VOUCH_SCAN_CONCURRENCY = 16;
+
+function normalizeRootLookupKey(path: string): string {
+  const resolved = resolve(path);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Drop any root located at or inside another root's `.qwen/tmp`. Uses an
+ * ancestor walk against a precomputed set (`O(N * depth)`) instead of an
+ * `O(N^2)` pairwise `path.relative` scan so large clones with hundreds of
+ * worktrees do not stall the daemon event loop.
+ */
+function filterNonNestedRoots(roots: string[]): string[] {
+  const tmpRoots = new Set<string>();
+  for (const other of roots) {
+    tmpRoots.add(normalizeRootLookupKey(join(other, '.qwen', 'tmp')));
+  }
+  return roots.filter((r) => {
+    let cur = normalizeRootLookupKey(r);
+    while (true) {
+      if (tmpRoots.has(cur)) return false;
+      const parent = dirname(cur);
+      if (parent === cur) return true;
+      cur = parent;
+    }
+  });
+}
+
 /**
  * The worktree roots a watch scan may read, main first. Drops watch worktrees
  * nested in another root's `.qwen/tmp` (a state file force-added there would
@@ -609,12 +643,7 @@ export function trustAnchor(state: {
 export function vouchedScanRoots(roots: string[]): string[] {
   if (roots.length === 0) return [];
   const main = roots[0]!;
-  const notNested = roots.filter(
-    (r) =>
-      !roots.some(
-        (other) => other !== r && isWithinRoot(r, join(other, '.qwen', 'tmp')),
-      ),
-  );
+  const notNested = filterNonNestedRoots(roots);
   let genuineCommon: string;
   let genuineWorktrees: string;
   try {
@@ -632,6 +661,112 @@ export function vouchedScanRoots(roots: string[]): string[] {
   return notNested.filter(
     (r) => r === main || vouchesForClone(r, genuineCommon, genuineWorktrees),
   );
+}
+
+/**
+ * Async equivalent of {@link vouchedScanRoots} for the daemon HTTP path so
+ * vouching hundreds of linked worktrees runs on libuv's worker pool without
+ * blocking the Node.js event loop.
+ */
+export async function vouchedScanRootsAsync(
+  roots: string[],
+): Promise<string[]> {
+  if (roots.length === 0) return [];
+  const main = roots[0]!;
+  const notNested = filterNonNestedRoots(roots);
+  let genuineCommon: string;
+  let genuineWorktrees: string;
+  try {
+    const dotGit = join(main, '.git');
+    let anchorTarget = main;
+    try {
+      await accessAsync(dotGit);
+      anchorTarget = dotGit;
+    } catch {
+      anchorTarget = main;
+    }
+    genuineCommon = await realpathAsync(anchorTarget);
+    genuineWorktrees = await realpathAsync(join(genuineCommon, 'worktrees'));
+  } catch {
+    return notNested.slice(0, 1);
+  }
+
+  const keep = new Array<boolean>(notNested.length).fill(false);
+  let nextIndex = 0;
+  const workerCount = Math.min(VOUCH_SCAN_CONCURRENCY, notNested.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < notNested.length) {
+        const idx = nextIndex++;
+        const candidate = notNested[idx]!;
+        keep[idx] =
+          candidate === main ||
+          (await vouchesForCloneAsync(
+            candidate,
+            genuineCommon,
+            genuineWorktrees,
+          ));
+      }
+    }),
+  );
+  return notNested.filter((_, idx) => keep[idx]);
+}
+
+async function vouchesForCloneAsync(
+  root: string,
+  genuineCommon: string,
+  genuineWorktrees: string,
+): Promise<boolean> {
+  const dotGit = join(root, '.git');
+  let st;
+  try {
+    st = await lstatAsync(dotGit);
+  } catch {
+    return false;
+  }
+  if (st.isDirectory()) {
+    try {
+      return (await realpathAsync(dotGit)) === genuineCommon;
+    } catch {
+      return false;
+    }
+  }
+  if (!st.isFile()) return false;
+  let text: string;
+  try {
+    text = await readFileAsync(dotGit, 'utf8');
+  } catch {
+    return false;
+  }
+  if (!text.startsWith('gitdir: ')) return false;
+  const pointer = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
+  let entry: string;
+  try {
+    entry = await realpathAsync(
+      isAbsolute(pointer) ? pointer : join(root, pointer),
+    );
+  } catch {
+    return false;
+  }
+  if (dirname(entry) !== genuineWorktrees) return false;
+  let back: string;
+  try {
+    back = (await readFileAsync(join(entry, 'gitdir'), 'utf8')).replace(
+      /[\r\n]+$/,
+      '',
+    );
+  } catch {
+    return false;
+  }
+  try {
+    const [resolvedBack, resolvedDotGit] = await Promise.all([
+      realpathAsync(isAbsolute(back) ? back : join(entry, back)),
+      realpathAsync(dotGit),
+    ]);
+    return resolvedBack === resolvedDotGit;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether `root`'s `.git` names this clone's own worktree entry, and back. */
