@@ -53,6 +53,7 @@ export function parseManagedSkillAllowedTools(
     if (
       parsed.invalid ||
       !parsed.toolName ||
+      parsed.specifier?.trim() === '' ||
       (!item.includes('(') && item.includes(')'))
     ) {
       throw new ManagedSkillCompatibilityError(

@@ -368,7 +368,7 @@ public class ManagedSkillGrantAuthorizer {
             Map<String, List<String>> declaredSkills = decodeDeclaredSkillRules(rawDeclarations);
             List<String> declaredMcpTrust = decodeDeclaredMcpTrust(rawDeclarations);
             Map<String, String> declaredSubagents = decodeDeclaredSubagentModes(rawDeclarations);
-            if (rawDeclarations == null) {
+            if (declaredSkills.isEmpty() && declaredMcpTrust.isEmpty() && declaredSubagents.isEmpty()) {
                 if (!activeBundleLoaded) {
                     activeBundle = readActiveBundle(tenant, sessionId);
                     activeBundleLoaded = true;

@@ -186,8 +186,8 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 | `runtime-skill-import-enabled` | — | 布尔 | `false` | 是否允许符合条件的 Session 从原始 ready 执行 Runtime 显式发现项目 Skill 并制作快照。需要开启 `qwen.managed-agent.extensions.self-service-enabled`，且 Hosted 支持 `managed-runtime-skill-import/1`。owner 变化或不可用时直接失败，不回退或申请新实例。关闭本项不会删除已发布包，也不会监视或自动更新来源目录。 |
 | `self-service-enabled` | — | 布尔 | `false` | 是否允许在没有 daemon 时准备和导入上传的 Skill/扩展归档及用户编写的 MCP 配置。需要启用扩展管理、配置归档目录、actor 位于 allowlist 且具备 Workspace OPERATOR 权限，并要求 Hosted 支持 `managed-package-preparation/1`。关闭此入口保留已发布内容及现有包应用/恢复能力。 |
 | `skill-allowed-tools-enabled` | — | 布尔 | `false` | 是否允许扩展 Skill 声明的 `allowedTools` 在 Skill 显式调用后授予 Session 级可移植 allow 规则。默认为 false（fail-closed：Skill 仅作指令加载，声明的授权以 `policy_disabled` 拒绝）。启用后应用含 Skill `allowedTools` 的扩展包时要求 Hosted 支持 `skill-allowed-tools/1` 能力。 |
-| `skill-grant-allowed-actors` | — | 列表 | — | 以逗号分隔的发布者 actor ID 列表，允许其直接上传包或 Runtime Skill 快照授予 Skill `allowedTools`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时拒绝所有直接上传包的 Skill 授权。 |
-| `skill-grant-allowed-rules` | — | 列表 | — | 以逗号分隔的允许扩展 Skill 授予的可移植 `permission-rules/1` 规则列表，或 `*` 表示允许所有非高危可移植规则。为空时拒绝所有 Skill 授权。启动时拒绝非法规则语法。 |
+| `skill-grant-allowed-actors` | — | 列表 | — | 以逗号分隔的发布者 actor ID 列表（或 `*` 表示任意发布者），允许其直接上传包或 Runtime Skill 快照授予 Skill `allowedTools`；所有受信任发布者均须当前仍具备 Workspace OPERATOR 权限。为空时拒绝所有直接上传包的 Skill 授权。 |
+| `skill-grant-allowed-rules` | — | 列表 | — | 以逗号分隔的允许扩展 Skill 授予的可移植 `permission-rules/1` 规则列表，或 `*` 表示允许所有非 Shell、非高危的可移植规则（Shell、Monitor、Agent、Skill 与 Exec 规则始终需要显式列出）。为空时拒绝所有 Skill 授权。启动时拒绝非法规则语法。 |
 | `skill-grant-allowed-sources` | — | 列表 | — | 以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包授予 Skill `allowedTools`；`*` 表示信任所有来源提供方。为空时拒绝所有来源绑定包的 Skill 授权。 |
 | `skill-grant-denied-rules` | — | 列表 | — | 以逗号分隔的可移植 `permission-rules/1` 规则黑名单，即使在 `skill-grant-allowed-rules` 中列出或被 `*` 覆盖也会拒绝 Skill 授予。启动时拒绝非法规则语法。 |
 | `subagent-approval-mode-allowed-actors` | — | 列表 | — | 以逗号分隔的发布者 actor ID 列表，允许其扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时声明的子 Agent 模式统一封顶为 `default`。 |

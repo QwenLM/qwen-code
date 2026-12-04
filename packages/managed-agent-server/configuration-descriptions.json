@@ -493,12 +493,12 @@
       "zh": "是否允许扩展 Skill 声明的 `allowedTools` 在 Skill 显式调用后授予 Session 级可移植 allow 规则。默认为 false（fail-closed：Skill 仅作指令加载，声明的授权以 `policy_disabled` 拒绝）。启用后应用含 Skill `allowedTools` 的扩展包时要求 Hosted 支持 `skill-allowed-tools/1` 能力。"
     },
     "qwen.managed-agent.extensions.skill-grant-allowed-actors": {
-      "en": "Comma-separated publisher actor IDs trusted to grant Skill `allowedTools` for direct uploads and Runtime Skill snapshots; `*` trusts any publisher who currently holds Workspace OPERATOR access. Empty refuses all direct-upload Skill grants.",
-      "zh": "以逗号分隔的发布者 actor ID 列表，允许其直接上传包或 Runtime Skill 快照授予 Skill `allowedTools`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时拒绝所有直接上传包的 Skill 授权。"
+      "en": "Comma-separated publisher actor IDs (or `*` for any actor) trusted to grant Skill `allowedTools` for direct uploads and Runtime Skill snapshots; every trusted publisher must currently hold Workspace OPERATOR access. Empty refuses all direct-upload Skill grants.",
+      "zh": "以逗号分隔的发布者 actor ID 列表（或 `*` 表示任意发布者），允许其直接上传包或 Runtime Skill 快照授予 Skill `allowedTools`；所有受信任发布者均须当前仍具备 Workspace OPERATOR 权限。为空时拒绝所有直接上传包的 Skill 授权。"
     },
     "qwen.managed-agent.extensions.skill-grant-allowed-rules": {
-      "en": "Comma-separated portable `permission-rules/1` allow rules that extension Skills may grant, or `*` for any non-dangerous portable rule. Empty refuses all Skill grants. Startup refuses invalid rule syntax.",
-      "zh": "以逗号分隔的允许扩展 Skill 授予的可移植 `permission-rules/1` 规则列表，或 `*` 表示允许所有非高危可移植规则。为空时拒绝所有 Skill 授权。启动时拒绝非法规则语法。"
+      "en": "Comma-separated portable `permission-rules/1` allow rules that extension Skills may grant, or `*` for any non-shell, non-dangerous portable rule (shell, monitor, Agent, Skill, and Exec rules always require explicit entries). Empty refuses all Skill grants. Startup refuses invalid rule syntax.",
+      "zh": "以逗号分隔的允许扩展 Skill 授予的可移植 `permission-rules/1` 规则列表，或 `*` 表示允许所有非 Shell、非高危的可移植规则（Shell、Monitor、Agent、Skill 与 Exec 规则始终需要显式列出）。为空时拒绝所有 Skill 授权。启动时拒绝非法规则语法。"
     },
     "qwen.managed-agent.extensions.skill-grant-allowed-sources": {
       "en": "Comma-separated `ManagedExtensionSource` provider IDs trusted to grant Skill `allowedTools` for source-bound packages, or `*` for all providers. Empty refuses all source-bound Skill grants.",

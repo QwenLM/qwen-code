@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { TOOL_NAME_ALIASES } from '../permissions/rule-parser.js';
 import {
   managedSkillActivationKey,
   parseManagedSessionSkillGrantAuthorization,
@@ -223,5 +227,24 @@ describe('managed-skill-activation', () => {
     expect(parseManagedSessionSkillGrantAuthorization(combined)).toEqual(
       combined,
     );
+  });
+
+  it('keeps Java DefaultManagedExtensionPermissionPolicy TOOL_NAME_ALIASES in sync with Core', () => {
+    const policyPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/extensions/DefaultManagedExtensionPermissionPolicy.java',
+    );
+    const source = fs.readFileSync(policyPath, 'utf8');
+    const blockMatch = source.match(
+      /TOOL_NAME_ALIASES\s*=\s*Map\.ofEntries\(([\s\S]*?)\);/,
+    );
+    expect(blockMatch).not.toBeNull();
+    const javaAliases: Record<string, string> = {};
+    for (const match of blockMatch![1]!.matchAll(
+      /Map\.entry\("([^"]+)",\s*"([^"]+)"\)/g,
+    )) {
+      javaAliases[match[1]!] = match[2]!;
+    }
+    expect(javaAliases).toEqual(TOOL_NAME_ALIASES);
   });
 });

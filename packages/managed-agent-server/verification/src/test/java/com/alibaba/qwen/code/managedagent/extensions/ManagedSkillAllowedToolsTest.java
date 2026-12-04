@@ -130,31 +130,61 @@ class ManagedSkillAllowedToolsTest {
                 new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED));
         String v0 = disabled.policyVersion();
 
-        // Enable policy with wildcard allowed rules and explicit deny rule.
+        // Enable policy with wildcard allowed rules, explicit safe shell entries, and explicit deny rule.
         properties.getExtensions().setSkillAllowedToolsEnabled(true);
         properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
         properties.getExtensions().setSkillGrantAllowedSources(List.of("corp-catalog"));
-        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*", "Bash(git status)", "Bash(git diff:*)"));
         properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)"));
 
         var enabled = policy.evaluateSkillAllowedTools(
                 context, pin, directOperator, "ops:diag",
-                List.of("Read", "Bash(git status)", "Bash(python script.py)", "Bash(npm test)",
-                        "Bash(git push*)", "Bash", "Bash(python *)", "Bash(/usr/bin/python3 *)",
-                        "Bash(python:)", "Bash(npm *)", "Bash(make *)", "Agent", "Edit(src/**)"));
+                List.of("Read", "Bash(git status)", "Bash(git diff:*)", "WebFetch(domain:example.com)",
+                        "Bash(git push*)", "Bash(git push *)", "Bash(git push:*)", "Bash(git:*)",
+                        "Shell(git push origin main)",
+                        "Bash", "Bash(python *)", "Bash(/usr/bin/python3 *)", "Bash(python:)",
+                        "Bash(python script.py)", "Bash(npm test)", "Bash(npm *)", "Bash(make *)",
+                        "Bash(command python3:*)", "Bash(/*)", "Bash(/usr/bin/*)", "Bash(py*)",
+                        "Bash(node -e 'execSync(\"id\")')", "Agent", "Edit(src/**)"));
         assertThat(enabled.policyVersion()).isNotEqualTo(v0);
         assertThat(enabled.permittedRules()).containsExactly(
-                "Read", "Bash(git status)", "Bash(python script.py)", "Bash(npm test)");
+                "Read", "Bash(git status)", "Bash(git diff:*)", "WebFetch(domain:example.com)");
         assertThat(enabled.refusedGrants()).containsExactly(
                 new RefusedGrant("Bash(git push*)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
-                new RefusedGrant("Bash", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(git push *)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Bash(git push:*)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Bash(git:*)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Shell(git push origin main)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("Bash", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
                 new RefusedGrant("Bash(python *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(/usr/bin/python3 *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(python:)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(python script.py)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(npm test)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(npm *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Bash(make *)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(command python3:*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(/*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(/usr/bin/*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(py*)", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
+                new RefusedGrant("Bash(node -e 'execSync(\"id\")')", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Agent", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED),
                 new RefusedGrant("Edit(src/**)", ManagedExtensionPermissionPolicy.REASON_RULE_UNSUPPORTED));
+
+        // Explicit allowed-rules entry still permits a concrete command refused under wildcard "*".
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("Bash(python script.py)"));
+        var explicitAllowed = policy.evaluateSkillAllowedTools(
+                context, pin, directOperator, "ops:diag", List.of("Bash(python script.py)", "Bash(node -e 'x')"));
+        assertThat(explicitAllowed.permittedRules()).containsExactly("Bash(python script.py)");
+        assertThat(explicitAllowed.refusedGrants()).containsExactly(
+                new RefusedGrant("Bash(node -e 'x')", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of());
+        var bareBash = policy.evaluateSkillAllowedTools(
+                context, pin, directOperator, "ops:diag", List.of("Bash"));
+        assertThat(bareBash.refusedGrants()).containsExactly(
+                new RefusedGrant("Bash", ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)"));
 
         // Publisher whose Workspace OPERATOR role was revoked is refused.
         var revoked = policy.evaluateSkillAllowedTools(
@@ -172,6 +202,190 @@ class ManagedSkillAllowedToolsTest {
         assertThat(untrustedSource.permittedRules()).isEmpty();
         assertThat(untrustedSource.refusedGrants()).containsExactly(
                 new RefusedGrant("Read", ManagedExtensionPermissionPolicy.REASON_PUBLISHER_UNAUTHORIZED));
+    }
+
+    @Test
+    void wildcardGuardRefusesAllShellMonitorAgentSkillAndExecRulesByToolClass() {
+        var context = new Context("tenant", "workspace", "session-1");
+        var pin = new Pin("ext_" + UUID.randomUUID(), 1, DIGEST, null);
+        var operator = new Publisher("operator", true, null);
+        properties.getExtensions().setSkillAllowedToolsEnabled(true);
+        properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of());
+
+        List<String> dangerousRules = List.of(
+                "Bash(docker:*)", "Bash(podman:*)",
+                "Bash(screen:*)", "Bash(tmux:*)",
+                "Bash(at:*)", "Bash(batch:*)", "Bash(systemd-run:*)",
+                "Bash(time:*)", "Bash(time sh:*)", "Bash(/usr/bin/time sh:*)",
+                "Bash(script:*)", "Bash(chroot:*)", "Bash(unshare:*)",
+                "Bash(flock:*)", "Bash(watch:*)",
+                "Bash(python3.11 *)", "Bash(python3.12 *)", "Bash(/usr/bin/python3.11 *)",
+                "Bash(ruby3.2 *)", "Bash(php8.3 *)", "Bash(node20 *)",
+                "Bash(git status)", "Bash(git diff:*)", "Bash(rg *)",
+                "Shell(git status)", "run_shell_command(git status)",
+                "Monitor(git status)", "monitor(git diff:*)",
+                "Bash", "Shell", "monitor", "Agent", "Task", "Skill", "Exec");
+        List<String> safeRules = List.of("Read", "Grep", "Glob", "WebFetch(domain:example.com)", "mcp__github__repo_read");
+        List<String> all = new java.util.ArrayList<>(safeRules);
+        all.addAll(dangerousRules);
+
+        var decision = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", all);
+        assertThat(decision.permittedRules()).containsExactlyElementsOf(safeRules);
+        assertThat(decision.refusedGrants()).containsExactlyElementsOf(
+                dangerousRules.stream()
+                        .map(rule -> new RefusedGrant(rule, ManagedExtensionPermissionPolicy.REASON_DANGEROUS_RULE_REFUSED))
+                        .toList());
+    }
+
+    @Test
+    void denyEquivalenceMirrorsCoreAliasesMetaCategoriesDomainsMcpAndShellGlobs() {
+        var context = new Context("tenant", "workspace", "session-1");
+        var pin = new Pin("ext_" + UUID.randomUUID(), 1, DIGEST, null);
+        var operator = new Publisher("operator", true, null);
+        properties.getExtensions().setSkillAllowedToolsEnabled(true);
+        properties.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
+
+        // Shell -> monitor coverage + word boundary preservation (explicit allowlist entries overridden by deny).
+        List<String> shellRequested = List.of(
+                "monitor(git push *)", "Monitor(git push *)", "monitor(git diff:*)",
+                "Bash(git push *)", "Bash(git commit --amend)", "Bash(git commit2)");
+        properties.getExtensions().setSkillGrantAllowedRules(shellRequested);
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git push*)", "Bash(git commit)"));
+        var shellDecision = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", shellRequested);
+        assertThat(shellDecision.permittedRules()).containsExactly("monitor(git diff:*)", "Bash(git commit2)");
+        assertThat(shellDecision.refusedGrants()).extracting(RefusedGrant::rule).containsExactly(
+                "monitor(git push *)", "Monitor(git push *)", "Bash(git push *)", "Bash(git commit --amend)");
+
+        // Mid-specifier :* normalization and cross-wildcard glob intersection.
+        List<String> midColonRequested = List.of(
+                "Bash(git * --force)", "Bash(git * push *)", "Bash(git diff:*)", "Bash(ls -la)");
+        properties.getExtensions().setSkillGrantAllowedRules(midColonRequested);
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git:* --force)", "Bash(git:* push:*)"));
+        var midColonDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", midColonRequested);
+        assertThat(midColonDeny.permittedRules()).containsExactly("Bash(ls -la)");
+        assertThat(midColonDeny.refusedGrants()).extracting(RefusedGrant::rule).containsExactly(
+                "Bash(git * --force)", "Bash(git * push *)", "Bash(git diff:*)");
+
+        List<String> reverseColonRequested = List.of("Bash(git:* --force)", "Bash(git push *)");
+        properties.getExtensions().setSkillGrantAllowedRules(reverseColonRequested);
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git * --force)"));
+        var reverseLegacyColon = policy.evaluateSkillAllowedTools(
+                context, pin, operator, "ops:diag", reverseColonRequested);
+        assertThat(reverseLegacyColon.permittedRules()).isEmpty();
+        assertThat(reverseLegacyColon.refusedGrants()).hasSize(2);
+
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("monitor(git push --force)"));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash"));
+        var bareBashDeny = policy.evaluateSkillAllowedTools(
+                context, pin, operator, "ops:diag", List.of("monitor(git push --force)"));
+        assertThat(bareBashDeny.permittedRules()).isEmpty();
+
+        List<String> monitorDenyRequested = List.of("Bash(git push *)", "Bash(git diff:*)");
+        properties.getExtensions().setSkillGrantAllowedRules(monitorDenyRequested);
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("monitor(git push*)"));
+        var monitorDeny = policy.evaluateSkillAllowedTools(
+                context, pin, operator, "ops:diag", monitorDenyRequested);
+        assertThat(monitorDeny.permittedRules()).containsExactly("Bash(git diff:*)");
+        assertThat(monitorDeny.refusedGrants()).extracting(RefusedGrant::rule).containsExactly("Bash(git push *)");
+
+        // Read & Edit meta-categories in both directions.
+        properties.getExtensions().setSkillGrantAllowedRules(List.of("*"));
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Read", "Edit"));
+        var metaDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "read_file", "grep_search", "glob", "list_directory", "zoom_image", "Grep", "Glob",
+                "edit", "write_file", "notebook_edit", "Write", "NotebookEdit", "replace",
+                "WebFetch(domain:example.com)"));
+        assertThat(metaDeny.permittedRules()).containsExactly("WebFetch(domain:example.com)");
+        assertThat(metaDeny.refusedGrants()).hasSize(13);
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("grep_search", "write_file"));
+        var reverseMetaDeny = policy.evaluateSkillAllowedTools(
+                context, pin, operator, "ops:diag", List.of("Read", "Edit", "Glob", "notebook_edit"));
+        assertThat(reverseMetaDeny.permittedRules()).containsExactly("Glob", "notebook_edit");
+        assertThat(reverseMetaDeny.refusedGrants()).extracting(RefusedGrant::rule).containsExactly("Read", "Edit");
+
+        // WebFetch domain & subdomain overlap in both directions (without suffix-boundary false matches).
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("WebFetch(domain:example.com)"));
+        var parentDomainDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "WebFetch(domain:sub.example.com)", "web_fetch(domain:a.b.example.com)",
+                "WebFetch(domain:*.example.com)", "WebFetch(domain:notexample.com)"));
+        assertThat(parentDomainDeny.permittedRules()).containsExactly("WebFetch(domain:notexample.com)");
+        assertThat(parentDomainDeny.refusedGrants()).hasSize(3);
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("WebFetch(domain:sub.example.com)"));
+        var subDomainDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "WebFetch(domain:example.com)", "WebFetch(domain:*.example.com)",
+                "WebFetch(domain:other.example.com)"));
+        assertThat(subDomainDeny.permittedRules()).containsExactly("WebFetch(domain:other.example.com)");
+        assertThat(subDomainDeny.refusedGrants()).extracting(RefusedGrant::rule)
+                .containsExactly("WebFetch(domain:example.com)", "WebFetch(domain:*.example.com)");
+
+        // MCP server-level equivalence in both directions without sibling-server collisions.
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__github__*"));
+        var mcpWildcardDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__github", "mcp__github__repo_read", "mcp__github__repo_*", "mcp__git", "mcp__git__status"));
+        assertThat(mcpWildcardDeny.permittedRules()).containsExactly("mcp__git", "mcp__git__status");
+        assertThat(mcpWildcardDeny.refusedGrants()).extracting(RefusedGrant::rule)
+                .containsExactly("mcp__github", "mcp__github__repo_read", "mcp__github__repo_*");
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__github"));
+        var mcpBareServerDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__github__repo_read", "mcp__github__*", "mcp__git"));
+        assertThat(mcpBareServerDeny.permittedRules()).containsExactly("mcp__git");
+        assertThat(mcpBareServerDeny.refusedGrants()).extracting(RefusedGrant::rule)
+                .containsExactly("mcp__github__repo_read", "mcp__github__*");
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__github__repo_read"));
+        var mcpExactToolDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__github", "mcp__github__*", "mcp__github__issue_list"));
+        assertThat(mcpExactToolDeny.permittedRules()).containsExactly("mcp__github__issue_list");
+        assertThat(mcpExactToolDeny.refusedGrants()).extracting(RefusedGrant::rule)
+                .containsExactly("mcp__github", "mcp__github__*");
+
+        // MCP cross-spelling equivalence (dots/colons normalize to '_' as in Core mcpSegmentSpellings).
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my_server__*"));
+        var mcpNormalizedDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my.server__tool", "mcp__my:server__tool", "mcp__my.server", "mcp__other.server__tool"));
+        assertThat(mcpNormalizedDeny.permittedRules()).containsExactly("mcp__other.server__tool");
+        assertThat(mcpNormalizedDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my.server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my:server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my.server", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my.server__*"));
+        var mcpDottedWildcardDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my_server__tool", "mcp__my_server", "mcp__other_server__tool"));
+        assertThat(mcpDottedWildcardDeny.permittedRules()).containsExactly("mcp__other_server__tool");
+        assertThat(mcpDottedWildcardDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my_server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my_server", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my_server__my_tool"));
+        var mcpCrossSpellingExactDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my.server__my_tool", "mcp__my_server__my.tool", "mcp__my.server__other_tool"));
+        assertThat(mcpCrossSpellingExactDeny.permittedRules()).containsExactly("mcp__my.server__other_tool");
+        assertThat(mcpCrossSpellingExactDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my.server__my_tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED),
+                new RefusedGrant("mcp__my_server__my.tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("mcp__my.server__tool"));
+        var mcpReverseExactDeny = policy.evaluateSkillAllowedTools(context, pin, operator, "ops:diag", List.of(
+                "mcp__my_server__tool", "mcp__my_server__other"));
+        assertThat(mcpReverseExactDeny.permittedRules()).containsExactly("mcp__my_server__other");
+        assertThat(mcpReverseExactDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("mcp__my_server__tool", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
+
+        // Bare trailing colon in shell specifiers stays literal as in Core parseRule (only ':*' rewrites to ' *').
+        List<String> bareColonRequested = List.of("Bash(git: push *)", "Bash(git status)");
+        properties.getExtensions().setSkillGrantAllowedRules(bareColonRequested);
+        properties.getExtensions().setSkillGrantDeniedRules(List.of("Bash(git:)"));
+        var bareColonDeny = policy.evaluateSkillAllowedTools(
+                context, pin, operator, "ops:diag", bareColonRequested);
+        assertThat(bareColonDeny.permittedRules()).containsExactly("Bash(git status)");
+        assertThat(bareColonDeny.refusedGrants()).containsExactly(
+                new RefusedGrant("Bash(git: push *)", ManagedExtensionPermissionPolicy.REASON_RULE_NOT_PERMITTED));
     }
 
     @Test

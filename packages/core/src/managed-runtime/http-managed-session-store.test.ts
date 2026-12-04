@@ -783,12 +783,17 @@ describe('HTTP Managed Session store', () => {
 
       responseFactory = () =>
         jsonResponse(
-          { error: { code: 'session_not_found', message: 'missing session' } },
+          {
+            error: {
+              code: 'managed_session_not_found',
+              message: 'missing session',
+            },
+          },
           404,
         );
       await expect(stores.skillGrants(pins)).rejects.toMatchObject({
         status: 404,
-        remoteCode: 'session_not_found',
+        remoteCode: 'managed_session_not_found',
       });
 
       responseFactory = () => jsonResponse({ policyVersion: 123, skills: [] });
