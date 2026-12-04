@@ -44,6 +44,8 @@
   /* Contain the absolutely positioned native selects that Radix renders in forms. */
   position: relative;
   display: flex;
+  /* Let the dialog scroll before a short viewport squeezes the fields away. */
+  min-height: 8rem;
   max-height: min(66vh, 650px);
   flex-direction: column;
   gap: 22px;

@@ -210,7 +210,7 @@ test('shows channel sessions in the sidebar channel catalog', async ({
   ).toHaveCount(0);
 });
 
-test('creates and deletes a typed Channel configuration', async ({
+test('creates and deletes a typed Channel configuration @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -357,26 +357,38 @@ test('creates and deletes a typed Channel configuration', async ({
   await expect(page.getByText('Loading...')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Channels', exact: true }).click();
+  await page.setViewportSize({ width: 1366, height: 200 });
   await page.getByRole('button', { name: 'Configure DingTalk' }).click();
   const editor = page.getByRole('dialog');
   const title = editor.getByRole('heading', { name: 'Configure DingTalk' });
   await expect(title).toBeVisible();
+  const instanceName = editor.getByLabel('Instance name');
+  const save = editor.getByRole('button', { name: 'Save' });
+  await instanceName.scrollIntoViewIfNeeded();
+  await expect(instanceName).toBeInViewport({ ratio: 1 });
+  await save.scrollIntoViewIfNeeded();
+  await expect(save).toBeInViewport({ ratio: 1 });
+
   for (const height of [500, 768]) {
     await page.setViewportSize({ width: 1366, height });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
     await expect
       .poll(() => editor.evaluate((el) => el.scrollHeight - el.clientHeight))
       .toBe(0);
+    await expect(save).toBeInViewport({ ratio: 1 });
   }
-  const instanceName = editor.getByLabel('Instance name');
   await instanceName.hover();
   await page.mouse.wheel(0, 500);
   await expect(instanceName).not.toBeInViewport();
   await title.hover();
   await page.mouse.wheel(0, 180);
   await expect(title).toBeInViewport({ ratio: 1 });
-  await expect(editor.getByRole('button', { name: 'Save' })).toBeInViewport({
-    ratio: 1,
-  });
+  await expect(save).toBeInViewport({ ratio: 1 });
   await expect(editor.getByLabel('Workspace')).toContainText('Main workspace');
   await editor.getByLabel('Workspace').click();
   await page.getByRole('option', { name: 'Release workspace' }).click();
@@ -795,13 +807,20 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   // the accessible name flips between Fullscreen and Exit fullscreen.
   const fullscreenButton = editor.locator('button[aria-pressed]');
   await expect(fullscreenButton).toHaveAttribute('aria-label', 'Fullscreen');
+  const viewport = { width: 1366, height: 500 };
+  await page.setViewportSize(viewport);
   await fullscreenButton.click();
   await expect(fullscreenButton).toHaveAttribute('aria-pressed', 'true');
-  const viewport = page.viewportSize();
   // The dialog size transitions over 100ms; poll the settled width.
   await expect
     .poll(async () => (await editor.boundingBox())?.width ?? 0)
-    .toBeGreaterThan((viewport?.width ?? 1280) - 64);
+    .toBeGreaterThan(viewport.width - 64);
+  await expect
+    .poll(() => editor.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBe(0);
+  await expect(editor.getByRole('button', { name: 'Save' })).toBeInViewport({
+    ratio: 1,
+  });
   await fullscreenButton.click();
   await expect(fullscreenButton).toHaveAttribute('aria-pressed', 'false');
 
