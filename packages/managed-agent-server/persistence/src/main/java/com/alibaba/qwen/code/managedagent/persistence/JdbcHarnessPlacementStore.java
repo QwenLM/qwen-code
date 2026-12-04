@@ -523,8 +523,12 @@ public class JdbcHarnessPlacementStore
 
     private LockedSession lockEligible(String tenant, String session, LifecycleClaim lifecycle) {
         if (lifecycle != null) {
-            JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenant);
-            ToolPublicationRetentionStore.lockTenant(jdbc, tenant);
+            // Claims run on the work poll's few shared threads; a held guard names its failure so the poll skips
+            // the candidate instead of waiting out the database's lock timeout.
+            JournalFencing.lockBounded(() -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenant,
+                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+            JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc, tenant,
+                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         }
         var rows = jdbc.query("SELECT " + COLUMNS
                         + ", status, session_kind, harness_claim_reserved_until FROM ma_session"
