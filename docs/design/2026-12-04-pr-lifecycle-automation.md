@@ -24,9 +24,21 @@ The approval check runs independently of triage and deep verification. Its job-l
 
 The event policy and main branch ruleset stay in effect. Privileged jobs get the same runner and token permissions as before, with only the named secrets needed for the lifecycle call. The router passes GitHub's event context directly. It accepts no artifacts or dispatch payloads from PR workflows. Approval evaluation checks out the default branch. Review keeps its existing fork precheck, runner routing, and publishing gates. Cleanup uses the original close event and the verify sweep excludes its own run.
 
+### Triage authorization
+
+Automatic triage accepts same-repository PRs or a positive fork precheck. The precheck only runs when a fork PR opens or becomes ready. For other fork events the missing decision keeps the original triage authorization job from running. Automatic verify only accepts same-repository PRs.
+
+A `/triage` comment uses the commenter's permission. The `/tmux` comment and `tmux_pr` dispatch use the PR author's permission because the job executes that author's code. A `/verify` comment checks both the commenter who requests compute and the author whose code will run. Plain issue triage and dispatch with only a triage number do not use the agent authorization job.
+
+The authorization job reads event metadata and uses GitHub APIs with a pinned host and a private CLI configuration directory. It runs no agent or repository code. It uses ECS for same-repository PRs, forks whose authors were verified to have write access by the precheck, and comment or dispatch events. Other forks use GitHub-hosted runners. Authorization runs before its own permission result exists. The downstream triage, tmux, and verify jobs use that result to choose their controls.
+
+### Run operations
+
+Lifecycle jobs now share the Qwen Triage run. Cancelling or rerunning that entire run affects its other jobs. The PR-close sweep still cancels entire runs that have an unfinished verify job for the closed PR. Publishers use their own artifact names and job outputs. Shared run IDs mean those names are in the same run-level artifact namespace.
+
 ## Acceptance
 
 - An in-repository PR and a fork PR each get an `Approval gate` status on the current head after open or synchronize. A qualifying current-head approval passes the check, and a new head starts pending until approved.
 - Manual gate dispatch, review-triggered evaluation, and merge queue handling continue to work.
-- A PR edit refreshes the self-report label. A push evaluates the force-push reminder. The review request and close routes retain their action filters. Closing a PR cancels only its outstanding review and verification and cleans up its legacy asset refs.
+- A PR edit refreshes the self-report label. A push evaluates the force-push reminder. The review request and close routes retain their action filters. Closing a PR cancels its outstanding review and runs with unfinished verification and cleans up its legacy asset refs. Runs for other PRs stay active.
 - Hosted acceptance requires the migrated workflow definitions on the default branch. The pre-merge CI run can check the workflow contract and cannot demonstrate that the repository's event policy routes the new definitions.

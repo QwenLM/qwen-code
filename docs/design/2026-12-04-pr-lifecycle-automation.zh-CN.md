@@ -24,9 +24,21 @@ Qwen Triage 在默认分支接收 GitHub PR 事件，并调用同一提交中的
 
 Actions 事件策略和 main 分支规则集继续生效。特权 job 沿用原有 runner 和令牌权限，生命周期调用只接收所需的具名密钥。入口直接传递 GitHub 的事件上下文，不接收 PR workflow 的制品或调度载荷。Approval gate 检出默认分支。评审沿用现有的 fork 预检、runner 路由和发布门控。清理使用原始关闭事件，验证取消流程会排除自身运行。
 
+### Triage 授权
+
+自动 triage 接受同仓 PR 或通过预检的 fork PR。fork PR 只在打开或标记为可评审时走预检。其他 fork 事件没有预检结论，原有 triage 授权 job 会跳过。自动验证仅接受同仓 PR。
+
+`/triage` 评论按评论者权限判断。`/tmux` 评论和 `tmux_pr` 调度按 PR 作者权限判断，因为 job 会执行该作者的代码。`/verify` 评论同时检查申请计算资源的评论者和代码执行涉及的 PR 作者。普通 issue triage 和只传 triage 编号的手动调度无需经过 agent 授权 job。
+
+授权 job 读取事件元数据，使用固定的 GitHub 主机和独立的 CLI 配置目录调用 API。它不会运行 agent 或仓库代码。同仓 PR、预检已确认作者有写权限的 fork PR，以及评论和手动调度事件使用 ECS。其他 fork PR 使用 GitHub 托管 runner。授权 job 在得到自身权限检查结果之前就已选定 runner，下游 triage、tmux 和 verify job 再根据结果选用对应的控制措施。
+
+### 运行操作
+
+生命周期 job 共用一次 Qwen Triage run。取消或重跑整个 run 会影响其中其他 job。PR 关闭时，清理流程仍会整次取消该 PR 上含有未完成验证 job 的 run。发布 job 使用各自的制品名称和 job 输出。共用 run ID 后，这些名称位于同一个 run 的制品命名空间。
+
 ## 验收
 
 - 同仓和 fork PR 在打开或同步时都能在当前 head 获得 `Approval gate` 状态。当前 head 收到合格批准后检查通过，新 head 在获批前显示待审批。
 - 手动重算、评审触发的重算和合并队列处理正常。
-- 编辑 PR 会刷新自报标签，推送会触发 force-push 判断。评审请求及关闭路径保留原有动作筛选。关闭 PR 只取消该 PR 尚未完成的评审和验证，并清理其历史素材分支。
+- 编辑 PR 会刷新自报标签，推送会触发 force-push 判断。评审请求及关闭路径保留原有动作筛选。关闭 PR 会取消尚未完成的评审和含有未完成验证的 run，并清理该 PR 的历史素材分支。其他 PR 的 run 继续运行。
 - Hosted 验收需要迁移后的 workflow 定义进入默认分支。合并前的 CI 可以检查 workflow 契约，仓库事件策略能否按新定义路由需在合并后验证。

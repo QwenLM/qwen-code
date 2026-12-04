@@ -122,11 +122,7 @@ jobs:
       CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
 
   precheck-pr:
-    # Only the two actions that carry the TRIAGE lane need the fork screen.
-    # The automatic verify lane is same-repo-only (authorize enforces it), so a
-    # fork `synchronize`/`reopened` has no lane to screen: skipping here leaves
-    # authorize's fork clause reading an empty decision, which denies, and the
-    # whole run skips without spending a precheck on every external push.
+    # Only the fork triage lane needs this precheck. Automatic verify is same-repo-only.
     if: |-
       github.event_name == 'pull_request_target' &&
       (github.event.action == 'opened' ||
@@ -142,22 +138,7 @@ jobs:
 
   authorize:
     needs: ['precheck-pr']
-    # Gate manual/high-risk entry points on write+ permission before any agent
-    # runs:
-    #   - automatic pull_request_target triage is allowed after the fork PR
-    #     precheck above (or for same-repo PRs).
-    #   - `/triage` comments are keyed on the commenter.
-    #   - `/tmux` comment / `tmux_pr` dispatch -> gates real-user testing, which
-    #     EXECUTES the PR author's code, so it is keyed on the PR author (whose
-    #     code runs), not the commenter/dispatcher (see principal resolution).
-    #   - `/verify` comments launch sandboxed deep verification, which also
-    #     EXECUTES the PR author's code AND burns a scarce self-hosted runner
-    #     slot plus a full model budget, so it is gated on BOTH the PR author
-    #     (whose code runs) and the commenter (who spends the budget).
-    # The `issues` and `workflow_dispatch`-with-`number` (triage) triggers need
-    # no gate: triage is read-only and dispatch already requires write to
-    # invoke. But `tmux_pr` dispatch runs the *PR author's* code, not the
-    # dispatcher's, so it IS gated here on the PR author's permission.
+    # See docs/design/2026-12-04-pr-lifecycle-automation.md for event principals and runner routing.
     if: |-
       always() &&
       (github.event_name != 'pull_request_target' ||
@@ -174,24 +155,7 @@ jobs:
          startsWith(github.event.comment.body, '@qwen-code /verify '))) ||
        (github.event_name == 'workflow_dispatch' &&
         github.event.inputs.tmux_pr != ''))
-    # Runner routing for the write-permission gate. This job loads CI_BOT_PAT
-    # but runs no agent, checks out nothing, and processes no untrusted PR
-    # content — its steps only read event metadata and call read/receipt APIs,
-    # and each gh step pins GH_HOST plus a private GH_CONFIG_DIR (below) — so
-    # it is safe on the persistent ECS pool whenever the trigger cannot carry
-    # fork code into it:
-    # - pull_request_target routes same-repo PRs and API-verified write-access
-    #   fork PRs (needs.precheck-pr.outputs.verified_write_permission == 'true')
-    #   to ECS; other fork heads stay on hosted.
-    # - issue_comment (/triage, /tmux, /verify) and workflow_dispatch carry no
-    #   github.event.pull_request payload at all, so the same-repo guard alone
-    #   fell through to ubuntu-latest for EVERY command — the gate then sat in
-    #   the hosted queue while the ECS pool was idle. Route them to ECS like
-    #   qwen-code-pr-review.yml's authorize and qwen-autofix.yml's
-    #   route/review-scan ("no PR payload -> no fork code -> persistent pool").
-    # The job IS the write-permission check, so it cannot route on its own
-    # output; downstream jobs (triage, tmux, verify) route on what it finds
-    # instead.
+    # This metadata-only job routes before its own permission result exists.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
