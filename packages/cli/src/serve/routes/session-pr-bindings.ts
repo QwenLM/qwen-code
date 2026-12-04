@@ -9,9 +9,12 @@ import { dirname, join } from 'node:path';
 import type { Application } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base';
 import {
+  formatDroppedSessionPrSnapshots,
   readSessionPrsDetailed,
   SESSION_PR_LIST_LIMIT,
+  type SessionPr,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import type { DaemonLogger } from '../daemon-logger.js';
 import { collectActivePrWatches, prWatchKey } from './session-pr-watches.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -372,6 +375,43 @@ export async function scanWorkspaceBindings(
     );
   }
   return liveReadFailed || failures.length > 0;
+}
+
+/**
+ * Hydrate persisted PR bindings into a live bridge entry for
+ * `GET /session/:id/status`. Returns `true` when the sidecar is unreadable
+ * (`invalid` or unexpected I/O error) so callers can set `prsUnreadable`, and
+ * emits a structured `daemonLog.warn` whenever malformed derived snapshots
+ * (`activity` / `issues`) were dropped on read — observable in the daemon log
+ * even when `QWEN_DEBUG_LOG_FILE` is unset.
+ */
+export async function hydrateSessionPrsForStatus(
+  sidecarPath: string,
+  sessionId: string,
+  bridge: { seedSessionPrs?: (sessionId: string, prs: SessionPr[]) => void },
+  daemonLog?: DaemonLogger,
+): Promise<boolean> {
+  try {
+    const sidecar = await readSessionPrsDetailed(sidecarPath);
+    if (sidecar.status === 'ok') {
+      if (sidecar.prs.length > 0) {
+        bridge.seedSessionPrs?.(sessionId, sidecar.prs);
+      }
+      if (sidecar.droppedSnapshots?.length) {
+        daemonLog?.warn(
+          'session PR sidecar dropped malformed derived snapshot',
+          {
+            sessionId,
+            dropped: formatDroppedSessionPrSnapshots(sidecar.droppedSnapshots),
+          },
+        );
+      }
+      return false;
+    }
+    return sidecar.status === 'invalid';
+  } catch {
+    return true;
+  }
 }
 
 export function registerSessionPrBindingsRoutes(

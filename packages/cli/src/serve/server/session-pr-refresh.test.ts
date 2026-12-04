@@ -1301,6 +1301,118 @@ describe('refreshWorkspaceSessionPrStates', () => {
     }
   });
 
+  it('does not converge a merged binding whose malformed issues snapshot was dropped on read', async () => {
+    await seedSession(SESSION_A);
+    const prPathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from({ length: 11 }, (_, index) =>
+      closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPathA), { recursive: true });
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    // Negative control: a genuinely never-fetched merged binding in another
+    // session still converges to `issues: []` on cli_unavailable.
+    await seedSession(SESSION_B);
+    const prPathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(prPathB, {
+      number: 45,
+      url: 'https://github.com/o/r/pull/45',
+      state: 'merged',
+    });
+
+    for (const kind of [
+      'cli_unavailable',
+      'not_a_repo',
+      'repo_unresolved',
+    ] as const) {
+      fetchGitHubPullRequestIssuesMock.mockClear();
+      fetchGitHubPullRequestIssuesMock.mockResolvedValue({ kind });
+      const res = await refreshWorkspaceSessionPrStates(runtime);
+      // SESSION_B converges on the first iteration; SESSION_A must never gain `issues: []`.
+      expect(res.scanned).toBe(2);
+      expect(res.updated).toBe(kind === 'cli_unavailable' ? 1 : 0);
+      const rawA = JSON.parse(await fsp.readFile(prPathA, 'utf-8')) as {
+        prs: Array<{ issues?: unknown }>;
+      };
+      expect(rawA.prs[0]?.issues).toEqual(overCapIssues);
+      expect((await readSessionPrs(prPathB))?.[0]?.issues).toEqual([]);
+    }
+
+    // Foreign-repo merged entry with malformed issues is also not stamped `issues: []`.
+    // Seed an open PR on SESSION_B so the list query resolves `repoKey = github.com/o/r`
+    // without touching SESSION_C's sidecar on write.
+    await upsertSessionPr(prPathB, {
+      number: 47,
+      url: 'https://github.com/o/r/pull/47',
+      state: 'open',
+    });
+    const foreignPrPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_C,
+      'active',
+    );
+    await seedSession(SESSION_C);
+    await fsp.writeFile(
+      foreignPrPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 46,
+            url: 'https://github.com/other/repo/pull/46',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, [closingIssue(19110)]],
+        [47, []],
+      ]),
+    );
+
+    const healed = await refreshWorkspaceSessionPrStates(runtime);
+    expect(healed.scanned).toBe(3);
+    expect(healed.updated).toBe(2);
+    // Healthy lookup heals SESSION_A's merged PR #44 with authoritative issues.
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([
+      closingIssue(19110),
+    ]);
+    // Foreign merged PR #46 was NOT permanently stamped `issues: []`.
+    const rawForeign = JSON.parse(
+      await fsp.readFile(foreignPrPath, 'utf-8'),
+    ) as { prs: Array<{ number: number; issues?: unknown }> };
+    expect(rawForeign.prs.find((p) => p.number === 46)?.issues).toEqual([
+      19110,
+    ]);
+  });
+
   it('applies fetched issues to bindings spelled with non-canonical urls', async () => {
     // The bind path accepts any http(s) url: `/files`, `www.`, `http:`,
     // `.diff`, `.patch` all name the same PR and must receive its issues,

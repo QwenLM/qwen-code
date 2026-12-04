@@ -29070,6 +29070,99 @@ describe('createServeApp', () => {
       }
     });
 
+    it('hydrates valid bindings and writes a live daemonLog warning when a derived PR snapshot is malformed without QWEN_DEBUG_LOG_FILE', async () => {
+      const sessionId = 's-pr-hydrate-dropped-snapshot';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const logDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-daemon-pr-drop-log-'),
+      );
+      const prevDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+      delete process.env['QWEN_DEBUG_LOG_FILE'];
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      await fsp.writeFile(
+        sidecarPath,
+        JSON.stringify({
+          prs: [
+            {
+              number: 19134,
+              url: 'https://github.com/QwenLM/qwen-code/pull/19134',
+              createdAt: '2026-12-03T22:06:28.323Z',
+              state: 'open',
+              source: 'create',
+              issues: [19110],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+      const { initDaemonLogger } = await import('./daemon-logger.js');
+      const daemonLog = await initDaemonLogger({
+        boundWorkspace: WS_BOUND,
+        baseDir: logDir,
+        runId: 'pr-drop-test',
+        pid: process.pid,
+        port: baseOpts.port,
+      });
+      const liveSummary: BridgeSessionSummary = {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: '2026-05-17T12:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+      const bridge = fakeBridge({ summaryImpl: () => liveSummary });
+      const recordSeed = bridge.seedSessionPrs.bind(bridge);
+      bridge.seedSessionPrs = (id, prs) => {
+        recordSeed(id, prs);
+        if (id === sessionId && !liveSummary.prs?.length) {
+          liveSummary.prs = prs;
+        }
+      };
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      try {
+        const res = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        expect(res.body.prsUnreadable).toBeUndefined();
+        expect(res.body.prs).toEqual([
+          {
+            number: 19134,
+            url: 'https://github.com/QwenLM/qwen-code/pull/19134',
+            createdAt: '2026-12-03T22:06:28.323Z',
+            state: 'open',
+            source: 'create',
+          },
+        ]);
+        await daemonLog.flush();
+        const logPath = daemonLog.getLogPath();
+        expect(logPath).toBeDefined();
+        const logText = await fsp.readFile(logPath!, 'utf-8');
+        expect(logText).toContain(
+          'session PR sidecar dropped malformed derived snapshot',
+        );
+        expect(logText).toContain(sessionId);
+        expect(logText).toContain('#19134 (issues)');
+      } finally {
+        await daemonLog.close();
+        if (prevDebugLogFile === undefined) {
+          delete process.env['QWEN_DEBUG_LOG_FILE'];
+        } else {
+          process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogFile;
+        }
+        await fsp.rm(sidecarPath, { force: true });
+        await fsp.rm(logDir, { recursive: true, force: true });
+      }
+    });
+
     it('200 omits displayName when the live session has none', async () => {
       const summary: BridgeSessionSummary = {
         sessionId: 's-2',

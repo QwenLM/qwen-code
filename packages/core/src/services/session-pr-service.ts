@@ -289,6 +289,22 @@ function isValidSessionPr(value: unknown): value is SessionPr {
   );
 }
 
+export type SessionPrDerivedField = 'activity' | 'issues';
+
+export interface DroppedSessionPrSnapshot {
+  number: number;
+  url: string;
+  fields: readonly SessionPrDerivedField[];
+}
+
+export function formatDroppedSessionPrSnapshots(
+  dropped: readonly DroppedSessionPrSnapshot[],
+): string {
+  return dropped
+    .map((entry) => `#${entry.number} (${entry.fields.join(', ')})`)
+    .join('; ');
+}
+
 /**
  * Runtime shape check for a parsed sidecar object on read. Guards against
  * partial writes and manual edits (same rationale as the worktree sidecar
@@ -300,53 +316,72 @@ function isValidSessionPr(value: unknown): value is SessionPr {
  * `source`, `role`) still fail the whole list closed on any violation.
  * Daemon-derived, re-fetchable snapshot fields (`activity`, `issues`) degrade
  * gracefully on read: a malformed snapshot is dropped (`undefined`) so valid
- * PR bindings stay usable and the next refresh sweep or write self-heals the
- * sidecar without letting unsafe issue URLs or invalid data reach callers.
+ * PR bindings stay usable without letting unsafe issue URLs or invalid data
+ * reach callers, and the next write — or a refresh sweep that re-derives the
+ * dropped field — heals the sidecar on disk. Both clean and sanitized entries
+ * pass through `isValidSessionPr` so any future field added to the strict
+ * validator fails closed until explicitly handled here.
  */
 function parseSessionPrListOnRead(
   value: unknown,
   filePath: string,
-): SessionPr[] | null {
+): { prs: SessionPr[]; droppedSnapshots: DroppedSessionPrSnapshot[] } | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return null;
   }
   const prs = (value as Record<string, unknown>)['prs'];
   if (!Array.isArray(prs)) return null;
   const result: SessionPr[] = [];
-  const droppedNotes: string[] = [];
+  const droppedSnapshots: DroppedSessionPrSnapshot[] = [];
   for (const item of prs) {
+    if (isValidSessionPr(item)) {
+      result.push(item);
+      continue;
+    }
     if (!isValidSessionPrCore(item)) return null;
     const badActivity =
       item['activity'] !== undefined && !isValidActivity(item['activity']);
     const badIssues =
       item['issues'] !== undefined && !isValidSessionPrIssues(item['issues']);
-    if (!badActivity && !badIssues) {
-      result.push(item as unknown as SessionPr);
-      continue;
-    }
-    const dropped: string[] = [];
+    if (!badActivity && !badIssues) return null;
+    const fields: SessionPrDerivedField[] = [];
     const sanitized: Record<string, unknown> = { ...item };
     if (badActivity) {
       delete sanitized['activity'];
-      dropped.push('activity');
+      fields.push('activity');
     }
     if (badIssues) {
       delete sanitized['issues'];
-      dropped.push('issues');
+      fields.push('issues');
     }
-    droppedNotes.push(`#${String(item['number'])} (${dropped.join(', ')})`);
-    result.push(sanitized as unknown as SessionPr);
+    if (!isValidSessionPr(sanitized)) return null;
+    droppedSnapshots.push({
+      number: sanitized.number,
+      url: sanitized.url,
+      fields,
+    });
+    result.push(sanitized);
   }
-  if (droppedNotes.length > 0) {
+  if (droppedSnapshots.length > 0) {
     debugLogger.warn(
-      `Dropped malformed derived PR snapshot field(s) in ${filePath}: ${droppedNotes.join('; ')}`,
+      `Dropped malformed derived PR snapshot field(s) in ${filePath}: ${formatDroppedSessionPrSnapshots(droppedSnapshots)}`,
     );
   }
-  return result;
+  return { prs: result, droppedSnapshots };
 }
 
 export type SessionPrsReadResult =
-  | { status: 'ok'; prs: SessionPr[] }
+  | {
+      status: 'ok';
+      prs: SessionPr[];
+      /**
+       * Present only when one or more entries had malformed daemon-derived
+       * snapshots (`activity` / `issues`) dropped on read. Lets daemon callers
+       * emit a structured warning and lets the refresh sweep distinguish a
+       * dropped `issues` snapshot from a genuinely never-fetched merged entry.
+       */
+      droppedSnapshots?: readonly DroppedSessionPrSnapshot[];
+    }
   | { status: 'absent' }
   | { status: 'invalid' };
 
@@ -388,9 +423,15 @@ export async function readSessionPrsDetailed(
     return { status: 'invalid' };
   }
   options.signal?.throwIfAborted();
-  const prs = parseSessionPrListOnRead(parsed, filePath);
-  if (prs === null) return { status: 'invalid' };
-  return { status: 'ok', prs };
+  const parsedList = parseSessionPrListOnRead(parsed, filePath);
+  if (parsedList === null) return { status: 'invalid' };
+  return parsedList.droppedSnapshots.length > 0
+    ? {
+        status: 'ok',
+        prs: parsedList.prs,
+        droppedSnapshots: parsedList.droppedSnapshots,
+      }
+    : { status: 'ok', prs: parsedList.prs };
 }
 
 /**
@@ -818,11 +859,12 @@ export function canonicalSessionPrUrl(url: string): string {
  * one of the SAME PR (a re-bind never downgrades provenance); a different
  * PR's entry lends nothing.
  *
- * Entries the read-side shape check would reject are declined here: the
- * reader fails the WHOLE list closed, so persisting one poisoned entry would
- * erase every earlier binding until the next successful write. The issue
- * snapshot is kept on the same-PR condition: only the refresh sweep
- * writes it.
+ * Entries that fail the strict write validator are declined here: a core-field
+ * violation fails the whole list closed on read (so persisting one would erase
+ * every earlier binding until the next successful write), and malformed
+ * derived snapshots (`activity`/`issues`) are dropped per entry on read and
+ * declined on write so poisoned data is never persisted. The issue snapshot is
+ * kept on the same-PR condition: only the refresh sweep writes it.
  */
 export function upsertSessionPr(
   filePath: string,
@@ -1181,11 +1223,13 @@ export function moveSessionPrSidecar(
  * concurrent mutations: the planner runs inside the mutation queue against
  * the freshest list, so a plan-then-write cycle cannot clobber a binding
  * that lands between the caller's read and write. The planner returns the
- * replacement list, or null to leave the file untouched. Entries the
- * read-side shape check would reject are declined (dropped from the
- * write) the way the upserts decline them: the reader fails the WHOLE
- * list closed, so persisting one poisoned entry would erase every other
- * binding. Resolves with the persisted list, or null when nothing changed.
+ * replacement list, or null to leave the file untouched. Entries that fail the
+ * strict write validator are declined (dropped from the write) the way the
+ * upserts decline them: core-field violations fail the whole list closed on
+ * read (so persisting one would erase every other binding), while malformed
+ * derived snapshots (`activity`/`issues`) are dropped per entry on read and
+ * declined on write so poisoned data is never persisted. Resolves with the
+ * persisted list, or null when nothing changed.
  */
 export function replaceSessionPrs(
   filePath: string,

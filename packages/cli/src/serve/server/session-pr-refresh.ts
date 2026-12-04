@@ -14,9 +14,10 @@
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { existsSync } from 'node:fs';
 import {
+  canonicalSessionPrUrl,
   fetchGitHubPullRequestIssues,
   fetchGitHubPullRequests,
-  readSessionPrs,
+  readSessionPrsDetailed,
   updateSessionPrStates,
   type SessionPrActivity,
   type SessionPrIssue,
@@ -480,6 +481,12 @@ export async function refreshWorkspaceSessionPrStates(
       number: number;
       url: string;
       merged: boolean;
+      /**
+       * True when `issues` became `undefined` because a malformed snapshot was
+       * dropped on read (not genuinely absent). Prevents terminal `issues: []`
+       * convergence when the lookup is unavailable or foreign.
+       */
+      issuesDropped?: boolean;
       /** The sidecar's own snapshot time, so a watch projection never regresses it. */
       activity?: { observedAt: string };
     }>;
@@ -507,18 +514,22 @@ export async function refreshWorkspaceSessionPrStates(
         sessionId,
         archiveState,
       );
-      let prs: Awaited<ReturnType<typeof readSessionPrs>>;
+      let sidecar: Awaited<ReturnType<typeof readSessionPrsDetailed>>;
       try {
-        prs = await readSessionPrs(prPath);
+        sidecar = await readSessionPrsDetailed(prPath);
       } catch {
         continue;
       }
-      if (!prs) continue;
+      if (sidecar.status !== 'ok') continue;
+      const prs = sidecar.prs;
       scanned += 1;
       const pending = prs.filter(
         // Only merged is terminal: closed PRs can be reopened, so they
         // keep participating in the sweep.
         (p) => p.state !== 'merged',
+      );
+      const droppedIssues = sidecar.droppedSnapshots?.filter((d) =>
+        d.fields.includes('issues'),
       );
       // Closing references change while a PR is open; a merged binding
       // still needs one lookup when it predates the issue snapshot.
@@ -528,6 +539,13 @@ export async function refreshWorkspaceSessionPrStates(
           number,
           url,
           merged: state === 'merged',
+          ...(droppedIssues?.some(
+            (d) =>
+              d.number === number &&
+              canonicalSessionPrUrl(d.url) === canonicalSessionPrUrl(url),
+          )
+            ? { issuesDropped: true }
+            : {}),
           ...(activity?.observedAt
             ? { activity: { observedAt: activity.observedAt } }
             : {}),
@@ -785,10 +803,17 @@ export async function refreshWorkspaceSessionPrStates(
           ...(resolvedState !== undefined ? { state: resolvedState } : {}),
           ...(resolvedActivity ? { activity: resolvedActivity } : {}),
         });
-      } else if (entry.merged && (convergeMerged || isForeign(entry.url))) {
+      } else if (
+        entry.merged &&
+        !entry.issuesDropped &&
+        (convergeMerged || isForeign(entry.url))
+      ) {
         // No lookup will ever snapshot this merged binding; an empty
-        // snapshot (renders as none) retires it from the sweep. Open ones
-        // stay pending for their state anyway.
+        // snapshot (renders as none) retires it from the sweep. Entries whose
+        // malformed `issues` snapshot was dropped on read skip this terminal
+        // convergence so an unavailable lookup or foreign workspace cannot
+        // permanently stamp `issues: []` over a recoverable snapshot. Open
+        // ones stay pending for their state anyway.
         states.set(entry.number, { url: entry.url, issues: [] });
       } else if (!entry.merged && !aoneRepo) {
         // Foreign-repo or beyond-limit GitHub PR (including when this
