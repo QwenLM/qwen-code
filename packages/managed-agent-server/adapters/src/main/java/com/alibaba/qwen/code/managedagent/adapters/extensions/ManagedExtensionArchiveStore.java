@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.Semaphore;
 
 @Component
@@ -71,6 +72,31 @@ public class ManagedExtensionArchiveStore implements ExtensionArchives {
             throw error;
         }
         return staged;
+    }
+
+    @Override
+    public boolean supportsSignedDownload() { return storage.signedGetProvider().isPresent(); }
+
+    @Override
+    public Optional<SignedDownload> signedDownload(String tenant, String workspace, String digest, long expectedLength) {
+        var provider = storage.signedGetProvider();
+        if (provider.isEmpty()) {
+            return Optional.empty();
+        }
+        requireConfigured(digest);
+        if (expectedLength > ExtensionArchiveStorage.MAX_FETCH_BYTES) {
+            throw new ManagedAgentException(413, "extension_package_too_large", "Extension archive exceeds 32 MiB for Worker fetch.");
+        }
+        var key = new ExtensionArchiveStorage.Key(tenant, workspace, digest);
+        try {
+            if (expectedLength < 1 || storage.stat(key).map(ExtensionArchiveStorage.Info::byteLength).orElse(-1L) != expectedLength) {
+                throw unavailable();
+            }
+            return Optional.of(new SignedDownload(provider.get().sign(key, expectedLength), expectedLength));
+        } catch (IOException | RuntimeException failure) {
+            // Signing and storage exceptions may contain credentials or a signed object URL.
+            throw unavailable();
+        }
     }
 
     private Archive stage(InputStream input, String digest, long expectedLength) throws IOException {

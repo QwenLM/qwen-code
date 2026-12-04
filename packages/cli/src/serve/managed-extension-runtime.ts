@@ -31,6 +31,10 @@ import {
 } from './managed-runtime-attestation-contract.js';
 import { ManagedExtensionCache } from './managed-extension-cache.js';
 import {
+  fetchManagedExtensionPackage,
+  managedExtensionFetchCli,
+} from './managed-extension-fetch.js';
+import {
   ManagedRuntimeSkillSources,
   parseManagedRuntimeSkillControl,
   type ManagedRuntimeSkillSource,
@@ -51,6 +55,16 @@ export const MANAGED_EXTENSION_UPLOAD_ROUTE = Object.freeze({
   key: 'extension-package-upload',
   method: 'PUT',
   path: '/internal/managed-runtime/v3/extensions/packages/:digest',
+});
+export const MANAGED_EXTENSION_FETCH_ROUTE = Object.freeze({
+  key: 'extension-package-fetch',
+  method: 'POST',
+  path: `${MANAGED_EXTENSION_UPLOAD_ROUTE.path}/fetch`,
+});
+export const MANAGED_EXTENSION_FETCH_CAPABILITY_ROUTE = Object.freeze({
+  key: 'extension-package-fetch-capability',
+  method: 'HEAD',
+  path: '/internal/managed-runtime/v3/extensions/packages/fetch-capability',
 });
 
 export type ManagedRuntimeExtensionPackage = ManagedExtensionPreparedPackage;
@@ -859,6 +873,44 @@ export function registerManagedExtensionRuntimeRoutes(
   },
   runtime: ManagedExtensionRuntime,
 ): void {
+  const fetchCli = managedExtensionFetchCli();
+  app.head(
+    MANAGED_EXTENSION_FETCH_CAPABILITY_ROUTE.path,
+    managedRuntimeNoStore,
+    authorizeManagedRuntime(identity),
+    (_req, res) => {
+      if (!fetchCli) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('X-Qwen-Managed-Extension-Fetch', '1');
+      res.status(204).end();
+    },
+  );
+  app.post(
+    MANAGED_EXTENSION_FETCH_ROUTE.path,
+    managedRuntimeNoStore,
+    authorizeManagedRuntime(identity),
+    managedRuntimeJsonBody(16 * 1024),
+    async (req, res) => {
+      if (!fetchCli) {
+        res.status(503).json({ code: 'managed_extension_fetch_unavailable' });
+        return;
+      }
+      try {
+        const digest = String(req.params['digest']);
+        await fetchManagedExtensionPackage(
+          runtime.cache,
+          fetchCli,
+          digest,
+          req.body,
+        );
+        res.json({ protocolVersion: 1, packageDigest: digest });
+      } catch {
+        res.status(400).json({ code: 'managed_extension_package_invalid' });
+      }
+    },
+  );
   app.put(
     MANAGED_EXTENSION_UPLOAD_ROUTE.path,
     managedRuntimeNoStore,

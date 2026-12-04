@@ -20,6 +20,7 @@ import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.URI;
@@ -44,18 +45,17 @@ class ExtensionArchiveDeliveryTest {
     private final ManagedExtensionPackages.Pin pin = new ManagedExtensionPackages.Pin("ext_source", 1, "a".repeat(64), null);
     private final ManagedExtensionPackages.Package descriptor = new ManagedExtensionPackages.Package(pin,
             new ManagedExtensionPackages.Manifest(1, 1, "source", "1", new ManagedExtensionPackages.Target("linux", "any"), List.of("skills")), 3);
+    private final WorkspacePhysicalTransport transport = mock(WorkspacePhysicalTransport.class);
+    private final AtomicReference<WorkspacePhysicalTransport.ExtensionPreparation> preparation = new AtomicReference<>();
+    private final RuntimeBindingRepository bindings = mock(RuntimeBindingRepository.class);
+    private final RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+    private final ExtensionPackages packages = mock(ExtensionPackages.class);
 
-    @ParameterizedTest
-    @CsvSource({"session,success", "session,failure", "session,consumer-cancelled", "workspace,success"})
-    void asynchronousUploadRetainsTheFileUntilActualDeliverySettles(String isolation, String outcome) throws Exception {
-        var transport = mock(WorkspacePhysicalTransport.class);
-        var preparation = new AtomicReference<WorkspacePhysicalTransport.ExtensionPreparation>();
+    private void configurePreparation(String isolation) {
         doAnswer(call -> {
             preparation.set(call.getArgument(0));
             return null;
         }).when(transport).configureExtensionPreparation(any());
-        var bindings = mock(RuntimeBindingRepository.class);
-        var binding = mock(RuntimeBindingRecord.class);
         when(binding.getBindingId()).thenReturn("binding");
         when(binding.getState()).thenReturn(RuntimeBindingRecord.State.READY);
         boolean shared = "workspace".equals(isolation);
@@ -72,7 +72,20 @@ class ExtensionArchiveDeliveryTest {
         when(session.workspace()).thenReturn(context);
         when(session.toolProfile()).thenReturn("hosted-workspace-shell/1");
         when(sessions.requireSession("tenant", "session")).thenReturn(session);
-        var packages = mock(ExtensionPackages.class);
+        var coordinator = new ManagedRuntimeCoordinator(null, sessions, null, null, null, null, bindings, transport);
+        coordinator.configureExtensions(packages);
+    }
+
+    private CompletableFuture<Map<String, Object>> prepare() {
+        return preparation.get().prepare(binding, "session", Map.of("extensions", List.of(Map.of(
+                "extensionId", pin.extensionId(), "packageRevision", pin.packageRevision(), "packageDigest", pin.packageDigest()))))
+                .toCompletableFuture();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"session,success", "session,failure", "session,consumer-cancelled", "workspace,success"})
+    void asynchronousUploadRetainsTheFileUntilActualDeliverySettles(String isolation, String outcome) throws Exception {
+        configurePreparation(isolation);
         Path file = Files.createTempFile("extension-delivery-test-", ".archive");
         Files.write(file, new byte[] {1, 2, 3});
         var lease = new ExtensionArchives.Archive(file, () -> {
@@ -83,13 +96,14 @@ class ExtensionArchiveDeliveryTest {
             }
         });
         when(packages.resolvePin("tenant", "workspace", pin)).thenReturn(new ExtensionPackages.ResolvedPackage(descriptor, lease, Map.of()));
+        when(packages.supportsSignedDownload()).thenReturn(true);
+        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(false));
         var upload = new CompletableFuture<Map<String, Object>>();
         when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file))).thenReturn(upload);
-        var coordinator = new ManagedRuntimeCoordinator(null, sessions, null, null, null, null, bindings, transport);
-        coordinator.configureExtensions(packages);
         try {
-            var delivered = preparation.get().prepare(binding, "session", Map.of("extensions",
-                    List.of(Map.of("extensionId", pin.extensionId(), "packageRevision", pin.packageRevision(), "packageDigest", pin.packageDigest())))).toCompletableFuture();
+            var delivered = prepare();
+            verify(transport, "workspace".equals(isolation) ? org.mockito.Mockito.times(1) : never()).supportsExtensionFetch(binding);
+            verify(packages, never()).resolveExternalPin(any(), any(), any());
             assertThat(Files.exists(file)).isTrue();
             assertThat(delivered.isDone()).isFalse();
             if ("consumer-cancelled".equals(outcome)) {
@@ -108,6 +122,44 @@ class ExtensionArchiveDeliveryTest {
             upload.completeExceptionally(new IOException("test cleanup"));
             lease.close();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"success", "worker-failure", "stale-before-fetch", "stale-after-fetch"})
+    void externalFetchRequiresCurrentBindingAndNeverFallsBackToUpload(String outcome) throws Exception {
+        configurePreparation("workspace");
+        when(packages.supportsSignedDownload()).thenReturn(true);
+        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(true));
+        var signed = new ExtensionArchives.SignedDownload(URI.create("https://storage.example/archive?signature=test"), 3);
+        var resolved = new ExtensionPackages.SignedPackage(descriptor, signed, Map.of("setting", "value"));
+        when(packages.resolveExternalPin("tenant", "workspace", pin)).thenReturn(resolved);
+        var fetch = new CompletableFuture<Map<String, Object>>();
+        when(transport.fetchExtensionPackage(binding, pin.packageDigest(), signed)).thenReturn(fetch);
+        if ("stale-before-fetch".equals(outcome)) {
+            when(bindings.findById("binding")).thenReturn(null);
+        }
+        var prepared = prepare();
+        if ("stale-before-fetch".equals(outcome)) {
+            verify(transport, never()).fetchExtensionPackage(any(), any(), any());
+        } else {
+            assertThat(prepared.isDone()).isFalse();
+            if ("stale-after-fetch".equals(outcome)) {
+                when(bindings.findById("binding")).thenReturn(null);
+            }
+            if ("worker-failure".equals(outcome)) {
+                fetch.completeExceptionally(new IOException("Worker fetch outcome unknown"));
+            } else {
+                fetch.complete(Map.of("protocolVersion", 1, "packageDigest", pin.packageDigest()));
+            }
+            verify(transport).fetchExtensionPackage(binding, pin.packageDigest(), signed);
+        }
+        if ("success".equals(outcome)) {
+            assertThat(prepared.join()).containsEntry("settings", Map.of(pin.extensionId(), resolved.settings()));
+            assertThat(prepared.join().toString()).doesNotContain("signature");
+        } else {
+            assertThat(prepared.isCompletedExceptionally()).isTrue();
+        }
+        verify(transport, never()).installExtensionPackage(any(), any(), any());
     }
 
     @Test
