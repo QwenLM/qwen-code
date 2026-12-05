@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RELEASE_TAG/RELEASE_VERSION/NPM_TAG/IS_DRY_RUN/labels/*_RESULT etc. are injected by the invoking steps' env blocks in release.yml (and the chrome-extension/vscode-companion release workflows); GITHUB_OUTPUT/GITHUB_REPOSITORY/GITHUB_SERVER_URL/RUNNER_TEMP are runner-provided.
 # Fail closed like the sibling runners in this directory. Without pipefail a
 # connection-level `gh` failure inside a `gh ... | jq ...` substitution reads as
 # an empty result (jq exits 0 on empty input), which sent notify-failure down

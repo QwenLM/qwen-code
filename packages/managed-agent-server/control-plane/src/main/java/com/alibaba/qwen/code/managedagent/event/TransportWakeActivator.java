@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.event;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore.WakeFence;
@@ -169,7 +170,10 @@ public class TransportWakeActivator implements Closeable {
             // Passive, as the backstop scan loads: a wake never drives a
             // crashed Session's Runtime recovery or its foreground Turn
             // (docs/design/2026-11-19-managed-control-plane-wake.md §4.2).
-            harness.recoverForWake(tenantId, sessionId);
+            HarnessClaimWait.awaiting(() -> {
+                harness.recoverForWake(tenantId, sessionId);
+                return null;
+            });
             activated.accept(sessionId);
             return LoadOutcome.ACTIVATED;
         } catch (RuntimeException failure) {

@@ -344,7 +344,7 @@ export function registerHostedHarnessSessionRoutes(
     beginDrain: () => {
       instance?.beginDrain();
     },
-    instanceState: () => instance?.snapshot().state ?? 'ACCEPTING',
+    instanceState: () => instance?.state() ?? 'ACCEPTING',
     isDrained: () =>
       instance ? instance.snapshot().state === 'DRAINED' : sessions.size === 0,
     freeClaimSlots: () => {
@@ -356,7 +356,17 @@ export function registerHostedHarnessSessionRoutes(
       const held = new Set([...sessions.keys(), ...openings.inFlight]).size;
       return Math.max(0, Math.min(freeColdOpenSlots(), max - held));
     },
-    stopWriterRenewal: (id) => sessions.get(id)?.stores?.stopWriterRenewal(),
+    stopWriterRenewal: (id) => {
+      const session =
+        sessions.get(id) ??
+        [...sessions.entries()].find(
+          ([candidate]) => candidate.toLowerCase() === id.toLowerCase(),
+        )?.[1];
+      if (!session) return;
+      // Activation renewal calls /writers:renew too, which extends both leases.
+      session.stores?.stopWriterRenewal();
+      void session.managed.stopRenewal().catch(() => undefined);
+    },
     beginOperation: instance?.beginOperation,
     owns: (id) =>
       [...sessions.keys(), ...openings.inFlight].some(

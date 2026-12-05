@@ -2438,14 +2438,13 @@ describe('report-step stale-base hold while review-pr is in flight (#10110)', ()
     );
     expect(probeAt).toBeGreaterThan(-1);
     expect(updateAt).toBeGreaterThan(probeAt);
-    // Both probe layers, mirroring the scan gate: the rollup filter (any
-    // started review-pr check) and the runs-API fallback for lifecycle runs
-    // still parked in the delay window with no check-run yet. The probe is
+    // Both probe layers: the rollup filter and the runs/jobs API fallback
+    // for lifecycle review jobs missing from the PR rollup. The probe is
     // lifecycle-scoped by construction — a command run carries no PR-head
     // check and the runs fallback is event-scoped (af-156).
     expect(reviewAddressReportStep).toContain('<<< "${ROLLUP_R}"');
     expect(reviewAddressReportStep).toContain(
-      'actions/workflows/qwen-code-pr-review.yml',
+      'actions/workflows/qwen-triage.yml/runs?event=pull_request_target',
     );
     // The update runs only on a falsy probe — fail-open: a probe error must
     // not wedge stale-base recovery, so errors read as "no review live".
@@ -2596,44 +2595,43 @@ describe('report-step stale-base hold while review-pr is in flight (#10110)', ()
     expect(probe([])).toBe('false');
   });
 
-  it('detects a delay-parked lifecycle run through the replayed runs filter', () => {
-    const filter = reviewAddressReportStep.match(
-      /jq -r --arg pr "\$\{PR\}" --arg head "\$\{LIVE_HEAD_R\}" '([\s\S]*?)' 2> \/dev\/null \|\| echo/,
+  it('detects a live lifecycle review job in the matching PR run', () => {
+    const runsFilter = reviewAddressReportStep.match(
+      /jq -r --arg title "Qwen Triage — PR\/Issue #\$\{PR\}" '([\s\S]*?)' 2>\/dev\/null/,
     )?.[1];
-    expect(filter).toBeTruthy();
-    const probe = (runs, pr = '9729', head = 'sha-live') =>
-      execFileSync(
-        'jq',
-        ['-r', '--arg', 'pr', pr, '--arg', 'head', head, filter],
-        {
-          input: JSON.stringify({ workflow_runs: runs }),
-          encoding: 'utf8',
-        },
-      ).trim();
-    const parked = {
-      event: 'pull_request_target',
-      status: 'waiting',
-      head_sha: 'sha-live',
-      pull_requests: [],
+    const jobsFilter = reviewAddressReportStep.match(
+      /runs\/\$review_run\/jobs\?per_page=100" 2>\/dev\/null \| jq -es '([\s\S]*?)' >/,
+    )?.[1];
+    expect(runsFilter).toBeTruthy();
+    expect(jobsFilter).toBeTruthy();
+
+    const title = 'Qwen Triage — PR/Issue #9729';
+    const liveRun = { id: 1, display_title: title, status: 'in_progress' };
+    const runs = [
+      liveRun,
+      { ...liveRun, id: 2, status: 'completed' },
+      { ...liveRun, id: 3, display_title: `${title}0` },
+    ];
+    expect(
+      execFileSync('jq', ['-r', '--arg', 'title', title, runsFilter], {
+        input: JSON.stringify({ workflow_runs: runs }),
+        encoding: 'utf8',
+      }).trim(),
+    ).toBe('1');
+
+    const liveJob = {
+      name: 'PR lifecycle review / review-pr',
+      status: 'queued',
     };
-    expect(probe([parked])).toBe('true');
-    // Matches by PR number too (fork heads may not equal the fetched head).
-    expect(
-      probe([
-        { ...parked, head_sha: 'other', pull_requests: [{ number: 9729 }] },
-      ]),
-    ).toBe('true');
-    // Completed runs, non-lifecycle events, and unrelated runs do not
-    // hold. The command-event exclusion is a DELIBERATE scope, not coverage
-    // (af-155): the hold does not see command runs, and the design doc must
-    // say so instead of claiming a trigger-independent probe.
-    expect(probe([{ ...parked, status: 'completed' }])).toBe('false');
-    expect(probe([{ ...parked, event: 'issue_comment' }])).toBe('false');
-    expect(
-      probe([{ ...parked, head_sha: 'other', pull_requests: [{ number: 1 }] }]),
-    ).toBe('false');
-    // An empty fetched head must not wildcard-match every run.
-    expect(probe([{ ...parked, head_sha: '' }], '9729', '')).toBe('false');
+    const completedJob = { ...liveJob, status: 'completed' };
+    const unrelatedJob = { ...liveJob, name: 'verify' };
+    const probeJobs = (...pages) =>
+      spawnSync('jq', ['-es', jobsFilter], {
+        input: pages.map((jobs) => JSON.stringify({ jobs })).join('\n'),
+        encoding: 'utf8',
+      }).status;
+    expect(probeJobs([completedJob, unrelatedJob], [liveJob])).toBe(0);
+    expect(probeJobs([completedJob, unrelatedJob])).toBe(1);
   });
 
   it('documents the hold in the design doc', () => {
