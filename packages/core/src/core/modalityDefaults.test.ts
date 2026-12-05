@@ -308,6 +308,7 @@ describe('defaultModalities', () => {
       ['gemma4:e4b (Ollama)', IMAGE, 'gemma4:e4b'],
       ['gemma4:e2b (Ollama)', IMAGE, 'gemma4:e2b'],
       ['gemma4:e4b quantized (Ollama)', IMAGE, 'gemma4:e4b-it-q4_K_M'],
+      ['gemma4:e4b behind an auth prefix', IMAGE, 'ollama:gemma4:e4b'],
     ]);
 
     casesFor('returns text-only for', [
