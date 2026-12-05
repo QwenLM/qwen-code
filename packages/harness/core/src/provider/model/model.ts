@@ -99,6 +99,12 @@ export interface Model {
     readonly maxOutputTokens?: number;
   };
   /**
+   * Wire key the Chat Completions transport puts the output budget under.
+   * Declared by custom providers (`models[].maxTokensField`); absent when the
+   * source leaves the choice to the transport's model-family rule.
+   */
+  readonly maxTokensField?: 'max_tokens' | 'max_completion_tokens';
+  /**
    * Provider/catalog-pinned default inference parameters, used when the user
    * has not explicitly picked an effort level or context window. Absent when
    * the source exposes no defaults.
