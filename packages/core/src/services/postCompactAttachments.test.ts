@@ -2,6 +2,8 @@ import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { Content } from '@google/genai';
 import { extractRecentFilePaths } from './postCompactAttachments.js';
+import { MockTool } from '../test-utils/mock-tool.js';
+import type { ToolRegistry } from '../tools/tool-registry.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { detectTurnInterruption } from '../core/turn-interruption.js';
 import { getStartupContextLength } from '../core/environmentContext.js';
@@ -281,6 +283,54 @@ describe('extractRecentFilePaths', () => {
       expect(extractRecentFilePaths(history, 5)).toEqual([]);
     },
   );
+
+  it('restores a nameless tool_call when one visible file tool accepts it', () => {
+    const reader = new MockTool({
+      name: 'read_file',
+      params: {
+        type: 'object',
+        properties: { file_path: { type: 'string' } },
+        required: ['file_path'],
+        additionalProperties: false,
+      },
+    });
+    const registry = {
+      getTool: (name: string) => (name === reader.name ? reader : undefined),
+      getAllToolNames: () => [reader.name],
+      isDeferredAndHidden: () => false,
+    } as unknown as ToolRegistry;
+    const history: Content[] = [
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'outer-call',
+              name: ToolNames.TOOL_CALL,
+              args: { file_path: '/nameless.ts' },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'outer-call',
+              name: ToolNames.TOOL_CALL,
+              response: { output: 'done' },
+            },
+          },
+        ],
+      },
+    ];
+
+    expect(extractRecentFilePaths(history, 5)).toEqual([]);
+    expect(extractRecentFilePaths(history, 5, registry)).toEqual([
+      '/nameless.ts',
+    ]);
+  });
 });
 
 import {

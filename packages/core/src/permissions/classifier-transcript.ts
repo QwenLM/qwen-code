@@ -33,6 +33,7 @@
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
 import type { Content, Part } from '@google/genai';
 import type { ToolRegistry } from '../tools/tool-registry.js';
+import { projectVisibleDirectToolCall } from '../tools/tool-call.js';
 import {
   canonicalToolName,
   resolveBuiltinToolName,
@@ -366,6 +367,9 @@ function projectFunctionArgs(
   const normalizedName =
     resolveBuiltinToolName(name.trim()) ?? name.trim().toLowerCase();
   if (canonicalToolName(normalizedName) === ToolNames.TOOL_CALL) {
+    if (!Object.hasOwn(rawArgs, 'name')) {
+      return projectVisibleDirectToolCall(toolRegistry, rawArgs) ?? {};
+    }
     const rawTargetName = rawArgs['name'];
     if (typeof rawTargetName !== 'string') return {};
 

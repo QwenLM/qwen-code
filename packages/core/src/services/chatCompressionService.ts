@@ -1790,6 +1790,7 @@ export class ChatCompressionService {
           summary,
           {
             workspaceRoot: config.getTargetDir(),
+            toolRegistry: config.getToolRegistry(),
             transcriptHint,
             signal,
             // A payload-overflow compaction (#10380) exists because the
