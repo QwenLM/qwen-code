@@ -496,7 +496,8 @@ try {
       return matches;
     });
     assert(current.restorePages.some((page) => page.length > 0));
-    assert.equal(restored.length, current.receipt ? 1 : 0);
+    // Load and transcript reads can independently fetch the same journal page.
+    assert.equal(restored.length > 0, Boolean(current.receipt));
     for (const transaction of restored) {
       assert.equal(
         transaction.journalRevision,
