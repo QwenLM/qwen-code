@@ -12,10 +12,9 @@ Instead, prepare the Runtime before an unsubmitted Workspace Turn loads its Harn
 
 ## Execution order
 
-1. Keep optional Session-create warm-up asynchronous; it may start preparation early.
-2. Before an unsubmitted, non-cancelling Workspace Turn loads the Harness, start or join the Broker's existing warm operation and wait for completion.
-3. Once warm completion and its `environment.ready` publication have finished, load the Harness Session. This still checks that the daemon Workspace is active; Broker warm completion alone does not prove daemon activation.
-4. Submit the original Turn through the existing admission and journal fences.
+1. Before an unsubmitted, non-cancelling Workspace Turn loads the Harness, start or join the Broker's existing warm operation and wait for completion.
+2. Once warm completion and its `environment.ready` publication have finished, load the Harness Session. This still checks that the daemon Workspace is active; Broker warm completion alone does not prove daemon activation.
+3. Submit the original Turn through the existing admission and journal fences.
 
 The production dispatcher already uses virtual threads. A bounded future wait does not occupy a fixed dispatch worker pool, and the existing independent scheduler continues renewing the Turn lease.
 

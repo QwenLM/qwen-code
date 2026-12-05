@@ -78,17 +78,20 @@ describe('SystemMessage — prompt_cancelled marker', () => {
     expect(container.textContent).toContain(message);
   });
   it.each([
-    ['zh-CN', 10999, '你在 11s 后取消了请求'],
-    ['zh-CN', 999, '你在 1s 后取消了请求'],
-    ['zh-CN', 0, '你在 0s 后取消了请求'],
-    ['zh-CN', 7069, '你在 8s 后取消了请求'],
-    ['zh-CN', 59999, '你在 1m 0s 后取消了请求'],
-    ['zh-CN', 60000, '你在 1m 0s 后取消了请求'],
-    ['zh-CN', 60001, '你在 1m 1s 后取消了请求'],
-    ['zh-CN', 397000, '你在 6m 37s 后取消了请求'],
+    ['zh-CN', 10999, '你在 11秒 后取消了请求'],
+    ['zh-CN', 999, '你在 1秒 后取消了请求'],
+    ['zh-CN', 0, '你在 0秒 后取消了请求'],
+    ['zh-CN', 7069, '你在 8秒 后取消了请求'],
+    ['zh-CN', 59999, '你在 1分 后取消了请求'],
+    ['zh-CN', 60000, '你在 1分 后取消了请求'],
+    ['zh-CN', 60001, '你在 1分1秒 后取消了请求'],
+    ['zh-CN', 397000, '你在 6分37秒 后取消了请求'],
+    ['zh-CN', 3723000, '你在 1小时2分3秒 后取消了请求'],
     ['en', 10999, 'You cancelled this request after 11s'],
     ['en', 999, 'You cancelled this request after 1s'],
+    ['en', 60000, 'You cancelled this request after 1m'],
     ['en', 397000, 'You cancelled this request after 6m 37s'],
+    ['en', 3723000, 'You cancelled this request after 1h 2m 3s'],
   ] as const)('renders elapsed duration in %s', (language, elapsedMs, text) => {
     const container = render(
       <SystemMessage

@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import {
   QWEN_DIR,
+  getProjectKey,
   isSubpath,
   realpathNearestExisting,
   resolvePath,
@@ -99,9 +100,33 @@ export function getWorkspaceProjectMemoryRoot(
   return path.join(
     memoryBaseDir,
     'projects',
+    getProjectKey(projectRoot),
+    AUTO_MEMORY_DIRNAME,
+  );
+}
+
+/**
+ * Pre-injective memory root, keyed by `sanitizeCwd` alone. Read source only, so
+ * memories written before `getProjectKey` are not orphaned.
+ *
+ * The legacy key is lossy, so this directory may be shared by sibling projects
+ * (`过山车` and `热气球` both land here) and records no owner. Readers must
+ * treat it as a source of topic files to import, never as this project's
+ * index: its generated `MEMORY.md` may list another project's memories.
+ */
+export function getLegacyWorkspaceProjectMemoryRoot(
+  projectRoot: string,
+  memoryBaseDir: string,
+): string | null {
+  const legacy = path.join(
+    memoryBaseDir,
+    'projects',
     sanitizeCwd(path.resolve(projectRoot)),
     AUTO_MEMORY_DIRNAME,
   );
+  return legacy === getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir)
+    ? null
+    : legacy;
 }
 
 export function getAutoMemoryRoot(

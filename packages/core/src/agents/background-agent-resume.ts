@@ -46,7 +46,10 @@ import {
   formatStopHookBlockingCapWarning,
 } from '../hooks/stopHookCap.js';
 import { toModelVisibleSubagentResult } from './subagent-result.js';
-import { runWithAgentContext } from './runtime/agent-context.js';
+import {
+  runWithAgentContext,
+  runWithAgentLaunchPromptId,
+} from './runtime/agent-context.js';
 import {
   createApprovalModeOverride,
   stampBackgroundPromptPolicy,
@@ -1490,10 +1493,15 @@ export class BackgroundAgentResumeService {
         const body = () =>
           runBody(turnContextState, turnAbortController, fireStartHook);
         const framedRunBody = () =>
-          runWithAgentContext(
-            meta.agentId,
-            body,
-            normalizeResumedAgentDepth(meta.depth),
+          runWithAgentLaunchPromptId(
+            meta.parentSessionId,
+            meta.rootPromptId,
+            () =>
+              runWithAgentContext(
+                meta.agentId,
+                body,
+                normalizeResumedAgentDepth(meta.depth),
+              ),
           );
         const invocationRunBody = () =>
           runWithInvocationContext(undefined, framedRunBody);

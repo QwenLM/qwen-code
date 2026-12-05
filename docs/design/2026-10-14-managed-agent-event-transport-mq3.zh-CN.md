@@ -31,7 +31,7 @@ MQ2 列出的每一行都是对着单个应用跑的：H2 数据库，Harness �
 - **拓扑。** 每个节点都加入共享的唤醒 bootstrap 组，订阅唯一的 bootstrap lite topic；也都加入共享的 owner 组，订阅自己 Harness 写入的每个 Session 的 lite topic。监听器在完成 SQL 检查与认领之后返回（客户端随即确认），加载则排进一个小线程池。
 - **生产者。** 两条线都异步发送，并捕获一切失败。唯一的重试是客户端自带的（总共三次尝试，请求超时三秒）；没有应用层重试，也没有故障期缓冲。journal 的交接在提交线程上执行；公开事件的交接把批次复制进一个 1024 批的队列，同样在提交线程上。
 - **启动。** 能力探针、发送探针、owner 消费者和 bootstrap 订阅都需要可达的 broker；任何一项失败都会让 Spring 上下文启动失败。
-- **时钟。** 唤醒判断与 journal writer 租约读数据库时钟。Turn 调度租约与各 relay 账本的租约用 JVM 时钟打时间戳。
+- **时钟。** 唤醒判断与 journal writer 租约读数据库时钟。Turn 调度租约与各 relay 账本的租约用 JVM 时钟打时间戳。Turn 调度租约此后已改用数据库时间（[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md)）。
 - **围栏。** 唤醒不携带 epoch。在每个唤醒都要过的检查（Session 存在、workspace 与 journal 一致、序号已提交、Session 与 journal 未终结）之后，过期唤醒只会被活着的 writer 或认领水位拒绝。
 
 ## 设计：门禁
@@ -66,7 +66,7 @@ MQ2 列出的每一行都是对着单个应用跑的：H2 数据库，Harness �
 3. **启动依赖 broker。** broker 不可用时重启的节点在能力探针上拒绝启动，而报错开头讲的是 LITE group 与 topic 的要求，端点配置项只在最后才提到；回退的办法是开关。长时故障行断言了这次拒绝，修好之后要反过来改。（§8：「传输消费者空转」只对已经在运行的节点成立。）
 4. **认领从不回滚。** 认领之后崩溃会烧掉这条通知。对于符合条件的已提交唤醒，原来源账本兜底已由 [Hosted SQL 扫描](2026-10-18-hosted-wake-recovery.zh-CN.md)取代；历史 MQ3 门禁不证明新扫描在开启 MQ 时的验收。
 5. **没有 epoch 围栏。** 过期唤醒被活 writer 或水位拒绝；落在空闲 Session 上且序号更高时会加载它——无害，因为唤醒泵只执行 journal 里已有的内容。
-6. **Turn 调度租约用的是 JVM 时钟。** 时钟快出超过一个调度租约时长的节点会把活着的占有读成已过期并接管 Turn；本机一次节点快 10 分钟的运行中，它接管了一个活着的 Turn，每次尝试都撞上持有 Harness 的 writer 租约，重试耗尽后把这个 Turn 判为失败。这不在 transport 范围内——时钟偏差行让 Turn 不经过偏差节点——之所以记在这里，是因为 §8 声称所有租约都沿用本仓的租约惯例。
+6. **Turn 调度租约用的是 JVM 时钟。** 时钟快出超过一个调度租约时长的节点会把活着的占有读成已过期并接管 Turn；本机一次节点快 10 分钟的运行中，它接管了一个活着的 Turn，每次尝试都撞上持有 Harness 的 writer 租约，重试耗尽后把这个 Turn 判为失败。这不在 transport 范围内——时钟偏差行让 Turn 不经过偏差节点——之所以记在这里，是因为 §8 声称所有租约都沿用本仓的租约惯例。此后已在 [2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md) 中修复。
 7. **Harness 停在模型调用处的 Turn 不会被接管。** journal 生产者崩溃行的各次运行中，Turn 在另一个节点上被判为失败（`managed_runtime_recovery_blocked`，原因 `model_start`）：这是 Harness 根据 journal 做出的拒绝，transport 不参与。该行只断言 Turn 被推进到终态且只一次。
 
 ## 范围边界
