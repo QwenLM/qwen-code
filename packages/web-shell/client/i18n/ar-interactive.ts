@@ -2696,7 +2696,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'skilldesc.extensionCreator': 'إنشاء امتدادات Qwen Code واختبارها وتخصيصها',
   'skilldesc.goalDraft': 'تحويل نية غير محددة إلى هدف /goal قابل للتحقق',
   'skilldesc.loop': 'تشغيل موجه وفق جدول أو استيقاظ ذاتي الوتيرة',
-  'skilldesc.newApp': 'سير عمل لبناء تطبيق جديد من الصفر',
   'skilldesc.qcHelper': 'الإجابة عن أسئلة حول استخدام Qwen Code',
   'skilldesc.review':
     'مراجعة الشيفرة المعدّلة بحثًا عن الأخطاء والأمان والجودة',

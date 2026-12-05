@@ -784,6 +784,46 @@ describe('Hosted Harness work poll', () => {
     expect(self.loads).toHaveLength(0);
   });
 
+  it('lists the claims whose load it started and polls again at once after a reply that also carries requests', async () => {
+    const placementOnly = {
+      ...claim,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      load: null,
+    };
+    const request = {
+      requestId: 'request-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [claim, placementOnly] } }
+        : poll === 2
+          ? {
+              status: 200,
+              body: { claims: [claim, placementOnly], requests: [request] },
+            }
+          : undefined,
+    );
+    const self = await harness();
+    start(java.url, self.dispatch, () => 3, { pauseMs: 5_000 });
+
+    // A paced third poll would come only after the five-second pause.
+    await vi.waitFor(() => expect(java.polls).toHaveLength(3));
+    expect(java.polls[0]!.body['startedClaims']).toEqual([]);
+    for (const poll of java.polls.slice(1))
+      expect(poll.body['startedClaims']).toEqual([
+        { tenantId: 'tenant-a', sessionId: SESSION_ID, placementEpoch: 2 },
+      ]);
+    expect(self.loads).toHaveLength(1);
+    await vi.waitFor(() => expect(self.calls).toHaveLength(1));
+  });
+
   it('stops writer renewal of a Session it received a request for once polls stall', async () => {
     const request = {
       requestId: 'request-1',

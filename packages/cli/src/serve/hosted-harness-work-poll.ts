@@ -194,8 +194,10 @@ export function startHostedHarnessWorkPoll(options: {
   // claim is therefore new only when the last such reply did not carry it; a
   // load that failed is never retried, and lapses unless it is abandoned. An
   // empty reply may be a deadline that passed while a reservation was being
-  // committed, so it proves nothing about the reservations still live.
-  let offered = new Set<string>();
+  // committed, so it proves nothing about the reservations still live. Each
+  // one here with a load had its load started, so polls list those claims
+  // and the control plane does not answer at once for them.
+  let offered = new Map<string, WorkClaim>();
   const loading = new Map<
     string,
     { readonly sessionId: string; readonly local: Promise<boolean> }
@@ -461,6 +463,13 @@ export function startHostedHarnessWorkPoll(options: {
           preparationSlots,
           waitMillis: WAIT_MILLIS,
           capabilities: document,
+          startedClaims: [...offered.values()]
+            .filter((claim) => claim.load !== null)
+            .map(({ tenantId, sessionId, placementEpoch }) => ({
+              tenantId,
+              sessionId,
+              placementEpoch,
+            })),
         }),
         signal: AbortSignal.any([
           stopping.signal,
@@ -536,11 +545,11 @@ export function startHostedHarnessWorkPoll(options: {
       stalled = false;
       retryMs = pauseMs;
       options.health?.record('ok', { polled: true });
-      const keys = new Set<string>();
+      const keys = new Map<string, WorkClaim>();
       let fresh = 0;
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
-        keys.add(key);
+        keys.set(key, claim);
         if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
@@ -559,10 +568,16 @@ export function startHostedHarnessWorkPoll(options: {
       awaitingCreate = outcome.claims.some((claim) => claim.load === null);
       // Re-offers seen without a slot stay unloaded, so they stay new.
       if (freeSlots > 0) offered = keys;
-      // A pending reservation with a load is answered at once on every poll,
-      // so pace the polls instead of spinning on it until its load acquires
-      // the writer. A placement-only one does not end a poll by itself.
-      if (fresh === 0 && outcome.claims.some((claim) => claim.load !== null))
+      // A reply with nothing but re-offers was answered at once for them: a
+      // control plane that predates startedClaims does so until the load
+      // acquires the writer, and any does for a claim seen without a slot.
+      // Pace the polls instead of spinning on them. A placement-only re-offer
+      // does not end a poll by itself.
+      if (
+        fresh === 0 &&
+        outcome.requests.length === 0 &&
+        outcome.claims.some((claim) => claim.load !== null)
+      )
         await pause(pauseMs);
     }
   };

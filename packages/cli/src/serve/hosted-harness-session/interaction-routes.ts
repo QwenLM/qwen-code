@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { resolveManagedSubagentApprovalMode } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import {
   type ManagedSessionLifecycleAuthority,
   ManagedSessionStoreHttpError,
@@ -38,6 +39,10 @@ import {
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import {
+  refreshHostedSkillGrants,
+  resolveSubagentPolicyMaxApprovalMode,
+} from '../hosted-skill-grants.js';
 import {
   parseHostedApprovalSelection,
   readHostedTurnApprovalSelection,
@@ -200,6 +205,7 @@ export function childAgentsOf(session: HostedSession) {
         model: string,
         route: PublicChildModelRoute,
         extensionAgent?: PublicChildExtensionAgent,
+        extensionApprovalMode?: string,
       ) => {
         const selection = parseHostedApprovalSelection(
           await session.stores!.approvalSelection(),
@@ -222,12 +228,41 @@ export function childAgentsOf(session: HostedSession) {
           session.managed,
           promptId,
         );
+        const parentMode =
+          selection.mode === 'auto' ? ('default' as const) : selection.mode;
+        if (
+          extensionAgent &&
+          extensionApprovalMode &&
+          !session.skillGrantAuthorization &&
+          resolveManagedSubagentApprovalMode(
+            parentMode,
+            extensionApprovalMode,
+            'yolo',
+          ) !== 'default'
+        ) {
+          try {
+            await refreshHostedSkillGrants(session);
+          } catch {
+            // Fail closed to the default ceiling; server admission admits stricter snapshots.
+          }
+        }
+        const effectiveApprovalMode =
+          extensionAgent && extensionApprovalMode
+            ? resolveManagedSubagentApprovalMode(
+                parentMode,
+                extensionApprovalMode,
+                resolveSubagentPolicyMaxApprovalMode(
+                  extensionAgent.pin,
+                  extensionAgent.agentName,
+                  session.skillGrantAuthorization,
+                ),
+              )
+            : parentMode;
         return {
           version: extensionAgent ? (2 as const) : (1 as const),
           ...(extensionAgent ? { extensionAgent } : {}),
           sourcePromptId: promptId,
-          approvalMode:
-            selection.mode === 'auto' ? ('default' as const) : selection.mode,
+          approvalMode: effectiveApprovalMode,
           approvalRevision: selection.revision,
           modelId: model,
           modelRevision: modelSelection?.revision ?? 0,

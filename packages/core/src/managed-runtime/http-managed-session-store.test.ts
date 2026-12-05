@@ -770,6 +770,7 @@ describe('HTTP Managed Session store', () => {
         writerGeneration: 1,
         pins,
         includeMcpTrust: true,
+        includeSubagents: true,
       });
 
       responseFactory = () => jsonResponse(null);
