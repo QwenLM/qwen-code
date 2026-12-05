@@ -12,6 +12,7 @@ import {
   getHookExecutionOwner,
   runWithHookExecutionOwner,
 } from '../../hooks/hook-execution-context.js';
+import { MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH } from '../../hooks/types.js';
 
 import {
   afterEach,
@@ -46,6 +47,7 @@ import {
   MessageBusType,
   type HookExecutionRequest,
 } from '../../confirmation-bus/types.js';
+import { TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE } from '../../core/tool-hook-context.js';
 import {
   getToolCallFingerprint,
   normalizeModelToolCallIds,
@@ -60,6 +62,7 @@ import {
 import {
   ContextState,
   AgentHeadless,
+  deliverSubagentStartContext,
   templateString,
 } from './agent-headless.js';
 import {
@@ -406,6 +409,49 @@ describe('subagent.ts', () => {
     it('should return undefined for missing keys', () => {
       const context = new ContextState();
       expect(context.get('missing')).toBeUndefined();
+    });
+  });
+
+  describe('deliverSubagentStartContext', () => {
+    it('should write the same context to hook_context and after the task prompt', () => {
+      const context = new ContextState();
+      context.set('task_prompt', 'Original task');
+      deliverSubagentStartContext(context, 'Extra context');
+      expect(context.get('hook_context')).toBe('Extra context');
+      expect(context.get('task_prompt')).toBe('Original task\n\nExtra context');
+    });
+
+    it('should store the context on its own when there is no task prompt', () => {
+      const context = new ContextState();
+      deliverSubagentStartContext(context, 'Extra context');
+      expect(context.get('hook_context')).toBe('Extra context');
+      expect(context.get('task_prompt')).toBe('Extra context');
+    });
+
+    it('should write nothing when there is no context', () => {
+      const context = new ContextState();
+      context.set('task_prompt', 'Original task');
+      deliverSubagentStartContext(context, undefined);
+      deliverSubagentStartContext(context, '');
+      expect(context.get('hook_context')).toBeUndefined();
+      expect(context.get('task_prompt')).toBe('Original task');
+    });
+
+    it('should bound both copies to the same truncated value', () => {
+      const cut =
+        MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH -
+        TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE.length;
+      // The cut would land between the halves of the emoji.
+      const longContext = 'x'.repeat(cut - 1) + '😀' + 'y'.repeat(200);
+      const bounded = 'x'.repeat(cut - 1) + TOOL_HOOK_CONTEXT_TRUNCATION_NOTICE;
+      const context = new ContextState();
+      context.set('task_prompt', 'Original task');
+      deliverSubagentStartContext(context, longContext);
+      expect(context.get('hook_context')).toBe(bounded);
+      expect(context.get('task_prompt')).toBe(`Original task\n\n${bounded}`);
+      expect(bounded).toHaveLength(
+        MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH - 1,
+      );
     });
   });
 
