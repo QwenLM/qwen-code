@@ -8,6 +8,10 @@ import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/ty
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
+  formatCompressionDiagnostic,
+  maskApiKeyForDisplay,
+} from './session-display-formatting.js';
+import {
   createTranscriptHookLifecycleUpdate,
   createAgentRecordTranscriptUpdate,
   createTranscriptExecutionLifecycleUpdate,
@@ -368,7 +372,10 @@ import {
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
-import { isAutoEditApproved } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
+import {
+  getToolApprovalMode,
+  isAutoEditApproved,
+} from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
@@ -791,13 +798,6 @@ async function finalizeToolCallPreparations(
       `Failed to discard tool preparations for ${streamName}; continuing stream: ${message}`,
     );
   }
-}
-
-function maskApiKeyForDisplay(apiKey: string | undefined): string {
-  const trimmed = apiKey?.trim() ?? '';
-  if (trimmed.length === 0) return '(not set)';
-  if (trimmed.length <= 6) return '***';
-  return `${trimmed.slice(0, 3)}...${trimmed.slice(-4)}`;
 }
 
 type AutoCompressionSendResult =
@@ -1226,29 +1226,6 @@ function managedOutcomeUnknownError(error: Error): RequestError {
     -32603,
     cause ? `${error.message} (${cause})` : error.message,
     { errorKind: MANAGED_RUNTIME_OUTCOME_UNKNOWN },
-  );
-}
-
-/** The notice shown when compaction ran before a model request. */
-function formatCompressionDiagnostic(
-  info: ChatCompressionInfo,
-  model: string,
-): string {
-  const reasonClause =
-    info.triggerReason === 'image_overflow'
-      ? `accumulated enough tool screenshots to trigger compaction for ${model}`
-      : `approached the input token limit for ${model}`;
-  const warningSuffix = info.warning ? `\n⚠️ ${info.warning}` : '';
-  // Estimated counts (#9309) get a '~' prefix so the notice doesn't read as an
-  // API-reported figure on a different scale than a later banner.
-  const formatCount = (count?: number, isEstimated?: boolean) =>
-    count === undefined ? 'unknown' : isEstimated ? `~${count}` : String(count);
-  return (
-    `IMPORTANT: This conversation ${reasonClause}. ` +
-    `A compressed context will be sent for future messages (compressed from: ` +
-    `${formatCount(info.originalTokenCount, info.originalTokenCountIsEstimated)} to ` +
-    `${formatCount(info.newTokenCount, info.newTokenCountIsEstimated)} tokens).` +
-    warningSuffix
   );
 }
 
@@ -18656,8 +18633,9 @@ export class Session implements SessionContext {
           } = flowResult;
 
           // ---- L5: ApprovalMode overrides ----
-          approvalMode = this.config.getApprovalMode();
-          const isPlanMode = approvalMode === ApprovalMode.PLAN;
+          approvalMode = getToolApprovalMode(this.config, policyToolName);
+          const isPlanMode =
+            this.config.getApprovalMode() === ApprovalMode.PLAN;
           const isPlanShellCall =
             isPlanMode &&
             (policyToolName === ToolNames.SHELL ||
@@ -18743,7 +18721,9 @@ export class Session implements SessionContext {
             );
           }
           const planShellRequiresConfirmation =
-            planShellDecision.classification === 'unknown';
+            planShellDecision.classification === 'unknown' &&
+            approvalMode !== ApprovalMode.YOLO &&
+            approvalMode !== ApprovalMode.AUTO;
 
           // Explicit allow (user rule matched, or tool's L3 default is 'allow')
           // is authoritative for ordinary calls. In AUTO, protected
@@ -18943,6 +18923,22 @@ export class Session implements SessionContext {
             );
             if ('cancelled' in classified) return classified.cancelled;
             const { outcome, denialState } = classified;
+            if (isPlanShellCall) {
+              const stale = await validatePlanModeShellContext({
+                config: this.config,
+                decision: planShellDecision,
+                requestArgs: args,
+                invocationParams: invocation.params as Record<string, unknown>,
+                signal: activeToolAbortSignal,
+              });
+              if (stale) {
+                return earlyErrorResponse(new Error(stale), toolName, {
+                  status: 'error',
+                  errorType: ToolErrorType.EXECUTION_DENIED,
+                  executionStatus: 'not_started',
+                });
+              }
+            }
             switch (outcome.kind) {
               case 'approved': {
                 const automaticApproval = await confirmAutomaticReviewOnAllow(
@@ -19177,7 +19173,7 @@ export class Session implements SessionContext {
                 messageBus,
                 policyToolName,
                 args,
-                String(approvalMode),
+                String(this.config.getApprovalMode()),
                 undefined,
                 activeToolAbortSignal,
                 hookOwner,
@@ -19509,6 +19505,7 @@ export class Session implements SessionContext {
             if (
               !requiresUserInteraction &&
               !pmForcedAsk &&
+              !planShellRequiresConfirmation &&
               isAutoEditApproved(approvalMode, confirmationDetails)
             ) {
               // Auto-approve, skip requestPermission.
@@ -19917,7 +19914,7 @@ export class Session implements SessionContext {
             if (startEmissionCancellation) return startEmissionCancellation;
           }
 
-          const permissionMode = String(approvalMode);
+          const permissionMode = String(this.config.getApprovalMode());
           const toolInvocationGuard = this.config.getToolInvocationGuard?.();
           if (toolInvocationGuard) {
             const invocationContext = getInvocationContext();
@@ -21012,7 +21009,7 @@ export class Session implements SessionContext {
                 args,
                 error.message,
                 isInterrupt,
-                String(approvalMode),
+                String(this.config.getApprovalMode()),
                 activeToolAbortSignal,
                 callId,
                 elapsedExecutionMs(),
