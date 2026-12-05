@@ -20,6 +20,12 @@ import { tildeifyPath } from '../utils/paths.js';
 import { ToolErrorType } from './tool-error.js';
 import * as glob from 'glob';
 import type { Path as GlobResultPath } from 'glob';
+import { PermissionManager } from '../permissions/permission-manager.js';
+import { createMemoryScopedAgentConfig } from '../memory/memory-scoped-agent-config.js';
+import {
+  clearAutoMemoryRootCache,
+  getAutoMemoryRoot,
+} from '../memory/paths.js';
 
 vi.mock('glob', { spy: true });
 
@@ -970,6 +976,139 @@ describe('GlobTool', () => {
         .build({ pattern: '*', path: '~/outside-workspace' })
         .getDefaultPermission();
       expect(permission).toBe('ask');
+    });
+  });
+
+  describe('Read deny rules over search results', () => {
+    /** An initialized PermissionManager denying `rules` within the temp root. */
+    const denyPm = (rules: string[]) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => rules,
+        getProjectRoot: () => tempRootDir,
+        getCwd: () => tempRootDir,
+      });
+      pm.initialize();
+      return pm;
+    };
+
+    it('omits a file denied by a path-scoped Read rule', async () => {
+      const result = await run(
+        { pattern: '*.sortme' },
+        toolWith({
+          getPermissionManager: () => denyPm([`Read(./older.sortme)`]),
+        }),
+      );
+
+      expect(result.llmContent).toContain('Found 1 file(s)');
+      expect(result.llmContent).toContain('newer.sortme');
+      expect(result.llmContent).not.toContain('older.sortme');
+      expect(result.llmContent).toContain('1 file omitted by permission rules');
+      expect(result.returnDisplay).toContain(
+        '1 file omitted by permission rules',
+      );
+      expect(result.resultFilePaths).toEqual([
+        path.join(tempRootDir, 'newer.sortme'),
+      ]);
+      expect(result.collectedFilePaths).toEqual([
+        path.join(tempRootDir, 'newer.sortme'),
+      ]);
+    });
+
+    it('omits every file under a denied directory rule', async () => {
+      const result = await run(
+        { pattern: 'sub/**' },
+        toolWith({
+          getPermissionManager: () => denyPm(['Read(./sub/**)']),
+        }),
+      );
+
+      expect(result.llmContent).toContain(
+        'No permitted files found matching pattern',
+      );
+      expect(result.llmContent).not.toContain('fileC');
+      expect(result.llmContent).not.toContain('fileD');
+      expect(result.llmContent).toContain(
+        '3 files omitted by permission rules',
+      );
+      expect(result.returnDisplay).toContain(
+        '3 files omitted by permission rules',
+      );
+    });
+
+    it('preserves the narrowing hint when the collected matches are all denied', async () => {
+      const stream = mockGlobStreamResults('denied-', 1002);
+      const result = await run(
+        { pattern: '*.streamlimit' },
+        toolWith({
+          getPermissionManager: () => denyPm(['Read(./*.streamlimit)']),
+        }),
+      );
+
+      expect(stream.getYielded()).toBe(1001);
+      expect(stream.destroy).toHaveBeenCalled();
+      expect(result.llmContent).toContain('No permitted files found');
+      expect(result.llmContent).toContain('1000 matching files');
+      expect(result.llmContent).toContain('Narrow the pattern or path');
+      expect(result.returnDisplay).toContain('truncated');
+      expect(result.llmContent).toContain(
+        '1000 files omitted by permission rules',
+      );
+      expect(result.resultFilePaths ?? []).toEqual([]);
+      expect(result.collectedFilePaths ?? []).toEqual([]);
+    });
+
+    it('reports the scanned count separately from permitted results', async () => {
+      mockGlobStreamResults('denied-', 1002);
+      const denied = path.join(tempRootDir, 'denied-1.streamlimit');
+      const result = await run(
+        { pattern: '*.streamlimit' },
+        toolWith({
+          getPermissionManager: () => denyPm(['Read(./denied-1.streamlimit)']),
+        }),
+      );
+
+      expect(result.llmContent).toContain('Found at least 999 file(s)');
+      expect(result.llmContent).toContain(
+        'Results truncated after scanning 1000 matching files',
+      );
+      expect(result.llmContent).toContain('1 file omitted by permission rules');
+      expect(result.collectedFilePaths).toHaveLength(999);
+      expect(result.collectedFilePaths).not.toContain(denied);
+    });
+
+    it('restricts memory-scoped glob results to memory paths', async () => {
+      vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '1');
+      clearAutoMemoryRootCache();
+      try {
+        const memoryRoot = getAutoMemoryRoot(tempRootDir);
+        const allowedPath = path.join(memoryRoot, 'allowed.memoryscope');
+        const deniedPath = path.join(tempRootDir, 'outside.memoryscope');
+        await fs.mkdir(memoryRoot, { recursive: true });
+        await fs.writeFile(allowedPath, 'allowed');
+        await fs.writeFile(deniedPath, 'denied');
+        const scopedConfig = createMemoryScopedAgentConfig(
+          mockConfig,
+          tempRootDir,
+          { restrictReadsToMemoryPaths: true },
+        );
+
+        const result = await run(
+          { pattern: '**/*.memoryscope' },
+          new GlobTool(scopedConfig),
+        );
+
+        expect(result.llmContent).toContain(allowedPath);
+        expect(result.llmContent).not.toContain(deniedPath);
+        expect(result.llmContent).toContain(
+          '1 file omitted by permission rules',
+        );
+        expect(result.resultFilePaths).toEqual([allowedPath]);
+      } finally {
+        vi.unstubAllEnvs();
+        clearAutoMemoryRootCache();
+      }
     });
   });
 });

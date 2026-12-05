@@ -1043,6 +1043,17 @@ export class PermissionManager {
     return this.eagerToolAllowList !== null;
   }
 
+  hasDenyRules(toolName?: string): boolean {
+    const matches = (rule: PermissionRule) =>
+      !rule.invalid &&
+      (toolName === undefined ||
+        toolMatchesRuleToolName(rule.toolName, toolName));
+    return (
+      this.sessionRules.deny.some(matches) ||
+      this.persistentRules.deny.some(matches)
+    );
+  }
+
   /**
    * Find the first deny rule that matches the given context.
    * Returns the raw rule string if found, or undefined if no deny rule matches.
