@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n';
 import { isRtlLanguage } from '../../i18n-language';
+import type { WebShellLanguage } from '../../i18n-language';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   formatOverloadDiagnosticsText,
@@ -15,7 +16,31 @@ import {
 } from './daemon-overload-copy';
 import type { DaemonStatusReport } from '../../daemon-react-sdk';
 
+// Per-locale unit tokens for the sustainSuffix attribution guard: the samples
+// value must sit next to the samples unit and the seconds value next to the
+// seconds unit. Digit order is not the invariant — a correct duration-first
+// rephrasing reverses digit order while keeping attribution.
+const SUSTAIN_UNITS: Record<
+  WebShellLanguage,
+  { samples: string; seconds: string }
+> = {
+  en: { samples: 'ticks', seconds: 's' },
+  'zh-CN': { samples: '次采样', seconds: '秒' },
+  'zh-TW': { samples: '次採樣', seconds: '秒' },
+  ru: { samples: 'замера', seconds: 'с' },
+  ar: { samples: 'قياسات', seconds: 'ث' },
+};
+
+const escapeRe = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 describe('daemon-overload-copy', () => {
+  it('sustain unit fixture covers every shipped language', () => {
+    expect(Object.keys(SUSTAIN_UNITS).sort()).toEqual(
+      [...WEB_SHELL_LANGUAGES].sort(),
+    );
+  });
+
   it.each(WEB_SHELL_LANGUAGES)(
     'provides complete localized copy for %s (every string field and reason)',
     (language) => {
@@ -60,22 +85,39 @@ describe('daemon-overload-copy', () => {
           arg,
         );
       }
-      for (const arg of ['4', '8']) {
-        expect(sust, `${language}.sustainSuffix keeps ${arg}`).toContain(arg);
-      }
       // Retention alone cannot catch a locale that swaps the two values while
-      // keeping the labels (rendering 8 ticks / ~4 s). Pin the rendered order
-      // to the English suffix — the same source-of-truth pattern as the cutoff
-      // token. Both retention loops guarantee the digits exist, so the
-      // indexOf comparison cannot degenerate on a missing digit.
-      const enSust = enCopy.sustainSuffix(4, 8);
-      for (const arg of ['4', '8']) {
-        expect(enSust, `en.sustainSuffix keeps ${arg}`).toContain(arg);
+      // keeping the labels, nor one that swaps the units under in-order digits
+      // ("4 seconds / ~8 samples"), nor one that hardcodes the fed values. Feed
+      // two pairs and pin each value to its own unit per locale: attribution,
+      // not digit order, is the invariant, so a correct duration-first
+      // rephrasing still passes.
+      const units = SUSTAIN_UNITS[language];
+      for (const [samples, seconds] of [
+        [4, 8],
+        [7, 13],
+      ]) {
+        const rendered = copy.sustainSuffix(samples, seconds);
+        for (const value of [samples, seconds]) {
+          expect(
+            rendered,
+            `${language}.sustainSuffix keeps ${value}`,
+          ).toContain(String(value));
+        }
+        // The lookbehind keeps a prefixed digit (17 for 7) from satisfying
+        // both retention and adjacency.
+        expect(
+          new RegExp(`(?<![0-9])${samples}\\s*${escapeRe(units.samples)}`).test(
+            rendered,
+          ),
+          `${language}.sustainSuffix binds ${samples} to the samples unit`,
+        ).toBe(true);
+        expect(
+          new RegExp(`(?<![0-9])${seconds}\\s*${escapeRe(units.seconds)}`).test(
+            rendered,
+          ),
+          `${language}.sustainSuffix binds ${seconds} to the seconds unit`,
+        ).toBe(true);
       }
-      expect(
-        sust.indexOf('4') < sust.indexOf('8'),
-        `${language}.sustainSuffix renders samples before seconds as English does`,
-      ).toBe(enSust.indexOf('4') < enSust.indexOf('8'));
       if (language !== 'en') {
         expect(trig).not.toBe(enCopy.triggerRecover(loadTrigger, loadRecover));
         expect(sust).not.toBe(enCopy.sustainSuffix(4, 8));
@@ -93,12 +135,10 @@ describe('daemon-overload-copy', () => {
         // isolate, not that the isolate spans exactly the fragment: isolating
         // a wider LTR run is equally correct bidi treatment, and an exact-span
         // pin would red it. An unisolated fragment matches no span at all.
-        const isolated = (text: string, fragment: string): boolean => {
-          const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          return new RegExp(`${LRI}[^${PDI}]*${escaped}[^${PDI}]*${PDI}`).test(
-            text,
-          );
-        };
+        const isolated = (text: string, fragment: string): boolean =>
+          new RegExp(
+            `${LRI}[^${PDI}]*${escapeRe(fragment)}[^${PDI}]*${PDI}`,
+          ).test(text);
         for (const arg of [loadTrigger, loadRecover]) {
           expect(
             isolated(trig, arg),

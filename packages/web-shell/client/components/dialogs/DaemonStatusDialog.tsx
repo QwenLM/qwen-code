@@ -1848,8 +1848,8 @@ function DaemonStatusDialogInner({
           {/* Same arbitrated source as the badge and the overload card: a
               stale summary must not leave this table showing its older
               hotspots when a newer full report exists (or the summary
-              errored), and a cached full must not shadow a fresher summary
-              poll (#19110 A1). */}
+              errored without being strictly newer), and a cached full must
+              not shadow a fresher summary poll (#19110 A1). */}
           {!showOverloadCard &&
             (overloadReport.runtime.metrics?.slowRoutes?.length ?? 0) > 0 && (
               <Card title={overloadCopy.slowRoutesTitle}>
