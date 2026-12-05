@@ -214,6 +214,25 @@ describe.skipIf(process.platform === 'win32')(
       expect(await scope()).toMatchObject({ full: false, shellcheck: false });
     });
 
+    it('does not stage the shell lane for the vendored Gradle wrapper', async () => {
+      // The lane excludes the stock Gradle wrapper so it stays byte-identical
+      // to the vendor's; a wrapper-only change must not pay for a
+      // whole-repository ShellCheck that never reads the file.
+      put('packages/mobile-shell/gradlew', '#!/bin/sh\necho hi\n');
+      commit();
+      expect(await scope()).toMatchObject({ full: false, shellcheck: false });
+    });
+
+    it('does not stage the shell lane for a dotted-directory extensionless path', async () => {
+      // The lane's anchored candidate regex rejects a path with a dot that
+      // lacks a .sh/.zsh/.bash suffix (e.g. `tools/v1.0/tool`), so the
+      // scope helper must not stage the lane for it either — the unanchored
+      // mirror and the basename-based extensionless arm both used to.
+      put('tools/v1.0/tool', '#!/bin/sh\necho hi\n');
+      commit();
+      expect(await scope()).toMatchObject({ full: false, shellcheck: false });
+    });
+
     it('rechecks unchanged entry scripts when a sourced helper changes or is deleted', async () => {
       put('entry.sh', '#!/bin/sh\n. ./helper\n');
       put('helper', 'value=old\n');
@@ -559,14 +578,14 @@ describe.skipIf(process.platform === 'win32')(
             '--check-sourced',
             '--enable=all',
             '--exclude=SC2002,SC2129,SC2310',
-            '--severity=style',
+            '--severity=warning',
             '--format=gcc',
             '--color=never',
             'entry.sh',
           ],
         },
       ]);
-      expect(result.stdout).toContain('warning: diagnostic');
+      expect(result.stdout).toContain('note: diagnostic');
     });
 
     it('spreads the shell lane across one shellcheck invocation per script', () => {
@@ -585,7 +604,15 @@ describe.skipIf(process.platform === 'win32')(
       expect(targets).toEqual(['a.sh', 'b.sh', 'c.sh']);
       // Every child's diagnostic must survive the per-child capture and the
       // cat: a folded capture keeps this case green while losing N-1 of them.
-      expect(result.stdout.match(/warning: diagnostic/g) ?? []).toHaveLength(3);
+      expect(result.stdout.match(/note: diagnostic/g) ?? []).toHaveLength(3);
+    });
+
+    it('fails the shell lane after reporting a finding', () => {
+      put('entry.sh', '#!/bin/sh\necho hi\n');
+      commit();
+      const result = run(['shellcheck'], 'shellcheck');
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toContain('note: diagnostic');
     });
 
     it('pins the parallel xargs flag in the shellcheck lane', () => {
