@@ -78,6 +78,7 @@ import {
   extractToolFilePaths,
   getOptInToolNotFoundMessage,
   isToolCallConcurrencySafe,
+  QUEUED_TOOL_CANCELLATION_MESSAGE,
   TOOL_DISCARDED_FOR_USER_MESSAGE,
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   USER_MESSAGE_INTERRUPT_ABORT_REASON,
@@ -921,6 +922,57 @@ function autoApprovePendingTools(
 }
 
 describe('CoreToolScheduler', () => {
+  it('uses the shared cancellation message both before and after queueing', async () => {
+    const blocked = deferred();
+    const execute = vi.fn(async () => {
+      await blocked.promise;
+      return textResult('done');
+    });
+    const tool = new MockTool({
+      name: 'blocking_tool',
+      execute,
+      getDefaultPermission: async () => 'allow',
+    });
+    const { scheduler } = schedulerWithCallbacks(
+      makeSchedulerConfig(makeToolRegistry(tool), {
+        getApprovalMode: () => ApprovalMode.YOLO,
+      }),
+    );
+    const active = scheduleBatch(
+      scheduler,
+      toolRequest('active', tool.name, {}, 'prompt'),
+    );
+    try {
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+      for (const alreadyAborted of [true, false]) {
+        const controller = new AbortController();
+        if (alreadyAborted) controller.abort();
+        let settled = false;
+        const queued = scheduler
+          .schedule(
+            toolRequest('queued', tool.name, {}, 'prompt'),
+            controller.signal,
+          )
+          .finally(() => {
+            settled = true;
+          });
+        queued.catch(() => {});
+        if (!alreadyAborted) {
+          await Promise.resolve();
+          expect(settled).toBe(false);
+          controller.abort();
+        }
+        await expect(queued).rejects.toThrow(
+          new Error(QUEUED_TOOL_CANCELLATION_MESSAGE),
+        );
+      }
+    } finally {
+      blocked.resolve();
+      await active;
+    }
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it.each(['success', 'sync_error', 'async_error'])(
     'observes actual execution boundary and settled status (%s)',
     async (mode) => {

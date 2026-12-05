@@ -38,6 +38,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { ToolCallStatus } from '../types.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { QUEUED_TOOL_CANCELLATION_MESSAGE } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
   DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
@@ -683,7 +684,7 @@ describe('useReactToolScheduler', () => {
           new Promise<void>((_resolve, reject) => {
             signal.addEventListener(
               'abort',
-              () => reject(new Error('Tool call cancelled while in queue.')),
+              () => reject(new Error(QUEUED_TOOL_CANCELLATION_MESSAGE)),
               { once: true },
             );
           }),
@@ -772,7 +773,7 @@ describe('useReactToolScheduler', () => {
     });
     const scheduleSpy = vi
       .spyOn(CoreToolScheduler.prototype, 'schedule')
-      .mockRejectedValueOnce(new Error('Tool call cancelled while in queue.'));
+      .mockRejectedValueOnce(new Error(QUEUED_TOOL_CANCELLATION_MESSAGE));
     const { result } = renderScheduler();
     // Two requests in one batch pin the arity of the completion: every
     // queued callId must be completed exactly once.
@@ -968,11 +969,7 @@ describe('useReactToolScheduler', () => {
   });
 
   it('classifies the queue rejections real Core produces as cancellations', async () => {
-    // Contract pin for the cancellation classifier. Every other test here
-    // stubs `schedule()` with its own copy of Core's queue-rejection text, so
-    // all of them stay green if Core rewords that string and the hook's
-    // `error.message === …` comparison silently stops matching — which would
-    // send a user's Esc back down the error path (#11148). This one makes the
+    // Exercise the cancellation classifier without stubbing schedule. Make the
     // real scheduler busy by parking a batch on a tool that never settles, so
     // both reject sites in `CoreToolScheduler.schedule` are reached through
     // public behaviour: one for a signal already aborted at schedule time,
@@ -1167,7 +1164,7 @@ describe('useReactToolScheduler', () => {
     });
     const scheduleSpy = vi
       .spyOn(CoreToolScheduler.prototype, 'schedule')
-      .mockRejectedValueOnce(new Error('Tool call cancelled while in queue.'));
+      .mockRejectedValueOnce(new Error(QUEUED_TOOL_CANCELLATION_MESSAGE));
     // The caller's completion callback rejects while releasing the batch.
     onComplete.mockRejectedValue(new Error('cleanup failed'));
 
