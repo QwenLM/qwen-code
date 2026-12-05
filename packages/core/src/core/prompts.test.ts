@@ -22,13 +22,13 @@ import {
 // pin it against the resolver here so the prompt and the per-turn reminder
 // cannot drift apart.
 import { getMainSessionBaseSystemPrompt } from './client.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   BUILT_IN_OUTPUT_STYLES,
   getBuiltInOutputStyle,
   type OutputStyleDefinition,
 } from './output-styles.js';
 import { InputFormat } from '../output/types.js';
-import { isGitRepository } from '../utils/gitUtils.js';
 import { ToolNames } from '../tools/tool-names.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -49,9 +49,6 @@ vi.mock('../tools/shell', () => ({
 }));
 vi.mock('../tools/write-file', () => ({
   WriteFileTool: { Name: 'write_file' },
-}));
-vi.mock('../utils/gitUtils', () => ({
-  isGitRepository: vi.fn(),
 }));
 vi.mock('node:fs');
 
@@ -124,13 +121,14 @@ function mockOnlyFile(file: string, text: string) {
 
 const makeConfig = (opts: {
   customPrompt?: string;
+  model?: string;
   style?: OutputStyleDefinition;
   codeModeOnly?: boolean;
   interactive: boolean;
   acp: boolean;
 }) => ({
   getSystemPrompt: () => opts.customPrompt,
-  getModel: () => 'test-model',
+  getModel: () => opts.model ?? 'test-model',
   getOutputStyle: () => opts.style,
   getCodeModeOnly: () => opts.codeModeOnly ?? false,
   getExperimentalZedIntegration: () => opts.acp,
@@ -160,6 +158,54 @@ describe('Core System Prompt (prompts.ts)', () => {
 
   it('should return the base prompt when no userMemory is provided', () => {
     expectBasePrompt(unsandboxed(), '# Executing actions with care');
+  });
+
+  it.each([
+    ['interactive', 'qwen4-max'],
+    ['headless', 'qwen4-max'],
+    ['acp', 'Qwen4-Max'],
+  ] as const)(
+    'adds plain-language guidance for Qwen4 Max in %s mode',
+    (mode, model) => {
+      const prompt = getMainSessionBaseSystemPrompt(
+        makeConfig({
+          model,
+          interactive: mode === 'interactive',
+          acp: mode === 'acp',
+        }),
+      );
+
+      expect(prompt).toContain('Use plain, literal language');
+      expect(prompt).toContain('only when the user asks for them');
+    },
+  );
+
+  it.each(['qwen4-flash', 'qwen4-max-preview', 'gpt-4'])(
+    'omits Qwen4 Max style guidance for %s',
+    (model) => {
+      const config = makeConfig({ model, interactive: true, acp: false });
+      expect(getMainSessionBaseSystemPrompt(config)).not.toContain(
+        'Use plain, literal language',
+      );
+    },
+  );
+
+  it('omits plain-language guidance from standalone core prompts', () => {
+    expect(unsandboxed({ model: 'qwen4-max' })).not.toContain(
+      'Use plain, literal language',
+    );
+  });
+
+  it('respects a custom system prompt for Qwen4 Max', () => {
+    vi.stubEnv('QWEN_SYSTEM_MD', '1');
+    mockAnyFile();
+
+    const config = makeConfig({
+      model: 'qwen4-max',
+      interactive: true,
+      acp: false,
+    });
+    expect(getMainSessionBaseSystemPrompt(config)).toBe(CUSTOM);
   });
 
   it('keeps the merged verification and faithful-reporting rules', () => {
@@ -240,7 +286,7 @@ describe('Core System Prompt (prompts.ts)', () => {
     [
       'headless',
       'a non-interactive CLI agent',
-      'Never ask the user a question',
+      'no reply can be received after your response',
     ],
     [
       'acp',
@@ -258,7 +304,6 @@ describe('Core System Prompt (prompts.ts)', () => {
   );
 
   it('does not tell headless runs to wait for user input', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
     const prompt = unsandboxed({ mode: 'headless' });
     expectText(
       prompt,
@@ -285,7 +330,10 @@ describe('Core System Prompt (prompts.ts)', () => {
   ] as const)(
     'keeps %s headless examples free of follow-up questions',
     (_name, model, codeMode) => {
-      vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', undefined);
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        _name === 'general' ? 'general' : undefined,
+      );
       const prompt = corePrompt({ model, mode: 'headless', codeMode });
       const responses = [
         ...prompt.matchAll(
@@ -302,12 +350,9 @@ describe('Core System Prompt (prompts.ts)', () => {
   );
 
   it('instructs the model to preserve unrelated existing work', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
     expectText(unsandboxed(), [
       'Treat existing or unexpected changes as user-owned',
       'Do not modify, stage, commit, or revert unrelated changes',
-      'Stage only paths that belong to the requested change',
-      'Do not use broad staging commands such as `git add -A` when unrelated changes are present',
     ]);
   });
 
@@ -498,24 +543,6 @@ describe('Core System Prompt (prompts.ts)', () => {
       ['# Outside of Sandbox'],
       ['# Sandbox', '# macOS Seatbelt'],
     );
-    expect(prompt).toMatchSnapshot();
-  });
-
-  it('should include git instructions when in a git repo', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
-    const prompt = unsandboxed();
-    expect(prompt).toContain('# Git Repository');
-    expect(prompt).toContain('## Git as Source of Truth');
-    expect(prompt).toContain('`git log` / `git blame` are authoritative');
-    expect(prompt).toMatchSnapshot();
-  });
-
-  it('should not include git instructions when not in a git repo', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    const prompt = unsandboxed();
-    expect(prompt).not.toContain('# Git Repository');
-    expect(prompt).not.toContain('Git as Source of Truth');
-    expect(prompt).not.toMatch(/\bgit (?:log|blame|status|diff|show|add)\b/);
     expect(prompt).toMatchSnapshot();
   });
 
@@ -1028,6 +1055,24 @@ describe('main-session style: reminder decision matches prompt section', () => {
     );
   });
 
+  it.each(['direct', 'code_mode', 'repl'] as const)(
+    'leaves evaluator-specific guidance to the tool declaration (%s)',
+    (mode) => {
+      const session = mode === 'repl' ? new CodeModeSession() : undefined;
+      const config = {
+        ...makeConfig({
+          interactive: true,
+          acp: false,
+          codeModeOnly: mode !== 'direct',
+        }),
+        getCodeModeSession: () => session,
+      };
+      const prompt = getMainSessionBaseSystemPrompt(config);
+      expect(prompt).not.toContain('text(rows.length);');
+      expect(prompt).not.toContain('Reuse data across calls');
+    },
+  );
+
   it('forwards the todo_write setting to the base prompt', () => {
     const config = { ...headlessConfig(), isTodoWriteEnabled: () => true };
     expect(getMainSessionBaseSystemPrompt(config)).toContain('todo_write');
@@ -1178,9 +1223,8 @@ describe('Model-specific tool call formats', () => {
     vi.stubEnv('SANDBOX', undefined);
   });
 
-  /** The prompt for `model` outside a git repo. */
+  /** The prompt for `model`. */
   function modelPrompt(model?: string, memory?: string) {
-    vi.mocked(isGitRepository).mockReturnValue(false);
     return getCoreSystemPrompt(memory, model);
   }
 
@@ -1195,7 +1239,11 @@ describe('Model-specific tool call formats', () => {
     ['gemma4', 'gemma-4'],
   ])(
     'reads the write target before establishing absence in the %s tool-call example',
-    (_style, model) => {
+    (style, model) => {
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        style === 'generic' ? 'general' : undefined,
+      );
       const prompt = modelPrompt(model);
       const exampleStart = prompt.indexOf('user: Write tests for someFile.ts');
       const exampleEnd = prompt.indexOf('</example>', exampleStart);
@@ -1249,7 +1297,8 @@ describe('Model-specific tool call formats', () => {
     expect(prompt).toMatchSnapshot();
   });
 
-  it('should use bracket format for generic models', () => {
+  it('should use bracket format for an explicit general override', () => {
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
     const prompt = modelPrompt('gpt-4');
     // Bracket-style calls, and neither the XML nor the JSON style.
     expectText(
@@ -1260,16 +1309,23 @@ describe('Model-specific tool call formats', () => {
     expect(prompt).toMatchSnapshot();
   });
 
-  it('should use bracket format when no model is specified', () => {
-    const prompt = modelPrompt();
-    // Bracket-style calls by default, and neither the XML nor the JSON style.
-    expectText(
-      prompt,
-      [BRACKET_CALL, 'because it must run in the background]'],
-      [XML_CALL, JSON_CALL],
-    );
-    expect(prompt).toMatchSnapshot();
-  });
+  it.each([undefined, 'gpt-4'])(
+    'omits automatic examples for the general model %s',
+    (model) => {
+      vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', undefined);
+      const prompt = modelPrompt(model);
+      expectText(
+        prompt,
+        [
+          '# Executing actions with care',
+          'If confirmation is needed and the current interaction mode cannot receive it, stop and report the blocker.',
+          'Prior approval applies only within its original scope.',
+          'Protect existing user work',
+        ],
+        ['# Examples', BRACKET_CALL, XML_CALL, JSON_CALL],
+      );
+    },
+  );
 
   it('should preserve model-specific formats with user memory', () => {
     const prompt = modelPrompt(
@@ -1321,7 +1377,7 @@ describe('Model-specific tool call formats', () => {
 describe('resident tool gating (#12032)', () => {
   beforeEach(() => {
     resetPromptEnv('QWEN_CODE_TOOL_CALL_STYLE', 'SANDBOX');
-    vi.mocked(isGitRepository).mockReturnValue(false);
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
   });
 
   const promptFor = (declaredTools?: ReadonlySet<string>) =>
@@ -1382,6 +1438,10 @@ describe('resident tool gating (#12032)', () => {
   it.each(['gpt-4', 'qwen3-coder', 'qwen3-vl', 'gemma4'])(
     'omits the examples heading when no %s example tools are declared',
     (model) => {
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        model === 'gpt-4' ? 'general' : undefined,
+      );
       const declaredTools = new Set([ToolNames.ASK_USER_QUESTION]);
       expectText(
         corePrompt({ model, declaredTools }),
@@ -1597,6 +1657,10 @@ describe('resident tool gating (#12032)', () => {
       // config-independent version of the invariant above, and the check that
       // would have caught the example notations going ungated.
       for (const model of ['gpt-4', 'qwen3-coder', 'qwen3-vl', 'gemma4']) {
+        vi.stubEnv(
+          'QWEN_CODE_TOOL_CALL_STYLE',
+          model === 'gpt-4' ? 'general' : undefined,
+        );
         for (const tool of everyTool) {
           // `ask_user_question` is exempt from `tools.eager`, so it is declared
           // in practice, and the interaction-mode bullet naming it also carries
@@ -1666,7 +1730,6 @@ describe('resident tool gating (#12032)', () => {
 describe('CodeModeOnly tool guidance', () => {
   beforeEach(() => {
     resetPromptEnv('QWEN_CODE_TOOL_CALL_STYLE', 'SANDBOX');
-    vi.mocked(isGitRepository).mockReturnValue(false);
   });
 
   const codeModePrompt = (model = 'gpt-4') =>
@@ -1677,8 +1740,8 @@ describe('CodeModeOnly tool guidance', () => {
       codeModePrompt(),
       [
         'as `tools.<jsName>(args)`',
-        "use the top-level 'tool_search' when available",
-        'Read its returned schema and JavaScript name',
+        'filter `ALL_TOOLS`',
+        'matching signature with `text()`',
         'To read files use `tools.read_file`',
       ],
       ["To read files use 'read_file'"],
@@ -1751,6 +1814,7 @@ describe('CodeModeOnly tool guidance', () => {
   });
 
   it('keeps direct calls and parallelism in Direct mode', () => {
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
     expectText(
       getCoreSystemPrompt(undefined, 'gpt-4'),
       [
@@ -1934,31 +1998,6 @@ describe('resolvePathFromEnv helper function', () => {
         resolved(false, null),
       );
     });
-  });
-});
-
-describe('New Applications workflow deferred to skill', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.stubEnv('SANDBOX', undefined);
-  });
-
-  it('system prompt does not contain the full New Applications workflow', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    expectText(
-      getCoreSystemPrompt(),
-      [],
-      [
-        'Autonomously implement and deliver a visually appealing',
-        'Websites (Frontend):',
-        'npx create-react-app',
-      ],
-    );
-  });
-
-  it('system prompt references the new-app skill', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    expectText(getCoreSystemPrompt(), ['new-app', '## New Applications']);
   });
 });
 

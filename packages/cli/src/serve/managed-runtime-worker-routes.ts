@@ -6,7 +6,10 @@
 
 import { MANAGED_TOOL_RESULT_ROUTES } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import { OWNED_MANAGED_RUNTIME_ROUTES } from './managed-runtime-attestation-contract.js';
-import { MANAGED_CONTEXT_WORKER_ROUTES } from './managed-context-worker.js';
+import {
+  CONFINED_CONTEXT_WORKER_ROUTES,
+  MANAGED_CONTEXT_WORKER_ROUTES,
+} from './managed-context-worker.js';
 import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
 import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-tool-v4-routes.js';
 import {
@@ -20,8 +23,13 @@ import {
   MANAGED_CSI_DRAIN_ROUTE,
   MANAGED_CSI_ACK_ROUTE,
 } from './managed-csi-worker.js';
-import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
+import {
+  MANAGED_OBSERVATION_PULL_ROUTE,
+  MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+  MANAGED_SHELL_PUBLISHER_ROUTE,
+} from './managed-shell-publisher.js';
 import { PUBLICATION_INSTALL_ROUTE } from './remote-shell-result-publication.js';
+import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
 import {
   isMeasuredWorkspaceCapability,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
@@ -32,6 +40,7 @@ import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
 export interface ManagedRuntimeWorkerRouteInput {
   readonly bootVersion: 1 | 2;
   readonly capabilityDigest: string;
+  readonly confinementQualified?: boolean;
   readonly managedExtensions: boolean;
   readonly csi: boolean;
   readonly sshRoute?: { readonly method: string; readonly path: string };
@@ -56,9 +65,21 @@ export interface ManagedRuntimeWorkerRoutePlan {
  * same publisher-mode derivation, so a route cannot be mounted without being
  * gated. See docs/design/2026-11-10-managed-runtime-route-single-source.md.
  */
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
+
 export function resolveManagedRuntimeWorkerRoutePlan(
   input: ManagedRuntimeWorkerRouteInput,
 ): ManagedRuntimeWorkerRoutePlan {
+  if (input.capabilityDigest === PRIVATE_ROOT_CAPABILITY_DIGEST) {
+    return {
+      routes: input.confinementQualified
+        ? CONFINED_CONTEXT_WORKER_ROUTES
+        : CONFINED_CONTEXT_WORKER_ROUTES.slice(0, 1),
+      toolV4: false,
+      toolResult: false,
+      publicationInstall: false,
+    };
+  }
   const terminalControlRoutes =
     input.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST
       ? [MANAGED_TERMINAL_WORKER_ROUTE]
@@ -78,7 +99,8 @@ export function resolveManagedRuntimeWorkerRoutePlan(
   const mode = resolveManagedShellPublisherMode({
     capabilityDigest: input.capabilityDigest,
     managedExtensions: input.managedExtensions,
-    capturePublisher: input.capturePublisher || input.publication,
+    capturePublisher:
+      input.capturePublisher || (input.publication && !input.managedExtensions),
     remotePublishers: input.remotePublishers,
   });
   const toolV4 = isMeasuredWorkspaceCapability(input.capabilityDigest);
@@ -103,8 +125,18 @@ export function resolveManagedRuntimeWorkerRoutePlan(
           ]
         : []),
       ...(mode.publisher ? MANAGED_TOOL_RESULT_ROUTES : []),
+      // The main listener serves the same publication channels as the
+      // dedicated publication listener (#15685's shared-channel contract);
+      // the gate must admit what the mount registers.
+      ...(input.publication ? EXTERNAL_PUBLICATION_ROUTES : []),
       ...(input.sshRoute ? [input.sshRoute] : []),
-      ...(input.remotePublishers ? [MANAGED_SHELL_PUBLISHER_ROUTE] : []),
+      ...(input.remotePublishers
+        ? [
+            MANAGED_SHELL_PUBLISHER_ROUTE,
+            MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+            MANAGED_OBSERVATION_PULL_ROUTE,
+          ]
+        : []),
       ...(mode.installRoute ? [PUBLICATION_INSTALL_ROUTE] : []),
     ],
     toolV4,

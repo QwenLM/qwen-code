@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +16,7 @@ const {
   channelState,
   statusState,
   useChannelsMock,
+  useConnectionMock,
   useStatusReportMock,
   workspaceState,
 } = vi.hoisted(() => ({
@@ -76,6 +77,7 @@ const {
     },
   },
   useChannelsMock: vi.fn(),
+  useConnectionMock: vi.fn(),
   useStatusReportMock: vi.fn(),
   statusState: {
     current: {
@@ -112,6 +114,7 @@ const {
 }));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: useConnectionMock,
   useChannels: (options: unknown) => {
     useChannelsMock(options);
     return channelState.current;
@@ -146,7 +149,7 @@ function channel(
 
 async function renderPage(
   language: 'en' | 'zh-CN' = 'en',
-  props: { clientId?: string; sessionWorkspaceCwd?: string } = {},
+  props: ComponentProps<typeof ChannelsManagerPage> = {},
 ) {
   await act(async () => {
     root.render(
@@ -229,6 +232,7 @@ beforeEach(() => {
   channelState.current.loading = false;
   channelState.current.error = undefined;
   useChannelsMock.mockReset();
+  useConnectionMock.mockReset().mockReturnValue({});
   useStatusReportMock.mockReset();
   statusState.current = {
     report: undefined,
@@ -278,6 +282,58 @@ describe('ChannelsManagerPage', () => {
     ],
   };
 
+  it.each([
+    {
+      language: 'en' as const,
+      name: 'Generic Webhook',
+      title: 'Configure Generic Webhook',
+      methodTitle: 'Choose a Generic Webhook connection',
+      url: 'Webhook URL',
+    },
+    {
+      language: 'zh-CN' as const,
+      name: '通用 Webhook',
+      title: '配置通用 Webhook',
+      methodTitle: '选择通用 Webhook的连接方式',
+      url: 'Webhook 地址',
+    },
+  ])(
+    'opens a standalone generic endpoint editor in $language',
+    async (copy) => {
+      channelState.current.catalog.push({
+        ...webhookType,
+        type: 'generic-webhook',
+        displayName: 'Generic Webhook',
+      });
+      channelState.current.channels = {
+        receiver: channel('receiver', 'generic-webhook', 'connected'),
+      };
+      await renderPage(copy.language);
+      const platform = container.querySelector<HTMLButtonElement>(
+        '[data-testid="channel-platform-generic-webhook"]',
+      )!;
+      expect(platform.textContent).toContain(copy.name);
+      expect(platform.querySelector('[aria-hidden="true"]')?.textContent).toBe(
+        'WH',
+      );
+      expect(platform.getAttribute('aria-label')).toBe(copy.title);
+      expect(
+        container.querySelector('[data-slot="card"]')?.textContent,
+      ).toContain(copy.name);
+      await act(async () => platform.click());
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.textContent).toContain(copy.title);
+      expect(inputByLabel(copy.url)).not.toBeNull();
+      expect(
+        Array.from(
+          document.querySelectorAll('h2'),
+          (heading) => heading.textContent,
+        ),
+      ).not.toContain(copy.methodTitle);
+    },
+  );
+
   it('groups DingTalk methods and opens an outbound editor without receive policies', async () => {
     channelState.current.catalog.push(webhookType);
     await renderPage();
@@ -308,6 +364,44 @@ describe('ChannelsManagerPage', () => {
     expect(
       document.querySelector('[role="dialog"]')?.textContent,
     ).not.toContain('Conversation management');
+  });
+
+  it('offers only the selected method under its platform', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage('en', {
+      channelSetupTypes: ['dingtalk-webhook', 'telegram', 'unknown'],
+    });
+
+    const platforms = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid^="channel-platform-"]',
+    );
+    expect(platforms).toHaveLength(1);
+    expect(platforms[0].getAttribute('aria-label')).toBe('Configure DingTalk');
+    await act(async () => platforms[0].click());
+    expect(inputByLabel('Webhook URL')).not.toBeNull();
+    expect(inputByLabel('Client ID (AppKey)')).toBeNull();
+  });
+
+  it('removes unavailable methods from an open chooser when the host changes the filter', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const platform = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => platform.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Application bot',
+    );
+
+    await renderPage('en', { channelSetupTypes: ['dingtalk-webhook'] });
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Webhook (send only)');
+    expect(dialog.textContent).not.toContain('Application bot');
+
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('describes outbound readiness without claiming remote credential validation', async () => {
@@ -830,10 +924,12 @@ describe('ChannelsManagerPage', () => {
         ],
       },
     };
-    await renderPage('en', {
+    useConnectionMock.mockReturnValue({
       clientId: 'tab-a',
-      sessionWorkspaceCwd: '/workspace/main',
+      sessionId: 'session-a',
+      workspaceCwd: '/workspace/main',
     });
+    await renderPage();
 
     expect(useChannelsMock).toHaveBeenLastCalledWith({
       autoLoad: true,
@@ -859,6 +955,22 @@ describe('ChannelsManagerPage', () => {
       autoLoad: true,
       enabled: true,
       workspaceCwd: '/workspace/secondary',
+      clientId: undefined,
+    });
+  });
+
+  it('withholds the QR client id when the session has ended in the selected workspace', async () => {
+    useConnectionMock.mockReturnValue({
+      clientId: 'tab-a',
+      sessionId: undefined,
+      workspaceCwd: '/workspace/demo',
+    });
+    await renderPage();
+
+    expect(useChannelsMock).toHaveBeenLastCalledWith({
+      autoLoad: true,
+      enabled: true,
+      workspaceCwd: '/workspace/demo',
       clientId: undefined,
     });
   });
@@ -964,7 +1076,7 @@ describe('ChannelsManagerPage', () => {
     });
   });
 
-  it('opens an existing Channel for editing', async () => {
+  it('keeps the full editor for existing connections when setup is hidden', async () => {
     channelState.current.channels.ding = {
       ...channelState.current.channels.ding,
       config: {
@@ -986,7 +1098,8 @@ describe('ChannelsManagerPage', () => {
         },
       ],
     });
-    await renderPage();
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('#channel-platforms')).toBeNull();
 
     const edit = Array.from(container.querySelectorAll('button')).find(
       (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
@@ -996,6 +1109,7 @@ describe('ChannelsManagerPage', () => {
     });
 
     expect(document.body.textContent).toContain('Edit DingTalk');
+    expect(inputByLabel('Client ID (AppKey)')?.value).toBe('stored-id');
     const name = Array.from(document.querySelectorAll('input')).find(
       (input) => input.value === 'DingTalk Bot',
     );
@@ -1335,5 +1449,61 @@ describe('ChannelsManagerPage', () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Workspace"]')
         ?.disabled,
     ).toBe(true);
+  });
+
+  it('selects initialWorkspaceCwd and switches when navigationRequest advances', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/demo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/other',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelsManagerPage
+            onClose={vi.fn()}
+            initialWorkspaceCwd="/workspace/other"
+            navigationRequest={1}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(useChannelsMock).toHaveBeenLastCalledWith({
+      autoLoad: true,
+      enabled: true,
+      workspaceCwd: '/workspace/other',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelsManagerPage
+            onClose={vi.fn()}
+            initialWorkspaceCwd="/workspace/demo"
+            navigationRequest={2}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(useChannelsMock).toHaveBeenLastCalledWith({
+      autoLoad: true,
+      enabled: true,
+      workspaceCwd: '/workspace/demo',
+    });
   });
 });

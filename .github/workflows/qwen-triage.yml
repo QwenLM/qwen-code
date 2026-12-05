@@ -1,10 +1,24 @@
 name: 'Qwen Triage'
+# Pin the target PR/issue number into the run's display_title so
+# qwen-verify-cancel-on-close.yml can attribute runs to their exact PR even
+# after GitHub clears or redirects `pull_requests` upon merge/close.
+run-name: 'Qwen Triage — PR/Issue #${{ github.event.pull_request.number || github.event.issue.number || inputs.number }}'
 
 on:
   issues:
     types: ['opened', 'edited', 'reopened']
+  # The Actions event policy allows pull_request_target on this file. Route
+  # other PR automations as reusable workflows so they receive GitHub's event
+  # payload and use workflow definitions from the same trusted commit.
   pull_request_target:
-    types: ['opened', 'ready_for_review']
+    types:
+      - 'opened'
+      - 'synchronize'
+      - 'reopened'
+      - 'ready_for_review'
+      - 'edited'
+      - 'review_requested'
+      - 'closed'
   issue_comment:
     types: ['created']
   workflow_dispatch:
@@ -29,9 +43,98 @@ permissions:
   pull-requests: 'write'
 
 jobs:
+  approval-gate:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
+    permissions:
+      contents: 'read'
+      pull-requests: 'read'
+      statuses: 'write'
+    uses: './.github/workflows/approval-gate.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+
+  assign-pr-owner:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
+    permissions:
+      contents: 'read'
+      issues: 'read'
+      pull-requests: 'write'
+    uses: './.github/workflows/assign-pr-owner.yml'
+
+  pr-self-report-label:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      contains(fromJSON('["opened","edited","reopened","synchronize"]'), github.event.action)
+    permissions:
+      contents: 'read'
+      issues: 'write'
+      pull-requests: 'write'
+    uses: './.github/workflows/pr-self-report-label.yml'
+
+  pr-force-push-reminder:
+    if: "github.event_name == 'pull_request_target' && github.event.action == 'synchronize'"
+    permissions:
+      contents: 'read'
+      issues: 'write'
+      pull-requests: 'write'
+    uses: './.github/workflows/pr-force-push-reminder.yml'
+
+  pr-lifecycle-review:
+    name: 'PR lifecycle review'
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      (contains(fromJSON('["opened","synchronize","reopened","ready_for_review","closed"]'), github.event.action) ||
+       (github.event.action == 'review_requested' &&
+        github.event.requested_reviewer.login == (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot')))
+    # A push replaces the pending review without interrupting the active one.
+    # A close cancels it. Requested reviews get their own group because an
+    # unauthorized requester must not evict a pending lifecycle review.
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request_target' &&
+        github.event.action != 'review_requested' &&
+        format('qwen-pr-review-pr-{0}', github.event.pull_request.number) ||
+        format('qwen-pr-review-run-{0}', github.run_id) }}
+      cancel-in-progress: "${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' }}"
+    permissions:
+      contents: 'read'
+      issues: 'write'
+      pull-requests: 'write'
+    uses: './.github/workflows/qwen-code-pr-review.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+      REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
+      REVIEW_OPENAI_API_KEY_CANARY: '${{ secrets.REVIEW_OPENAI_API_KEY_CANARY }}'
+      REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
+
+  cancel-verify-on-close:
+    if: "github.event_name == 'pull_request_target' && github.event.action == 'closed'"
+    permissions:
+      actions: 'write'
+      issues: 'read'
+      pull-requests: 'read'
+    uses: './.github/workflows/qwen-verify-cancel-on-close.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+
+  cleanup-pr-assets:
+    if: "github.event_name == 'pull_request_target' && github.event.action == 'closed'"
+    permissions:
+      contents: 'read'
+    uses: './.github/workflows/web-shell-visuals-cleanup.yml'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
+
   precheck-pr:
+    # Only the fork triage lane needs this precheck. Automatic verify is same-repo-only.
     if: |-
       github.event_name == 'pull_request_target' &&
+      (github.event.action == 'opened' ||
+       github.event.action == 'ready_for_review') &&
       github.event.pull_request.head.repo.full_name != github.repository
     permissions:
       contents: 'read'
@@ -43,28 +146,14 @@ jobs:
 
   authorize:
     needs: ['precheck-pr']
-    # Gate manual/high-risk entry points on write+ permission before any agent
-    # runs:
-    #   - automatic pull_request_target triage is allowed after the fork PR
-    #     precheck above (or for same-repo PRs).
-    #   - `/triage` comments are keyed on the commenter.
-    #   - `/tmux` comment / `tmux_pr` dispatch -> gates real-user testing, which
-    #     EXECUTES the PR author's code, so it is keyed on the PR author (whose
-    #     code runs), not the commenter/dispatcher (see principal resolution).
-    #   - `/verify` comments launch sandboxed deep verification, which also
-    #     EXECUTES the PR author's code AND burns a scarce self-hosted runner
-    #     slot plus a full model budget, so it is gated on BOTH the PR author
-    #     (whose code runs) and the commenter (who spends the budget).
-    # The `issues` and `workflow_dispatch`-with-`number` (triage) triggers need
-    # no gate: triage is read-only and dispatch already requires write to
-    # invoke. But `tmux_pr` dispatch runs the *PR author's* code, not the
-    # dispatcher's, so it IS gated here on the PR author's permission.
+    # See docs/design/2026-12-04-pr-lifecycle-automation.md for event principals and runner routing.
     if: |-
       always() &&
       (github.event_name != 'pull_request_target' ||
        github.event.pull_request.head.repo.full_name == github.repository ||
        needs.precheck-pr.outputs.decision == 'allow_triage') &&
-      (github.event_name == 'pull_request_target' ||
+      ((github.event_name == 'pull_request_target' &&
+        contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)) ||
        (github.event_name == 'issue_comment' &&
         github.event.issue.state == 'open' &&
         (startsWith(github.event.comment.body, '@qwen-code /triage') ||
@@ -74,24 +163,8 @@ jobs:
          startsWith(github.event.comment.body, '@qwen-code /verify '))) ||
        (github.event_name == 'workflow_dispatch' &&
         github.event.inputs.tmux_pr != ''))
-    # Runner routing for the write-permission gate. This job loads CI_BOT_PAT
-    # but runs no agent, checks out nothing, and processes no untrusted PR
-    # content — its steps only read event metadata and call read/receipt APIs,
-    # and each gh step pins GH_HOST plus a private GH_CONFIG_DIR (below) — so
-    # it is safe on the persistent ECS pool whenever the trigger cannot carry
-    # fork code into it:
-    # - pull_request_target keeps the canonical same-repo guard: a fork head
-    #   stays on hosted (ephemeral), an in-repo head uses ECS.
-    # - issue_comment (/triage, /tmux, /verify) and workflow_dispatch carry no
-    #   github.event.pull_request payload at all, so the same-repo guard alone
-    #   fell through to ubuntu-latest for EVERY command — the gate then sat in
-    #   the hosted queue while the ECS pool was idle. Route them to ECS like
-    #   qwen-code-pr-review.yml's authorize and qwen-autofix.yml's
-    #   route/review-scan ("no PR payload -> no fork code -> persistent pool").
-    # The job IS the write-permission check, so it cannot route on its own
-    # output; downstream jobs (triage, tmux, verify) route on what it finds
-    # instead.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # This metadata-only job routes before its own permission result exists.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       contents: 'read'
@@ -197,6 +270,16 @@ jobs:
           # issues; compare against null rather than truthiness so the shell
           # receives a plain true/false.
           IS_PR: '${{ github.event.issue.pull_request != null }}'
+          # Automatic verify lane inputs. All empty on comment/dispatch events.
+          PR_ACTION: '${{ github.event.action }}'
+          PR_AUTHOR: '${{ github.event.pull_request.user.login }}'
+          PR_DRAFT: '${{ github.event.pull_request.draft }}'
+          PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          # Kill switch for the automatic lane ONLY: `true` turns push-triggered
+          # verification off without touching triage, tmux or a manual /verify.
+          # Same polarity as MAINTAINER_ECS_RUNNER_DISABLED, and changeable
+          # without a PR — the lane spends a full model budget per push.
+          VERIFY_ON_PUSH_DISABLED: '${{ vars.QWEN_VERIFY_ON_PUSH_DISABLED }}'
         run: |-
           set -euo pipefail
           # Harden gh against the pool's shared, writable HOME config (this
@@ -221,15 +304,101 @@ jobs:
           # a classification failure must skip verify without denying triage.
           VERIFY_LANE=false
           if [ "$EVENT_NAME" = "pull_request_target" ]; then
-            # Automatic per-PR triage deliberately does NOT pull the verify
-            # lane with it. Runner capacity is not the reason — the ECS pool
-            # is maintainer-provided and expandable, and cheaper than the
-            # tokens. The reason is the AGENT budget: a verify run is up to
-            # 110 minutes of model time, and every `synchronize` would spend
-            # one, including the ones that fix a typo. Commenting is what
-            # says the PR is ready to be worth that.
-            echo "Automatic PR triage allowed for PR #${PR_NUMBER} after same-repo/precheck gate." >> "$GITHUB_STEP_SUMMARY"
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            # Two independent lanes, decided separately.
+            #
+            # TRIAGE keeps its original surface: opened / ready_for_review.
+            # A push must not re-run the static pass — it already ran on the
+            # open, and `synchronize` arrives for every typo fix.
+            case "$PR_ACTION" in
+              opened|ready_for_review)
+                echo "Automatic PR triage allowed for PR #${PR_NUMBER} after same-repo/precheck gate." >> "$GITHUB_STEP_SUMMARY"
+                echo "should_run=true" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "Automatic PR triage not triggered by '${PR_ACTION}'." >> "$GITHUB_STEP_SUMMARY"
+                echo "should_run=false" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+            # VERIFY runs on every push (and on open/reopen/ready), because a
+            # round's verdict is about the code that exists NOW. What makes
+            # that affordable is not a smaller budget but a narrower audience:
+            # the lane is open only to authors with write permission, whose
+            # code is exactly as trusted as the code a maintainer /verify
+            # sponsors. External authors keep the sponsored comment path.
+            #
+            # The gate is the AUTHOR, not the sender: this lane EXECUTES the
+            # author's code. On a same-repo head the pusher must already hold
+            # write, so the author check is the binding one — and it still
+            # covers a permission revoked after the PR opened, and bot
+            # authors that cannot push at all.
+            if [ "$VERIFY_ON_PUSH_DISABLED" = 'true' ]; then
+              echo "Automatic verify disabled by QWEN_VERIFY_ON_PUSH_DISABLED." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            case "$PR_ACTION" in
+              opened|synchronize|reopened|ready_for_review) ;;
+              *) exit 0 ;;
+            esac
+            if [ "$PR_DRAFT" = 'true' ]; then
+              echo "Automatic verify skipped: PR #${PR_NUMBER} is draft." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # Same-repo only. A fork head would need the precheck screen this
+            # event deliberately skips, and an external author cannot pass the
+            # write gate below anyway — stating it here keeps the lane's
+            # machine class a property of the trigger, not of one API answer.
+            if [ "$PR_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "Automatic verify skipped: PR #${PR_NUMBER} head is ${PR_HEAD_REPO}, not ${GITHUB_REPOSITORY}." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # Fail closed on the LANE, never on triage: an unresolvable author
+            # or an unreadable permission must not take the static pass down
+            # with it, and must never let code execute unclassified.
+            if [ -z "$PR_AUTHOR" ] ||
+               ! author_perm="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${PR_AUTHOR}/permission" --jq '.permission' 2>/dev/null)"; then
+              echo "Automatic verify skipped: could not resolve the PR author's permission." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            case "$author_perm" in
+              admin|maintain|write)
+                # Pre-screen docs/assets-only PRs BEFORE spawning the verify
+                # container and the ubuntu-latest publish-verify job (which
+                # would otherwise run just to exit silently on verdict=n/a).
+                # Uses the exact same path + extension rules as verify's
+                # Resolve PR step (pinned identical by test), and also checks
+                # `previous_filename` so renaming a code/workflow file to `.md`
+                # is never skipped. Bounded by its own 30s timeout — well below
+                # authorize's 5-minute job cap — so a hanging pagination page
+                # fails open to `verify_lane=true` instead of killing authorize
+                # before it emits the lane output. Any API error, timeout,
+                # empty listing, or 3,000-file API cap fails open to verify.
+                if pr_files_raw="$(timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate 2>/dev/null)" &&
+                  [ -n "$pr_files_raw" ] &&
+                  file_count="$(jq -sr '[.[][]] | length' <<< "$pr_files_raw" 2>/dev/null)" &&
+                  [ "$file_count" -gt 0 ] &&
+                  [ "$file_count" -lt 3000 ]; then
+                  pr_paths="$(jq -sr '.[][] | .filename, (.previous_filename // empty)' <<< "$pr_files_raw" 2>/dev/null || true)"
+                  if [ -n "$pr_paths" ]; then
+                    if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$pr_paths"; then
+                      :
+                    elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$pr_paths"; then
+                      echo "Automatic verify skipped: PR #${PR_NUMBER} changes docs/assets only (${file_count} file(s))." >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                    fi
+                  fi
+                fi
+                # 'trusted' is the same control set a maintainer's own /verify
+                # gets: the author's write IS the authorization, and the verify
+                # job re-checks it at execution time. No sponsorship OID pin —
+                # there is no sponsor, and the newest head is the point.
+                echo "verify_trust=trusted" >> "$GITHUB_OUTPUT"
+                echo "verify_lane=true" >> "$GITHUB_OUTPUT"
+                echo "Automatic verify authorized for PR #${PR_NUMBER} (author ${PR_AUTHOR} has ${author_perm})." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+              *)
+                echo "Automatic verify skipped: author ${PR_AUTHOR} permission is '${author_perm}' (needs write)." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+            esac
             exit 0
           fi
           case "$EVENT_NAME" in
@@ -456,6 +625,14 @@ jobs:
             echo "Failed to post disabled-lane notice; continuing." >&2
 
   triage:
+    # Only the ECS pool has the host bridge; on the ubuntu-latest fallback a
+    # dead 172.17.0.1:7890 would turn a direct connection into a refusal on
+    # the emergency path.
+    env:
+      HTTP_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      HTTPS_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      ALL_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      NO_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_NO_PROXY || '' }}"
     needs: ['authorize']
     # TUNABLE WITHOUT A CODE CHANGE: set the repository variable in
     # Settings → Variables. Why the fallback is 60: the fixed 30 was
@@ -526,8 +703,9 @@ jobs:
     # Forks of this repo fall back to ubuntu-latest as before.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # Read-only by construction: the agent's GH_TOKEN is this job's
-    # GITHUB_TOKEN. Every write goes through publish-triage's PAT. The
-    # pre-agent reaction step uses the PAT explicitly (reactions need write).
+    # GITHUB_TOKEN. Every write goes through publish-triage's write token
+    # (PAT preferred, else its write-scoped GITHUB_TOKEN). The pre-agent
+    # reaction step uses the PAT explicitly (reactions need write).
     permissions:
       contents: 'read'
       issues: 'read'
@@ -545,6 +723,7 @@ jobs:
         shell: 'bash'
     outputs:
       pr_number: '${{ steps.resolve.outputs.number }}'
+      drafts_verdict: '${{ steps.drafts.outcome }}'
     # startsWith (not contains) prevents false triggers from comments that
     # mention the phrase in quoted text or mid-sentence descriptions.
     # always() so the job still evaluates when the upstream `authorize` job is
@@ -575,6 +754,14 @@ jobs:
     steps:
       # The job runs in a bare node container; gh/jq/git are not in the image.
       # Same toolchain step as the tmux lane.
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install triage tools'
         run: |-
           set -euo pipefail
@@ -688,6 +875,24 @@ jobs:
           # of .git/config.
           persist-credentials: false
 
+      # Stage the validator + guard body at the CONTAINER ROOT before the agent
+      # runs (outside the uid-1000-writable $RUNNER_TEMP and agent-owned .git).
+      # Threat model + ordering: docs/design/2026-12-02-triage-draft-guard.md.
+      - name: 'Stage triage validator'
+        id: 'validator'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          # rm -rf first: a warm-image retry must not adopt an earlier tree.
+          VDIR=/triage-validator
+          rm -rf -- "$VDIR"
+          install -d -m 0700 -o root -g root "$VDIR"
+          for f in triage-publish.mjs assign-issue-owner.mjs triage-draft-guard.sh; do
+            git show "${GITHUB_SHA}:.github/scripts/$f" > "$VDIR/$f"
+          done
+          chmod 400 "$VDIR/triage-publish.mjs" "$VDIR/assign-issue-owner.mjs" "$VDIR/triage-draft-guard.sh"
+          echo "vdir=$VDIR" >> "$GITHUB_OUTPUT"
+
       - name: 'Resolve target number'
         id: 'resolve'
         run: |
@@ -712,6 +917,7 @@ jobs:
         if: "steps.resolve.outputs.number != ''"
         shell: 'bash'
         env:
+          # PAT-only: the job's GITHUB_TOKEN is read-only.
           GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}'
           NUMBER: '${{ steps.resolve.outputs.number }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
@@ -794,16 +1000,19 @@ jobs:
       - name: 'Prepare agent context'
         id: 'context'
         env:
-          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}'
+          HAS_BOT_PAT: "${{ (secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT) != '' }}"
+          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT || github.token }}'
         run: |-
           set -euo pipefail
           QWEN_HOME="${RUNNER_TEMP:?}/qwen-home"
           mkdir -p "$QWEN_HOME"
-          # Under the read-only GITHUB_TOKEN the agent will run with,
-          # `gh api user` returns github-actions[bot]; the skill's duplicate
-          # guard, reopen guard, and review dedup filter on the PAT's bot
-          # login, so resolve it here and pass it in.
-          BOT_LOGIN="$(gh api user --jq '.login')"
+          # GITHUB_TOKEN returns 403 on GET /user; query API only with a PAT
+          # (no-PAT uses github-actions[bot]; finalize skips without a PAT).
+          if [ "$HAS_BOT_PAT" = 'true' ]; then
+            BOT_LOGIN="$(gh api user --jq '.login')"
+          else
+            BOT_LOGIN='github-actions[bot]'
+          fi
           if [ -z "$BOT_LOGIN" ]; then
             echo "::error::Cannot resolve the bot identity; refusing to run the agent without it."
             exit 1
@@ -1081,7 +1290,7 @@ jobs:
               chmod +x "$proxy_bin/git"
             fi
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
           }
           configure_qwen_network
 
@@ -1314,12 +1523,41 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
+          # The agent streams its ENTIRE transcript to stdout and the runner
+          # scans every line for workflow commands. The legacy `##[cmd]` form
+          # matches ANYWHERE in the line (ActionCommand.TryParse uses IndexOf),
+          # so a tool result that merely QUOTES a file containing one gets
+          # executed. Observed on run 46283853224 (PR #18686): the verify agent
+          # read qwen-code-pr-review.yml, whose own comment carries a literal
+          # `## [add-matcher]${...}`, and the runner took the rest of the JSON
+          # line as a matcher path. `Unable to process command` sets
+          # CommandResult=Failed inside the runner, so that 59-minute round
+          # red the step despite exiting 0 with a merge-ready report, and the
+          # publisher announced "produced no report". Turn parsing off around
+          # the agent; the token is random per invocation so nothing the agent
+          # prints can guess it and resume parsing early.
+          # The space after `##` above is deliberate and load-bearing: writing
+          # the marker unbroken would make THIS comment the next trigger, since
+          # a later round quoting this file streams the literal straight back
+          # into the scanner. Run 46318837199 (PR #18700) red exactly that way
+          # on the first revision of this comment. Prose here names the marker
+          # with a space; only the executable lines below carry it unbroken.
+          stop_token="qwen-triage-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s "${AGENT_BUDGET_M}m" runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/triage ${NUMBER} --repo ${REPOSITORY}" \
             --output-format stream-json \
             | tee "$RUNNER_TEMP/triage-results/output.jsonl"
           EXIT_CODE=${PIPESTATUS[0]}
+          # Resume AFTER the status capture (printf clobbers PIPESTATUS, so
+          # resuming first would read its own status and report every timeout
+          # or crash as a clean run) and BEFORE anything else can exit, while
+          # errexit is still off. Lead with a newline: unlike `##[cmd]`, the
+          # `::token::` resume is only recognised at the start of a line, and
+          # `--kill-after` SIGKILLs the agent mid-write — an appended resume
+          # would be inert text, leaving parsing off for the rest of the job.
+          printf '\n::%s::\n' "$stop_token"
           set -e
 
           # Same `summary` output the action used to emit: the last result
@@ -1402,6 +1640,69 @@ jobs:
           esac
           echo "Triage response received (${#RESPONSE} chars)."
 
+      # Drafts are the agent's only output channel to GitHub. Strip non-regular
+      # files and kill detached agent children BEFORE the draft guard validates,
+      # so the guard sees exactly what upload-artifact will carry: actions/
+      # upload-artifact FOLLOWS symlinks, and a node-planted link would exfiltrate
+      # its target into the artifact (tmux/verify rule). Upload itself is on
+      # every outcome so a timeout or a failed check still publishes what was
+      # drafted.
+      - name: 'Sanitize triage drafts'
+        id: 'sanitize'
+        if: 'always()'
+        run: |-
+          set -uo pipefail
+          # A steered agent can background children (the denylist is not a
+          # boundary), and a detached child could re-plant symlinks between
+          # the strip below and the upload — RUNNER_TEMP is shared across
+          # jobs on the host, so a followed link exfiltrates other lanes'
+          # data. Kill everything still running as the agent user FIRST
+          # (tmux/verify rule). Zombies do not count: they hold nothing open
+          # and cannot be killed, so counting them would never clear.
+          live_agent_processes() {
+            ps -o pid=,stat=,args= -u node 2>/dev/null | awk '$2 !~ /^Z/'
+          }
+          pkill -KILL -u node 2>/dev/null || true
+          for _ in 1 2 3; do
+            [ -n "$(live_agent_processes)" ] || break
+            sleep 1
+            pkill -KILL -u node 2>/dev/null || true
+          done
+          survivors="$(live_agent_processes)" || true
+          if [ -n "$survivors" ]; then
+            # Deny by default: an unkillable writer makes the draft set
+            # untrustworthy, so drop it instead of uploading a race loser.
+            echo "::error::Processes owned by the agent user survived SIGKILL; dropping drafts as possibly tainted."
+            printf '%s\n' "$survivors"
+            # Publish the decision so the draft guard can name it instead of
+            # misattributing the empty drop zone to a path typo or a no-op exit.
+            echo "dropped=tainted" >> "$GITHUB_OUTPUT"
+            rm -rf "${RUNNER_TEMP:?}/triage-drafts"
+            exit 0
+          fi
+          [ -d "${RUNNER_TEMP:?}/triage-drafts" ] || exit 0
+          find "$RUNNER_TEMP/triage-drafts" \( -type l -o -type p -o -type s -o -type b -o -type c \) -delete 2>/dev/null || true
+
+      # Red a green triage job whose drafts fail the publisher's contract, here
+      # not one job away in publish-triage. Runs the staged guard body after
+      # Sanitize, before Finalize; success() mirrors TRIAGE_RESULT=success.
+      # Design: docs/design/2026-12-02-triage-draft-guard.md.
+      - name: 'Verify triage drafts'
+        id: 'drafts'
+        if: 'success()'
+        shell: 'bash'
+        env:
+          NUMBER: '${{ steps.resolve.outputs.number }}'
+          # secrets.GITHUB_TOKEN spelling (not github.token): the token-isolation
+          # sweep reserves that substring for the PAT-fallback write steps.
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          VALIDATOR_DIR: '${{ steps.validator.outputs.vdir }}'
+          SANITIZE_DROPPED: '${{ steps.sanitize.outputs.dropped }}'
+          TARGET_KIND: >-
+            ${{ (github.event_name == 'pull_request_target' ||
+                 (github.event_name == 'issue_comment' && github.event.issue.pull_request)) && 'pr' || 'issue' }}
+        run: 'bash "$VALIDATOR_DIR/triage-draft-guard.sh"'
+
       # Flip the early status comment to a terminal state so a lingering
       # "running" line doesn't outlive the run. Neutral wording — the verdict
       # lives in the stage comments above; this only records that the run ended
@@ -1455,43 +1756,6 @@ jobs:
               echo "::warning::Failed to finalize triage status comment; continuing." >&2
           fi
 
-      # Drafts are the agent's only output channel to GitHub. Upload on every
-      # outcome so a timeout or a failed check still publishes what was
-      # drafted. Strip non-regular files first: actions/upload-artifact
-      # FOLLOWS symlinks, and a node-planted link would exfiltrate its target
-      # into the artifact (tmux/verify rule).
-      - name: 'Sanitize triage drafts'
-        if: 'always()'
-        run: |-
-          set -uo pipefail
-          # A steered agent can background children (the denylist is not a
-          # boundary), and a detached child could re-plant symlinks between
-          # the strip below and the upload — RUNNER_TEMP is shared across
-          # jobs on the host, so a followed link exfiltrates other lanes'
-          # data. Kill everything still running as the agent user FIRST
-          # (tmux/verify rule). Zombies do not count: they hold nothing open
-          # and cannot be killed, so counting them would never clear.
-          live_agent_processes() {
-            ps -o pid=,stat=,args= -u node 2>/dev/null | awk '$2 !~ /^Z/'
-          }
-          pkill -KILL -u node 2>/dev/null || true
-          for _ in 1 2 3; do
-            [ -n "$(live_agent_processes)" ] || break
-            sleep 1
-            pkill -KILL -u node 2>/dev/null || true
-          done
-          survivors="$(live_agent_processes)" || true
-          if [ -n "$survivors" ]; then
-            # Deny by default: an unkillable writer makes the draft set
-            # untrustworthy, so drop it instead of uploading a race loser.
-            echo "::error::Processes owned by the agent user survived SIGKILL; dropping drafts as possibly tainted."
-            printf '%s\n' "$survivors"
-            rm -rf "${RUNNER_TEMP:?}/triage-drafts"
-            exit 0
-          fi
-          [ -d "${RUNNER_TEMP:?}/triage-drafts" ] || exit 0
-          find "$RUNNER_TEMP/triage-drafts" \( -type l -o -type p -o -type s -o -type b -o -type c \) -delete 2>/dev/null || true
-
       - name: 'Upload triage drafts'
         if: 'always()'
         # A missing drafts dir (agent died before writing any) must not mask
@@ -1506,6 +1770,10 @@ jobs:
           path: '${{ runner.temp }}/triage-drafts/'
           retention-days: 7
           if-no-files-found: 'warn'
+          # v4 omits dot-files by default; a body named bodies/.stage-1.md is
+          # publishable, so the artifact must carry it or the publisher reds
+          # one job away from the guard that accepted it.
+          include-hidden-files: true
 
       # Restore workspace ownership while the container still runs as root so
       # the next job on this runner can check out without EACCES (the context
@@ -1514,6 +1782,10 @@ jobs:
         if: 'always()'
         run: |-
           set -uo pipefail
+          # The staged validator (root-owned 0700 at the container root) is
+          # single-use. Reclaim it on every outcome — including a skipped guard
+          # — so a retried job on a warm image never adopts an earlier tree.
+          rm -rf /triage-validator 2>/dev/null || true
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || echo "::warning::could not restore workspace write permissions"
           RUNNER_UID="$(stat -c '%u' "$RUNNER_TEMP" 2>/dev/null || stat -f '%u' "$RUNNER_TEMP" 2>/dev/null || echo 0)"
           RUNNER_GID="$(stat -c '%g' "$RUNNER_TEMP" 2>/dev/null || stat -f '%g' "$RUNNER_TEMP" 2>/dev/null || echo 0)"
@@ -1572,8 +1844,11 @@ jobs:
     # no agent-provided code runs here. Kill-switch:
     # MAINTAINER_ECS_RUNNER_DISABLED.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # No-PAT fallback needs write scopes; only trusted base scripts run here.
     permissions:
       contents: 'read'
+      issues: 'write'
+      pull-requests: 'write'
     steps:
       - name: 'Restore workspace ownership'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -1588,7 +1863,7 @@ jobs:
 
       # The pool reuses workspaces: an earlier agent run owned this directory
       # and could have planted .git hooks/config that checkout's git commands
-      # would execute — in the job that then publishes with the write PAT.
+      # would execute — in the job that then publishes with the write token.
       # Drop the metadata first, exactly as the triage/tmux/verify jobs do
       # before their checkouts (pinned by
       # qwen-runner-checkout-workflow.test.js).
@@ -1619,9 +1894,11 @@ jobs:
 
       - name: 'Publish triage drafts'
         env:
-          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}'
+          HAS_BOT_PAT: "${{ (secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT) != '' }}"
+          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT || github.token }}'
           NUMBER: '${{ needs.triage.outputs.pr_number || github.event.issue.number }}'
           TRIAGE_RESULT: '${{ needs.triage.result }}'
+          DRAFTS_VERDICT: '${{ needs.triage.outputs.drafts_verdict }}'
           QWEN_MAINTAINER_HANDLE: '${{ vars.QWEN_MAINTAINER_HANDLE }}'
         run: |-
           set -euo pipefail
@@ -1630,13 +1907,27 @@ jobs:
             exit 0
           fi
           if [ ! -f triage-drafts/actions.jsonl ]; then
-            if [ "${TRIAGE_RESULT:-}" = 'success' ]; then
+            # drafts_verdict=failure means the agent finished but the draft
+            # guard rejected its output — the produced-no-drafts error arm,
+            # not the early-ended warning. The warning arm stays for a guard
+            # that never ran (timeout/cancel skips it, verdict=skipped).
+            if [ "${TRIAGE_RESULT:-}" = 'success' ] || [ "${DRAFTS_VERDICT:-}" = 'failure' ]; then
               echo "::error::The triage agent succeeded but produced no drafts; nothing was published."
               exit 1
             fi
             echo "::warning::The triage run ended before writing drafts; nothing to publish."
             exit 0
           fi
+          if [ "$HAS_BOT_PAT" != 'true' ]; then
+            export BOT_LOGIN='github-actions[bot]'
+          fi
+          # upload-artifact carries files, not empty directories: a body-less
+          # draft set (labels/close-*) downloads without bodies/, which
+          # validateDrafts lstats. Recreate it so the publisher sees the same
+          # shape the guard validated. || true: a bodies entry that is a file or
+          # symlink must reach the publisher's precise diagnosis, not die here
+          # under set -e with a bare mkdir error.
+          mkdir -p triage-drafts/bodies 2>/dev/null || true
           node .github/scripts/triage-publish.mjs \
             --drafts triage-drafts \
             --repo "$GITHUB_REPOSITORY" \
@@ -1653,7 +1944,8 @@ jobs:
           startsWith(github.event.comment.body, '@qwen-code /triage')
         shell: 'bash'
         env:
-          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}'
+          HAS_BOT_PAT: "${{ (secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT) != '' }}"
+          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT || github.token }}'
           NUMBER: '${{ needs.triage.outputs.pr_number || github.event.issue.number }}'
           TRIGGERED_AT: '${{ github.event.comment.created_at }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
@@ -1684,7 +1976,12 @@ jobs:
           HEAD_SHA=''
           # unknown until both the review list and the head SHA are readable
           STANDING=unknown
-          if BOT_LOGIN="$(gh api user --jq '.login')" &&
+          if [ "$HAS_BOT_PAT" = 'true' ]; then
+            BOT_LOGIN="$(gh api user --jq '.login' || true)"
+          else
+            BOT_LOGIN='github-actions[bot]'
+          fi
+          if [ -n "$BOT_LOGIN" ] &&
              REVIEWS="$(
                gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews" \
                  --method GET \
@@ -1741,16 +2038,16 @@ jobs:
           # bot had "no review of its own" whenever it had not VOTED — but a
           # deferring run leaves a visible COMMENTED review, so a reader who
           # could see it on the page was told it did not exist. State the
-          # review that is there, and say what the missing vote costs (`main`
-          # takes two approvals, so a maintainer's is only the first).
+          # review that is there, and clarify that another account's approval
+          # does not count as the bot's own verdict.
           case "$STANDING" in
             own)
               NOTE_EN="The bot already has a review of its own on \`$HEAD_SHA\`, which still stands."
               NOTE_ZH="机器人在 \`$HEAD_SHA\` 上已有自己的评审，且仍然有效。"
               ;;
             deferred)
-              NOTE_EN="⚠️ The bot's only review on \`$HEAD_SHA\` is a \`COMMENTED\` one, which **carries no vote** — so it has no verdict of its own on this commit, and \`main\` needs two approving reviews: an approval left by another account is a separate vote and does not count as the bot's own. Two different things look like this, and the stage-3 comment above says which: the triage skill **deferring on purpose** at 3/5 — a fork \`refactor\` hitting the approval guardrail, or a core change escalated for maintainer awareness, both normal outcomes — or an earlier approval that a push **dismissed**, leaving only the comment behind, which needs a fresh review."
-              NOTE_ZH="⚠️ 机器人在 \`$HEAD_SHA\` 上唯一的评审是 \`COMMENTED\`，**不带票** —— 因此它在该 commit 上没有自己的裁决，而 \`main\` 需要两个批准（其他账号的批准是另一张票）。有两种情况长这样，上方的 stage-3 评论会说明是哪一种：triage skill 在 3/5 时**有意 defer**（fork \`refactor\` 命中审批护栏，或核心改动被升级交由维护者把关，两者都是正常结果）；或者更早的批准被一次推送**作废**、只剩下这条评论，此时需要重新评审。"
+              NOTE_EN="⚠️ The bot's only review on \`$HEAD_SHA\` is a \`COMMENTED\` one, which **carries no vote** — so it has no verdict of its own on this commit (an approval left by another account is a separate review and does not count as the bot's own). Two different things look like this, and the stage-3 comment above says which: the triage skill **deferring on purpose** at 3/5 — a fork \`refactor\` hitting the approval guardrail, or a core change escalated for maintainer awareness, both normal outcomes — or an earlier approval that a push **dismissed**, leaving only the comment behind, which needs a fresh review."
+              NOTE_ZH="⚠️ 机器人在 \`$HEAD_SHA\` 上唯一的评审是 \`COMMENTED\`，**不带票** —— 因此它在该 commit 上没有自己的裁决（其他账号的批准是独立评审，不能算作机器人自己的裁决）。有两种情况长这样，上方的 stage-3 评论会说明是哪一种：triage skill 在 3/5 时**有意 defer**（fork \`refactor\` 命中审批护栏，或核心改动被升级交由维护者把关，两者都是正常结果）；或者更早的批准被一次推送**作废**、只剩下这条评论，此时需要重新评审。"
               echo "::warning title=Triage re-run left no bot review::The bot has only a COMMENTED review on $HEAD_SHA (no vote) and this re-run added none."
               ;;
             none)
@@ -1779,6 +2076,11 @@ jobs:
   # AUTHOR (whose code runs) having write via the authorize job, runs read-only
   # with NO GitHub token in the agent env, and keeps credentials out of .git.
   tmux-testing:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     needs: ['authorize']
     if: >-
       always() &&
@@ -1836,6 +2138,14 @@ jobs:
       verdict: '${{ steps.run.outputs.verdict || steps.prepare.outputs.verdict || steps.pr.outputs.verdict }}'
       failure_phase: '${{ steps.prepare.outputs.failure_phase }}'
     steps:
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install PR resolver tools'
         run: |-
           set -euo pipefail
@@ -1922,7 +2232,7 @@ jobs:
           # reads a cwd .npmrc — whose settings (script-shell, hooks) a
           # --registry flag does not override — into a root-privileged
           # install. Same fix as the verify lane.
-          (cd "${RUNNER_TEMP:?}" && npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
+          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
           qwen --version
           tmux -V
 
@@ -1983,6 +2293,14 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          # Skip scripts/prepare.js's full build/bundle/husky during pnpm
+          # install because this step runs `npm run build` explicitly right
+          # below. Without this, pnpm install ran a complete build+bundle and
+          # the explicit build ran a SECOND full build (~22-25m instead of
+          # ~10-12m), AND a deterministic compile error failed inside pnpm
+          # install, triggering the ETXTBSY retry loop and reporting
+          # failure_phase=install instead of build.
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
@@ -2007,7 +2325,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              QWEN_SKIP_PREPARE=1 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -2183,7 +2501,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then
@@ -2440,12 +2758,20 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
+          # Same containment as 'Run Qwen Triage' — see the rationale there.
+          # This lane reads PR-authored files too, so a quoted `##[cmd]` in
+          # its transcript would red the step the same way.
+          stop_token="qwen-tmux-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s 20m runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/tmux-real-user-testing ${PR_NUMBER} --repo ${REPOSITORY}" \
             --output-format stream-json \
             | tee "$RUNNER_TEMP/tmux-results/output.jsonl"
           EXIT_CODE=${PIPESTATUS[0]}
+          # After the status capture, before anything can exit, on its own
+          # line — see 'Run Qwen Triage'.
+          printf '\n::%s::\n' "$stop_token"
           set -e
 
           # Collect the skill's narrative artifacts (report.md, readable logs)
@@ -2796,16 +3122,31 @@ jobs:
   # (and its check-runs ride the issue_comment event, which the finalize
   # workflow's `event == "pull_request"` universe structurally excludes).
   verify:
+    env:
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}'
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}'
     needs: ['authorize']
+    # Two trigger shapes, ONE authorization source. `verify_lane` is emitted by
+    # authorize only after the gate for that shape passed: commenter write for
+    # /verify and /triage, author write + same-repo head for a PR lifecycle
+    # event. `should_run` is required additionally on the comment shape because
+    # there it IS the commenter gate; on a PR event it carries the TRIAGE lane's
+    # decision, which is deliberately false for `synchronize`.
     if: >-
       always() &&
       github.repository == 'QwenLM/qwen-code' &&
-      github.event_name == 'issue_comment' &&
-      github.event.issue.pull_request &&
-      github.event.issue.state == 'open' &&
       needs.authorize.outputs.verify_lane == 'true' &&
-      needs.authorize.outputs.should_run == 'true' &&
-      vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'
+      vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' &&
+      ((github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        github.event.issue.state == 'open' &&
+        needs.authorize.outputs.should_run == 'true') ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.state == 'open' &&
+        github.event.pull_request.draft == false &&
+        github.event.pull_request.head.repo.full_name == github.repository))
     # One verification per PR at a time, mirroring the tmux job: concurrent
     # runs would share the same self-hosted workspace and clobber each other.
     # GitHub evaluates concurrency before the job `if`, but after `needs`, so
@@ -2815,29 +3156,50 @@ jobs:
     # start verify" — authorize decides it, and the command strings are
     # matched in exactly one place. Enumerating them here too is what let
     # the trust classification and the lane trigger drift apart.
+    #
+    # For the automatic lane this group is also the supersede policy, and it
+    # matches qwen-code-pr-review.yml's: cancel-in-progress stays false, so a
+    # push queues behind the in-flight round instead of discarding a report
+    # that may be minutes from posting. A group holds one running plus one
+    # pending job and a newer pending REPLACES the older one, so a burst of
+    # pushes leaves exactly one queued round.
+    #
+    # "Newer" means newer to the GROUP, not newer as a push: each push runs its
+    # own authorize, so the queue order is authorize-completion order. The
+    # surviving round can therefore carry an older event head than the push
+    # whose round it replaced. That is why the resolve step does NOT skip on a
+    # moved head — it verifies the LIVE head, so whichever round survives
+    # covers what is on the PR now. See the note there for the lost-head case
+    # a freshness skip produced.
     concurrency:
       group: >-
         ${{
-          (github.event_name == 'issue_comment' &&
-           github.event.issue.pull_request &&
-           github.event.issue.state == 'open' &&
-           needs.authorize.outputs.verify_lane == 'true' &&
-           needs.authorize.outputs.should_run == 'true' &&
-           vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') &&
-          format('{0}-verify-{1}', github.workflow, github.event.issue.number) ||
+          (needs.authorize.outputs.verify_lane == 'true' &&
+           vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' &&
+           ((github.event_name == 'issue_comment' &&
+             github.event.issue.pull_request &&
+             github.event.issue.state == 'open' &&
+             needs.authorize.outputs.should_run == 'true') ||
+            (github.event_name == 'pull_request_target' &&
+             github.event.pull_request.state == 'open' &&
+             github.event.pull_request.draft == false &&
+             github.event.pull_request.head.repo.full_name == github.repository))) &&
+          format('{0}-verify-{1}', github.workflow, github.event.issue.number || github.event.pull_request.number) ||
           format('{0}-verify-run-{1}', github.workflow, github.run_id)
         }}
       cancel-in-progress: false
-    # The agent's own 120m timeout is the GRACEFUL budget — it ships a
+    # The agent's own 260m timeout is the GRACEFUL budget — it ships a
     # partial report on expiry. This job limit only guards infra hangs, so it
     # must stay comfortably ABOVE `agent budget + everything before it`, or
     # the JOB timeout kills the container mid-run and bypasses the
     # ship-what-ran path entirely.
     #
-    #   agent budget                 120m
-    #   install + build              ~6m measured (run 30284341325: npm ci
-    #                                3m00 + build 2m40), budget 15m for a
-    #                                cold cache or a heavier dependency tree
+    #   agent budget                 260m
+    #   install + build              ~14.5m median / ~14.8m p90 measured across 23
+    #                                verify jobs on 2026-11-30. The prepare cap is
+    #                                30m so the install retry can complete before
+    #                                the build; an 18m cap would kill that retry
+    #                                before it can emit a verdict.
     #   flakiness gate               ~40m worst case: the 15m round budget
     #                                is checked BEFORE each reset, so the
     #                                last invocation drags its reset (≤~345s:
@@ -2847,22 +3209,57 @@ jobs:
     #                                and the unconditional post-gate reset
     #                                (≤~345s)
     #   resolver/tools, checkout,
-    #   pin, upload, cleanup         ~5m
+    #   pin, upload, cleanup         ~26m: the PR resolver install step is
+    #                                capped at 10m; apt + global npm install are
+    #                                each `timeout -k 30 300` = 330s, plus ~5m
+    #                                for checkout, upload and cleanup
     #   deepen history               ≤ 3m: `timeout -k 10 140` on the
     #                                history fetch, `timeout -k 5 25` on
     #                                the previous head; 7-10s measured
     #   java toolchain + Maven repo
-    #   + sibling modules            ≤ ~20m, and only when the diff touches
-    #                                a Java module. curl --max-time caps
-    #                                each download; `timeout 300` caps each
-    #                                mvn install
+    #   + sibling modules            ≤ ~16m, and only when the diff touches
+    #                                a Java module. Each download is
+    #                                `timeout -k 5 300 curl --retry 2
+    #                                --retry-delay 2 --max-time 120`: the outer
+    #                                timeout binds the whole retry loop to 305s
+    #                                (two attempts fit inside the envelope, so a
+    #                                stalled first attempt can actually be
+    #                                retried); the run_mvn sibling install is
+    #                                `timeout -k 30 300` = 330s
+    #   webkit deps + binary         ≤ ~11m, and only when the diff touches
+    #                                packages/web-shell/. Each leg is
+    #                                `timeout -k 30 300` = 330s (TERM at 300s,
+    #                                KILL 30s later), deps + binary = 660s
+    #   chromium deps + binary       ≤ ~11m every round: each leg is
+    #                                `timeout -k 30 300` = 330s, deps + binary
+    #                                = 660s (best-effort; failure degrades to a
+    #                                text-only report)
     #   ------------------------------------
-    #   worst case                   ~203m  ⇒ 213 leaves 10m of headroom.
+    #   worst case                   ~397m  ⇒ 405 leaves 8m of headroom (each
+    #                                -k leg is counted at its TERM+KILL ceiling,
+    #                                not its TERM deadline; prepare's 30m cap
+    #                                covers the install retry, and both registry
+    #                                installs are bounded at 330s).
     #
     # Cost of the raise, stated so it is a decision and not a surprise: a
-    # verify run now occupies one ECS slot for up to ~3.5h instead of 1h.
-    timeout-minutes: 213
-    runs-on: ['self-hosted', 'linux', 'x64', 'ecs-qwen']
+    # verify run now occupies one ECS slot for up to ~6.8h instead of 3.7h.
+    timeout-minutes: 405
+    # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
+    # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
+    # on them, so the four-label form the triage and tmux jobs use would match
+    # nothing and queue forever. The single-label form is also the strictly
+    # more permissive one — it matches any runner whose label set contains it,
+    # with or without the defaults.
+    #
+    # The pnpm-store and verify-maven-repo producers stay on ecs-qwen: what
+    # makes their entries restorable here is the shared CONTAINER, not the pool
+    # (actions/cache versions by path + compression method, never by runner
+    # label). The derivation and its pins live in the "shares the container that
+    # fixes the cache version" test.
+    # No hosted fallback: this lane needs the container and the persistent
+    # pool. MAINTAINER_ECS_RUNNER_DISABLED in the `if` above is the kill switch
+    # that keeps it from queueing against a disabled pool.
+    runs-on: ['ecs-verify-pr']
     # The job checks out and executes PR code. Run the steps in a container so
     # package scripts/builds cannot persist changes in the self-hosted runner's
     # host filesystem across workflow runs.
@@ -2875,7 +3272,11 @@ jobs:
     permissions:
       contents: 'read'
     outputs:
-      pr_number: '${{ steps.pr.outputs.pr_number || github.event.issue.number }}'
+      # Comment events carry the number under issue, PR lifecycle events under
+      # pull_request. Both fallbacks are needed: a job cancelled while still
+      # pending never evaluates this block, and the publisher then reads the
+      # event itself.
+      pr_number: '${{ steps.pr.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}'
       # The head the pr step pinned and the pin step checked against the
       # checkout: publish-verify stamps it into the report header so the
       # next round's deepen step reads it as data, not report prose.
@@ -2899,7 +3300,19 @@ jobs:
       flake_summary: '${{ steps.flake.outputs.flake_summary }}'
       skip_reason: '${{ steps.pr.outputs.skip_reason }}'
     steps:
+      # Actions rejects case-insensitively duplicate job env keys. Write
+      # lowercase aliases through the environment file for apt and npm:
+      # available to every later step, but not to this bootstrap itself.
+      - name: 'Configure lowercase proxy aliases'
+        run: |-
+          set -euo pipefail
+          for name in http https all no; do
+            upper="${name^^}_PROXY"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+          done
+
       - name: 'Install PR resolver tools'
+        timeout-minutes: 10
         run: |-
           set -euo pipefail
           apt-get update
@@ -2921,7 +3334,7 @@ jobs:
         id: 'pr'
         env:
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          PR_NUMBER: '${{ github.event.issue.number }}'
+          PR_NUMBER: '${{ github.event.issue.number || github.event.pull_request.number }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
           VERIFY_TRUST: '${{ needs.authorize.outputs.verify_trust }}'
           SPONSORED_OID: '${{ needs.authorize.outputs.verify_head_oid }}'
@@ -2929,7 +3342,9 @@ jobs:
           # code has executed yet, and the diff it reads is data, not code.
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
           REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
+          # QWEN_VERIFY_MODEL overrides the model for the verify lane only;
+          # unset falls back to the shared triage chain (triage/tmux unchanged).
+          OPENAI_MODEL: '${{ vars.QWEN_VERIFY_MODEL || vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
         run: |-
           set -euo pipefail
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
@@ -2947,10 +3362,14 @@ jobs:
           done
           state="$(jq -r '.state' <<< "$data")"
           is_draft="$(jq -r '.isDraft' <<< "$data")"
-          # decision drives every step below: skip (not verifiable right now —
-          # unlike /tmux, publish-verify posts the reason, because /verify is
-          # always an explicit request and silence reads as a lost run) |
+          # decision drives every step below: skip (not verifiable right now) |
           # na (docs-only, nothing to execute) | run.
+          # Who hears about a skip depends on who asked: a /verify comment is
+          # an explicit request, so silence reads as a lost run and the
+          # publisher posts the reason. An automatic push round was never
+          # asked for, so the publisher stays silent on skip/na — otherwise
+          # every draft push and every docs-only typo fix would leave a
+          # "not run" notice on the PR.
           if [ "$state" != "OPEN" ] || [ "$is_draft" = "true" ]; then
             echo "::notice::Skipping verification: PR #${PR_NUMBER} state=${state} draft=${is_draft}."
             echo "decision=skip" >> "$GITHUB_OUTPUT"
@@ -2972,9 +3391,36 @@ jobs:
             echo "skip_reason=GitHub had not computed the PR merge ref after several retries — try again shortly" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # NO freshness skip here, deliberately. An earlier revision skipped
+          # when the live head had moved past this run's event head, to avoid
+          # spending a round on a head "a newer round owns". That loses the
+          # newest head entirely: every push runs its OWN authorize job, so
+          # verify jobs enter the per-PR group in authorize-COMPLETION order,
+          # not push order. With A running and pushes B then C, C's authorize
+          # can finish first and queue first; B's then finishes and REPLACES
+          # the pending C. B gets the runner, sees the head is already C, and
+          # skips — and C has no job left. The PR ends up with only A's report.
+          #
+          # So an automatic round targets the LIVE head, not its event head:
+          # pr.json below snapshots headRefOid live, the checkout takes
+          # refs/pull/N/merge, the pin step checks the checkout against that
+          # snapshot, and the author's write is re-checked against the same
+          # live state. Whichever round reaches a runner verifies what is on
+          # the PR now. Accepted cost: a superseded round can verify the newest
+          # head redundantly with a later round — the price of never losing it.
           # Paginate the full file list for the docs-only call: gh pr view
           # caps its files field, and a capped list must never decide anything.
-          files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
+          # One listing carries BOTH names per entry, tab-separated, so the
+          # docs-only rule can read `previous_filename` (a code file renamed to
+          # `.md` still deletes code) while the java gate below stays keyed on
+          # the NEW tree only — a rename OUT of the Maven trees must not buy a
+          # JDK. authorize's pre-screen reads the same pair; without this the
+          # rename case it authorizes would land here, read `docs/x.md` alone,
+          # and exit n/a after already paying for the container and publisher.
+          # `cut -f1` / `tr` are the identity on a tab-free listing.
+          pr_file_pairs="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"
+          files="$(cut -f1 <<< "$pr_file_pairs")"
+          docs_paths="$(tr '\t' '\n' <<< "$pr_file_pairs" | grep -v '^$' || true)"
           # Behavioral paths first: agent skills and workflow definitions are
           # markdown/YAML by extension but are executable instructions —
           # exactly what this lane exists to verify. Only then apply the
@@ -2985,9 +3431,9 @@ jobs:
           # under `pipefail` a large file list whose first code file appears
           # early made the pipeline non-zero and the leading `!` classified a
           # code PR as docs-only — verification silently skipped.
-          if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$files"; then
+          if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$docs_paths"; then
             :
-          elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$files"; then
+          elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$docs_paths"; then
             echo "::notice::PR #${PR_NUMBER} changes docs/assets only; nothing to execute."
             echo "verdict=n/a" >> "$GITHUB_OUTPUT"
             echo "decision=na" >> "$GITHUB_OUTPUT"
@@ -2999,6 +3445,12 @@ jobs:
           # cannot run the database-backed Java ITs this lane does not host.
           if grep -qE '^packages/(sdk-java|managed-agent-server)/' <<< "$files"; then
             echo "java=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Same path gate for Playwright WebKit (~40 GTK/GStreamer apt
+          # libraries + browser binary): only PRs touching packages/web-shell/
+          # pay for it.
+          if grep -qE '^packages/web-shell/' <<< "$files"; then
+            echo "web_shell=true" >> "$GITHUB_OUTPUT"
           fi
           # Snapshot PR metadata for the token-free agent: the agent env
           # carries no GitHub credential, so everything it may cite (title,
@@ -3048,15 +3500,27 @@ jobs:
             AUTHOR="$(jq -r '.author.login // empty' "$RUNNER_TEMP/verify-context/pr.json")"
             if [ -z "$AUTHOR" ] ||
                ! AUTHOR_PERM="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${AUTHOR}/permission" --jq '.permission')"; then
+              # An unreadable permission is an INFRASTRUCTURE failure, not a
+              # skip: nothing was decided about this PR. Failing the step routes
+              # it to publish-verify's infrastructure notice — the one terminal
+              # branch that says "no report, see the run". Exiting 0 with
+              # verdict=skipped used to post a benign skip notice, and once the
+              # automatic lane silenced skips it posted NOTHING: a transient
+              # API error dropped a round without a trace on the PR. No verdict
+              # is written here on purpose — the empty verdict is what selects
+              # the infrastructure branch ahead of every verdict-specific one.
               echo "::error::Could not re-verify the PR author's permission at execution time; refusing to run."
               echo "decision=skip" >> "$GITHUB_OUTPUT"
-              echo "verdict=skipped" >> "$GITHUB_OUTPUT"
-              echo "skip_reason=the PR author's write permission could not be re-verified at execution time" >> "$GITHUB_OUTPUT"
-              exit 0
+              exit 1
             fi
             case "$AUTHOR_PERM" in
               admin|maintain|write) ;;
               *)
+                # Distinct from the arm above: the API ANSWERED, and the answer
+                # is that this author no longer qualifies for the lane. That is
+                # a real skip, so an automatic round stays silent (the lane is
+                # only for write authors) while a requested /verify still gets
+                # the reason and the re-sponsorship hint.
                 echo "::error::PR author ${AUTHOR} no longer has write access (${AUTHOR_PERM}); refusing to execute their code on the persistent pool."
                 echo "decision=skip" >> "$GITHUB_OUTPUT"
                 echo "verdict=skipped" >> "$GITHUB_OUTPUT"
@@ -3125,7 +3589,7 @@ jobs:
               if [ -z "${REVIEW_OPENAI_API_KEY:-}" ] || [ -z "${REVIEW_OPENAI_BASE_URL:-}" ] || [ -z "${OPENAI_MODEL:-}" ]; then
                 add_reason 'the model risk screen is not configured on this repository'
               else
-                screen_verdict="$(node - "$diff_file" <<'SCREEN' || echo error
+                screen_verdict="$(env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy node - "$diff_file" <<'SCREEN' || echo error
           const fs = require('node:fs');
           (async () => {
             const diff = fs.readFileSync(process.argv[2], 'utf8').slice(0, 200_000);
@@ -3185,17 +3649,29 @@ jobs:
           # shellcheck disable=SC2016 # $owner and friends are GraphQL's
           if ! gh api graphql --paginate --slurp -f owner="${GITHUB_REPOSITORY%/*}" \
               -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
-              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }' |
+              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }' |
             jq 'def who: {author: .author.login, association: .authorAssociation};
+              def isMaintainer:
+                .authorAssociation == "OWNER"
+                or .authorAssociation == "MEMBER"
+                or .authorAssociation == "COLLABORATOR";
+              def isObjOrNull: . == null or type == "object";
               [.[].data.repository.pullRequest] as $p
-              | {threads: [$p[].reviewThreads.nodes[]
+              | if ($p | length) == 0 or any($p[]; type != "object" or (.reviewThreads.nodes | type) != "array" or (.latestOpinionatedReviews.nodes | type) != "array" or (.comments.nodes | type) != "array" or (all(.latestOpinionatedReviews.nodes[]; type == "object" and (.author | isObjOrNull) and (.commit | isObjOrNull)) | not) or (all(.comments.nodes[]; type == "object" and (.author | isObjOrNull)) | not) or (all(.reviewThreads.nodes[]; type == "object" and (.comments.nodes | type) == "array" and all(.comments.nodes[]; type == "object" and (.author | isObjOrNull) and (.originalCommit | isObjOrNull) and (.pullRequestReview | isObjOrNull))) | not))
+                then error("malformed review state")
+                else {threads: [$p[].reviewThreads.nodes[]
                   | {resolved: .isResolved, outdated: .isOutdated, path, line, originalLine,
                      commentCount: .comments.totalCount,
                      comments: [.comments.nodes[] | who + {createdAt, url,
                        review: .pullRequestReview.url, commit: .originalCommit.oid, body}]}],
                  changeRequests: [$p[0].latestOpinionatedReviews.nodes[]
                   | select(.state == "CHANGES_REQUESTED")
-                  | who + {submittedAt, commit: .commit.oid, url, body}]}' \
+                  | who + {submittedAt, commit: .commit.oid, url, body}],
+                 issueCommentCount: $p[0].comments.totalCount,
+                 issueComments: [$p[0].comments.nodes[]
+                  | select((.isMinimized | not) and isMaintainer)
+                  | who + {createdAt, updatedAt, url, body}]}
+                end' \
               > "$RUNNER_TEMP/verify-context/review-threads.json" ||
             [ ! -s "$RUNNER_TEMP/verify-context/review-threads.json" ]; then
             rm -f "$RUNNER_TEMP/verify-context/review-threads.json"
@@ -3260,17 +3736,23 @@ jobs:
             echo "::warning::Could not resolve the bot identity; posting a fresh status comment instead of reusing one."
             BOT_LOGIN=''
           fi
-          EXISTING_META=''
-          if [ -n "$BOT_LOGIN" ]; then
-            EXISTING_META="$(
-              gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-                --method GET --paginate -F per_page=100 |
-                jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
-                  '[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
+          # One program, two call sites (initial lookup + POST-retry adoption).
+          # Keeping two hand-written copies let an edit to one silently leave
+          # the other returning no id, re-creating the duplicate `running`
+          # comment the adoption exists to prevent.
+          OWN_META_JQ='[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))) | last) as $own
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $sub))) | last) as $report
                    | "\($own.id // "")\t\($report.id // "")"'
-            )" || EXISTING_META=''
+          lookup_own_meta() {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              --method GET --paginate -F per_page=100 |
+              jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
+                "$OWN_META_JQ"
+          }
+          EXISTING_META=''
+          if [ -n "$BOT_LOGIN" ]; then
+            EXISTING_META="$(lookup_own_meta)" || EXISTING_META=''
           fi
           OWN_ID="${EXISTING_META%%$'\t'*}"
           # Snapshot the newest SUBSTANTIVE report, not simply the newest
@@ -3287,35 +3769,114 @@ jobs:
           # comment: replacing a previous round's REPORT with "running" would
           # destroy evidence that a cancelled or infra-failed re-run then
           # never restores.
-          if [ -n "$OWN_ID" ]; then
-            gh api --method PATCH \
-              "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to update verify status comment; continuing." >&2
-          else
-            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to post verify status comment; continuing." >&2
+          # Registration is MANDATORY, not best-effort: the close-time sweep in
+          # qwen-verify-cancel-on-close.yml attributes in-flight comment runs
+          # from this comment, so a round must not enter build/agent until the
+          # run ID is queryable there. Transient failures are retried.
+          status_registered=false
+          register_err=''
+          for attempt in 1 2 3; do
+            err_file="$RUNNER_TEMP/verify-status-attempt.err"
+            if [ -n "$OWN_ID" ]; then
+              if gh api --method PATCH \
+                "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
+                status_registered=true
+                break
+              fi
+            else
+              # A POST is not idempotent: GitHub may have committed the comment
+              # while the client still saw an edge 502/504 or a read timeout —
+              # exactly the transient class this retry exists for. Re-run the
+              # SAME bot-owned header lookup before creating another, or the
+              # older duplicate keeps `verify-state=running` forever
+              # (publish-verify finalizes only the NEWEST one for this run id).
+              # With no bot login there is nothing to adopt by, so a blind
+              # re-POST is the one outcome we must not allow: stop and take the
+              # infrastructure exit instead of risking a stranded duplicate.
+              if [ "$attempt" -gt 1 ]; then
+                if [ -z "$BOT_LOGIN" ]; then
+                  break
+                fi
+                ADOPT_META="$(lookup_own_meta 2>/dev/null || true)"
+                ADOPT_ID="${ADOPT_META%%$'\t'*}"
+                if [ -n "$ADOPT_ID" ]; then
+                  # The failed POST DID land: this comment already carries this
+                  # run's markers and the running body, so it is registered.
+                  OWN_ID="$ADOPT_ID"
+                  status_registered=true
+                  break
+                fi
+              fi
+              if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
+                status_registered=true
+                break
+              fi
+            fi
+            register_err="$(head -n 1 "$err_file" 2>/dev/null || true)"
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          rm -f "$RUNNER_TEMP/verify-status-attempt.err"
+          if [ "$status_registered" != true ]; then
+            # Three consecutive API failures decide nothing about this PR, so
+            # this is an INFRASTRUCTURE failure (same rule as the unreadable
+            # author permission above): no verdict is written, and the non-zero
+            # exit routes publish-verify to its "no report, see the run" notice.
+            # Exiting 0 with verdict=skipped would let the automatic lane's
+            # silence rule drop the round without a trace on the PR.
+            echo "::error::Could not register verify run ID after retries (${register_err:-no stderr captured}); refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          # Post-registration PR state re-check (Dekker interlock with
+          # qwen-verify-cancel-on-close.yml): closes the TOCTOU window between
+          # the initial OPEN check at the top of this step and posting the
+          # `running` comment above (including up to 120s of external risk
+          # screening). Require a CONFIRMED OPEN answer: an unreadable state
+          # query fails closed rather than letting a closed PR slip through.
+          live_state=''
+          for attempt in 1 2 3; do
+            live_state="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq '.state' 2>/dev/null || true)"
+            [ -n "$live_state" ] && break
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          if [ -z "$live_state" ]; then
+            # Unreadable is not an answer: fail closed into the infrastructure
+            # branch rather than posting a benign skip (or, on an automatic
+            # round, nothing at all) for a round that never ran.
+            echo "::error::Could not re-read PR #${PR_NUMBER} state after status registration; refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [ "$live_state" != "OPEN" ]; then
+            echo "::notice::Skipping verification: PR #${PR_NUMBER} closed before verification started (state=${live_state})."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            echo "verdict=skipped" >> "$GITHUB_OUTPUT"
+            echo "skip_reason=the PR closed before verification started (state=${live_state})" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "decision=run" >> "$GITHUB_OUTPUT"
 
       # Install before checkout so PR-controlled .npmrc cannot affect npm.
       - name: 'Install verify runner tools'
         if: "steps.pr.outputs.decision == 'run'"
+        env:
+          WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -euo pipefail
           # zip pairs with the base image's unzip so the install-script archive
           # suite runs instead of throwing at collection: its CI-host guard
           # hard-fails when CI=true and either binary is missing, and
           # node:22-bookworm ships unzip but not zip.
-          apt-get install -y --no-install-recommends util-linux zip
+          timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip
 
           # Run the global install from RUNNER_TEMP: the persistent workspace
           # still holds the PREVIOUS run's checked-out tree at this point, and
           # npm reads a cwd .npmrc — whose settings (script-shell, hooks) a
           # --registry flag does not override — into a root-privileged
           # install.
-          (cd "${RUNNER_TEMP:?}" && npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
+          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
           qwen --version
 
           # Chromium system dependencies (apt packages) for evidence
@@ -3330,11 +3891,25 @@ jobs:
           # no shared success signal, so a binary download alone must not
           # promise chromium to the agent. Rewritten or removed every run so
           # a stale success on the persistent pool cannot leak through.
-          if (cd "${RUNNER_TEMP:?}" && npx --yes playwright install-deps chromium); then
+          if (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npx --yes playwright install-deps chromium); then
             printf 'ok' > "${RUNNER_TEMP:?}/verify-chromium-deps-ok"
           else
             rm -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok"
             echo "::warning::Chromium system deps install failed; the verification agent will produce a text-only report."
+          fi
+
+          # WebKit system deps (~40 GTK/GStreamer libs) install separately on
+          # packages/web-shell/ diffs only. Markers live in root-only /opt
+          # (container-local; node cannot plant or symlink-swap them).
+          rm -rf /opt/verify-webkit
+          install -d -m 0700 -o root -g root /opt/verify-webkit
+          if [ "${WEB_SHELL:-}" = 'true' ]; then
+            if (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npx --yes playwright install-deps webkit); then
+              printf 'ok' > /opt/verify-webkit/deps-ok
+            else
+              rm -f /opt/verify-webkit/deps-ok
+              echo "::warning::WebKit system deps install failed; WebKit checks will be reported as not covered."
+            fi
           fi
 
       # Before checkout, as root, with no PR tree on disk — same supply-chain
@@ -3346,8 +3921,8 @@ jobs:
         if: "steps.pr.outputs.decision == 'run' && steps.pr.outputs.java == 'true'"
         env:
           TEMURIN_VERSION: '21.0.12.1+1'
-          TEMURIN_SHA256: 'ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94'
-          TEMURIN_URL: 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz'
+          TEMURIN_SHA256_X64: 'ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94'
+          TEMURIN_SHA256_AARCH64: '23e37e026f12f3e706f18938ff611db3032d075b09d0879a25d06718c773e223'
           MAVEN_VERSION: '3.9.11'
           MAVEN_SHA512: 'bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978'
         run: |-
@@ -3355,10 +3930,45 @@ jobs:
           prefix=/opt/verify-java
           rm -rf -- "$prefix"
           work="$(mktemp -d)"
+          # Pool runners carry both X64 and ARM64 labels, so the host decides:
+          # an x64 JDK on an ARM host passes the download and checksum and then
+          # dies with "Exec format error" when the launcher runs.
+          case "$(uname -m)" in
+            x86_64) temurin_arch='x64'; temurin_sha="$TEMURIN_SHA256_X64" ;;
+            aarch64|arm64) temurin_arch='aarch64'; temurin_sha="$TEMURIN_SHA256_AARCH64" ;;
+            *)
+              echo "::warning::unsupported runner architecture: $(uname -m); Java changes will be reported as not covered."
+              rm -rf -- "$work"
+              exit 0
+              ;;
+          esac
+          temurin_url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${TEMURIN_VERSION//+/%2B}/OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_VERSION//+/_}.tar.gz"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/jdk.tar.gz" "$TEMURIN_URL" \
-            && echo "${TEMURIN_SHA256}  $work/jdk.tar.gz" | sha256sum --check --status \
-            && curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url" \
+          export work temurin_url
+          if timeout -k 5 300 bash -c '
+            jdk_downloaded=false
+            for attempt in 1 2 3 4; do
+              rc=0
+              curl -fsSL --max-time 120 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url" || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                jdk_downloaded=true
+                break
+              fi
+              # 33: a hop answered the ranged request with 200, which resume can never
+              # make progress against. Drop the partial so the next attempt starts from
+              # zero — what the --retry this loop replaced did — instead of replaying the
+              # same failure four times.
+              if [ "$rc" -eq 33 ]; then
+                rm -f -- "$work/jdk.tar.gz"
+              fi
+              if [ "$attempt" -lt 4 ]; then
+                sleep 2
+              fi
+            done
+            [ "$jdk_downloaded" = true ]
+          ' \
+            && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
+            && timeout -k 5 300 curl -fsSL --retry 2 --retry-delay 2 --max-time 120 -o "$work/maven.tar.gz" "$maven_url" \
             && echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status \
             && tar -xzf "$work/jdk.tar.gz" -C "$work" \
             && tar -xzf "$work/maven.tar.gz" -C "$work" \
@@ -3964,9 +4574,19 @@ jobs:
       - name: 'Install and build PR app'
         id: 'prepare'
         if: "steps.pr.outputs.decision == 'run'"
+        timeout-minutes: 30
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          # Skip scripts/prepare.js's full build/bundle/husky during pnpm
+          # install because this step runs `npm run build` explicitly right
+          # below. Without this, every verify round paid for TWO full monorepo
+          # builds (~22-25m observed on hz14-hz16), AND a deterministic compile
+          # error failed inside pnpm install — triggering the ETXTBSY retry
+          # loop (wiping node_modules and compiling a second time) and
+          # misattributing the failure to failure_phase=install instead of
+          # build.
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
@@ -3977,6 +4597,12 @@ jobs:
           # a browser it never installed.
           rm -rf "$RUNNER_TEMP/verify-results"
           rm -f "$RUNNER_TEMP/verify-chromium-path"
+          # Best-effort: /opt/verify-webkit is root-only 0700, and the flakiness
+          # gate replays this step as the non-root test harness, where a bare
+          # `rm -f` under `set -e` dies on EACCES before prepare.log is written.
+          # The deps step recreates the directory fresh each run, so a marker
+          # this cannot clear is already gone in production (root).
+          rm -f /opt/verify-webkit/browser-path 2>/dev/null || true
           mkdir -p "$RUNNER_TEMP/verify-results"
           chown -R node:node "$GITHUB_WORKSPACE"
           # Make the pnpm store readable+writable by the build user so
@@ -3986,6 +4612,24 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pnpm-store"
           chown -R node:node "$RUNNER_TEMP/pnpm-store"
           prepare_log="$RUNNER_TEMP/verify-results/prepare.log"
+
+          # Explicit env -i allowlist for PR-controlled install/build scripts
+          # so leaked runner, Actions, or bot tokens never reach lifecycle hooks.
+          # Forward the step-level QWEN_SKIP_PREPARE knob (defaulting to 1 when
+          # invoked standalone without the step env) as the single source of truth.
+          BUILD_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+            "QWEN_SKIP_PREPARE=${QWEN_SKIP_PREPARE:-1}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy COREPACK_HOME; do
+            if [ -n "${!proxy_var:-}" ]; then
+              BUILD_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
 
           set +e
           {
@@ -4009,7 +4653,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -4026,7 +4670,7 @@ jobs:
               printf '\n%s\n' "pnpm install failed with exit code ${install_status} after ${install_attempt} attempts."
             else
               printf '\n%s\n' '$ npm run build'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" \
                 npm run build
               build_status=$?
               if [ "$build_status" -ne 0 ]; then
@@ -4815,18 +5459,24 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
           JAVA_HOME=/opt/verify-java/jdk
           PATH="/opt/verify-java/jdk/bin:/opt/verify-java/maven/bin:${PATH}"
+          MVN_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "JAVA_HOME=$JAVA_HOME"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+            if [ -n "${!proxy_var:-}" ]; then
+              MVN_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
           run_mvn() {
             local pom="$1"
             shift
             printf '\n$ mvn -f %s %s\n' "$pom" "$*"
-            timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-              -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
-              -u GITHUB_TOKEN -u GH_TOKEN \
-              HOME=/home/node \
-              USER=node \
-              JAVA_HOME="$JAVA_HOME" \
-              PATH="$PATH" \
-              LANG="${LANG:-C.UTF-8}" \
+            timeout -k 30 300 runuser -u node -- env -i "${MVN_ENV[@]}" \
               mvn --batch-mode --no-transfer-progress \
                 -Dmaven.repo.local="$repo" \
                 -f "$pom" "$@"
@@ -4843,8 +5493,22 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -uo pipefail
+          unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
+          PW_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+            if [ -n "${!proxy_var:-}" ]; then
+              PW_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
           # Download the browser binary for the Playwright package the
           # capture harness actually imports. Root `playwright` and Web
           # Shell's `@playwright/test` carry the same exact pin, and
@@ -4866,15 +5530,14 @@ jobs:
           PW_PATH="${RUNNER_TEMP:?}/pw-browsers"
           mkdir -p "$PW_PATH"
           chown node:node "$PW_PATH"
-          PW_CLI="$(runuser -u node -- node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: ['./integration-tests/terminal-capture'] })), 'cli.js')")"
+          PW_CLI="$(runuser -u node -- env -i "${PW_ENV[@]}" node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: ['./integration-tests/terminal-capture'] })), 'cli.js')")"
           # The marker gates QWEN_VERIFY_CHROMIUM in the agent step, so it
           # requires BOTH halves: the system deps installed as root in the
           # tools step (which writes verify-chromium-deps-ok) AND the binary
           # download below. A binary-only success would tell the agent
           # chromium is ready when every launch still dies on a missing .so.
           if [ -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok" ] &&
-            runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-              -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
+            timeout -k 30 300 runuser -u node -- env -i "${PW_ENV[@]}" \
               PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
               node "$PW_CLI" install chromium; then
             printf '%s' "$PW_PATH" > "${RUNNER_TEMP:?}/verify-chromium-path"
@@ -4882,6 +5545,40 @@ jobs:
           else
             echo "::warning::Chromium unavailable (system deps or browser download failed); the verification agent will produce a text-only report."
           fi
+          # Path-gated WebKit binary for Web Shell PRs: resolve playwright
+          # through packages/web-shell's @playwright/test into the shared
+          # PW_PATH; control markers stay in root-only /opt/verify-webkit.
+          if [ "${WEB_SHELL:-}" = 'true' ]; then
+            if [ ! -f /opt/verify-webkit/deps-ok ]; then
+              echo "::warning::WebKit unavailable (system deps install did not succeed); WebKit checks will be reported as not covered."
+            else
+              PW_WEBKIT_CLI="$(runuser -u node -- env -i "${PW_ENV[@]}" \
+                node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: [require('path').dirname(require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] }))] })), 'cli.js')" || true)"
+              if [ -z "$PW_WEBKIT_CLI" ] || [ ! -f "$PW_WEBKIT_CLI" ]; then
+                echo "::warning::WebKit unavailable (could not resolve playwright through packages/web-shell's @playwright/test); WebKit checks will be reported as not covered."
+              elif timeout -k 30 300 runuser -u node -- env -i "${PW_ENV[@]}" \
+                PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
+                node "$PW_WEBKIT_CLI" install webkit; then
+                printf '%s' "$PW_PATH" > /opt/verify-webkit/browser-path
+                echo "WebKit available for Web Shell verification." >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::warning::WebKit unavailable (browser download failed); WebKit checks will be reported as not covered."
+              fi
+            fi
+          fi
+
+      - name: 'Prepare verify scratch directory'
+        id: 'verify_scratch'
+        if: "steps.pr.outputs.decision == 'run' && steps.prepare.outputs.verdict == ''"
+        run: |-
+          set -euo pipefail
+          # A runner executes one job at a time. Reclaim only this lane's
+          # scratch namespace from an interrupted earlier round; never widen
+          # this sweep to the shared OS temp directory.
+          rm -rf -- "${RUNNER_TEMP:?}"/qwen-verify-scratch.* 2>/dev/null || true
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/qwen-verify-scratch.XXXXXXXX")
+          chown node:node "$scratch"
+          echo "dir=$scratch" >> "$GITHUB_OUTPUT"
 
       - name: 'Run verification agent'
         if: "steps.pr.outputs.decision == 'run' && steps.prepare.outputs.verdict == ''"
@@ -4894,9 +5591,12 @@ jobs:
           GH_TOKEN: ''
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
           REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
+          # Same verify-only override as the risk screen above, so the screen
+          # and the agent always run on the same model.
+          OPENAI_MODEL: '${{ vars.QWEN_VERIFY_MODEL || vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
           PR_NUMBER: '${{ steps.pr.outputs.pr_number }}'
           REPOSITORY: '${{ github.repository }}'
+          VERIFY_SCRATCH: '${{ steps.verify_scratch.outputs.dir }}'
         run: |-
           set -euo pipefail
           if ! command -v qwen >/dev/null 2>&1; then
@@ -4939,6 +5639,9 @@ jobs:
             done
             exit 1
           fi
+          # Drop node-owned files planted in /tmp during install/build (e.g.
+          # probe drops or decoy temp entries) before the agent starts.
+          find /tmp -mindepth 1 -maxdepth 1 -user node -exec rm -rf -- {} + 2>/dev/null || true
 
           # 2. Re-pin the verifier itself. The prepare step chowned the
           #    workspace to node, so a lifecycle script could have rewritten
@@ -4999,15 +5702,21 @@ jobs:
           # 5. Same for the upload staging dir: it is flushed before pnpm install,
           #    but the lifecycle scripts that ran since could have planted
           #    files there too, and everything in it is uploaded verbatim.
-          #    Recreate it empty (prepare.log is re-copied below if present).
-          if [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
-            cp "$RUNNER_TEMP/verify-results/prepare.log" "$RUNNER_TEMP/prepare.log.keep"
+          #    Recreate it empty (prepare.log is re-copied below only if it is
+          #    a non-symlink regular file, staged in a root-only 0700 dir).
+          prepare_keep_dir="$(mktemp -d /tmp/qwen-prepare-keep.XXXXXX)"
+          trap 'rm -rf "${prepare_keep_dir:-}" 2>/dev/null || true' EXIT
+          chmod 700 "$prepare_keep_dir"
+          if [ ! -L "$RUNNER_TEMP/verify-results" ] && [ -d "$RUNNER_TEMP/verify-results" ] && [ ! -L "$RUNNER_TEMP/verify-results/prepare.log" ] && [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
+            cp -- "$RUNNER_TEMP/verify-results/prepare.log" "$prepare_keep_dir/prepare.log.keep"
           fi
           rm -rf "$RUNNER_TEMP/verify-results"
           mkdir -p "$RUNNER_TEMP/verify-results"
-          if [ -f "$RUNNER_TEMP/prepare.log.keep" ]; then
-            mv "$RUNNER_TEMP/prepare.log.keep" "$RUNNER_TEMP/verify-results/prepare.log"
+          if [ -f "$prepare_keep_dir/prepare.log.keep" ]; then
+            mv -- "$prepare_keep_dir/prepare.log.keep" "$RUNNER_TEMP/verify-results/prepare.log"
           fi
+          rm -rf "$prepare_keep_dir"
+          trap - EXIT
 
           # Bypass the runner proxy before launching qwen: the proxy cuts the
           # SSE stream to the model host, and qwen reads HTTP(S)_PROXY directly
@@ -5071,7 +5780,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then
@@ -5085,17 +5794,22 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
 
           start_openai_proxy() {
-            local proxy_port proxy_script proxy_nonce port_file
+            local proxy_port proxy_dir proxy_script proxy_nonce port_file
             # PR lifecycle code ran before this step and could have left a
             # server listening on a fixed port: the real proxy would then die
             # with EADDRINUSE while the health probe succeeded against the
             # squatter, and qwen would take ITS chat completions — the
             # attacker would author the "verification". Defences: an
-            # EPHEMERAL port reported back through a root-owned file, a
-            # per-run nonce the health endpoint must echo, and a liveness
-            # check on the PID we started.
-            proxy_script="${RUNNER_TEMP:-/tmp}/qwen-openai-proxy.js"
-            port_file="${RUNNER_TEMP:-/tmp}/qwen-openai-proxy.port"
+            # EPHEMERAL port reported back through a root-only 0700 directory
+            # outside uid-1000-writable $RUNNER_TEMP, a per-run nonce the
+            # health endpoint must echo, and a liveness check on the PID we
+            # started.
+            proxy_dir="$(mktemp -d /tmp/qwen-openai-proxy.XXXXXX)"
+            chmod 700 "$proxy_dir"
+            OPENAI_PROXY_DIR="$proxy_dir"
+            trap '[ -n "${OPENAI_PROXY_PID:-}" ] && kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
+            proxy_script="${proxy_dir}/qwen-openai-proxy.js"
+            port_file="${proxy_dir}/qwen-openai-proxy.port"
             proxy_nonce="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             # Bearer the agent must present. Without it the loopback relay is
             # an unauthenticated signer for the REAL model credential: any
@@ -5255,7 +5969,7 @@ jobs:
               QWEN_PROXY_NONCE="$proxy_nonce" \
               node "$proxy_script" "$port_file" &
             OPENAI_PROXY_PID=$!
-            trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true' EXIT
+            trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
 
             proxy_port=''
             for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -5320,6 +6034,7 @@ jobs:
             "CI=${CI:-true}"
             "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
             "GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
+            "TMPDIR=${VERIFY_SCRATCH:?verify scratch directory was not prepared}"
             "GITHUB_TOKEN="
             "GH_TOKEN="
             "OPENAI_API_KEY=$PROXY_TOKEN"
@@ -5347,6 +6062,13 @@ jobs:
               "QWEN_VERIFY_CHROMIUM=1"
             )
           fi
+          if WEBKIT_PATH="$(cat /opt/verify-webkit/browser-path 2>/dev/null)" &&
+             [ -n "$WEBKIT_PATH" ]; then
+            QWEN_ENV+=(
+              "PLAYWRIGHT_BROWSERS_PATH=$WEBKIT_PATH"
+              "QWEN_VERIFY_WEBKIT=1"
+            )
+          fi
           # env applies QWEN_ENV left to right, so this PATH overrides the
           # one above. ready is root-owned under /opt; node cannot create it.
           if [ -f /opt/verify-java/ready ]; then
@@ -5363,14 +6085,22 @@ jobs:
 
           # The agent's graceful kill budget in minutes. The watchdog
           # threshold below derives from it, so the two cannot drift apart.
-          AGENT_BUDGET_M=120
+          AGENT_BUDGET_M=260
           # Elapsed time of the WATCHDOG CHILD only: $SECONDS includes proxy
           # and network setup, so an OOM kill late in the step could cross a
           # global threshold and be mislabeled a configured timeout.
           AGENT_START=$SECONDS
+          # Same containment as 'Run Qwen Triage' — see the rationale there.
+          # This is the lane the observed regression landed on: the round
+          # quoted this repository's own review workflow, and the runner
+          # executed a `## [add-matcher]` literal from that file's comment
+          # (space kept so this comment is not itself a trigger — see above).
+          stop_token="qwen-verify-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s "${AGENT_BUDGET_M}m" runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/verify-pr ${PR_NUMBER} --repo ${REPOSITORY}" \
+            --append-system-prompt "Store all temporary verification clones, A/B worktrees, install trees, and test files under TMPDIR=${VERIFY_SCRATCH}. Use mktemp -d inside that directory; do not create hardcoded /tmp paths for verification. Pass this directory requirement to every subagent. Keep final verification artifacts in their canonical workspace paths so they are collected before scratch cleanup." \
             --output-format stream-json \
             | tee "$RUNNER_TEMP/verify-results/output.jsonl"
           # Snapshot BOTH stages: a full/unwritable results volume fails tee
@@ -5381,6 +6111,11 @@ jobs:
           # [1] leaves the second read unset — which under `set -u` aborts
           # the step right after the agent finishes (verified).
           PIPE_STATUS=("${PIPESTATUS[@]}")
+          # After the snapshot (printf clobbers PIPESTATUS), before anything
+          # can exit, on its own line — see 'Run Qwen Triage'. Every branch
+          # below still has to report, so parsing must be back on for all of
+          # them: timeout, signal kill, tee failure and success alike.
+          printf '\n::%s::\n' "$stop_token"
           AGENT_STATUS=${PIPE_STATUS[0]}
           TEE_STATUS=${PIPE_STATUS[1]:-0}
           EXIT_CODE=$AGENT_STATUS
@@ -5760,6 +6495,15 @@ jobs:
           path: '/flake-gate/upload/'
           retention-days: 7
 
+      - name: 'Clean verify scratch directory'
+        if: "always() && steps.pr.outputs.decision == 'run'"
+        run: |-
+          set -uo pipefail
+          # Includes this round's directory and anything left by an
+          # interrupted round. The suffix glob is deliberately confined to
+          # RUNNER_TEMP and to directories owned by the verify lane.
+          rm -rf -- "${RUNNER_TEMP:?}"/qwen-verify-scratch.* 2>/dev/null || true
+
       - name: 'Clean up runner workspace'
         # Mirror the stale-state cleanup at the start of the job, but at the
         # end and on every outcome, so the checked-out PR tree's artifacts and
@@ -5931,76 +6675,26 @@ jobs:
     # inherit the 360-minute default and a hung gh call could hold a hosted
     # runner for six hours.
     timeout-minutes: 10
-    # This job carries OSS credentials, so it must stay isolated from the
-    # persistent runner pool that executes untrusted PR code.
+    # The publisher holds a write token and never executes PR code.
     runs-on: 'ubuntu-latest'
     permissions:
       contents: 'read'
       pull-requests: 'write'
     steps:
-      # Sparse — the uploader, the artifact checker, their helpers, and the
-      # root package.json that marks the uploader's `.js` as ESM (without it
-      # the uploader only parses on the Node versions that infer module
-      # syntax, and this job pins no Node).
-      - name: 'Checkout the OSS publisher scripts'
+      - name: 'Checkout the evidence publisher scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          # Pin the trusted ref explicitly: publish-verify only runs under
-          # issue_comment events (needs: verify), where github.sha is the
-          # default-branch head — never a PR merge ref. The pin makes
-          # "never PR code" a property of this step instead of an inference
-          # from the event's default resolution.
+          # Only trusted publisher code receives the write token. On this
+          # lane's events github.sha is the base-repo ref, never the PR head.
           ref: '${{ github.sha }}'
           sparse-checkout: |-
             /package.json
-            scripts/upload-aliyun-oss-assets.js
-            scripts/release-script-utils.js
+            scripts/verify-pr-assets.mjs
             scripts/verify-pr-check.mjs
+            scripts/verify-pr-sanitize-report.mjs
             scripts/lib/
           sparse-checkout-cone-mode: false
           persist-credentials: false
-
-      - name: 'Install ossutil'
-        id: 'install-ossutil'
-        # Evidence hosting is best-effort; the report still posts as text if
-        # the client cannot be installed.
-        continue-on-error: true
-        env:
-          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
-          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
-        run: |-
-          set -euo pipefail
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          # Retry, unlike the release syncs: a red run there is simply rerun,
-          # but a CDN blip here costs this PR its evidence images. The
-          # worst-case budget stays inside the 10-minute job cap: 3 attempts
-          # x 120s max-time + 2 x 2s delays ≈ 6.1 minutes (an unreachable
-          # mirror fails the connect-timeout long before that).
-          curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors \
-            --connect-timeout 10 --max-time 120 "$OSSUTIL_URL" -o "$tmp_dir/ossutil.zip"
-          echo "$OSSUTIL_SHA256  $tmp_dir/ossutil.zip" | sha256sum -c -
-          unzip -q "$tmp_dir/ossutil.zip" -d "$tmp_dir"
-          ossutil_path="$(find "$tmp_dir" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
-          [ -n "$ossutil_path" ] || { echo '::error::ossutil binary not found'; exit 1; }
-          chmod +x "$ossutil_path"
-          install -m 0755 "$ossutil_path" "$RUNNER_TEMP/ossutil"
-          "$RUNNER_TEMP/ossutil" >/dev/null
-
-      - name: 'Configure Aliyun OSS credentials'
-        if: "${{ steps.install-ossutil.outcome == 'success' }}"
-        continue-on-error: true
-        env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
-          ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
-        run: |-
-          set -euo pipefail
-          if [ -z "$ALIYUN_OSS_ACCESS_KEY_ID" ] || [ -z "$ALIYUN_OSS_ACCESS_KEY_SECRET" ]; then
-            echo '::error::Missing Aliyun OSS credentials.'
-            exit 1
-          fi
-          "$RUNNER_TEMP/ossutil" config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIYUN_OSS_ACCESS_KEY_ID" -k "$ALIYUN_OSS_ACCESS_KEY_SECRET" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
 
       # Belt-and-braces against a stale download directory. The job moved to
       # an ephemeral hosted runner (and checkout cleans the workspace first),
@@ -6029,7 +6723,25 @@ jobs:
           # comes through empty — which used to hit the no-PR-number guard
           # below and exit 0 silently, in exactly the scenario that produces
           # cancellations. Verified by executing this step with both values.
-          PR_NUMBER: '${{ needs.verify.outputs.pr_number || github.event.issue.number }}'
+          # Both event shapes are listed: a comment carries the number under
+          # issue, a PR lifecycle event under pull_request.
+          PR_NUMBER: '${{ needs.verify.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}'
+          # True for a push-triggered round nobody asked for. It selects
+          # SILENCE on the nothing-to-verify outcomes below; every outcome
+          # that carries a verdict, a finding or a failure still posts.
+          AUTOMATIC_ROUND: "${{ github.event_name == 'pull_request_target' }}"
+          # Did this round reach a runner and get as far as pinning a head?
+          # `head_oid` is deliberately chosen over `pr_number`: it has NO event
+          # fallback, so it is empty whenever the resolve step did not write it
+          # — whether GitHub skips output evaluation for a queued-cancelled job
+          # or evaluates it with nothing to read. `pr_number` falls back to the
+          # event, so it would read non-empty under the second behaviour and the
+          # silence rule would never fire.
+          # This is a SIGNAL, not sole authority: a runner force-killed after
+          # the cancellation timeout can leave an already-posted `running`
+          # comment while its job outputs never reach the API. So the silence
+          # rule below ALSO checks `OWN_RUNNING` after the ownership lookup.
+          VERIFY_JOB_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'
           VERDICT: '${{ needs.verify.outputs.verdict }}'
           VERIFY_MODEL: '${{ needs.verify.outputs.model }}'
           VERIFY_CLI_VERSION: '${{ needs.verify.outputs.cli_version }}'
@@ -6042,25 +6754,8 @@ jobs:
           VERIFY_RESULT: '${{ needs.verify.result }}'
           DOWNLOAD_OUTCOME: '${{ steps.download.outcome }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
-          OSSUTIL_INSTALL_OUTCOME: '${{ steps.install-ossutil.outcome }}'
-          # PR evidence is untrusted, PR-derived content, so it gets its own
-          # bucket knob: set ALIYUN_OSS_PR_ASSETS_BUCKET to move it off the
-          # bucket that also serves release, desktop, and live-host downloads.
-          # Unset, it falls back to the shared bucket — today's behaviour.
-          # The default public URL is derived from the resolved bucket so that
-          # overriding only one of the two vars cannot post comment links
-          # that 404 against (or show stale objects from) the other bucket.
-          # A cross-region ALIYUN_OSS_ENDPOINT override must also override
-          # ALIYUN_OSS_PUBLIC_BASE_URL because the default host pins Hangzhou.
-          ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
-          ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PR_ASSETS_PUBLIC_BASE_URL || (vars.ALIYUN_OSS_PR_ASSETS_BUCKET == '' && vars.ALIYUN_OSS_PUBLIC_BASE_URL) || format('https://{0}.oss-cn-hangzhou.aliyuncs.com', vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets') }}"
-          # A stalled upload must not burn this job's 10-minute cap and take
-          # the whole report with it: bound every ossutil attempt so the
-          # uploader exhausts its retries and degrades to a text-only report
-          # instead of hanging one black-hole socket until the job dies.
-          # Worst case is one image's 3 attempts x 120s + backoffs ≈ 6.1 min
-          # (the uploader stops at the first image that fails all attempts).
-          OSS_UPLOAD_ATTEMPT_TIMEOUT_MS: '120000'
+          QWEN_VERIFY_ASSETS_REPO: "${{ vars.QWEN_VERIFY_ASSETS_REPO || 'qwen-code-review-bot/qwen-code' }}"
+          QWEN_VERIFY_ASSETS_BRANCH: "${{ vars.QWEN_VERIFY_ASSETS_BRANCH || 'pr-assets' }}"
         # shellcheck disable=SC2016
         run: |-
           set -euo pipefail
@@ -6068,6 +6763,12 @@ jobs:
             echo "::warning::No PR number resolved; cannot post a verification comment."
             exit 0
           fi
+          # Both automatic-round silence rules ("nothing to verify" on
+          # success + skipped/n/a, and "superseded before it started" on
+          # cancelled + empty head_oid) live AFTER the ownership lookup below,
+          # not here: neither may exit before checking whether this run still
+          # owns a `running` status comment from an earlier attempt (or from a
+          # force-killed worker) that must be finalized. See the note there.
           BODY_FILE="${RUNNER_TEMP:-/tmp}/verify-comment.md"
           # Every body keeps the run marker the status step wrote, so this
           # job, re-run after it published, finds its own comment again
@@ -6137,256 +6838,119 @@ jobs:
             printf '%s%s\n' "$esc" "$truncated"
             printf '</code></pre>\n\n</details>\n\n'
           }
-          # Render report.md as MARKDOWN instead of an escaped <pre> dump.
-          # The report is a curated bilingual document (tables, nested
-          # <details>, headings); the pre/code embedding displayed it as a
-          # wall of raw source (#8140's comment was the exhibit). The section
-          # is wrapped in a collapsed <details> so it still costs one line in
-          # the conversation but renders as real markdown when opened.
-          #
-          # A node sanitizer (not sed) does the escaping so it can tell code
-          # regions apart from prose. CommonMark does NOT decode entities in
-          # code spans or fenced blocks — they render literally there — so
-          # escaping & < > @ unconditionally showed the reader &amp;&amp;,
-          # &lt;T&gt;, &#64;pkg inside the very commands, generic types, and
-          # scoped-package paths a verification report is read to copy (the
-          # #8140 symptom, relocated into code). The security floor now rests
-          # on four line-independent guarantees:
-          #   1. in PROSE every < is escaped, then only the structural tags
-          #      the report uses as raw HTML (details/summary) are un-escaped
-          #      back to live tags — no other tag can form in ordinary
-          #      prose, so <img>/<script>/onerror never render there. A
-          #      line-level inHtml flag tracks raw-HTML blocks opened by
-          #      details/summary (at any indent, so list-nested folds
-          #      enter the state too): inside one, neither fence lines
-          #      NOR code spans are code — CommonMark/GitHub reads both
-          #      as literal text in a raw-HTML block — so the sanitizer
-          #      prose-escapes the whole line instead of splitting it
-          #      through proseLine, closing the divergence where GitHub
-          #      saw live HTML the sanitizer treated as inert code.
-          #      & and > are left alone in prose (a decoded entity
-          #      yields text, never markup, and an unescaped > cannot
-          #      open a tag once < is escaped), which keeps &&, ->, and
-          #      blockquotes readable. Code-span parity is a paragraph
-          #      property in CommonMark but a line property here, so a prose
-          #      line carrying an unmatched backtick run makes the rest of the
-          #      paragraph's code/prose split unknowable; the scanner fails
-          #      closed and prose-escapes every line until the next blank line
-          #      (over-escaping is the safe direction — a multi-line code span
-          #      shows its entities literally, inert not live). Outside HTML
-          #      blocks, inside code spans/fences < & @ are left alone: <img>
-          #      and @mentions are inert under a code/pre ancestor, and
-          #      escaping them there only mangles the rendered text;
-          #   2. the comment-open token is broken EVERYWHERE, prose and code
-          #      alike (<!-- becomes an escaped no-op, the autofix-proven
-          #      neutralizer). The break must stay global: the upsert greps
-          #      the RAW body for the running marker and a fence prints
-          #      verbatim, so a forged marker inside a fence must not survive;
-          #   3. in prose @ gains a zero-width space (@&#8203;) — renders
-          #      identically, never fires a mention (GitHub decodes &#64;
-          #      back to @ before the mention filter runs, so the entity
-          #      alone was inert; the ZWSP breaks the mention token). A
-          #      mention cannot fire under a code/pre ancestor, so code
-          #      keeps a literal @;
-          #   4. <details> folds are balanced over PROSE only — a </details>
-          #      quoted in a code span/fence is inert text and is no longer
-          #      counted — surplus closers are dropped (they would otherwise
-          #      close the wrapping fold early) and unclosed opens are closed
-          #      at the end, so a malformed report can neither swallow the
-          #      footer nor escape its wrapper. The flat scanner diverges
-          #      from GitHub's container-aware parser whenever a fence it
-          #      holds open cannot exist in GitHub's view, so two signals
-          #      exit non-zero (emit_report then degrades to the escaped
-          #      fallback rather than guessing): a fence still open at EOF
-          #      (GitHub closes a list-nested fence at the container's end,
-          #      not at EOF), and a non-blank line that dedents below the
-          #      fence opener's indent while it is open — the container
-          #      boundary moved, so GitHub already closed the fence and a
-          #      balancing closer later in the file would otherwise let the
-          #      scanner pass unescaped prose through escCode.
-          # Accepted tradeoff (named, not accidental): rendering promotes the
-          # report from inert text to parsed markdown, so [links](…) and
-          # ![images](…) now render live where emit_block showed them literal.
-          # report.md is agent output from a sandbox that ran PR code; images
-          # are camo-proxied (mostly noise) and a phishing link under the bot
-          # identity is the residual surface. That surface exists only while
-          # the four guarantees hold, so the fail-closed bails above are what
-          # keep deferring link defusing defensible; defusing link targets is
-          # a deliberate follow-up, not done here. Two safe-but-ugly display
-          # costs are named, not bugs: a code span that opens on one line and
-          # closes on the next is prose-escaped (the reader sees &lt;T&gt;
-          # inside it — the #8140 symptom relocated but inert), and escCode
-          # breaks <!-- to &lt;!\-\- which renders LITERALLY in a fence
-          # (entities do not decode there), so a fenced comment example shows
-          # as &lt;!\-\-.
-          # An OVERSIZED report falls back to emit_block wholesale (cut
-          # markdown dangles fences/folds), as does any sanitizer failure.
+          # Render report.md as unfolded Markdown (matching local
+          # `/verify-pr --publish` and avoiding double-folding its 中文摘要).
+          # Sanitization, GFM footnote/HTML handling, evidence inlining, and
+          # re-parse verification live in scripts/verify-pr-sanitize-report.mjs
+          # (checked out from the trusted base ref); any size-cap overrun or
+          # non-zero sanitizer exit fails closed to emit_block's escaped <pre>.
           emit_report() {
-            local file="$1" max="$2"
-            [ -n "$file" ] && [ -f "$file" ] || return 0
+            local file="$1" max="$2" manifest="${3:-}" placed_out="${4:-}" status_out="${5:-}"
+            if [ -n "$placed_out" ]; then
+              : > "$placed_out"
+            fi
+            if [ -n "$status_out" ]; then
+              printf 'empty\n' > "$status_out"
+            fi
+            [ -n "$file" ] && [ -f "$file" ] && [ -s "$file" ] || return 0
             if [ "$(wc -c < "$file")" -gt "$max" ]; then
               echo "::warning::emit_report fell back to escaped embedding (report exceeds size cap) for $file" >&2
+              if [ -n "$status_out" ]; then
+                printf 'fallback\n' > "$status_out"
+              fi
               emit_block 'Verification report (report.md, truncated)' "$file" "$max"
               return 0
             fi
-            local san_file
+            local san_file err_tmp placed_tmp='' zh_tmp=''
             san_file="$(mktemp)"
+            err_tmp="$(mktemp)"
+            if [ -n "$placed_out" ]; then
+              placed_tmp="$(mktemp)"
+            fi
+            if [ -n "$status_out" ]; then
+              zh_tmp="$(mktemp)"
+            fi
             # Node is present on every runner that runs this job (emit_block
-            # already shells out to it for the UTF-8-safe cut). The script
-            # rides inside a single-quoted shell string, so it uses double
-            # quotes throughout and carries no single quotes of its own.
+            # already shells out to it for the UTF-8-safe cut). The sanitizer
+            # lives in scripts/verify-pr-sanitize-report.mjs (checked out from
+            # the trusted base ref) to keep qwen-triage.yml under the size gate.
             local node_status=0
-            node -e '
-              const fs = require("node:fs");
-              const text = fs.readFileSync(process.argv[1], "utf8").replace(/[\u0000\u0001]/g, "");
-              function escProse(s) {
-                // Allowlisted tags are stashed behind a \u0001 sentinel (stripped
-                // from input) BEFORE the < pass and restored from it, so a literal
-                // &lt;details> the author typed stays escaped text instead of being
-                // promoted back to a live tag by the un-escape step.
-                return s
-                  .replace(/<(\/?)(details|summary)>/g, "\u0001$1$2>")
-                  .replace(/</g, "&lt;")
-                  .replace(/\u0001(\/?)(details|summary)>/g, "<$1$2>")
-                  .replace(/&lt;!--/g, "&lt;!\\-\\-")
-                  .replace(/@/g, "@&#8203;");
-              }
-              function escCode(s) {
-                return s.replace(/<!--/g, "&lt;!\\-\\-");
-              }
-              let depth = 0;
-              function balance(s) {
-                return s.replace(/<\/?details>/g, function (t) {
-                  if (t === "<details>") { depth += 1; return t; }
-                  if (depth > 0) { depth -= 1; return t; }
-                  return "";
-                });
-              }
-              function proseLine(line) {
-                let out = "";
-                let buf = "";
-                let i = 0;
-                const flush = function () {
-                  if (buf) { out += balance(escProse(buf)); buf = ""; }
-                };
-                while (i < line.length) {
-                  if (line[i] !== "`") { buf += line[i]; i += 1; continue; }
-                  // A backslash-escaped backtick does not OPEN a code span (the
-                  // CommonMark escape rule consumes it first) but still CLOSES one
-                  // — an asymmetry a line-scoped scanner cannot model. Fail closed
-                  // like an unmatched run so the whole line is prose-escaped.
-                  let bs = 0, b = i - 1;
-                  while (b >= 0 && line[b] === "\\") { bs += 1; b -= 1; }
-                  if (bs % 2 === 1) { unmatched = true; buf += line[i]; i += 1; continue; }
-                  let j = i;
-                  while (j < line.length && line[j] === "`") j += 1;
-                  const run = j - i;
-                  let k = j, cs = -1, ce = -1;
-                  while (k < line.length) {
-                    if (line[k] === "`") {
-                      let m = k;
-                      while (m < line.length && line[m] === "`") m += 1;
-                      if (m - k === run) { cs = k; ce = m; break; }
-                      k = m;
-                    } else k += 1;
-                  }
-                  if (cs === -1) { unmatched = true; buf += line.slice(i, j); i = j; }
-                  else { flush(); out += escCode(line.slice(i, ce)); i = ce; }
-                }
-                flush();
-                return out;
-              }
-              const lines = text.split("\n");
-              const out = [];
-              let inFence = false, fc = "", fl = 0, fi = 0, inHtml = false;
-              let spanUnknown = false, unmatched = false;
-              for (const line of lines) {
-                if (!inFence) {
-                  const blank = /^\s*$/.test(line);
-                  if (inHtml && blank) inHtml = false;
-                  if (blank) spanUnknown = false;
-                  const m = inHtml ? null : line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-                  if (m && !(m[1][0] === "`" && m[2].indexOf("`") !== -1)) {
-                    inFence = true; fc = m[1][0]; fl = m[1].length; fi = line.match(/^ */)[0].length;
-                    out.push(escCode(line));
-                    continue;
-                  }
-                  let rendered;
-                  if (inHtml || spanUnknown) {
-                    rendered = balance(escProse(line));
-                  } else {
-                    unmatched = false;
-                    rendered = proseLine(line);
-                    if (unmatched) { spanUnknown = true; rendered = balance(escProse(line)); }
-                  }
-                  if (/^\s*<\/?(details|summary)\b/.test(rendered)) inHtml = true;
-                  out.push(rendered);
-                } else {
-                  if (/\S/.test(line) && line.match(/^ */)[0].length < fi) process.exit(3);
-                  const cm = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-                  if (cm && cm[1][0] === fc && cm[1].length >= fl) inFence = false;
-                  out.push(escCode(line));
-                }
-              }
-              if (inFence) process.exit(3);
-              let result = out.join("\n");
-              if (depth > 0) {
-                if (result && !result.endsWith("\n")) result += "\n";
-                result += "</details>\n".repeat(depth);
-              }
-              process.stdout.write(result);
-            ' "$file" > "$san_file" || node_status=$?
+            node "${VERIFY_REPORT_SANITIZER:-scripts/verify-pr-sanitize-report.mjs}" \
+              "$file" "$manifest" "$placed_tmp" "$zh_tmp" > "$san_file" 2> "$err_tmp" || node_status=$?
             if [ "$node_status" -ne 0 ]; then
               if [ "$node_status" -eq 3 ]; then
-                echo "::warning::emit_report fell back to escaped embedding (report ended inside an open code fence) for $file" >&2
+                local san_reason
+                san_reason="$(head -c 64 "$err_tmp" | tr -cd 'A-Za-z0-9._-' || true)"
+                if [ "$san_reason" = 'open-fence' ]; then
+                  echo "::warning::emit_report fell back to escaped embedding (report ended inside an open code fence) for $file" >&2
+                else
+                  echo "::warning::emit_report fell back to escaped embedding (sanitizer rejected: ${san_reason:-unknown}) for $file" >&2
+                fi
               else
+                cat "$err_tmp" >&2
                 echo "::warning::emit_report fell back to escaped embedding (sanitize failed) for $file" >&2
               fi
-              rm -f "$san_file"
+              rm -f "$san_file" "$err_tmp" "$placed_tmp" "$zh_tmp"
+              if [ -n "$status_out" ]; then
+                printf 'fallback\n' > "$status_out"
+              fi
               emit_block 'Verification report (report.md, escaped fallback)' "$file" "$max"
               return 0
             fi
-            # Wrap in a collapsed <details> (one-line footprint, markdown when
-            # opened) and bound the WHOLE emitted section — wrapper, balanced
-            # report, appended closers — so the cap is a true bound on what
-            # lands in the comment. The old normal path skipped the header
-            # bytes the deficit branch did budget; folding the wrapper into
-            # the measured output removes that asymmetry and the separate
-            # fold-closer gate (closers now land in san_file before this gate).
-            local out_file
-            out_file="$(mktemp)"
-            {
-              printf '<details>\n<summary>Verification report</summary>\n\n'
-              cat "$san_file"
-              printf '\n</details>\n'
-            } > "$out_file"
-            rm -f "$san_file"
-            if [ "$(wc -c < "$out_file")" -gt "$max" ]; then
+            rm -f "$err_tmp"
+            # Render report.md unfolded (matching local `/verify-pr --publish`
+            # and avoiding nested <details> over its own 中文摘要) while
+            # bounding the WHOLE sanitized output — balanced report, inlined
+            # evidence links, appended closers — under $max.
+            if [ "$(wc -c < "$san_file")" -gt "$max" ]; then
               echo "::warning::emit_report fell back to escaped embedding (sanitized output exceeds size cap) for $file" >&2
-              rm -f "$out_file"
+              rm -f "$san_file" "$placed_tmp" "$zh_tmp"
+              if [ -n "$status_out" ]; then
+                printf 'fallback\n' > "$status_out"
+              fi
               emit_block 'Verification report (report.md, truncated)' "$file" "$max"
               return 0
             fi
-            cat "$out_file"
-            rm -f "$out_file"
+            if [ -n "$placed_tmp" ]; then
+              mv "$placed_tmp" "$placed_out"
+            fi
+            if [ -n "$status_out" ]; then
+              if [ -n "$zh_tmp" ] && [ "$(cat "$zh_tmp" 2>/dev/null || true)" = '1' ]; then
+                printf 'rendered-zh\n' > "$status_out"
+              else
+                printf 'rendered\n' > "$status_out"
+              fi
+            fi
+            rm -f "$zh_tmp"
+            cat "$san_file"
+            rm -f "$san_file"
             printf '\n'
           }
 
-          # Host the agent's evidence images (if any) on Aliyun OSS and build a
-          # markdown section referencing them. Image bytes come from a run
-          # that executed PR code: inert but untrusted, so filenames pass a
-          # strict allowlist, count/size are capped (8 files, <2 MB each; the
-          # find predicates enforce both), and any failure degrades to a
-          # text-only comment rather than blocking the report. The
-          # VERIFY_ASSETS_UPLOADER override exists as a test seam only.
-          # $1 is the round directory the comment publishes: its images
-          # illustrate its report, never another round's.
+          # Host the agent's evidence images in the external assets repo and
+          # record their trusted URLs + round-relative paths so emit_report can
+          # inline referenced screenshots beside the claims (matching local
+          # `--publish`) without cross-linking colliding basenames, and
+          # emit_remaining_evidence can append any unreferenced ones below.
+          # Image bytes come from a run that executed PR code: inert but
+          # untrusted, so filenames pass a strict allowlist, count/size are
+          # capped (8 files, <2 MB each; the find predicates enforce both), and
+          # any failure degrades to a text-only comment rather than blocking
+          # the report. The VERIFY_ASSETS_UPLOADER override exists as a test
+          # seam only. $1 is the round directory the comment publishes: its
+          # images illustrate its report, never another round's.
           EVIDENCE_SECTION=''
+          EVIDENCE_MANIFEST=''
+          EVIDENCE_SKIPPED=0
           collect_and_host_evidence() {
-            local round="${1:-}" imgs=() f base safe seen=' ' hosted=0 total=0 skipped=0
+            local round="${1:-}" imgs=() staged_names=() staged_rels=() f base safe rel seen=' ' hosted=0 total=0 skipped=0
+            local all_seen=' ' ambiguous=' ' all_f all_safe
             local prefix="pr-assets/verify/pr${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}"
             local stage_dir="${RUNNER_TEMP:-/tmp}/verify-assets-stage"
-            local uploader="${VERIFY_ASSETS_UPLOADER:-scripts/upload-aliyun-oss-assets.js}"
+            local uploader="${VERIFY_ASSETS_UPLOADER:-scripts/verify-pr-assets.mjs}"
+            EVIDENCE_SECTION=''
+            EVIDENCE_MANIFEST=''
+            EVIDENCE_SKIPPED=0
             [ -n "$round" ] || return 0
             # `|| true` on every find: the artifact download is
             # continue-on-error, so verify-results may not exist at all, and
@@ -6394,11 +6958,23 @@ jobs:
             # before the missing-report notice and the final upsert.
             total="$(find "$round" -type f -path '*/evidence/*.png' 2>/dev/null | wc -l | tr -d ' ' || true)"
             [ -n "$total" ] && [ "$total" -gt 0 ] || return 0
+            # Record every basename collision across the round (including files
+            # skipped for size/cap/magic) so bare-name matching never silently
+            # repoints one nested capture at another.
+            while IFS= read -r all_f; do
+              all_safe="$(printf '%s' "$(basename "$all_f")" | tr -cd 'a-zA-Z0-9._-' | head -c 80)"
+              [ -n "$all_safe" ] || continue
+              case "$all_seen" in
+                *" $all_safe "*) ambiguous="${ambiguous}${all_safe} " ;;
+                *) all_seen="${all_seen}${all_safe} " ;;
+              esac
+            done < <(find "$round" -type f -path '*/evidence/*.png' 2>/dev/null | LC_ALL=C sort || true)
             # Byte-exact size cap: find's -2M unit rounds file sizes UP to
             # whole MiB first, silently turning a documented 2 MB cap into a
-            # 1 MiB one; the c (bytes) unit does not round.
+            # 1 MiB one; the c (bytes) unit does not round. LC_ALL=C keeps
+            # staging order locale-independent across macOS and Linux runners.
             while IFS= read -r f; do imgs+=("$f"); done < <(
-              find "$round" -type f -path '*/evidence/*.png' -size -2097153c 2>/dev/null | sort | head -8
+              find "$round" -type f -path '*/evidence/*.png' -size -2097153c 2>/dev/null | LC_ALL=C sort | head -8
             )
             if [ "${#imgs[@]}" -eq 0 ]; then
               EVIDENCE_SECTION="_${total} evidence image(s) were produced but none passed the hosting caps (8 images, ≤2 MB each); see the run artifacts._"$'\n\n'
@@ -6406,6 +6982,7 @@ jobs:
             fi
             rm -rf "$stage_dir"
             mkdir -p "$stage_dir"
+            local round_prefix="${round%/}/"
             for f in "${imgs[@]}"; do
               base="$(basename "$f")"
               safe="$(printf '%s' "$base" | tr -cd 'a-zA-Z0-9._-' | head -c 80)"
@@ -6415,19 +6992,19 @@ jobs:
                 *) continue ;;
               esac
               [ -n "${safe%.png}" ] || continue
+              rel="${f#"$round_prefix"}"
+              rel="${rel#./}"
+              case "$rel" in *$'\t'*|*$'\n'*) continue ;; esac
               # Two images can sanitize to the same name (nested evidence/
               # dirs, or names that differ only in stripped characters); the
               # second copy would silently overwrite the first and render
               # twice.
               case "$seen" in *" $safe "*) continue ;; esac
-              # Extension is attacker-choosable, and it is the enforcement
-              # point for what OSS serves: ossutil derives the object's
-              # Content-Type from the key's extension, so the .png allowlist
-              # above is what keeps these hosted as an image type. This
-              # magic-byte check then verifies the bytes actually match the
-              # claimed type. PNG only.
+              # Check the PNG signature as well as the untrusted extension.
               [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = '89504e470d0a1a0a' ] || continue
               cp "$f" "$stage_dir/$safe" || continue
+              staged_names+=("$safe")
+              staged_rels+=("$rel")
               seen="${seen}${safe} "
               hosted=$((hosted + 1))
             done
@@ -6436,61 +7013,62 @@ jobs:
               EVIDENCE_SECTION="_${total} evidence image(s) were produced but none passed the hosting checks (PNG magic, unique sanitized name, ≤2 MB, max 8); see the run artifacts._"$'\n\n'
               return 0
             fi
-            local upload_cmd=()
-            local upload_path="${PATH}"
-            local trusted_bin=''
+            local upload_cmd=() raw_base upload_error
+            upload_error="$(mktemp)"
             if [ -n "${VERIFY_ASSETS_UPLOADER:-}" ]; then
               upload_cmd=("$uploader")
-            elif [ "${OSSUTIL_INSTALL_OUTCOME:-}" = 'success' ] &&
-                 [ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ]; then
-              # Resolve node under the inherited PATH, never through the
-              # shared temp dir, and run ossutil from a fresh job-private
-              # copy of the sha256-verified binary installed above instead
-              # of resolving it through $RUNNER_TEMP (PATH hijack shape).
-              # Not exploitable on today's ephemeral ubuntu-latest runner,
-              # but the shape must not regress if this job ever moves to a
-              # persistent pool.
+            else
               local node_bin
               node_bin="$(command -v node || true)"
               upload_cmd=("$node_bin" "$uploader")
-              trusted_bin="$(mktemp -d || true)"
-              if [ -n "$trusted_bin" ]; then
-                install -m 0755 "${RUNNER_TEMP:-/tmp}/ossutil" "$trusted_bin/ossutil" 2>/dev/null || true
-                upload_path="$trusted_bin"
-              fi
-            else
-              # The install and configure steps are continue-on-error, so a
-              # failure there renders green; say which precondition is missing
-              # instead of burning three retry backoffs per image on an
-              # uploader that cannot possibly authenticate.
-              echo "::warning::OSS publishing unavailable (ossutil=$([ -x "${RUNNER_TEMP:-/tmp}/ossutil" ] && echo ok || echo MISSING), config=$([ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ] && echo ok || echo MISSING)); posting a text-only report." >&2
-              EVIDENCE_SECTION=''
-              return 0
             fi
-            if ! PATH="$upload_path" "${upload_cmd[@]}" \
-              --bucket "$ALIYUN_OSS_BUCKET" \
-              --config "${RUNNER_TEMP:-/tmp}/.ossutilconfig" \
+            if ! raw_base=$("${upload_cmd[@]}" \
+              --reviewed-repo "$GITHUB_REPOSITORY" \
               --prefix "$prefix" \
-              "$stage_dir"/*.png; then
-              if [ -n "$trusted_bin" ]; then rm -rf "$trusted_bin"; fi
-              # Report the local preconditions so a tooling/credential gap
-              # (the install/config steps are continue-on-error and render
-              # green when they fail) is distinguishable from a transient
-              # upload blip without trawling three steps of logs.
-              echo "::warning::Failed to upload evidence images (ossutil=$([ -x "${RUNNER_TEMP:-/tmp}/ossutil" ] && echo ok || echo MISSING), config=$([ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ] && echo ok || echo MISSING)); posting a text-only report." >&2
-              EVIDENCE_SECTION=''
+              "$stage_dir"/*.png 2>"$upload_error"); then
+              echo "::warning::Failed to upload evidence images; posting the report with an upload warning." >&2
+              cat "$upload_error" >&2
+              EVIDENCE_SECTION=$'### Screenshot upload failed / 截图上传失败\n\n'
+              EVIDENCE_SECTION+="Images remain in the [run artifacts]($RUN_URL). See the publish-verify log for details."$'\n\n'
+              EVIDENCE_SECTION+='```text'$'\n'
+              EVIDENCE_SECTION+="$(head -c 1000 "$upload_error" | tr '`' "'")"$'\n'
+              EVIDENCE_SECTION+='```'$'\n\n'
+              rm -f "$upload_error"
               return 0
             fi
-            if [ -n "$trusted_bin" ]; then rm -rf "$trusted_bin"; fi
-            local raw_base="${ALIYUN_OSS_PUBLIC_BASE_URL%/}/${prefix}"
-            EVIDENCE_SECTION=$'### Evidence images\n\n'
-            for f in "$stage_dir"/*.png; do
-              [ -f "$f" ] || continue
-              safe="$(basename "$f")"
-              EVIDENCE_SECTION+="![${safe%.png}](${raw_base}/${safe})"$'\n\n'
+            rm -f "$upload_error"
+            EVIDENCE_MANIFEST="$(mktemp)"
+            local idx=0 is_ambig
+            while [ "$idx" -lt "${#staged_names[@]}" ]; do
+              safe="${staged_names[$idx]}"
+              rel="${staged_rels[$idx]}"
+              is_ambig=0
+              case "$ambiguous" in *" $safe "*) is_ambig=1 ;; esac
+              printf '%s\t%s/%s\t%s\t%s\n' "$safe" "$raw_base" "$safe" "$rel" "$is_ambig" >> "$EVIDENCE_MANIFEST"
+              idx=$((idx + 1))
             done
+            EVIDENCE_SKIPPED="$skipped"
+          }
+          emit_remaining_evidence() {
+            local manifest="${1:-}" placed_file="${2:-}" skipped="${3:-0}"
+            if [ -n "$EVIDENCE_SECTION" ]; then
+              printf '%s' "$EVIDENCE_SECTION"
+              return 0
+            fi
+            [ -n "$manifest" ] && [ -f "$manifest" ] || return 0
+            local rem_imgs='' safe url _rel _ambig
+            while IFS=$'\t' read -r safe url _rel _ambig; do
+              [ -n "$safe" ] && [ -n "$url" ] || continue
+              if [ -n "$placed_file" ] && [ -f "$placed_file" ] && grep -Fxq -- "$safe" "$placed_file"; then
+                continue
+              fi
+              rem_imgs+="![${safe%.png}](${url})"$'\n\n'
+            done < "$manifest"
+            if [ -n "$rem_imgs" ]; then
+              printf '### Evidence images\n\n%s' "$rem_imgs"
+            fi
             if [ "$skipped" -gt 0 ]; then
-              EVIDENCE_SECTION+="_${skipped} additional image(s) did not pass the hosting checks (PNG magic, unique sanitized name, ≤2 MB, max 8) and remain in the run artifacts._"$'\n\n'
+              printf '_%s additional image(s) did not pass the hosting checks (PNG magic, unique sanitized name, ≤2 MB, max 8) and remain in the run artifacts._\n\n' "$skipped"
             fi
           }
 
@@ -6527,6 +7105,146 @@ jobs:
             printf '<!-- qwen-triage:verify-head=%s -->\n' "$VERIFY_HEAD_OID" >> "$BODY_FILE"
           fi
 
+          # Why the probe exists, and the shared readers: docs/design/2026-11-30-verify-publish-report-recovery.md §1.
+          read_round_verdict() {
+            local w
+            w="$(head -c 4096 "$1/verdict.txt" 2>/dev/null | tr -d '[:space:]' | cut -c1-32 || true)"
+            case "$w" in
+              merge-ready|findings|blocked|inconclusive) printf '%s' "$w" ;;
+              *) printf '' ;;
+            esac
+          }
+          ROUND_TALLY_VALID='(type == "object") and ([.pass, .fail, .total] | all(type == "number" and . >= 0 and . == floor)) and (.total > 0) and (.total == .pass + .fail)'
+          # Writes the lane's own boundary declaration and gate record, then
+          # runs the consistency checker. Echoes ok | refused | error.
+          run_artifact_check() {
+            local dir="$1" word="$2" check_log check_status=0
+            check_log="${RUNNER_TEMP:-/tmp}/verify-pr-check.log"
+            rm -rf -- "$dir/boundary.json"
+            printf '%s\n' '{"mode":"container","detail":"CI verify lane (credential-free container)"}' > "$dir/boundary.json"
+            rm -rf -- "$dir/boundary-gate.json"
+            printf '%s\n' '{"gate":"ci-lane","passed":true}' > "$dir/boundary-gate.json"
+            node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" --publish-lane "$dir" > "$check_log" 2> "$check_log.err" || check_status=$?
+            case "${check_status}:$(tail -n 1 "$check_log")" in
+              "0:  ok: verdict=${word} ("*) printf 'ok' ;;
+              '1:  failed: verdict='*)
+                printf 'refused'
+                grep '^  error ' "$check_log" | head -20 | cut -c1-300 >&2 || true
+                ;;
+              *)
+                printf 'error'
+                echo "::warning::The artifact check could not run (exit ${check_status}); not trusting the agent verdict." >&2
+                head -n 8 "$check_log.err" | cut -c1-300 >&2 || true
+                ;;
+            esac
+          }
+          ROUND_REPORT_PATH="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
+          ROUND_REPORT="$ROUND_REPORT_PATH"
+          ROUND_REPORT_EMPTY=false
+          # A blank report must not render an empty `---` section or stamp the
+          # substantive marker, but it is NOT a missing report: keep the path so
+          # the round's verdict is still read, and say which of the two it is.
+          if [ -n "$ROUND_REPORT" ] && ! grep -q '[^[:space:]]' "$ROUND_REPORT" 2>/dev/null; then
+            ROUND_REPORT=''
+            ROUND_REPORT_EMPTY=true
+            echo "::warning::report.md at ${ROUND_REPORT_PATH} exists but contains only whitespace; the report section is omitted."
+          fi
+          ROUND_VERDICT=''
+          ROUND_VERDICT_UNTRUSTED=''
+          if [ -n "$ROUND_REPORT_PATH" ]; then
+            ROUND_DIR_PROBE="$(dirname "$ROUND_REPORT_PATH")"
+            ROUND_VERDICT="$(read_round_verdict "$ROUND_DIR_PROBE")"
+          # `merge-ready` is a claim gated on the round tally: docs/design/2026-11-30-verify-publish-report-recovery.md §2.
+            if [ "$ROUND_VERDICT" = 'merge-ready' ]; then
+              ROUND_FAIL_COUNT="$(
+                jq -r "if $ROUND_TALLY_VALID then (.fail|floor|tostring) else empty end" \
+                  "$ROUND_DIR_PROBE/assertions.json" 2>/dev/null || true
+              )"
+              if [ ! -f "$ROUND_DIR_PROBE/assertions.json" ]; then
+                ROUND_VERDICT_UNTRUSTED='missing'
+                ROUND_VERDICT=''
+              elif [ -z "$ROUND_FAIL_COUNT" ]; then
+                # No usable tally at all: say so, rather than inventing a
+                # number or dropping the claim with no explanation.
+                ROUND_VERDICT_UNTRUSTED='unreadable'
+                ROUND_VERDICT=''
+              elif [ "$ROUND_FAIL_COUNT" != '0' ]; then
+                ROUND_VERDICT_UNTRUSTED="$ROUND_FAIL_COUNT"
+                ROUND_VERDICT=''
+              fi
+            fi
+          # The consistency checker gates the word too: docs/design/2026-11-30-verify-publish-report-recovery.md §3.
+            if [ -n "$ROUND_VERDICT" ] &&
+              { [ "${VERIFY_RESULT:-}" != "success" ] || [ -z "${VERDICT:-}" ] ||
+                [ "${DOWNLOAD_OUTCOME:-success}" != "success" ]; }; then
+              ROUND_CHECK="$(run_artifact_check "$ROUND_DIR_PROBE" "$ROUND_VERDICT")"
+              if [ "$ROUND_CHECK" != 'ok' ]; then
+                ROUND_VERDICT_UNTRUSTED="check-$ROUND_CHECK"
+                ROUND_VERDICT=''
+              fi
+            fi
+          fi
+          # Why a recovered body is substantive, and why the header: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
+          if [ -n "$ROUND_REPORT" ]; then
+            printf '%s\n' "$SUBSTANTIVE_MARKER" >> "$BODY_FILE"
+          fi
+          # Same sanitizer, no evidence hosting, no promotion: docs/design/2026-11-30-verify-publish-report-recovery.md §5.
+          # Combines the branch's CI-side Chinese status ($1 summary, $2 body)
+          # with the recovered-report trust caveat into a single <details> fold
+          # (never two stacked Chinese folds), then renders report.md unfolded.
+          emit_recovered_report() {
+            [ -n "$ROUND_REPORT" ] || return 0
+            local zh_summary="${1:-中文 — 本轮在作业结束前已生成报告}" zh_lead="${2:-}"
+            local rec_out rec_status_file rec_rendered=false
+            rec_out="$(mktemp)"
+            rec_status_file="$(mktemp)"
+            emit_report "$ROUND_REPORT" 45000 '' '' "$rec_status_file" > "$rec_out"
+            case "$(cat "$rec_status_file" 2>/dev/null || true)" in
+              rendered|rendered-zh) rec_rendered=true ;;
+            esac
+            rm -f "$rec_status_file"
+            printf 'The verification round did produce a report before the job ended'
+            if [ -n "$ROUND_VERDICT" ]; then
+              printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
+              printf '. The agent reported a verdict, but its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
+              printf '. The agent reported a verdict, but the consistency check (`verify-pr-check.mjs`) could not run on its artifacts, so that verdict was not trusted — the workflow run log shows why'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'missing' ]; then
+              printf '. The agent reported `merge-ready`, but the round uploaded no `assertions.json`, so that claim was not trusted'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
+              printf '. The agent reported `merge-ready`, but `assertions.json` recorded no usable tally, so that claim was not trusted'
+            elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
+              printf '. The agent reported `merge-ready`, but `assertions.json` recorded %s failures, so that claim was not trusted' "$ROUND_VERDICT_UNTRUSTED"
+            fi
+            printf '. It is embedded below and in the run artifact; the job-level result is a separate fact from the verification result.\n\n'
+            printf '<details>\n<summary>%s</summary>\n\n' "$zh_summary"
+            if [ -n "$zh_lead" ]; then
+              printf '%s\n\n' "$zh_lead"
+            fi
+            printf '验证轮次在作业结束前已生成报告'
+            if [ -n "$ROUND_VERDICT" ]; then
+              printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
+              printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
+              printf '。agent 给出了判定，但一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信——原因见工作流运行日志'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'missing' ]; then
+              printf '。agent 报称 `merge-ready`，但本轮未上传 `assertions.json`，因此该主张未被采信'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 未记录可用的计数，因此该主张未被采信'
+            elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 记录了 %s 项失败，因此该主张未被采信' "$ROUND_VERDICT_UNTRUSTED"
+            fi
+            printf '。报告内嵌于下方，并保存在运行产物中；作业层面的结果与验证结果是两件独立的事实。\n\n'
+            printf '</details>\n\n'
+            if [ "$rec_rendered" = true ]; then
+              printf '%s\n\n' '---'
+            fi
+            cat "$rec_out"
+            rm -f "$rec_out"
+          }
+
           # The gate verdict travels via job outputs: it survives a later
           # agent-step failure, a job timeout, and a cancellation. A
           # recorded `flaky` must demote the headline in EVERY terminal
@@ -6536,19 +7254,35 @@ jobs:
             {
               printf '\n'
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
-                printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled before the report** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf 'The job was cancelled before producing a report, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
-                printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业在报告前被取消</summary>\n\n'
-                printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf '作业在生成报告前被取消，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
+                  printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf 'The job was cancelled, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
+                  emit_recovered_report \
+                    '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业被取消' \
+                    "抖动门：❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"$'\n\n''作业被取消，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。'
+                else
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled before the report** - [workflow run](%s)\n\n' "$RUN_URL"
+                  printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf 'The job was cancelled before producing a report, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业在报告前被取消</summary>\n\n'
+                  printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf '作业在生成报告前被取消，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
+                  printf '</details>\n\n'
+                fi
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'The verification job was cancelled before producing a report.\n\n'
-                printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 已取消</summary>\n\n'
-                printf '验证作业在生成报告前被取消。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification job was cancelled, but the round had already uploaded a report.\n\n'
+                  emit_recovered_report \
+                    '中文 — 判定：⚠️ 未完成 · 已取消（但本轮已产出报告）' \
+                    '验证作业被取消，但本轮此前已上传报告。'
+                else
+                  printf 'The verification job was cancelled before producing a report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 已取消</summary>\n\n'
+                  printf '验证作业在生成报告前被取消。\n\n'
+                  printf '</details>\n\n'
+                fi
               fi
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } >> "$BODY_FILE"
@@ -6556,19 +7290,36 @@ jobs:
             {
               printf '\n'
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
-                printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); the job then failed before the report** - [workflow run](%s)\n\n' "$RUN_URL"
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); the job then failed** - [workflow run](%s)\n\n' "$RUN_URL"
+                else
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); the job then failed before the report** - [workflow run](%s)\n\n' "$RUN_URL"
+                fi
                 printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 printf 'The verification job did not complete, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
-                printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后在报告前失败</summary>\n\n'
-                printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf '验证作业未完成，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  emit_recovered_report \
+                    '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后失败' \
+                    "抖动门：❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"$'\n\n''验证作业未完成，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。'
+                else
+                  printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后失败</summary>\n\n'
+                  printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf '验证作业未完成，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
+                  printf '</details>\n\n'
+                fi
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'The verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n\n'
-                printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 基础设施故障</summary>\n\n'
-                printf '验证作业未完成（检出、runner 或初始化错误），未生成报告。详见工作流运行日志。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification job did not complete (checkout, runner, setup error, or a runner-side failure on the agent step), but the round uploaded a report. See the workflow run for why the job failed.\n\n'
+                  emit_recovered_report \
+                    '中文 — 判定：⚠️ 未完成 · 基础设施故障（但本轮已产出报告）' \
+                    '验证作业未完成（检出、runner、初始化错误，或 agent 步在 runner 侧判失败），但本轮已上传报告。作业失败的原因详见工作流运行日志。'
+                else
+                  printf 'The verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 基础设施故障</summary>\n\n'
+                  printf '验证作业未完成（检出、runner 或初始化错误），未生成报告。详见工作流运行日志。\n\n'
+                  printf '</details>\n\n'
+                fi
               fi
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } >> "$BODY_FILE"
@@ -6609,17 +7360,32 @@ jobs:
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
                 printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); result artifact unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence, but the result artifact (report and per-round matrix) could not be retrieved for publishing. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
-                printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；结果产物不可用</summary>\n\n'
-                printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf '验证已执行，其确定性抖动门观测到轮间分歧，但结果产物（报告与各轮矩阵）未能取回用于发布。运行日志中仍有完整输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence. The result artifact could not be fully retrieved for publishing, but the round left a report on disk. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  emit_recovered_report \
+                    '中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；产物未完整取回（但磁盘上仍有报告）' \
+                    "抖动门：❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"$'\n\n''验证已执行，其确定性抖动门观测到轮间分歧。结果产物未能完整取回用于发布，但本轮在磁盘上留下了报告。运行日志中仍有完整输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。'
+                else
+                  printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence, but the result artifact (report and per-round matrix) could not be retrieved for publishing. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；结果产物不可用</summary>\n\n'
+                  printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf '验证已执行，其确定性抖动门观测到轮间分歧，但结果产物（报告与各轮矩阵）未能取回用于发布。运行日志中仍有完整输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                fi
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — results unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'The verification ran, but its result artifact could not be retrieved for publishing, so there is nothing to report here. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
-                printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用</summary>\n\n'
-                printf '验证已执行，但结果产物未能取回用于发布，因此此处没有可报告的内容。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
-                printf '</details>\n\n'
+          # Partial extraction can leave a report on disk: docs/design/2026-11-30-verify-publish-report-recovery.md §6.
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification ran, but its result artifact could not be fully retrieved for publishing. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  emit_recovered_report \
+                    '中文 — 判定：⚠️ 未完成 · 结果不可用（但磁盘上仍有报告）' \
+                    '验证已执行，但结果产物未能完整取回用于发布。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。'
+                else
+                  printf 'The verification ran, but its result artifact could not be retrieved for publishing, so there is nothing to report here. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用</summary>\n\n'
+                  printf '验证已执行，但结果产物未能取回用于发布，因此此处没有可报告的内容。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                fi
               fi
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } >> "$BODY_FILE"
@@ -6668,7 +7434,11 @@ jobs:
                 printf '`%s` 在验证开始前失败，且当时 runner 无法访问 `registry.npmjs.org`——因此更像基础设施问题而非本 PR 的代码问题。重新运行 `@qwen-code /verify` 有可能成功；下方安装日志可用于确认。\n\n' "$PREPARE_COMMAND"
                 printf '</details>\n\n'
               else
-                printf '%s\n\n' '<!-- qwen-triage:verify-substantive -->'
+          # Mutually exclusive with the header stamp: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
+                if [ -z "$ROUND_REPORT" ]; then
+                  printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
+                fi
+                printf '\n'
                 printf '**Sandboxed verification: ❌ not passed — the PR could not be built** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'The PR could not be built because `%s` failed%s before any verification started. This is treated as a PR failure verdict rather than an infrastructure failure.\n\n' "$PREPARE_COMMAND" "${PREPARE_ATTEMPTS:-}"
                 printf '<details>\n<summary>中文 — 判定：❌ 不通过 · PR 构建失败</summary>\n\n'
@@ -6686,23 +7456,20 @@ jobs:
             # headline the run. Depth 2 exactly: a report.md nested in a
             # round (scratch/) sorts past the round's own and would stand in
             # for it.
-            REPORT="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
+          # One find, one round — shared with the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §1.
+            REPORT="$ROUND_REPORT"
             # The report's own directory is the round: its counts, its
             # verdict word and its images go with it, never another
-            # directory's. This is the only reader of verdict.txt, which
-            # untrusted PR code wrote.
-            if [ -n "$REPORT" ]; then
-              ROUND_DIR="$(dirname "$REPORT")"
+          # directory's. verdict.txt has one reader, shared with the probe:
+          # docs/design/2026-11-30-verify-publish-report-recovery.md §1.
+            if [ -n "$ROUND_REPORT_PATH" ]; then
+              ROUND_DIR="$(dirname "$ROUND_REPORT_PATH")"
               ASSERTIONS_FILE="$ROUND_DIR/assertions.json"
               [ -f "$ASSERTIONS_FILE" ] || ASSERTIONS_FILE=''
-              AGENT_VERDICT="$(head -c 4096 "$ROUND_DIR/verdict.txt" 2>/dev/null | tr -d '[:space:]' | cut -c1-32 || true)"
-              case "$AGENT_VERDICT" in
-                merge-ready|findings|blocked|inconclusive) ;;
-                *)
-                  echo "::warning::No usable verdict.txt beside the published report.md; the round has no agent verdict."
-                  AGENT_VERDICT=''
-                  ;;
-              esac
+              AGENT_VERDICT="$(read_round_verdict "$ROUND_DIR")"
+              if [ -z "$AGENT_VERDICT" ]; then
+                echo "::warning::No usable verdict.txt beside the published report.md; the round has no agent verdict."
+              fi
             else
               # No report, so no verdict to trust: the newest round's counts
               # and images are shown only as partial evidence under the
@@ -6734,12 +7501,8 @@ jobs:
               # fail; anything else yields no line and (below) no trusted
               # agent verdict.
               ASSERT_META="$(
-                jq -r 'if (type == "object")
-                          and ([.pass, .fail, .total] | all(type == "number" and . >= 0 and . == floor))
-                          and (.total > 0)
-                          and (.total == .pass + .fail)
-                       then "\(.pass|floor) \(.fail|floor) \(.total|floor)"
-                       else empty end' "$ASSERTIONS_FILE" 2>/dev/null || true
+                jq -r "if $ROUND_TALLY_VALID then \"\(.pass|floor) \(.fail|floor) \(.total|floor)\" else empty end" \
+                  "$ASSERTIONS_FILE" 2>/dev/null || true
               )"
               if [ -n "$ASSERT_META" ]; then
                 # Both language lines are built from the SAME validated
@@ -6793,22 +7556,13 @@ jobs:
             # carry agent-chosen evidence filenames, so they are never echoed.
             # node also exits 1 when the script cannot load; stderr says why.
             ARTIFACT_CHECK=''
-            if [ "${VERDICT:-}" = 'pass' ] && [ -n "$REPORT" ] && [ -n "$ASSERT_LINE" ] && [ -n "${AGENT_VERDICT:-}" ]; then
-              check_log="${RUNNER_TEMP:-/tmp}/verify-pr-check.log"
-              check_status=0
-              node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" "$(dirname "$REPORT")" > "$check_log" 2> "$check_log.err" || check_status=$?
-              case "${check_status}:$(tail -n 1 "$check_log")" in
-                "0:  ok: verdict=${AGENT_VERDICT} ("*) ARTIFACT_CHECK=ok ;;
-                '1:  failed: verdict='*)
-                  ARTIFACT_CHECK=refused
-                  grep '^  error ' "$check_log" | head -20 | cut -c1-300 || true
-                  ;;
-                *)
-                  ARTIFACT_CHECK=error
-                  echo "::warning::The artifact check could not run (exit ${check_status}); not trusting the agent verdict."
-                  head -n 8 "$check_log.err" | cut -c1-300 || true
-                  ;;
-              esac
+            if [ "${VERDICT:-}" = 'pass' ] && [ -n "$ROUND_REPORT_PATH" ] && [ -n "$ASSERT_LINE" ] && [ -n "${AGENT_VERDICT:-}" ]; then
+              # Same checker, same declarations, same states as the
+              # recovered path — one implementation, run_artifact_check.
+              # Keyed on the round's path, not on the report being non-blank,
+              # so a whitespace-only report.md still gets its verdict checked
+              # and named instead of silently dropped.
+              ARTIFACT_CHECK="$(run_artifact_check "$(dirname "$ROUND_REPORT_PATH")" "$AGENT_VERDICT")"
             fi
             # The agent's own verdict is only honoured for a run that
             # actually completed AND left consistent evidence: an early
@@ -6931,22 +7685,59 @@ jobs:
               esac
             fi
             if [ -z "$REPORT" ]; then
-              MISSING_REPORT_NOTE='No report.md was found in the run artifacts, so the report section is omitted — see the workflow run output.'
+              if [ "$ROUND_REPORT_EMPTY" = true ]; then
+                MISSING_REPORT_NOTE='report.md was uploaded but is empty (whitespace only), so the report section is omitted — see the workflow run output.'
+              else
+                MISSING_REPORT_NOTE='No report.md was found in the run artifacts, so the report section is omitted — see the workflow run output.'
+              fi
               echo "::warning::${MISSING_REPORT_NOTE}"
             fi
+            # Render report.md ahead of assembling the header so we know
+            # whether it actually rendered unfolded (and shipped a live prose
+            # 中文摘要) or degraded to emit_block.
+            REPORT_OUT=''
+            REPORT_RENDERED=false
+            REPORT_HAS_ZH=false
+            EVIDENCE_PLACED=''
+            if [ -n "$REPORT" ]; then
+              REPORT_OUT="$(mktemp)"
+              EVIDENCE_PLACED="$(mktemp)"
+              REPORT_STATUS_FILE="$(mktemp)"
+              emit_report "$REPORT" 45000 "$EVIDENCE_MANIFEST" "$EVIDENCE_PLACED" "$REPORT_STATUS_FILE" > "$REPORT_OUT"
+              case "$(cat "$REPORT_STATUS_FILE" 2>/dev/null || true)" in
+                rendered-zh) REPORT_RENDERED=true; REPORT_HAS_ZH=true ;;
+                rendered) REPORT_RENDERED=true ;;
+              esac
+              rm -f "$REPORT_STATUS_FILE"
+            fi
+            # Omit the outer Chinese <details> fold ONLY when report.md
+            # rendered unfolded WITH a live prose 中文摘要 carrying body text,
+            # the publisher trusted the agent verdict, the targeted gates are
+            # green, AND the flakiness gate finished clean (pass or n/a).
+            # Otherwise keep the CI-authored Chinese fold so a Chinese reader
+            # sees the authoritative verdict, the gate totals, gate caveats
+            # (flaky/consistent-fail/timeout/error), or the fallback summary.
+            SHOW_OUTER_ZH=true
+            # A trusted verdict is not necessarily a PASSING one: `findings`
+            # with recorded failures and `blocked`/`inconclusive` are trusted
+            # yet demoted by the qualitative mapping. Only a ✅ headline may
+            # stand in for the CI-authored Chinese verdict.
+            case "$QUAL" in
+              '✅'*) QUAL_IS_PASS=true ;;
+              *) QUAL_IS_PASS=false ;;
+            esac
+            if [ "$REPORT_HAS_ZH" = true ] && [ "$TRUST_AGENT_VERDICT" = true ] &&
+              [ "$QUAL_IS_PASS" = true ] && [ "${G_FAIL:-0}" = '0' ]; then
+              case "${FLAKE_VERDICT:-}" in
+                pass|n/a) SHOW_OUTER_ZH=false ;;
+              esac
+            fi
             {
-              # Substantive marker: this body carries findings, so a later
-              # weak notice must not displace it as the follow-up round's
-              # previous-report snapshot.
-              if [ -n "$REPORT" ]; then
-                printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
-              fi
+          # Stamped once in the header off the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
               printf '\n'
-              # English is the unfolded default (matching the repo's PR-body
-              # convention); the Chinese version folds into one <details>
-              # whose SUMMARY carries the qualitative verdict — so even
-              # collapsed, a Chinese reader sees 通过/不通过 in one line
-              # instead of a caveat with no conclusion.
+              # Trusted CI header above the unfolded report.md (English
+              # default). When SHOW_OUTER_ZH=false, report.md's own collapsed
+              # 中文摘要 serves as the single Chinese summary.
               printf '**Sandboxed verification: %s — %s** - [workflow run](%s)\n\n' "$QUAL" "$HEADLINE" "$RUN_URL"
               if [ "${VERDICT:-}" = 'pass' ]; then
                 printf '%s\n\n' "$SCOPE_EN"
@@ -6983,47 +7774,58 @@ jobs:
                   printf 'The flakiness gate log could not be staged into the result artifact — the per-round matrix is in the gate step output of the workflow run log.\n\n'
                 fi
               fi
-              printf '<details>\n<summary>中文 — 判定：%s · %s</summary>\n\n' "$QUAL_ZH" "${HEADLINE_ZH:-$HEADLINE}"
-              if [ "${VERDICT:-}" = 'pass' ]; then
-                printf '%s\n\n' "$SCOPE_ZH"
-              else
-                printf '%s\n\n' "$PARTIAL_ZH"
-              fi
-              if [ -n "$ASSERT_LINE_ZH" ]; then
-                printf '%s\n\n' "$ASSERT_LINE_ZH"
-              fi
-              if [ -n "$GATES_LINE_ZH" ]; then
-                printf '%s\n\n' "$GATES_LINE_ZH"
-                if [ "$TRUST_AGENT_VERDICT" = true ] && [ "${G_FAIL:-0}" != '0' ]; then
-                  printf '门禁合计不影响判定：PR 导致的门禁红灯应记入上面的断言账本——采信判定前请先看那个数。\n\n'
+              if [ "$SHOW_OUTER_ZH" = true ]; then
+                printf '<details>\n<summary>中文 — 判定：%s · %s</summary>\n\n' "$QUAL_ZH" "${HEADLINE_ZH:-$HEADLINE}"
+                if [ "${VERDICT:-}" = 'pass' ]; then
+                  printf '%s\n\n' "$SCOPE_ZH"
+                else
+                  printf '%s\n\n' "$PARTIAL_ZH"
                 fi
-              fi
-              if [ -n "$FLAKE_LINE_ZH" ]; then
-                printf '%s\n\n' "$FLAKE_LINE_ZH"
-              fi
-              if [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "$TRUST_AGENT_VERDICT" != true ] && [ "${A_FAIL:-0}" != '0' ]; then
-                printf 'agent 报告了 `merge-ready`，但 `assertions.json` 记录了 %s 个失败，因此该判定未被采信：预期中的 A/B 对照红灯应计为通过，所以记录在案的失败与 `merge-ready` 相矛盾。\n\n' "$A_FAIL"
-              fi
-              if [ -n "$CHECK_NOTE_ZH" ]; then
-                printf 'agent 报告了 `%s`，但%s。\n\n' "$AGENT_VERDICT" "$CHECK_NOTE_ZH"
-              fi
-              if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
-                printf '确定性抖动门将本 PR 改动的测试文件原样重跑了多轮，得到了不一致的结果%s。一个在代码不变时也会失败的测试会以间歇性红灯落在无关的 PR 上，因此无论 agent 判定如何，本次运行按不通过报告——各轮结果矩阵见下方抖动门日志。\n\n' "${AGENT_VERDICT:+（agent 判定：\`${AGENT_VERDICT}\`）}"
-                if [ ! -f "$FLAKE_LOG" ]; then
-                  printf '抖动门日志未能暂存进结果产物——各轮结果矩阵请查看工作流运行日志中 gate step 的输出。\n\n'
+                if [ -n "$ASSERT_LINE_ZH" ]; then
+                  printf '%s\n\n' "$ASSERT_LINE_ZH"
                 fi
+                if [ -n "$GATES_LINE_ZH" ]; then
+                  printf '%s\n\n' "$GATES_LINE_ZH"
+                  if [ "$TRUST_AGENT_VERDICT" = true ] && [ "${G_FAIL:-0}" != '0' ]; then
+                    printf '门禁合计不影响判定：PR 导致的门禁红灯应记入上面的断言账本——采信判定前请先看那个数。\n\n'
+                  fi
+                fi
+                if [ -n "$FLAKE_LINE_ZH" ]; then
+                  printf '%s\n\n' "$FLAKE_LINE_ZH"
+                fi
+                if [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "$TRUST_AGENT_VERDICT" != true ] && [ "${A_FAIL:-0}" != '0' ]; then
+                  printf 'agent 报告了 `merge-ready`，但 `assertions.json` 记录了 %s 个失败，因此该判定未被采信：预期中的 A/B 对照红灯应计为通过，所以记录在案的失败与 `merge-ready` 相矛盾。\n\n' "$A_FAIL"
+                fi
+                if [ -n "$CHECK_NOTE_ZH" ]; then
+                  printf 'agent 报告了 `%s`，但%s。\n\n' "$AGENT_VERDICT" "$CHECK_NOTE_ZH"
+                fi
+                if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
+                  printf '确定性抖动门将本 PR 改动的测试文件原样重跑了多轮，得到了不一致的结果%s。一个在代码不变时也会失败的测试会以间歇性红灯落在无关的 PR 上，因此无论 agent 判定如何，本次运行按不通过报告——各轮结果矩阵见下方抖动门日志。\n\n' "${AGENT_VERDICT:+（agent 判定：\`${AGENT_VERDICT}\`）}"
+                  if [ ! -f "$FLAKE_LOG" ]; then
+                    printf '抖动门日志未能暂存进结果产物——各轮结果矩阵请查看工作流运行日志中 gate step 的输出。\n\n'
+                  fi
+                fi
+                printf '</details>\n\n'
               fi
-              printf '</details>\n\n'
               if [ -n "${MISSING_REPORT_NOTE:-}" ]; then
                 printf '%s\n\n' "$MISSING_REPORT_NOTE"
+              elif [ -n "$REPORT_OUT" ]; then
+                if [ "$REPORT_RENDERED" = true ]; then
+                  printf '%s\n\n' '---'
+                fi
+                cat "$REPORT_OUT"
+                rm -f "$REPORT_OUT"
               fi
-              emit_report "$REPORT" 45000
               # Cap 10000: the per-block caps must leave headroom under
               # GitHub's 65,536-char comment limit once the 45000 report
               # block and the mandatory prose are added (20000 crossed it).
               emit_block 'Flakiness gate log' "$FLAKE_LOG" 10000
-              if [ -n "$EVIDENCE_SECTION" ]; then
-                printf '%s' "$EVIDENCE_SECTION"
+              emit_remaining_evidence "$EVIDENCE_MANIFEST" "$EVIDENCE_PLACED" "$EVIDENCE_SKIPPED"
+              if [ -n "$EVIDENCE_PLACED" ]; then
+                rm -f "$EVIDENCE_PLACED"
+              fi
+              if [ -n "$EVIDENCE_MANIFEST" ]; then
+                rm -f "$EVIDENCE_MANIFEST"
               fi
               printf 'Harness scripts and raw logs are in the workflow run artifacts (7-day retention).\n\n'
               # Attribution footer, the same shape /review posts: model, CLI
@@ -7054,41 +7856,108 @@ jobs:
           # widened the filter to every user's comments), and read the
           # machine markers only from a header: a report, or a value a PR
           # run produced, can quote one further down.
+          STATUS_MARKER='<!-- qwen-triage:verify-state=running -->'
           OWN_ID=''
           OWN_SUBSTANTIVE=''
           OWN_FLAKY=''
+          OWN_RUNNING=''
+          # Did the lookup actually run and answer? An empty OWN_ID or
+          # OWN_RUNNING means two different things — "confirmed this run owns
+          # nothing (or nothing still running)" and "could not find out" — and
+          # only the first may silence a round (both in the automatic-round
+          # silence and in the closed-PR guard below).
+          OWN_LOOKUP_OK=false
           if ! BOT_LOGIN="$(gh api user --jq '.login')" || [ -z "$BOT_LOGIN" ]; then
             echo "::warning::Could not resolve the bot identity; posting a fresh comment instead of reusing one."
             BOT_LOGIN=''
           fi
+          # Match the startup status step's selection order: prefer this run's
+          # newest `running` comment, and fall back to its newest terminal
+          # comment only when none is running. When an earlier attempt's PATCH
+          # failed and fell back to POSTing a terminal comment, the PR holds
+          # `[old running, new terminal]` for the same run ID. A re-run's
+          # startup step finds and reuses the old `running` comment; taking a
+          # flat `last` here picked the newer terminal comment instead and left
+          # the `running` comment stranded forever.
           if [ -n "$BOT_LOGIN" ] && OWN_META="$(
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
               --method GET \
               --paginate \
               -F per_page=100 \
-              | jq -sr --arg bot "$BOT_LOGIN" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg flaky "$FLAKY_MARKER" \
+              | jq -sr --arg bot "$BOT_LOGIN" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg flaky "$FLAKY_MARKER" --arg running "$STATUS_MARKER" \
                 'def header: split("\n\n")[0] | split("\n");
                  [.[][] | select((.body | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
                     | (.body | header) as $h | select(any($h[]; . == $run))
-                    | "\(.id)\t\(any($h[]; . == $sub))\t\(any($h[]; . == $flaky))"]
-                 | last // empty'
+                    | {id, sub: any($h[]; . == $sub), flaky: any($h[]; . == $flaky), running: any($h[]; . == $running)}] as $all
+                 | ((($all | map(select(.running)) | last) // ($all | last)) // empty)
+                 | "\(.id)\t\(.sub)\t\(.flaky)\t\(.running)"'
           )"; then
+            OWN_LOOKUP_OK=true
             OWN_ID="${OWN_META%%$'\t'*}"
             OWN_META="${OWN_META#*$'\t'}"
             OWN_SUBSTANTIVE="${OWN_META%%$'\t'*}"
-            OWN_FLAKY="${OWN_META#*$'\t'}"
+            OWN_META="${OWN_META#*$'\t'}"
+            OWN_FLAKY="${OWN_META%%$'\t'*}"
+            OWN_RUNNING="${OWN_META#*$'\t'}"
           elif [ -n "$BOT_LOGIN" ]; then
             echo "::warning::Failed to look up this run's comment; will create a new one."
           fi
-          # A notice never replaces a body that carries findings. Re-run on
-          # its own, this job cannot download results (the artifact name
-          # carries the attempt), so its "results unavailable" notice would
-          # otherwise replace the round's report; it is posted beside it.
+          # A notice never replaces a body that carries findings — neither a
+          # substantive report nor an earlier attempt's `flaky` demotion
+          # notice (which names non-deterministic tests without carrying the
+          # substantive marker). Re-run on its own, this job cannot download
+          # results (the artifact name carries the attempt), so its "results
+          # unavailable" or plain "cancelled" notice would otherwise overwrite
+          # the round's evidence; it is posted beside it instead (or silenced
+          # below if this is an automatic round with nothing new to say).
           BODY_SUBSTANTIVE="$(
             jq -Rrs --arg sub "$SUBSTANTIVE_MARKER" 'split("\n\n")[0] | split("\n") | any(.[]; . == $sub)' "$BODY_FILE" || true
           )"
-          if [ "$OWN_SUBSTANTIVE" = true ] && [ "$BODY_SUBSTANTIVE" != true ]; then
+          if [ "$BODY_SUBSTANTIVE" != true ] &&
+            { [ "$OWN_SUBSTANTIVE" = true ] ||
+              { [ "$OWN_FLAKY" = true ] && [ "${FLAKE_VERDICT:-}" != flaky ]; }; }; then
             OWN_ID=''
+          fi
+          # Automatic rounds owe the PR nothing in two cases, unless this run
+          # still owns a `running` status comment that must be finalized:
+          #   1. Nothing to verify AND the job succeeded (`skipped` / `n/a`).
+          #      Requiring `success` keeps a failing always() cleanup step on
+          #      a docs-only round from being swallowed.
+          #   2. Superseded before it started: `cancelled` with an empty
+          #      fallback-free `head_oid` output.
+          #
+          # Both sit HERE, after the ownership lookup, for three reasons:
+          #   - A runner force-killed after the cancellation timeout can leave
+          #     an already-posted `running` comment while its job outputs never
+          #     reach the API; similarly, a re-run whose prior attempt's
+          #     publisher failed can leave a `running` comment even when this
+          #     attempt finishes `success + n/a`. Checking `OWN_RUNNING` lets
+          #     both fall through to the PATCH that finalizes that comment.
+          #   - Conversely, a re-run of the same run ID whose prior attempt
+          #     already published a terminal comment (such as a `flaky` warning
+          #     or a report) has `OWN_RUNNING != true`. Keying on `OWN_ID`
+          #     used to PATCH that prior comment with "cancelled", wiping out
+          #     its verdict and `verify-flaky` marker; keying on `OWN_RUNNING`
+          #     leaves any already-terminal comment untouched and exits
+          #     silently.
+          #   - Requiring `OWN_LOOKUP_OK = true` ensures a failed identity
+          #     resolve or comment listing never silences a round whose
+          #     `running` comment we could not see.
+          # A `flaky` verdict or a requested /verify is never silenced here.
+          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
+            [ "$OWN_LOOKUP_OK" = true ] &&
+            [ "$OWN_RUNNING" != true ] &&
+            [ "${FLAKE_VERDICT:-}" != flaky ]; then
+            if [ "${VERIFY_RESULT:-}" = 'success' ] &&
+              { [ "${VERDICT:-}" = 'skipped' ] || [ "${VERDICT:-}" = 'n/a' ]; }; then
+              echo "Automatic round had nothing to verify (verdict=${VERDICT}); no notice posted." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
+              [ -z "${VERIFY_JOB_HEAD_OID:-}" ]; then
+              echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           # A round can queue for hours: a notice with no status of its own
           # to finalize is noise on a PR that closed meanwhile. A flaky
@@ -7096,8 +7965,10 @@ jobs:
           # main, unless this run's own report already carries it. An
           # attempt whose own live status is missing (that post is
           # best-effort) finds an earlier attempt's report instead, which
-          # can predate the verdict. A failed lookup posts.
-          if [ -z "$OWN_ID" ] && [ "$BODY_SUBSTANTIVE" != true ] &&
+          # can predate the verdict. A failed lookup — either of the PR state
+          # OR of this run's comments — posts rather than risking stranding a
+          # `running` comment it could not see.
+          if [ "$OWN_LOOKUP_OK" = true ] && [ -z "$OWN_ID" ] && [ "$BODY_SUBSTANTIVE" != true ] &&
             { [ "${FLAKE_VERDICT:-}" != flaky ] || [ "$OWN_FLAKY" = true ]; } &&
             [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state' 2>/dev/null || true)" = closed ]; then
             echo "PR #${PR_NUMBER} closed before this round published; notice not posted (verdict=${VERDICT})." >> "$GITHUB_STEP_SUMMARY"
@@ -7112,7 +7983,3 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F body=@"$BODY_FILE" >/dev/null
           fi
           echo "Posted verification result to PR #${PR_NUMBER} (verdict=${VERDICT}, agent=${AGENT_VERDICT:-none})." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 'Cleanup Aliyun OSS credentials'
-        if: '${{ always() }}'
-        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig"'

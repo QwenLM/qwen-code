@@ -23,6 +23,9 @@ import java.util.Set;
  * exactly one rule class.
  */
 public enum SurfaceRegistry {
+    PUBLIC_ACP_POST(Method.POST, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_STREAM(Method.GET, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_CLOSE(Method.DELETE, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_SIDE_QUERY_CREATE(Method.POST, "/v1/agents/sessions/{sessionId}/side-queries",
             Surface.PUBLIC, RuleClass.SIDE_QUERY_OPERATOR, EnumSet.of(Capability.SIDE_QUERY_CREATE)),
     WEBSHELL_SIDE_QUERY_CREATE(Method.POST, "/api/agent/web-shell/v1/session-side-queries/create",
@@ -59,6 +62,12 @@ public enum SurfaceRegistry {
             Surface.WEBSHELL, RuleClass.CLIENT_FILES_ACTOR, EnumSet.of(Capability.CLIENT_FILES_RESPOND)),
     INTERNAL_CLIENT_FILES_MCP(Method.POST, "/internal/managed-client-files/v1/sessions/{sessionId}/mcp",
             Surface.INTERNAL, RuleClass.INTERNAL_CLIENT_FILES, EnumSet.of(Capability.INTERNAL_CLIENT_FILES_MCP)),
+    INTERNAL_HARNESS_WORK_POLL(Method.POST, "/internal/managed-harness-work/v1/poll",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_POLL)),
+    INTERNAL_HARNESS_WORK_REPLY(Method.POST, "/internal/managed-harness-work/v1/requests/{requestId}:reply",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_REPLY)),
+    INTERNAL_HARNESS_WORK_ABANDON(Method.POST, "/internal/managed-harness-work/v1/claims:abandon",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_ABANDON)),
     INTERNAL_SIDE_QUERY_INPUT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/input",
             Surface.INTERNAL, RuleClass.INTERNAL_SIDE_QUERY, EnumSet.of(Capability.STORE_SIDE_QUERY)),
@@ -372,6 +381,51 @@ public enum SurfaceRegistry {
             "/v1/agent-channels/{channelId}/deliveries/{deliveryId}",
             Surface.PUBLIC, RuleClass.TENANT_SCOPED,
             EnumSet.of(Capability.CHANNEL_DELIVERY_GET)),
+    // ManagedChannelAdapterController: the trusted adapter surface (H5b/H5c
+    // and the PR-watch bound-session slice), mounted on the isolated internal
+    // listener behind qwen.managed-agent.channels.enabled. The tenant header
+    // is the whole per-request admission; the deployment boundary authorizes
+    // the adapter, and the service validates the channel and its Workspace.
+    INTERNAL_CHANNEL_ADAPTER_REGISTER(Method.PUT,
+            "/internal/managed-channels/v1/channels/{channelId}",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.CHANNEL_ADAPTER_REGISTER)),
+    INTERNAL_CHANNEL_ADAPTER_DISCONNECT(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/disconnect",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.CHANNEL_ADAPTER_DISCONNECT)),
+    INTERNAL_CHANNEL_ADAPTER_INBOUND(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/inbound",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.CHANNEL_ADAPTER_INBOUND)),
+    INTERNAL_CHANNEL_ADAPTER_DELIVERY_CLAIM(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/deliveries:claim",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.CHANNEL_ADAPTER_DELIVERY_CLAIM)),
+    INTERNAL_CHANNEL_ADAPTER_DELIVERY_RECEIPT(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/deliveries/{deliveryId}:receipt",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.CHANNEL_ADAPTER_DELIVERY_RECEIPT)),
+    INTERNAL_CHANNEL_ADAPTER_DELIVERY_RESEND(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/deliveries/{deliveryId}:resend",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.CHANNEL_ADAPTER_DELIVERY_RESEND)),
+    INTERNAL_PR_WATCH_BINDING_CREATE(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/pr-watch:create",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.PR_WATCH_BINDING_CREATE)),
+    INTERNAL_PR_WATCH_BINDING_LIST(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/pr-watch:list",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.PR_WATCH_BINDING_LIST)),
+    INTERNAL_PR_WATCH_BINDING_RETIRE(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/pr-watch:retire",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.PR_WATCH_BINDING_RETIRE)),
+    INTERNAL_PR_WATCH_INJECT(Method.POST,
+            "/internal/managed-channels/v1/channels/{channelId}/pr-watch:inject",
+            Surface.INTERNAL, RuleClass.INTERNAL_CHANNEL_ADAPTER,
+            EnumSet.of(Capability.PR_WATCH_INJECT)),
     // AgentDefinitionController: tenant-scoped agent definition routes.
     PUBLIC_AGENT_DEFINITION_CREATE(Method.POST, "/v1/agents",
             Surface.PUBLIC, RuleClass.TENANT_SCOPED,
@@ -514,6 +568,10 @@ public enum SurfaceRegistry {
             "/api/agent/web-shell/v1/artifacts/query",
             Surface.WEBSHELL, RuleClass.READER_ACTOR,
             EnumSet.of(Capability.ARTIFACT_LIST)),
+    WEBSHELL_WORKSPACE_ARTIFACT_LIST(Method.POST,
+            "/api/agent/web-shell/v1/workspaces/artifacts/query",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_ARTIFACT,
+            EnumSet.of(Capability.WORKSPACE_ARTIFACT_LIST)),
     WEBSHELL_WORKSPACE_LIST(Method.POST,
             "/api/agent/web-shell/v1/workspaces/query",
             Surface.WEBSHELL, RuleClass.WORKSPACE_DISCOVERY,
@@ -570,6 +628,9 @@ public enum SurfaceRegistry {
             "/api/agent/web-shell/v1/session-models/query",
             Surface.WEBSHELL, RuleClass.READER_ACTOR,
             EnumSet.of(Capability.SESSION_MODELS)),
+    PUBLIC_SESSION_SKILLS(Method.GET,
+            "/v1/agents/sessions/{sessionId}/skills",
+            Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_SKILLS)),
     WEBSHELL_SESSION_SKILLS(Method.POST,
             "/api/agent/web-shell/v1/session-skills/query",
             Surface.WEBSHELL, RuleClass.READER_ACTOR,
@@ -604,10 +665,18 @@ public enum SurfaceRegistry {
             "/internal/managed-workspaces/v1/storage:register-external",
             Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
             EnumSet.of(Capability.EXTERNAL_STORAGE_REGISTER)),
+    INTERNAL_EXTERNAL_WORKSPACE_MATERIALIZE(Method.POST,
+            "/internal/managed-workspaces/v1/workspace:materialize-external",
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            EnumSet.of(Capability.EXTERNAL_WORKSPACE_MATERIALIZE)),
     INTERNAL_APPROVAL_QUERY(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/approval:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
             EnumSet.of(Capability.STORE_APPROVAL_QUERY)),
+    INTERNAL_SKILL_GRANTS_QUERY(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}/skill-grants:query",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
+            EnumSet.of(Capability.STORE_SKILL_GRANTS_QUERY)),
     INTERNAL_MODEL_CONFIG_QUERY(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/model-config:query",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
@@ -648,6 +717,11 @@ public enum SurfaceRegistry {
                     + "/recovery:block",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
             EnumSet.of(Capability.STORE_RECOVERY_BLOCK)),
+    INTERNAL_EVENT_INGEST(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}"
+                    + "/events:ingest",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
+            EnumSet.of(Capability.STORE_EVENT_INGEST)),
     INTERNAL_TRANSACTION_COMMIT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}"
                     + "/transactions:commit",
@@ -683,6 +757,10 @@ public enum SurfaceRegistry {
     INTERNAL_RESOURCE_GET(Method.GET,
             "/internal/managed-session-store/v1/sessions/{sessionId}"
                     + "/resources/{resourceId}",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
+            EnumSet.of(Capability.STORE_RESOURCE_GET)),
+    INTERNAL_RESOURCE_READ_BATCH(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}/resources:read-batch",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
             EnumSet.of(Capability.STORE_RESOURCE_GET)),
     INTERNAL_RESOURCE_ALLOCATE(Method.POST,
@@ -858,15 +936,18 @@ public enum SurfaceRegistry {
      * carries both {@link #TURN_SUBMIT} and {@link #TURN_CANCEL}.
      */
     public enum Capability {
+        MANAGED_ACP,
         SIDE_QUERY_CREATE, SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT, SIDE_QUERY_GET, SIDE_QUERY_CANCEL, SIDE_QUERY_STREAM,
         STORE_SIDE_QUERY,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
+        HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON,
         MEMORY_STORE_CREATE, MEMORY_STORE_LIST, STORE_MEMORY_QUERY,
         SESSION_CONTEXT_USAGE, SESSION_MODEL_STATISTICS, SESSION_RESOURCES, SESSION_AGENT_TRACE,
         SESSION_ACTIVITY_STATS, SESSION_ACTIVITY,
         SESSION_WORKTREE,
         EXTERNAL_STORAGE_REGISTER,
+        EXTERNAL_WORKSPACE_MATERIALIZE,
         USER_MESSAGE_QUERY, USER_MESSAGE_COMMAND, STORE_USER_MESSAGE_CLAIM,
         SESSION_CREATE,
         SESSION_LIST,
@@ -902,6 +983,7 @@ public enum SurfaceRegistry {
         ARTIFACT_LIST,
         ARTIFACT_GET,
         ARTIFACT_CONTENT,
+        WORKSPACE_ARTIFACT_LIST,
         WORKSPACE_CREATE,
         WORKSPACE_DIRECTORIES,
         WORKSPACE_FILES_QUERY,
@@ -935,6 +1017,16 @@ public enum SurfaceRegistry {
         CHANNEL_LIST,
         CHANNEL_DELIVERY_LIST,
         CHANNEL_DELIVERY_GET,
+        CHANNEL_ADAPTER_REGISTER,
+        CHANNEL_ADAPTER_DISCONNECT,
+        CHANNEL_ADAPTER_INBOUND,
+        CHANNEL_ADAPTER_DELIVERY_CLAIM,
+        CHANNEL_ADAPTER_DELIVERY_RECEIPT,
+        CHANNEL_ADAPTER_DELIVERY_RESEND,
+        PR_WATCH_BINDING_CREATE,
+        PR_WATCH_BINDING_LIST,
+        PR_WATCH_BINDING_RETIRE,
+        PR_WATCH_INJECT,
         AGENT_DEFINITION_CREATE,
         AGENT_DEFINITION_GET,
         AGENT_DEFINITION_UPDATE,
@@ -949,6 +1041,7 @@ public enum SurfaceRegistry {
         STORE_AUTOMATION_LIST,
         STORE_AUTOMATION_RETIRE,
         STORE_APPROVAL_QUERY,
+        STORE_SKILL_GRANTS_QUERY,
         STORE_MODEL_CONFIG_QUERY,
         STORE_EXECUTION_AUTHORIZE,
         STORE_LIFECYCLE_AUTHORIZE,
@@ -956,6 +1049,7 @@ public enum SurfaceRegistry {
         STORE_WRITER_RENEW,
         STORE_WRITER_SEAL,
         STORE_RECOVERY_BLOCK,
+        STORE_EVENT_INGEST,
         STORE_TRANSACTION_COMMIT,
         STORE_RESTORE,
         STORE_TOOL_RESULT_PUBLISH,
@@ -988,6 +1082,8 @@ public enum SurfaceRegistry {
      * acceptance suite walks these classes to build its probe matrix.
      */
     public enum RuleClass {
+        /** An authenticated actor whose identity owns the ACP connection. */
+        ACP_ACTOR,
         /** Current execution authority; busy Turns and Runtime placement do not apply. */
         SIDE_QUERY_OPERATOR,
         /** Current Session visibility and exact actor-private query ownership. */
@@ -1021,6 +1117,12 @@ public enum SurfaceRegistry {
          * caller {@code 404}.
          */
         INTERNAL_CLIENT_FILES,
+        /**
+         * The Harness work poll and its request replies: no actor or tenant; the
+         * Harness bearer token (with the capability digest and features for a poll)
+         * is the only admission ({@code 403 harness_work_poller_refused} without it).
+         */
+        INTERNAL_HARNESS_WORK,
         /** Authenticated tenant actor, restricted to that actor's personal Store. */
         PERSONAL_MEMORY,
         SESSION_WORKTREE,
@@ -1066,6 +1168,16 @@ public enum SurfaceRegistry {
          * {@code 403 artifact_content_forbidden}.
          */
         READER_ACTOR_POLICY,
+        /**
+         * Workspace-wide artifact metadata: a trusted actor ({@code 401
+         * actor_required} without one) holding a READER grant on the
+         * Workspace ({@code 404 workspace_not_found} below it, including
+         * unknown Workspaces). The page filters each row by the Session's
+         * current binding and owner-only visibility, and the deployment
+         * artifact gate answers {@code 404 artifact_not_found} when reads
+         * are off. No legacy arm: unbound Sessions never list.
+         */
+        WORKSPACE_ARTIFACT,
         /**
          * The OPERATOR families. Turn submit, Turn cancel, rename and cwd
          * change admit a caller holding OPERATOR or above on the bound
@@ -1178,6 +1290,19 @@ public enum SurfaceRegistry {
          * answers a public-connector caller {@code 404}.
          */
         INTERNAL_WRITER,
+        /**
+         * The trusted channel adapter surface: no actor and no per-request
+         * credential. The tenant header is the whole request admission
+         * ({@code 400 invalid_tenant} without it, {@code 403
+         * actor_scope_mismatch} for a cross-tenant principal); the adapter
+         * deployment on the isolated internal listener behind {@code
+         * qwen.managed-agent.channels.enabled} is the trust boundary, and
+         * the channel itself is the first domain gate ({@code 404
+         * channel_not_found}). The PR-watch binding writes validate the
+         * target Session against the channel instance's Workspace inside
+         * the service; injection forces the bound Session as its target.
+         */
+        INTERNAL_CHANNEL_ADAPTER,
         INTERNAL_OPERATOR
     }
 }

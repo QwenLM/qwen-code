@@ -39,14 +39,26 @@ public interface TurnExecutionStore {
 
     String HARNESS_RECOVERY_BLOCKED = "hosted_harness_recovery_blocked";
 
-    public List<DispatchTarget> findDispatchable(long now, int limit);
+    String HARNESS_ACTION_PARKED = "hosted_action_parked";
+
+    /**
+     * Prefixes the Harness boot ID in {@code dispatch_owner} while the Harness
+     * holds an admitted Turn and pushes its events. Dispatcher owners are
+     * UUIDs, so the prefix never collides with one.
+     */
+    String HARNESS_DISPATCH_OWNER_PREFIX = "harness:";
+
+    /** The database time in epoch milliseconds, the clock every Turn lease and retry is stamped on. */
+    public long databaseNow();
+
+    public List<DispatchTarget> findDispatchable(int limit);
 
     /**
      * D7-2: active Turns parked on an unresolved Runtime execution whose
      * recheck is due. They are never dispatched; the reconciler drives a
      * fresh cancellation load instead.
      */
-    public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit);
+    public List<DispatchTarget> findRuntimeRecoveryParked(int limit);
 
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId,
             String turnId, String owner, Duration leaseDuration);
@@ -71,12 +83,20 @@ public interface TurnExecutionStore {
             String errorMessage);
 
     /**
-     * D7-2: parks an active Turn on {@link #RUNTIME_RECOVERY_BLOCKED} until
-     * {@code retryAfter}, releasing the dispatch lease. The Turn keeps its
+     * D7-2: parks an active Turn on {@link #RUNTIME_RECOVERY_BLOCKED} for
+     * {@code recheckDelayMillis}, releasing the dispatch lease. The Turn keeps its
      * status: only a proven cancel may settle it.
      */
     public boolean parkTurnForRuntimeRecovery(String tenantId, String sessionId,
-            String turnId, String owner, String message, long retryAfter);
+            String turnId, String owner, String message, long recheckDelayMillis);
+
+    /**
+     * Parks a running Turn only against its current Harness seal certificate.
+     * The certificate and all admission guards are checked under the shared
+     * Session-root/head/Turn lock order; no retry budget is consumed.
+     */
+    public boolean parkTurnForAction(String tenantId, String sessionId,
+            String turnId, String owner);
 
     public boolean markTurnFailureRecovery(String tenantId, String sessionId,
             String turnId, String owner, String message);
@@ -85,10 +105,10 @@ public interface TurnExecutionStore {
             String turnId);
 
     public void deferTurnRetry(String tenantId, String sessionId, String turnId,
-            String owner, long retryAfter);
+            String owner, long retryDelayMillis);
 
     public void scheduleTurnRetry(String tenantId, String sessionId, String turnId,
-            String owner, long retryAfter, boolean budgetExempt);
+            String owner, long retryDelayMillis, boolean budgetExempt);
 
     public boolean bindHarness(String tenantId, String sessionId, String turnId,
             String owner, String harnessBootId);
@@ -108,6 +128,29 @@ public interface TurnExecutionStore {
 
     public void recordAdmission(String tenantId, String sessionId, String turnId,
             String owner, String eventEpoch, long lastEventId);
+
+    /**
+     * Records the admission and, unless the Turn is already cancelling, hands
+     * its dispatch lease to {@code harnessOwner} in the same transaction.
+     * Returns whether the Turn was handed off.
+     */
+    public boolean recordAdmissionHandOff(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch, long lastEventId,
+            String harnessOwner, Duration leaseDuration);
+
+    /**
+     * Where the dispatcher would open an event stream for a Session whose work poller is reached only through its
+     * poll, hands the running or cancelling Turn's live lease to {@code harnessOwner} at the recorded event epoch.
+     */
+    public boolean recordStreamHandOff(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch, String harnessOwner,
+            Duration leaseDuration);
+
+    /** Cancelling Turns a pull holder holds whose cancel delivery is due; the holder keeps them. */
+    public List<DispatchTarget> findPullHeldCancels(int limit);
+
+    /** Claims one cancel delivery to a Harness-held Turn and defers the next one by {@code pace}. */
+    public boolean paceHeldCancel(String tenantId, String sessionId, String turnId, Duration pace);
 
     public void recordRecoveryAdmission(String tenantId, String sessionId,
             String turnId, String owner, String expectedTurnEventEpoch,

@@ -13,6 +13,7 @@ import {
   HOSTED_HARNESS_CAPABILITY_DIGEST_ENV,
   HOSTED_HARNESS_PROTOCOL_HEADER,
   HOSTED_HARNESS_UPGRADE,
+  HOSTED_HARNESS_WORK_URL_ENV,
   HOSTED_LIFECYCLE_V2_PROFILES_ENV,
   installHostedHarnessContractMiddleware,
   isHostedHarnessCapabilityDigest,
@@ -48,7 +49,11 @@ describe('Hosted Harness private contract', () => {
       bootId: BOOT_ID,
       capabilityDigest: DIGEST,
       lifecycleProtocolVersion: 1,
-      lifecycleV2Profiles: ['hosted-workspace-shell/1'],
+      lifecycleV2Profiles: [
+        'hosted-workspace-files/1',
+        'hosted-workspace-shell/1',
+        'hosted-workspace-confined-shell/1',
+      ],
       titleProtocolVersion: 1,
       features: [
         'hosted_approval_resume_v1',
@@ -73,12 +78,18 @@ describe('Hosted Harness private contract', () => {
         'session-mcp-management/1',
         'client-files/1',
         'session-extension-packages/1',
+        'skill-allowed-tools/1',
+        'mcp-trust/1',
+        'subagent-approval-mode/1',
         'managed-package-preparation/1',
         'managed-runtime-skill-import/1',
         'recovery-cleanup/1',
         'targeted-cancel/1',
         'event-keepalive/1',
+        'event-ingest/1',
         'web-fetch/1',
+        'hosted-workspace-external-files/1',
+        'hosted-workspace-external-shell/1',
       ],
     });
     expect(Object.isFrozen(contract)).toBe(true);
@@ -98,6 +109,11 @@ describe('Hosted Harness private contract', () => {
       createHostedHarnessContract(DIGEST, BOOT_ID, ['hosted-workspace-shell/3'])
         .lifecycleV2Profiles,
     ).toEqual(['hosted-workspace-shell/3']);
+    // D3: ordinary files/1 joins the lifecycle-v2 profiles.
+    expect(
+      createHostedHarnessContract(DIGEST, BOOT_ID, ['hosted-workspace-files/1'])
+        .lifecycleV2Profiles,
+    ).toEqual(['hosted-workspace-files/1']);
     expect(() =>
       createHostedHarnessContract(DIGEST, BOOT_ID, [
         'hosted-workspace-shell/2',
@@ -109,6 +125,33 @@ describe('Hosted Harness private contract', () => {
         'hosted-workspace-mcp/1',
       ]),
     ).toThrow('once');
+  });
+
+  it('advertises work pull and the holder channel only for a pool member with a work URL', () => {
+    vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', undefined);
+    const features = (instanceId?: string, workPull?: boolean) =>
+      createHostedHarnessContract(DIGEST, BOOT_ID, [], instanceId, workPull)
+        .features;
+    expect(features('pod-a', true)).toEqual(
+      expect.arrayContaining([
+        'harness-pool-owner/1',
+        'harness-instance-lifecycle/1',
+        'work-pull/1',
+        'holder-channel/1',
+        'first-placement/1',
+        'managed-package-preparation-link/1',
+      ]),
+    );
+    expect(features('pod-a', false)).not.toContain(
+      'managed-package-preparation-link/1',
+    );
+    expect(features('pod-a', false)).not.toContain('work-pull/1');
+    expect(features('pod-a', false)).not.toContain('holder-channel/1');
+    expect(features('pod-a', false)).not.toContain('first-placement/1');
+    expect(features(undefined, true)).not.toContain('work-pull/1');
+    expect(features(undefined, true)).not.toContain('holder-channel/1');
+    vi.stubEnv(HOSTED_HARNESS_WORK_URL_ENV, 'http://127.0.0.1:8081');
+    expect(features('pod-a')).toContain('work-pull/1');
   });
 
   it('honors complete environment overrides, including explicit disablement', () => {

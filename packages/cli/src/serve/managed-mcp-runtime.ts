@@ -23,6 +23,11 @@ import {
   ListResourcesResultSchema,
   ListPromptsResultSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import {
+  MANAGED_MCP_MAX_DESCRIPTION_BYTES,
+  MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS,
+  MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS,
+} from '@qwen-code/qwen-code-core/extension/managed-mcp-recipe.js';
 import { ManagedOperationGrantGate } from '@qwen-code/qwen-code-core/managed-runtime/managed-operation-grant-gate.js';
 import { parseOperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import {
@@ -51,6 +56,8 @@ export interface ManagedMcpDefinition {
   readonly url?: string;
   readonly headers?: Record<string, string>;
   readonly timeoutMs?: number;
+  readonly discoveryTimeoutMs?: number;
+  readonly description?: string;
 }
 
 export interface ManagedMcpManifest {
@@ -71,6 +78,7 @@ interface Connection {
   readonly configurationOperationId: string;
   readonly generation: number;
   readonly catalogChanges: Record<'tools' | 'resources' | 'prompts', number>;
+  lastUsedAt: number;
   retiring: boolean;
   closed: boolean;
   catalog?: ManagedMcpCatalog;
@@ -102,6 +110,9 @@ const MAX_RESULT_BYTES = 60 * 1024;
 const MAX_CATALOG_CATEGORY_BYTES = 16 * 1024;
 const MAX_CATALOG_PAGES = 64;
 const TIMEOUT_MS = 25_000;
+const REVALIDATE_TIMEOUT_MS = 5_000;
+// One grant lease: a connection idle this long has no live writer relying on it.
+const EVICTION_IDLE_MS = 300_000;
 const REQUEST_TIMEOUT_MS = 600_000;
 const identifier = /^[A-Za-z0-9._:-]{1,128}$/u;
 
@@ -222,6 +233,10 @@ export function parseManagedMcpControl(value: unknown): ManagedMcpControl {
         if (request['kind'] === 'prompt_get' && !strings(request['arguments']))
           throw new ManagedMcpError('managed_mcp_invalid');
       } else throw new ManagedMcpError('managed_mcp_invalid');
+    } else if (control['kind'] === 'mcp-discover') {
+      closed(control, [...server, 'connectionGeneration', 'revalidate']);
+      if (control['revalidate'] !== undefined && control['revalidate'] !== true)
+        throw new ManagedMcpError('managed_mcp_invalid');
     } else closed(control, [...server, 'connectionGeneration']);
   }
   try {
@@ -269,6 +284,8 @@ function parseManifest(value: unknown): ManagedMcpManifest {
       'url',
       'headers',
       'timeoutMs',
+      'discoveryTimeoutMs',
+      'description',
     ]);
     if (
       ['tenantId', 'workspaceId', 'serverId'].some(
@@ -285,6 +302,23 @@ function parseManifest(value: unknown): ManagedMcpManifest {
       definition['timeoutMs'] !== undefined &&
       (!positive(definition['timeoutMs']) ||
         Number(definition['timeoutMs']) > REQUEST_TIMEOUT_MS)
+    )
+      throw new ManagedMcpError('managed_mcp_manifest_invalid');
+    if (
+      definition['discoveryTimeoutMs'] !== undefined &&
+      (!positive(definition['discoveryTimeoutMs']) ||
+        Number(definition['discoveryTimeoutMs']) <
+          MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS ||
+        Number(definition['discoveryTimeoutMs']) >
+          MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS)
+    )
+      throw new ManagedMcpError('managed_mcp_manifest_invalid');
+    if (
+      definition['description'] !== undefined &&
+      (typeof definition['description'] !== 'string' ||
+        definition['description'].includes('\0') ||
+        Buffer.byteLength(definition['description'], 'utf8') >
+          MANAGED_MCP_MAX_DESCRIPTION_BYTES)
     )
       throw new ManagedMcpError('managed_mcp_manifest_invalid');
     const id = `${definition['tenantId']}\0${definition['workspaceId']}\0${definition['serverId']}\0${definition['serverRevision']}`;
@@ -843,7 +877,42 @@ export class ManagedMcpRuntime {
       control.grant.operationId !== connection.configurationOperationId
     )
       throw new ManagedMcpError('managed_mcp_grant_invalid');
+    connection.lastUsedAt = Date.now();
     return connection;
+  }
+
+  // Synchronous so that a configure under quota registers its connection
+  // before any concurrent configure can pass the same check.
+  private quotaVictim(runtimeSessionId: string): Connection | undefined {
+    const live = [...this.connections.values()].filter(
+      (entry) => !entry.closed,
+    );
+    if (live.length < MANAGED_MCP_MAX_CONNECTIONS) return undefined;
+    const idleBefore = Date.now() - EVICTION_IDLE_MS;
+    const victim = live
+      .filter(
+        (entry) =>
+          entry.runtimeSessionId !== runtimeSessionId &&
+          entry.pending.size === 0 &&
+          entry.lastUsedAt <= idleBefore,
+      )
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+    if (!victim) throw new ManagedMcpError('managed_mcp_connection_quota');
+    return victim;
+  }
+
+  // Stdio needs no probe: a dead process has already closed its connection.
+  private async revalidate(connection: Connection): Promise<void> {
+    if (connection.definition.transport === 'stdio') return;
+    try {
+      await connection.client.ping({ timeout: REVALIDATE_TIMEOUT_MS });
+    } catch (error) {
+      if (objectOrUndefined(error)?.['code'] === -32601) return;
+      connection.retiring = true;
+      if (connection.pending.size === 0)
+        await this.closeConnection(connection).catch(() => undefined);
+      throw new ManagedMcpError('managed_mcp_retiring');
+    }
   }
 
   private async configureOrMaintain(
@@ -880,11 +949,14 @@ export class ManagedMcpRuntime {
         )
       )
         throw new ManagedMcpError('managed_mcp_revision_conflict');
-      if (
-        [...this.connections.values()].filter((entry) => !entry.closed)
-          .length >= MANAGED_MCP_MAX_CONNECTIONS
+      for (
+        let victim = this.quotaVictim(operation.runtimeSessionId);
+        victim;
+        victim = this.quotaVictim(operation.runtimeSessionId)
       )
-        throw new ManagedMcpError('managed_mcp_connection_quota');
+        await this.closeConnection(victim).catch(() => {
+          throw new ManagedMcpError('managed_mcp_connection_quota');
+        });
       const transport =
         definition.transport === 'stdio'
           ? this.extensionProcesses
@@ -974,6 +1046,7 @@ export class ManagedMcpRuntime {
         configurationOperationId: control.grant.operationId,
         generation: ++this.generation,
         catalogChanges: { tools: 0, resources: 0, prompts: 0 },
+        lastUsedAt: Date.now(),
         retiring: false,
         closed: false,
       };
@@ -999,7 +1072,13 @@ export class ManagedMcpRuntime {
           void this.closeConnection(connection).catch(() => undefined);
       };
       try {
-        await client.connect(transport, { timeout: TIMEOUT_MS });
+        const discoveryDeadline =
+          connection.definition.discoveryTimeoutMs !== undefined
+            ? Date.now() + connection.definition.discoveryTimeoutMs
+            : undefined;
+        await client.connect(transport, {
+          timeout: Math.max(1, this.discoveryBudgetMs(discoveryDeadline)),
+        });
         const onmessage = transport.onmessage!;
         transport.onmessage = (
           message: import('@modelcontextprotocol/sdk/types.js').JSONRPCMessage,
@@ -1037,7 +1116,7 @@ export class ManagedMcpRuntime {
           }
           onmessage(message);
         };
-        await this.discover(connection);
+        await this.discover(connection, discoveryDeadline);
         for (const sibling of siblings) {
           sibling.retiring = true;
           if (sibling.pending.size === 0)
@@ -1057,13 +1136,15 @@ export class ManagedMcpRuntime {
       const connection = this.connection(operation, control);
       if (connection.retiring)
         throw new ManagedMcpError('managed_mcp_retiring');
+      if (control.revalidate) await this.revalidate(connection);
       if (
         !connection.catalog ||
         Object.values(connection.catalog.discovery).some(
           (state) => state === 'stale' || state === 'failed',
         )
-      )
+      ) {
         await this.discover(connection);
+      }
       this.settled(operation, { catalog: connection.catalog! });
     } else if (control.kind === 'mcp-release') {
       const connection = this.connection(operation, control);
@@ -1088,20 +1169,47 @@ export class ManagedMcpRuntime {
     }
   }
 
-  private async discover(connection: Connection): Promise<void> {
+  private discoveryBudgetMs(deadline: number | undefined): number {
+    return deadline === undefined ? TIMEOUT_MS : deadline - Date.now();
+  }
+
+  private async discover(
+    connection: Connection,
+    deadline?: number,
+  ): Promise<void> {
     connection.catalogWork = (connection.catalogWork ?? Promise.resolve()).then(
-      () => this.refreshCatalog(connection),
+      () => {
+        const effectiveDeadline =
+          deadline ??
+          (connection.definition.discoveryTimeoutMs !== undefined
+            ? Date.now() + connection.definition.discoveryTimeoutMs
+            : undefined);
+        return this.refreshCatalog(connection, effectiveDeadline);
+      },
     );
     return connection.catalogWork;
   }
 
-  private async refreshCatalog(connection: Connection): Promise<void> {
+  private async refreshCatalog(
+    connection: Connection,
+    deadline?: number,
+  ): Promise<void> {
     const previous = connection.catalog;
     const changes = { ...connection.catalogChanges };
     const lists = await Promise.all([
-      this.list(connection.client, 'tools', ListToolsResultSchema),
-      this.list(connection.client, 'resources', ListResourcesResultSchema),
-      this.list(connection.client, 'prompts', ListPromptsResultSchema),
+      this.list(connection.client, 'tools', ListToolsResultSchema, deadline),
+      this.list(
+        connection.client,
+        'resources',
+        ListResourcesResultSchema,
+        deadline,
+      ),
+      this.list(
+        connection.client,
+        'prompts',
+        ListPromptsResultSchema,
+        deadline,
+      ),
     ]);
     const values = lists.map((result, index) =>
       result.state === 'failed' &&
@@ -1119,6 +1227,11 @@ export class ManagedMcpRuntime {
           }
         : result,
     );
+    const description =
+      typeof connection.definition.description === 'string' &&
+      connection.definition.description.trim().length > 0
+        ? connection.definition.description
+        : undefined;
     const catalog: ManagedMcpCatalog = {
       serverId: connection.definition.serverId,
       serverRevision: connection.definition.serverRevision,
@@ -1126,6 +1239,7 @@ export class ManagedMcpRuntime {
       configRevision: connection.configRevision,
       connectionGeneration: connection.generation,
       catalogRevision: connection.catalog?.catalogRevision ?? 0,
+      ...(description !== undefined ? { description } : {}),
       tools: values[0].values as ManagedMcpCatalog['tools'],
       resources: values[1].values as ManagedMcpCatalog['resources'],
       prompts: values[2].values as ManagedMcpCatalog['prompts'],
@@ -1158,6 +1272,7 @@ export class ManagedMcpRuntime {
       | typeof ListToolsResultSchema
       | typeof ListResourcesResultSchema
       | typeof ListPromptsResultSchema,
+    deadline?: number,
   ) {
     const values: Array<Record<string, unknown>> = [];
     const cursors = new Set<string>();
@@ -1165,10 +1280,12 @@ export class ManagedMcpRuntime {
     try {
       do {
         if (cursors.size >= MAX_CATALOG_PAGES) throw new Error('pages');
+        const timeout = this.discoveryBudgetMs(deadline);
+        if (timeout <= 0) throw new Error('discovery_timeout');
         const result = await client.request(
           { method: `${kind}/list`, params: cursor ? { cursor } : {} },
           schema,
-          { timeout: TIMEOUT_MS },
+          { timeout },
         );
         const entries = (result as Record<string, unknown>)[kind] as Array<
           Record<string, unknown>
@@ -1314,6 +1431,7 @@ export class ManagedMcpRuntime {
   ): void {
     if (operation.timer) clearTimeout(operation.timer);
     operation.connection?.pending.delete(operation.control.operationId);
+    if (operation.connection) operation.connection.lastUsedAt = Date.now();
     if (operation.connection?.pending.size === 0) {
       for (const resolve of operation.connection.drained) resolve();
       operation.connection.drained.clear();

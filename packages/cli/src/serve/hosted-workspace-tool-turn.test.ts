@@ -109,7 +109,6 @@ import {
   LOOP_PROMPT_MAX_CHARS,
 } from './hosted-loop-session.js';
 import { HostedCronSession } from './hosted-cron-session.js';
-import { HostedCsiToolTurn } from './hosted-csi-tool-turn.js';
 import * as hostedPlan from './hosted-plan-mode.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import {
@@ -1152,10 +1151,6 @@ it('commits the whole batch before the first dispatch and each receipt before re
       promptId: 'prompt',
     });
     expect(authorization.checkpoint.continuation.phase).toBe('await_runtime');
-    expect(authorization.checkpoint.identity).toMatchObject({
-      turnId: 'prompt',
-      promptId: 'prompt',
-    });
     expect(authorization.checkpoint.tools?.items).toHaveLength(2);
     expect((await session.sink.project())[0]?.message?.parts).toEqual(parts);
     return {
@@ -3447,6 +3442,9 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
     ...file,
     'glob',
   ]);
+  await expect(
+    advertised('hosted-workspace-external-files/1'),
+  ).resolves.toEqual(['read_file', 'write_file', 'edit', 'glob']);
   await expect(advertised('hosted-workspace-shell/1', true)).resolves.toEqual([
     ...shellTools,
     'glob',
@@ -3469,6 +3467,249 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
     'read_file',
     'glob',
   ]);
+});
+
+it('admits the skill catalog on the external files lane as turn content', async () => {
+  broker.warm.mockClear();
+  const skills = publishedSkills();
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    undefined,
+    undefined,
+    undefined,
+    {
+      profile: 'hosted-workspace-external-files/1',
+      skills,
+    },
+  );
+  const declared = await turn.declarations(new AbortController().signal);
+  expect(declared.map((tool) => tool.name)).toEqual([
+    'read_file',
+    'write_file',
+    'edit',
+    'glob',
+    'skill',
+  ]);
+  expect(declared).toContainEqual(skills.declaration());
+  // The catalog is served from the pinned definition, so a Skill call resolves
+  // without touching the Broker; only the declaration makes it reachable.
+  const call = { ...calls[0], name: 'skill', args: { skill: 'review' } };
+  const responses = await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: 'skill', args: call.args } }],
+    'model',
+    new AbortController().signal,
+  );
+  expect(responses[0].functionResponse?.response?.['output']).toBe(
+    skills.response(call.args),
+  );
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(broker.prepare).not.toHaveBeenCalled();
+  expect(broker.execute).not.toHaveBeenCalled();
+});
+
+it('declares the external Shell tool set: file tools, foreground Shell and glob', async () => {
+  const publication = {
+    owner: {} as HttpToolPublicationOwner,
+    captureBytes: 4096,
+  };
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    publication,
+    undefined,
+    undefined,
+    { profile: 'hosted-workspace-external-shell/1' },
+  );
+  const declared = await turn.declarations(new AbortController().signal);
+  expect(declared.map((tool) => tool.name)).toEqual([
+    'read_file',
+    'write_file',
+    'edit',
+    'run_shell_command',
+    'glob',
+  ]);
+  const shell = declared.find((tool) => tool.name === 'run_shell_command')!;
+  const schema = shell.parametersJsonSchema as {
+    properties?: Record<string, unknown>;
+  };
+  // The lane's drain proves foreground captures only: no background switch.
+  expect(schema.properties?.['is_background']).toBeUndefined();
+});
+
+it('refuses a still-closed lane on an external files Turn before warming the Broker', () => {
+  // Skills became turn content on this lane; the other optional lanes stay
+  // closed, so the refusal arm must still fire for them.
+  broker.warm.mockClear();
+  expect(
+    () =>
+      new HostedWorkspaceToolTurn(
+        { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+        session,
+        harness,
+        'prompt',
+        commit,
+        messageFitsInline,
+        undefined,
+        undefined,
+        undefined,
+        {
+          profile: 'hosted-workspace-external-files/1',
+          mcp: {} as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
+        },
+      ),
+  ).toThrow('External files profile does not support optional lanes.');
+  expect(broker.warm).not.toHaveBeenCalled();
+});
+
+it('refuses an external Shell Turn without its publication', async () => {
+  const build = (
+    publication?: { owner: HttpToolPublicationOwner; captureBytes: number },
+    extras?: {
+      skills?: ReturnType<typeof publishedSkills>;
+      mcp?: import('./hosted-mcp-session.js').HostedMcpSession;
+    },
+  ) =>
+    new HostedWorkspaceToolTurn(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      harness,
+      'prompt',
+      commit,
+      messageFitsInline,
+      publication,
+      undefined,
+      undefined,
+      { profile: 'hosted-workspace-external-shell/1', ...extras },
+    );
+  // Deleting the Shell arm of the closedLane ternary (testing presence, not
+  // which member) lets the no-publication construction through: red here.
+  expect(() => build()).toThrow(
+    'External Shell profile requires a publication and no other lanes.',
+  );
+  // Skills are turn content on this lane; every other optional lane stays
+  // closed, so the shared lane list must still refuse them.
+  expect(() =>
+    build(
+      { owner: {} as HttpToolPublicationOwner, captureBytes: 4096 },
+      {
+        mcp: {} as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
+      },
+    ),
+  ).toThrow(
+    'External Shell profile requires a publication and no other lanes.',
+  );
+  const withSkills = build(
+    { owner: {} as HttpToolPublicationOwner, captureBytes: 4096 },
+    { skills: publishedSkills() },
+  );
+  const declared = await withSkills.declarations(new AbortController().signal);
+  expect(declared.map((tool) => tool.name)).toContain('skill');
+});
+
+it('dispatches exactly the external file tools with ordinary capture controls', async () => {
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    undefined,
+    undefined,
+    { settings: { mode: 'yolo', timeoutMs: 60_000 }, waiters },
+    { profile: 'hosted-workspace-external-files/1' },
+  );
+  const batch = [
+    { name: 'read_file', args: { file_path: 'a.txt' } },
+    { name: 'write_file', args: { file_path: 'b.txt', content: 'new' } },
+    {
+      name: 'edit',
+      args: { file_path: 'a.txt', old_string: 'a', new_string: 'b' },
+    },
+    { name: 'glob', args: { pattern: '**/*.txt' } },
+  ].map((call, index) => ({
+    ...calls[0],
+    ...call,
+    callId: `external-${index}`,
+  }));
+  await turn.execute(
+    batch,
+    batch.map((call) => ({
+      functionCall: { id: call.callId, name: call.name, args: call.args },
+    })),
+    'model',
+    new AbortController().signal,
+  );
+  expect(
+    broker.execute.mock.calls.map(
+      (args: unknown[]) => JSON.parse(args[1] as string).toolName,
+    ),
+  ).toEqual(['read_file', 'write_file', 'edit', 'glob']);
+  expect(broker.fileHistory).toHaveBeenCalledWith({
+    kind: 'raw-file-history',
+    action: 'bind',
+    state: null,
+  });
+  expect(broker.fileHistory).toHaveBeenCalledWith({
+    kind: 'raw-file-history',
+    action: 'prepare',
+    promptId: 'prompt',
+    paths: ['b.txt', 'a.txt'],
+  });
+  await turn.consumeResults();
+  await turn.finish();
+  expect(broker.fileHistory).toHaveBeenCalledWith({
+    kind: 'raw-file-history',
+    action: 'snapshot',
+  });
+});
+
+it.each([
+  'web_fetch',
+  'run_shell_command',
+  'monitor',
+  'agent',
+  'workflow',
+  'skill',
+  'send_message',
+  'todo_write',
+  'exit_plan_mode',
+  'mcp_tool',
+])('refuses %s on external files before dispatch', async (name) => {
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    undefined,
+    undefined,
+    undefined,
+    { profile: 'hosted-workspace-external-files/1' },
+  );
+  const call = { ...calls[0], name, args: {} };
+  await expect(
+    turn.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name, args: {} } }],
+      'model',
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('Hosted Workspace profile refused a tool call.');
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(broker.prepare).not.toHaveBeenCalled();
+  expect(broker.execute).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -3518,30 +3759,19 @@ it.each([
   );
 });
 
-it('keeps PDF pages out of resident and private CSI declarations', async () => {
+it('keeps PDF pages out of resident declarations', async () => {
   broker.capabilityDigest = RESIDENT_WORKSPACE_CAPABILITY_DIGEST;
   turn = createTurn();
-  const resident = await turn.declarations(new AbortController().signal);
-  const csi = await new HostedCsiToolTurn(
-    session,
-    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-    { bindingId: 'binding', generation: '1' },
-    'prompt',
-    commit,
-    harness,
-    messageFitsInline,
-  ).declarations(new AbortController().signal);
-  for (const declarations of [resident, csi]) {
-    expect(declarations.map((tool) => tool.name)).toEqual([
-      'read_file',
-      'write_file',
-      'edit',
-    ]);
-    expect(declarations[0]).toEqual(HOSTED_WORKSPACE_FILE_TOOLS[0]);
-    expect(declarations[0]).not.toHaveProperty(
-      'parametersJsonSchema.properties.pages',
-    );
-  }
+  const declarations = await turn.declarations(new AbortController().signal);
+  expect(declarations.map((tool) => tool.name)).toEqual([
+    'read_file',
+    'write_file',
+    'edit',
+  ]);
+  expect(declarations[0]).toEqual(HOSTED_WORKSPACE_FILE_TOOLS[0]);
+  expect(declarations[0]).not.toHaveProperty(
+    'parametersJsonSchema.properties.pages',
+  );
 });
 
 it('dispatches PDF pages with the original input and declaration persisted', async () => {
@@ -3686,6 +3916,57 @@ it.each([false, true])(
   },
 );
 
+// S5 (#18149): a Hooks plan resumes only on a Hooks Session, and only while
+// the journal still holds exactly the Hook results the plan recorded. An
+// occurrence with a record but no result reads as undefined.
+it.each([
+  ['a Session without Hooks', false, [] as const],
+  ['an occurrence with no result', true, undefined],
+  [
+    'a different result',
+    true,
+    [{ event: 'PreToolUse', resultDigest: 'b'.repeat(64) }] as const,
+  ],
+])('declines a saved Hooks batch on %s', async (_, hooks, current) => {
+  const call = { ...calls[0], args: { file_path: 'a.txt' } };
+  const saved = {
+    plan: {
+      promptId: 'prompt',
+      runtime: {
+        runtimeSessionId: 'extensions-components-owner',
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      },
+      calls: [
+        {
+          call,
+          hookResults: [{ event: 'PreToolUse', resultDigest: 'a'.repeat(64) }],
+        },
+      ],
+    },
+  };
+  const receiver = {
+    session,
+    hooks: hooks
+      ? { broker: { runtimeSessionId: 'extensions-components-owner' } }
+      : undefined,
+    broker: { ...broker, runtimeSessionId: 'extensions-components-owner' },
+    promptId: 'prompt',
+    savedToolHookResults: vi.fn().mockReturnValue(current),
+    executeNative: vi.fn(),
+  };
+  await expect(
+    Reflect.apply(
+      HostedWorkspaceToolTurn.prototype.resumeSavedNativeBatch,
+      receiver,
+      [saved, 1, new AbortController().signal],
+    ),
+  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(receiver.executeNative).not.toHaveBeenCalled();
+});
+
 // #13753 I3: the read profile's two tools dispatch like any profile's.
 it('dispatches read_file and glob on the read profile', async () => {
   turn = new HostedWorkspaceToolTurn(
@@ -3767,6 +4048,7 @@ it.each([
   ['hosted-workspace-files/1', 'default'],
   ['hosted-workspace-files/1', 'auto-edit'],
   ['hosted-workspace-read/1', 'default'],
+  ['hosted-workspace-external-files/1', 'default'],
   ['hosted-workspace-shell/1', 'default'],
   ['hosted-workspace-shell/1', 'auto-edit'],
 ] as const)(
@@ -5648,10 +5930,7 @@ it.each([
   expect(broker.acquire).not.toHaveBeenCalled();
 });
 
-it.each([
-  [{ command: 'pwd', timeout: 0 }, 'timeout must be an integer'],
-  [{ command: 'pwd', is_background: false }, 'foreground command'],
-])(
+it.each([[{ command: 'pwd', timeout: 0 }, 'timeout must be an integer']])(
   'returns a durable O2 refusal for invalid Shell arguments %j',
   async (args, message) => {
     const owner = {
@@ -5687,6 +5966,51 @@ it.each([
   },
 );
 
+it('admits an explicit foreground marker on the publication-only Shell lane', async () => {
+  // R2-2: the marker is judged by its VALUE. `is_background: false` names
+  // the lane's only mode, so the control plane must hand it to the Broker
+  // instead of refusing it a layer earlier; the Broker's own admission
+  // judges the same value on the deferred_v3 payload.
+  const owner = {
+    owner: vi.fn(),
+    request: vi.fn(),
+    rememberAdmission: vi.fn(),
+  } as unknown as HttpToolPublicationOwner;
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    { owner, captureBytes: 1024 * 1024 },
+  );
+  broker.prepareV3.mockRejectedValue(
+    new HostedWorkspaceBrokerRejection(
+      409,
+      'runtime_broker_execution_conflict',
+    ),
+  );
+  const args = { command: 'pwd', is_background: false };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  await turn
+    .execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args } }],
+      'model',
+      new AbortController().signal,
+    )
+    .catch(() => undefined);
+  expect(broker.prepareV3).toHaveBeenCalledOnce();
+  // The reserved input is the normalized one: an explicit boolean false.
+  expect(broker.prepareV3.mock.calls[0]?.[1]).toBe(
+    `sha256:${managedToolDigest({ command: 'pwd', is_background: false })}`,
+  );
+  expect(JSON.stringify(await session.sink.project())).not.toContain(
+    'one foreground command',
+  );
+});
+
 it('accepts the runtime foreground spelling is_background false', async () => {
   turn = createTurn(true);
   broker.execute.mockResolvedValue({
@@ -5708,6 +6032,32 @@ it('accepts the runtime foreground spelling is_background false', async () => {
     toolName: 'run_shell_command',
     input: { command: 'pwd', is_background: false },
   });
+});
+
+it('gives a long foreground Shell its requested timeout plus observation slack', async () => {
+  turn = createTurn(true);
+  broker.execute.mockResolvedValue({
+    executionStatus: 'not_started',
+    responseParts: [],
+    error: { message: 'command validation failed' },
+    capture: null,
+  });
+  const args = { command: 'pwd', timeout: 300_000 };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  const signal = new AbortController().signal;
+  await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: call.name, args } }],
+    'model',
+    signal,
+  );
+  expect(broker.execute).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(String),
+    signal,
+    360_000,
+    false,
+  );
 });
 
 it('registers a foreground shell capture under the mapped Runtime identity', async () => {
@@ -6466,7 +6816,7 @@ it('asks before an edit in default mode and runs the batch once the owner allows
     (await session.resources.read(action.optionsRef!)).toString(),
   );
   expect(options).toEqual({
-    v: 2,
+    v: 3,
     inputRef: (await checkpoint()).approval!.invocationRef,
     requestId,
     turnId: 'prompt',
@@ -6636,7 +6986,7 @@ it.each(['allow', 'deny'])(
         )
       ).toString(),
     );
-    expect(options.v).toBe(1);
+    expect(options.v).toBe(3);
     expect(options).not.toHaveProperty('inputRef');
     const approvedRef = (await checkpoint()).approval!.invocationRef!;
     const approved = (await session.resources.read(approvedRef)).toString();
@@ -6721,7 +7071,7 @@ it('binds successive approvals for the same tool to their own inputs', async () 
     ).toString(),
   );
   expect(options).toMatchObject({
-    v: 2,
+    v: 3,
     functionCallId: 'call-1',
     toolName: 'write_file',
     inputRef: (await checkpoint()).approval!.invocationRef,
@@ -7204,7 +7554,7 @@ it('asks before Shell in auto-edit mode and runs the edit when Shell is denied',
     (await session.resources.read(action.optionsRef!)).toString(),
   );
   expect(options).toMatchObject({
-    v: 2,
+    v: 3,
     functionCallId: 'call-1',
     toolName: 'run_shell_command',
   });
@@ -8971,7 +9321,7 @@ it('asks once, after PreToolUse and PermissionRequest, about the input PreToolUs
         )
       ).toString(),
     ),
-  ).toMatchObject({ v: 2, inputRef });
+  ).toMatchObject({ v: 3, inputRef });
   expect(
     JSON.parse(
       JSON.parse((await session.resources.read(inputRef)).toString())
@@ -10075,7 +10425,7 @@ const hookInputs = (
       : input['tool_input'],
   ]);
 
-it('completes and replays durable Hook results after a live pending approval change', async () => {
+it('persists live Hook approval as v3 without a continuation and replays completed results', async () => {
   let mode: HostedApprovalMode = 'default';
   const { create, seen } = durableHooks({
     [HookEventName.PreToolUse]: replaceWith(editB),
@@ -10094,6 +10444,16 @@ it('completes and replays durable Hook results after a live pending approval cha
   const settled = running.catch(() => undefined);
   try {
     const requestId = await requested();
+    const options = await readHostedActionOptions(
+      session,
+      session.authority.action(requestId)!,
+    );
+    expect(options).toMatchObject({
+      v: 3,
+      toolName: calls[1].name,
+      inputRef: { kind: 'managed-tool-input' },
+    });
+    expect(options).not.toHaveProperty('continuationRef');
     mode = 'yolo';
     const responses = await running;
     expect(session.authority.action(requestId)?.state).toBe('decided');
@@ -12665,11 +13025,27 @@ it.each([
       'model',
       new AbortController().signal,
     );
-    if (enabled) {
+    if (enabled)
       expect(shell?.parametersJsonSchema).toHaveProperty(
         'properties.is_background',
       );
-      expect(broker.prepareV3).toHaveBeenCalledOnce();
+    else
+      expect(shell?.parametersJsonSchema).not.toHaveProperty(
+        'properties.is_background',
+      );
+    // R2-2: the marker is judged by its VALUE. A shut background gate
+    // withdraws the declaration but must not refuse a call that spells the
+    // lane's only mode out: the normalized payload still reaches the Broker.
+    // The rig's own outcome is a fabricated not_started, so only the refusal
+    // text and the forwarded payload are asserted here.
+    expect(
+      results[0]?.functionResponse?.response?.['error'] ?? '',
+    ).not.toContain('foreground command');
+    expect(broker.prepareV3).toHaveBeenCalledOnce();
+    expect(broker.prepareV3.mock.calls[0]![1]).toBe(
+      `sha256:${managedToolDigest({ command: 'echo hi', is_background: false })}`,
+    );
+    if (enabled) {
       expect(broker.executeV3).toHaveBeenCalledOnce();
       expect(JSON.parse(broker.executeV3.mock.calls[0]![1])).toMatchObject({
         toolName: 'run_shell_command',
@@ -12678,15 +13054,6 @@ it.each([
       expect(
         JSON.parse(broker.executeV3.mock.calls[0]![1]).input.is_background,
       ).toBe(false);
-    } else {
-      expect(shell?.parametersJsonSchema).not.toHaveProperty(
-        'properties.is_background',
-      );
-      expect(results[0]?.functionResponse?.response?.['error']).toContain(
-        'foreground command',
-      );
-      expect(broker.prepareV3).not.toHaveBeenCalled();
-      expect(broker.executeV3).not.toHaveBeenCalled();
     }
     expect(rig.orchestrator.calls).toEqual([]);
   },
@@ -12978,7 +13345,7 @@ it('registers the Session capture lane for a background turn in publication mode
   // installed on the Runtime, fed this call's register, and its
   // settleAttached is the hook the attach arm drives — it fires right
   // after the attach, without any client retry anywhere in the turn.
-  expect(broker.registerPublisher).toHaveBeenCalledWith(descriptor);
+  expect(broker.registerPublisher).toHaveBeenCalledWith(descriptor, 1);
   expect(broker.registerPublisher).toHaveBeenCalledTimes(1);
   const register = lane.publisher!.register as ReturnType<typeof vi.fn>;
   expect(register).toHaveBeenCalledTimes(1);
@@ -13055,7 +13422,7 @@ it('picks the background lane from the input a PreToolUse Hook left, not the mod
   expect(result[0]?.functionResponse?.response).toMatchObject({
     executionStatus: 'success',
   });
-  expect(broker.registerPublisher).toHaveBeenCalledWith(descriptor);
+  expect(broker.registerPublisher).toHaveBeenCalledWith(descriptor, 1);
   expect(register).toHaveBeenCalledOnce();
   expect(register.mock.calls[0]![0]).toMatchObject({
     capture: { background: true },
@@ -15155,7 +15522,7 @@ it('restores an approved personal memory action without a Runtime or a second ap
   await harness.resolveDurableWait();
   const saved = await readHostedApprovalContinuation(
     session,
-    options.continuationRef,
+    options.continuationRef!,
     'prompt',
   );
   expect(saved.plan.runtime).toBeNull();

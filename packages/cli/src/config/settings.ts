@@ -39,8 +39,9 @@ import {
   getSettingsSchema,
 } from './settingsSchema.js';
 import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
-import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
+import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
+  deleteNestedPropertySafe,
   setNestedPropertySafe,
   WORKSPACE_NON_OVERRIDING_SETTINGS,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
@@ -258,6 +259,8 @@ export interface SettingsFile {
   rawJson?: string;
 }
 
+const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
+
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
   settingsFilePath: string,
@@ -294,8 +297,19 @@ function getSettingsFileKeyWarnings(
 
     ignoredLegacyKeys.add(oldKey);
     warnings.push(
-      `Warning: Legacy setting '${oldKey}' will be ignored in ${settingsFilePath}. Please use '${newPath}' instead.`,
+      REMOVED_MODEL_SETTINGS.some((key) => newPath === `model.${key}`)
+        ? `Warning: Legacy setting '${oldKey}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`
+        : `Warning: Legacy setting '${oldKey}' will be ignored in ${settingsFilePath}. Please use '${newPath}' instead.`,
     );
+  }
+
+  const model = settings['model'];
+  for (const key of REMOVED_MODEL_SETTINGS) {
+    if (isPlainObject(model) && model[key] !== undefined) {
+      warnings.push(
+        `Warning: Setting 'model.${key}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`,
+      );
+    }
   }
 
   // Unknown top-level keys — log silently to debug output.
@@ -649,6 +663,28 @@ function stripWorkspaceLoosenings(
   );
 }
 
+type ToolSettings = NonNullable<Settings['tools']>;
+
+export function resolveToolMode(tools: ToolSettings | undefined) {
+  if (tools?.mode !== undefined) return tools.mode;
+  if (typeof tools?.codeModeOnly !== 'boolean') return undefined;
+  return tools.codeModeOnly ? 'code_mode' : 'direct';
+}
+
+function normalizeLegacyToolMode(settings: Settings): Settings {
+  const tools: ToolSettings | undefined = settings.tools;
+  if (
+    tools &&
+    typeof tools === 'object' &&
+    Object.hasOwn(tools, 'codeModeOnly')
+  ) {
+    const mode = resolveToolMode(tools);
+    if (mode !== undefined) tools.mode = mode;
+    delete tools.codeModeOnly;
+  }
+  return settings;
+}
+
 function mergeSettings(
   system: Settings,
   systemDefaults: Settings,
@@ -843,7 +879,7 @@ export class LoadedSettings {
 
   setValue(
     scope: SettingScope,
-    key: string,
+    key: string | readonly string[],
     value: unknown,
     assertCanCommit?: () => void,
     opts: { throwOnWriteFailure?: boolean } = {},
@@ -865,12 +901,27 @@ export class LoadedSettings {
         },
       );
     }
-    setNestedPropertySafe(settingsFile.settings, key, value);
-    setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    if (value === undefined) {
+      deleteNestedPropertySafe(settingsFile.settings, key);
+      deleteNestedPropertySafe(settingsFile.originalSettings, key);
+    } else {
+      setNestedPropertySafe(settingsFile.settings, key, value);
+      setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    }
     this._merged = this.computeMergedSettings();
     if (!opts.throwOnWriteFailure) {
       saveSettings(settingsFile, createSettingsUpdate(key, value), replacePath);
     }
+  }
+
+  setTopLevelValues(scope: SettingScope, values: Partial<Settings>): void {
+    const settingsFile = this.forScope(scope);
+    saveSettings(settingsFile, values, [], { throwOnWriteFailure: true });
+    for (const [key, value] of Object.entries(values)) {
+      setNestedPropertySafe(settingsFile.settings, key, value);
+      setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    }
+    this._merged = this.computeMergedSettings();
   }
 
   setValues(
@@ -889,7 +940,12 @@ export class LoadedSettings {
           ? stripRuntimeSnapshotPrefix(write.value)
           : write.value;
       const settingsFile = this.forScope(write.scope);
-      setNestedPropertySafe(settingsFile.settings, write.key, value);
+      if (value === undefined) {
+        deleteNestedPropertySafe(settingsFile.settings, write.key);
+      } else {
+        setNestedPropertySafe(settingsFile.settings, write.key, value);
+      }
+      // The batched disk update needs the explicit undefined to remove the key.
       setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
       scopes.add(write.scope);
     }
@@ -899,7 +955,12 @@ export class LoadedSettings {
       const scope = scopeList[i]!;
       try {
         assertCanCommit?.();
-        saveSettings(this.forScope(scope), undefined, undefined, {
+        const replacePath = writes.some(
+          (write) => write.scope === scope && write.key === 'model.preferences',
+        )
+          ? ['model', 'preferences']
+          : undefined;
+        saveSettings(this.forScope(scope), undefined, replacePath, {
           throwOnWriteFailure: true,
         });
       } catch (err) {
@@ -941,8 +1002,9 @@ export class LoadedSettings {
         if (scope !== SettingScope.Workspace) {
           parseExecutionSandboxSettings(parsed.tools?.executionSandbox);
         }
-        const resolved = resolveEnvVarsInObject(
-          parsed as Settings,
+        const normalized = normalizeLegacyToolMode(parsed as Settings);
+        const resolved = resolveEnvVarsInObjectWithHooks(
+          normalized,
           getHomeEnvFallbackVars((message) => debugLogger.warn(message)),
         );
         file.settings = resolved;
@@ -1510,7 +1572,7 @@ function readSettingsLayers(
 
         // Attach corruption state propagated from the parent via env vars.
         const result: ReturnType<typeof loadAndMigrate> = {
-          settings: settingsObject as Settings,
+          settings: normalizeLegacyToolMode(settingsObject as Settings),
           rawJson: content,
           migrationWarnings: migrationWarnings ?? [],
         };
@@ -1568,22 +1630,22 @@ function readSettingsLayers(
     ? spawnedEnvironmentView(snapshotOf.environment)
     : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
   const resolveOptions = { processEnvFallback: !snapshot };
-  systemSettings = resolveEnvVarsInObject(
+  systemSettings = resolveEnvVarsInObjectWithHooks(
     systemResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  systemDefaultSettings = resolveEnvVarsInObject(
+  systemDefaultSettings = resolveEnvVarsInObjectWithHooks(
     systemDefaultsResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  userSettings = resolveEnvVarsInObject(
+  userSettings = resolveEnvVarsInObjectWithHooks(
     userResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  workspaceSettings = resolveEnvVarsInObject(
+  workspaceSettings = resolveEnvVarsInObjectWithHooks(
     workspaceResult.settings,
     homeEnvFallback,
     resolveOptions,
@@ -1691,7 +1753,7 @@ function readSettingsLayers(
 }
 
 function createSettingsUpdate(
-  key: string,
+  key: string | readonly string[],
   value: unknown,
 ): Record<string, unknown> {
   const root: Record<string, unknown> = {};
@@ -1715,6 +1777,21 @@ export function saveSettings(
       fs.mkdirSync(dirPath, { recursive: true });
     }
 
+    // Retire the on-disk alias when writing or clearing the canonical key.
+    const tools = updates['tools'];
+    if (
+      typeof tools === 'object' &&
+      tools !== null &&
+      Object.hasOwn(tools, 'mode')
+    ) {
+      updates = {
+        ...updates,
+        tools: {
+          ...tools,
+          codeModeOnly: undefined,
+        },
+      };
+    }
     // Use the format-preserving update function
     const written = updateSettingsFilePreservingFormat(
       settingsFile.path,
