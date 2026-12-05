@@ -404,16 +404,33 @@ describe('checkCommandPermissions', () => {
       expect(wideResult).toEqual({ allAllowed: true, disallowedCommands: [] });
 
       // Cross-line deny rules on partitioned data-sink heredocs still trigger
-      // a hard denial even with prefix allow rules (`Bash(cd *)`, `Bash(cat *)`).
+      // a hard denial even with prefix allow rules (`Bash(cd *)`, `Bash(cat *)`),
+      // AND even when the exact verbatim command is already in `sessionAllowlist`
+      // (R5-18: full-command deny must beat a session grant on a cd-tracked
+      // target that no single segment denies on its own).
+      const crossLineDenyCmd =
+        "cd .qwen && cat <<'EOF' > settings.json\n{}\nEOF";
+      const crossLineDenyCfg = makeConfigWithPm({
+        allow: ['Bash(cd *)', 'Bash(cat *)'],
+        deny: ['Write(.qwen/settings.json)'],
+      });
       const denyResult = await checkCommandPermissions(
-        "cd .qwen && cat <<'EOF' > settings.json\n{}\nEOF",
-        makeConfigWithPm({
-          allow: ['Bash(cd *)', 'Bash(cat *)'],
-          deny: ['Write(.qwen/settings.json)'],
-        }),
+        crossLineDenyCmd,
+        crossLineDenyCfg,
       );
       expect(denyResult.allAllowed).toBe(false);
       expect(denyResult.isHardDenial).toBe(true);
+
+      const denyOverSessionResult = await checkCommandPermissions(
+        crossLineDenyCmd,
+        crossLineDenyCfg,
+        new Set([crossLineDenyCmd, 'cd .qwen', "cat <<'EOF' > settings.json"]),
+      );
+      expect(denyOverSessionResult.allAllowed).toBe(false);
+      expect(denyOverSessionResult.isHardDenial).toBe(true);
+      expect(denyOverSessionResult.disallowedCommands).toEqual([
+        crossLineDenyCmd,
+      ]);
 
       // Per-piece `disallowedCommands` attribution is preserved alongside the
       // full heredoc command on partitioned heredocs so ProceedOnce converges

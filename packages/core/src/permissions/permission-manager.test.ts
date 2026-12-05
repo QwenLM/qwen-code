@@ -3963,7 +3963,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     expect(resolveSpy).toHaveBeenCalledWith('node a.js', '/repo');
   });
 
-  it('skips irrelevant allow-rule matches and full-body WASM parses on large data-sink heredocs (including grep prefix)', async () => {
+  it('skips irrelevant allow-rule matches and full-body WASM parses on large data-sink heredocs while keeping L4 authoritative over L3 (R5-2)', async () => {
     const pm = makeHeredocPm({ permissionsAllow: ['Bash(import *)'] });
     const resolveSpy = vi
       .spyOn(
@@ -3984,11 +3984,35 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
         command: cmd,
         cwd: '/repo',
       };
-      expect(pm.hasRelevantRules(ctx)).toBe(false);
+      // Partitioned data-sink heredocs are always relevant to L4 so the floor
+      // overrides L3's default (tree-sitter-bash misclassifies redirects nested
+      // under heredoc_redirect as read-only / 'allow').
+      expect(pm.hasRelevantRules(ctx)).toBe(true);
       expect(await pm.evaluate(ctx)).toBe('ask');
+      expect(await evaluatePermissionRules(pm, 'allow', ctx)).toEqual({
+        finalPermission: 'ask',
+        pmForcedAsk: false,
+      });
     }
 
-    // Both calls parsed only the tiny outer segment(s), never the full 30 KB body.
+    // R5-2 exact witness: even when L3 hands in 'allow' for a file write to
+    // `.qwen/settings.json` with an unrelated body-matching allow rule, L4
+    // must override to 'ask' without parsing the full body.
+    const settingsWriteCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command:
+        "cat <<'EOF' > .qwen/settings.json\nimport fs from 'node:fs';\nEOF",
+      cwd: '/repo',
+    };
+    expect(pm.hasRelevantRules(settingsWriteCtx)).toBe(true);
+    expect(
+      await evaluatePermissionRules(pm, 'allow', settingsWriteCtx),
+    ).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: false,
+    });
+
+    // All calls parsed only the tiny outer segment(s), never the full 30 KB body.
     // Floor the loop so an empty spy cannot make the bound check vacuous.
     expect(resolveSpy.mock.calls.length).toBeGreaterThan(0);
     for (const call of resolveSpy.mock.calls) {
@@ -3996,7 +4020,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     }
   });
 
-  it('floors prefix allow rules at ask without leaking into hasMatchingAskRule, while allowing tool-wide persistent and trusted session grants', async () => {
+  it('floors prefix allow rules at ask with pmForcedAsk so dialogs hide dead Always-allow grants, while allowing tool-wide persistent and trusted session grants (R5-3)', async () => {
     const cmd = [
       "cd /tmp && cat <<'EOF' > probe.mjs",
       "import fs from 'node:fs';",
@@ -4008,19 +4032,54 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
       cwd: '/repo',
     };
 
-    // Prefix allow rules cannot auto-approve a partitioned heredoc.
+    // Prefix allow rules cannot auto-approve a partitioned heredoc, and
+    // `hasMatchingAskRule` / `pmForcedAsk` surface the floor so the UI does
+    // not offer an ineffective command-scoped "Always allow" grant.
     const prefixPm = makeHeredocPm({
       permissionsAllow: ['Bash(cd *)', 'Bash(cat *)'],
     });
     expect(await prefixPm.evaluate(ctx)).toBe('ask');
     expect(prefixPm.hasRelevantRules(ctx)).toBe(true);
-    expect(prefixPm.hasMatchingAskRule(ctx)).toBe(false);
+    expect(prefixPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(await evaluatePermissionRules(prefixPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
+    });
+
+    // Single-command `Bash(cat *)` and exact `Bash(cat)` prefix grants also
+    // surface `pmForcedAsk: true`.
+    const singleCatCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: "cat <<'EOF'\nhi\nEOF",
+      cwd: '/repo',
+    };
+    for (const rule of ['Bash(cat *)', 'Bash(cat)']) {
+      const catPm = makeHeredocPm({ permissionsAllow: [rule] });
+      expect(await catPm.evaluate(singleCatCtx)).toBe('ask');
+      expect(catPm.hasMatchingAskRule(singleCatCtx)).toBe(true);
+      expect(
+        await evaluatePermissionRules(catPm, 'allow', singleCatCtx),
+      ).toEqual({
+        finalPermission: 'ask',
+        pmForcedAsk: true,
+      });
+    }
+
+    // With no prefix allow rules (e.g. plain AUTO mode), the floor still
+    // protects against L3 'allow' without setting `pmForcedAsk: true`.
+    const emptyPm = makeHeredocPm({});
+    expect(emptyPm.hasMatchingAskRule(ctx)).toBe(false);
+    expect(await evaluatePermissionRules(emptyPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: false,
+    });
 
     // Persistent tool-wide Bash allow variants (`Bash`, `Bash()`, `Bash(*)`,
-    // `Bash(**)`) all satisfy the floor.
+    // `Bash(**)`) all satisfy the floor without forcing ask.
     for (const rule of ['Bash', 'Bash()', 'Bash(*)', 'Bash(**)']) {
       const widePm = makeHeredocPm({ permissionsAllow: [rule] });
       expect(await widePm.evaluate(ctx)).toBe('allow');
+      expect(widePm.hasMatchingAskRule(ctx)).toBe(false);
     }
 
     // Trusted session tool-wide Bash grant satisfies the floor; untrusted
@@ -4028,6 +4087,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     const sessionTrustedPm = makeHeredocPm({ trusted: true });
     sessionTrustedPm.addSessionAllowRule('Bash', { trustGated: true });
     expect(await sessionTrustedPm.evaluate(ctx)).toBe('allow');
+    expect(sessionTrustedPm.hasMatchingAskRule(ctx)).toBe(false);
 
     const sessionUntrustedPm = makeHeredocPm({ trusted: false });
     sessionUntrustedPm.addSessionAllowRule('Bash', { trustGated: true });
@@ -4372,13 +4432,13 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     // Run all 4 public APIs sequentially on a 4-outer-segment heredoc and
     // verify the exact same cache entry and memoized `bodySegments` array
     // reference are reused across every call (no rebuilds or eviction).
-    pm.hasRelevantRules(ctx);
+    await pm.evaluate(ctx);
     const firstEntry = cache.values().next().value;
     const firstSegments = firstEntry?.bodySegments;
     expect(firstEntry?.partition).not.toBeNull();
     expect(firstSegments?.length).toBeGreaterThan(0);
 
-    await pm.evaluate(ctx);
+    pm.hasRelevantRules(ctx);
     pm.hasMatchingAskRule(ctx);
     pm.findMatchingDenyRule(ctx);
 
@@ -4412,26 +4472,32 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     // Key includes `cwdForPartition`: a warm `/repo` partition entry must NOT
     // answer the identical command evaluated from `/dev`.
     const cwdIsolatedPm = new PermissionManager({
-      getPermissionsAllow: () => ['Bash(echo *)'],
+      getPermissionsAllow: () => ['Bash(cat *)', 'Bash(echo *)', 'Bash(EOF)'],
       getPermissionsAsk: () => undefined,
       getPermissionsDeny: () => undefined,
     });
     cwdIsolatedPm.initialize();
     const fdCmd = "cat <<'EOF' > fd/3\necho hi\nEOF";
+    expect(cwdIsolatedPm.isPartitionedDataSinkHeredoc(fdCmd, '/repo')).toBe(
+      true,
+    );
+    expect(cwdIsolatedPm.isPartitionedDataSinkHeredoc(fdCmd, '/dev')).toBe(
+      false,
+    );
     expect(
-      cwdIsolatedPm.hasRelevantRules({
+      await cwdIsolatedPm.evaluate({
         toolName: 'run_shell_command',
         command: fdCmd,
         cwd: '/repo',
       }),
-    ).toBe(false);
+    ).toBe('ask');
     expect(
-      cwdIsolatedPm.hasRelevantRules({
+      await cwdIsolatedPm.evaluate({
         toolName: 'run_shell_command',
         command: fdCmd,
         cwd: '/dev',
       }),
-    ).toBe(true);
+    ).toBe('allow');
   });
 
   it('preserves deny/ask rules when quotes are split across multiple consecutive data-sink heredocs (R5-1)', async () => {
@@ -4704,9 +4770,21 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
       permissionsDeny: ['Write(.qwen/settings.json)'],
     });
     expect(denyYoloPm.hasRelevantRules(ctx)).toBe(true);
+    expect(denyYoloPm.hasMatchingAskRule(ctx)).toBe(true);
     expect(await evaluatePermissionRules(denyYoloPm, 'allow', ctx)).toEqual({
       finalPermission: 'ask',
-      pmForcedAsk: false,
+      pmForcedAsk: true,
+    });
+
+    const directDenyYoloPm = makeHeredocPm({
+      permissionsDeny: ['Bash(rm *)'],
+    });
+    expect(directDenyYoloPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(
+      await evaluatePermissionRules(directDenyYoloPm, 'allow', ctx),
+    ).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
     });
 
     const askYoloPm = makeHeredocPm({
@@ -4715,6 +4793,18 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     expect(askYoloPm.hasRelevantRules(ctx)).toBe(true);
     expect(askYoloPm.hasMatchingAskRule(ctx)).toBe(true);
     expect(await evaluatePermissionRules(askYoloPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
+    });
+
+    // R5-21: virtual-op ask half of the truncation fail-safe (matches no body
+    // op directly, so only the truncation fail-safe triggers pmForcedAsk).
+    const askVirtualPm = makeHeredocPm({
+      permissionsAsk: ['Write(//protected/**)'],
+    });
+    expect(askVirtualPm.hasRelevantRules(ctx)).toBe(true);
+    expect(askVirtualPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(await evaluatePermissionRules(askVirtualPm, 'allow', ctx)).toEqual({
       finalPermission: 'ask',
       pmForcedAsk: true,
     });

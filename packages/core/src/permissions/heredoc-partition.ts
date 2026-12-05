@@ -121,8 +121,8 @@ function normalizeDevicePath(input: string): string {
   return platformFoldsCase() ? norm.toLowerCase() : norm;
 }
 
-function isDevOrProcCwd(cwd: string): boolean {
-  const norm = normalizeDevicePath(cwd);
+function isDevOrProcPath(resolvedPath: string): boolean {
+  const norm = normalizeDevicePath(resolvedPath);
   return (
     norm === '/dev' ||
     norm.startsWith('/dev/') ||
@@ -131,20 +131,10 @@ function isDevOrProcCwd(cwd: string): boolean {
   );
 }
 
-function isDevFdOrProcPath(resolvedPath: string): boolean {
-  const norm = normalizeDevicePath(resolvedPath);
+function isRestrictedSinkPath(resolvedPath: string): boolean {
   return (
-    norm === '/dev/fd' ||
-    norm.startsWith('/dev/fd/') ||
-    norm === '/dev/stdin' ||
-    norm === '/dev/stdout' ||
-    norm === '/dev/stderr' ||
-    norm === '/dev/tcp' ||
-    norm.startsWith('/dev/tcp/') ||
-    norm === '/dev/udp' ||
-    norm.startsWith('/dev/udp/') ||
-    norm === '/proc' ||
-    norm.startsWith('/proc/')
+    normalizeDevicePath(resolvedPath) !== '/dev/null' &&
+    isDevOrProcPath(resolvedPath)
   );
 }
 
@@ -418,7 +408,6 @@ function isSafePrecedingSegment(
   if (
     !parts ||
     parts.cmdQuoted ||
-    parts.cmdWord.includes('=') ||
     !SAFE_PRECEDING_COMMANDS.has(parts.cmdWord)
   ) {
     return false;
@@ -466,23 +455,22 @@ function isSafeDataSinkSegment(
   if (
     !parts ||
     parts.cmdQuoted ||
-    parts.cmdWord.includes('=') ||
     !PURE_DATA_SINK_COMMANDS.has(parts.cmdWord)
   ) {
     return false;
   }
 
   for (const cwd of trackedCwds) {
-    if (isDevOrProcCwd(cwd)) return false;
+    if (isDevOrProcPath(cwd)) return false;
   }
 
   for (const token of [...parts.redirectTargets, ...parts.args]) {
     if (token.startsWith('~')) return false;
     if (token.startsWith('/')) {
-      if (isDevFdOrProcPath(token)) return false;
+      if (isRestrictedSinkPath(token)) return false;
     } else {
       for (const cwd of trackedCwds) {
-        if (isDevFdOrProcPath(path.posix.resolve(cwd, token))) {
+        if (isRestrictedSinkPath(path.posix.resolve(cwd, token))) {
           return false;
         }
       }
@@ -499,7 +487,8 @@ function isSafeDataSinkSegment(
  *
  * Returns `null` on any executed heredoc (`bash <<'EOF'`, pipes), unquoted
  * heredoc (`<<EOF`), expansion/escape, non-allowlisted preceding command, or
- * `/dev/fd` / `/proc` target so those stay on the conservative fallback path.
+ * `/dev` (other than `/dev/null`) / `/proc` target so those stay on the
+ * conservative fallback path.
  */
 export function partitionDataSinkHeredocs(
   command: string,

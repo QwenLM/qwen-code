@@ -6,6 +6,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+import { splitCompoundCommand } from './rule-parser.js';
 import {
   partitionDataSinkHeredocs,
   trimBashSpaces,
@@ -555,6 +556,298 @@ describe('partitionDataSinkHeredocs', () => {
         partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo'),
       ).not.toBeNull();
     }
+  });
+
+  it('fences all /dev targets other than /dev/null, including terminal devices (R5-17)', () => {
+    for (const cmd of [
+      "cat <<'EOF' > /dev/tty\nhi\nEOF",
+      "cat <<'EOF' > /dev/console\nhi\nEOF",
+      "cat <<'EOF' > /dev/pts/3\nhi\nEOF",
+      "tee /dev/tty <<'EOF'\nhi\nEOF",
+      "cat <<'EOF' 1<>/dev/tty\nhi\nEOF",
+    ]) {
+      expect(
+        partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo'),
+      ).toBeNull();
+    }
+
+    const originalPlatform = process.platform;
+    try {
+      for (const platform of ['darwin', 'win32'] as const) {
+        Object.defineProperty(process, 'platform', { value: platform });
+        expect(
+          partitionDataSinkHeredocs(
+            "cat <<'EOF' > /DEV/TTY\nhi\nEOF",
+            'run_shell_command',
+            '/repo',
+          ),
+        ).toBeNull();
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    }
+
+    // /dev/null stays accepted as a discard sink.
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > /dev/null\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('pins all six R5-22 partitioner guards in both reject and accept directions', () => {
+    // 1. `;` and `||` outer segment splits.
+    const semi = partitionDataSinkHeredocs(
+      "mkdir -p /tmp/d; cat <<'EOF' > out.txt\nhi\nEOF",
+      'run_shell_command',
+      '/repo',
+    );
+    expect(semi?.outerCommands).toEqual([
+      'mkdir -p /tmp/d',
+      "cat <<'EOF' > out.txt",
+    ]);
+    const orChain = partitionDataSinkHeredocs(
+      "grep -q foo /etc/hosts || true && cat <<'EOF' > /tmp/a\nhi\nEOF",
+      'run_shell_command',
+      '/repo',
+    );
+    expect(orChain?.outerCommands).toEqual([
+      'grep -q foo /etc/hosts',
+      'true',
+      "cat <<'EOF' > /tmp/a",
+    ]);
+
+    // 2. `&>` / `&>>` target pushed into the device fence, while normal targets accept.
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' &>/dev/fd/3\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' &>>/dev/fd/3\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' &>/tmp/ok.txt\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+
+    // 3. False half of `<<-` tab strip: plain `<<` must NOT close on `\tEOF`.
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > /tmp/a\nhi\n\tEOF\nrm -rf /tmp/x",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    const tabbedNonStrip = partitionDataSinkHeredocs(
+      "cat <<'EOF' > /tmp/a\nhi\n\tEOF\nrm -rf /tmp/x\nEOF",
+      'run_shell_command',
+      '/repo',
+    );
+    expect(tabbedNonStrip?.outerCommands).toEqual(["cat <<'EOF' > /tmp/a"]);
+    expect(tabbedNonStrip?.bodies).toEqual(['hi\n\tEOF\nrm -rf /tmp/x\nEOF']);
+
+    // 4. `cd --` and `cd -L` accept branches (and still track cwd for fences).
+    expect(
+      partitionDataSinkHeredocs(
+        "cd -- sub && cat <<'EOF' > out.txt\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cd -L sub && cat <<'EOF' > out.txt\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cd -- ../dev && cat <<'EOF' > fd/3\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cd -L ../dev && cat <<'EOF' > fd/3\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+
+    // 5. In-quote backtick and `$` guards in double quotes (single quotes stay literal).
+    expect(
+      partitionDataSinkHeredocs(
+        'cat <<\'EOF\' > "`echo /dev/fd/3`"\nhi\nEOF',
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        'cat <<\'EOF\' > "$HOME/x"\nhi\nEOF',
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > '/tmp/$literal'\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > '/tmp/`literal`'\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+
+    // 6. `baseCwd || '/'` fallback when `baseCwd` is empty.
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > dev/fd/3\nhi\nEOF",
+        'run_shell_command',
+        '',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > out.txt\nhi\nEOF",
+        'run_shell_command',
+        '',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('pins R4 deferred coverage: segmentation agreement, exact-path preceding commands, readWord dequoting, and remaining outer guards', () => {
+    // R4-deferred #1: `scanOuterLine` segmentation matches `splitCompoundCommand`.
+    for (const cmd of [
+      "mkdir -p /tmp/d; grep -q foo /etc/hosts || true && cat <<'EOF' > /tmp/a\nhi\nEOF",
+      'echo "a && b; c || d" && cat <<\'EOF\' > /tmp/a\nhi\nEOF',
+      "cd sub\ncat <<'EOF' > out.txt\nhi\nEOF\necho done",
+    ]) {
+      const part = partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo');
+      expect(part).not.toBeNull();
+      const splitOuter = splitCompoundCommand(part!.outerWithoutBodies).filter(
+        (seg) => seg !== 'EOF',
+      );
+      expect(part!.outerCommands).toEqual(splitOuter);
+    }
+
+    // R4-deferred #4: exact-path preceding-command allowlist accept direction.
+    for (const prefix of [
+      '/bin/mkdir -p /tmp/d',
+      '/usr/bin/mkdir -p /tmp/d',
+      '/bin/echo hi',
+      '/usr/bin/echo hi',
+      '/usr/bin/grep -q foo /etc/hosts',
+      '/bin/true',
+      '/usr/bin/true',
+    ]) {
+      const part = partitionDataSinkHeredocs(
+        `${prefix} && cat <<'EOF' > /tmp/a\nhi\nEOF`,
+        'run_shell_command',
+        '/repo',
+      );
+      expect(part?.outerCommands[0]).toBe(prefix);
+    }
+
+    // R4-deferred #5: quoted path tokens exercise the `readWord` dequoting seam.
+    for (const bad of [
+      'cat <<\'EOF\' > "/dev/fd/3"\nhi\nEOF',
+      "cat <<'EOF' > '/dev/stdout'\nhi\nEOF",
+      "cat <<'EOF' > '/dev/tty'\nhi\nEOF",
+      "cd '/dev' && cat <<'EOF' > 'fd/3'\nhi\nEOF",
+      'tee "/dev/fd/3" <<\'EOF\'\nhi\nEOF',
+    ]) {
+      expect(
+        partitionDataSinkHeredocs(bad, 'run_shell_command', '/repo'),
+      ).toBeNull();
+    }
+    for (const ok of [
+      "cat <<'EOF' > '/tmp/safe out.txt'\nhi\nEOF",
+      'tee "/tmp/safe out.txt" <<\'EOF\'\nhi\nEOF',
+    ]) {
+      expect(
+        partitionDataSinkHeredocs(ok, 'run_shell_command', '/repo'),
+      ).not.toBeNull();
+    }
+
+    // Additional outer guards: `>&0` rejected while `<&0` accepted, trailing
+    // glued token after delimiter, empty/unknown cd args, quoted tilde,
+    // unsafe preceding line before a later heredoc, and blank lines.
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' >&0 > /tmp/a\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' <&0 > /tmp/a\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF'foo > /tmp/a\nhi\nEOFfoo",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cd '' && cat <<'EOF' > /tmp/a\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cd -x sub && cat <<'EOF' > /tmp/a\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cat <<'EOF' > '~/x'\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "node a.js\ncat <<'EOF' > /tmp/a\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "\n  \ncat <<'EOF' > /tmp/a\nhi\nEOF\n\n",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
   });
 
   it('returns null when shell is not bash', () => {

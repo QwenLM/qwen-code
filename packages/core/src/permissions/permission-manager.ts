@@ -1767,16 +1767,21 @@ export class PermissionManager {
       : undefined;
     const partition = heredocEntry?.partition ?? null;
 
+    // Every partitioned data-sink heredoc either matches a tool-wide allow rule
+    // or is floored at `ask` by `evaluate()`, so `evaluate()` is always
+    // authoritative over L3's default (in particular, preventing L3's AST
+    // read-only check from approving file writes nested under a heredoc node).
+    if (partition && heredocEntry) {
+      return true;
+    }
+
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // Run before the splitCompound recursion so cd tracking and recursive
     // wrapper unwrapping see the FULL original command. Required so
     // rules like `Write(.qwen/settings.json)` are recognised as relevant
     // for `cd .qwen && bash -lc 'echo > settings.json'`.
     if (isShellTool && this.hasVirtualOpRules()) {
-      const ops =
-        partition && heredocEntry
-          ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : extractShellOperationsAcrossCommand(command, cwdForOps);
+      const ops = extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
           if (
@@ -1803,24 +1808,6 @@ export class PermissionManager {
       ) {
         return true;
       }
-    }
-
-    if (partition && heredocEntry) {
-      if (
-        partition.outerCommands.some((outerCmd) =>
-          this.hasRelevantRules({ ...ctx, command: outerCmd }),
-        )
-      ) {
-        return true;
-      }
-      return (
-        this.evaluateHeredocBodiesRestrictive(
-          ctx,
-          heredocEntry,
-          cwdForOps,
-          pathCtx,
-        ) !== 'default'
-      );
     }
 
     if (isShellTool) {
@@ -1930,9 +1917,6 @@ export class PermissionManager {
             return true;
           }
         }
-        if (heredocEntry.bodySplitTruncated) {
-          return true;
-        }
       }
       if (this.hasVirtualOpRules('ask')) {
         for (const op of this.getBodyVirtualOps(heredocEntry, cwdForOps)) {
@@ -1956,9 +1940,30 @@ export class PermissionManager {
             return true;
           }
         }
+      }
+      // Mirror evaluate()'s two non-ask-rule `ask` sources so the confirmation
+      // dialog hides "Always allow" when no command-scoped grant could ever
+      // lift the prompt:
+      // (1) body split truncation fail-safe under any restrictive (deny/ask) rule;
+      // (2) the prefix-allow floor when a scoped allow matched an outer segment
+      //     without a tool-wide allow rule.
+      if (
+        this.hasDirectRestrictiveRulesForTool(toolName, 'restrictive') ||
+        this.hasVirtualOpRules('restrictive')
+      ) {
+        this.getBodySegments(heredocEntry);
         if (heredocEntry.bodySplitTruncated) {
           return true;
         }
+      }
+      if (
+        !this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity) &&
+        partition.outerCommands.some(
+          (outerCmd) =>
+            this.evaluateSingle({ ...ctx, command: outerCmd }) === 'allow',
+        )
+      ) {
+        return true;
       }
       return false;
     }

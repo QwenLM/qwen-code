@@ -2928,10 +2928,10 @@ export async function checkCommandPermissions(
       if (sessionAllowlist?.has(command)) {
         return { allAllowed: true, disallowedCommands: [] };
       }
-      if (
-        fullPartitionedDecision !== 'allow' &&
-        !disallowedCommands.includes(command)
-      ) {
+      if (fullPartitionedDecision !== 'allow') {
+        // Every per-segment entry in `disallowedCommands` is whitespace-collapsed
+        // by `normalize`, whereas a partitioned heredoc always contains `\n`, so
+        // `command` cannot already be present.
         disallowedCommands.push(command);
       }
     }
