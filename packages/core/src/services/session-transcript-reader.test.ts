@@ -199,6 +199,7 @@ import {
   type SessionScannerSpawn,
 } from './session-scanner.js';
 import {
+  setBackgroundPrefixSha256OutcomeForTest,
   setDeltaHashBeforeReadHookForTest,
   waitForBackgroundPrefixSha256ForTest,
 } from './session-transcript-prefix-hash.js';
@@ -10044,6 +10045,7 @@ describe('Rust transcript index dual-track parity and fallback', () => {
     setSessionScannerSpawnForTesting(undefined);
     setSessionTranscriptMaxLineBytesForTest(undefined);
     setSessionTranscriptIndexBuildModeHookForTest(undefined);
+    setBackgroundPrefixSha256OutcomeForTest(undefined);
     resetSessionTranscriptIndexCacheForTest();
     resetSessionScannerCacheForTesting();
     await fs.rm(tempRoot, { recursive: true, force: true });
@@ -10803,26 +10805,34 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         'utf8',
       );
 
-      // 3) Build the cached index on the Rust track while deterministically
-      // forcing the background SHA-256 Worker to fail closed to '' via a
-      // temporary +1s mtime shift, then restore the exact original mtime so
-      // getLastUserPromptAt hits index_cache with prefixSha256 === ''.
+      // 3) Build the cached index on the Rust track with the full-build
+      // background digest pinned to '' (fail closed). A mtime shift alone only
+      // fails closed if the Worker has not already validated the file, so the
+      // outcome is pinned by a test-only override rather than by winning that
+      // race. The shift and exact restore below keep the mtime round-trip that
+      // keys index_cache exercised, so getLastUserPromptAt still lands in
+      // index_cache with prefixSha256 === ''.
       vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
       resetSessionTranscriptIndexCacheForTest();
-      await reader.readTurnIndexPage(sid);
-      await fs.utimes(
-        filePath,
-        origStat.atime,
-        new Date(origStat.mtimeMs + 1000),
-      );
-      await waitForBackgroundPrefixSha256ForTest();
-      // Restore via float seconds, not origStat.mtime: Stats.mtime is a Date
-      // rounded to whole ms, so when the original sub-ms fraction is >= 0.5 it
-      // restores one ms later and changes the lastUpdated ISO string that keys
-      // the index cache, dropping the read to lightweight_scan instead of
-      // index_cache. mtimeMs / 1000 preserves the exact millisecond.
-      await fs.utimes(filePath, origStat.atime, origStat.mtimeMs / 1000);
+      setBackgroundPrefixSha256OutcomeForTest('');
+      try {
+        await reader.readTurnIndexPage(sid);
+        await fs.utimes(
+          filePath,
+          origStat.atime,
+          new Date(origStat.mtimeMs + 1000),
+        );
+        await waitForBackgroundPrefixSha256ForTest();
+        // Restore via float seconds, not origStat.mtime: Stats.mtime is a Date
+        // rounded to whole ms, so when the original sub-ms fraction is >= 0.5 it
+        // restores one ms later and changes the lastUpdated ISO string that keys
+        // the index cache, dropping the read to lightweight_scan instead of
+        // index_cache. mtimeMs / 1000 preserves the exact millisecond.
+        await fs.utimes(filePath, origStat.atime, origStat.mtimeMs / 1000);
+      } finally {
+        setBackgroundPrefixSha256OutcomeForTest(undefined);
+      }
 
       const scanModes: string[] = [];
       setSessionTranscriptPromptTimeScanModeHookForTest((e) => {

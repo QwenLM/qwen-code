@@ -68,6 +68,16 @@ export function setDeltaHashBeforeReadHookForTest(
   deltaHashBeforeReadHookForTest = hook;
 }
 
+// Test-only: force the full-build background digest outcome so a test can
+// exercise fail-closed ('') without racing a real Worker's completion.
+let backgroundPrefixSha256OutcomeForTest: string | undefined;
+
+export function setBackgroundPrefixSha256OutcomeForTest(
+  outcome: string | undefined,
+): void {
+  backgroundPrefixSha256OutcomeForTest = outcome;
+}
+
 export async function waitForBackgroundPrefixSha256ForTest(): Promise<void> {
   while (activeBackgroundSha256Promises.size > 0) {
     const batch = [...activeBackgroundSha256Promises];
@@ -247,6 +257,12 @@ export function startBackgroundPrefixSha256(
   cancelSignal?: AbortSignal,
 ): Promise<string> {
   if (snapshotSize <= 0 || cancelSignal?.aborted) return Promise.resolve('');
+  const forcedOutcome = backgroundPrefixSha256OutcomeForTest;
+  if (forcedOutcome !== undefined) {
+    return Promise.resolve(
+      forcedOutcome.length === PREFIX_SHA256_HEX_LENGTH ? forcedOutcome : '',
+    );
+  }
   if (snapshotSize < BACKGROUND_WORKER_MIN_BYTES) {
     return Promise.resolve(
       hashSnapshotRangeSync(filePath, fileIdentity, snapshotSize, lastUpdated),
