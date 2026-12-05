@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_LSP_DOCUMENT_OPEN_DELAY_MS,
+  DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES,
   DEFAULT_LSP_WARMUP_DELAY_MS,
   DEFAULT_LSP_WORKSPACE_SYMBOL_WARMUP_DELAY_MS,
 } from './constants.js';
@@ -107,6 +108,26 @@ function createConnection() {
   };
 }
 
+function pushDiagnostics(
+  target: ReturnType<typeof createConnection>,
+  uri: string,
+  diagnostics: unknown[],
+  version?: number,
+) {
+  const handler = target.onNotification.mock.calls.at(-1)?.[0] as
+    | ((notification: JsonRpcMessage) => void)
+    | undefined;
+  handler?.({
+    jsonrpc: '2.0',
+    method: 'textDocument/publishDiagnostics',
+    params: {
+      uri,
+      diagnostics,
+      ...(version === undefined ? {} : { version }),
+    },
+  });
+}
+
 describe('NativeLspService disk document synchronization', () => {
   let directory: string;
   let file: string;
@@ -129,7 +150,11 @@ describe('NativeLspService disk document synchronization', () => {
         isTrustedFolder: () => true,
         isExplicitlyTrustedFolder: () => true,
       } as unknown as Config,
-      { getDirectories: () => [directory] } as unknown as WorkspaceContext,
+      {
+        getDirectories: () => [directory],
+        isPathWithinWorkspace: (candidate: string) =>
+          candidate === directory || candidate.startsWith(directory + path.sep),
+      } as unknown as WorkspaceContext,
       new EventEmitter(),
       { shouldIgnoreFile: () => false } as unknown as FileDiscoveryService,
       {} as IdeContextStore,
@@ -1822,6 +1847,8 @@ describe('NativeLspService disk document synchronization', () => {
       service as unknown as { workspaceContext: WorkspaceContext }
     ).workspaceContext = {
       getDirectories: () => [secondRoot],
+      isPathWithinWorkspace: (candidate: string) =>
+        candidate === secondRoot || candidate.startsWith(secondRoot + path.sep),
     } as unknown as WorkspaceContext;
     discovery.mockClear();
     await run(service.workspaceSymbols('fn'));
@@ -3986,5 +4013,829 @@ describe('NativeLspService disk document synchronization', () => {
         expect(result.llmContent).not.toContain('No diagnostics found');
       },
     );
+
+    it('falls back to a pushed report when the pull is unsupported', async () => {
+      const [targetPath, targetUri] = addFile(
+        'pushed.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          setTimeout(
+            () =>
+              pushDiagnostics(target, targetUri, [
+                { range, severity: 1, message: 'Pushed type error' },
+              ]),
+            500,
+          );
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      const result = await execute(lspTool(), {
+        operation: 'diagnostics',
+        filePath: targetPath,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toContain('Pushed type error');
+    });
+
+    it('treats a pushed empty report as a clean answer', async () => {
+      const [targetPath, targetUri] = addFile(
+        'clean.ts',
+        'export const x = 1;\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          pushDiagnostics(target, targetUri, []);
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      const result = await execute(lspTool(), {
+        operation: 'diagnostics',
+        filePath: targetPath,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toMatch(/^No diagnostics found/);
+    });
+
+    it('drops a pushed report when the document changes before the next query', async () => {
+      const [targetPath, targetUri] = addFile(
+        'pushed.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          pushDiagnostics(target, targetUri, [
+            { range, severity: 1, message: 'Stale type error' },
+          ]);
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await expect(run(service.diagnostics(targetUri))).resolves.toHaveLength(
+        1,
+      );
+      fs.writeFileSync(targetPath, 'export const value: number = 1;\n');
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'does not support pull diagnostics',
+      );
+    });
+
+    it('keeps cached push diagnostics out of a real pull failure', async () => {
+      const [, targetUri] = addFile('pushed.ts', 'const value: number = "";\n');
+      const target = createConnection();
+      target.request.mockRejectedValue(new Error('server exploded'));
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          pushDiagnostics(target, targetUri, [
+            { range, severity: 1, message: 'Pushed type error' },
+          ]);
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'server exploded',
+      );
+    });
+
+    it('accepts a pushed report with the delivered document version', async () => {
+      const [targetPath, targetUri] = addFile(
+        'versioned.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          setTimeout(
+            () =>
+              pushDiagnostics(
+                target,
+                targetUri,
+                [{ range, severity: 1, message: 'Versioned error' }],
+                1,
+              ),
+            0,
+          );
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      const result = await execute(lspTool(), {
+        operation: 'diagnostics',
+        filePath: targetPath,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toContain('Versioned error');
+    });
+
+    it('ignores a pushed report with a stale document version', async () => {
+      const [, targetUri] = addFile(
+        'versioned.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          setTimeout(
+            () =>
+              pushDiagnostics(
+                target,
+                targetUri,
+                [{ range, severity: 1, message: 'Stale version' }],
+                0,
+              ),
+            0,
+          );
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'does not support pull diagnostics',
+      );
+    });
+
+    it('accepts a fresh pushed version after didChange', async () => {
+      const [targetPath, targetUri] = addFile(
+        'changed.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (docUri(message) !== targetUri) {
+          return;
+        }
+        if (message.method === 'textDocument/didOpen') {
+          pushDiagnostics(
+            target,
+            targetUri,
+            [{ range, severity: 1, message: 'Before change' }],
+            1,
+          );
+        } else if (message.method === 'textDocument/didChange') {
+          setTimeout(
+            () =>
+              pushDiagnostics(
+                target,
+                targetUri,
+                [{ range, severity: 1, message: 'After change' }],
+                2,
+              ),
+            0,
+          );
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await expect(run(service.diagnostics(targetUri))).resolves.toHaveLength(
+        1,
+      );
+      fs.writeFileSync(targetPath, 'export const value: number = 1;\n');
+      const diagnostics = await run(service.diagnostics(targetUri));
+
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.message).toBe('After change');
+    });
+
+    it('rejects a pushed document report whose diagnostics are all unusable', async () => {
+      const [, targetUri] = addFile(
+        'unusable.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          pushDiagnostics(target, targetUri, [
+            { severity: 1, message: 'Missing range' },
+          ]);
+        }
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'server returned only unusable diagnostics',
+      );
+    });
+
+    it('drops a pushed report when the document closes after a read failure', async () => {
+      const [targetPath, targetUri] = addFile(
+        'closing.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === targetUri
+        ) {
+          pushDiagnostics(target, targetUri, [
+            { range, severity: 1, message: 'Closing error' },
+          ]);
+        }
+      });
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).resolves.toHaveLength(
+        1,
+      );
+      fs.rmSync(targetPath);
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+    });
+
+    it('does not serve a pushed report for a server without open/close support', async () => {
+      const [targetPath, targetUri] = addFile(
+        'unmanaged.ts',
+        'const value: number = "";\n',
+      );
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      targetHandle.textDocumentSync = { change: 1 };
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'does not support pull diagnostics',
+      );
+      pushDiagnostics(target, targetUri, [
+        { range, severity: 1, message: 'Unmanaged error' },
+      ]);
+      fs.writeFileSync(targetPath, 'export const value: number = 1;\n');
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'does not support pull diagnostics',
+      );
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+    });
+
+    it('drops a pushed report before the no-open/close return', async () => {
+      const [targetPath, targetUri] = addFile('unmanaged.py', 'x = 1\n');
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      targetHandle.textDocumentSync = { change: 1 };
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
+      pushDiagnostics(target, targetUri, [
+        { range, severity: 1, message: 'Stale unmanaged error' },
+      ]);
+      fs.writeFileSync(targetPath, 'x = 2\n');
+      (
+        service as unknown as {
+          synchronizeDocument(
+            name: string,
+            handle: LspServerHandle,
+            uri: string,
+          ): unknown;
+        }
+      ).synchronizeDocument('tsls', targetHandle, targetUri);
+
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
+    });
+
+    it('does not trust a push that lands after the no-open/close return', async () => {
+      const [, targetUri] = addFile('untrusted.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'textDocument/diagnostic') {
+          return [];
+        }
+        pushDiagnostics(target, targetUri, [
+          { range, severity: 1, message: 'Late unmanaged error' },
+        ]);
+        throw new LspJsonRpcError(
+          'Unhandled method textDocument/diagnostic',
+          -32601,
+        );
+      });
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      targetHandle.textDocumentSync = { change: 1 };
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+    });
+
+    it('does not use an untrusted cached report for an excluded extension', async () => {
+      const [, targetUri] = addFile('untrusted.py', 'x = 1\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'textDocument/diagnostic') {
+          return [];
+        }
+        pushDiagnostics(target, targetUri, [
+          { range, severity: 1, message: 'Late excluded error' },
+        ]);
+        throw new LspJsonRpcError(
+          'Unhandled method textDocument/diagnostic',
+          -32601,
+        );
+      });
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      targetHandle.textDocumentSync = { change: 1 };
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow();
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+    });
+
+    it('ignores a malformed publishDiagnostics notification', async () => {
+      const [, targetUri] = addFile('malformed.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'does not support pull diagnostics',
+      );
+      expect(() =>
+        pushDiagnostics(target, targetUri, null as unknown as unknown[]),
+      ).not.toThrow();
+      expect(targetHandle.pushedDiagnostics?.has(targetUri)).toBe(false);
+    });
+
+    it('bounds the pushed diagnostics cache', async () => {
+      const [, trackedUri] = addFile('bounded.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockResolvedValue({ kind: 'full', items: [] });
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      withServers([['tsls', targetHandle]]);
+
+      await run(service.diagnostics(trackedUri));
+      for (
+        let index = 0;
+        index <= DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES;
+        index++
+      ) {
+        pushDiagnostics(
+          target,
+          pathToFileURL(path.join(directory, `pushed-${index}.ts`)).toString(),
+          [],
+        );
+      }
+
+      expect(targetHandle.pushedDiagnostics?.size).toBe(
+        DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES,
+      );
+      expect(
+        targetHandle.pushedDiagnostics?.has(
+          pathToFileURL(path.join(directory, 'pushed-0.ts')).toString(),
+        ),
+      ).toBe(false);
+    });
+
+    it('keeps an opened document report when untracked pushes fill the cache', async () => {
+      const [, trackedUri] = addFile('tracked.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const send = target.send.getMockImplementation()!;
+      target.send.mockImplementation((message) => {
+        send(message);
+        if (
+          message.method === 'textDocument/didOpen' &&
+          docUri(message) === trackedUri
+        ) {
+          pushDiagnostics(target, trackedUri, [
+            { range, severity: 1, message: 'Tracked error' },
+          ]);
+        }
+      });
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      withServers([['tsls', targetHandle]]);
+
+      await expect(run(service.diagnostics(trackedUri))).resolves.toHaveLength(
+        1,
+      );
+      for (
+        let index = 0;
+        index <= DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES;
+        index++
+      ) {
+        pushDiagnostics(
+          target,
+          pathToFileURL(
+            path.join(directory, `untracked-${index}.ts`),
+          ).toString(),
+          [],
+        );
+      }
+
+      expect(targetHandle.pushedDiagnostics?.size).toBe(
+        DEFAULT_LSP_PUSH_DIAGNOSTICS_MAX_ENTRIES,
+      );
+      await expect(run(service.diagnostics(trackedUri))).resolves.toHaveLength(
+        1,
+      );
+    });
+
+    it('reads a cached report from an irrelevant server only for an opened document', async () => {
+      const [, pyUri] = addFile('cached.py', 'x = 1\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method === 'textDocument/hover') {
+          return [];
+        }
+        throw new LspJsonRpcError(
+          'Unhandled method textDocument/diagnostic',
+          -32601,
+        );
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await run(service.hover({ uri: pyUri, range }));
+      pushDiagnostics(target, pyUri, [
+        { range, severity: 1, message: 'Cached from irrelevant server' },
+      ]);
+
+      const diagnostics = await run(service.diagnostics(pyUri));
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.message).toBe('Cached from irrelevant server');
+    });
+
+    it('does not wait for a pushed report from a server that cannot own the file', async () => {
+      const [pyPath] = addFile('main.py', 'x = 1\n');
+      const tsls = createConnection();
+      tsls.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const pyright = createConnection();
+      mockDiagnosticsResponses(pyright);
+      withServers([
+        ['tsls', serverOn('tsls', ['typescript'], tsls)],
+        ['pyright', serverOn('pyright', ['python'], pyright)],
+      ]);
+      const wait = vi.spyOn(
+        service as unknown as {
+          waitForPushedDiagnostics: (
+            name: string,
+            handle: LspServerHandle,
+            uri: string,
+          ) => Promise<unknown>;
+        },
+        'waitForPushedDiagnostics',
+      );
+
+      const result = await execute(lspTool(), {
+        operation: 'diagnostics',
+        filePath: pyPath,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toMatch(/^No diagnostics found/);
+      expect(wait).not.toHaveBeenCalled();
+    });
+
+    it.each(['connection', 'status'] as const)(
+      'rejects when the server %s changes during the push wait',
+      async (changed) => {
+        const [, targetUri] = addFile('changing.ts', 'const x = 1;\n');
+        const target = createConnection();
+        target.request.mockRejectedValue(
+          new LspJsonRpcError(
+            'Unhandled method textDocument/diagnostic',
+            -32601,
+          ),
+        );
+        const targetHandle = serverOn('tsls', ['typescript'], target);
+        withServers([['tsls', targetHandle]]);
+        const replacement = createConnection();
+        vi.spyOn(
+          service as unknown as {
+            waitForPushedDiagnostics: (
+              name: string,
+              handle: LspServerHandle,
+              uri: string,
+            ) => Promise<unknown>;
+          },
+          'waitForPushedDiagnostics',
+        ).mockImplementation(async () => {
+          if (changed === 'connection') {
+            targetHandle.connection = replacement;
+          } else {
+            targetHandle.status = 'FAILED';
+          }
+          return { diagnostics: [] };
+        });
+
+        await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+          'server connection is no longer active while waiting for pushed diagnostics',
+        );
+      },
+    );
+
+    it('reports an inactive connection before an unsupported pull', async () => {
+      const [, targetUri] = addFile('swapped.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockRejectedValue(
+        new LspJsonRpcError('Unhandled method textDocument/diagnostic', -32601),
+      );
+      const targetHandle = serverOn('tsls', ['typescript'], target);
+      withServers([['tsls', targetHandle]]);
+      const replacement = createConnection();
+      vi.spyOn(
+        service as unknown as {
+          waitForPushedDiagnostics: (
+            name: string,
+            handle: LspServerHandle,
+            uri: string,
+          ) => Promise<unknown>;
+        },
+        'waitForPushedDiagnostics',
+      ).mockImplementation(async () => {
+        targetHandle.connection = replacement;
+        return undefined;
+      });
+
+      await expect(run(service.diagnostics(targetUri))).rejects.toThrow(
+        'server connection is no longer active while waiting for pushed diagnostics',
+      );
+    });
+
+    it('replays only in-workspace pushed reports for workspace diagnostics', async () => {
+      const [, insideUri] = addFile('inside.ts', 'const x = 1;\n');
+      const outsideUri = pathToFileURL(
+        path.join(directory + '-other', 'outside.ts'),
+      ).toString();
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return method === 'textDocument/hover'
+            ? []
+            : { kind: 'full', items: [] };
+        }
+        pushDiagnostics(target, insideUri, [
+          { range, severity: 1, message: 'Inside error' },
+        ]);
+        pushDiagnostics(target, outsideUri, [
+          { range, severity: 1, message: 'Outside error' },
+        ]);
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await run(service.hover({ uri: insideUri, range }));
+      const result = await run(service.workspaceDiagnostics());
+
+      expect(result).toHaveLength(1);
+      expect(result[0]?.uri).toBe(insideUri);
+      expect(result[0]?.diagnostics[0]?.message).toBe('Inside error');
+    });
+
+    it('waits for a late pushed report before replaying workspace diagnostics', async () => {
+      const [, trackedUri] = addFile('late.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return method === 'textDocument/hover' ? [] : { items: [] };
+        }
+        setTimeout(() => {
+          pushDiagnostics(target, trackedUri, [
+            { range, severity: 1, message: 'Late workspace error' },
+          ]);
+        }, 500);
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await run(service.hover({ uri: trackedUri, range }));
+      const result = await run(service.workspaceDiagnostics());
+
+      expect(result).toHaveLength(1);
+      expect(result[0]?.uri).toBe(trackedUri);
+      expect(result[0]?.diagnostics[0]?.message).toBe('Late workspace error');
+    });
+
+    it('rejects workspace diagnostics when every pushed report is unusable', async () => {
+      const [, trackedUri] = addFile('unusable.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return method === 'textDocument/hover' ? [] : { items: [] };
+        }
+        pushDiagnostics(target, trackedUri, [
+          { severity: 1, message: 'Missing range' },
+        ]);
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await run(service.hover({ uri: trackedUri, range }));
+      await expect(run(service.workspaceDiagnostics())).rejects.toThrow(
+        'server returned only unusable diagnostics',
+      );
+    });
+
+    it('does not call a clean pushed workspace report a pull refusal', async () => {
+      const [, trackedUri] = addFile('clean.ts', 'const x = 1;\n');
+      const emptyTarget = createConnection();
+      emptyTarget.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return method === 'textDocument/hover' ? [] : { items: [] };
+        }
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      const deadTarget = createConnection();
+      deadTarget.request.mockRejectedValue(new Error('crash on startup'));
+      withServers([
+        ['empty', serverOn('empty', ['typescript'], emptyTarget)],
+        ['dead', serverOn('dead', ['typescript'], deadTarget)],
+      ]);
+
+      await run(service.hover({ uri: trackedUri, range }));
+      pushDiagnostics(emptyTarget, trackedUri, []);
+      const result = await execute(lspTool(), {
+        operation: 'workspaceDiagnostics',
+      });
+
+      expect(result.error?.message).toContain('dead: crash on startup');
+      expect(result.error?.message).not.toContain(
+        'does not support pull diagnostics',
+      );
+    });
+
+    it('does not replay pushed reports for in-workspace documents the client never opened', async () => {
+      const [, unopenedUri] = addFile('unopened.ts', 'const x = 1;\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return { items: [] };
+        }
+        pushDiagnostics(target, unopenedUri, [
+          { range, severity: 1, message: 'Unopened error' },
+        ]);
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+
+      await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
+    });
+
+    it('does not wait for a pushed report from an irrelevant server in workspace diagnostics', async () => {
+      const [, pyUri] = addFile('tracked.py', 'x = 1\n');
+      const target = createConnection();
+      target.request.mockImplementation(async (method: string) => {
+        if (method !== 'workspace/diagnostic') {
+          return method === 'textDocument/hover' ? [] : { items: [] };
+        }
+        throw new LspJsonRpcError(
+          'Unhandled method workspace/diagnostic',
+          -32601,
+        );
+      });
+      withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+      await run(service.hover({ uri: pyUri, range }));
+      const wait = vi.spyOn(
+        service as unknown as {
+          waitForPushedDiagnostics: (
+            name: string,
+            handle: LspServerHandle,
+            uri: string,
+          ) => Promise<unknown>;
+        },
+        'waitForPushedDiagnostics',
+      );
+
+      await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
+      expect(wait).not.toHaveBeenCalled();
+    });
+
+    it('does not wait for or replay a pushed report outside the workspace', async () => {
+      const outsideDirectory = `${directory}-outside-wait`;
+      fs.mkdirSync(outsideDirectory, { recursive: true });
+      const outsidePath = path.join(outsideDirectory, 'outside.ts');
+      fs.writeFileSync(outsidePath, 'const x = 1;\n');
+      const outsideUri = pathToFileURL(outsidePath).toString();
+      try {
+        const target = createConnection();
+        target.request.mockImplementation(async (method: string) => {
+          if (method !== 'workspace/diagnostic') {
+            return method === 'textDocument/hover' ? [] : { items: [] };
+          }
+          throw new LspJsonRpcError(
+            'Unhandled method workspace/diagnostic',
+            -32601,
+          );
+        });
+        withServers([['tsls', serverOn('tsls', ['typescript'], target)]]);
+        await run(service.hover({ uri: outsideUri, range }));
+        const wait = vi.spyOn(
+          service as unknown as {
+            waitForPushedDiagnostics: (
+              name: string,
+              handle: LspServerHandle,
+              uri: string,
+            ) => Promise<unknown>;
+          },
+          'waitForPushedDiagnostics',
+        );
+
+        await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
+        pushDiagnostics(target, outsideUri, [
+          { range, severity: 1, message: 'Outside replay' },
+        ]);
+        await expect(run(service.workspaceDiagnostics())).resolves.toEqual([]);
+        expect(wait).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(outsideDirectory, { recursive: true, force: true });
+      }
+    });
   });
 });

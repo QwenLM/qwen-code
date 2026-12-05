@@ -13,8 +13,8 @@ for restarted servers and retains unchanged servers' state.
 Saved changes from edit/write tools, hooks, shell commands, or manual editors
 are covered when that target is next queried, regardless of the writer. Unsaved
 buffers and edit-time feedback are not covered. #3170's edit-time `didSave` work
-is complementary; #3029/#3034 diagnostics work and #11418 documentation updates
-remain separate.
+is complementary; #3029's push-diagnostics fallback is described below, and
+#11418 documentation updates remain separate.
 
 Initialization retains only `textDocumentSync`. Numeric Full/Incremental imply
 open/close support; options honor `openClose` and `change` independently. Full
@@ -78,6 +78,38 @@ request, even for an empty result or request error. Non-file URIs remain unsigne
 and report “cannot be traversed; prepare at a file location instead”, not a
 retryable stale error. Ordinary non-file requests pass through unchanged.
 
+## Push diagnostics fallback
+
+Pull diagnostics remains the primary path. The client advertises
+`textDocument.publishDiagnostics` and keeps the latest notification per server
+connection and URI. A `-32601` reply to `textDocument/diagnostic` reads that
+cache. When the cache has no report and the server can own the file, the query
+waits a bounded time for the matching notification instead of sampling after a
+fixed delay. A server that the file provably excludes reads only an
+already-cached report for an opened document and skips the wait. An empty
+cache is not evidence that the file is clean, so the existing unsupported
+refusal remains. Every other pull failure still rejects: the cache never hides
+a crash, timeout or malformed report.
+
+Only documents the client opened may be served from the cache. A report for a
+URI with no open document has no lifecycle record to invalidate it after the
+file changes on disk, so it is dropped when read. A server that supports no
+open/close notification also drops the entry before the no-notification
+return. Reports whose version does not match the delivered document are
+ignored when received. The cache is connection-local and capped at 1000
+entries. When full, untracked entries are evicted first, then the oldest
+entry. `didOpen`, `didChange`, `didClose`, stop, restart and reconnect discard
+the affected entries. `workspaceDiagnostics` replays cached reports for
+delivered documents from `-32601` servers after parsing each URI with
+`fileURLToPath()` and checking the normalized path against the workspace. It
+never uses a raw URI prefix match and does not claim complete workspace
+coverage. Before replaying, it waits a bounded time for tracked documents the
+server can own that have no cached report yet. A non-empty pushed report whose
+entries all fail normalization is a failure, not a clean workspace. An empty
+pushed report is a clean answer and is not blamed as an unsupported pull. The
+result covers documents the client opened, not files the server analyzed
+without the client opening them.
+
 ## Boundaries
 
 - Workspace symbols remain warmup-only. Optional warmup failures log and do not
@@ -95,10 +127,11 @@ retryable stale error. Ordinary non-file requests pass through unchanged.
   connection. A fixed delay does not prove server analysis has completed. Pending closes are retried without rediscovering documents. The tool's optional top-symbol
   reference lookup is document-targeted and also synchronizes.
 - No file watchers, edit-time feedback, IDE buffers, installation, workspace-wide
-  dependency freshness, or diagnostic push/pull redesign. Reads observe disk
-  snapshots, not an atomic transaction with concurrent external writers. For
-  disk-reading servers, unchanged text has no client-delivered version; external
-  edits that return to identical text between observations cannot be detected.
+  dependency freshness, or a broader diagnostic push/pull redesign than the
+  fallback described above. Reads observe disk snapshots, not an atomic
+  transaction with concurrent external writers. For disk-reading servers,
+  unchanged text has no client-delivered version; external edits that return to
+  identical text between observations cannot be detected.
 - Document and workspace diagnostics reject synchronization failures even after
   an earlier server returned diagnostics. Workspace synchronization failures
   (unreadable/deleted tracked files, thrown sends, or unsupported changes) escape
