@@ -557,6 +557,48 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     });
   }
 
+  /**
+   * Expire an unattended permission request (for example on an unattached
+   * sub-session) directly through `resolveEntry`, bypassing policy voter
+   * authorization so `designated` and `consensus` policies never emit a
+   * spurious `permission_forbidden` event.
+   */
+  expireUnattended(
+    requestId: string,
+    timeoutMs: number,
+    rejectOptionId?: string,
+  ): boolean {
+    const pending = this.pending.get(requestId);
+    if (!pending) return false;
+    const firedAtMs = this.deps.now();
+    try {
+      process.stderr.write(
+        `qwen serve: permission ${pending.requestId} ` +
+          `(session ${pending.sessionId}) expired unattended after ${timeoutMs}ms\n`,
+      );
+    } catch {
+      // Stderr unavailable — drop the breadcrumb and continue.
+    }
+    this.safeAudit(() => this.deps.audit.recordTimeout(this.toRecord(pending)));
+    const resolution: PermissionResolution =
+      rejectOptionId !== undefined &&
+      pending.allowedOptionIds.has(rejectOptionId)
+        ? { kind: 'option', optionId: rejectOptionId }
+        : { kind: 'cancelled', reason: 'timeout' };
+    this.resolveEntry(
+      pending,
+      resolution,
+      {
+        type: 'timeout',
+        issuedAtMs: pending.issuedAtMs,
+        timeoutMs,
+        firedAtMs,
+      },
+      undefined,
+    );
+    return true;
+  }
+
   vote(vote: PermissionVote): PermissionVoteOutcome {
     const pending = this.pending.get(vote.requestId);
 

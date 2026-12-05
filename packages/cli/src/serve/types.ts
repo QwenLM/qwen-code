@@ -438,6 +438,12 @@ export interface ServeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
+   * Wall-clock timeout in ms before an unattended permission request on an
+   * unattached model-driven sub-session is denied automatically. 0 = disabled.
+   * Default: 5000ms.
+   */
+  unattachedPermissionTimeoutMs?: number;
+  /**
    * Enable per-tier HTTP rate limiting. Off by default. When enabled,
    * requests exceeding per-tier limits receive 429 + Retry-After.
    */
