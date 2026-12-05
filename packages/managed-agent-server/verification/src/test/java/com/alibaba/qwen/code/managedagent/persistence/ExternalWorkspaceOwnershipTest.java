@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -484,6 +483,32 @@ class ExternalWorkspaceOwnershipTest {
         assertThat(memberStorageKey(session)).isNotNull();
         jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE session_id='child'");
         assertThatThrownBy(() -> ownership.assertOriginalExternal(context, child, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+    }
+
+    @org.junit.jupiter.api.Tag("shared-external-workspace")
+    @Test
+    void packageChildTeardownStaysAuthorizedAfterTheSharedRuntimeIsReleased() throws Exception {
+        preparePackageChild();
+        var child = readyMember("child", "child-member");
+        ownership.claim(context, session, binding, bindings);
+        ownership.claim(context, child, binding, bindings);
+        var childSession = new SessionRecord("tenant", "child", "agent_" + "a".repeat(32), "1", "Child", "ACTIVE", null, null,
+                0, 0, 0, 1, 1, null, 0, context, "default", WorkspaceToolProfiles.SHELL, "b".repeat(64), 1, null);
+
+        // A release clears the slot's active binding and a retention prune
+        // removes the installer member; neither may refuse the committed stop
+        // of an external package child.
+        jdbc.update("UPDATE ma_runtime_slot SET active_binding_id = NULL");
+        ownership.authorizeCommittedStop(childSession);
+        jdbc.update("DELETE FROM ma_runtime_session WHERE harness_session_id = 'harness'");
+        ownership.authorizeCommittedStop(childSession);
+
+        // Cancellation is authorized by its own CANCELLING Turn, not by the
+        // package-ownership proof either.
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                + " status, is_submission_attempted, gmt_create, gmt_modified)"
+                + " VALUES ('tenant','child','cancel-turn','child-prompt','[]','digest','CANCELLING',TRUE,0,0)");
+        ownership.authorizeCancellation(childSession);
     }
 
     private ObjectNode parentResource(String kind, ObjectNode body) throws java.io.IOException {

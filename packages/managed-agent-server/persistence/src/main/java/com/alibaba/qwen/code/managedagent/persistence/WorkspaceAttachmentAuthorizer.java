@@ -84,8 +84,9 @@ public final class WorkspaceAttachmentAuthorizer {
         }
         // Verdicts per matched row: 0 structural mismatch, 1 refused only by
         // operator-mutable grant or registry state, 2 authorized.
-        String executionActor = external ? externalExecutionActor(binding, session.sessionId(), cancellation || committedStop || authority != null || legacyClose)
-                : cancellation || committedStop ? null : inheritedExecutionActor(jdbc, binding, session.sessionId());
+        String executionActor = cancellation || committedStop ? null
+                : external ? externalExecutionActor(binding, session.sessionId(), authority != null || legacyClose)
+                : inheritedExecutionActor(jdbc, binding, session.sessionId());
         List<Integer> grants = jdbc.query("SELECT s.tenant_id, s.session_id,"
                 + " s.agent_id AS session_agent,"
                 + " s.agent_definition_digest AS session_definition_digest,"
@@ -338,8 +339,12 @@ public final class WorkspaceAttachmentAuthorizer {
                         || binding != null && (!binding.getBindingId().equals(id) || !Long.toString(binding.getGeneration()).equals(generation))) {
                     return null;
                 }
-                boolean current = !jdbc.queryForList("SELECT b.binding_id FROM ma_runtime_binding b JOIN ma_runtime_slot s"
-                        + " ON s.request_id=b.request_id AND s.active_binding_id=b.binding_id AND s.last_generation=b.runtime_generation"
+                // A release clears the slot's active binding and a retention
+                // prune removes the installer member; a CLOSING/DELETING child
+                // must still tear down without re-proving the binding is the
+                // slot's current active generation.
+                boolean current = !jdbc.queryForList("SELECT b.binding_id FROM ma_runtime_binding b"
+                        + (cleanup ? "" : " JOIN ma_runtime_slot s ON s.request_id=b.request_id AND s.active_binding_id=b.binding_id AND s.last_generation=b.runtime_generation")
                         + " WHERE b.binding_id=? AND b.runtime_generation=? AND b.tenant_id=? AND b.workspace_id=? AND b.storage_id=?"
                         + " AND b.workspace_generation=? AND " + SHARED_PACKAGE_OWNER
                         + (cleanup ? "" : " AND b.binding_state='READY' AND b.is_drain_requested=FALSE"), String.class,
