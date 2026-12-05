@@ -7,6 +7,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -181,6 +182,47 @@ describe('scanIgnoredCredentials', () => {
       'tls.pem',
       'vault/.env',
     ]);
+  });
+
+  it('R9-3: an inherited GIT_DIR/GIT_WORK_TREE cannot steer the scan to a decoy', () => {
+    const dir = makeRepo(['secrets/live.key'], ['*.key']);
+    const decoy = makeRepo(['README.md'], ['node_modules/']);
+    const saved = {
+      GIT_DIR: process.env.GIT_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+      GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+    };
+    try {
+      // An operator launching from a worktree-style wrapper exports these.
+      // Without deleting them the scan inspects the decoy, finds nothing,
+      // and the round proceeds with a live key readable inside the sandbox.
+      process.env.GIT_DIR = join(decoy, '.git');
+      process.env.GIT_WORK_TREE = decoy;
+      process.env.GIT_INDEX_FILE = join(decoy, '.git', 'index');
+      expect(scanIgnoredCredentials(dir)).toEqual(['secrets/live.key']);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('R9-2: a PR-contributed core.fsmonitor does not run during the scan', () => {
+    const dir = makeRepo(['src/app.ts'], ['node_modules/']);
+    const sentinel = join(dir, '..', `fsmonitor-ran-${Date.now()}`);
+    const hook = join(dir, 'hook.sh');
+    writeFileSync(hook, `#!/bin/sh\n: > "${sentinel}"\nprintf '\\0'\n`);
+    chmodSync(hook, 0o755);
+    execFileSync('git', ['-C', dir, 'config', 'core.fsmonitor', hook], {
+      env: gitEnv,
+    });
+    try {
+      expect(scanIgnoredCredentials(dir)).toEqual([]);
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      rmSync(sentinel, { force: true });
+    }
   });
 
   it('refuses a remote URL that carries a credential', () => {

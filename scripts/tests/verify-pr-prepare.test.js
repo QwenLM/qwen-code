@@ -511,7 +511,13 @@ describe('detectCredentialSignals', () => {
     expect(detectCredentialSignals({}, () => false, '/home/t')).toEqual([]);
     expect(
       detectCredentialSignals(
-        { OPENAI_API_KEY: 'x', GH_TOKEN: 'y' },
+        {
+          OPENAI_API_KEY: 'x',
+          GH_TOKEN: 'y',
+          // R1-17: container gate keeps its original CREDENTIAL_ENV list so
+          // container registry forwarding (NODE_AUTH_TOKEN) is not tightened.
+          NODE_AUTH_TOKEN: 'npm-registry',
+        },
         () => false,
         '/home/t',
       ),
@@ -539,7 +545,7 @@ describe('detectCredentialSignals', () => {
 });
 
 describe('git hardening', () => {
-  it('disables fsmonitor, hooks, credential helpers and excludesFile on every git read', () => {
+  it('disables fsmonitor, hooks, credential helpers and excludesFile, and pins stat freshness, on every git read', () => {
     expect(GIT_HARDENING).toEqual([
       '-c',
       'core.fsmonitor=false',
@@ -549,6 +555,12 @@ describe('git hardening', () => {
       'credential.helper=',
       '-c',
       'core.excludesFile=/dev/null',
+      // R10-3: a PR-writable .git/config could otherwise hide an in-place,
+      // same-size, mtime-restored edit from the launch clean-tree gate.
+      '-c',
+      'core.trustctime=true',
+      '-c',
+      'core.checkStat=default',
     ]);
     const { dir } = makeRepo();
     expect(localFilterOverrides(dir)).toEqual([]);
@@ -1353,7 +1365,9 @@ describe('parseArgs', () => {
     });
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'other']).error,
-    ).toMatch(/--execution must be container \| microvm \| vm \| host/);
+    ).toMatch(
+      /--execution must be container \| bwrap \| microvm \| vm \| host/,
+    );
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'microvm']).error,
     ).toMatch(/--execution microvm needs --context-out/);
@@ -5109,6 +5123,48 @@ describe('trust classification and mandatory escalation (§4)', () => {
       '.github/workflows/qwen-triage.yml',
       'scripts/verify-pr-check.mjs',
       'scripts/lib/entry-point.js',
+      'scripts/prepare.js',
+      'scripts/prepare.py',
+      'scripts/prepare.tsx',
+      'scripts/copy_files.js',
+      'scripts/generate-settings-schema.ts',
+      'scripts/esbuild-shims.js',
+      'packages/harness/scripts/copy_files.js',
+      'packages/sdk-typescript/scripts/bundle-cli.js',
+      'packages/vscode-ide-companion/scripts/prepackage.js',
+      'scripts/check-i18n.ts',
+      'scripts/codemod/fixtures/after.tsx',
+      'packages/core/scripts/postinstall.js',
+      'packages/core/src/skills/bundled/dataviz/scripts/validate_palette.js',
+      'packages/cli/src/install.ts',
+      'packages/cli/scripts/opentui-input-parity.tsx',
+      'packages/browser-use/scripts/smoke-transcript.ts',
+      'packages/cua-driver/typescript/install.js',
+      'packages/cua-driver/typescript/scripts/install-native.mjs',
+      'packages/cua-driver/scripts/stage-uniffi-library.mjs',
+      'packages/live-host/scripts/after-pack.cjs',
+      'packages/cua-driver/scripts/tests/test_install_local.py',
+      'packages/chrome-extension/scripts/sync-extension.js',
+      'packages/harness/cli/scripts/rewrite-ink-imports.mjs',
+      'packages/example/scripts/build.py',
+      'packages/example/scripts/install.tsx',
+      'packages/example/scripts/postinstall.mts',
+      'packages/audio-capture/install.js',
+      'packages/browser-use/build.mjs',
+      'packages/web-templates/src/export-html/build.mjs',
+      'packages/chrome-extension/config/esbuild.background.config.js',
+      'packages/vscode-ide-companion/esbuild.js',
+      'integrations/generated-ui/scripts/build.mjs',
+      'integrations/test-failure-explorer/scripts/build.mjs',
+      'integrations/test-failure-explorer/scripts/install-deps.mjs',
+      'packages/example/build.ts',
+      'packages/example/install.mts',
+      'packages/example/prepare.js',
+      'packages/core/src/providers/install.ts',
+      'packages/cli/src/commands/extensions/install.ts',
+      'packages/cli/src/commands/autofix-pr/prepare.ts',
+      'packages/core/scripts/helper.test.js',
+      'scripts/tests/verify-pr-check.test.js',
       '.gitmodules',
       '.gitattributes',
       'patches/dep.patch',
@@ -5133,6 +5189,51 @@ describe('trust classification and mandatory escalation (§4)', () => {
       '.github/workflows/qwen-triage.yml': 'ci-workflow',
       'scripts/verify-pr-check.mjs': 'verify-or-sandbox-script',
       'scripts/lib/entry-point.js': 'verify-or-sandbox-script',
+      'scripts/prepare.js': 'build-or-install-script',
+      'scripts/prepare.py': 'build-or-install-script',
+      'scripts/prepare.tsx': 'build-or-install-script',
+      'scripts/check-i18n.ts': 'build-or-install-script',
+      'scripts/copy_files.js': 'build-or-install-script',
+      'scripts/generate-settings-schema.ts': 'build-or-install-script',
+      'scripts/esbuild-shims.js': 'build-or-install-script',
+      'packages/harness/scripts/copy_files.js': 'build-or-install-script',
+      'packages/sdk-typescript/scripts/bundle-cli.js':
+        'build-or-install-script',
+      'packages/vscode-ide-companion/scripts/prepackage.js':
+        'build-or-install-script',
+      'packages/core/scripts/postinstall.js': 'build-or-install-script',
+      'packages/cli/scripts/opentui-input-parity.tsx':
+        'build-or-install-script',
+      'packages/browser-use/scripts/smoke-transcript.ts':
+        'build-or-install-script',
+      'packages/cua-driver/typescript/install.js': 'build-or-install-script',
+      'packages/cua-driver/typescript/scripts/install-native.mjs':
+        'build-or-install-script',
+      'packages/cua-driver/scripts/stage-uniffi-library.mjs':
+        'build-or-install-script',
+      'packages/live-host/scripts/after-pack.cjs': 'build-or-install-script',
+      'packages/chrome-extension/scripts/sync-extension.js':
+        'build-or-install-script',
+      'packages/harness/cli/scripts/rewrite-ink-imports.mjs':
+        'build-or-install-script',
+      'packages/example/scripts/build.py': 'build-or-install-script',
+      'packages/example/scripts/install.tsx': 'build-or-install-script',
+      'packages/example/scripts/postinstall.mts': 'build-or-install-script',
+      'packages/audio-capture/install.js': 'build-or-install-script',
+      'packages/browser-use/build.mjs': 'build-or-install-script',
+      'packages/web-templates/src/export-html/build.mjs':
+        'build-or-install-script',
+      'packages/chrome-extension/config/esbuild.background.config.js':
+        'build-or-install-script',
+      'packages/vscode-ide-companion/esbuild.js': 'build-or-install-script',
+      'integrations/generated-ui/scripts/build.mjs': 'build-or-install-script',
+      'integrations/test-failure-explorer/scripts/build.mjs':
+        'build-or-install-script',
+      'integrations/test-failure-explorer/scripts/install-deps.mjs':
+        'build-or-install-script',
+      'packages/example/build.ts': 'build-or-install-script',
+      'packages/example/install.mts': 'build-or-install-script',
+      'packages/example/prepare.js': 'build-or-install-script',
       '.gitmodules': 'verify-or-sandbox-script',
       '.gitattributes': 'verify-or-sandbox-script',
       '.husky/pre-commit': 'verify-or-sandbox-script',
@@ -5893,6 +5994,100 @@ describe('trust classification and mandatory escalation (§4)', () => {
       const artMatch = res.stdout.match(/^\s+artifacts\s+(.+)$/m);
       expect(artMatch).not.toBeNull();
       expect(existsSync(join(artMatch[1].trim(), 'boundary.json'))).toBe(false);
+    });
+  });
+
+  describe('--execution bwrap host preflight', () => {
+    it('writes a host snapshot for trusted-shared-kernel PRs, prints bwrap launch guidance, and refuses hardware-isolated PRs or approval flags', () => {
+      const { dir, base, head } = makeRepo();
+      const fakeGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        isCrossRepository: false,
+      });
+      const outDir = makeTmpDir();
+
+      // Missing --context-out or combining with waiver approval flags is refused.
+      const missingOut = runPrepare(
+        dir,
+        ['42', '--repo', REPO, '--execution', 'bwrap'],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(missingOut.status).toBe(2);
+      expect(missingOut.stderr).toContain(
+        '--execution bwrap needs --context-out',
+      );
+
+      const badApproval = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--context-out',
+          join(outDir, 'bad.json'),
+          '--trust-pr-head',
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(badApproval.status).toBe(2);
+      expect(badApproval.stderr).toContain(
+        '--execution bwrap does not take approval options',
+      );
+
+      // Trusted local-owner non-fork PR succeeds and prints verify-pr-bwrap-host.mjs guidance.
+      const trustedOut = join(outDir, 'trusted-pr42.json');
+      const okRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          trustedOut,
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(okRes.status, okRes.stderr).toBe(0);
+      expect(okRes.stdout).toMatch(/\bexecution\s+bwrap\b/);
+      expect(okRes.stdout).toContain('verify-pr-bwrap-host.mjs run');
+      const written = JSON.parse(readFileSync(trustedOut, 'utf8'));
+      expect(written.trustClassification).toMatchObject({
+        prTrust: 'local-owner',
+        executionClass: 'trusted-shared-kernel',
+        headRefOid: head,
+      });
+      expect(written.executionApproval).toBeUndefined();
+
+      // Fork / hardware-isolated PR is refused fail-closed before writing contextOut.
+      const forkGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        isCrossRepository: true,
+      });
+      const forkOut = join(outDir, 'fork-pr42.json');
+      const forkRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          forkOut,
+        ],
+        { ...gitEnv, ...forkGhEnv },
+      );
+      expect(forkRes.status).toBe(3);
+      expect(forkRes.stderr).toContain(
+        '--execution bwrap requires executionClass=trusted-shared-kernel',
+      );
+      expect(existsSync(forkOut)).toBe(false);
     });
   });
 });

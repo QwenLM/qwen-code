@@ -839,7 +839,9 @@ describe('checkBoundary', () => {
   it('refuses an unknown mode', () => {
     expect(
       checkBoundary(JSON.stringify({ mode: 'host' })).errors.join('\n'),
-    ).toMatch(/mode must be one of container \| microvm \| vm \| waived/);
+    ).toMatch(
+      /mode must be one of container \| bwrap \| microvm \| vm \| waived/,
+    );
   });
 
   it('refuses a container declaration without a detail', () => {
@@ -6691,4 +6693,642 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
       }
     },
   );
+});
+
+describe('bwrap lightweight backend contract', () => {
+  const BASE = 'a'.repeat(40);
+  const sha256 = (text) =>
+    createHash('sha256').update(text, 'utf8').digest('hex');
+  const ANCHOR = {
+    expectedBase: BASE,
+    expectedHead: HEAD,
+    coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 17185 },
+    expectedContextSha256: 'c'.repeat(64),
+  };
+
+  function makeBwrapExecRecord(overrides = {}) {
+    return {
+      schemaVersion: 'verify-pr-exec-record-v1',
+      runId: 'bw-run-01',
+      repo: 'QwenLM/qwen-code',
+      pr: 17185,
+      baseRefOid: BASE,
+      headRefOid: HEAD,
+      contextDigest: 'c'.repeat(64),
+      prTrust: 'collaborator',
+      executionClass: 'trusted-shared-kernel',
+      backend: 'bwrap',
+      backendVersion: '0.4.0',
+      platform: 'linux-x64',
+      trustedInputDigest: 'a'.repeat(64),
+      launchPolicyDigest: 'b'.repeat(64),
+      startedAt: '2026-12-01T10:00:00.000Z',
+      endedAt: '2026-12-01T10:01:00.000Z',
+      destroyedAt: '2026-12-01T10:01:01.000Z',
+      teardownStatus: 'destroyed',
+      diskDestroyed: true,
+      tokenRevoked: true,
+      outputStatus: 'complete',
+      workerPid: 43210,
+      workerExe: '/usr/bin/bwrap',
+      workerExitEvidence: 'absent',
+      bwrapIsolation: {
+        namespacesUnshared: ['user', 'mnt', 'pid', 'net', 'ipc', 'uts'],
+        minimalRoot: true,
+        credentialFreeEnv: true,
+        seccompNestedUsernsBlocked: true,
+        resourceBudgetMode: 'prlimit-only',
+      },
+      ...overrides,
+    };
+  }
+
+  function makeBwrapBoundary(rec, recText, overrides = {}) {
+    return {
+      mode: 'bwrap',
+      backend: rec.backend,
+      executionClass: rec.executionClass,
+      prTrust: rec.prTrust,
+      runId: rec.runId,
+      headRefOid: rec.headRefOid,
+      executionRecordSha256: sha256(recText),
+      writtenBy: 'verify-pr-vm-lifecycle',
+      writtenAfterTeardown: true,
+      ...overrides,
+    };
+  }
+
+  it('accepts a valid trusted-shared-kernel bwrap execution-record and mode:bwrap boundary, and refuses missing/invalid isolation fields or hardware-isolated downgrade', () => {
+    const rec = makeBwrapExecRecord();
+    const recText = JSON.stringify(rec);
+    const recSha = sha256(recText);
+
+    expect(
+      checkExecutionRecord(recText, {
+        ...ANCHOR,
+        expectedSha256: recSha,
+        actualSha256: recSha,
+      }).errors,
+    ).toEqual([]);
+
+    const boundaryText = JSON.stringify(makeBwrapBoundary(rec, recText));
+    expect(
+      checkBoundary(boundaryText, null, {
+        coordinates: ANCHOR.coordinates,
+        executionRecord: rec,
+        executionRecordSha256: recSha,
+      }).errors,
+    ).toEqual([]);
+
+    // Guest-written boundary.json without host --execution-record is refused.
+    expect(checkBoundary(boundaryText, null).errors.join('\n')).toMatch(
+      /mode bwrap requires a host-held --execution-record/,
+    );
+
+    // R2-6: anti-forgery cross-checks on every field compared against execution-record.json.
+    for (const [field, badValue] of [
+      ['backend', 'container'],
+      ['executionClass', 'hardware-isolated'],
+      ['prTrust', 'external'],
+      ['runId', 'bw-different-round'],
+      ['headRefOid', 'f'.repeat(40)],
+    ]) {
+      const tamperedBoundary = JSON.stringify(
+        makeBwrapBoundary(rec, recText, { [field]: badValue }),
+      );
+      const res = checkBoundary(tamperedBoundary, null, {
+        coordinates: ANCHOR.coordinates,
+        executionRecord: rec,
+        executionRecordSha256: recSha,
+      });
+      expect(res.errors.join('\n'), `perturbed ${field}`).toMatch(
+        new RegExp(
+          `boundary\\.json ${field} .* must match execution-record\\.json`,
+        ),
+      );
+    }
+
+    // Hardware-isolated requirement refuses bwrap execution-record and boundary.
+    expect(
+      checkExecutionRecord(recText, {
+        ...ANCHOR,
+        requiredExecutionClass: 'hardware-isolated',
+      }).errors.join('\n'),
+    ).toMatch(
+      /violates host context requirement executionClass=hardware-isolated/,
+    );
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ prTrust: 'external' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/prTrust=external requires executionClass=hardware-isolated/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({ executionClass: 'hardware-isolated' }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/executionClass=hardware-isolated requires backend in/);
+
+    // Missing namespaces, non-minimal root (--ro-bind / /), bad budget mode, or absent bwrapIsolation refused.
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ bwrapIsolation: null })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/bwrapIsolation is required/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: {
+              ...rec.bwrapIsolation,
+              namespacesUnshared: ['user', 'mnt'],
+            },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/missing required namespaces: pid, net, ipc, uts/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: { ...rec.bwrapIsolation, minimalRoot: false },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/minimalRoot must be true/);
+    // F1: seccompNestedUsernsBlocked=false must be rejected at both record and artifact gates.
+    const noSeccompRec = makeBwrapExecRecord({
+      bwrapIsolation: {
+        ...rec.bwrapIsolation,
+        seccompNestedUsernsBlocked: false,
+      },
+    });
+    const noSeccompText = JSON.stringify(noSeccompRec);
+    const noSeccompSha = sha256(noSeccompText);
+    expect(
+      checkExecutionRecord(noSeccompText, ANCHOR).errors.join('\n'),
+    ).toMatch(/seccompNestedUsernsBlocked must be true/);
+    expect(
+      checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Bubblewrap (bwrap) trusted-shared-kernel sandbox.\n`,
+          boundary: JSON.stringify(
+            makeBwrapBoundary(noSeccompRec, noSeccompText),
+          ),
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: noSeccompText,
+        executionRecordSha256: noSeccompSha,
+      }).errors.join('\n'),
+    ).toMatch(/seccompNestedUsernsBlocked must be true/);
+    // M4 + R1-14: pin all five previously untested bwrap rejection branches.
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerExitEvidence: 'alive' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerExitEvidence must be "absent"/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: { ...rec.bwrapIsolation, credentialFreeEnv: false },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/credentialFreeEnv must be true/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerPid: 1 })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerPid must be an integer > 1/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerExe: '' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerExe is required/);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(rec, recText, { writtenAfterTeardown: false }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: rec,
+          executionRecordSha256: recSha,
+        },
+      ).errors.join('\n'),
+    ).toMatch(/writtenAfterTeardown: true/);
+
+    // Deferred :6893: record-side executionClass and backend guards inside checkBoundary.
+    const hwRec = makeBwrapExecRecord({ executionClass: 'hardware-isolated' });
+    const hwRecText = JSON.stringify(hwRec);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(hwRec, hwRecText, {
+            executionClass: 'hardware-isolated',
+          }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: hwRec,
+          executionRecordSha256: sha256(hwRecText),
+        },
+      ).errors.join('\n'),
+    ).toMatch(/requires executionClass=trusted-shared-kernel/);
+    const contRec = makeBwrapExecRecord({ backend: 'container' });
+    const contRecText = JSON.stringify(contRec);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(contRec, contRecText, { backend: 'container' }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: contRec,
+          executionRecordSha256: sha256(contRecText),
+        },
+      ).errors.join('\n'),
+    ).toMatch(/requires backend bwrap/);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(rec, recText, {
+            executionRecordSha256: '0'.repeat(64),
+          }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: rec,
+          executionRecordSha256: recSha,
+        },
+      ).errors.join('\n'),
+    ).toMatch(/executionRecordSha256 must match/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: {
+              ...rec.bwrapIsolation,
+              resourceBudgetMode: 'unlimited',
+            },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/resourceBudgetMode must be one of prlimit-only/);
+
+    // Container boundary contradicting a bwrap execution-record is refused.
+    expect(
+      checkBoundary(
+        JSON.stringify({ mode: 'container', detail: 'node:22-bookworm' }),
+        JSON.stringify({
+          gate: 'require-isolation',
+          passed: true,
+          observed: ['/.dockerenv'],
+          signals: ['/.dockerenv'],
+          credentialFree: true,
+        }),
+        { executionRecord: rec },
+      ).errors.join('\n'),
+    ).toMatch(
+      /mode container contradicts execution-record\.json backend="bwrap"/,
+    );
+
+    // Hardware-isolated checkArtifacts rejects mode:bwrap.
+    const hwCheck = checkArtifacts({
+      files: validFiles({
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Bubblewrap (bwrap) trusted-shared-kernel sandbox.\n`,
+        boundary: boundaryText,
+        boundaryGate: null,
+      }),
+      evidence: ['01-ab-cells.png'],
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: ANCHOR.coordinates,
+      expectedContextSha256: 'c'.repeat(64),
+      executionRecordText: recText,
+      executionRecordSha256: recSha,
+      requiredExecutionClass: 'hardware-isolated',
+    });
+    expect(hwCheck.errors.join('\n')).toMatch(
+      /boundary\.json mode bwrap violates host context requirement executionClass=hardware-isolated/,
+    );
+
+    // R2-1 & F2/F3: Contradictory Boundary prose claiming a container image (without --network none),
+    // QEMU/KVM, Docker, podman, generic container, or VM in a bwrap report triggers a warning
+    // even when the same clause also carries an unrelated `-free` word.
+    for (const contradictoryProse of [
+      'Ran in node:22-bookworm.',
+      'Ran in debian:bookworm-slim.',
+      'Ran inside the ubuntu:24.04 container image.',
+      'Ran in QEMU/KVM guest.',
+      'Ran inside a Docker container.',
+      'Ran in a podman container.',
+      'Ran in a lightweight container sandbox.',
+      'Ran inside a container.',
+      'Ran in a VM on the host.',
+      'Used a VM.',
+      'Docker-free bwrap sandbox in a container.',
+      'container-free bwrap sandbox on a virtual machine.',
+      'Ran in node:22-bookworm with --network none.',
+      // R8-1: an unrelated negation in the SAME clause must not exempt the
+      // affirmative boundary claim it does not govern.
+      'Ran inside a Docker container with no network access.',
+      'Ran inside a Docker container without network access.',
+      'Ran inside a microVM with no network access.',
+      'Boundary was waived with no network access.',
+      'Ran on node:22-bookworm with no network access.',
+      // Every claim in a clause is examined, not just the first: the negated
+      // first claim must not excuse the affirmed second one.
+      'not inside a VM with a Docker container image.',
+      // Every clause is examined, not just the first.
+      'bwrap sandbox on this host; ran inside a Docker container.',
+      // R8-2: a completed noun phrase ends the negation's scope, so the later
+      // prepositional claim is affirmed even though the line also names bwrap.
+      'bwrap sandbox without network access inside a Docker container.',
+      // F8 (round-16): an unrelated earlier negation cannot excuse the later
+      // claim. A noun-phrase negator ("no"/"without") never governs a
+      // prepositional claim at all; a verbal negator loses its scope at a
+      // subordinator, connective or completed noun phrase.
+      'No exception was raised because the round ran inside a Docker container.',
+      'The boundary was not waived even though the round ran inside a Docker container.',
+      'There was no network access while the round ran inside a Docker container.',
+      'No objection was raised when the round ran inside a Docker container.',
+      'The run did not fail since it ran inside a Docker container.',
+      'Not a problem that the round ran inside a Docker container.',
+      'No isolation was lost despite the round running inside a Docker container.',
+      'not only did it run a VM it also ran inside a Docker container.',
+      'The boundary was not waived although the round ran inside a Docker container.',
+      // F11 (round-16): `and`, `but` and `with` are each a load-bearing scope
+      // break; dropping any one of them silences these true positives.
+      'The round did not stop and it ran inside a Docker container.',
+      'The round did not stop but ran inside a Docker container.',
+      'The boundary was not waived with a container image.',
+      'No sandbox was used with a container image.',
+      // Isolating shapes for each connective above: a verbal negator with no
+      // article before the claim, so the named word is the only possible
+      // break. Without these, a dropped connective survives because the
+      // noun-phrase rule already ends the scope in the natural shapes. The
+      // last shape isolates that noun-phrase rule instead, with no connective.
+      'The run did not fail because it ran inside a Docker container.',
+      'The run did not fail while it ran inside a Docker container.',
+      'The run did not fail when it ran inside a Docker container.',
+      'The run did not fail though it ran inside a Docker container.',
+      'The run did not fail although it ran inside a Docker container.',
+      'The run did not fail even though it ran inside a Docker container.',
+      'The run did not fail despite running inside a Docker container.',
+      'not only did it run inside a Docker container.',
+      'Not a problem the round ran inside a Docker container.',
+      // G3 (round-18): an image tag is a claim after an execution verb too,
+      // not only after an execution preposition. Requiring a preposition let
+      // a bwrap report name the image it ran and draw no warning.
+      'Ran node:22-bookworm.',
+      'Used node:22-bookworm.',
+      'The round ran node:22-bookworm.',
+      'Ran debian:bookworm-slim.',
+      'Executed node:22-bookworm.',
+      'Ran the node:22-bookworm image.',
+      // Each execution verb is independently load-bearing.
+      'Run node:22-bookworm.',
+      'Running node:22-bookworm.',
+      // S1 (round-19): the sibling verbs the closed class now names explicitly.
+      // Widening only adds warnings, so it cannot reopen a false negative.
+      'Started node:22-bookworm.',
+      'Launched node:22-bookworm.',
+      'Booted node:22-bookworm.',
+      'Pulled node:22-bookworm.',
+      'Started the node:22-bookworm image.',
+      // S3 (round-19): the auxiliary must sit AFTER the negator. An auxiliary
+      // before it ("there was no …") belongs to a different predicate, and
+      // dropping the position half would silence this affirmative claim.
+      'There was no network access inside a Docker container.',
+    ]) {
+      const proseWarn = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${contradictoryProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(proseWarn.errors, contradictoryProse).toEqual([]);
+      expect(proseWarn.warnings.join('\n'), contradictoryProse).toMatch(
+        /boundary\.json records a bwrap sandbox/,
+      );
+    }
+
+    // R1-15, R2-1 & F1: truthful-negative, -free, host node semver, and colon-bearing telemetry Boundary prose must stay silent.
+    for (const truthfulProse of [
+      'bwrap sandbox on this host (Docker unavailable: no node:22 image, no --network none policy).',
+      'bwrap sandbox sharing the host kernel, not a virtual machine.',
+      'Bubblewrap (bwrap) sandbox (KVM unavailable; sha256:1234abcd; uid:1000; 12:30 UTC).',
+      'bwrap sandbox running node:test with node:fs helpers.',
+      'bwrap sandbox on the host, node:22.23.5, no --network none.',
+      'Ran in a Docker-free bwrap sandbox.',
+      'Ran in a container-free bwrap sandbox.',
+      // R8-1 negative controls: the negation governs the boundary noun itself,
+      // so narrowing the exemption span must still leave these silent.
+      'No container was used; the round ran inside bwrap with no network access.',
+      'Never ran inside a VM; bwrap with no network access.',
+      'The round used no container image and no VM.',
+      'bwrap sandbox with no network access and no container image.',
+      // Each negation cue and the `non-` prefix is independently load-bearing:
+      // the cue must immediately govern a term the claim regex actually matches.
+      'Ran inside bwrap without a container image.',
+      'The boundary was neither waived nor container-based.',
+      'Ran neither inside a VM nor inside a container.',
+      'The round used a non-container image.',
+      // A noun-phrase modifier between the cue and the claim does not end the
+      // negation's scope (regression controls for the narrowed exemption).
+      'bwrap sandbox; no Docker container image was used.',
+      'bwrap sandbox; no base container image was pulled.',
+      // R8-2: a host toolchain reference is not a container image claim; the
+      // image tag must be introduced by an execution preposition.
+      'bwrap sandbox using the host node:22 toolchain.',
+      // F6/F8 (round-16): a verbal negation governs the execution preposition
+      // through any verb or adverb, so no verb inventory may gate it. The
+      // first form is a bare-noun-phrase control; the five after it regressed
+      // when the exemption used a closed verb list.
+      'The round did not use a container image.',
+      'The round did not execute inside a Docker container.',
+      'The round did not rely on a Docker container image.',
+      'The round was not actually run inside a Docker container.',
+      'The round did not rely on a base container image.',
+      'The boundary was not based on a container image.',
+      // F11 (round-16): `or` under a negation stays inside its scope, so it is
+      // not a scope break; dropping it from the break list repairs this form.
+      'Ran without network access or a container image.',
+      // A negated speech act denies the claim instead of affirming it, so the
+      // complementizer `that` must not end the negation's scope.
+      'The report did not say that it ran inside a Docker container.',
+      'never said that it ran inside a Docker container.',
+      // G2 (round-18): an existential "no <subject> was <verb>" negates the
+      // subject of the predicate that carries the prepositional claim, so the
+      // auxiliary must let the noun-phrase negator govern it.
+      'No round was run inside a Docker container.',
+      'No sandbox was run inside a Docker container.',
+      // G1 (round-18) deliberate trade-off: `or` joins two negated predicates
+      // here, so the claim stays inside the negation. Both verify rounds list
+      // the identical construction (Y3, "did not run on a VM or in a Docker
+      // container") as a standing gap, i.e. a false positive.
+      'The boundary was not waived or based on a container image.',
+    ]) {
+      const noWarn = checkArtifacts({
+        files: validFiles({
+          // The disclosure names the recorded backend in its own clause, so
+          // the clause under test is unchanged and the positive-evidence
+          // requirement is satisfied independently of the negation grammar.
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** bwrap sandbox; ${truthfulProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(noWarn.errors).toEqual([]);
+      expect(noWarn.warnings).toEqual([]);
+    }
+
+    // Accepted limitations, pinned so the trade-off cannot drift silently.
+    // Both are truthful prose that warns: a `with` complement reads the same
+    // as "not waived with a container image" above, and a completed noun
+    // phrase inside a negated complement ("not true that the round …") ends
+    // the scope. Separating either needs a deeper parse than function words.
+    for (const limitationProse of [
+      // F9 (round-16).
+      'The round was not executed with a container image.',
+      // Undirected adversarial probe against this delta; also warns at the
+      // pre-delta head, so it is a family limitation, not a new regression.
+      'It is not true that the round ran inside a Docker container.',
+    ]) {
+      const limitation = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${limitationProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(limitation.errors, limitationProse).toEqual([]);
+      expect(limitation.warnings.join('\n'), limitationProse).toMatch(
+        /boundary\.json records a bwrap sandbox/,
+      );
+    }
+
+    // F10 (round-16): cue and scope positions are scanned once per clause and
+    // walked with monotone pointers. A per-claim rescan is quadratic: on this
+    // 118,750-character line the rescan mutation measured ~3.9 s against ~7 ms
+    // for the pointer walk, so the ceiling leaves ~140x headroom for the
+    // linear scan and still fails the quadratic one by ~3.9x. The leading
+    // backend clause satisfies the positive-evidence requirement without
+    // touching the cue-heavy clause being measured.
+    const cueHeavy =
+      'bwrap sandbox; ' + 'no '.repeat(6250) + 'virtual machine '.repeat(6250);
+    const scaleStartedAt = performance.now();
+    const scaled = checkArtifacts({
+      files: validFiles({
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${cueHeavy}\n`,
+        boundary: boundaryText,
+        boundaryGate: null,
+      }),
+      evidence: ['01-ab-cells.png'],
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: ANCHOR.coordinates,
+      expectedContextSha256: 'c'.repeat(64),
+      executionRecordText: recText,
+      executionRecordSha256: recSha,
+    });
+    const scaleElapsedMs = performance.now() - scaleStartedAt;
+    expect(scaled.errors).toEqual([]);
+    expect(scaled.warnings).toEqual([]);
+    expect(scaleElapsedMs).toBeLessThan(1000);
+
+    // R8-2 / F13 (round-26): the contradiction detector needs an open verb
+    // and preposition inventory, so shapes outside it stay silent. The
+    // positive-evidence requirement closes the class without parsing intent:
+    // a disclosure that never names the recorded backend is flagged.
+    for (const [prose, wantBackendWarning] of [
+      // Named misses of the contradiction detector.
+      ['Ran with Docker.', true],
+      ['Ran with a Docker container.', true],
+      ['The round ran a Docker container.', true],
+      ['We did not run without a container.', true],
+      ['image node:22-bookworm', true],
+      // Truthful, but the disclosure still has to say where the round ran.
+      ['The round used no container image and no VM.', true],
+      // Names the backend: silent, whatever else the sentence says.
+      ['bwrap sandbox on this host; Docker was not available.', false],
+      ['Ran in a Docker-free bwrap sandbox.', false],
+      ['Bubblewrap sandbox with no network access.', false],
+      ['bwrap sandbox; the host node:22 toolchain, no container image.', false],
+    ]) {
+      const named = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${prose}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(named.errors, prose).toEqual([]);
+      expect(
+        named.warnings.some((w) =>
+          /does not name the recorded bwrap sandbox/.test(w),
+        ),
+        prose,
+      ).toBe(wantBackendWarning);
+    }
+
+    // Preflight host/VM executionApproval contradicts mode:bwrap.
+    const approvalConflict = executionApprovalErrors(boundaryText, {
+      executionApproval: commentApproval({ mode: 'waived' }),
+    });
+    expect(approvalConflict.join('\n')).toMatch(
+      /contradicts boundary\.json mode bwrap/,
+    );
+  });
 });

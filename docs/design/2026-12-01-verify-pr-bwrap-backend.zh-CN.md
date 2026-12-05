@@ -1,0 +1,109 @@
+# `/verify-pr` Bubblewrap（`bwrap`）轻量后端设计
+
+[English](2026-12-01-verify-pr-bwrap-backend.md) | [简体中文](2026-12-01-verify-pr-bwrap-backend.zh-CN.md)
+
+**状态：** 已实现（2026-12-01）
+**日期：** 2026-12-01
+**相关文档：** [`/verify-pr` 分级 microVM 隔离设计](2026-11-23-verify-pr-tiered-microvm.zh-CN.md)、[`/verify-pr` 本地 microVM 编排设计](2026-11-28-verify-pr-vm-local-orchestration.zh-CN.md)
+
+## 1. 问题背景
+
+[`/verify-pr` 分级 microVM 隔离设计](2026-11-23-verify-pr-tiered-microvm.zh-CN.md)将 PR 验证划分为两个执行级别：
+
+- `hardware-isolated`：用于 fork、外部或未知作者、sponsored 轮次以及命中强制升级规则的高风险改动（后端为 `firecracker`、`vfkit` 或 `provider-vm`）。
+- `trusted-shared-kernel`：用于经过权限核验且零强制升级命中的 `local-owner` 和 `collaborator` PR。
+
+v1 中 `LIGHTWEIGHT_BACKENDS` 仅包含 `['container']`（Docker/OCI 容器）。在没有 Docker、受限使用 Docker 或希望降低单次调用约 288 ms 容器冷启动开销的 Linux 开发机或 ECS 上，维护者验证可信 PR 时缺少一种无凭据的原生轻量沙箱，否则只能退回显式 `--execution host` 豁免。
+
+同时，[`/verify-pr` 分级 microVM 隔离设计](2026-11-23-verify-pr-tiered-microvm.zh-CN.md) §2.2 明确警示不得在非特权 `bwrap` 内伪造 `/.dockerenv` 或 `/run/.containerenv`（普通用户起一个挂 `/home` 并把 `/dev/null` 绑定到 `/.dockerenv`、同时设 `HOME=/tmp/empty-home` 的 `bwrap` 进程，可以通过 `--require-isolation` 而 `$HOST_HOME/.npmrc` 仍可读），且直接只读挂载宿主机根目录（`--ro-bind / /`）同样会让宿主机 `$HOME` 与凭据文件在沙箱内可读。
+
+## 2. 目标与非目标
+
+### 目标
+
+- 在 `LIGHTWEIGHT_BACKENDS = ['container', 'bwrap']` 中新增可选的 `bwrap` 后端，严格限定仅用于 `executionClass === 'trusted-shared-kernel'`。
+- 保持 100% 向后兼容：省略 `--execution` 或 `preferredBackend` 时默认仍选择 `container`。
+- 强制采用**最小 `tmpfs` 根文件系统**凭据隔离（`--tmpfs /` 配合显式只读挂载 `/usr`、`/etc/ld.so.cache`、`/opt/*` 下选定工具链和 `/trusted-scripts`；绝不挂载 `/` 或宿主机 `$HOME`）。
+- 用 **D9 宿主侧持有的 `execution-record.json`** 以及拆毁后宿主写出的 `boundary.json`（`mode: "bwrap"`）替代沙箱自证（`boundary-gate.json` / `/.dockerenv`）。
+- 强制 fail-closed 的命名空间隔离（`--unshare-all`、`--hostname verify-bwrap`、`--die-with-parent`、`--new-session`）、拉起进程时通过 `spawn(..., { env })` 直接替换环境变量（兼容缺少 `--clearenv` 的 `bwrap 0.4.0`）、通过 `--ro-bind-data` 合成最小 `/etc/{passwd,group,hosts,nsswitch.conf}`、强制启用禁止嵌套 user namespace 的 seccomp 过滤（含 `x64` 拒绝 `x32` 系统调用位），并支持通过 `verify-pr-model-proxy.mjs --socket` 桥接模型代理。
+- 如实披露资源预算执行情况（v1 始终记录 `resourceBudgetMode: "prlimit-only"`，绝不在未真正创建 cgroup scope 时宣称 `"cgroup-v2"`；`--preflight` 另行以 `hostCgroupV2Delegated` 汇报宿主机 cgroup 委派状态）。
+
+### 非目标
+
+- 绝不允许将 `bwrap` 用于 `hardware-isolated` PR（`external`、`unknown`、fork、sponsored 轮次、`QWEN_VERIFY_FORCE_HARDWARE=1` 或任何强制升级命中）。
+- 不替代 Docker 来处理需要 OCI 镜像一致性、EL8 宿主机上的 Python 3.11+（系统 `/usr/bin/python3` 仅为 3.6.8）、Playwright WebKit 系统库、MySQL 服务容器或多 UID `chown` 的验证轮次。
+- 不放宽或修改 `hardware-isolated` 后端选择逻辑或 CI workflow。
+
+## 3. 架构与设计决策
+
+### D1：独立的 `mode: "bwrap"` 与宿主侧 `execution-record.json`（不使用假容器标记）
+
+将 `BOUNDARY_MODES` 扩展为 `['container', 'bwrap', 'microvm', 'vm', 'waived']`，将 `LIGHTWEIGHT_BACKENDS` 扩展为 `['container', 'bwrap']`。
+
+- `verify-pr-check.mjs` 拒绝缺少宿主侧 `--execution-record` 的 `boundary.json (mode: "bwrap")`；该记录必须同时满足 `backend === "bwrap"`、`executionClass === "trusted-shared-kernel"`、`teardownStatus === "destroyed"`、`diskDestroyed === true`、`tokenRevoked === true`、`outputStatus === "complete"`、`workerPid > 1`、非空 `workerExe`、`workerExitEvidence === "absent"` 以及合法的 `bwrapIsolation` 字段（强制要求 `minimalRoot === true`、`credentialFreeEnv === true` 与 `seccompNestedUsernsBlocked === true`）。
+- `mode: "bwrap"` 不使用 `boundary-gate.json`、`/.dockerenv` 或 `/run/.containerenv`，沙箱内自写的 `boundary.json` 无法自证。
+- 当宿主 `--context` 要求 `executionClass === "hardware-isolated"`（或带有 host/VM `executionApproval`）时，`verify-pr-check.mjs` 以 fail-closed 方式拒绝 `mode: "bwrap"`。
+- `boundaryLineWarnings()` 在报告的 `**Boundary.**` 披露与 `mode: "bwrap"` 矛盾（例如宣称使用了 VM、microVM、waiver 或 Docker 镜像 `node:<n>` / `--network none`）时发出告警。
+
+### D2：最小 `tmpfs` 根文件系统与合成 `/etc`（兼容 `bwrap 0.4.0`）
+
+`scripts/verify-pr-bwrap-host.mjs` 从 `--tmpfs /` 而非 `--ro-bind / /` 构造沙箱根目录：
+
+- 系统只读挂载：`/usr`，以及按宿主机布局匹配的 `/bin`、`/sbin`、`/lib`、`/lib64`（usr-merge 符号链接或只读目录绑定）、`/etc/ld.so.cache`、可选的 `/etc/alternatives`，以及仅限单个公开 CA 证书 bundle 与配置文件（`/etc/ssl/certs/ca-certificates.crt`、`/etc/ssl/certs/ca-bundle.crt`、`/etc/ssl/cert.pem`、`/etc/ssl/openssl.cnf`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/pki/tls/certs/ca-bundle.trust.crt`、`/etc/pki/tls/cert.pem`、`/etc/pki/tls/openssl.cnf`、`/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`、`/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt`；绝不挂载 `/etc/ssl`、`/etc/pki`、`/etc/ssl/certs` 或 `/etc/pki/tls/certs` 目录本身，彻底排除任何私钥文件）。
+- 通过 `--ro-bind-data <fd>` 注入最小合成 `/etc` 文件（零暴露宿主机 `/etc`）：
+  - `/etc/passwd` 与 `/etc/group`（仅含当前 UID/GID 的单行 `verify` 记录，确保 `os.userInfo()` 不读宿主机 `/etc/passwd` 也能正常工作）。
+  - `/etc/hosts`（`127.0.0.1 localhost`、`::1 localhost`）与 `/etc/nsswitch.conf`（`hosts: files`），确保在 `--unshare-net` 下 Vite/Vitest 与沙箱内本地回环服务可正常解析 `localhost`。
+- 临时可写的 `--tmpfs /tmp` 与 `--tmpfs /home/verify`（`HOME=/home/verify`），绝不挂载宿主机 `$HOME`；若宿主机 `$HOME`（或调用方显式传入的 `hostHome`）无法解析则 fail-closed 拒绝，绝不静默跳过凭据路径守卫。
+- 通过显式 `--toolchain <host-dir>:<name>` 仅将授权工具链目录只读挂载到 `/opt/<name>`（当 `<host-dir>/bin` 存在时将 `/opt/<name>/bin` 加入默认仅含 `/usr/bin:/bin` 的 `PATH`）；挂载 `/`、`/home`、`$HOME`、敏感系统目录（`/etc`、`/run`、`/var/run`、`/proc`、`/sys`、`/dev`）、任何已知凭据目录（`.ssh`、`.aws`、`.azure`、`.config/gh`、`.config/gcloud`、`.kube`、`.docker`、`.qwen`、`.npmrc`、`.git-credentials`、`.netrc`），或任何与可写 `prCloneDir` / `artifactDir` 重叠的 `trustedScriptsDir` / `toolchainBinds` / `proxySocketDir` 均以 fail-closed 拒绝，同时拒绝 `artifactDir` 等于或包含 `prCloneDir`。
+- 在拉起进程时通过 `spawn(..., { env })` 直接清空环境变量而非依赖 `bwrap --clearenv`，保证 EL8/Alibaba Cloud Linux 3 自带的 `bwrap 0.4.0` 开箱即用。既有容器门禁使用的共享 `CREDENTIAL_ENV` 保持不变以避免收紧存量容器流程；`bwrap` 在自身启动器内叠加 `BWRAP_EXTRA_CREDENTIAL_ENV`、`HOME`/`QWEN_HOME` 覆写禁止以及 `SECRET_ENV_NAME_RE`（覆盖 token、secret、private key、JWT、`*_AUTH`/`*_KEY`、数据库 `*_URL`/`*_URI`、`PGPASSWORD`、`MYSQL_PWD`，仅放行每轮可吊销代理令牌 `QWEN_VERIFY_PROXY_TOKEN`）。
+- 沙箱 UTS 隔离显式设置 `--hostname verify-bwrap`，避免沙箱内采集真实宿主机名指纹；对 `scripts/`、`packages/**/scripts/` 与 `integrations/**/scripts/` 下的全部非测试脚本文件（`.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.jsx`/`.tsx`/`.py`，排除 `/src/`、`__tests__`/`test`/`tests`/`fixtures` 及 `*.test.*`/`*.spec.*`）、`packages/` 与 `integrations/` 下 1–2 层包根的生命周期/构建脚本（`build`/`install`/`postinstall`/`preinstall`/`prepare`，扩展名限 `.js`/`.cjs`/`.mjs`/`.ts`/`.cts`/`.mts`/`.py`，排除 `/src/`）以及 `esbuild*`/`build.mjs` 构建入口一律按 `build-or-install-script` fail-closed 升级至 `hardware-isolated`，不再维护易遗漏的 basename 白名单。
+
+### D3：通过 Seccomp 禁止嵌套 User Namespace
+
+由于 `bwrap` 运行在非特权 user namespace 中，沙箱内进程默认仍可调用 `unshare(CLONE_NEWUSER)` 或嵌套 `bwrap`。`buildNestedUsernsSeccompBpf()` 用纯 Node `Buffer` 零依赖生成适用于 `x64`（`AUDIT_ARCH_X86_64`）与 `arm64`（`AUDIT_ARCH_AARCH64`）的经典 BPF（`struct sock_filter[]`），并通过 `bwrap --seccomp <fd>` 注入：
+
+- 校验 `seccomp_data.arch`（不匹配时返回 `EPERM`，防止 compat-ABI 系统调用号混淆），并在 `x64` 上对任何携带 `__X32_SYSCALL_BIT`（`0x40000000`）的 `nr` 返回 `EPERM`。
+- 当 `SYS_unshare` 或 `SYS_clone` 的 `args[0]` 包含 `CLONE_NEWUSER`（`0x10000000`）时返回 `SECCOMP_RET_ERRNO | EPERM`。
+- 对 `SYS_clone3` 返回 `ENOSYS`（标准容器运行时做法，使 glibc `pthread_create` 与 Node `worker_threads` 优雅回退至受 `CLONE_NEWUSER` 过滤的 `clone`）。
+- 放行其余系统调用（`SECCOMP_RET_ALLOW`）。
+
+`probeBwrapCapabilities()` 将实际探测到的 `bwrap` 二进制只读挂载到 `/opt/probe-bwrap` 并在宿主机上同时执行正向与负向实测：确认观测到 `Seccomp: 2` 且 `/opt/probe-bwrap --unshare-user` 返回真实的内核权限拒绝（而非 `126`/`127` 找不到文件）。`--no-seccomp` 仅允许用于 `--preflight` 的 A/B 活性诊断；`run` 与 `verify-pr-check.mjs` 均强制要求 `seccompNestedUsernsBlocked === true`。
+
+### D4：网络隔离与可选 UDS 模型代理
+
+- 默认使用 `--unshare-all`（包含 `--unshare-net`），沙箱内仅保留私有 `lo` 网卡：访问宿主机回环 TCP 与外网 TCP 均失败（`ECONNREFUSED` / `ENETUNREACH`），宿主机 abstract Unix socket 不可达，而沙箱内部 `127.0.0.1` 服务（Vitest、测试 rig）正常运行。
+- 通过 `--model-upstream <base-url>` 与 `--model-key-file <host-path>`（或编程参数 `proxyOptions`）启用模型代理时，`runBwrapRound()` 仅在宿主机读取密钥文件，在宿主私有 `socketDir/model.sock` 上启动 `createModelProxy()` 并配发每轮令牌文件，将 `socketDir` 只读挂载到沙箱 `/proxy`，在沙箱内暴露 `QWEN_VERIFY_PROXY_SOCKET=/proxy/model.sock` 与 `QWEN_VERIFY_PROXY_TOKEN`。轮次拆毁时关闭代理服务，并通过 `reapOwnership()` 吊销令牌文件并删除 `socketDir`。
+
+### D5：诚实披露资源预算与完整生命周期回收
+
+- 由于 v1 `bwrap` 宿主启动器不创建 cgroup scope，`--preflight`（`probeBwrapCapabilities()`）强制校验 `prlimit` 为真实且非组/全局可写的可执行文件（缺失时 fail-closed），`buildBwrapLaunchPlan()` 在未提供绝对 `prlimitPath` 时拒绝设置资源上限，并始终如实记录 `resourceBudgetMode: "prlimit-only"`（绝不在未实际施加内存/PID cgroup 限额时宣称 `"cgroup-v2"`；`--preflight` 另行输出 `hostCgroupV2Delegated` 作为宿主机遥测）。默认通过 `prlimit --fsize` 限制单进程文件大小，而 `--nproc` 保持显式按需启用（`--max-nproc <n>`），因为 Linux 即便在 user namespace 内也按宿主机真实 UID 全局计数 `RLIMIT_NPROC`，写死默认上限会在多会话开发机上触发 `EAGAIN`。
+- `runBwrapRound()` 在启动前校验 `prCloneDir` 为 git 检出根目录且 `HEAD` 与 `contextSnapshot.headRefOid` 一致，在独立进程组（`detached: true`）中拉起 `bwrap`，通过 `writeOwnershipRecord()` 落盘 `ownership.json`（若写入失败立即强杀子进程组并清理），执行 `timeoutSec` 超时控制，调用 `reapOwnership()` 保证工作进程消失、临时目录清除与令牌吊销，在 worker 退出后重检 `artifactDir` 符号链接与 `realpath` 一致性（防止沙箱内替换目录指向宿主机路径），将 `execution-record.json` 中的 `commandExitCode`（以及启动器 JSON 中的 `exitCode`）与 `outputStatus` 解耦（使发现测试失败的轮次仍以 `outputStatus: "complete"` 出具认证，同时超时/截断/启动异常仍 fail-closed），最后经由 `writeExecutionRecordAndBoundary({ verifyLivePid: true })` 落盘 `execution-record.json` 与 `boundary.json (mode: "bwrap")`。
+- `verify-pr-prepare.mjs --execution bwrap --context-out <path>` 在写出快照与请求 review-state API 之前，对任何归类为 `hardware-isolated` 的 PR 直接 fail-closed 拒绝。
+
+### D6：启动完整性——只认证真正跑过的工作负载
+
+`bwrap` 的退出码无法区分「沙箱从未启动命令」与「命令跑过并返回非零」，因此启动器单独证明前者并拒绝认证它。
+
+- **轮次启动标记。** 启动计划包装命令，仅在确认程序可执行后才写 `<artifactGuestPath>/.verify-round-started`，随后 `exec`。宿主在启动前清除任何陈旧标记（PR 可自行提交一个），teardown 后读取它，并删除以免成为产物。标记缺失时 `outputStatus` 为 `"failed"`，且不写 `boundary.json`。
+- **每一层都要可执行性，而非仅可解析性。** `command -v` 会接受 shebang 解释器缺失的脚本，某些 shell 下还接受目录；同一缺口在解释器自身与 `env` shebang 的目标上逐层重现。因此包装器遍历整条链，而不是只补某一层：链上每个解析出的程序都必须是可执行的常规文件，`env` 的目标在 `-S` / `--split-string` 之后继续解析。**每个位置都需要外部文件，`--` 之后的命令也不例外**：不含斜杠的名字按 `execvp` 的方式经 PATH 查找，因为用 `exec` 跑内建并不可移植——实测 dash 拒绝 cd/eval/umask/command，bash 拒绝 eval；而有外部对应物的名字（如 true、echo）仍能解析并运行。没有 `-S` 时内核把整条 shebang 尾串作为单个参数传入，因此目标是整串而非首词。shebang 至多带一个参数词：内核把尾串作为单个参数传入，而「一个参数里塞多个选项」是否被接受**因解释器而异**——实测 `sh -e -x`、`sh | cat`、`python3 -u -B` 均无法启动，但 `perl -w -T` 能跑，故遍历器取保守一侧，`perl -w -T` 是**已披露的过度拒绝**，单词写法 `perl -wT` 即可绕过。两种链机制的上界不同：直接 `#!<script>` 在单次 execve 内递归，内核拒绝第六次间接，遍历器同样拒绝；而每次 `env -S` 跳转都是新进程、计数器重置，故十二跳 env 链确实能跑并被认证。32 跳的总上界用于终止环；由于 env 链不受内核层数限制，它同时也会拒绝超过该长度的**合法**链——这是一条有意设定的上限，不是关于内核的断言。**故意不**把退出码 126/127 当作 exec 失败的证据：合法工作负载自身以这些码退出时仍被认证。
+- **需要建模另一个程序语法的形状一律拒绝，不猜测。** `-S` / `--split-string` 以外的 `env` 选项一概不建模（无论出现在 `-S` 之前还是之后）；引号跨词的 `env -S` 字符串拒绝；非 env 解释器后跟两个选项词也拒绝。跳过未知选项会认证 `-S -x sh`（env 以 125 拒绝）与 `-S -u sh`（env 把 `sh` 当作选项参数、不断重新 exec 脚本）；在没有 `-S` 时跳过赋值词会认证 `env FOO=1 sh`，同样死循环。赋值按「任何含 `=` 的词」匹配，与 coreutils 一致——只认名字字符前缀过窄，会拒绝其实能跑的 `9A=1`、`=foo`、`A-b=1`。
+- **其中若干处是过度拒绝**：工作负载确实跑得起来，但取保守一侧，以换取绝不误认证一个从未启动的轮次。**带 `-S` 实测**：`-i`、`-v`、`--debug`、`--unset=NAME`、`--chdir=DIR` 均能运行；非 env 解释器后跟两个选项词（`perl -wT` 可绕过）、以及没有外部对应物的内建（如 `umask`，bash 的 `exec` 能跑而 dash 不能）亦然。**其余拒绝则是正确的**：`-S --help`、`-S --version` 打印后退出、根本不跑脚本，`-S -0` 被 env 拒绝，而没有 `-S` 时任何选项都行不通。规则是一条保守上界，上表是**已实测的例子，不是对所有形状的分类**。本文档先后两次断言过这种分类——先说「其余根本跑不起来」，再说「任何非 `-S` 选项都能跑」——两次都被实测证伪。
+- **工作区凭据扫描。** 容器配方在运行 PR 命令前扫描被 gitignore 的凭据文件；`bwrap` 把同一检出以读写挂到 `/work`，故 `runBwrapRound()` 用可信宿主副本对实际检出执行 `scanIgnoredCredentials()`，命中或扫描失败即拒绝。
+- **启动时（而非仅 prepare 时）检查干净工作树。** `prepare` 与 `run` 是两次独立调用，两者之间修改已跟踪文件会保持 `HEAD` 不变却改变实际运行的代码。启动器用 `prepare` 的硬化 `gitStatusArgs` 重跑工作树一致性检查，只排除本轮自己的产物目录，且排在形状/seccomp 门之后，以免掩盖它们更具体的拒绝。`git status` 信任索引，因此在该窗口内置上的 `assume-unchanged` 或 `skip-worktree` 位会把改动藏起来；启动器套用 `prepare` 的规则，拒绝任何不是普通已缓存 `H` 的条目。
+- **按最终挂载集收口密钥。** 模型密钥按**成品计划实际绑定的每个源**校验，而非仅调用方提供的挂载：位于默认只读系统绑定下的密钥在沙箱内仍可读，而按轮撤销代理令牌够不到它。
+- **上下文注入。** 已校验的上下文文件以只读绑定挂到 `/verify-context.json` 并发布为 `QWEN_VERIFY_CONTEXT`，使沙箱内命令读到宿主校验过的字节，而非 `/work` 下的可写副本。
+- **代理的客户端路径。** 出厂 provider 通过 `baseURL` 说 HTTP，并不读 `QWEN_VERIFY_PROXY_SOCKET`。由于沙箱 `lo` 已拉起，宿主编写的只绑 loopback 的 TCP→UDS 桥（`scripts/verify-pr-proxy-bridge.mjs`）以只读 `--ro-bind-data` 投递、在工作负载之前启动，`OPENAI_BASE_URL` 指向它。桥在沙箱 `tmpfs` 内发就绪信号；就绪始终不到达则不启动工作负载，故桥损坏时该轮 fail-closed。它**故意不**写进 `socketDir`——回收器对该目录用非递归 `rmdir` 是有意为之。
+- **客户端路径必须可用，而不只是存在。** 代理只转发一条路径，且该路径由上游 URL 推导，因此 `OPENAI_BASE_URL` 带上同一个 base path，而非写死的 `/v1`；否则像 `/compatible-mode/v1` 这样带前缀的上游会在到达模型前就被 403 拒绝。provider 没有 API key 也拒绝启动，故启动计划把 `OPENAI_API_KEY` 设为本轮代理令牌。该值由宿主生成、在调用方 env 凭据过滤之后注入，因此调用方仍不能自带 `OPENAI_API_KEY`；真实上游密钥在宿主侧替换，绝不进入沙箱。
+- **边界披露须点名后端。** 从散文里识别「声称用了别的边界」需要开放的动词与介词清单，再叠加否定辖域；两个方向都实测会漏形状。矛盾检测器保留为 advisory 信号，另加一条正面要求：`bwrap` 轮次的 `**Boundary.**` 行必须点名 `bwrap` 或 `bubblewrap`。只说「没用什么」的披露会被标记，而无需猜测句意。
+
+## 4. 约束与残余风险
+
+- **共享宿主机内核：** `bwrap` 与宿主机共享 Linux 内核；它为可信 PR 提供凭据、文件系统、PID、IPC、UTS 与网络收口，而非硬件虚拟化边界。
+- **共享宿主机用户态：** 工具链来自宿主机 `/usr` 与挂载的 `/opt/*`，而非固定 OCI 镜像。EL8 宿主机系统 Python 3.6.8 无法运行要求 Python 3.7+ 的测试套件；单 UID 映射（`<uid> 0 1`）下 `chown` 会返回 `EINVAL`。
+- **`bwrap 0.4.0` 无 `tmpfs --size`：** 较老版本 `bwrap` 不支持 `--tmpfs` 容量上限，且 cgroup v1 宿主机缺少非特权内存/PIDs cgroup 配额（记录为 `resourceBudgetMode: "prlimit-only"`）。
+
+## 5. 验证计划与验收标准
+
+- `scripts/tests/verify-pr-bwrap-host.test.js` 通过 BPF 生成单测、非法挂载/凭据环境变量拒绝单测，以及真实 Linux 集成测试（在缺少 `bwrap` 或非特权 userns 的宿主机上自动跳过）：覆盖 `--preflight`、6 个命名空间隔离、真实 seccomp 拦截嵌套 `unshare --user` / `bwrap` 且 Node `worker_threads` 正常、凭据与符号链接隐藏、`--unshare-net` + UDS 模型代理全链路与令牌吊销、完整 `runBwrapRound` -> `verify-pr-check.mjs` 通过，以及各类 fail-closed 拒绝（升级/外部 PR、HEAD 不匹配的 clone、摘要篡改、超时回收、伪造 `boundary.json`）。
+- 更新后的 `verify-pr-check.test.js`、`verify-pr-prepare.test.js`、`verify-pr-vm-lifecycle.test.js`、`verify-pr-vm-runner.test.js` 以及回归套件 `verify-pr-model-proxy.test.js`、`qwen-triage-workflow.test.js` 全量通过且无回归。
+- 所有新增与修改文件均通过 `npm run lint` 与 `npm run format` 检查。

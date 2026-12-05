@@ -55,7 +55,7 @@ export const VERDICTS = ['merge-ready', 'findings', 'blocked', 'inconclusive'];
  * maintainer's explicit decision to run on the host, recorded so a host
  * round is a visible exception instead of a silent default.
  */
-export const BOUNDARY_MODES = ['container', 'microvm', 'vm', 'waived'];
+export const BOUNDARY_MODES = ['container', 'bwrap', 'microvm', 'vm', 'waived'];
 export const PR_TRUST_LEVELS = [
   'local-owner',
   'collaborator',
@@ -64,7 +64,16 @@ export const PR_TRUST_LEVELS = [
 ];
 export const EXECUTION_CLASSES = ['hardware-isolated', 'trusted-shared-kernel'];
 export const HARDWARE_BACKENDS = ['firecracker', 'vfkit', 'provider-vm'];
-export const LIGHTWEIGHT_BACKENDS = ['container'];
+export const LIGHTWEIGHT_BACKENDS = ['container', 'bwrap'];
+export const BWRAP_REQUIRED_NAMESPACES = Object.freeze([
+  'user',
+  'mnt',
+  'pid',
+  'net',
+  'ipc',
+  'uts',
+]);
+export const BWRAP_BUDGET_MODES = Object.freeze(['prlimit-only']);
 export const EXECUTION_RECORD_SCHEMA = 'verify-pr-exec-record-v1';
 export const GUARD_VERDICT_SCHEMA = 'verify-pr-guard-verdict-v1';
 export const DEFAULT_GUARD_MAX_AGE_SEC = 600;
@@ -946,6 +955,60 @@ export function checkExecutionRecord(
         );
       }
     }
+  } else if (backend === 'bwrap') {
+    if (!Number.isInteger(parsed.workerPid) || parsed.workerPid <= 1) {
+      errors.push(
+        'execution-record.json workerPid must be an integer > 1 for backend bwrap',
+      );
+    }
+    if (!nonEmpty(parsed.workerExe)) {
+      errors.push(
+        'execution-record.json workerExe is required for backend bwrap',
+      );
+    }
+    if (parsed.workerExitEvidence !== 'absent') {
+      errors.push(
+        `execution-record.json workerExitEvidence must be "absent" before publish (got ${JSON.stringify(parsed.workerExitEvidence)})`,
+      );
+    }
+    const iso = parsed.bwrapIsolation;
+    if (iso === null || typeof iso !== 'object' || Array.isArray(iso)) {
+      errors.push(
+        'execution-record.json bwrapIsolation is required for backend bwrap',
+      );
+    } else {
+      const ns = Array.isArray(iso.namespacesUnshared)
+        ? iso.namespacesUnshared
+        : [];
+      const missingNs = BWRAP_REQUIRED_NAMESPACES.filter(
+        (name) => !ns.includes(name),
+      );
+      if (missingNs.length > 0) {
+        errors.push(
+          `execution-record.json bwrapIsolation.namespacesUnshared missing required namespaces: ${missingNs.join(', ')}`,
+        );
+      }
+      if (iso.minimalRoot !== true) {
+        errors.push(
+          'execution-record.json bwrapIsolation.minimalRoot must be true (refusing --ro-bind / / host root exposure)',
+        );
+      }
+      if (iso.credentialFreeEnv !== true) {
+        errors.push(
+          'execution-record.json bwrapIsolation.credentialFreeEnv must be true',
+        );
+      }
+      if (iso.seccompNestedUsernsBlocked !== true) {
+        errors.push(
+          'execution-record.json bwrapIsolation.seccompNestedUsernsBlocked must be true: the nested CLONE_NEWUSER block is required for a bwrap round',
+        );
+      }
+      if (!BWRAP_BUDGET_MODES.includes(iso.resourceBudgetMode)) {
+        errors.push(
+          `execution-record.json bwrapIsolation.resourceBudgetMode must be one of ${BWRAP_BUDGET_MODES.join(' | ')} (got ${JSON.stringify(iso.resourceBudgetMode)})`,
+        );
+      }
+    }
   }
 
   return { errors, record: parsed };
@@ -1020,6 +1083,13 @@ export function checkBoundary(
           ],
         };
       }
+      if (executionRecord.backend !== 'container') {
+        return {
+          errors: [
+            `boundary.json mode container contradicts execution-record.json backend=${JSON.stringify(executionRecord.backend)}`,
+          ],
+        };
+      }
       if (
         parsed.executionClass !== undefined &&
         parsed.executionClass !== executionRecord.executionClass
@@ -1031,6 +1101,54 @@ export function checkBoundary(
         };
       }
     }
+  }
+
+  if (parsed.mode === 'bwrap') {
+    if (!executionRecord) {
+      return {
+        errors: [
+          'boundary.json mode bwrap requires a host-held --execution-record (guest-written declarations cannot self-certify bwrap isolation)',
+        ],
+      };
+    }
+    const errors = [];
+    if (executionRecord.executionClass !== 'trusted-shared-kernel') {
+      errors.push(
+        `boundary.json mode bwrap requires executionClass=trusted-shared-kernel (execution-record.json has ${JSON.stringify(executionRecord.executionClass)})`,
+      );
+    }
+    if (executionRecord.backend !== 'bwrap') {
+      errors.push(
+        `boundary.json mode bwrap requires backend bwrap (execution-record.json has ${JSON.stringify(executionRecord.backend)})`,
+      );
+    }
+    for (const field of [
+      'backend',
+      'executionClass',
+      'prTrust',
+      'runId',
+      'headRefOid',
+    ]) {
+      if (parsed[field] !== executionRecord[field]) {
+        errors.push(
+          `boundary.json ${field} (${JSON.stringify(parsed[field])}) must match execution-record.json (${JSON.stringify(executionRecord[field])})`,
+        );
+      }
+    }
+    if (parsed.writtenAfterTeardown !== true) {
+      errors.push(
+        'boundary.json mode bwrap must set writtenAfterTeardown: true',
+      );
+    }
+    if (
+      executionRecordSha256 &&
+      parsed.executionRecordSha256 !== executionRecordSha256
+    ) {
+      errors.push(
+        'boundary.json executionRecordSha256 must match the host execution record digest',
+      );
+    }
+    return { errors };
   }
 
   const isProviderVmBoundary =
@@ -1191,6 +1309,7 @@ export function executionApprovalErrors(
   if (
     hasSnapshotApproval &&
     (declared?.mode === 'container' ||
+      declared?.mode === 'bwrap' ||
       declared?.mode === 'microvm' ||
       (declared?.mode === 'vm' && declared?.backend === 'provider-vm'))
   ) {
@@ -1471,6 +1590,92 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
       warnings.push(
         `${label}: boundary.json records a container but the **Boundary.** line claims a waiver or VM — the prose names a boundary the declaration contradicts`,
       );
+    }
+    if (boundaryMode === 'bwrap') {
+      // A negation exempts only the claim it governs. "no"/"without"/"non-"
+      // negate a noun phrase, which is complete before a following execution
+      // preposition, so they govern a prepositional claim only when an
+      // auxiliary shows the phrase is the subject of that predicate ("no round
+      // was run inside …"). "not"/"never"/"neither"/"nor" negate the predicate
+      // and do govern it, until a preposition, connective, focus particle or
+      // completed noun phrase ends their scope. These are closed classes, so
+      // no verb inventory is needed. An image tag is a claim after an execution
+      // preposition or an execution verb, but not after "the host … toolchain".
+      // Cue and scope positions are scanned once per clause and walked with
+      // monotone pointers: a per-claim rescan is quadratic on a cue-heavy line.
+      const cue = /\b(?:not|no|without|never|neither|nor)\b|\bnon-/gi;
+      const npCue = /^(?:no|without|non-)$/i;
+      const scopeBreak =
+        /\b(?:in|on|inside|within|using|via|with|and|but|because|while|when|since|though|although|despite|only)\b/gi;
+      const npComplete = /\b(?:a|an|the|any|some)\s+\S/gi;
+      const auxiliary =
+        /\b(?:was|were|is|are|am|be|been|being|has|have|had|do|does|did|will|would|shall|should|can|could|may|might|must)\b/gi;
+      const prepositional = /^(?:in|on|inside|within|using|via)\b/i;
+      const claim =
+        /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:(?:in|on|inside|within|using|via)|(?:used|ran|run|running|executed|started|launched|booted|pulled))\s+(?:a\s+|an\s+|the\s+)?(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
+      const hasContradictoryClause = content
+        .split(/[,;()—–]|:\s+|\.\s+/)
+        .some((clause) => {
+          const stripped = clause.replace(/\b[a-z0-9-]+-free\b/gi, '');
+          const cues = [...stripped.matchAll(cue)];
+          const breaks = [...stripped.matchAll(scopeBreak)];
+          const npEnds = [...stripped.matchAll(npComplete)];
+          const auxEnds = [...stripped.matchAll(auxiliary)];
+          let ci = 0;
+          let bi = 0;
+          let ni = 0;
+          let ai = 0;
+          for (const match of stripped.matchAll(claim)) {
+            while (
+              ci < cues.length &&
+              cues[ci].index + cues[ci][0].length <= match.index
+            )
+              ci++;
+            const last = ci > 0 ? cues[ci - 1] : null;
+            if (!last) return true;
+            const cueEnd = last.index + last[0].length;
+            const isPrepositional = prepositional.test(match[0]);
+            while (
+              bi < breaks.length &&
+              breaks[bi].index + breaks[bi][0].length <= match.index
+            )
+              bi++;
+            if (bi > 0 && breaks[bi - 1].index >= cueEnd) return true;
+            if (isPrepositional) {
+              while (
+                ni < npEnds.length &&
+                npEnds[ni].index + npEnds[ni][0].length <= match.index
+              )
+                ni++;
+              if (ni > 0 && npEnds[ni - 1].index >= cueEnd) return true;
+              if (npCue.test(last[0])) {
+                while (
+                  ai < auxEnds.length &&
+                  auxEnds[ai].index + auxEnds[ai][0].length <= match.index
+                )
+                  ai++;
+                if (!(ai > 0 && auxEnds[ai - 1].index >= cueEnd)) return true;
+              }
+            }
+          }
+          return false;
+        });
+      if (hasContradictoryClause) {
+        warnings.push(
+          `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line claims a container image, waiver, or VM — the prose names a boundary the declaration contradicts`,
+        );
+      }
+      // Detecting a foreign-boundary claim from prose needs an open verb and
+      // preposition inventory, and negation scope over it; both directions
+      // were measured to miss shapes. Require positive evidence instead: the
+      // disclosure must name the backend the record names. A line that only
+      // says what the round did not use, or only names a foreign boundary,
+      // is flagged without guessing at intent.
+      if (!/\b(?:bwrap|bubblewrap)\b/i.test(content)) {
+        warnings.push(
+          `${label}: the **Boundary.** line does not name the recorded bwrap sandbox — name the backend boundary.json records, not only what the round did not use`,
+        );
+      }
     }
     // A waiver/VM is contradicted by prose naming a container runtime. Probe
     // for a positive container signal (an image, a network policy), not the
@@ -1882,9 +2087,13 @@ export function checkArtifacts({
   ) {
     try {
       const b = JSON.parse(files.boundary);
-      if (b && typeof b === 'object' && b.mode === 'container') {
+      if (
+        b &&
+        typeof b === 'object' &&
+        (b.mode === 'container' || b.mode === 'bwrap')
+      ) {
         errors.push(
-          'boundary.json mode container violates host context requirement executionClass=hardware-isolated',
+          `boundary.json mode ${b.mode} violates host context requirement executionClass=hardware-isolated`,
         );
       }
     } catch {

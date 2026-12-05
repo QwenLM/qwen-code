@@ -940,6 +940,160 @@ no `executionApproval`, and relies on the host launcher's
    the gateway enabled, unconfigured private repositories, unapproved hosts,
    and MySQL/Hosted integration layers stay under _Not covered_.
 
+### Local bwrap recipe (lightweight trusted-shared-kernel, Linux without Docker)
+
+When running on a Linux host with Bubblewrap (`bwrap`) and unprivileged user
+namespaces — without Docker or when lower startup overhead is desired — you can
+run a **trusted-shared-kernel** round (`local-owner` or `collaborator` with
+zero mandatory escalations) through the host-owned launcher instead of the
+Docker recipe. External, fork, unknown, or escalated PRs are refused
+fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
+
+1. **Check host readiness** before touching PR code using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing `--preflight`
+   (verifies a non-symlink, non-group/world-writable system `bwrap` and
+   `prlimit` binary, live 6-namespace unsharing of `user`, `mnt`, `pid`,
+   `net`, `ipc`, and `uts`, minimal tmpfs root, dropped capabilities, live
+   seccomp blocking of nested `CLONE_NEWUSER`, and truthful resource-budget
+   reporting (`prlimit-only` in v1, with host cgroup-v2 delegation reported
+   separately); exits 0 when ready, 1 otherwise).
+2. **Prepare host coordinates** using `--execution bwrap` and `--context-out`
+   (host prepare classifies PR trust and refuses with exit 3 if the PR requires
+   `hardware-isolated`; no waiver flags and no in-sandbox `--require-isolation`
+   gate are used; do not synthesize `/.dockerenv` or `/run/.containerenv`
+   inside `bwrap`).
+3. **Run the host-orchestrated bwrap round** using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing the `run`
+   subcommand together with `--context`, `--context-sha256`, `--launcher-dir`,
+   `--artifact-dir`, `--pr-clone`, optional `--toolchain`,
+   `--model-upstream` plus `--model-key-file` (for host-side UDS model proxy
+   access without exposing the real API key inside the sandbox), optional
+   `--run-checker`, and the sandboxed command after `--`.
+   - **Toolchain and PATH:** the sandbox `PATH` contains only the two base
+     system directories — /usr/bin and /bin — plus the bin subdirectory of each
+     mounted toolchain when the bound prefix contains one; by default it omits
+     paths under /usr/local/bin. Whenever Node or another runtime lives outside
+     those two directories, such as under /usr/local/bin on GitHub Actions
+     images and source-built or Linuxbrew hosts, or under nvm, volta, asdf, or
+     a custom prefix, pass `--toolchain` using `<prefix>:<name>` syntax
+     pointing to the toolchain prefix directory, for example binding /usr/local
+     as local rather than its bin child directory, and never bind a directory
+     overlapping `--pr-clone` or `--artifact-dir`.
+   - **Launcher exit status vs. command exit status:** the launcher exit code
+     and JSON `ok` field reflect only sandbox lifecycle, teardown, and
+     checker-gate integrity (`outputStatus` equal to complete), not whether the
+     sandboxed verification command succeeded. A failing test command inside
+     the sandbox still exits zero from the launcher with `ok` set to true and
+     records the command status in `exitCode` in the launcher JSON (and as
+     `commandExitCode` in host-owned `execution-record.json`), plus output in
+     `stdout` and `stderr`, so always inspect `exitCode` rather than relying on
+     the launcher exit code alone. This applies only to a command that actually
+     ran: a round whose workload never started is refused (`ok` false,
+     `outputStatus` failed, no `boundary.json`), so a non-zero launcher exit is
+     not always a lifecycle problem.
+   - **Sandbox mount paths:** inside the sandbox, `--pr-clone` is bound
+     read-write at /work as the default working directory, while
+     `--artifact-dir` maps to its relative path inside the work tree when
+     nested under `--pr-clone`, or to the /artifacts mount when disjoint;
+     passing `--artifact-dir` equal to or containing `--pr-clone` is refused.
+   - **Isolation and teardown:** the launcher verifies that `--pr-clone` is
+     checked out at the prepared `headRefOid`, builds a minimal tmpfs root
+     (never bind-mounting host root read-only, never mounting host `$HOME`,
+     and binding only individual public CA certificate bundle files rather than
+     certificate directories or private TLS key subtrees), injects synthesized
+     `passwd`, `group`, `hosts`, and `nsswitch.conf` files via
+     `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
+     seccomp BPF filter, isolates networking (`--unshare-all`), reaps the
+     worker process group and scratch files via
+     `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, re-validates the
+     artifact directory against post-round symlink replacement, and writes
+     host-owned `execution-record.json` under `--launcher-dir` plus
+     post-teardown `boundary.json` (`mode: "bwrap"`). Do not overwrite that
+     host-written `boundary.json` with a hand-written container declaration
+     from the general container flow, and keep any `--model-key-file` outside
+     `--pr-clone` and `--artifact-dir` with owner-only permissions.
+   - **Launch integrity — what makes a round certifiable:** the launcher refuses
+     to certify a round whose workload never ran, and re-checks the workspace at
+     launch rather than trusting `prepare` alone.
+     - The command after `--` is resolved the way exec resolves it, then its
+       shebang chain is walked: every program in the chain must be an
+       executable regular file, and an `env` shebang's target is resolved too.
+       Without `-S` the kernel hands env the whole tail as one argument, so a
+       multi-word tail names one program, not a program plus arguments. A
+       leading NAME=VALUE word is an assignment env applies, not the program,
+       but only past `-S`: without it the whole tail is one argument and env
+       re-execs the script forever. A shebang may carry at most one argument
+       word: the kernel passes the tail as a single argument, and whether an
+       interpreter accepts several options inside it is interpreter-specific,
+       so the walker takes the conservative side.
+       Resolvability alone is not enough — a shell resolver accepts a script
+       with a missing interpreter, and some shells accept a directory. Every
+       position needs an external executable file, including the command after
+       `--`: a slashless name is looked up through PATH the way execvp does,
+       because running a builtin through exec is not portable — dash refuses
+       cd, eval, umask and command, and bash refuses eval. A name with an
+       external counterpart, such as true or echo, still resolves and runs.
+       Only then does the wrapper write `.verify-round-started` in the
+       artifact directory and hand control to the command; the host clears any
+       stale marker first and removes it afterwards. Exit codes 126/127 from a
+       command that really ran are still certified.
+     - These shapes need another program's own grammar and are refused: an
+       `env` option other than `-S` or `--split-string`, before the target or
+       after it; an env -S string whose quotes span words; and two option
+       words after a non-env interpreter. The last has a one-word workaround
+       — write perl -wT rather than perl -w -T.
+     - Several of those refusals are deliberate over-refusals: the workload
+       would run, and the conservative side is taken so a round that never
+       started is never certified. Under `-S`, these are over-refusals —
+       `-i`, `-v`, `--debug`, `--unset=NAME` and `--chdir=DIR` all run. So are
+       two option words after a non-env interpreter, with the one-word
+       workaround above, and a builtin with no external counterpart that bash
+       can run through its exec builtin but dash cannot. This is a
+       conservative bound, not an enumeration of everything that can run.
+     - Two chain mechanisms are bounded differently. A direct shebang recurses
+       inside one execve and the kernel refuses the sixth indirection, so the
+       walker refuses it too. Each env -S hop is a fresh process whose
+       counter resets, so those chains are not kernel-bounded; the walker
+       still stops after 32 hops to terminate a cycle, and a longer legitimate
+       chain is refused.
+     - The checkout must be clean at launch, not only at `prepare`: a tracked
+       edit between the two keeps `HEAD` unchanged while changing the code that
+       runs. Index bits that make git status trust the index over the
+       worktree — `assume-unchanged` and `skip-worktree` — are refused too, so
+       only a plain cached entry counts as clean. Only this round's own
+       artifact directory is excluded. Commit or stash local edits before
+       running, or the round is refused.
+     - Gitignored credential-shaped files in the checkout are refused, matching
+       the container recipe's scan.
+     - `--model-key-file` is checked against every source the finished plan
+       binds, including the default read-only system binds, not just the
+       caller-supplied mounts.
+     - The validated context is mounted read-only at /verify-context.json and
+       published as `QWEN_VERIFY_CONTEXT`. Read it there rather than from a
+       writable copy under /work.
+   - **Model proxy client path:** the shipped provider speaks HTTP to a
+     `baseURL` and does not read `QWEN_VERIFY_PROXY_SOCKET`. With
+     `--model-upstream` and `--model-key-file`, the launcher starts a host-authored
+     loopback-only TCP-to-UDS bridge inside the sandbox and sets
+     `OPENAI_BASE_URL` to it, so an ordinary HTTP client reaches the host proxy
+     without any route off the host. The URL carries the upstream's own base
+     path, because the proxy relays exactly one path. The launcher also sets
+     `OPENAI_API_KEY` to this round's proxy token — the provider refuses to
+     start without a key — and the host proxy swaps that token for the real
+     upstream key, which never enters the sandbox. Callers cannot supply
+     `OPENAI_API_KEY` themselves. The bridge must signal readiness before the
+     workload starts. If it never does, the round is refused rather than
+     certified with an unreachable model.
+   - **Checker flags:** every self-check or pre-publish checker invocation on a
+     `bwrap` round must pass `--execution-record` (pointing to
+     `execution-record.json` inside `--launcher-dir`) and
+     `--execution-record-sha256` alongside `--context` and `--context-sha256`.
+   - **When to stick with Docker:** `--unshare-all` disables outbound network
+     and hides the host pnpm store under `$HOME`, so rounds needing a fresh
+     dependency install or refresh — as well as rounds needing OCI image
+     isolation, Python 3.11+ on EL8 hosts, Playwright WebKit libraries, MySQL
+     service containers, or multi-UID `chown` — should use Docker instead.
+
 ## Watch mode (local only)
 
 `/verify-pr <n> --watch` installs a standing trigger instead of running once: a
@@ -1654,7 +1808,8 @@ For runner-backed VM rounds (`microvm` or `provider-vm`, such as Firecracker,
 vfkit, or provider VM), run the same per-round refresh, compare, and
 `guard.sha256` extraction above, then keep the runner's host execution record,
 digest, and vault artifact directory in the same final check together with the
-guard flags:
+guard flags (host-orchestrated `bwrap` rounds pass the same `--execution-record`
+and `--execution-record-sha256` flags):
 
 ```bash
 node <trusted-clone>/scripts/verify-pr-check.mjs \
@@ -3319,7 +3474,10 @@ the report what the count holds.
    maintainer's recorded waiver. Write it from what you know at report
    time: on the CI path and the container recipe the operator writes
    `boundary.json` later, so the line names the boundary itself, not a file
-   that does not exist yet.
+   that does not exist yet. On a `bwrap` round the line must name `bwrap` or
+   `bubblewrap`: saying only what the round did not use does not declare where
+   it ran, and the checker warns on a disclosure that never names the recorded
+   backend.
 
 Throughout, label each claim as measured, inferred from code, or not run,
 and when the head moved during the round, label which SHA each result came
