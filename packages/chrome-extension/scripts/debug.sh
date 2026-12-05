@@ -103,7 +103,7 @@ fi
 # 第四步：构建扩展
 echo -e "\n${BLUE}[4/6]${NC} 构建扩展..."
 (
-  cd "$SCRIPT_DIR/.."
+  cd "$SCRIPT_DIR/.." || exit 1
   EXTENSION_OUT_DIR=dist/extension npm run build >/tmp/qwen-bridge-build.log 2>&1
 )
 if [[ ! -d "$EXT_DIR" ]]; then
@@ -122,8 +122,6 @@ echo -e "\n${BLUE}[5/5]${NC} 启动 Chrome 并加载插件..."
     --no-first-run \
     --no-default-browser-check \
     "about:blank" &
-
-CHROME_PID=$!
 
 echo -e "${GREEN}✓${NC} Chrome 已启动"
 
