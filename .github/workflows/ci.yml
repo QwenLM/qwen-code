@@ -2067,8 +2067,7 @@ jobs:
           node scripts/lint.js --setup
           node scripts/lint.js --actionlint
           node scripts/lint.js --yamllint
-          # Bounded concurrency (4) is parallel test files, not a dependency:
-          # the node-builtin-only suites each run in their own process.
+          # Bounded concurrency (4): parallel test files, not a dependency.
           node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}
 
       - name: 'Install dependencies'
@@ -2277,12 +2276,8 @@ jobs:
             export TMPDIR
             trap 'rm -rf "$HELPER_TMPDIR"' EXIT
           fi
-          # Attempt 1 runs with bounded concurrency (4) for wall-clock speed;
-          # the retry falls back to serial (1) to absorb any pool contention.
-          # Safe because each suite runs in its own Node process and creates
-          # its own temp dir under this TMPDIR (mkdtemp is atomic); the #19159
-          # audit verified all 45 suites, and a new suite must keep that
-          # isolation or opt out of the parallel attempt.
+          # Attempt 1: bounded concurrency (4); retry: serial (1).
+          # Each suite runs in its own Node process with its own temp dir.
           node --test --test-concurrency=4 ${{ env.HELPER_TESTS }} 2>&1 | tee "${RUNNER_TEMP}/helper-attempt1.log" || {
             node --test --test-concurrency=1 ${{ env.HELPER_TESTS }} &&
               echo "::warning::helper tests failed once and the retry absorbed it; attempt-1 failures: $(grep -E '^not ok' "${RUNNER_TEMP}/helper-attempt1.log" | head -5 | paste -sd ';' -) — count this toward the #12772 helper-battery recurrence threshold"
