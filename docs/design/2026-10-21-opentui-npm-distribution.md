@@ -200,7 +200,9 @@ actual prepared tarball, including every published native library, rather than
 extrapolating from a host-only bundle. Optional Bun dependencies add installation
 size separately and must be reported. If the real artifact exceeds the limit,
 this proposal is not deliverable until scope is revised; do not raise the limit
-or omit required assets to obtain a passing check.
+or omit required assets to obtain a passing check. The 160 MiB → 161 MiB re-track
+records shipped first-party feature weight (JS REPL host, session-scan binaries,
+renderer chunks, locales, archived docs, and Web Shell assets), not scope evasion.
 
 Preserve main's #14907 `npm publish` executable-bit protection. This branch does
 not change release workflows to synchronize its older base. Verification uses

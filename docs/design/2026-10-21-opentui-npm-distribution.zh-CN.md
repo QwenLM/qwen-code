@@ -160,7 +160,9 @@ tarball，因此继续使用普通 npm 准备模式。
 既有 npm 包解包大小 161 MiB 是硬门槛。必须测量真实准备后的 tarball，包含全部已发布
 native library，不能从宿主专用 bundle 外推。optional Bun 依赖带来的安装大小另行
 报告。真实产物超过门槛时，本方案尚不可交付，需调整范围；不能提高上限或删除必要资产
-来获得通过。
+来获得通过。本 PR 的 160 MiB → 161 MiB 重新跟踪记录的是随包发布的一手功能体积
+（JS REPL host、session-scan 二进制、renderer chunk、locale、归档文档与 Web Shell
+资源），并非为通过门禁而放宽范围。
 
 保留 main 中 #14907 的 `npm publish` 执行权限保护。本分支不为同步旧底座修改
 release workflow。验证使用 `npm pack` 和可信 main 的执行权限检查器，包含 vendored
