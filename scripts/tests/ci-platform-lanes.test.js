@@ -1694,6 +1694,10 @@ describe('post-merge push lane', () => {
     // cold (root .editorconfig/.gitignore) with both steps green.
     expect(prettierKey).toContain("hashFiles('**/.prettierrc*'");
     expect(prettierKey).toContain("'.editorconfig'");
+    expect(prettierKey).toContain("'.gitignore'");
+    expect(prettierKey).toContain("'pnpm-lock.yaml'");
+    expect(prettierKey).toContain("'**/.prettierignore'");
+    expect(prettierKey).toContain("'**/prettier.config.*'");
     expect(String(restorePrettier?.with?.['restore-keys'] ?? '')).toBe(
       `${prettierKey}-`,
     );
