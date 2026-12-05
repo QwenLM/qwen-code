@@ -1828,7 +1828,7 @@ export class QQChannel extends ChannelBase {
     let droppedCount = 0;
     for (const [, entry] of this.cronBuffer) {
       if (entry.timer) clearTimeout(entry.timer);
-      if (entry.buffer) droppedCount++;
+      if (entry.buffer || entry.pendingRetry) droppedCount++;
     }
     if (droppedCount > 0) {
       process.stderr.write(
