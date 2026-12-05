@@ -24,6 +24,7 @@ import {
   isUnverifiableIdentityError,
   openNoFollow,
   openSyncNoFollow,
+  openSyncNoFollowWrite,
   UNVERIFIABLE_IDENTITY_CODE,
 } from './no-follow-open.js';
 
@@ -495,4 +496,71 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
       }
     },
   );
+});
+
+describe('openSyncNoFollowWrite', () => {
+  it.skipIf(process.platform === 'win32')(
+    'creates a new file exclusively with 0600 permissions',
+    () => {
+      // Pin the umask the exposure was reproduced under so a stricter ambient
+      // umask still discriminates explicit 0600 from the default 0666 masked
+      // down to 0600.
+      const originalUmask = process.umask(0o022);
+      try {
+        const filePath = join(makeTempDir(), 'created.jsonl');
+        const fd = openSyncNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: true,
+          mode: 0o600,
+          nonBlocking: true,
+        });
+        try {
+          expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+        } finally {
+          closeSync(fd);
+        }
+      } finally {
+        process.umask(originalUmask);
+      }
+    },
+  );
+
+  itNoSymlink('refuses to open a symlinked path for append', () => {
+    const linkPath = plantSymlink();
+    expectThrowsCode(
+      () =>
+        openSyncNoFollowWrite(linkPath, {
+          access: 'append',
+          createExclusive: false,
+          nonBlocking: true,
+        }),
+      'ELOOP',
+    );
+  });
+
+  it('refuses symlink and identity-changed paths on the fallback without O_NOFOLLOW', async () => {
+    const filePath = writeTempFile('seed');
+    mockNoFollowFs((actual) => ({
+      fstatSync: ((fd: number) => {
+        const stats = actual.fstatSync(fd, { bigint: true });
+        return perturbedStats(stats, { ino: differentIdentity(stats.ino) });
+      }) as typeof actual.fstatSync,
+    }));
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, {
+            access: 'append',
+            createExclusive: false,
+          }),
+        'ELOOP',
+      );
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
 });

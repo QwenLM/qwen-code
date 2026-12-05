@@ -24,7 +24,8 @@ import {
   TOOL_LIFECYCLE_DRAIN_MS,
   type ToolLifecycleEvent,
 } from '../telemetry/tool-lifecycle.js';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -45,8 +46,13 @@ import { ToolNames } from '../tools/tool-names.js';
 import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/config.js';
 import type { Config, SandboxConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { hasVerifiableInode } from '../utils/file-identity.js';
 import { getCachedGitBranch } from '../utils/gitUtils.js';
 import { _recoverObjectsFromLine } from '../utils/jsonl-utils.js';
+import {
+  openSyncNoFollow,
+  openSyncNoFollowWrite,
+} from '../utils/no-follow-open.js';
 import type { Content } from '@google/genai';
 import type { SubagentExecutorSpec } from '../subagents/types.js';
 import type {
@@ -412,20 +418,308 @@ export function normalizeResumedAgentDepth(
     : MAX_SUBAGENT_DEPTH_LIMIT;
 }
 
+const OWNER_ONLY_FILE_MODE = 0o600;
+const OPEN_CREATE_ATTEMPTS = 8;
+
+function getCurrentProcessUid(): bigint | undefined {
+  if (typeof process.geteuid === 'function') {
+    return BigInt(process.geteuid());
+  }
+  if (typeof process.getuid === 'function') {
+    return BigInt(process.getuid());
+  }
+  return undefined;
+}
+
+function isSameFile(left: BigIntStats, right: BigIntStats): boolean {
+  return (
+    hasVerifiableInode(left.ino) &&
+    left.dev === right.dev &&
+    left.ino === right.ino
+  );
+}
+
+function assertSafeTranscriptStats(filePath: string, stats: BigIntStats): void {
+  if (!stats.isFile()) {
+    throw new Error(
+      `Refusing to access non-regular transcript path '${filePath}'`,
+    );
+  }
+  if (stats.nlink !== 1n) {
+    throw new Error(
+      `Refusing to access hard-linked transcript path '${filePath}'`,
+    );
+  }
+  if (!hasVerifiableInode(stats.ino)) {
+    throw new Error(
+      `Refusing to access transcript path '${filePath}' with unverifiable inode identity`,
+    );
+  }
+  const expectedUid = getCurrentProcessUid();
+  if (expectedUid !== undefined && stats.uid !== expectedUid) {
+    throw new Error(
+      `Refusing to access transcript path '${filePath}' owned by uid ${stats.uid.toString()}`,
+    );
+  }
+}
+
+function assertPathStillNamesHandle(
+  filePath: string,
+  handleStats: BigIntStats,
+): void {
+  const pathStats = fs.lstatSync(filePath, { bigint: true });
+  if (pathStats.isSymbolicLink()) {
+    throw new Error(
+      `Refusing to access symlinked transcript path '${filePath}'`,
+    );
+  }
+  assertSafeTranscriptStats(filePath, pathStats);
+  if (!isSameFile(pathStats, handleStats)) {
+    throw new Error(
+      `Transcript path '${filePath}' changed identity while opening`,
+    );
+  }
+}
+
+function assertSafeReplaceableTarget(filePath: string): void {
+  let targetStats: BigIntStats;
+  try {
+    targetStats = fs.lstatSync(filePath, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (targetStats.isSymbolicLink()) {
+    throw new Error(`Refusing to replace symlink path '${filePath}'`);
+  }
+  assertSafeTranscriptStats(filePath, targetStats);
+}
+
+function tightenExistingFileMode(
+  fd: number,
+  filePath: string,
+  stats: BigIntStats,
+): void {
+  if (process.platform === 'win32') return;
+  const fullMode = Number(stats.mode & 0o7777n);
+  if ((fullMode & 0o077) === 0) return;
+  const ownerPerm = fullMode & 0o700;
+  if ((ownerPerm & 0o200) === 0) {
+    throw new Error(
+      `Refusing to tighten read-only transcript '${filePath}' without owner write permission`,
+    );
+  }
+  fs.fchmodSync(fd, fullMode & ~0o077);
+}
+
+function writeAllSync(fd: number, content: string): void {
+  const bytes = Buffer.from(content, 'utf8');
+  let offset = 0;
+  while (offset < bytes.length) {
+    offset += fs.writeSync(fd, bytes, offset, bytes.length - offset);
+  }
+}
+
+/**
+ * Best-effort removal of an entry this call just created but could not verify
+ * (e.g. the filesystem reports inode 0, so the post-create identity check
+ * refuses it). Only unlinks when the path still names the regular,
+ * owner-owned, single-link entry that was just created; a path swapped in the
+ * open→verify window is left alone.
+ */
+function unlinkOwnCreatedEntry(
+  filePath: string,
+  createdStats: BigIntStats,
+): void {
+  try {
+    const atPath = fs.lstatSync(filePath, { bigint: true });
+    if (!atPath.isFile() || atPath.nlink !== 1n) return;
+    if (atPath.dev !== createdStats.dev) return;
+    if (
+      hasVerifiableInode(atPath.ino) &&
+      hasVerifiableInode(createdStats.ino) &&
+      atPath.ino !== createdStats.ino
+    ) {
+      return;
+    }
+    const expectedUid = getCurrentProcessUid();
+    if (expectedUid !== undefined && atPath.uid !== expectedUid) return;
+    fs.unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup after the write failed.
+  }
+}
+
+function openHardenedTranscriptSync(
+  filePath: string,
+  access: 'append' | 'write',
+): { fd: number; created: boolean } {
+  for (let attempt = 0; attempt < OPEN_CREATE_ATTEMPTS; attempt++) {
+    let before: BigIntStats | undefined;
+    try {
+      before = fs.lstatSync(filePath, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+
+    if (before !== undefined) {
+      if (before.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to open symlinked transcript path '${filePath}'`,
+        );
+      }
+      assertSafeTranscriptStats(filePath, before);
+      let fd: number;
+      try {
+        fd = openSyncNoFollowWrite(filePath, {
+          access,
+          createExclusive: false,
+          nonBlocking: true,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      try {
+        const opened = fs.fstatSync(fd, { bigint: true });
+        assertSafeTranscriptStats(filePath, opened);
+        if (!isSameFile(before, opened)) {
+          throw new Error(
+            `Transcript path '${filePath}' changed identity while opening`,
+          );
+        }
+        assertPathStillNamesHandle(filePath, opened);
+        tightenExistingFileMode(fd, filePath, opened);
+        if (access === 'write') {
+          fs.ftruncateSync(fd, 0);
+        }
+        return { fd, created: false };
+      } catch (error) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Best-effort cleanup; the rejection below is the primary error.
+        }
+        throw error;
+      }
+    }
+
+    let fd: number;
+    try {
+      fd = openSyncNoFollowWrite(filePath, {
+        access,
+        createExclusive: true,
+        mode: OWNER_ONLY_FILE_MODE,
+        nonBlocking: true,
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw error;
+    }
+    let createdStats: BigIntStats | undefined;
+    try {
+      createdStats = fs.fstatSync(fd, { bigint: true });
+      assertSafeTranscriptStats(filePath, createdStats);
+      assertPathStillNamesHandle(filePath, createdStats);
+      return { fd, created: true };
+    } catch (error) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort cleanup; the rejection below is the primary error.
+      }
+      if (createdStats !== undefined) {
+        unlinkOwnCreatedEntry(filePath, createdStats);
+      }
+      throw error;
+    }
+  }
+
+  throw new Error(
+    `Transcript path '${filePath}' kept flapping between absent and present after ${OPEN_CREATE_ATTEMPTS} attempts`,
+  );
+}
+
+/**
+ * Best-effort removal of a stale `.stream` sidecar left by a previous run.
+ *
+ * The lstat → unlink window is safe here: `unlink` never dereferences the
+ * final symlink component — it removes the directory entry itself — so a path
+ * swapped for a symlink after the check is unlinked, not followed (unlike the
+ * open/rename paths, which need the no-follow + identity checks). The lstat
+ * guards merely refuse non-regular, hard-linked, foreign-owned, or
+ * inode-unverifiable entries before a removal whose failure only disables
+ * streaming; the window's safety does not depend on directory permissions.
+ */
+function removeSafeStaleStreamFile(streamPath: string): boolean {
+  try {
+    const stats = fs.lstatSync(streamPath, { bigint: true });
+    if (stats.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to remove symlinked streaming transcript '${streamPath}'`,
+      );
+    }
+    assertSafeTranscriptStats(streamPath, stats);
+    fs.unlinkSync(streamPath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return true;
+    }
+    debugLogger.warn(
+      `Failed to remove streaming transcript ${streamPath}:`,
+      error,
+    );
+    return false;
+  }
+}
+
 /**
  * Best-effort — a failed sidecar write must not break the agent launch path.
  */
 export function writeAgentMeta(metaPath: string, meta: AgentMeta): void {
   const tempPath = `${metaPath}.${process.pid}.${randomUUID()}.tmp`;
+  let tempFd: number | undefined;
+  let tempCreated = false;
   try {
     fs.mkdirSync(path.dirname(metaPath), { recursive: true });
-    fs.writeFileSync(tempPath, JSON.stringify(meta, null, 2), 'utf8');
+    assertSafeReplaceableTarget(metaPath);
+    tempFd = openSyncNoFollowWrite(tempPath, {
+      access: 'write',
+      createExclusive: true,
+      mode: OWNER_ONLY_FILE_MODE,
+      nonBlocking: true,
+    });
+    tempCreated = true;
+    const tempStats = fs.fstatSync(tempFd, { bigint: true });
+    assertSafeTranscriptStats(tempPath, tempStats);
+    assertPathStillNamesHandle(tempPath, tempStats);
+    if (process.platform !== 'win32') {
+      const mode = Number(tempStats.mode & 0o777n);
+      if ((mode & 0o077) !== 0) {
+        fs.fchmodSync(tempFd, OWNER_ONLY_FILE_MODE);
+      }
+    }
+    writeAllSync(tempFd, JSON.stringify(meta, null, 2));
+    fs.closeSync(tempFd);
+    tempFd = undefined;
+    assertSafeReplaceableTarget(metaPath);
     fs.renameSync(tempPath, metaPath);
+    tempCreated = false;
   } catch (error) {
-    try {
-      fs.unlinkSync(tempPath);
-    } catch {
-      // Best-effort cleanup after the write failed.
+    if (tempFd !== undefined) {
+      try {
+        fs.closeSync(tempFd);
+      } catch {
+        // Best-effort cleanup after the write failed.
+      }
+    }
+    if (tempCreated) {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        // Best-effort cleanup after the write failed.
+      }
     }
     debugLogger.warn(`Failed to write agent meta sidecar ${metaPath}:`, error);
     return;
@@ -632,8 +926,12 @@ export function getAgentMetaTerminalSummary(
 export function readLastTranscriptRecordUuidSync(
   jsonlPath: string,
 ): string | null {
+  let fd: number | undefined;
   try {
-    const raw = fs.readFileSync(jsonlPath, 'utf8');
+    fd = openSyncNoFollow(jsonlPath, { nonBlocking: true });
+    const stats = fs.fstatSync(fd, { bigint: true });
+    assertSafeTranscriptStats(jsonlPath, stats);
+    const raw = fs.readFileSync(fd, 'utf8');
     const lines = raw.split('\n');
     for (let i = lines.length - 1; i >= 0; i--) {
       const trimmed = lines[i]?.trim();
@@ -655,6 +953,14 @@ export function readLastTranscriptRecordUuidSync(
         `Failed to read last transcript record UUID from ${jsonlPath}:`,
         error,
       );
+    }
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort cleanup.
+      }
     }
   }
   return null;
@@ -786,22 +1092,15 @@ export function attachJsonlTranscriptWriter(
   let pendingStreamBytes = 0;
   let streamFlushTimer: NodeJS.Timeout | null = null;
   let openFailed = false;
-
-  try {
-    fs.rmSync(streamPath, { force: true });
-  } catch (error) {
-    debugLogger.warn(
-      `Failed to reset streaming transcript ${streamPath}:`,
-      error,
-    );
-  }
+  const streamOpenFailed = !removeSafeStaleStreamFile(streamPath);
+  let openedStream = false;
 
   const ensureOpen = (): boolean => {
     if (fd !== null) return true;
     if (openFailed) return false;
     try {
       fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
-      fd = fs.openSync(jsonlPath, 'a');
+      fd = openHardenedTranscriptSync(jsonlPath, 'append').fd;
       return true;
     } catch (error) {
       debugLogger.warn(`Failed to open JSONL transcript ${jsonlPath}:`, error);
@@ -828,7 +1127,7 @@ export function attachJsonlTranscriptWriter(
   const append = (record: ChatRecord) => {
     if (!ensureOpen()) return;
     try {
-      fs.writeSync(fd!, JSON.stringify(record) + '\n');
+      writeAllSync(fd!, JSON.stringify(record) + '\n');
       lastUuid = record.uuid;
     } catch (error) {
       debugLogger.warn(`Failed to append JSONL record to ${jsonlPath}:`, error);
@@ -841,13 +1140,18 @@ export function attachJsonlTranscriptWriter(
     const text = pendingStreamText;
     pendingStreamText = '';
     pendingStreamBytes = 0;
+    if (streamOpenFailed) return;
     try {
       if (streamFd === null) {
         fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
-        streamFd = fs.openSync(streamPath, 'w');
+        streamFd = openHardenedTranscriptSync(streamPath, 'write').fd;
+        openedStream = true;
       }
-      fs.writeSync(streamFd, text);
+      writeAllSync(streamFd, text);
     } catch (error) {
+      // Unlike the attach-time refusal, a failed open here may be transient
+      // (EMFILE/ENOSPC); keep retrying on the next flush instead of disabling
+      // streaming for the rest of the run.
       debugLogger.warn(
         `Failed to append streaming transcript ${streamPath}:`,
         error,
@@ -1088,13 +1392,8 @@ export function attachJsonlTranscriptWriter(
       }
       streamFd = null;
     }
-    try {
-      fs.rmSync(streamPath, { force: true });
-    } catch (error) {
-      debugLogger.warn(
-        `Failed to remove streaming transcript ${streamPath}:`,
-        error,
-      );
+    if (openedStream) {
+      removeSafeStaleStreamFile(streamPath);
     }
   };
 
