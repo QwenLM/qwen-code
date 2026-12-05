@@ -41,6 +41,9 @@ import { AskUserQuestionDialog } from './AskUserQuestionDialog.js';
 // a "... N more lines" footer past this cap.
 const COMPACT_BODY_MAX_LINES = 5;
 
+// The blank row and the header the "URLs to fetch:" block spends on itself.
+const URL_BLOCK_CHROME_ROWS = 2;
+
 export interface ToolConfirmationMessageProps {
   confirmationDetails: ToolCallConfirmationDetails;
   config: Config;
@@ -225,20 +228,13 @@ export const ToolConfirmationMessage: React.FC<
     const HEIGHT_OPTIONS = compactMode
       ? 2 + (offersSwitchToDefault ? 1 : 0) + (hidesAlwaysAllow ? 0 : 1)
       : options.length + (offersSwitchToDefault ? 1 : 0);
-    const AUTO_MODE_FALLBACK_HEIGHT = autoModeFallback
-      ? wrapAnsi(`⚠ ${autoModeFallback.message}`, warningContentWidth, {
-          trim: false,
-          hard: true,
-        }).split('\n').length + 1
-      : 0;
-
     const surroundingElementsHeight =
       PADDING_OUTER_Y +
       MARGIN_BODY_BOTTOM +
       HEIGHT_QUESTION +
       MARGIN_QUESTION_BOTTOM +
       HEIGHT_OPTIONS +
-      AUTO_MODE_FALLBACK_HEIGHT;
+      autoModeFallbackHeight;
     return Math.max(availableTerminalHeight - surroundingElementsHeight, 1);
   }
 
@@ -248,6 +244,23 @@ export const ToolConfirmationMessage: React.FC<
     contentWidth - 3 - (compactMode ? 0 : 2),
     1,
   );
+
+  // The banner is chrome, so every body budget subtracts it. Measuring it here
+  // once keeps that subtraction from drifting from what actually gets drawn.
+  const autoModeFallbackHeight = autoModeFallback
+    ? wrapAnsi(`⚠ ${autoModeFallback.message}`, warningContentWidth, {
+        trim: false,
+        hard: true,
+      }).split('\n').length + 1
+    : 0;
+
+  function compactClamp(height: number | undefined) {
+    // An undefined grant means full-detail mode: clamping it would hide rows no
+    // shortcut can bring back.
+    return compactMode && height !== undefined
+      ? Math.min(height, COMPACT_BODY_MAX_LINES)
+      : height;
+  }
 
   function warningsHeight(warnings: string[]): number {
     if (warnings.length === 0) return 0;
@@ -614,36 +627,87 @@ export const ToolConfirmationMessage: React.FC<
       key: 'No, suggest changes (esc)',
     });
 
+    // The hosts about to be authorized outrank the prose that only describes
+    // the request, so the URL block keeps its rows and the prose takes the
+    // remainder. The list is sliced by hand — cut between whole URLs, and
+    // counted — because MaxSizedBox's row walker skips non-<Text> rows.
+    const grantedBodyHeight = compactClamp(availableBodyContentHeight());
+    const urlEntries = displayUrls && infoProps.urls ? infoProps.urls : [];
+    const entryRows =
+      grantedBodyHeight === undefined
+        ? undefined
+        : Math.max(grantedBodyHeight - URL_BLOCK_CHROME_ROWS, 0);
+    // The counted footer costs a row, and it is only worth paying for when a
+    // host is named beside it. The block never surrenders every host: one
+    // address on screen beats none on screen and a count of what is missing.
+    const shownUrlCount =
+      entryRows === undefined || entryRows >= urlEntries.length
+        ? urlEntries.length
+        : Math.max(entryRows - 1, 1);
+    const hiddenUrlCount = urlEntries.length - shownUrlCount;
+    const countHiddenUrls =
+      hiddenUrlCount > 0 && entryRows !== undefined && entryRows >= 2;
+    const urlRows =
+      shownUrlCount === 0
+        ? 0
+        : shownUrlCount + URL_BLOCK_CHROME_ROWS + (countHiddenUrls ? 1 : 0);
+    const proseHeight =
+      grantedBodyHeight === undefined
+        ? undefined
+        : Math.max(grantedBodyHeight - urlRows, 0);
+    // MaxSizedBox keeps a row for its own hidden-lines footer, so a prose
+    // budget below that floor cannot hold the prose and announce losing it.
+    const proseCut =
+      infoProps.renderPromptAsPlainText &&
+      proseHeight !== undefined &&
+      proseHeight < MINIMUM_MAX_HEIGHT;
+    // A row still spare announces the cut; with none spare, only the reveal
+    // hint can say anything was lost.
+    const proseAnnounced =
+      proseCut && proseHeight !== undefined && proseHeight > 0;
+
     bodyContent = (
       <Box flexDirection="column" paddingX={1} marginLeft={1}>
         {infoProps.renderPromptAsPlainText ? (
-          <MaxSizedBox
-            maxHeight={availableBodyContentHeight()}
-            maxWidth={warningContentWidth}
-            overflowDirection="bottom"
-          >
-            {infoProps.prompt.split('\n').map((line, index) => (
-              <Box key={index}>
-                <Text color={theme.text.link} wrap="wrap">
-                  {line}
-                </Text>
-              </Box>
-            ))}
-          </MaxSizedBox>
+          proseAnnounced ? (
+            <Text color={theme.text.link} wrap="truncate">
+              ... prompt hidden ...
+            </Text>
+          ) : proseCut ? null : (
+            <MaxSizedBox
+              maxHeight={proseHeight}
+              maxWidth={warningContentWidth}
+              overflowDirection="bottom"
+            >
+              {infoProps.prompt.split('\n').map((line, index) => (
+                <Box key={index}>
+                  <Text color={theme.text.link} wrap="wrap">
+                    {line}
+                  </Text>
+                </Box>
+              ))}
+            </MaxSizedBox>
+          )
         ) : (
           <Text color={theme.text.link}>
             <RenderInline text={infoProps.prompt} textColor={theme.text.link} />
           </Text>
         )}
-        {displayUrls && infoProps.urls && infoProps.urls.length > 0 && (
-          <Box flexDirection="column" marginTop={1}>
+        {shownUrlCount > 0 && (
+          <Box flexDirection="column" marginTop={1} flexShrink={0}>
             <Text color={theme.text.primary}>{t('URLs to fetch:')}</Text>
-            {infoProps.urls.map((url) => (
+            {urlEntries.slice(0, shownUrlCount).map((url) => (
               <Text key={url}>
                 {' '}
                 - <RenderInline text={url} />
               </Text>
             ))}
+            {countHiddenUrls && (
+              <Text color={theme.text.secondary}>
+                ... {hiddenUrlCount} more URL{hiddenUrlCount === 1 ? '' : 's'}{' '}
+                hidden ...
+              </Text>
+            )}
           </Box>
         )}
       </Box>

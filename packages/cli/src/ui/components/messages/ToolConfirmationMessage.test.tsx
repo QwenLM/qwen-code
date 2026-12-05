@@ -1451,6 +1451,203 @@ describe('ToolConfirmationMessage', () => {
     });
   });
 
+  // A body taller than the dialog's height budget pushes the question line and
+  // the option list out of the viewport, so the user decides blind.
+  describe('keeps the question and options inside the height budget', () => {
+    const longPrompt = Array.from(
+      { length: 40 },
+      (_, i) => `finding ${i + 1}`,
+    ).join('\n\n');
+
+    it('shows the fetched hosts and counts the ones that did not fit', () => {
+      const availableTerminalHeight = 12;
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: Array.from({ length: 30 }, (_, i) => `https://e.com/${i}`),
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={availableTerminalHeight}
+          contentWidth={50}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame.split(EOL).length).toBeLessThanOrEqual(
+        availableTerminalHeight,
+      );
+      expect(frame).toContain('URLs to fetch:');
+      expect(frame).toContain('https://e.com/0');
+      expect(frame).toContain('https://e.com/1');
+      expect(frame).not.toContain('https://e.com/2');
+      expect(frame).toContain('... 28 more URLs hidden ...');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('No, suggest changes (esc)');
+    });
+
+    it('names one host when the budget holds the block and nothing else', () => {
+      // One row of room for the entries: paying for the counted footer would
+      // buy zero hosts, so the header and one host win and the count is the
+      // thing given up.
+      const availableTerminalHeight = 10;
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: Array.from({ length: 30 }, (_, i) => `https://e.com/${i}`),
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={availableTerminalHeight}
+          contentWidth={50}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame.split(EOL).length).toBeLessThanOrEqual(
+        availableTerminalHeight,
+      );
+      expect(frame).toContain('URLs to fetch:');
+      expect(frame).toContain('https://e.com/0');
+      expect(frame).not.toContain('https://e.com/1');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('No, suggest changes (esc)');
+    });
+
+    it('names a host when the grant cannot hold the block at all', () => {
+      // The grant here is one row: the block cannot fit beside it, and the
+      // hosts outrank the prose that only describes them, so the block is
+      // drawn anyway and the transcript region's own crop absorbs the row it
+      // costs. No height assertion: this is the one case where the body
+      // deliberately runs past the grant rather than dropping the hosts.
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: Array.from({ length: 30 }, (_, i) => `https://e.com/${i}`),
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={8}
+          contentWidth={50}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('URLs to fetch:');
+      expect(frame).toContain('https://e.com/0');
+      expect(frame).not.toContain('https://e.com/1');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('No, suggest changes (esc)');
+    });
+
+    it('announces a prompt dropped for the hosts it describes', () => {
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: ['https://e.com/a', 'https://e.com/b'],
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={12}
+          contentWidth={50}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('... prompt hidden ...');
+      expect(frame).toContain('https://e.com/a');
+      expect(frame).toContain('https://e.com/b');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('Yes, allow once');
+    });
+
+    it('caps the body of a compact confirmation', () => {
+      // 40 rows, not 8: at 8 the terminal itself is the tighter bound, so the
+      // frame fits with or without the compact ceiling. Plain text because the
+      // ceiling only bounds a body this component measures row by row.
+      const availableTerminalHeight = 40;
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={availableTerminalHeight}
+          contentWidth={50}
+          compactMode={true}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('finding 1');
+      expect(frame).not.toContain('finding 12');
+      expect(frame.split(EOL).length).toBeLessThanOrEqual(
+        availableTerminalHeight,
+      );
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('Yes, allow once');
+    });
+
+    it('keeps a fallback banner from eating the command it warns about', () => {
+      const availableTerminalHeight = 12;
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'exec',
+            title: 'Confirm Execution',
+            command: ['line-1', 'line-2', 'line-3', 'line-4'].join('\n'),
+            rootCommand: 'line-1',
+            hideAlwaysAllow: true,
+            autoModeFallback: {
+              reason: 'classifier_unavailable',
+              message: 'Auto Mode is unavailable.',
+            },
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={availableTerminalHeight}
+          contentWidth={80}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame.split(EOL).length).toBeLessThanOrEqual(
+        availableTerminalHeight,
+      );
+      expect(frame).toContain('Auto Mode is unavailable.');
+      expect(frame).toContain('line-1');
+      expect(frame).toContain(
+        'Switch to Default Mode and allow once (recommended)',
+      );
+      expect(frame).toContain('No, suggest changes (esc)');
+    });
+  });
+
   it.each([true, false])(
     'handles a right-click and keys in one stdin chunk (menu items: %s)',
     async (hasItems) => {
