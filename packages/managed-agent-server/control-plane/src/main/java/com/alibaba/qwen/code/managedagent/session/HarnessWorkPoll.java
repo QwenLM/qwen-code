@@ -38,6 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Work pull: hands released or never-placed Sessions to the Harness poller that claims them, and delivers its
@@ -61,7 +62,7 @@ public class HarnessWorkPoll {
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
-            "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced");
+            "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced", "tenant_guard_contended");
     private static final Logger LOG = LoggerFactory.getLogger(HarnessWorkPoll.class);
 
     private final HarnessPlacementStore placements;
@@ -75,6 +76,10 @@ public class HarnessWorkPoll {
     // Processes whose check was skipped while another ran; that one checks the current waiter again when it ends.
     private final Set<ProcessKey> missed = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakePending = new AtomicBoolean();
+    // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
+    private final ReentrantLock claiming = new ReentrantLock();
+    // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
+    private final AtomicBoolean claimsSkipped = new AtomicBoolean();
     private DemandMark demand;
     private volatile PackagePreparationLinks links;
     private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
@@ -86,18 +91,29 @@ public class HarnessWorkPoll {
     /**
      * {@code capabilities} is the poller's own capabilities document.
      * {@code preparationSlots}: how many package preparations it can take now.
+     * {@code startedClaims}: its claims whose load it has started; null from a Harness that sends none.
      */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
-            int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
+            int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+            List<StartedClaim> startedClaims) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null);
         }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, null);
+        }
+    }
+
+    public record StartedClaim(String tenantId, String sessionId, long placementEpoch) {
     }
 
     /**
@@ -108,7 +124,10 @@ public class HarnessWorkPoll {
             Map<String, Object> load) {
     }
 
-    /** {@code answer}: whether the offers answer a poll at once; a placement-only re-offer alone does not. */
+    /**
+     * {@code answer}: whether the offers answer a poll at once; a placement-only re-offer alone does not, nor one
+     * whose load the poller has started.
+     */
     private record Offers(List<ClaimOffer> claims, boolean answer) {
         static final Offers NONE = new Offers(List.of(), false);
     }
@@ -220,6 +239,7 @@ public class HarnessWorkPoll {
                         && poll.features() != null && poll.features().containsAll(REQUIRED_FEATURES)
                         && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS
                         && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS
+                        && (poll.startedClaims() == null || poll.startedClaims().size() <= MAX_SLOTS)
                         && capabilities != null && capabilities.length <= MAX_CAPABILITIES_BYTES);
         return capabilities;
     }
@@ -363,7 +383,8 @@ public class HarnessWorkPoll {
                 Map<String, Object> load = load(claim.placement());
                 if (load != null) {
                     offers.add(offer(claim, load));
-                    answer = true;
+                    // A claim whose load the poller started leaves with the next reply sent for another reason.
+                    answer |= !started(poll, claim.placement());
                 }
             }
         }
@@ -371,14 +392,29 @@ public class HarnessWorkPoll {
         if (!acceptsNew || remaining <= 0) {
             return new Offers(offers, answer);
         }
-        for (Candidate candidate : placements.findClaimCandidates(MAX_SLOTS)) {
-            if (offers.size() >= poll.freeSlots()) {
-                break;
+        // Re-offers and requests still leave while another poll claims.
+        if (!claiming.tryLock()) {
+            claimsSkipped.set(true);
+            // The claimer may have ended without seeing the flag; then this poll claims itself.
+            if (!claiming.tryLock()) {
+                return new Offers(offers, answer);
             }
-            ClaimOffer offer = claim(poll, candidate);
-            if (offer != null) {
-                offers.add(offer);
-                answer = true;
+        }
+        try {
+            for (Candidate candidate : placements.findClaimCandidates(MAX_SLOTS)) {
+                if (offers.size() >= poll.freeSlots()) {
+                    break;
+                }
+                ClaimOffer offer = claim(poll, candidate);
+                if (offer != null) {
+                    offers.add(offer);
+                    answer = true;
+                }
+            }
+        } finally {
+            claiming.unlock();
+            if (claimsSkipped.getAndSet(false)) {
+                wake();
             }
         }
         return new Offers(offers, answer);
@@ -387,10 +423,13 @@ public class HarnessWorkPoll {
     /** Claims one candidate, or null when it is skipped. A candidate the claimer does not load is claimed with no load. */
     private ClaimOffer claim(Poll poll, Candidate candidate) {
         Placement current = candidate.placement();
-        // The load is built for the placement the claim will create, so a Session that cannot
-        // be loaded is never claimed; the takeover always advances the epoch by one.
+        // Preflight eligibility and any load before reserving. A same-boot lifecycle claim
+        // can retain the previous epoch, and lifecycle claims carry no poll-driven load.
         Placement next = new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
                 poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
+        if (!serves(next, candidate)) {
+            return null;
+        }
         Map<String, Object> load = candidate.loads() ? load(next) : null;
         if (candidate.loads() && load == null) {
             return null;
@@ -433,7 +472,8 @@ public class HarnessWorkPoll {
 
     /** Whether this poller takes package preparations now. */
     private boolean preparing(Poll poll) {
-        return links != null && poll.preparationSlots() > 0 && poll.features().contains(PackagePreparationLinks.FEATURE);
+        return links != null && poll.preparationSlots() > 0 && poll.features().contains(PackagePreparationLinks.FEATURE)
+                && harness.acceptsPackagePreparation(poll.instanceId(), poll.bootId());
     }
 
     /** A poll that ended while this attempt ran never carried its requests, so the next poll gets them. */
@@ -484,6 +524,16 @@ public class HarnessWorkPoll {
                 ? settings.getSessionStore().getWorkspaceId() : placement.workspaceId();
     }
 
+    private boolean serves(Placement placement, Candidate candidate) {
+        try {
+            return harness.servesClaim(placement, candidate.lifecycle());
+        } catch (RuntimeException failure) {
+            LOG.warn("work poll could not check a claim tenant={} session={} failure={}",
+                    placement.tenantId(), placement.sessionId(), failure.getMessage(), failure);
+            return false;
+        }
+    }
+
     private Map<String, Object> load(Placement placement) {
         try {
             return harness.claimLoad(placement.tenantId(), placement.sessionId(), placement);
@@ -492,6 +542,11 @@ public class HarnessWorkPoll {
                     placement.tenantId(), placement.sessionId(), failure.getMessage(), failure);
             return null;
         }
+    }
+
+    private static boolean started(Poll poll, Placement placement) {
+        return poll.startedClaims() != null && poll.startedClaims().contains(
+                new StartedClaim(placement.tenantId(), placement.sessionId(), placement.epoch()));
     }
 
     private static ClaimOffer offer(Claim claim, Map<String, Object> load) {

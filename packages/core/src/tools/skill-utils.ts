@@ -77,7 +77,17 @@ export function skillModelInvocationBlock(
  * Shared between SkillToolInvocation (runtime) and /context (estimation)
  * so that token estimates stay in sync with actual usage.
  */
-export function buildSkillLlmContent(baseDir: string, body: string): string {
+export function buildSkillLlmContent(
+  baseDir: string,
+  body: string,
+  skill?: Pick<SkillConfig, 'name' | 'level'>,
+  config?: Pick<Config, 'getUserSettingsPath'> | null,
+): string {
+  if (config && skill?.level === 'bundled' && skill.name === 'qc-helper') {
+    body = body.replace('{{userSettingsPath}}', () =>
+      JSON.stringify(config.getUserSettingsPath()),
+    );
+  }
   return `Base directory for this skill: ${baseDir}\nImportant: ALWAYS resolve absolute paths from this base directory when working with skills.\n\n${body}\n`;
 }
 
@@ -475,6 +485,12 @@ export class ReviewWorkflowActivationError extends Error {
   }
 }
 
+export class AutofixPrActivationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Applies every side effect a skill declares — `allowedTools` session allow
  * rules and frontmatter `hooks:` — behind the single folder-trust gate.
@@ -488,7 +504,8 @@ export class ReviewWorkflowActivationError extends Error {
  *
  * The registrations dedup, so calling this repeatedly for the same
  * skill is safe — and necessary, since folder trust can be granted mid-session.
- * Await review workflow registration before returning the skill to the model.
+ * Await review workflow and autofix_pr tool registration before returning the
+ * skill to the model.
  */
 export async function applySkillSideEffects(
   config:
@@ -497,6 +514,7 @@ export async function applySkillSideEffects(
           Config,
           | 'isExplicitlyTrustedFolder'
           | 'enableReviewWorkflow'
+          | 'enableAutofixPrTool'
           | 'isWorkspaceAgentSession'
         >)
     | null
@@ -508,8 +526,8 @@ export async function applySkillSideEffects(
   }
   // A workspace agent runs inside a read-only capability boundary. The skill's
   // body still reaches the model, but its hooks spawn commands (PreToolUse
-  // fires before the invocation guard), and its grants and workflow
-  // registration have no place there.
+  // fires before the invocation guard), and its grants and tool registrations
+  // have no place there.
   if (config.isWorkspaceAgentSession?.()) {
     if (skill.allowedTools?.length || skill.hooks) {
       debugLogger.warn(
@@ -543,6 +561,13 @@ export async function applySkillSideEffects(
       await config.enableReviewWorkflow();
     } catch (error) {
       throw new ReviewWorkflowActivationError(error);
+    }
+  }
+  if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+    try {
+      await config.enableAutofixPrTool();
+    } catch (error) {
+      throw new AutofixPrActivationError(error);
     }
   }
 }

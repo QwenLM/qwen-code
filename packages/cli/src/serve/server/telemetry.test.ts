@@ -86,7 +86,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     );
   });
 
-  it('calls recordRequest with (durationMs, statusCode) once the response finishes on a matched route', () => {
+  it('calls recordRequest with (durationMs, statusCode, route) once the response finishes on a matched route', () => {
     const recordRequest = vi.fn();
     const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
     const res = mockRes(200);
@@ -99,7 +99,11 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
 
     res.emit('finish');
     expect(recordRequest).toHaveBeenCalledTimes(1);
-    expect(recordRequest).toHaveBeenCalledWith(expect.any(Number), 200);
+    expect(recordRequest).toHaveBeenCalledWith(
+      expect.any(Number),
+      200,
+      'GET /session/:id/artifacts',
+    );
   });
 
   it('records the real status code (not just 200) on error responses', () => {
@@ -112,7 +116,31 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       vi.fn() as unknown as NextFunction,
     );
     res.emit('finish');
-    expect(recordRequest).toHaveBeenCalledWith(expect.any(Number), 503);
+    expect(recordRequest).toHaveBeenCalledWith(
+      expect.any(Number),
+      503,
+      'POST /session/:id/prompt',
+    );
+  });
+
+  it('collapses primary and workspace-qualified autofix-pr watches routes to one label', () => {
+    expect(
+      resolveDaemonTelemetryRoute(mockReq('GET', '/autofix-pr/watches')),
+    ).toEqual({ route: 'GET /workspaces/:workspace/autofix-pr/watches' });
+    expect(
+      resolveDaemonTelemetryRoute(
+        mockReq('GET', '/workspaces/ws-123/autofix-pr/watches'),
+      ),
+    ).toEqual({ route: 'GET /workspaces/:workspace/autofix-pr/watches' });
+    for (const path of [
+      '/autofix-pr/watches',
+      '/autofix-pr/watches/',
+      '/AUTOFIX-PR/WATCHES',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/watches',
+      });
+    }
   });
 
   it('includes deferred runtime wait in the request span', () => {
@@ -837,6 +865,30 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     expect(recordRequest).not.toHaveBeenCalled();
   });
 
+  it('records bounded request-scoped GET text/event-stream routes such as artifact-library in recordRequest and OTel (R3-3)', () => {
+    const recordRequest = vi.fn();
+    const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
+    const res = mockRes(200);
+    (res as unknown as { getHeader: (name: string) => string }).getHeader = (
+      name: string,
+    ) => (name.toLowerCase() === 'content-type' ? 'text/event-stream' : '');
+
+    mw(
+      mockReq('GET', '/workspaces/ws-1/artifact-library'),
+      res,
+      vi.fn() as unknown as NextFunction,
+    );
+    res.emit('finish');
+
+    expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
+    expect(coreMocks.recordDaemonHttpRequest).toHaveBeenCalledTimes(1);
+    expect(recordRequest).toHaveBeenCalledWith(
+      expect.any(Number),
+      200,
+      'GET /workspaces/:workspace/artifact-library',
+    );
+  });
+
   it('records request-scoped generation SSE duration as ordinary HTTP latency', () => {
     const recordRequest = vi.fn();
     const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
@@ -856,7 +908,11 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       200,
       undefined,
     );
-    expect(recordRequest).toHaveBeenCalledWith(expect.any(Number), 200);
+    expect(recordRequest).toHaveBeenCalledWith(
+      expect.any(Number),
+      200,
+      'POST /session/:id/generate',
+    );
   });
 
   it('counts a 200 SSE request that closes before response headers are sent', () => {
@@ -878,7 +934,11 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       200,
       undefined,
     );
-    expect(recordRequest).toHaveBeenCalledWith(expect.any(Number), 200);
+    expect(recordRequest).toHaveBeenCalledWith(
+      expect.any(Number),
+      200,
+      'GET /session/:id/events',
+    );
   });
 
   it.each([400, 404, 429, 500])(
@@ -904,6 +964,7 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       expect(recordRequest).toHaveBeenCalledWith(
         expect.any(Number),
         statusCode,
+        'GET /session/:id/events',
       );
     },
   );
@@ -1082,7 +1143,11 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       );
       res.emit('finish');
 
-      expect(recordRequest).toHaveBeenCalledWith(expect.any(Number), 200);
+      expect(recordRequest).toHaveBeenCalledWith(
+        expect.any(Number),
+        200,
+        'POST /sessions/catalog',
+      );
       expect(coreMocks.recordDaemonHttpRequest).toHaveBeenCalledWith(
         expect.any(Number),
         'POST /sessions/catalog',

@@ -25,6 +25,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1498,7 +1499,9 @@ export const ZH: Messages = {
   'askUser.askDetails': '问细节',
   'askUser.askDetailsHint': '打开侧边任务，在作答前解释这个问题',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 
@@ -1510,6 +1513,7 @@ export const ZH: Messages = {
   'chat.promptNotConfirmed': '提示词未确认',
   'chat.promptNotAdmitted': '提示词未被接受',
   'chat.failedToSend': '发送消息失败',
+  'chat.followupSuggestions': '你还可以继续问',
   'chat.approvalNotAccepted': '审批未被接受',
   'chat.acknowledgeUnknown': '我已检查会话',
   'chat.stopNotConfirmed': '停止请求未确认',
@@ -2866,6 +2870,19 @@ export const ZH: Messages = {
   'sidebar.selectSessions': '多选对话',
   'sidebar.exitSelection': '退出多选',
   'sidebar.selectedSessions': (v) => `已选择 ${v?.count ?? 0} 个对话`,
+  'sidebar.selectAll': '全选',
+  'sidebar.deselectAll': '全不选',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `全选 ${v?.name ?? ''} 中当前可见的对话`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `取消全选 ${v?.name ?? ''} 中当前可见的对话`,
+  'sidebar.bulkDeleteConfirmTitle': (v) => `删除 ${v?.count ?? 0} 个对话？`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
   'sidebar.sessionGroup': '分组',
   'sidebar.moveToWorkspace': '移动到 workspace…',
@@ -3173,7 +3190,6 @@ export const ZH: Messages = {
   'skilldesc.extensionCreator': '创建、测试和定制 Qwen Code 扩展',
   'skilldesc.goalDraft': '将模糊意图改写为可验证的 /goal 目标',
   'skilldesc.loop': '按计划或自定节奏循环运行提示词',
-  'skilldesc.newApp': '从零构建新应用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相关问题',
   'skilldesc.review': '审查代码变更的正确性、安全、质量与性能',
   'skilldesc.simplify': '清理近期代码变更（复用与精简）',
@@ -5351,4 +5367,5 @@ export const ZH: Messages = {
   ...TRAJECTORY_FILTER_MESSAGES_ZH,
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
+  ...PR_ATTENTION_MESSAGES_ZH,
 };

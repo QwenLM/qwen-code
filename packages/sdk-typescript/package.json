@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/sdk",
-  "version": "0.1.43",
+  "version": "0.1.45",
   "description": "TypeScript SDK for programmatic access to qwen-code CLI",
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
@@ -54,8 +54,8 @@
     "test:ci": "npm run typecheck:public-surface && vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "lint": "eslint src test",
-    "lint:fix": "eslint src test --fix",
+    "lint": "oxlint src test && eslint src test",
+    "lint:fix": "oxlint --fix src test && eslint src test --fix",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test-fence.json",
     "typecheck:public-surface": "tsc --noEmit -p tsconfig.public-surface.json",
     "clean": "rm -rf dist",

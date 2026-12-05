@@ -220,7 +220,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'auth_provider_install', 'workspace_memory',
  'workspace_agents', 'workspace_agent_generate', 'workspace_env',
  'workspace_preflight', 'session_context', 'session_context_usage',
- 'session_supported_commands', 'session_tasks', 'scheduled_task_owner_selection', 'scheduled_task_gate', 'autofix_pr_watches', 'session_monitor_tool_correlation', 'session_stats',
+ 'session_supported_commands', 'session_tasks', 'scheduled_task_owner_selection', 'scheduled_task_gate', 'autofix_pr_watches', 'autofix_pr_watches_batch', 'session_monitor_tool_correlation', 'session_stats',
  'session_lsp', 'session_resources', 'session_status',
  'session_close', 'session_metadata', 'session_organization',
  'session_archive', 'mcp_guardrails',
@@ -335,7 +335,7 @@ The optional top-level `/capabilities` field `sessionLiveStatePollIntervalMs` ad
 
 `session_organization` advertises custom session groups and pinning. It adds `GET/POST/PATCH/DELETE /workspace/:id/session-groups`, `PATCH /session/:id/organization`, and the opt-in organized list view `GET /workspace/:id/sessions?view=organized`. When both `session_organization` and `workspace_qualified_rest_core` are advertised, the workspace-qualified organization mutation `PATCH /workspaces/:workspace/session/:id/organization` is also available. The legacy mutation remains primary-workspace-only. Older daemons return `404` for the mutation/group routes and ignore the organized view contract, so WebShell/SDK clients must pre-flight these tags before showing the matching grouping or pinning UI.
 
-`session_archive` advertises the v1 directory-state archive API: `POST /sessions/archive`, `POST /sessions/unarchive`, and `GET /workspace/:id/sessions?archiveState=active|archived`. Archived sessions cannot be loaded or resumed until they are unarchived. `session_archive_idle_guard` advertises the additive `requireIdle` archive option: the owning runtime checks that active work is confirmed idle immediately before it begins the close, and leaves the active transcript in place otherwise. `session_storage_conflict_repair` advertises the additive `resolveConflicts` request option and `resolvedConflicts` response bucket described below.
+`session_archive` advertises the v1 directory-state archive API: `POST /sessions/archive`, `POST /sessions/unarchive`, and `GET /workspace/:id/sessions?archiveState=active|archived`. Archived sessions cannot be loaded or resumed until they are unarchived. `session_archive_idle_guard` advertises the additive `requireIdle` archive option: the owning runtime checks that active work is confirmed idle immediately before it begins the close, and leaves the active transcript in place otherwise. `session_delete_idle_guard` advertises the matching `requireIdle` option on `POST /sessions/delete`, `POST /workspaces/:workspace/sessions/delete`, and `_qwen/sessions/delete`: when `requireIdle: true` is passed, the owning runtime refuses to close or delete any live session whose active work is not confirmed idle. `session_storage_conflict_repair` advertises the additive `resolveConflicts` request option and `resolvedConflicts` response bucket described below.
 
 `workspace_qualified_rest_core` advertises plural core REST routes under `/workspaces/:workspace/...`. The selector resolves as exact workspace id first, then as a URL-encoded absolute cwd after canonicalization. Newer single-workspace daemons include the primary runtime in `workspaces[]` even when `multi_workspace_sessions` is absent, allowing clients to discover the id required by workspace-qualified routes; clients should fall back to `capabilities.workspaceCwd` for older daemons that omit the array. Trust status and trust request routes are available for registered untrusted workspaces; the qualified hooks status read (`GET /workspaces/:workspace/hooks`) is also served for registered untrusted workspaces because it reports the pending project-hooks trust decision, matching the qualified approve mutation; file read routes follow the existing filesystem read policy. Registered untrusted secondary workspaces also expose persisted-only session and session-group catalogs: these reads do not attach to a session, start ACP, or merge live bridge state. File writes, catalog mutations, and other plural core routes require a trusted workspace unless a separate capability documents a narrower policy: `workspace_persisted_transcript` (read-only), or the trust grant mutation, which is accepted for a registered untrusted workspace whether or not `workspace_trust_grant` is advertised — that tag reports only whether trust hot-reload is wired, so a recorded decision can reach the running runtime without a daemon restart; it never reports whether the route is served. An untrusted primary continues to receive `403 { code: "untrusted_workspace" }` from the plural catalog and transcript routes; legacy singular primary routes keep their existing compatibility behavior. This tag covers the core file, status, settings, permissions, trust, lifecycle, MCP control, tool and skill toggles, memory, workspace agent CRUD, and session storage surfaces. It does not cover auth, voice, extensions, ACP/WebSocket transport, channel-worker routing, or workspace-qualified session export; pre-flight `workspace_session_export` or `workspace_archived_session_export` separately. Workspace trust is not an ACL: a client holding the daemon token can read every registered workspace surface allowed by this policy.
 
@@ -651,6 +651,23 @@ of the `/autofix-pr` design) but `thisSession`, `worktreePath`, `pushTarget`,
 which may be no session of this daemon. Stopping a watch is the skill's
 (`/autofix-pr stop <n>` in the session that owns it); these routes change
 nothing.
+
+`autofix_pr_watches_batch` advertises `POST /autofix-pr/watches` (selected-runtime
+batch ownership, charged to the `read` rate-limit tier). Request body:
+`{ workspaces: string[] }` with 1–100 explicit workspace selectors (each bounded
+by the shared workspace-selector length cap). The daemon validates registration
+(`404 workspace_not_found`, never falling back to the primary workspace),
+runtime currency (`503 workspace_runtime_unavailable`), and trust
+(`403 untrusted_workspace`) independently per member, groups trusted workspaces
+sharing the same git clone via spawn-free async `.git`/`commondir` resolution,
+runs `git worktree list` and the clone scan once per group after verifying each
+member lies inside the representative's reported worktrees (falling back
+individually on any mismatch), and responds `200` with `Cache-Control: no-store`
+and `{ v: 1, clones: Record<string, AutofixPrWatchesView>, workspaces: Array<...> }`
+where `clones` omits any clone whose grouped members all closed mid-flight.
+Clients pre-flight `autofix_pr_watches_batch` once before batching polls and
+retain the single-workspace `GET` routes for single-workspace daemons and older
+daemons.
 
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
@@ -990,7 +1007,8 @@ Response shape:
           "artifactLibrary": 0,
           "hostedEvents": 0,
           "acpSse": 0,
-          "acpWs": 0
+          "acpWs": 0,
+          "daemonLink": 0
         },
         "byListener": {
           "primary": 0,
@@ -4044,8 +4062,10 @@ Hard-delete one or more persisted session JSONL files. The daemon first best-eff
 Request:
 
 ```json
-{ "sessionIds": ["<uuid>"] }
+{ "sessionIds": ["<uuid>"], "requireIdle": true }
 ```
+
+`requireIdle` is optional and defaults to `false`. Clients must pre-flight `session_delete_idle_guard` before sending it. With `requireIdle: true`, a live owner whose active-work state is active, unknown, or unsupported returns that session in `errors`; the daemon does not close it, delete its transcript or attachments, or clean its worktree. Two whole-request refusals occur before any per-session deletion runs: an active Live Voice session refuses the whole request with `409 live_session_active` on all three routes and must be excluded before batching; a batch whose ids are already in an archive transition when the request is admitted fails without deleting any session — returning `409 session_archiving` (`Retry-After: 5`) on the two REST delete routes (`POST /sessions/delete` and `POST /workspaces/:workspace/sessions/delete`), and a JSON-RPC error carrying `data.errorKind: "session_archiving"` (without `httpStatus` or `Retry-After`) on `_qwen/sessions/delete`. If an archive transition begins after that admission pre-check (for example, while a sibling session awaits worktree cleanup preclassification), that session is reported in the `200` response's `errors` array while earlier ids in the batch may already have been deleted — retry only the ids in `errors`, not the whole batch. A persisted session whose live child has already been reaped remains eligible for deletion.
 
 Response:
 

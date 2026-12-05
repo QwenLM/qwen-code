@@ -1389,6 +1389,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'chat.promptNotConfirmed': '提示詞未確認',
   'chat.promptNotAdmitted': '提示詞未被接受',
   'chat.failedToSend': '傳送訊息失敗',
+  'chat.followupSuggestions': '您還可以繼續問',
   'chat.approvalNotAccepted': '審批未被接受',
   'chat.acknowledgeUnknown': '我已檢查會話',
   'chat.stopNotConfirmed': '停止請求未確認',
@@ -2788,6 +2789,23 @@ export const ZH_TW: Record<string, MessageValue> = {
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
+  'sidebar.sessionPrConflict': '存在衝突',
+  'sidebar.sessionPrCiFailed': 'CI 失敗',
+  'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
+  'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
+  'sidebar.sessionPrApproved': '已核准',
+  'sidebar.sessionPrChangesRequested': '需要修改',
+  'sidebar.sessionPrReviewRequired': '待審核',
+  'sidebar.sessionPrNewComment': '有新留言',
+  'sidebar.sessionPrNewCommentAt': (v) => `有新留言 · ${v?.time ?? ''}`,
+  'sidebar.sessionPrNewCommentBy': (v) => `新留言（@${v?.author ?? ''}）`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `新留言（@${v?.author ?? ''} · ${v?.time ?? ''}）`,
+  'sidebar.sessionPrCommentsUnavailable': '留言狀態暫不可用',
+  'sidebar.sessionPrCommentsSyncedAt': (v) => `留言同步於 ${v?.time ?? ''}`,
+  'sidebar.sessionPrRemoteUpdate': '遠端有新提交',
+  'sidebar.sessionPrRemoteUpdateSha': (v) => `遠端提交 ${v?.sha ?? ''}`,
+  'sidebar.sessionPrUpdatedAt': (v) => `同步於 ${v?.time ?? ''}`,
   'sidebar.sessionIssue': (v) => `議題 #${v?.number ?? ''}`,
   'sidebar.sessionIssueStateCompleted': '已完成',
   'sidebar.sessionIssueStateNotPlanned': '未計劃',
@@ -2798,6 +2816,19 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.selectSessions': '多選對話',
   'sidebar.exitSelection': '退出多選',
   'sidebar.selectedSessions': (v) => `已選擇 ${v?.count ?? 0} 個對話`,
+  'sidebar.selectAll': '全選',
+  'sidebar.deselectAll': '全不選',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `全選 ${v?.name ?? ''} 中目前可見的對話`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `取消全選 ${v?.name ?? ''} 中目前可見的對話`,
+  'sidebar.bulkDeleteConfirmTitle': (v) => `刪除 ${v?.count ?? 0} 個對話？`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `已選擇的 ${v?.count ?? 0} 個對話及其聊天記錄將被永久刪除，此操作無法復原。`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    '包含目前開啟的對話，刪除後將關閉該對話。',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `另有 ${v?.count ?? 0} 個已選對話正在執行或無法刪除，將自動略過。`,
   'sidebar.unpin': '取消置頂',
   'sidebar.sessionGroup': '分組',
   'sidebar.moveToWorkspace': '移動到 workspace…',
@@ -3106,7 +3137,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'skilldesc.extensionCreator': '建立、測試和定製 Qwen Code 擴充',
   'skilldesc.goalDraft': '將模糊意圖改寫為可驗證的 /goal 目標',
   'skilldesc.loop': '按計劃或自定節奏迴圈執行提示詞',
-  'skilldesc.newApp': '從零構建新應用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相關問題',
   'skilldesc.review': '審查程式碼變更的正確性、安全、品質與效能',
   'skilldesc.simplify': '清理近期程式碼變更（複用與精簡）',
@@ -6259,6 +6289,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.enableFollowupSuggestions': '啟用後續建議',
   'settings.description.ui.enableFollowupSuggestions':
     '任務完成後顯示上下文相關的後續建議。按 Tab 或右方向鍵插入，按 Enter 接受並提交。',
+  'settings.label.ui.followupSuggestionCount': '後續建議條數',
+  'settings.description.ui.followupSuggestionCount':
+    '每次回答後產生的可點擊後續問題數量。1 保留輸入框內的一條建議；2-3 改為在輸入框上方顯示可點擊列表。',
   'settings.label.ui.compactMode': '緊湊模式',
   'settings.description.ui.compactMode':
     '已退役：緊湊檢視在 TUI 和 Web Shell 中都始終開啟。保留此鍵是為了讓既有設定檔案不再出現告警。',
@@ -6343,9 +6376,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.tools.listDirectory.enabled': '啟用 ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     '啟用內建 list_directory 工具。預設關閉；當它被顯式列入 coreTools 白名單（--core-tools / tools.core）時會自動啟用。',
-  'settings.label.tools.codeModeOnly': '僅程式碼模式（實驗性）',
-  'settings.description.tools.codeModeOnly':
-    '普通工具只透過隔離的 exec JavaScript 工具暴露給模型。直接控制類工具仍然可用。在 safe 和 bare 模式下忽略。',
+  'settings.label.tools.mode': '工具呼叫模式',
+  'settings.description.tools.mode':
+    '直接呼叫、在獨立沙箱執行程式碼，或在主工作階段保留 REPL 變數。安全和精簡模式直接呼叫。',
+  'settings.option.tools.mode.direct': '直接呼叫',
+  'settings.option.tools.mode.code_mode': '程式碼模式',
+  'settings.option.tools.mode.repl': '持久化 REPL',
   'settings.label.tools.todoWrite.enabled': '啟用 Todo Write',
   'settings.description.tools.todoWrite.enabled':
     '啟用內建 todo_write 工具及其系統提示詞引導。',
@@ -6403,7 +6439,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '讓會話執行在共享的 agent loop 上。未設定時，每個入口使用自己的預設值：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理執行在共享 loop 上，Hosted Harness 仍使用自己的 loop（在該入口上屬實驗性）。設為 `true` 時它們都執行在共享 loop 上（Hosted Harness 的模型輪執行在它上面，同時保留其 journal 化工具派發），設為 `false` 時它們都用各自的 loop，headless、ACP 會話、兩個 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `headless,acp=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
-    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，headless、Ink TUI 和子代理也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這四個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.modelAvailabilityTracking': '模型可用性台賬',
   'settings.description.experimental.modelAvailabilityTracking':
     '在會話內跨請求記住模型健康狀態（實驗性）。當某個 fallback 模型在容量錯誤（429/503/529）上耗盡重試後，模型 fallback 鏈在本輪剩餘請求中跳過它，並在下一輪重新探測一次；顯式重試也會重新探測被跳過的模型。primary 模型仍每個請求都會被嘗試。永久配額耗盡仍快速失敗，不視為瞬時容量跳過。關閉時 fallback 鏈行為與之前完全一致。',
