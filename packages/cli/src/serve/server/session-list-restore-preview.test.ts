@@ -22,6 +22,11 @@ import type {
 } from '../acp-session-bridge.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import {
+  archiveDaemonSessions,
+  SessionArchiveCoordinator,
+  unarchiveDaemonSessions,
+} from './session-archive.js';
+import {
   executeWorktreeCleanup,
   preclassifyWorktreeCleanup,
 } from './worktree-orphan-cleanup.js';
@@ -109,6 +114,63 @@ async function removedRecord(
 }
 
 describe('worktree restoration preview metadata', () => {
+  it.each([
+    ['default', {}],
+    ['organized', { view: 'organized' }],
+    ['metadata', { sortBy: 'lastUserPromptAt' }],
+  ] as const)(
+    'keeps the registered workspace through archive and unarchive in the %s catalog',
+    async (_catalog, options) => {
+      const owner = makeRetentionRepo(fs.realpathSync(root), 'secondary');
+      const record = await removedRecord(owner);
+      const coordinator = new SessionArchiveCoordinator();
+      const bridge = {
+        listWorkspaceSessions: () => [],
+        closeSession: async () => true,
+      } as unknown as AcpSessionBridge;
+      const list = (archiveState: 'active' | 'archived') =>
+        listWorkspaceSessionsForResponse(
+          bridge,
+          owner.repo,
+          { ...options, archiveState },
+          { runtimeBaseDir: owner.runtime.sessionRuntimeBaseDir },
+        );
+      expect(
+        JSON.parse(fs.readFileSync(record.transcriptPath, 'utf8')).cwd,
+      ).toBe(record.worktreePath);
+      const expectOwner = async (archiveState: 'active' | 'archived') => {
+        const result = await list(archiveState);
+        expect(result.sessions).toContainEqual(
+          expect.objectContaining({
+            sessionId: record.id,
+            workspaceCwd: owner.repo,
+            worktree: expect.objectContaining({
+              path: record.worktreePath,
+              canRestore: archiveState === 'active',
+            }),
+          }),
+        );
+      };
+
+      await expectOwner('active');
+      const archive = {
+        sessionIds: [record.id],
+        service: owner.service,
+        coordinator,
+      };
+      expect(await archiveDaemonSessions({ ...archive, bridge })).toMatchObject(
+        {
+          archived: [record.id],
+        },
+      );
+      await expectOwner('archived');
+      expect(await unarchiveDaemonSessions(archive)).toMatchObject({
+        unarchived: [record.id],
+      });
+      await expectOwner('active');
+    },
+  );
+
   it('surfaces an owned removed record even though its marker is absent', async () => {
     const target = makeRetentionRepo(root, 'primary');
     const record = await removedRecord(target);
@@ -590,7 +652,7 @@ describe('worktree restoration preview metadata', () => {
     const searchRow = searchResult.results.find(
       (r) => r.session.sessionId === record.id,
     );
-    expect(searchRow).toBeDefined();
+    expect(searchRow?.session.workspaceCwd).toBe(target.repo);
     expect(searchRow?.session.worktree?.canRestore).toBe(false);
   });
 
