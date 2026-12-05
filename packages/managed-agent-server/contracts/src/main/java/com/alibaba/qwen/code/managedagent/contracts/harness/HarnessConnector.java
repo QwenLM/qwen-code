@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -116,6 +117,13 @@ public interface HarnessConnector extends AutoCloseable {
     }
 
     /**
+     * Runs after this Java instance records the terminal event that the Harness with this boot pushed for the
+     * prompt, so this instance's client for that boot no longer treats the prompt as running.
+     */
+    public default void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+    }
+
+    /**
      * The boot of the live work poller that holds the Session, which is reached only through that poller's own
      * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
      * is unreachable either way, and its Session waits for a claim.
@@ -124,9 +132,9 @@ public interface HarnessConnector extends AutoCloseable {
         return null;
     }
 
-    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
-    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    /** Asks the lease's Harness to push events before the local monotonic deadline. */
+    public default void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         throw new UnsupportedOperationException("Hosted event push is unavailable");
     }
 
@@ -208,6 +216,12 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsSessionExtensions() { return false; }
 
+    public default boolean supportsSkillAllowedTools() { return false; }
+
+    public default boolean supportsMcpTrust() { return false; }
+
+    public default boolean supportsSubagentApprovalMode() { return false; }
+
     public default boolean supportsPackagePreparation() { return false; }
 
     public record PreparedPackage(Map<String, Object> descriptor, InputStream archive) implements AutoCloseable {
@@ -216,6 +230,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         throw new UnsupportedOperationException("Managed package preparation is unavailable");
+    }
+
+    public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return preparePackage(metadata, source);
     }
 
     public default Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {

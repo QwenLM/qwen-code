@@ -2244,6 +2244,28 @@ describe('DaemonStatusDialog', () => {
     expect(pollLagCard!.textContent).toContain('Paused');
     expect(pollLagCard!.textContent).toContain('Latest status detail');
     expect(pollLagCard!.textContent).not.toContain('Recent overload refusal');
+
+    // #19110 D1: the Overview `Load admission` row must be exercised in the
+    // poll arm too — the assertions above only covered the card, so the row's
+    // poll behaviour was unasserted.
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="overview"
+              tabRequestKey={4}
+              overloadHint="Host load ratio 2.50, event-loop p99 300 ms (cpu_load)."
+              overloadHintSource="poll"
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain('Load admission');
+    expect(container.textContent).toContain('Paused (');
+    expect(container.textContent).not.toContain('Healthy (');
+    expect(container.textContent).not.toContain('Recent overload refusal');
   });
 
   it('copies diagnostics over plain HTTP via execCommand fallback and warns without flashing on failure (R1-1)', async () => {
@@ -3540,5 +3562,179 @@ describe('DaemonStatusDialog', () => {
       'Daemon runtime is still starting.',
     );
     expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+  });
+
+  it('feeds the post-recovery slow-routes table from the arbitrated report (#19110 A1)', () => {
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.2,
+      eventLoopLagP99Ms: 10,
+      sampledAtMs: 1_000,
+    };
+    const route = (name: string, maxMs: number) => ({
+      route: name,
+      count: 3,
+      maxMs,
+      avgMs: Math.round(maxMs / 2),
+      slowCount: 3,
+      lastSeenAtMs: 1_000,
+    });
+    // The divergence needs the FULL report to be the fresher one: `report`
+    // resolves to the summary whenever it exists, while `overloadReport`
+    // arbitrates by timestamp. So the stale summary carries one hotspot and
+    // the newer full carries another; the badge already follows the full.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:30:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /fresh', 700)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /stale', 2400)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="metrics" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(container.textContent).toContain('GET /fresh');
+    expect(container.textContent).not.toContain('GET /stale');
+
+    // An empty arbitrated table clears it rather than restoring the stale row.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:40:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).not.toContain('GET /stale');
+    expect(container.textContent).not.toContain('GET /fresh');
+
+    // Third arm: the summary poll is the fresher source — the runtime steady
+    // state, since the summary polls every 5s while the full refreshes only on
+    // open/manual. `rollupReport` still points at the cached full here, so this
+    // arm goes red if the table reads it (or `fullReport ?? report`) instead of
+    // `overloadReport`. Keep fullState.report defined: without it the arm
+    // collapses into the no-full path where `report` is the summary either way.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:50:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /poll-fresh', 400)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: {
+            series: [],
+            slowRoutes: [route('GET /cached-stale', 2400)],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(3);
+    expect(container.textContent).toContain('GET /poll-fresh');
+    expect(container.textContent).not.toContain('GET /cached-stale');
+
+    // Fourth arm: the `> 0` guard line itself must read the arbitrated source.
+    // An empty stale summary must not hide a fresher full report's hotspots;
+    // reverting only the guard to `report` keeps the other three arms green
+    // (their summaries all carry routes) but hides the table here.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:40:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /full-only', 900)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(4);
+    expect(container.textContent).toContain('GET /full-only');
+    expect(container.textContent).not.toContain('GET /poll-fresh');
   });
 });

@@ -1625,6 +1625,8 @@ export interface components {
             server_revision: number;
             /** @description The pinned catalog revision; null while no catalog has been published. */
             catalog_revision: number | null;
+            /** @description Optional explanatory metadata declared for this MCP server. */
+            description?: string;
             tools: components["schemas"]["PublicMcpTool"][];
             resources: components["schemas"]["PublicMcpResource"][];
             prompts: components["schemas"]["PublicMcpPrompt"][];
@@ -3379,6 +3381,13 @@ export interface components {
             extensionId: string | null;
             modelInvocable: boolean;
             userInvocable: boolean;
+            allowedTools?: string[];
+            activeGrants?: string[];
+            refusedGrants?: {
+                rule: string;
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+            }[];
         };
         ManagedDiagnosticMcpServer: {
             serverId: string;
@@ -3386,6 +3395,7 @@ export interface components {
             /** @enum {string} */
             origin: "base" | "extension" | "independent";
             extensionId: string | null;
+            description?: string;
             /** @enum {string} */
             selectionState: "enabled" | "disabled" | "removed" | "unknown";
             /** @constant */
@@ -3424,6 +3434,14 @@ export interface components {
                 description?: string;
                 uri?: string;
                 mimeType?: string;
+            }[];
+            trustDeclared?: boolean;
+            trustGranted?: boolean;
+            refusedOptions?: {
+                /** @enum {string} */
+                option: "trust";
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
             }[];
         };
         ManagedDiagnosticResources: {
@@ -3743,6 +3761,12 @@ export interface components {
             skills: {
                 name: string;
                 description: string;
+                allowedTools?: string[];
+                refusedGrants?: {
+                    rule: string;
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+                }[];
             }[];
             mcpServers: {
                 name: string;
@@ -3750,6 +3774,13 @@ export interface components {
                     [key: string]: unknown;
                 };
                 redacted: boolean;
+                trustGranted?: boolean;
+                refusedOptions?: {
+                    /** @enum {string} */
+                    option: "trust";
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
+                }[];
             }[];
             settings: {
                 name: string;

@@ -896,6 +896,8 @@ CREATE TABLE ma_extension_package (
     manifest_json LONGTEXT NOT NULL COMMENT 'Validated extension package manifest.',
     source_json LONGTEXT NULL COMMENT 'External source identity, exact business revision and verified source digest, null for direct uploads.',
     standalone_skill_json LONGTEXT NULL COMMENT 'Compiled standalone Skill metadata for the initial Session catalog.',
+    publisher_actor_id VARCHAR(36) NULL COMMENT 'Raw actor identity that published this package revision.',
+    permission_declarations_json LONGTEXT NULL COMMENT 'Compiled extension permission declarations (such as skill allowedTools) for policy evaluation.',
     is_catalog_listed TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Whether an explicit publication lists this revision in the Workspace catalog.',
     byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Total published package size in bytes.',
     state VARCHAR(16) NOT NULL COMMENT 'Package publication state: PREPARING or PUBLISHED.',
@@ -1005,7 +1007,7 @@ CREATE TABLE ma_runtime_binding (
         COMMENT 'Generated flag indicating durable provisioning seed evidence.',
     credential_key_id VARBINARY(2048) COMMENT 'Encryption key identifier for the provisioning seed.',
     resource_handle_version INT UNSIGNED COMMENT 'Version of the provisioner resource-handle format.',
-    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
+    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 OR (provisioner_kind = 'local-process' AND resource_handle_version = 3) THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
         COMMENT 'Generated eligibility for ordered Runtime recovery discovery.',
     resource_handle_json LONGTEXT COMMENT 'Durable provisioner resource handle for lookup, stop, and recovery.',
     loss_evidence_json LONGTEXT COMMENT 'Evidence that the original Runtime was lost.',

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DuplicateKeyException;
@@ -83,7 +84,7 @@ final class JournalResourceWrites {
             String kind, byte[] bytes, String resourceId) {
         String digest = JournalStoreRows.sha256(bytes);
         Timestamp now = storeRows.databaseNow();
-        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, resourceId, false);
+        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.NONE);
         if (existing == null) {
             try {
                 jdbc.update(
@@ -105,7 +106,7 @@ final class JournalResourceWrites {
                         now.getTime());
                 return new ToolResultResourceRef(resourceId, kind, 1, bytes.length, digest);
             } catch (DuplicateKeyException duplicate) {
-                existing = storeRows.findResource(tenantId, sessionId, resourceId, true);
+                existing = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.SHARE);
                 if (existing == null) {
                     throw duplicate;
                 }
@@ -174,7 +175,7 @@ final class JournalResourceWrites {
         fencing.requireNoLifecycleClaim(tenantId, sessionId);
         Timestamp now = storeRows.databaseNow();
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(), writerToken, now, true);
-        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), false);
+        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), LockMode.NONE);
         if (existing != null) {
             existing = storeRows.findResource(tenantId, sessionId, request.resourceId());
         }
@@ -199,7 +200,7 @@ final class JournalResourceWrites {
                         now.getTime(),
                         now.getTime());
             } catch (DuplicateKeyException race) {
-                existing = storeRows.findResource(tenantId, sessionId, request.resourceId());
+                existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), LockMode.SHARE);
                 if (existing == null) {
                     throw JournalStoreRows.conflict("managed_session_resource_conflict",
                             "A resourceId was reused with different content metadata.");
@@ -237,7 +238,7 @@ final class JournalResourceWrites {
             // lock only a row that exists (a record lock), and let the unique
             // key decide a racing insert.
             JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId,
-                    resource.resourceId(), false);
+                    resource.resourceId(), LockMode.NONE);
             if (existing != null || input.bytes() == null) {
                 // A miss without bytes fails below and inserts nothing.
                 existing = storeRows.findResource(tenantId, sessionId, resource.resourceId());
@@ -317,7 +318,8 @@ final class JournalResourceWrites {
                     resource.digest(), input.bytes(), request.commandId(),
                     now.getTime(), now.getTime());
         } catch (DuplicateKeyException race) {
-            JournalStoreRows.ResourceRow winner = storeRows.findResource(tenantId, sessionId, resource.resourceId());
+            JournalStoreRows.ResourceRow winner = storeRows.findResource(
+                    tenantId, sessionId, resource.resourceId(), LockMode.SHARE);
             if (winner == null) {
                 throw JournalStoreRows.conflict("managed_session_resource_conflict",
                         "A resourceId was reused with different content metadata.");

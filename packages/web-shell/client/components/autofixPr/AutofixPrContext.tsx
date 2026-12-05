@@ -6,6 +6,7 @@
 
 import { createContext, useContext } from 'react';
 import type { DaemonAutofixPrWatchList } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { AutofixPrWatchesReloadOptions } from '../../hooks/useAutofixPrWatches';
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
 
 export interface AutofixPrStartSessionRequest {
@@ -30,7 +31,7 @@ export interface AutofixPrContextValue {
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   error: string | null;
   loaded: boolean;
-  reload: () => Promise<void>;
+  reload: (options?: AutofixPrWatchesReloadOptions) => Promise<void>;
   /**
    * Whether watch state for `workspaceCwd` has been fetched cleanly so absence
    * from `watchIndex` reliably means "not watched". When omitted, defaults to

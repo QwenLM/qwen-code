@@ -1908,14 +1908,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -1953,14 +1953,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -2008,7 +2008,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     );
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2043,7 +2043,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     // 19 - 16 chrome rows: three list rows paint before the toggle.
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2132,12 +2132,12 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     expect(
       screen.getByText(/To see changes, Qwen Code must be restarted/),
@@ -2155,7 +2155,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     // would be invisible, and the description painted under the list is the
     // tell that it must not happen.
     const items = buildSettingsListItems();
-    expect(items[1]!.key).toBe('tools.codeModeOnly');
+    expect(items[1]!.key).toBe('tools.mode');
     expect(items[1]!.description).toBeTruthy();
     // The description line paints clipped to the frame's content width (ink's
     // wrap="truncate-end" parity), so the tell matches on a prefix.
@@ -2176,7 +2176,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
         availableTerminalHeight={15}
       />,
     );
-    press('down'); // tools.codeModeOnly
+    press('down'); // tools.mode
     press('return'); // the restart prompt takes the last row — window is zero
     expect(descriptionPaints(1)).toBe(true);
 
@@ -2229,7 +2229,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     const settings = {
       isTrusted: true,
       merged: {},
-      forScope: () => ({ settings: { tools: { codeModeOnly: false } } }),
+      forScope: () => ({ settings: { tools: { mode: 'direct' } } }),
       setValue,
     } as unknown as LoadedSettings;
     render(
@@ -2240,13 +2240,13 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     // The restart prompt takes the last list row — the window is now zero.
     expect(
