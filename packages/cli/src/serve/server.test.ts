@@ -54823,6 +54823,24 @@ it('auto-records prompt, mid-turn-message, and shell inputs into workspace input
       .send({ prompt: [{ type: 'text', text: 'normal user prompt' }] })
       .expect(202);
 
+    // 3b. Without submittedPrompt, only the user text is recorded; later
+    // text blocks carrying @-imported file contents must not leak.
+    await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .set('Authorization', 'Bearer tkn')
+      .set('Host', '127.0.0.1:4170')
+      .set('X-Qwen-Client-Id', 'desktop-client')
+      .send({
+        prompt: [
+          { type: 'text', text: 'review @src/b.ts' },
+          {
+            type: 'text',
+            text: 'src/b.ts:\n  1 export const b = 42;',
+          },
+        ],
+      })
+      .expect(202);
+
     // 4. Channel-marked prompt must NOT enter composer input history.
     await request(app)
       .post(`/session/${sessionId}/prompt`)
@@ -54888,6 +54906,7 @@ it('auto-records prompt, mid-turn-message, and shell inputs into workspace input
       expect(promptHist.body.entries).toEqual([
         'check @src/a.ts',
         'normal user prompt',
+        'review @src/b.ts',
         'follow up mid turn',
       ]);
 

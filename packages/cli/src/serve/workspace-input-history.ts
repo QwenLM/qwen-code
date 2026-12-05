@@ -241,23 +241,18 @@ export function extractPromptHistoryText(
       return trimmedSubmitted;
     }
   }
-  const textParts: string[] = [];
-  for (const block of prompt) {
-    if (
-      block &&
+  // Only the first text block is user input; later ones can carry
+  // @-imported file contents. session-prompt-admission.ts uses the same rule.
+  const firstTextBlock = prompt.find(
+    (block) =>
+      block !== null &&
       typeof block === 'object' &&
       !Array.isArray(block) &&
-      (block as Record<string, unknown>)['type'] === 'text' &&
-      typeof (block as Record<string, unknown>)['text'] === 'string'
-    ) {
-      const part = (
-        (block as Record<string, unknown>)['text'] as string
-      ).trim();
-      if (part.length > 0) {
-        textParts.push(part);
-      }
-    }
-  }
-  const joined = textParts.join('\n').trim();
-  return joined.length > 0 ? joined : undefined;
+      (block as Record<string, unknown>)['type'] === 'text',
+  ) as Record<string, unknown> | undefined;
+  const text =
+    typeof firstTextBlock?.['text'] === 'string'
+      ? (firstTextBlock['text'] as string).trim()
+      : '';
+  return text.length > 0 ? text : undefined;
 }
