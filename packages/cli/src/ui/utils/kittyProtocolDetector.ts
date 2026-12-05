@@ -117,10 +117,14 @@ export async function detectAndEnableKittyProtocol(): Promise<boolean> {
     process.stdout.write('\x1b[?u'); // Query progressive enhancement
     process.stdout.write('\x1b[c'); // Query device attributes
 
-    // Timeout after 200ms
+    // Timeout after 1000ms. The device-attributes reply ends detection as
+    // soon as it arrives, so the full window is only spent when the terminal
+    // never answers. It must cover the round trip of a remote terminal (SSH to
+    // a distant host, a browser terminal over a WebSocket), where both replies
+    // can take a few hundred milliseconds (#19221).
     // When a iterm2 terminal does not have focus this can take over 90s on a
     // fast macbook so we need a somewhat longer threshold than would be ideal.
-    timeoutId = setTimeout(onTimeout, 200);
+    timeoutId = setTimeout(onTimeout, 1000);
   });
 }
 
