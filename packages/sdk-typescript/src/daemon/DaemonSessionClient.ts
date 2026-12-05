@@ -1679,8 +1679,10 @@ export class DaemonSessionClient {
     const release = () => {
       if (released) return;
       released = true;
-      this.subscriptionActive = false;
-      this.eventStreamReady = false;
+      if (started) {
+        this.subscriptionActive = false;
+        this.eventStreamReady = false;
+      }
     };
     const acquire = () => {
       if (started) return;
