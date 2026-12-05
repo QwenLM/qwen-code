@@ -40,10 +40,7 @@ import {
 } from './session-archive.js';
 import { invalidateWorkspaceSessionListCache } from './session-list.js';
 import { pullRequestKey, samePullRequest } from './session-pr-url.js';
-import {
-  fetchRemoteWebUrl,
-  repoKeyFromWebUrl,
-} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import { fetchAttributionRepoKeys } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnershipSync,
@@ -493,8 +490,9 @@ export async function refreshWorkspaceSessionPrStates(
        * because a malformed snapshot was dropped, not because it was never
        * fetched. Survives sibling writes, and vetoes terminal `issues: []`
        * convergence when the lookup could not answer authoritatively
-       * (`cli_unavailable` / `not_a_repo` / `repo_unresolved` / `failed` /
-       * Aone) or the binding points at a foreign repository.
+       * (`cli_unavailable` / `not_a_repo` / `repo_unresolved` / `failed`) or
+       * the binding points at a foreign repository. Never on Aone: it has no
+       * closing-issues lookup, so its converge branch retires the entry anyway.
        */
       issuesDropped?: boolean;
       /** The sidecar's own snapshot time, so a watch projection never regresses it. */
@@ -536,6 +534,7 @@ export async function refreshWorkspaceSessionPrStates(
         sessionId,
         sidecar.droppedSnapshots,
         `${archiveState}:${sessionId}`,
+        archiveState,
       );
       const prs = sidecar.prs;
       scanned += 1;
@@ -607,12 +606,14 @@ export async function refreshWorkspaceSessionPrStates(
   let repoKey: string | undefined;
   const isForeign = (url: string): boolean =>
     repoKey !== undefined && pullRequestKey(url)?.repo !== repoKey;
-  // Positive attestation, not the negation of `isForeign`: an all-merged
-  // workspace skips the list query, so `repoKey` stays unknown and `isForeign`
-  // reads every URL as same-repo. Retiring a marked binding needs proof it was
-  // the workspace's own PR that the lookup answered about.
+  // The repository the closing-issues lookup itself resolved. Attestation must
+  // come from that source, not from `origin`: in a fork checkout gh answers
+  // about the PARENT (forks host no PRs), so an origin-derived key would filter
+  // the workspace's own bindings out of the lookup and attest a repo the query
+  // never covered. Resolved lazily — only a marked merged binding needs it.
+  let lookupRepoKey: string | undefined;
   const isAttestedSameRepo = (url: string): boolean =>
-    repoKey !== undefined && pullRequestKey(url)?.repo === repoKey;
+    lookupRepoKey !== undefined && pullRequestKey(url)?.repo === lookupRepoKey;
   const aoneRepo = await resolveAoneWorkspaceRepo(
     runtime.workspaceCwd,
     runtime.env.effectiveEnv,
@@ -732,20 +733,6 @@ export async function refreshWorkspaceSessionPrStates(
         }
       }
     }
-    // An all-merged workspace skips the list query, leaving `repoKey` unknown:
-    // a foreign binding would read as local, and a same-repo one could never be
-    // attested for retirement. Resolve it from the remote instead — a local git
-    // call, no API budget — so both directions keep working without a listing.
-    if (
-      repoKey === undefined &&
-      pendingNumbers.some((target) => target.issueEntries.length > 0)
-    ) {
-      const remoteUrl = await fetchRemoteWebUrl(
-        runtime.workspaceCwd,
-        runtime.env.effectiveEnv,
-      );
-      if (remoteUrl !== undefined) repoKey = repoKeyFromWebUrl(remoteUrl);
-    }
     const issueNumbers = [
       ...new Set(
         pendingNumbers.flatMap((target) =>
@@ -765,6 +752,20 @@ export async function refreshWorkspaceSessionPrStates(
       if (issuesResult.kind === 'ok') {
         convergeMerged = true;
         lookupAnswered = true;
+        // Only a marked merged binding needs the attestation, so the extra
+        // resolution stays off the common path.
+        if (
+          pendingNumbers.some((target) =>
+            target.issueEntries.some((e) => e.merged && e.issuesDropped),
+          )
+        ) {
+          lookupRepoKey = (
+            await fetchAttributionRepoKeys(
+              runtime.workspaceCwd,
+              runtime.env.effectiveEnv,
+            )
+          ).resolved;
+        }
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
           // Both queries resolve the same repository, so a number present
           // in both names one PR; the state (if any) stays from the list

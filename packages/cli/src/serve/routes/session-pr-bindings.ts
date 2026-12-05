@@ -101,6 +101,12 @@ export function warnDroppedSessionPrSnapshots(
    * once for it.
    */
   dedupeKey: string = `active:${sessionId}`,
+  /**
+   * Which half was read. A session owns two sidecars, so without this the two
+   * lines are byte-identical and the operator cannot tell which file to open.
+   * Only the archived half is labelled; active keeps the original record shape.
+   */
+  archiveState?: 'active' | 'archived',
 ): void {
   if (!daemonLog) return;
   if (!droppedSnapshots?.length) {
@@ -122,6 +128,7 @@ export function warnDroppedSessionPrSnapshots(
   daemonLog.warn('session PR sidecar dropped malformed derived snapshot', {
     sessionId,
     dropped,
+    ...(archiveState === 'archived' ? { archiveState } : {}),
   });
 }
 
