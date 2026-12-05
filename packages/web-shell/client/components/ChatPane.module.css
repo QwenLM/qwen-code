@@ -218,6 +218,9 @@
   display: flex;
   justify-content: center;
   pointer-events: none;
+  /* Container for pane-width queries: the todo detail popup inside a split
+     pane must not exceed the pane, not the viewport. */
+  container-type: inline-size;
 }
 
 .bottomPanels > * {
