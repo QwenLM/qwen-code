@@ -563,7 +563,9 @@ export function getShellToolSemanticDescription(tool: ACPToolCall): string {
 export function getExecSource(tool: ACPToolCall): string | undefined {
   if (tool.toolName.toLowerCase() !== 'exec') return undefined;
   const source = tool.args?.['source'];
-  return typeof source === 'string' && source.length > 0 ? source : undefined;
+  return typeof source === 'string' && source.trim().length > 0
+    ? source
+    : undefined;
 }
 
 export function extractText(tool: ACPToolCall): string | null {

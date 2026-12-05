@@ -180,6 +180,9 @@ describe('toolFormatting', () => {
 
     it('falls back to undefined for an empty or non-string source', () => {
       expect(
+        getExecSource(tool({ toolName: 'exec', args: { source: ' \n\t' } })),
+      ).toBeUndefined();
+      expect(
         getExecSource(tool({ toolName: 'exec', args: { source: '' } })),
       ).toBeUndefined();
       expect(
