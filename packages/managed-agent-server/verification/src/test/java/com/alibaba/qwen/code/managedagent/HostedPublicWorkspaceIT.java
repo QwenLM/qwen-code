@@ -2988,7 +2988,7 @@ class HostedPublicWorkspaceIT {
         assertThat(parked.actionId()).startsWith("command_approval_");
         assertThat(workspace.resolve("park-proof.txt")).doesNotExist();
 
-        replaceParkingHarness();
+        replaceParkingHarness(session);
         allowParkedAction(session, parked, "run_shell_command");
 
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
@@ -3242,7 +3242,7 @@ class HostedPublicWorkspaceIT {
         Path effect = workspace.resolve("park-proof.txt");
         assertThat(effect).doesNotExist();
 
-        replaceParkingHarness();
+        replaceParkingHarness(session);
         allowParkedAction(session, action, "run_shell_command");
 
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
@@ -3362,7 +3362,7 @@ class HostedPublicWorkspaceIT {
     private void decideParkedShellAfterReplacement(String session, String turn, Path workspace,
             HostedParkedAction parked) throws Exception {
         assertThat(workspace.resolve("park-proof.txt")).doesNotExist();
-        replaceParkingHarness();
+        replaceParkingHarness(session);
         allowParkedAction(session, parked, "run_shell_command");
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
             assertThat(modelFailure.get()).isNull();
@@ -3411,12 +3411,20 @@ class HostedPublicWorkspaceIT {
                         .at("/action_resolution/outcome").asText()).isEqualTo("decided"));
     }
 
-    private void replaceParkingHarness() throws Exception {
+    private void replaceParkingHarness(String session) throws Exception {
+        awaitParkedPlacementRelease(session);
         long oldPid = harness.pid();
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         startHarness(Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath(), port);
         assertThat(harness.pid()).isNotEqualTo(oldPid);
+    }
+
+    private void awaitParkedPlacementRelease(String session) {
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        // The park marker and wake seal precede the durable placement release.
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED"));
     }
 
     private Map<String, Object> parkingChannelInput(String source) {
@@ -3540,14 +3548,10 @@ class HostedPublicWorkspaceIT {
         assertThat(modelRequests).hasSize(1);
 
         int brokerPort = port;
-        HarnessPlacementStore placementStore = spring.getBean(HarnessPlacementStore.class);
-        HarnessPlacementStore placements = pullQuestion ? placementStore : null;
+        HarnessPlacementStore placements = pullQuestion ? spring.getBean(HarnessPlacementStore.class) : null;
         HarnessPlacementStore.Placement original = placements == null ? null : placements.get(tenant, session);
         long oldLease = 0;
-        // The park marker is committed before the Harness releases its placement.
-        // Killing it in that window forces lease expiry instead of a clean parked handoff.
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                assertThat(placementStore.get(tenant, session).state()).isEqualTo("RELEASED"));
+        awaitParkedPlacementRelease(session);
         if (placements != null) {
             assertThat(original).isNotNull();
             assertThat(original.instanceId()).isEqualTo("pool-a");
