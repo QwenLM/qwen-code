@@ -615,8 +615,7 @@ function openHardenedTranscriptSync(
  * open/rename paths, which need the no-follow + identity checks). The lstat
  * guards merely refuse non-regular, hard-linked, foreign-owned, or
  * inode-unverifiable entries before a removal whose failure only disables
- * streaming; the sidecar lives in the agent's private transcript directory,
- * so no same-privilege escape is possible.
+ * streaming; the window's safety does not depend on directory permissions.
  */
 function removeSafeStaleStreamFile(streamPath: string): boolean {
   try {
