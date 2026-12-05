@@ -576,3 +576,54 @@ qwen mcp add specstream \
 Replace `${SPECSTREAM_API_KEY}` with your actual API key, or set it as an environment variable.
 
 ---
+
+### SearchApi
+
+SearchApi's hosted MCP server, with real-time search results as structured JSON from Google (web, Maps, Shopping, Flights, Hotels, News, Scholar, Trends), Amazon, YouTube, Reddit, GitHub and other sites. Search queries and their parameters are sent to SearchApi.
+
+- **Documentation:** https://www.searchapi.io/integrations/mcp
+- **Cost:** Paid (new accounts get 100 free requests)
+- **Get API Key:** https://www.searchapi.io/mcp_integrations (after signing up at https://www.searchapi.io, create an integration and copy its MCP token; the regular SearchApi API key is not accepted here)
+- **Best for:** Structured results from Google verticals and site-specific searches (shopping, travel, video, forums, code), with the set of tools chosen per integration
+
+#### Available Tools
+
+Tools come in bundles that you pick when you create the integration, so the tools the server lists depend on that choice. Bundles include:
+
+- Web Search — Google and Seznam web search, and resolving Google's redirect links
+- News Search — Google News, DuckDuckGo News, Naver News and Baidu News
+- Google Maps, Google Travel, Google Shopping, Google Scholar and Google Trends — the matching Google services
+- YouTube, Reddit, GitHub, Hacker News and Wikipedia — search, plus video transcripts, posts and comments, repositories and articles
+- Amazon, Walmart, eBay and other shopping sites — product search and details
+
+The documentation page lists every bundle and tool.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add searchapi \
+  -t http \
+  "https://www.searchapi.io/mcp" \
+  -H "X-MCP-Token: ${SEARCHAPI_MCP_TOKEN}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "searchapi": {
+      "httpUrl": "https://www.searchapi.io/mcp",
+      "headers": {
+        "X-MCP-Token": "${SEARCHAPI_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+Replace `${SEARCHAPI_MCP_TOKEN}` with your integration's MCP token, or set it as an environment variable. The token goes in the `X-MCP-Token` header, not in `Authorization`, which SearchApi reserves for OAuth.
+
+---
