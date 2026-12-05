@@ -7771,6 +7771,57 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
+  it('renders the empty state for a Session with no settled Hook catalog', async () => {
+    mocks.client.listSessions.mockResolvedValue({
+      sessions: [
+        summary('s1'),
+        summary('s2', {
+          capabilities: { canSend: false, canCancel: false, hooks: true },
+        }),
+      ],
+    });
+    const fetchHooks = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        object: 'agent.hook_catalog',
+        session_id: 's2',
+        catalogs: [],
+      }),
+    );
+    provider = {
+      ...provider,
+      hooks: createJavaManagedAgentProvider({
+        baseUrl: 'https://managed.example',
+        fetch: fetchHooks,
+      }).hooks,
+    };
+    const slot = document.createElement('aside');
+    document.body.appendChild(slot);
+    try {
+      await render('s1', 'en', provider, slot);
+      const trigger = slot.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="menu"][aria-label$="Task s2"]',
+      );
+      expect(trigger).toBeTruthy();
+      await act(async () => {
+        trigger!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      expect(fetchHooks).not.toHaveBeenCalled();
+      const item = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].find((entry) => entry.textContent === 'Hooks');
+      await act(async () => item!.click());
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog.textContent).toContain('Task s2');
+      expect(dialog.textContent).toContain('No results');
+      expect(dialog.querySelector('[role="alert"]')).toBeFalsy();
+      expect(fetchHooks).toHaveBeenCalledTimes(1);
+    } finally {
+      slot.remove();
+    }
+  });
+
   it('reports an export failure for another Session without blaming this conversation', async () => {
     mocks.client.listSessions.mockResolvedValue({
       sessions: [summary('s1'), summary('s2')],
