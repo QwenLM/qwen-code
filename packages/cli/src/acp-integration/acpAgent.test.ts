@@ -3842,6 +3842,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const sessionConfig = lastSessionMock?.getConfig() as {
+      getBackgroundShellRegistry?: () => { abortAll: () => void };
+      getMonitorRegistry?: () => {
+        abortAll: (opts?: { notify?: boolean }) => void;
+      };
+    };
+    sessionConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+    sessionConfig.getMonitorRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortMonitors });
     lastSessionMock?.collectActiveWorkHolds.mockReturnValue([
       { category: 'shell', id: 'background-shells' },
     ]);
@@ -3871,6 +3883,114 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     expect(lastSessionMock?.cancelPendingPrompt).not.toHaveBeenCalled();
     expect(lastSessionMock?.cancelMcpAppCalls).not.toHaveBeenCalled();
     expect(closeGateHeld()).toBe(false);
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('aborts transient shell and monitor work on conditional close when abortTransientWork is set', async () => {
+    await setupSessionMocks('sub-session-transient-shell');
+    const abortShells = vi.fn();
+    const abortMonitors = vi.fn();
+    mockConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+    mockConfig.getMonitorRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortMonitors });
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    await agent.initialize({ clientCapabilities: {} });
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const sessionConfig = lastSessionMock?.getConfig() as {
+      getBackgroundShellRegistry?: () => { abortAll: () => void };
+      getMonitorRegistry?: () => {
+        abortAll: (opts?: { notify?: boolean }) => void;
+      };
+    };
+    sessionConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+    sessionConfig.getMonitorRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortMonitors });
+    lastSessionMock?.collectActiveWorkHolds.mockReturnValue([
+      { category: 'shell', id: 'background-shells' },
+    ]);
+
+    await expect(
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: 'sub-session-transient-shell',
+        onlyIfUnheld: true,
+        abortTransientWork: true,
+      }),
+    ).resolves.toEqual({
+      sessionId: 'sub-session-transient-shell',
+      closed: true,
+    });
+    expect(abortShells).toHaveBeenCalled();
+    expect(abortMonitors).toHaveBeenCalledWith({ notify: false });
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('still refuses conditional close with abortTransientWork when non-transient holds remain', async () => {
+    await setupSessionMocks('sub-session-agent-hold');
+    const abortShells = vi.fn();
+    mockConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    await agent.initialize({ clientCapabilities: {} });
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const sessionConfig = lastSessionMock?.getConfig() as {
+      getBackgroundShellRegistry?: () => { abortAll: () => void };
+    };
+    sessionConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+    lastSessionMock?.collectActiveWorkHolds.mockReturnValue([
+      { category: 'shell', id: 'background-shells' },
+      { category: 'agent', id: 'bg-agent-1' },
+    ]);
+
+    await expect(
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: 'sub-session-agent-hold',
+        onlyIfUnheld: true,
+        abortTransientWork: true,
+      }),
+    ).resolves.toEqual({
+      sessionId: 'sub-session-agent-hold',
+      closed: false,
+      holds: [
+        { category: 'shell', id: 'background-shells' },
+        { category: 'agent', id: 'bg-agent-1' },
+      ],
+    });
+    expect(abortShells).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
     await agentPromise;

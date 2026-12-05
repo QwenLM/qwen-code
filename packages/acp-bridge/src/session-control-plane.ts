@@ -167,6 +167,7 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
 import {
+  ACTIVE_WORK_ABORT_TRANSIENT_PARAM,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
@@ -3121,6 +3122,18 @@ export function createSessionControlPlane(
     return entry.childHolds !== null && entry.childHolds.size > 0;
   }
 
+  function isUnattachedSubSession(entry: SessionEntry): boolean {
+    return entry.parentSessionId !== undefined && entry.attachCount === 0;
+  }
+
+  function childReportsNonTransientHeldWork(entry: SessionEntry): boolean {
+    if (!childReportsHeldWork(entry) || entry.childHolds === null) return false;
+    for (const category of entry.childHolds.values()) {
+      if (category !== 'shell') return true;
+    }
+    return false;
+  }
+
   /**
    * Whether the child's side of this Session's state is currently unknown:
    * the channel negotiated reporting, but no snapshot recent enough to grade
@@ -3286,7 +3299,9 @@ export function createSessionControlPlane(
     ) {
       return false;
     }
-    return !childReportsHeldWork(entry);
+    return isUnattachedSubSession(entry)
+      ? !childReportsNonTransientHeldWork(entry)
+      : !childReportsHeldWork(entry);
   }
 
   /**
@@ -3549,6 +3564,9 @@ export function createSessionControlPlane(
         entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: entry.sessionId,
           [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+          ...(isUnattachedSubSession(entry)
+            ? { [ACTIVE_WORK_ABORT_TRANSIENT_PARAM]: true }
+            : {}),
           drainTimeoutMs: sessionCloseDrainBudgetMs(
             ACTIVE_WORK_CLOSE_TIMEOUT_MS,
           ),
@@ -10216,6 +10234,9 @@ export function createSessionControlPlane(
       assertRuntimeNotStopping();
     const entry = byId.get(sessionId);
     if (!entry) throw new SessionNotFoundError(sessionId);
+    if (closeOpts?.requireZeroAttaches === true && entry.attachCount > 0) {
+      return;
+    }
     const forDeletion = closeOpts?.forDeletion === true;
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(

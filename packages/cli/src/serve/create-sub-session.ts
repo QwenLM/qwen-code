@@ -1272,6 +1272,44 @@ export function createSubSessionLauncher(
     }
   };
 
+  const closeUnattachedSpawnedSession = async (
+    bridge: AcpSessionBridge,
+    sessionId: string,
+    timedOut: boolean,
+  ): Promise<void> => {
+    if (typeof bridge.closeSession !== 'function') return;
+    if (!timedOut) {
+      let activeWorkState: string | undefined;
+      try {
+        activeWorkState =
+          bridge.getSessionSummary?.(sessionId)?.activeWorkState;
+      } catch {
+        return;
+      }
+      if (activeWorkState !== 'active') return;
+    }
+    try {
+      await bridge.closeSession(sessionId, undefined, {
+        reason: timedOut ? 'sub_session_timeout' : 'sub_session_settled',
+        ...(timedOut ? {} : { closeIfUnheld: true }),
+        requireZeroAttaches: true,
+        agentCloseTimeoutMs: ACTIVE_WORK_CLOSE_TIMEOUT_MS,
+      });
+    } catch (error) {
+      if (
+        error instanceof SessionNotFoundError &&
+        (error.code === 'session_not_found' || error.code === 'session_closing')
+      ) {
+        return;
+      }
+      log.debug(
+        'sub-session: unattached post-turn close failed',
+        sessionId,
+        error,
+      );
+    }
+  };
+
   const rollbackChildSession = async (
     bridge: AcpSessionBridge,
     sessionId: string,
@@ -2046,6 +2084,7 @@ export function createSubSessionLauncher(
         const targetStopped = () =>
           remote !== undefined && stopAc.signal.reason === 'workspace_stopped';
         void (async () => {
+          let drainTimedOut = false;
           try {
             let notification:
               | ReturnType<typeof buildSentCompletionNotification>
@@ -2098,6 +2137,7 @@ export function createSubSessionLauncher(
               )
                 return;
               if (completion.stopReason === 'timeout') {
+                drainTimedOut = true;
                 writeStderrLine(
                   `qwen serve: sub-session ${sessionId} drain timed out after ` +
                     `${Math.round(sentModeDrainTimeoutMs / 60_000)}min; releasing its ` +
@@ -2170,6 +2210,13 @@ export function createSubSessionLauncher(
             }
           } finally {
             drainAc.abort();
+            if (!reusing && !standalone && !stopAc.signal.aborted) {
+              await closeUnattachedSpawnedSession(
+                bridge,
+                sessionId,
+                drainTimedOut,
+              );
+            }
             // Use releaseOnce (not raw release) — if spawn succeeded but the
             // outer catch also fires release, using raw release would double-
             // free the slot.
@@ -2271,6 +2318,13 @@ export function createSubSessionLauncher(
           firstTurn,
           turnError,
         ]);
+        if (!reusing && !standalone && !stopAc.signal.aborted) {
+          await closeUnattachedSpawnedSession(
+            bridge,
+            sessionId,
+            stopReason === 'timeout',
+          );
+        }
         return {
           sessionId,
           ...(remote ? { workspaceCwd: boundWorkspace } : {}),

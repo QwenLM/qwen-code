@@ -5321,3 +5321,133 @@ describe('following up a sub-session', () => {
     expect(b.modeChanges).toEqual([]);
   });
 });
+
+describe('unattached sub-session post-turn cleanup (#19252)', () => {
+  const WS = '/tmp/ws-sub-session-cleanup';
+
+  it('closes a freshly spawned first-turn sub-session when active work remains after settlement', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const closeCalls: Array<{ sessionId: string; opts: unknown }> = [];
+    const origGetSummary = fake.bridge.getSessionSummary.bind(fake.bridge);
+    fake.bridge.getSessionSummary = (id: string) => ({
+      ...origGetSummary(id),
+      ...(id.startsWith('sub-') ? { activeWorkState: 'active' as const } : {}),
+    });
+    fake.bridge.closeSession = (async (
+      sessionId: string,
+      _ctx?: unknown,
+      opts?: unknown,
+    ) => {
+      closeCalls.push({ sessionId, opts });
+    }) as AcpSessionBridge['closeSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const res = await launcher.launch({
+      prompt: 'run helper',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(res.result).toBe('done');
+    expect(closeCalls).toEqual([
+      {
+        sessionId: 'sub-1',
+        opts: expect.objectContaining({
+          reason: 'sub_session_settled',
+          closeIfUnheld: true,
+          requireZeroAttaches: true,
+        }),
+      },
+    ]);
+  });
+
+  it('force-closes an unattached spawned sub-session on first-turn and sent drain timeout', async () => {
+    const fake = makeFakeBridge({
+      events: () => [chunk('slow...')],
+      blockAfterEvents: true,
+    });
+    const closeCalls: Array<{ sessionId: string; opts: unknown }> = [];
+    fake.bridge.closeSession = (async (
+      sessionId: string,
+      _ctx?: unknown,
+      opts?: unknown,
+    ) => {
+      closeCalls.push({ sessionId, opts });
+    }) as AcpSessionBridge['closeSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 20,
+      sentModeDrainTimeoutMs: 20,
+    });
+
+    const first = await launcher.launch({
+      prompt: 'hang first-turn',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(first.stopReason).toBe('timeout');
+    expect(closeCalls[0]).toEqual({
+      sessionId: 'sub-1',
+      opts: expect.objectContaining({
+        reason: 'sub_session_timeout',
+        requireZeroAttaches: true,
+      }),
+    });
+    expect(closeCalls[0]?.opts).not.toHaveProperty('closeIfUnheld');
+
+    await launcher.launch({
+      prompt: 'hang sent',
+      completion: 'sent',
+      callerSessionId: 'caller',
+    });
+    await vi.waitFor(() => expect(closeCalls).toHaveLength(2));
+    expect(closeCalls[1]).toEqual({
+      sessionId: 'sub-2',
+      opts: expect.objectContaining({
+        reason: 'sub_session_timeout',
+        requireZeroAttaches: true,
+      }),
+    });
+    expect(closeCalls[1]?.opts).not.toHaveProperty('closeIfUnheld');
+  });
+
+  it('never closes a reused target session even when active work remains or it times out', async () => {
+    const fake = makeFakeBridge({
+      restoredCallerParents: { kid: 'caller' },
+      approvalModes: { caller: 'default', kid: 'default' },
+      resumable: ['kid'],
+      events: () => [chunk('slow...')],
+      blockAfterEvents: true,
+    });
+    const closeCalls: string[] = [];
+    fake.bridge.closeSession = (async (sessionId: string) => {
+      closeCalls.push(sessionId);
+    }) as AcpSessionBridge['closeSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 20,
+      getArchiveCoordinator: () => ({
+        runSharedMany: async <T>(_ids: string[], fn: () => Promise<T>) => fn(),
+        runExclusiveMany: async <T>(_ids: string[], fn: () => Promise<T>) =>
+          fn(),
+      }),
+    });
+
+    const res = await launcher.launch({
+      prompt: 'follow up',
+      completion: 'first-turn',
+      sessionId: 'kid',
+      callerSessionId: 'caller',
+    });
+    expect(res.stopReason).toBe('timeout');
+    expect(closeCalls).toEqual([]);
+  });
+});
