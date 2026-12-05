@@ -10793,7 +10793,6 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       });
       const seeded = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
       expect(seeded.prefixSha256).toHaveLength(64);
-      const origStat = await fs.stat(filePath);
 
       // 2) Rewrite the on-disk sidecar with a stale snapshotSize (keeping its
       // valid 64-hex prefixSha256) so resolvePromptTimeFromSidecar misses and
@@ -10805,30 +10804,17 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       );
 
       // 3) Build the cached index on the Rust track with the full-build
-      // background digest pinned to '' (fail closed). A mtime shift alone only
-      // fails closed if the Worker has not already validated the file, so the
-      // outcome is pinned by a test-only override rather than by winning that
-      // race. The shift and exact restore below keep the mtime round-trip that
-      // keys index_cache exercised, so getLastUserPromptAt still lands in
-      // index_cache with prefixSha256 === ''.
+      // background digest pinned to '' (fail closed) via a test-only override,
+      // so getLastUserPromptAt lands in index_cache with prefixSha256 === ''.
+      // The seam is the sole mechanism forcing the empty digest; no filesystem
+      // timestamp is touched.
       vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
       resetSessionTranscriptIndexCacheForTest();
       setBackgroundPrefixSha256OutcomeForTest('');
       try {
         await reader.readTurnIndexPage(sid);
-        await fs.utimes(
-          filePath,
-          origStat.atime,
-          new Date(origStat.mtimeMs + 1000),
-        );
         await waitForBackgroundPrefixSha256ForTest();
-        // Restore via float seconds, not origStat.mtime: Stats.mtime is a Date
-        // rounded to whole ms, so when the original sub-ms fraction is >= 0.5 it
-        // restores one ms later and changes the lastUpdated ISO string that keys
-        // the index cache, dropping the read to lightweight_scan instead of
-        // index_cache. mtimeMs / 1000 preserves the exact millisecond.
-        await fs.utimes(filePath, origStat.atime, origStat.mtimeMs / 1000);
       } finally {
         setBackgroundPrefixSha256OutcomeForTest(undefined);
       }
