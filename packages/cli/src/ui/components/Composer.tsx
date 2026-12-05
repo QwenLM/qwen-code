@@ -177,9 +177,18 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           which returns a message exactly while initialization is pending — so
           it has to mount on that window too, or startup shows no progress at
           all. The status-line picker also keeps its inactive input visible. */}
-      {(showInput || !uiState.isConfigInitialized) &&
+      {/* The footer is where the "N queued" count is drawn. The queue previews
+          above (QueuedMessageDisplay) stay mounted, but the count disappears
+          once the input goes inactive — slash-command processing and an inline
+          tool confirmation — so the footer mounts while the queue is
+          non-empty too (#8666). */}
+      {(showInput ||
+        !uiState.isConfigInitialized ||
+        uiState.messageQueue.length > 0) &&
         (!showSuggestions || uiState.isStatusLineDialogOpen) &&
-        (showShortcuts && !uiState.isStatusLineDialogOpen ? (
+        (showShortcuts &&
+        uiState.isInputActive &&
+        !uiState.isStatusLineDialogOpen ? (
           <KeyboardShortcuts />
         ) : (
           !isScreenReaderEnabled && <Footer containerRef={footerRef} />
