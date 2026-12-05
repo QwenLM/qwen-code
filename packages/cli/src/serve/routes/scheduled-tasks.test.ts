@@ -35,6 +35,7 @@ import {
   registerWorkspaceQualifiedScheduledTasksRoutes,
   createScheduledTaskWithExistingSession,
   scheduledTaskSessionName,
+  resetLoopWakeupSkipWarningsForTesting,
 } from './scheduled-tasks.js';
 import type {
   WorkspaceRegistry,
@@ -128,6 +129,8 @@ interface StubBridge {
     }
   >;
   wakeupFailSessions: Set<string>;
+  wakeupStatusCalls: string[];
+  listSessionsError?: Error | null;
   liveSessions: Map<
     string,
     {
@@ -178,6 +181,8 @@ function makeStubBridge(): StubBridge {
     liveSessions: new Map(),
     wakeupBySession: new Map(),
     wakeupFailSessions: new Set(),
+    wakeupStatusCalls: [],
+    listSessionsError: null,
     async spawnOrAttach(req) {
       if (bridge.failNext) {
         const error = bridge.failNext;
@@ -235,6 +240,7 @@ function makeStubBridge(): StubBridge {
       return summary;
     },
     listWorkspaceSessions(workspaceCwd) {
+      if (bridge.listSessionsError) throw bridge.listSessionsError;
       return [...bridge.liveSessions.values()]
         .filter((summary) => summary.workspaceCwd === workspaceCwd)
         .map((summary) => ({
@@ -243,6 +249,7 @@ function makeStubBridge(): StubBridge {
         }));
     },
     async getSessionWakeupStatus(sessionId) {
+      bridge.wakeupStatusCalls.push(sessionId);
       if (bridge.wakeupFailSessions.has(sessionId)) {
         throw new Error(`session ${sessionId} no longer exists`);
       }
@@ -380,6 +387,7 @@ describe('scheduled-tasks routes', () => {
 
   beforeEach(async () => {
     stderrLines.length = 0;
+    resetLoopWakeupSkipWarningsForTesting();
     h = await makeHarness();
   });
 
@@ -4791,9 +4799,45 @@ describe('scheduled-tasks routes', () => {
         prompt: 'still alive',
       },
     ]);
-    // One debug line for the whole call, naming the skip count.
-    expect(stderrLines.some((line) => line.includes('skipped 1 session'))).toBe(
-      true,
+    // The skip count rides in the response; the daemon log keeps one
+    // first-occurrence line that names the session.
+    expect(res.body.wakeupsSkipped).toBe(1);
+    expect(
+      stderrLines.some(
+        (line) =>
+          line.includes('sess-b') && line.includes('wakeup status unreadable'),
+      ),
+    ).toBe(true);
+  });
+
+  it('logs a wedged session once and keeps counting its skips in responses', async () => {
+    await teardown(h);
+    h = await makeHarness(true);
+    addLiveSession(h.bridge, 'sess-a', h.workspace);
+    addLiveSession(h.bridge, 'sess-b', h.workspace);
+    h.bridge.wakeupFailSessions.add('sess-b');
+
+    const first = await request(h.app).get('/scheduled-tasks?view=wakeups');
+    expect(first.status).toBe(200);
+    expect(first.body.wakeupsSkipped).toBe(1);
+    const skippedLines = () =>
+      stderrLines.filter((line) => line.includes('sess-b'));
+    expect(skippedLines()).toHaveLength(1);
+
+    // A second poll of the same wedged session: the count repeats, the line does not.
+    const second = await request(h.app).get('/scheduled-tasks?view=wakeups');
+    expect(second.status).toBe(200);
+    expect(second.body.wakeupsSkipped).toBe(1);
+    expect(skippedLines()).toHaveLength(1);
+
+    // A different wedged session earns its own first-occurrence line.
+    addLiveSession(h.bridge, 'sess-c', h.workspace);
+    h.bridge.wakeupFailSessions.add('sess-c');
+    const third = await request(h.app).get('/scheduled-tasks?view=wakeups');
+    expect(third.status).toBe(200);
+    expect(third.body.wakeupsSkipped).toBe(2);
+    expect(stderrLines.filter((line) => line.includes('sess-c'))).toHaveLength(
+      1,
     );
   });
 
@@ -4817,6 +4861,112 @@ describe('scheduled-tasks routes', () => {
     const res = await request(h.app).get('/scheduled-tasks');
     expect(res.status).toBe(200);
     expect(res.body.wakeups).toEqual([]);
+  });
+
+  it('serves ?view=wakeups even when the tasks file is corrupt', async () => {
+    await teardown(h);
+    h = await makeHarness(true);
+    await seedTask({
+      id: 't1',
+      cron: '0 9 * * *',
+      prompt: 'digest',
+      recurring: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: 1_700_000_000_000,
+    });
+    addLiveSession(h.bridge, 'sess-a', h.workspace);
+    h.bridge.wakeupBySession.set('sess-a', {
+      id: 'lw-a',
+      fireAtMs: 1_700_000_060_000,
+      createdAt: 1_700_000_000_000,
+      prompt: 'still here',
+    });
+    await fsp.writeFile(getCronFilePath(h.workspace), 'CORRUPT {{{', 'utf8');
+
+    const res = await request(h.app)
+      .get('/scheduled-tasks')
+      .query({ view: 'wakeups' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      v: 1,
+      wakeups: [
+        {
+          sessionId: 'sess-a',
+          fireAtMs: 1_700_000_060_000,
+          createdAt: 1_700_000_000_000,
+          prompt: 'still here',
+        },
+      ],
+    });
+  });
+
+  it('serves ?view=tasks without asking the bridge for wakeup statuses', async () => {
+    await teardown(h);
+    h = await makeHarness(true);
+    await seedTask({
+      id: 't1',
+      cron: '0 9 * * *',
+      prompt: 'digest',
+      recurring: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: 1_700_000_000_000,
+    });
+    addLiveSession(h.bridge, 'sess-a', h.workspace);
+    h.bridge.wakeupBySession.set('sess-a', {
+      id: 'lw-a',
+      fireAtMs: 1_700_000_060_000,
+      createdAt: 1_700_000_000_000,
+      prompt: 'never queried',
+    });
+
+    const res = await request(h.app)
+      .get('/scheduled-tasks')
+      .query({ view: 'tasks' });
+    expect(res.status).toBe(200);
+    expect(res.body.tasks).toHaveLength(1);
+    expect(res.body).not.toHaveProperty('wakeups');
+    expect(h.bridge.wakeupStatusCalls).toEqual([]);
+  });
+
+  it('rejects an unknown ?view with 400', async () => {
+    const res = await request(h.app)
+      .get('/scheduled-tasks')
+      .query({ view: 'bogus' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_view');
+  });
+
+  it('answers 200 with wakeups: [] when the aggregation itself fails', async () => {
+    await teardown(h);
+    h = await makeHarness(true);
+    await seedTask({
+      id: 't1',
+      cron: '0 9 * * *',
+      prompt: 'digest',
+      recurring: true,
+      createdAt: 1_700_000_000_000,
+      lastFiredAt: 1_700_000_000_000,
+    });
+    h.bridge.listSessionsError = new Error('ACP child wedged');
+
+    const res = await request(h.app).get('/scheduled-tasks');
+    expect(res.status).toBe(200);
+    // The tasks half of the response is untouched by the aggregation fault.
+    expect(res.body.tasks).toHaveLength(1);
+    expect(res.body.wakeups).toEqual([]);
+    // The daemon log names the aggregation — not the tasks file.
+    expect(
+      stderrLines.some(
+        (line) =>
+          line.includes('wakeup aggregation failed') &&
+          line.includes('ACP child wedged'),
+      ),
+    ).toBe(true);
+    expect(
+      stderrLines.some((line) =>
+        line.includes('the tasks file may be corrupt'),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -5094,6 +5244,73 @@ describe('workspace-qualified scheduled-tasks routes', () => {
     expect(res.status).toBe(201);
     expect(res.body.sessionId).toBe(SECONDARY_SESSION_ID);
     expect(h.secondary.bridge.spawned).toEqual([]);
+  });
+
+  it('serves the targeted workspace pending loop wakeups over the qualified route', async () => {
+    addLiveSession(
+      h.secondary.bridge,
+      SECONDARY_SESSION_ID,
+      h.secondary.workspaceCwd,
+    );
+    h.secondary.bridge.wakeupBySession.set(SECONDARY_SESSION_ID, {
+      id: 'lw-1',
+      fireAtMs: 1_700_000_060_000,
+      createdAt: 1_700_000_000_000,
+      prompt: 'check the docker slot',
+    });
+
+    const res = await request(h.app)
+      .get(qualified(h.secondary.workspaceId))
+      .query({ view: 'wakeups' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.wakeups).toEqual([
+      {
+        sessionId: SECONDARY_SESSION_ID,
+        fireAtMs: 1_700_000_060_000,
+        createdAt: 1_700_000_000_000,
+        prompt: 'check the docker slot',
+      },
+    ]);
+    // The wakeup read went to the SECONDARY runtime's bridge only.
+    expect(h.secondary.bridge.wakeupStatusCalls).toEqual([
+      SECONDARY_SESSION_ID,
+    ]);
+    expect(h.primary.bridge.wakeupStatusCalls).toEqual([]);
+  });
+
+  it('serves wakeups over the qualified route without session management enabled', async () => {
+    // wakeupsBridge is runtime.bridge on the qualified surface regardless of
+    // manageScheduledTaskSessions — pin that: a deployment that leaves task
+    // session management off still surfaces pending loop wakeups.
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedScheduledTasksRoutes(app, {
+      workspaceRegistry: h.workspaceRegistry,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody,
+      manageScheduledTaskSessions: false,
+      conversationRuntimeActivity: h.activity,
+    });
+    addLiveSession(
+      h.secondary.bridge,
+      SECONDARY_SESSION_ID,
+      h.secondary.workspaceCwd,
+    );
+    h.secondary.bridge.wakeupBySession.set(SECONDARY_SESSION_ID, {
+      id: 'lw-1',
+      fireAtMs: 1_700_000_060_000,
+      createdAt: 1_700_000_000_000,
+      prompt: 'check the docker slot',
+    });
+
+    const res = await request(app)
+      .get(qualified(h.secondary.workspaceId))
+      .query({ view: 'wakeups' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.wakeups).toHaveLength(1);
+    expect(res.body.wakeups[0].sessionId).toBe(SECONDARY_SESSION_ID);
   });
 
   it('rejects a foreign session on the primary endpoint', async () => {

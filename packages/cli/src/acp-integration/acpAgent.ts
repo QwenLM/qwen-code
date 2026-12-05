@@ -9993,6 +9993,13 @@ class QwenAgent implements Agent {
     };
   }
 
+  /**
+   * Legacy runtimes only: the read source is the session's in-memory
+   * CronScheduler. A Hosted/Managed self-paced loop arms its wakeup through
+   * HostedLoopSession.arm() instead, which commits a Session journal input
+   * (source `loop`, notBefore fire time) that this method does not see;
+   * Hosted wakeup visibility is out of scope for this PR.
+   */
   private async buildSessionWakeupStatus(
     sessionId: string,
   ): Promise<ServeSessionWakeupStatus> {

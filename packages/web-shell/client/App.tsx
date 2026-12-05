@@ -421,7 +421,7 @@ import {
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
-import { useLoopWakeups } from './hooks/useLoopWakeups';
+import { loopWakeupFanoutIds, useLoopWakeups } from './hooks/useLoopWakeups';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import {
   clearSplitSessions,
@@ -16791,13 +16791,8 @@ export function App({
     workspaceSettings.find((setting) => setting.key === 'experimental.cron')
       ?.values.effective !== false;
   const loopWakeupWorkspaceIds = useMemo(
-    () => [
-      undefined,
-      ...ordinaryWorkspaces
-        .filter((entry) => !entry.primary && entry.trusted)
-        .map((entry) => entry.id),
-    ],
-    [ordinaryWorkspaces],
+    () => loopWakeupFanoutIds(ordinaryWorkspaces, trustedLiveWorkspaces),
+    [ordinaryWorkspaces, trustedLiveWorkspaces],
   );
   const loopWakeups = useLoopWakeups(
     loopWakeupsEnabled,

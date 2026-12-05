@@ -141,6 +141,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   window.localStorage.clear();
+  vi.useRealTimers();
 });
 
 describe('sidebar loop-wakeup marker', () => {
@@ -175,6 +176,23 @@ describe('sidebar loop-wakeup marker', () => {
     renderSidebar();
     await flushSidebar();
 
+    expect(container.querySelector('[data-web-shell-loop-wakeup]')).toBeNull();
+  });
+
+  it('retires the marker within one second of the wakeup firing (R1-7)', async () => {
+    vi.useFakeTimers();
+    const fireAt = Date.now() + 1_500;
+    renderSidebar(
+      new Map([[makeWakeup(fireAt).sessionId, makeWakeup(fireAt)]]),
+    );
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-web-shell-loop-wakeup]'),
+    ).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
     expect(container.querySelector('[data-web-shell-loop-wakeup]')).toBeNull();
   });
 });

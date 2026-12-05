@@ -49,6 +49,7 @@ import {
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
+import { useSharedNow } from '../../hooks/useSharedNow';
 import {
   HouseIcon,
   CheckIcon,
@@ -1568,6 +1569,15 @@ export function WebShellSidebar({
   onStandaloneNotice,
   onSelectCustomItem,
 }: WebShellSidebarProps) {
+  // The loop-wakeup markers share the sidebar's 1 Hz tick, active only while a
+  // future wakeup exists (R1-7): a fired marker retires within one second, on
+  // the same schedule as the dialog rows and the header chip.
+  const hasFutureLoopWakeup =
+    loopWakeups !== undefined &&
+    Array.from(loopWakeups.values()).some(
+      (wakeup) => wakeup.fireAtMs > Date.now(),
+    );
+  const loopWakeupNow = useSharedNow(hasFutureLoopWakeup);
   const [moreOpen, setMoreOpen] = useState(false);
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
   const homeTriggerRef = useRef<HTMLButtonElement>(null);
@@ -6999,8 +7009,10 @@ export function WebShellSidebar({
       ) : null;
       const loopWakeupAt = loopWakeups?.get(session.sessionId)?.fireAtMs;
       const loopWakeupLabel =
-        loopWakeupAt !== undefined && loopWakeupAt > Date.now()
-          ? t('sidebar.loopWakeup', { time: formatClockTime(loopWakeupAt) })
+        loopWakeupAt !== undefined && loopWakeupAt > loopWakeupNow
+          ? t('sidebar.loopWakeup', {
+              time: formatClockTime(loopWakeupAt, loopWakeupNow),
+            })
           : undefined;
       const loopWakeupMarker = loopWakeupLabel ? (
         <span
@@ -8111,6 +8123,7 @@ export function WebShellSidebar({
       language,
       t,
       loopWakeups,
+      loopWakeupNow,
     ],
   );
 

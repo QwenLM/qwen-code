@@ -180,11 +180,11 @@ button.workspaceIcon {
   gap: 4px;
   margin-right: 8px;
   padding: 2px 8px;
-  border: 1px solid var(--border-color, #d0d7de);
+  border: 1px solid var(--border);
   border-radius: 999px;
   font-size: 11px;
   line-height: 16px;
-  color: var(--muted-color, #57606a);
+  color: var(--muted-foreground);
   white-space: nowrap;
 }
 

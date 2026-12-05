@@ -50,7 +50,7 @@ describe('scheduled-tasks workspace actions', () => {
     const tasks = await makeActions('tok').listScheduledTasks();
     expect(tasks).toEqual([{ id: 'a' }, { id: 'b' }]);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/scheduled-tasks');
+    expect(url).toBe('/scheduled-tasks?view=tasks');
     expect(initOf(fetchMock.mock.calls[0]).method ?? 'GET').toBe('GET');
     expect(headersOf(init).get('Authorization')).toBe('Bearer tok');
   });
@@ -126,7 +126,7 @@ describe('scheduled-tasks workspace actions', () => {
       fetchMock.mockResolvedValue(ok({ v: 1, tasks: [] }));
       await makeActions().listScheduledTasks('ws-2');
       expect(fetchMock.mock.calls[0][0]).toBe(
-        '/workspaces/ws-2/scheduled-tasks',
+        '/workspaces/ws-2/scheduled-tasks?view=tasks',
       );
     });
 
@@ -194,8 +194,8 @@ describe('scheduled-tasks workspace actions', () => {
       fetchMock.mockResolvedValue(ok({ v: 1, tasks: [] }));
       await makeActions().listScheduledTasks();
       await makeActions().listScheduledTasks(undefined);
-      expect(fetchMock.mock.calls[0][0]).toBe('/scheduled-tasks');
-      expect(fetchMock.mock.calls[1][0]).toBe('/scheduled-tasks');
+      expect(fetchMock.mock.calls[0][0]).toBe('/scheduled-tasks?view=tasks');
+      expect(fetchMock.mock.calls[1][0]).toBe('/scheduled-tasks?view=tasks');
     });
   });
 });

@@ -112,6 +112,14 @@ describe('workspace actions', () => {
       '/workspaces/ws-b/scheduled-tasks/task-1',
       '/workspaces/ws-b/scheduled-tasks/task-1',
     ]);
+    // Only the tasks read asks for its half; the writes carry no view.
+    expect(fetch.mock.calls.map(([url]) => new URL(url).search)).toEqual([
+      '?view=tasks',
+      '',
+      '',
+      '',
+      '',
+    ]);
     expect(
       fetch.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body)),
     ).toEqual([
@@ -129,12 +137,11 @@ describe('workspace actions', () => {
       fireAtMs: 1_700_000_060_000,
       createdAt: 1_700_000_000_000,
       prompt: 'check the slot',
-      todoWorkChainId: 'chain-1',
     };
     const fetch = vi
       .fn()
       .mockImplementation(async () =>
-        Response.json({ v: 1, tasks: [], wakeups: [wakeup] }),
+        Response.json({ v: 1, wakeups: [wakeup] }),
       );
     vi.stubGlobal('fetch', fetch);
     const client = new DaemonClient({ baseUrl: 'http://daemon' });
@@ -148,6 +155,11 @@ describe('workspace actions', () => {
     expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       '/scheduled-tasks',
       '/workspaces/ws-b/scheduled-tasks',
+    ]);
+    // The poll asks for its half only, so a corrupt tasks file never erases it.
+    expect(fetch.mock.calls.map(([url]) => new URL(url).search)).toEqual([
+      '?view=wakeups',
+      '?view=wakeups',
     ]);
     client.dispose();
   });

@@ -418,7 +418,11 @@ export interface DaemonLoopWakeup {
   fireAtMs: number;
   createdAt: number;
   prompt: string;
-  todoWorkChainId?: string;
+  /** The registered workspace this wakeup belongs to, tagged client-side by
+   * `useLoopWakeups` after the per-workspace fetch. Absent (single-workspace)
+   * means the primary workspace — the same convention as
+   * {@link DaemonScheduledTask.workspaceId}. The daemon never sends it. */
+  workspaceId?: string;
 }
 
 export interface DaemonCreateScheduledTaskRequest {

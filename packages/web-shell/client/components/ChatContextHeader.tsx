@@ -113,7 +113,11 @@ export function ChatContextHeader({
     (scheduledTaskCount ?? 0) > 0 &&
     (scheduledTaskActiveCount ?? 0) > 0 &&
     scheduledTaskNextRunAt != null;
-  const now = useSharedNow(hasActiveScheduledCountdown);
+  // The loop chip shares the same 1 Hz tick so a fired wakeup retires on the
+  // same schedule as the scheduled-task countdown (R1-7).
+  const hasFutureLoopWakeup =
+    loopNextTickAt !== undefined && loopNextTickAt > Date.now();
+  const now = useSharedNow(hasActiveScheduledCountdown || hasFutureLoopWakeup);
   const scheduledCountdown =
     hasActiveScheduledCountdown && scheduledTaskNextRunAt != null
       ? formatCountdown(scheduledTaskNextRunAt - now, t)
@@ -131,8 +135,10 @@ export function ChatContextHeader({
           : t('chatHeader.openScheduledTasks', { count: scheduledTaskCount })
       : undefined;
   const loopLabel =
-    loopNextTickAt !== undefined && loopNextTickAt > Date.now()
-      ? t('chatHeader.loopNextTick', { time: formatClockTime(loopNextTickAt) })
+    loopNextTickAt !== undefined && loopNextTickAt > now
+      ? t('chatHeader.loopNextTick', {
+          time: formatClockTime(loopNextTickAt, now),
+        })
       : undefined;
   const workspaceLabel = workspaceName ?? t('sidebar.noWorkspace');
   const WorkspaceIcon = onOpenFiles ? 'button' : 'span';
