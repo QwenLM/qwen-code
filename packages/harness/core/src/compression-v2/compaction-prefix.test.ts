@@ -24,9 +24,14 @@ import {
   PostCompactRestoredFilesAttachment,
 } from '../attachments/types.js';
 import { createAttachmentContext } from '../attachments/get-attachments.js';
+import { getSkillListingAttachments } from '../attachments/generators/skill-generators.js';
 import { finalizePostCompact } from './post-compact-finalize.js';
 import type { Config } from '../config/config.js';
 import type { Message } from './message-types.js';
+import { emptySnapshotSource } from '../test-utils/listed-model.js';
+import { sha1 } from '../utils/paths.js';
+
+const inspectDigest = sha1(JSON.stringify(['inspect', 'inspect files']));
 
 function fixture() {
   const first = createAssistantMessage({
@@ -62,6 +67,7 @@ function fixture() {
     new SkillListingAttachment({
       type: 'skill_listing',
       names: ['inspect'],
+      fingerprints: [{ name: 'inspect', digest: inspectDigest }],
       skillCount: 1,
       isInitial: true,
       content: '- inspect: inspect files',
@@ -228,6 +234,7 @@ describe('segmented user context assembly', () => {
       isPlanMode: () => false,
       isWorkflowsEnabled: () => false,
       getModel: () => 'test',
+      getModelProviderManager: emptySnapshotSource.getModelProviderManager,
       getToolRegistry: () => ({ hasToolEnabled: () => true }),
       getSkillManager: () => ({
         getActiveSkillsWithTimestamp: () => [],
@@ -259,6 +266,75 @@ describe('segmented user context assembly', () => {
         (m) => m.attachment.type === 'skill_listing',
       ),
     ).toEqual([]);
-    expect([...ctx.sentSkillNames.get('main')!]).toEqual(['inspect']);
+    expect([...ctx.sentSkillFingerprints.get('main')!]).toEqual([
+      ['inspect', inspectDigest],
+    ]);
   });
+
+  it.each(['changed', 'retained-delta', 'legacy'] as const)(
+    'restores per-skill fingerprints from retained history: %s',
+    async (state) => {
+      const ctx = createAttachmentContext('/tmp', 'worker');
+      const otherScope = new Map([['other', 'unrelated-digest']]);
+      ctx.sentSkillFingerprints.set('other-agent', otherScope);
+      const skills = ['inspect', 'audit'].map((name) => ({
+        name,
+        description: `${name} files`,
+        location: `/tmp/${name}`,
+        skillRoot: `/tmp/${name}`,
+        body: '',
+      }));
+      const [initial] = await getSkillListingAttachments(ctx, skills);
+      const { history } = fixture();
+      if (state === 'legacy') delete initial.fingerprints;
+      history[1] = createAttachmentMessage(initial);
+      const next = compact(history);
+      const currentSkills = [
+        skills[0],
+        { ...skills[1], description: 'audit changed files' },
+      ];
+      if (state === 'retained-delta') {
+        const [delta] = await getSkillListingAttachments(ctx, currentSkills);
+        next.push(createAttachmentMessage(delta));
+      }
+      const config = {
+        getApprovedPlanPath: () => null,
+        isPlanMode: () => false,
+        getModel: () => 'test',
+        getModelProviderManager: emptySnapshotSource.getModelProviderManager,
+        getToolRegistry: () => ({ hasToolEnabled: () => true }),
+        getSkillManager: () => ({
+          getActiveSkillsWithTimestamp: () => [],
+          getModelVisibleSkills: () => currentSkills,
+          isAdminEnabled: () => true,
+          getUsageScore: () => 0,
+          getSkillVisibilityOverride: () => undefined,
+        }),
+        getSkillVisibilityOverrides: () => ({}),
+        getSkillListingMaxDescChars: () => 160,
+        getSkillListingBudgetFraction: () => 0.05,
+      } as unknown as Config;
+
+      const restored = await finalizePostCompact({
+        workingHistory: history,
+        newHistory: next,
+        targetDir: '/tmp',
+        ctx,
+        config,
+      });
+      const listings = restored.attachmentMessages.filter(
+        (message) => message.attachment.type === 'skill_listing',
+      );
+      const expectedNames =
+        state === 'legacy' ? ['inspect', 'audit'] : ['audit'];
+      expect(listings).toMatchObject(
+        state === 'retained-delta'
+          ? []
+          : [{ attachment: { names: expectedNames, isInitial: false } }],
+      );
+      expect(await getSkillListingAttachments(ctx, currentSkills)).toEqual([]);
+      expect(ctx.sentSkillFingerprints.get('other-agent')).toBe(otherScope);
+      expect([...otherScope]).toEqual([['other', 'unrelated-digest']]);
+    },
+  );
 });

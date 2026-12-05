@@ -268,6 +268,7 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
 }
 
 class ExecutionTool extends DeclarativeTool<object, ToolResult> {
+  override readonly alwaysListsWhenToUse?: boolean;
   private readonly modifications = new Map<string, PendingModification>();
   private readonly invocations = new Map<string, ExecutionToolInvocation>();
 
@@ -293,6 +294,7 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
       original.alwaysLoad,
       original.searchHint,
     );
+    this.alwaysListsWhenToUse = original.alwaysListsWhenToUse;
     if (isModifiableDeclarativeTool(original)) {
       Object.defineProperty(this, 'getModifyContext', {
         value: (

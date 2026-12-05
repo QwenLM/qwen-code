@@ -20,6 +20,7 @@ import {
   startScheduledTaskKeepalive,
   rehydrateScheduledTaskSessions,
 } from './scheduled-task-keepalive.js';
+import { registerScheduledTaskDelivery } from './routes/scheduled-tasks.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 
 function task(over: Partial<DurableCronTask>): DurableCronTask {
@@ -1133,6 +1134,22 @@ describe('scheduled-task keepalive', () => {
           target: { channelName: 'dingtalk', type: 'user', id: 'user-1' },
         },
       }),
+      task({
+        id: 'multi',
+        sessionId: 'sess-multi',
+        recurring: true,
+        lastFiredAt: 1_700_000_000_000,
+        deliveries: [
+          {
+            kind: 'channel',
+            target: { channelName: 'group-A', type: 'chat', id: 'default' },
+          },
+          {
+            kind: 'channel',
+            target: { channelName: 'group-B', type: 'chat', id: 'default' },
+          },
+        ],
+      }),
       task({ id: 'no-del', sessionId: 'sess-plain' }),
     ]);
 
@@ -1141,22 +1158,27 @@ describe('scheduled-task keepalive', () => {
       boundWorkspace: workspace,
       onTasksRead: (tasks) => {
         for (const t of tasks) {
-          if (!t.delivery || !t.sessionId) continue;
-          authorizations.registerScheduledTask(workspace, {
-            sessionId: t.sessionId,
-            taskId: t.id,
-            target: t.delivery.target,
-            recurring: t.recurring,
-            ...(typeof t.lastFiredAt === 'number'
-              ? { lastFiredAt: t.lastFiredAt }
-              : {}),
-          });
+          registerScheduledTaskDelivery(authorizations, workspace, t);
         }
       },
     });
 
     expect(result.loaded).toContain('sess-del');
     const firedAt = 1_700_000_000_000 + 60_000;
+    expect(result.loaded).toContain('sess-multi');
+    expect(
+      authorizations.consume(workspace, {
+        sessionId: 'sess-multi',
+        deliveryId: `multi:${firedAt}`,
+        source: 'scheduled',
+        taskId: 'multi',
+        firedAt,
+        targets: [
+          { channelName: 'group-A', type: 'chat', id: 'default' },
+          { channelName: 'group-B', type: 'chat', id: 'default' },
+        ],
+      }),
+    ).toBe(true);
     expect(
       authorizations.consume(workspace, {
         sessionId: 'sess-del',

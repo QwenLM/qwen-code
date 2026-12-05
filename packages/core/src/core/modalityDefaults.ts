@@ -101,9 +101,9 @@ const MODALITY_PATTERNS: Array<[RegExp, InputModalities]> = [
   [/^glm-/, {}],
 
   // -------------------
-  // MiniMax — M3 supports image + video input; older models default to text-only
+  // MiniMax — M3 and M4 support image + video input; older models default to text-only
   // -------------------
-  [/^minimax-m3/i, { image: true, video: true }],
+  [/^minimax-m[34]/i, { image: true, video: true }],
   [/^minimax-/, {}],
 
   // -------------------

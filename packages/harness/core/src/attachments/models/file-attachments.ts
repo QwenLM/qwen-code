@@ -6,14 +6,16 @@
  */
 
 import { BaseAttachment } from './base-attachment.js';
-import type { ModelImageBlock, ModelInputContentBlock, ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
-import { restoreReadFileState } from '../restore-context-helpers.js';
 import type {
-  AttachmentData,
-  AttachmentToolUseContext,
-} from '../types.js';
+  ModelImageBlock,
+  ModelInputContentBlock,
+  ModelStreamUserMessage,
+} from '../../provider/modelStreamRequest.js';
+import { restoreReadFileState } from '../restore-context-helpers.js';
+import type { AttachmentData, AttachmentToolUseContext } from '../types.js';
 import { createImageMetadataText } from '../../utils/imageReader.js';
 import { READ_FILE_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
+import type { PDFTextMetadata } from '../../utils/pdfTypes.js';
 import { SHELL_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { systemReminder } from '../message-helpers.js';
 import { userMessage } from '../message-helpers.js';
@@ -35,6 +37,8 @@ export class FileAttachment extends BaseAttachment {
   /** One-based starting line and requested line count for an explicit range. */
   declare offset?: number;
   declare limit?: number;
+  declare pdf?: PDFTextMetadata;
+  declare pdfError?: string;
 
   constructor(data: AttachmentData<FileAttachment>) {
     super(data);
@@ -44,13 +48,14 @@ export class FileAttachment extends BaseAttachment {
     ctx: AttachmentToolUseContext,
     cwd?: string,
   ): void {
+    if (this.pdfError) return;
     restoreReadFileState(ctx, this, this.content, cwd ?? ctx.cwd);
   }
 
   override toUserMessages(): ModelStreamUserMessage[] {
     const pair = syntheticFileReadPair(this);
     const messages = [systemReminder(pair)];
-    if (this.truncated) {
+    if (this.truncated && !this.pdf) {
       messages.push(truncatedFileNote(this));
     }
     return messages;
@@ -216,6 +221,7 @@ export class PDFReferenceAttachment extends BaseAttachment {
   readonly type = 'pdf_reference' as const;
   declare filename: string;
   declare pageCount: number;
+  declare estimatedPageCount?: boolean;
   declare fileSize: number;
   // bytes
   declare displayPath: string;
@@ -227,7 +233,7 @@ export class PDFReferenceAttachment extends BaseAttachment {
   override toUserMessages(): ModelStreamUserMessage[] {
     return [
       userMessage(
-        `Note: \`${this.filename}\` is a PDF file with ${this.pageCount} pages ` +
+        `Note: \`${this.filename}\` is a PDF file with ${this.estimatedPageCount ? 'an estimated ' : ''}${this.pageCount} pages ` +
           `(${(this.fileSize / 1024).toFixed(1)} KB). ` +
           `Please use the FileRead tool with page range parameters to read specific sections.`,
       ),

@@ -304,6 +304,64 @@ describe('SessionService catalog transcript reads', () => {
     );
   });
 
+  it('skips zero-byte transcripts on the fast path without counting a fallback', async () => {
+    fs.writeFileSync(transcript, '');
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({
+      items: [],
+      nextCursor: undefined,
+      hasMore: false,
+      catalogReadFallbacks: 0,
+    });
+  });
+
+  it('keeps the single-open fast path when a large memory_catalog_snapshot follows prompt and source', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        source('default'),
+        line('system', { subtype: 'session_approval_mode' }),
+        prompt('检查 memory_catalog_snapshot 快路径'),
+        line('system', { subtype: 'file_history_snapshot' }),
+        line('system', {
+          subtype: 'memory_catalog_snapshot',
+          padding: 'm'.repeat(55 * 1024),
+        }),
+        line('assistant', { padding: 'a'.repeat(20 * 1024) }),
+        title('已命名会话', 'manual'),
+      ].join('\n'),
+    );
+    expect(await expectSingleOpen()).toMatchObject({
+      prompt: '检查 memory_catalog_snapshot 快路径',
+      sourceType: 'default',
+      sourceId: 'source-id',
+      customTitle: '已命名会话',
+      titleSource: 'manual',
+    });
+  });
+
+  it('still falls back when an incomplete head window has no session_source', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        prompt('没有前置 source 的会话'),
+        line('system', {
+          subtype: 'memory_catalog_snapshot',
+          padding: 'm'.repeat(70 * 1024),
+        }),
+        source('channel'),
+        line('assistant', { padding: 'a'.repeat(70 * 1024) }),
+      ].join('\n'),
+    );
+    const baseline = await service.listSessions();
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 1 });
+    expect(actual.items[0]).toMatchObject({
+      prompt: '没有前置 source 的会话',
+      sourceType: 'channel',
+    });
+  });
+
   it.skipIf(process.platform === 'win32')(
     'does not reopen a symlink through the legacy path',
     async () => {

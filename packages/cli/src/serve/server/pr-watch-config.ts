@@ -46,7 +46,7 @@ export class InvalidSessionPrWatchConfigError extends Error {
 }
 
 export interface SessionPrWatchConfig {
-  /** Empty means the watch is off: no view, no delivery, no ownership claim. */
+  /** Empty means prompt transition delivery and drain are off (UI observation still runs with the refresh timer). */
   events: ReadonlySet<PrTransitionType>;
   /**
    * True when the operator configured the subscription themselves: the
