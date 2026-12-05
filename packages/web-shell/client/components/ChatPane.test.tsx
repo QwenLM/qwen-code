@@ -318,6 +318,7 @@ vi.mock('./TranscriptViewport', () => ({
       <div
         data-testid="pane-messages"
         data-approval={props.pendingApproval ? 'yes' : 'no'}
+        data-pinned={props.pinnedPrompt ? 'yes' : 'no'}
         data-responding={String(Boolean(props.isResponding))}
         data-session-viewport={String(Boolean(props.sessionViewportEnabled))}
         data-file-changes={JSON.stringify(
@@ -2116,6 +2117,11 @@ describe('ChatPane', () => {
     render({ title: 'Refactor core' });
     expect(testid('pane-messages')?.textContent).toBe('1');
     expect(container!.textContent).toContain('Refactor core');
+  });
+
+  it('pins the prompt of the turn being read in its transcript viewport', () => {
+    render({ title: 'Split pane' });
+    expect(testid('pane-messages')?.getAttribute('data-pinned')).toBe('yes');
   });
 
   it('omits its frame header when embedded in another panel', () => {

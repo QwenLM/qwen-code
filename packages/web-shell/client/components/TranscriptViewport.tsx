@@ -59,6 +59,7 @@ export function followRangeFromRows(
 
 export interface TranscriptViewportProps extends MessageListProps {
   approvalOverlayActive?: boolean;
+  pinnedPrompt?: boolean;
   /**
    * Enables session-context historical turn navigation and message deletion
    * when paired with an injected {@link sessionViewportComponent}. Defaults to
