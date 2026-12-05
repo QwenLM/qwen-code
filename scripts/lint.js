@@ -300,6 +300,17 @@ export function getLinters() {
       }
       printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 sh -c 'shellcheck -x --check-sourced --exclude=SC2002,SC2129,SC2310 --severity=warning --format=gcc --color=never "$2" > "$1/$$"' sh "$shellcheck_out"
       status=$?
+      # A child whose redirect fails exits before shellcheck runs and
+      # leaves no capture file; the terminal rm -rf then masks xargs' 123.
+      # The count guard is independent of the findings gate below: a
+      # shellcheck that reports a finding exits non-zero yet still writes
+      # its capture file, so only a missing capture may trip this check.
+      expected="$(printf '%s\\n' "$scripts" | wc -l)"
+      actual="$(ls -1 "$shellcheck_out" | wc -l)"
+      [ "$actual" -eq "$expected" ] || {
+        echo "shellcheck: captured $actual of $expected scripts; refusing to pass" >&2
+        exit 1
+      }
       cat "$shellcheck_out"/*
       rm -rf "$shellcheck_out"
       exit "$status"
