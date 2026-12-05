@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -75,6 +76,45 @@ final class RuntimeBindingRegistry {
             }
             after = page.get(page.size() - 1).getBindingId();
         }
+    }
+
+    RuntimeBindingRecord findChildDispatchBinding(String tenantId, String child, String promptId,
+            boolean turnDispatched, boolean historical, boolean soleTurn) {
+        RuntimeSessionRecord member = sessionRepository.findHistorical(tenantId, child, promptId);
+        if (member == null) {
+            if (!soleTurn) {
+                return null;
+            }
+            // Older text-only children warmed a private binding without acquiring a member.
+            // A workspace binding is never indexed by child, and a replacement generation
+            // cannot identify the original dispatch even after its predecessor was collected.
+            var privateBindings = bindingRepository.findByHarnessSession(tenantId, child, null, 2);
+            if (privateBindings.size() != 1) {
+                return null;
+            }
+            var binding = privateBindings.getFirst();
+            return binding.getGeneration() == 1 && tenantId.equals(binding.getRequest().getScope().getTenantId())
+                    && "session".equals(binding.getRequest().getScope().getIsolationClass())
+                    && child.equals(binding.getRequest().getIsolationKey())
+                    && (historical || binding.getState() == RuntimeBindingRecord.State.READY)
+                    ? binding : null;
+        }
+        if (!turnDispatched || member.getState() == RuntimeSessionRecord.State.ACQUIRING
+                || member.getState() == RuntimeSessionRecord.State.FAILED) {
+            return null;
+        }
+        var binding = bindingRepository.findById(member.getBindingId());
+        var session = member.getSession();
+        if (binding == null || !member.getBindingId().equals(binding.getBindingId())
+                || binding.getGeneration() != member.getRuntimeGeneration()
+                || !session.getScope().equals(binding.getRequest().getScope())
+                || !tenantId.equals(session.getScope().getTenantId()) || !child.equals(session.getHarnessSessionId())
+                || !promptId.equals(session.getRuntimeSessionId()) || !"bootstrap".equals(session.getTurnKind())
+                || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        && !child.equals(binding.getRequest().getIsolationKey())) {
+            throw conflict("runtime_session_conflict", "Original child Turn Runtime identity differs");
+        }
+        return historical || binding.getState() == RuntimeBindingRecord.State.READY ? binding : null;
     }
 
     String runtimeProvisionerKind(RuntimeSessionRecord record) {

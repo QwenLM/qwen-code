@@ -1,8 +1,18 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -22,6 +32,9 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionReposito
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,12 +42,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
 import java.net.URI;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -62,7 +78,11 @@ class ExternalWorkspaceOwnershipTest {
     }
 
     @BeforeEach
-    void setUp() throws Exception {
+    void setUp(org.junit.jupiter.api.TestInfo test) throws Exception {
+        setUp(test.getTags().contains("shared-external-workspace"));
+    }
+
+    private void setUp(boolean shared) throws Exception {
         var source = source();
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
@@ -70,7 +90,7 @@ class ExternalWorkspaceOwnershipTest {
         registrations = new ExternalStorageRegistrationStore(jdbc, manager);
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 7),
-                new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace")));
+                new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", "/remote/workspace", shared ? "workspace" : null)));
         new ExternalWorkspaceMaterializationStore(jdbc, manager).materialize("tenant", "workspace", "Name", "actor", "materialize");
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
@@ -82,7 +102,9 @@ class ExternalWorkspaceOwnershipTest {
         sessions = new JdbcRuntimeSessionRepository(source);
         executions = new JdbcToolExecutionRepository(source);
         ownership = new JdbcWorkspaceExecutionStore(jdbc, manager);
-        prepareBinding("session", "harness", "runtime-session");
+        if (!shared) {
+            prepareBinding("session", "harness", "runtime-session");
+        }
     }
 
     /** The attested binding and its first READY Runtime Session, for either isolation class. */
@@ -128,7 +150,11 @@ class ExternalWorkspaceOwnershipTest {
 
     /** A second READY Runtime Session on the same binding, under the same Harness Session. */
     private RuntimeSessionRecord readyMember(String runtimeSessionId) {
-        var member = sessions.findOrCreate(new RuntimeSessionRecord(new RuntimeSession("harness", runtimeSessionId,
+        return readyMember("harness", runtimeSessionId);
+    }
+
+    private RuntimeSessionRecord readyMember(String harness, String runtimeSessionId) {
+        var member = sessions.findOrCreate(new RuntimeSessionRecord(new RuntimeSession(harness, runtimeSessionId,
                 "bootstrap", binding.getRequest().getScope()), binding.getBindingId(), binding.getGeneration(),
                 RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
         return sessions.compareAndSet(member, member.withState(RuntimeSessionRecord.State.READY, Instant.now()));
@@ -246,6 +272,270 @@ class ExternalWorkspaceOwnershipTest {
                 + " tool_profile = ? WHERE session_id = 'harness'", agentId, digest, profile);
         return new SessionRecord("tenant", "harness", agentId, "1", "Pinned", "ACTIVE", null, null,
                 0, 0, 0, 1, 1, null, 0, context, "default", profile, digest);
+    }
+
+    void preparePackageChild() throws Exception {
+        preparePackageRoot(0);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_definition_digest, gmt_create, gmt_modified,"
+                + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key, owner_actor_key, public_child_agents_version,"
+                + " parent_session_id, root_session_id, parent_child_run_id, child_depth)"
+                + " SELECT tenant_id,'child',agent_id,agent_definition_digest,0,0,workspace_id, workspace_generation, workspace_storage_id,"
+                + " cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, tool_profile,"
+                + " creator_actor_key, owner_actor_key,1,'harness','harness','run-1',1 FROM ma_session WHERE session_id='harness'");
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, covered_sequence, gmt_modified)"
+                + " VALUES ('tenant','child','SESSION','',0,0)");
+        var childActor = ManagedWorkspaceRegistry.actorKey("tenant", ChildSessionAdmissions.childActorOf("harness"));
+        ManagedReceipts.insertCreation(jdbc, "tenant", childActor, ManagedExtensionProjection.recordKey("harness", "child_run", "run-1"),
+                "child-digest", "child", "original-turn", 0);
+        ManagedReceipts.pinExternalPackageChildAdmission(jdbc, "tenant", "child");
+    }
+
+    record SharedPackageRuntime(ManagedSchemaJdbcTemplate jdbc, SessionRecord parent, RuntimeBindingRecord binding) { }
+
+    static SharedPackageRuntime preparePackageMembers(String extensionsMember, String mcpMember) throws Exception {
+        var fixture = new ExternalWorkspaceOwnershipTest();
+        fixture.setUp(true);
+        var parent = fixture.preparePackageRuntime(extensionsMember);
+        fixture.ownership.claim(fixture.context, fixture.session, fixture.binding, fixture.bindings);
+        var catalogSession = fixture.readyMember(mcpMember);
+        fixture.ownership.claim(fixture.context, catalogSession, fixture.binding, fixture.bindings);
+        return new SharedPackageRuntime(fixture.jdbc, parent, fixture.binding);
+    }
+
+    private SessionRecord preparePackageRuntime(String runtimeSessionId) throws Exception {
+        prepareBinding("workspace", null, runtimeSessionId, ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+        var root = pinSession("agent_" + "a".repeat(32), "b".repeat(64), WorkspaceToolProfiles.SHELL);
+        jdbc.update("INSERT INTO ma_agent_definition (tenant_id, agent_id, revision, digest, definition_json, gmt_create)"
+                + " VALUES ('tenant', ?, 1, ?, '{}', 0)", root.agentId(), root.agentDefinitionDigest());
+        jdbc.update("UPDATE ma_session SET public_child_agents_version=1, owner_actor_key='actor' WHERE session_id='harness'");
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, covered_sequence, gmt_modified)"
+                + " VALUES ('tenant','harness','SESSION','',0,0)");
+        ManagedReceipts.insertCreation(jdbc, "tenant", ManagedWorkspaceRegistry.actorKey("tenant", "actor"), "root-creation",
+                "root-digest", "harness", null, 0);
+        ManagedReceipts.pinExternalPackageChildAdmission(jdbc, "tenant", "harness");
+        return root;
+    }
+
+    private ObjectNode preparePackageRoot(int approvalRevision) throws Exception {
+        preparePackageRuntime("parent-member");
+        var json = new ObjectMapper();
+        var fixtures = VerificationFixtures.moduleRoot().resolve("../core/src/managed-runtime/contracts");
+        var config = (ObjectNode) json.readTree(fixtures.resolve("managed-config-install-v1.fixtures.json").toFile()).at("/valid/2/content");
+        config.put("revision", 1).putNull("previousRecordRef").put("operationId", config.at("/command/operationId").asText());
+        var owner = json.createObjectNode().put("executionMode", "developer-process-group").put("runtimeSessionId", "parent-member");
+        owner.putObject("runtime").put("bindingId", binding.getBindingId()).put("generation", Long.toString(binding.getGeneration()))
+                .put("workspaceGeneration", "1");
+        config.set("rootSnapshotRef", parentResource("managed-extension-root", owner));
+        var pin = json.createObjectNode().put("extensionId", "suite").put("packageRevision", 1).put("packageDigest", "a".repeat(64));
+        ((com.fasterxml.jackson.databind.node.ArrayNode) config.at("/command/extensions")).add(pin);
+        var contributions = json.createObjectNode();
+        contributions.putArray("agents").addObject().put("name", "reader").put("systemPrompt", "Read the workspace.")
+                .put("model", "inherit").putArray("tools").add("read_file");
+        var part = parentResource("managed-extension-contributions-part", contributions);
+        var manifest = json.createObjectNode().put("kind", "managed-extension-contributions").put("formatVersion", 1)
+                .put("byteLength", part.required("byteLength").asLong()).put("digest", part.required("digest").asText());
+        manifest.putArray("parts").add(part);
+        var contributionsRef = parentResource("managed-extension-contributions", manifest);
+        var bundle = json.createObjectNode().put("configRevision", 1).put("executionMode", "developer-process-group");
+        var entry = bundle.putArray("packages").addObject();
+        entry.set("pin", pin);
+        entry.set("contributionsRef", contributionsRef);
+        config.set("bundleRef", parentResource("managed-extension-config-bundle", bundle));
+        projectParentRecord("config_install", "hosted-mcp-settings", parentResource("managed-config_install", config));
+        jdbc.update("UPDATE ma_session_record SET settled_at=0 WHERE domain='config_install'");
+        var run = (ObjectNode) json.readTree(fixtures.resolve("managed-child-run-record-v1.fixtures.json").toFile()).at("/templates/child_agent");
+        var envelope = json.createObjectNode();
+        var launch = envelope.putObject("publicLaunch").put("version", 2).put("sourcePromptId", "parent-prompt")
+                .put("approvalMode", "default").put("approvalRevision", approvalRevision).put("modelId", "model-a").put("modelRevision", 0).putNull("skillsRef");
+        launch.putObject("modelRoute").put("authType", "openai").put("endpointDigest", "a".repeat(64)).put("providerPin", "b".repeat(64));
+        var agent = launch.putObject("extensionAgent").put("configRevision", 1).put("agentName", "reader");
+        agent.putArray("toolNames").add("read_file");
+        agent.set("pin", pin);
+        agent.set("contributionsRef", contributionsRef);
+        agent.set("bundleRef", config.required("bundleRef"));
+        run.put("rootSessionId", "harness").put("resultVersion", 1);
+        run.set("inputRef", parentResource("managed-input", envelope));
+        projectParentRecord("child_run", "run-1", parentResource("managed-child_run", run));
+        return launch;
+    }
+
+    @org.junit.jupiter.api.Tag("shared-external-workspace")
+    @Test
+    void jdbcCreationPinsThePackageChildTurnAndReplaysTheSameReceiptAfterPolicyChanges() throws Exception {
+        var launch = preparePackageRoot(1);
+        var store = packageAdmissionStore();
+        var lineage = new SessionLineage("harness", "harness", "run-1", 1);
+        String rules = "{\"deny\":[\"run_shell_command\"]}";
+        jdbc.update("UPDATE ma_session SET selected_approval_mode='default', approval_revision=1, permission_rules_json=? WHERE session_id='harness'", rules);
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, approval_mode,"
+                + " approval_revision, permission_rules_json, gmt_create, gmt_modified)"
+                + " VALUES ('tenant','harness','source-turn','parent-prompt','[]','source','RUNNING','default',1,?,0,0)", rules);
+        // A legacy source Turn without an explicit plan projection cannot authorize this launch.
+        expectAdmissionRefused(store, lineage, launch, "child_launch_snapshot_invalid");
+        jdbc.update("UPDATE ma_turn SET is_plan_enabled=FALSE WHERE turn_id='source-turn'");
+        var generic = launch.deepCopy().put("version", 1);
+        generic.remove("extensionAgent");
+        expectAdmissionRefused(store, lineage, generic, "child_parent_unavailable");
+        expectAdmissionRefused(store, new SessionLineage("harness", "harness", "run-1", 2), launch, "child_parent_unavailable");
+        var routed = launch.deepCopy();
+        ((ObjectNode) routed.get("modelRoute")).putObject("origin").put("modelId", "foreign-route");
+        expectAdmissionRefused(store, lineage, routed, "child_parent_unavailable");
+        var substituted = launch.deepCopy();
+        ((ObjectNode) substituted.get("extensionAgent")).put("agentName", "other-agent");
+        expectAdmissionRefused(store, lineage, substituted, "child_launch_snapshot_invalid");
+        jdbc.update("UPDATE ma_session SET approval_revision=2 WHERE session_id='harness'");
+        expectAdmissionRefused(store, lineage, launch, "child_launch_snapshot_invalid");
+        jdbc.update("UPDATE ma_session SET approval_revision=1 WHERE session_id='harness'");
+        jdbc.update("UPDATE ma_turn SET model_id='another-model', model_revision=1 WHERE turn_id='source-turn'");
+        expectAdmissionRefused(store, lineage, launch, "child_launch_snapshot_invalid");
+        jdbc.update("UPDATE ma_turn SET model_id=NULL, model_revision=NULL WHERE turn_id='source-turn'");
+
+        var admitted = admitPackageChild(store, lineage, launch, "request-digest");
+        assertThat(admitted.replayed()).isFalse();
+        assertThat(admitted.turnId()).isNotBlank();
+        var child = store.requireSession("tenant", admitted.sessionId());
+        assertThat(child.publicChildAgentsVersion()).isEqualTo(1);
+        assertThat(child.agentDefinitionDigest()).isEqualTo("b".repeat(64));
+        assertThat(store.findChildLineage("tenant", child.sessionId())).isEqualTo(lineage);
+        assertThat(jdbc.queryForMap("SELECT model_id,approval_mode,permission_rules_json FROM ma_turn WHERE tenant_id='tenant' AND session_id=? AND turn_id=?",
+                child.sessionId(), admitted.turnId())).containsEntry("model_id", "model-a").containsEntry("approval_mode", "default")
+                .containsEntry("permission_rules_json", rules);
+        var receipt = ManagedReceipts.creation(jdbc, "tenant", ManagedWorkspaceRegistry.actorKey("tenant", ChildSessionAdmissions.childActorOf("harness")),
+                ManagedExtensionProjection.recordKey("harness", "child_run", "run-1"));
+        assertThat(receipt.operation()).isEqualTo(SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
+        assertThat(receipt.sessionId()).isEqualTo(child.sessionId());
+        assertThat(receipt.turnId()).isEqualTo(admitted.turnId());
+        var childMember = readyMember(child.sessionId(), "admitted-child-member");
+        ownership.claim(context, session, binding, bindings);
+        ownership.claim(context, childMember, binding, bindings);
+        assertThat(memberStorageKey(childMember)).isNotNull().isEqualTo(memberStorageKey(session));
+
+        jdbc.update("UPDATE ma_session SET approval_revision=2, permission_rules_json=NULL WHERE session_id='harness'");
+        var replay = admitPackageChild(store, lineage, launch, "request-digest");
+        assertThat(replay.replayed()).isTrue();
+        assertThat(replay.sessionId()).isEqualTo(child.sessionId());
+        assertThat(replay.turnId()).isEqualTo(admitted.turnId());
+        assertThatThrownBy(() -> admitPackageChild(store, lineage, substituted, "changed-request-digest"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("idempotency_conflict"));
+    }
+
+    @Test
+    void workerGrantRequiresTheOriginalChildPackageAndCreationReceipt() throws Exception {
+        preparePackageChild();
+        var store = packageAdmissionStore();
+        var root = store.requireSession("tenant", "harness");
+        var child = store.requireSession("tenant", "child");
+        var pins = List.of(Map.<String, Object>of("extensionId", "suite", "packageRevision", 1L, "packageDigest", "a".repeat(64)));
+        assertThat(store.externalPackageChildMcpServers(root, binding, pins)).isEmpty();
+        assertThat(store.externalPackageChildMcpServers(child, binding, pins)).contains(List.of());
+        var substituted = List.of(Map.<String, Object>of("extensionId", "suite", "packageRevision", 2, "packageDigest", "a".repeat(64)));
+        assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, substituted)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, List.of(pins.getFirst(), pins.getFirst())))
+                .isInstanceOf(ManagedAgentException.class);
+        jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE session_id='harness'");
+        assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, pins)).isInstanceOf(ManagedAgentException.class);
+    }
+
+    private ManagedAgentStore packageAdmissionStore() {
+        var settings = new ManagedAgentProperties();
+        settings.getHarness().setWorkspaceFilesEnabled(true);
+        settings.getRuntimeBroker().setExternalProviderId("provider");
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        ReflectionTestUtils.setField(registry, "properties", settings);
+        ReflectionTestUtils.setField(registry, "externalRegistrations", registrations);
+        ReflectionTestUtils.setField(registry, "externalPackageChildrenActivation", (java.util.function.BooleanSupplier) () -> true);
+        var json = new ObjectMapper();
+        var records = new JdbcManagedExtensionRecordStore(jdbc);
+        return new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, settings, new SdkHarnessRules(),
+                null, new JdbcManagedSessionSkills(jdbc, json, new RequestDigests(), null), null, null, null, null, records);
+    }
+
+    private Admission admitPackageChild(ManagedAgentStore store, SessionLineage lineage, ObjectNode snapshot, String digest) {
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        return tx.execute(status -> store.insertPublicChildSessionCommand("tenant", "harness", ManagedExtensionProjection.recordKey("harness", "child_run", "run-1"),
+                digest, "Package reader", List.of(Map.of("type", "text", "text", "Read the workspace")), "payload", lineage, snapshot));
+    }
+
+    private void expectAdmissionRefused(ManagedAgentStore store, SessionLineage lineage, ObjectNode snapshot, String code) {
+        assertThatThrownBy(() -> admitPackageChild(store, lineage, snapshot, "request-digest"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo(code));
+    }
+
+    @org.junit.jupiter.api.Tag("shared-external-workspace")
+    @Test
+    void packageChildSharesItsParentsBindingButKeepsItsOwnMemberAndCreationEvidence() throws Exception {
+        preparePackageChild();
+
+        var child = readyMember("child", "child-member");
+        ownership.claim(context, session, binding, bindings);
+        ownership.claim(context, child, binding, bindings);
+        assertThat(memberStorageKey(child)).isNotNull().isEqualTo(memberStorageKey(session));
+        var childSession = new SessionRecord("tenant", "child", "agent_" + "a".repeat(32), "1", "Child", "ACTIVE", null, null,
+                0, 0, 0, 1, 1, null, 0, context, "default", WorkspaceToolProfiles.SHELL, "b".repeat(64), 1, null);
+        ownership.authorizePassiveAttachment(childSession);
+        jdbc.update("DELETE FROM ma_workspace_access");
+        assertThatThrownBy(() -> ownership.authorizePassiveAttachment(childSession)).isInstanceOf(RuntimeBrokerException.class);
+        ownership.authorizeCommittedStop(childSession);
+        assertThatThrownBy(() -> ownership.claim(context, child, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+        ownership.release(context, child, binding, bindings);
+        assertThat(memberStorageKey(child)).isNull();
+        assertThat(memberStorageKey(session)).isNotNull();
+        jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE session_id='child'");
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, child, binding, bindings)).isInstanceOf(RuntimeBrokerException.class);
+    }
+
+    @org.junit.jupiter.api.Tag("shared-external-workspace")
+    @Test
+    void packageChildTeardownStaysAuthorizedAfterTheSharedRuntimeIsReleased() throws Exception {
+        preparePackageChild();
+        var child = readyMember("child", "child-member");
+        ownership.claim(context, session, binding, bindings);
+        ownership.claim(context, child, binding, bindings);
+        var childSession = new SessionRecord("tenant", "child", "agent_" + "a".repeat(32), "1", "Child", "ACTIVE", null, null,
+                0, 0, 0, 1, 1, null, 0, context, "default", WorkspaceToolProfiles.SHELL, "b".repeat(64), 1, null);
+
+        // A release clears the slot's active binding and a retention prune
+        // removes the installer member; neither may refuse the committed stop
+        // of an external package child.
+        jdbc.update("UPDATE ma_runtime_slot SET active_binding_id = NULL");
+        ownership.authorizeCommittedStop(childSession);
+        jdbc.update("DELETE FROM ma_runtime_session WHERE harness_session_id = 'harness'");
+        ownership.authorizeCommittedStop(childSession);
+
+        // Cancellation is authorized by its own CANCELLING Turn, not by the
+        // package-ownership proof either.
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                + " status, is_submission_attempted, gmt_create, gmt_modified)"
+                + " VALUES ('tenant','child','cancel-turn','child-prompt','[]','digest','CANCELLING',TRUE,0,0)");
+        ownership.authorizeCancellation(childSession);
+    }
+
+    @org.junit.jupiter.api.Tag("shared-external-workspace")
+    @Test
+    void packageChildOwnerKeepsItsProofAfterTheInstallerMemberIsPruned() throws Exception {
+        preparePackageChild();
+        // A release clears the slot's active binding and a retention prune removes
+        // the installer member; the cleanup proof must still admit the child.
+        jdbc.update("UPDATE ma_runtime_slot SET active_binding_id = NULL");
+        jdbc.update("DELETE FROM ma_runtime_session WHERE harness_session_id = 'harness'");
+        assertThat(WorkspaceAttachmentAuthorizer.packageChildOwner(jdbc, context, "child", null, true)).isTrue();
+    }
+
+    private ObjectNode parentResource(String kind, ObjectNode body) throws java.io.IOException {
+        var json = new ObjectMapper();
+        byte[] bytes = json.writeValueAsBytes(body);
+        String digest = DigestUtils.sha256Hex(bytes);
+        String id = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length,"
+                + " sha256, storage_kind, inline_bytes, state, gmt_create) VALUES ('tenant','workspace','harness',?,?,1,?,?,'MYSQL_INLINE',?,'REFERENCED',0)",
+                id, kind, bytes.length, digest, bytes);
+        return json.createObjectNode().put("resourceId", id).put("kind", kind).put("schemaVersion", 1).put("byteLength", bytes.length).put("digest", digest);
+    }
+
+    private void projectParentRecord(String domain, String recordId, ObjectNode ref) {
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain, record_id, revision, record_resource_id, gmt_create)"
+                + " VALUES ('tenant','workspace','harness',?,?,1,?,0)", domain, recordId, ref.required("resourceId").asText());
     }
 
     @Test

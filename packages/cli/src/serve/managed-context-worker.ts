@@ -826,8 +826,10 @@ export function registerManagedContextRoutes(
     >();
     extensionRuntime = new ManagedExtensionRuntime({
       agentsEnabled:
-        transport !== 'external' ||
-        extensionConfiguration.mode !== 'developer-process-group',
+        transport === 'external' &&
+        extensionConfiguration.mode === 'developer-process-group'
+          ? boot.isolationClass === 'workspace' && 'authorized-session'
+          : true,
       directory: configurationDirectory,
       executionMode: extensionConfiguration.mode,
       ownerJournalId: extensionProcesses.journalId,
@@ -894,6 +896,7 @@ export function registerManagedContextRoutes(
         environment,
         sessionId,
         publishedManifest,
+        childMcpServers,
       ) => {
         const binding = contexts.get(sessionId);
         const workspaceDirectory =
@@ -928,8 +931,30 @@ export function registerManagedContextRoutes(
           workspaceDirectory,
           environment,
         });
+        const project = (contributions: ManagedPackageContributions) => {
+          if (!childMcpServers) return contributions;
+          const mcpServers = Object.fromEntries(
+            childMcpServers.map((name) => {
+              if (!Object.hasOwn(contributions.mcpServers, name))
+                throw new Error(
+                  'External child MCP server is not in its package.',
+                );
+              return [name, contributions.mcpServers[name]];
+            }),
+          );
+          return {
+            ...contributions,
+            agents: [],
+            skills: [],
+            commands: [],
+            context: [],
+            hooks: {},
+            mcpServers,
+          };
+        };
+        const hydratedContributions = project(resolved.contributions);
         await preflightManagedExtensionPackage(
-          resolved.contributions,
+          hydratedContributions,
           directory,
           workspaceDirectory,
           managedExtensionEnvironment(
@@ -939,10 +964,10 @@ export function registerManagedContextRoutes(
           ),
         );
         hydrated.set(directory, {
-          contributions: resolved.contributions,
+          contributions: hydratedContributions,
           environment,
         });
-        return raw.contributions;
+        return project(raw.contributions);
       },
       stage: async (sessionId, command, packages, base) => {
         await extensionProcesses.coverSession(

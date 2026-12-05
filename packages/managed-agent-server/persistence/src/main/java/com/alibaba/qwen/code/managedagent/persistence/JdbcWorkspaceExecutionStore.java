@@ -195,6 +195,11 @@ public class JdbcWorkspaceExecutionStore
         return JdbcExternalWorkspaceOwnership.externalStorage(jdbc, binding);
     }
 
+    @Override
+    public boolean isExternalPackageWorkspace(ContextBinding binding) {
+        return externalAdmission != null && externalAdmission.isExternalPackageWorkspace(binding);
+    }
+
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority) {
         if (!externalSession(session)

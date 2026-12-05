@@ -907,6 +907,29 @@ class ExternalWorkspaceMaterializationTest {
                     List.of(new InputBlock("input_text", "Review README"))));
             assertThat(turn.turnId()).isNotNull();
 
+            var shared = new ExternalStorageRegistration.StorageAlias("shared", "/aliases/shared", "/worker/shared", "workspace");
+            registrations.registerExternalStorage("tenant", "shared-registration", new ExternalStorageRegistration(
+                    new ExternalStorageRegistration.ExternalStorageIdentity("provider", "shared-volume", 1), shared));
+            store.materialize("tenant", "shared", "Shared", "owner", "shared");
+            var suite = packages.publish("tenant", "owner", "shared", null, DigestUtils.sha256Hex(archive), "suite",
+                    new ManagedExtensionPackages.Manifest(1, 1, "sql-suite", "1.0", new ManagedExtensionPackages.Target("linux", "any"), List.of("agents")),
+                    new ByteArrayInputStream(archive));
+            var suitePins = List.of(new Pin(suite.extensionId(), 1, suite.packageDigest(), null));
+            java.util.function.Function<String, String> openSuite = key -> transaction.execute(status -> service.createWorkspaceSession(
+                    "tenant", "owner", key, prepared.id(), prepared.revision(), null, null, List.of(),
+                    new WorkspaceSelection("shared", "."), null, null, List.of(), null, suitePins)).sessionId();
+            when(harness.supportsPublicChildAgents()).thenReturn(true);
+            properties.getHarness().setExternalWorkspacePackageChildAgentsEnabled(true);
+            String legacy = openSuite.apply("before-agreement");
+            assertThat(sessions.hasExternalPackageChildAdmission("tenant", legacy)).isFalse();
+            when(harness.supportsExternalPackageChildAgents()).thenReturn(true);
+            assertThat(openSuite.apply("before-agreement")).isEqualTo(legacy);
+            assertThat(sessions.requireSession("tenant", legacy).publicChildAgentsVersion()).isZero();
+            String capable = openSuite.apply("after-agreement");
+            assertThat(sessions.hasExternalPackageChildAdmission("tenant", capable)).isTrue();
+            assertThat(sessions.requireSession("tenant", capable).publicChildAgentsVersion()).isOne();
+            assertThat(sessions.hasExternalPackageChildAdmission("tenant", id)).isFalse();
+
             assertThatThrownBy(() -> openSession(service, "owner", "approval-override", prepared, pins, "default"))
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo("unsupported_approval_mode"));

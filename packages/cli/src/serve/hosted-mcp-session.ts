@@ -8,7 +8,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FunctionDeclaration } from '@google/genai';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import {
+  managedSessionJsonDigest,
+  type ManagedSessionKey,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { PublicChildMcpGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import type { ExtensionRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import {
@@ -895,6 +899,67 @@ export class HostedMcpSession {
             }))
           : [],
       );
+  }
+
+  packageTool(
+    extensionId: string,
+    serverName: string,
+    operationName: string,
+    definitionDigest: string,
+  ):
+    | {
+        alias: string;
+        configurationRefDigest: string;
+        grant: PublicChildMcpGrant;
+      }
+    | undefined {
+    const serverId = `${extensionId}:${serverName}`;
+    const entry = this.catalogs.get(serverId);
+    if (
+      !entry ||
+      !this.extensionServers?.some(
+        (pin) =>
+          pin.serverId === serverId &&
+          pin.definitionDigest === definitionDigest &&
+          pin.serverRevision === entry.catalog.serverRevision,
+      )
+    )
+      return undefined;
+    const { catalog, configuration } = entry;
+    if (
+      !configuration.catalogRef ||
+      catalog.definitionDigest !== definitionDigest ||
+      catalog.discovery.tools !== 'complete'
+    )
+      return undefined;
+    const row = this.session.authority.extensionRecord(
+      'mcp_configuration',
+      configuration.configurationId,
+    );
+    if (!row) return undefined;
+    const current = parseMcpConfiguration(row.record);
+    if (
+      current.releaseState !== 'active' ||
+      current.run.state !== 'settled' ||
+      current.catalogRef?.digest !== configuration.catalogRef.digest ||
+      current.catalogRevision !== catalog.catalogRevision ||
+      current.connectionGeneration !== catalog.connectionGeneration
+    )
+      return undefined;
+    const matches = catalog.tools.filter((tool) => tool.name === operationName);
+    if (matches.length !== 1) return undefined;
+    return {
+      alias: this.toolName(catalog, operationName),
+      configurationRefDigest: row.recordRef.digest,
+      grant: {
+        configurationId: configuration.configurationId,
+        serverName,
+        operationName,
+        definitionDigest,
+        inputSchemaDigest: managedSessionJsonDigest(matches[0]!.inputSchema),
+        catalogRef: configuration.catalogRef,
+      },
+    };
   }
 
   toolInput(

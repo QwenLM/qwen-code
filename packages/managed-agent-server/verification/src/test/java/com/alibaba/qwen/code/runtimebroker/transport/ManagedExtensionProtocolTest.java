@@ -31,7 +31,8 @@ class ManagedExtensionProtocolTest {
     void acceptsOnlyClosedPreparationAndOriginalReconciliationCommands() {
         var prepare = prepare();
         ManagedExtensionProtocol.validateOperation(prepare);
-        for (String privateField : List.of("settings", "packageManifests", "toolProfile", "archiveBase64")) {
+        for (String privateField : List.of("settings", "packageManifests", "toolProfile", "externalPackageChildren",
+                "externalPackageChildMcpServers", "archiveBase64")) {
             var forged = new LinkedHashMap<>(prepare);
             forged.put(privateField, Map.of());
             assertEquals(400, assertThrows(RuntimeBrokerException.class,

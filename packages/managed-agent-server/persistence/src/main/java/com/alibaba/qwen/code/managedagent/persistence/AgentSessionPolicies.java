@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
@@ -36,7 +37,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 final class AgentSessionPolicies {
@@ -350,6 +353,38 @@ final class AgentSessionPolicies {
                 && body.path("configRevision").asLong(-1) == 2;
     }
 
+    Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
+            List<Map<String, Object>> packages) {
+        if (!sessionQueries.hasExternalPackageChildAdmission(session.tenantId(), session.sessionId())) {
+            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The external package admission is missing");
+        }
+        if (sessionQueries.findChildLineage(session.tenantId(), session.sessionId()) == null) {
+            return Optional.empty();
+        }
+        var proof = WorkspaceAttachmentAuthorizer.packageChildProof(jdbc, session.workspace(), session.sessionId(), binding, false);
+        if (proof == null || packages.size() != 1) {
+            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The child needs its original shared binding and package");
+        }
+        var agent = proof.launch().required("extensionAgent");
+        Map<String, Object> pin = objectMapper.convertValue(agent.required("pin"), new com.fasterxml.jackson.core.type.TypeReference<>() { });
+        if (!BrokerValues.sameJsonMap(pin, packages.getFirst())) {
+            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The child package conflicts with its launch snapshot");
+        }
+        var names = new TreeSet<String>();
+        var grants = agent.path("mcpGrants");
+        if (!grants.isMissingNode() && !grants.isArray()) {
+            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Invalid saved MCP grants");
+        }
+        for (var grant : grants) {
+            var name = grant.path("serverName");
+            if (!name.isTextual() || name.textValue().isBlank()) {
+                throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Invalid saved MCP server");
+            }
+            names.add(name.textValue());
+        }
+        return Optional.of(List.copyOf(names));
+    }
+
     JsonNode childExtensionBootstrapCommand(SessionRecord child, StoreModels.SessionLineage lineage) {
         if (configRecords == null) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");
@@ -360,11 +395,16 @@ final class AgentSessionPolicies {
         if (launch.path("version").asInt() != 2) {
             throw new ManagedAgentException(409, "unsupported_feature", "Child extension updates are unavailable");
         }
-        var ref = launch.required("extensionAgent").required("bundleRef");
-        var bundle = configRecords.readRecordResource(child.tenantId(), lineage.parentSessionId(), ref);
+        var descriptor = launch.required("extensionAgent");
+        var ref = descriptor.required("bundleRef");
         var pins = objectMapper.createArrayNode();
-        for (var entry : bundle.required("packages")) {
-            pins.add(entry.required("pin"));
+        if (ManagedReceipts.hasExternalPackageChildAdmission(jdbc, child.tenantId(), child.sessionId())) {
+            pins.add(descriptor.required("pin"));
+        } else {
+            var bundle = configRecords.readRecordResource(child.tenantId(), lineage.parentSessionId(), ref);
+            for (var entry : bundle.required("packages")) {
+                pins.add(entry.required("pin"));
+            }
         }
         String operation = ManagedConfigInstall.derivedOperationId("managed-extension-child:", child.sessionId() + ":" + ref.required("digest").asText());
         return objectMapper.createObjectNode().put("operationId", operation)

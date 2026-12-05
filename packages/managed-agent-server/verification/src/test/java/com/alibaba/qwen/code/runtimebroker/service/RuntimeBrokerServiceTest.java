@@ -250,6 +250,23 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void pinnedChildAcquisitionReplaysOnlyOnTheSelectedGeneration() {
+        try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
+            var binding = join(fixture.service.warm("harness-a"));
+            var member = join(fixture.service.acquirePinned("harness-a", "prompt", "bootstrap", null, "claim-1",
+                    binding.getBindingId(), binding.getGeneration()));
+            assertEquals(binding.getBindingId(), member.getBindingId());
+            assertUnchanged(member, join(fixture.service.acquirePinned("harness-a", "prompt", "bootstrap", null, "claim-2",
+                    binding.getBindingId(), binding.getGeneration())));
+            assertEquals("runtime_binding_changed", failure(fixture.service.acquirePinned("harness-a", "prompt", "bootstrap",
+                    null, "claim-3", binding.getBindingId(), binding.getGeneration() + 1)).getCode());
+            assertEquals("runtime_binding_changed", failure(fixture.service.acquirePinned("harness-b", "prompt", "bootstrap",
+                    null, "claim-4", binding.getBindingId(), binding.getGeneration())).getCode());
+            assertEquals(1, fixture.transport.acquireCalls.get());
+        }
+    }
+
+    @Test
     void hookRecoveryUsesTheOriginalBindingAndNeverAcquiresAReplacement() {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             RuntimeSessionRecord original = join(fixture.service.acquire("harness-a", "runtime-a", "bootstrap"));

@@ -56,6 +56,8 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
             applicationContext.registerBean(com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore.class,
                     () -> hostActions);
         }
+        applicationContext.registerBean(com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.class,
+                () -> org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.class));
         applicationContext.registerBean(WebConfiguration.class);
         applicationContext.registerBean(RuntimeBrokerAuthenticationFilter.class);
         applicationContext.registerBean("multipartResolver",

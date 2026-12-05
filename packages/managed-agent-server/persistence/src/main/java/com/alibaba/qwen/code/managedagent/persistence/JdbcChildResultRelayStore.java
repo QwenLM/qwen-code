@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
@@ -52,6 +53,7 @@ public class JdbcChildResultRelayStore
      * failure, never proof that a Runtime binding ever existed. */
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String CHILD_DISPATCH = "CHILD_TURN_RUNTIME";
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
@@ -578,6 +580,89 @@ public class JdbcChildResultRelayStore
         return turnLine(tenantId, sessionId, "ASC");
     }
 
+    @Override
+    public void recordDispatchRuntime(String tenant, String child, String promptId, String workspaceId,
+            long workspaceGeneration, DispatchRuntime runtime) {
+        record SubmittedTurn(String id, Long completedAt, boolean submitted) {}
+        String key = ManagedSchemaKeys.key(child, promptId);
+        transactions.executeWithoutResult(transaction -> {
+            var turns = jdbc.query("SELECT t.turn_id, t.completed_at, t.is_submission_attempted, t.harness_event_epoch FROM ma_turn t JOIN ma_session s"
+                            + " ON s.tenant_id=t.tenant_id AND s.session_id=t.session_id"
+                            + " WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=? AND s.parent_session_id IS NOT NULL"
+                            + " AND s.workspace_id=? AND s.workspace_generation=? FOR UPDATE",
+                    (row, index) -> new SubmittedTurn(row.getString("turn_id"), row.getObject("completed_at", Long.class),
+                            row.getBoolean("is_submission_attempted") || row.getString("harness_event_epoch") != null),
+                    tenant, child, promptId, workspaceId, workspaceGeneration);
+            if (turns.size() != 1) {
+                throw new IllegalStateException("No submitted child Turn in the selected Workspace");
+            }
+            var original = dispatchRuntime(tenant, child, promptId);
+            if (original != null) {
+                if (!original.equals(runtime)) {
+                    throw new IllegalStateException("Child dispatch Runtime changed");
+                }
+                return;
+            }
+            if (!turns.getFirst().submitted() || turns.getFirst().completedAt() != null) {
+                throw new IllegalStateException("Child Turn is not awaiting a dispatch acknowledgement");
+            }
+            String result = MAPPER.valueToTree(runtime).toString();
+            ManagedReceipts.insertCommand(jdbc, tenant, CHILD_DISPATCH, key, ManagedSchemaKeys.key(result),
+                    child, turns.getFirst().id(), "COMPLETED", null, System.currentTimeMillis());
+            jdbc.update("UPDATE ma_request_receipt SET result_json=? WHERE receipt_key=?", result,
+                    ManagedReceipts.commandKey(tenant, CHILD_DISPATCH, key));
+        });
+    }
+
+    @Override
+    public DispatchRuntime dispatchRuntime(String tenant, String child, String promptId) {
+        var receipt = ManagedReceipts.command(jdbc, tenant, CHILD_DISPATCH, ManagedSchemaKeys.key(child, promptId), false);
+        if (receipt == null) {
+            return null;
+        }
+        if (!child.equals(receipt.sessionId()) || !"COMPLETED".equals(receipt.state())) {
+            throw new IllegalStateException("Invalid child dispatch receipt");
+        }
+        try {
+            return MAPPER.readValue(receipt.resultJson(), DispatchRuntime.class);
+        } catch (IOException error) {
+            throw new IllegalStateException("Invalid child dispatch Runtime", error);
+        }
+    }
+
+    @Override
+    public BootstrapAdmission bootstrapAdmission(String tenantId, String parentSessionId, String childRunId,
+            String creationKey, String childSessionId) {
+        var actor = ManagedWorkspaceRegistry.actorKey(tenantId, ChildSessionAdmissions.childActorOf(parentSessionId));
+        var receipt = ManagedReceipts.creation(jdbc, tenantId, actor, creationKey);
+        if (receipt == null) {
+            throw new IllegalStateException("Child creation receipt is unavailable");
+        }
+        if (!childSessionId.equals(receipt.sessionId()) || !"COMPLETED".equals(receipt.state())) {
+            throw new IllegalStateException("Child creation receipt conflicts with the relay lineage");
+        }
+        if (receipt.turnId() == null) {
+            if (!childSessionId.equals(findLineageChild(tenantId, parentSessionId, childRunId))) {
+                throw new IllegalStateException("Child creation receipt conflicts with the relay lineage");
+            }
+            return null;
+        }
+        var matches = jdbc.query("SELECT t.turn_id, t.prompt_id, t.status, t.completed_at, t.error_code,"
+                        + " t.is_submission_attempted, t.harness_event_epoch, s.workspace_id, s.workspace_generation"
+                        + ", NOT EXISTS (SELECT 1 FROM ma_turn other_turn WHERE other_turn.tenant_id=t.tenant_id"
+                        + " AND other_turn.session_id=t.session_id AND other_turn.turn_id<>t.turn_id) AS sole_turn"
+                        + " FROM ma_session s JOIN ma_turn t ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
+                        + " WHERE s.tenant_id = ? AND s.session_id = ? AND s.parent_session_id = ?"
+                        + " AND s.parent_child_run_id = ? AND t.turn_id = ?",
+                (result, index) -> new BootstrapAdmission(readTurnLine(result), result.getString("prompt_id"),
+                        result.getString("workspace_id"), result.getLong("workspace_generation"), result.getBoolean("sole_turn")),
+                tenantId, childSessionId, parentSessionId, childRunId, receipt.turnId());
+        if (matches.size() != 1) {
+            throw new IllegalStateException("Child creation receipt does not identify its original Turn");
+        }
+        return matches.getFirst();
+    }
+
     private TurnLine turnLine(String tenantId, String sessionId, String order) {
         List<TurnLine> rows = jdbc.query(
                 "SELECT turn_id, status, completed_at, error_code,"
@@ -586,14 +671,15 @@ public class JdbcChildResultRelayStore
                         + " WHERE tenant_id = ? AND session_id = ?"
                         + " ORDER BY gmt_create " + order + ", turn_id "
                         + order + " LIMIT 1",
-                (result, row) -> new TurnLine(result.getString("turn_id"),
-                        result.getString("status"),
-                        result.getObject("completed_at", Long.class),
-                        result.getString("error_code"),
-                        result.getBoolean("is_submission_attempted"),
-                        result.getString("harness_event_epoch")),
+                (result, row) -> readTurnLine(result),
                 tenantId, sessionId);
         return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private static TurnLine readTurnLine(java.sql.ResultSet result) throws java.sql.SQLException {
+        return new TurnLine(result.getString("turn_id"), result.getString("status"),
+                result.getObject("completed_at", Long.class), result.getString("error_code"),
+                result.getBoolean("is_submission_attempted"), result.getString("harness_event_epoch"));
     }
 
     /** The terminal result content: the completed Turn's newest assistant

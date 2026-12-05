@@ -82,6 +82,7 @@ const RESOURCE_REF_PATHS: Readonly<Record<string, readonly string[]>> = {
     'publicChildExtensionAgent.effectiveConfigRef',
     'publicChildExtensionAgent.extensionAgent.bundleRef',
     'publicChildExtensionAgent.extensionAgent.contributionsRef',
+    'publicChildExtensionAgent.extensionAgent.mcpGrants.*.catalogRef',
   ],
   'managed-action-options': [
     'definitionRef',
@@ -191,6 +192,7 @@ export function managedSessionNestedResourceRefs(
           'publicLaunch.skillsRef',
           'publicLaunch.extensionAgent.bundleRef',
           'publicLaunch.extensionAgent.contributionsRef',
+          'publicLaunch.extensionAgent.mcpGrants.*.catalogRef',
         ]);
       } catch {
         // Remaining input schemas contain text/inline data or opaque args.

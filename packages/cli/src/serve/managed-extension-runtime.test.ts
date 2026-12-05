@@ -168,6 +168,7 @@ describe('ManagedExtensionRuntime', () => {
       {},
       'a',
       undefined,
+      undefined,
     );
     await fs.writeFile(path.join(root, 'asset.txt'), 'drift');
     await expect(runtime.getToolContext('a', 2, pin)).rejects.toThrow(
@@ -643,6 +644,39 @@ describe('content-only component degradation', () => {
     });
     await runtime.activate('a', input.operationId);
     expect(deps.install).toHaveBeenCalledOnce();
+    const external = new ManagedExtensionRuntime({
+      ...deps,
+      agentsEnabled: 'authorized-session',
+    });
+    const grant = {
+      toolProfile: 'hosted-workspace-shell/1',
+      baseMcpServers: [],
+      baseHookCatalog: null,
+      externalPackageChildren: true,
+    };
+    await expect(external.prepare('b', input, grant)).rejects.toThrow(
+      'tools exceed',
+    );
+    const agent = {
+      name: 'expert',
+      description: 'Review',
+      systemPrompt: 'Review.',
+      tools: ['read_file'],
+    };
+    vi.mocked(deps.compile).mockResolvedValue({
+      ...contributionsWith({}),
+      agents: [agent],
+    });
+    const allowed = await external.prepare('b', input, grant);
+    expect(allowed.packages[0]!.contributions.agents).toEqual([agent]);
+    const restarted = new ManagedExtensionRuntime({
+      ...deps,
+      agentsEnabled: 'authorized-session',
+    });
+    expect(await restarted.prepare('b', input, grant)).toEqual(allowed);
+    await expect(restarted.prepare('b', input)).rejects.toThrow(
+      'identity conflicts',
+    );
   });
 
   it('degrades process components before profile admission on the mcp profile', async () => {

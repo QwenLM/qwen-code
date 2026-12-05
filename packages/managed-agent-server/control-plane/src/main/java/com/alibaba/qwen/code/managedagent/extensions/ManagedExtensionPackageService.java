@@ -69,7 +69,7 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     public void configurePreparation(@Lazy HarnessConnector value) { harness = value; }
 
     @Autowired(required = false)
-    public void configureSkillGrantAuthorizer(@Lazy ManagedSkillGrantAuthorizer value) {
+    public void configureSkillGrantAuthorizer(ManagedSkillGrantAuthorizer value) {
         skillGrantAuthorizer = value;
     }
 
@@ -592,7 +592,12 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     }
 
     private record AuthorizedSelection(String tenant, String actor, String workspace, List<Pin> pins,
-            List<Package> packages, List<ManagedExtensionPackages.StandaloneSkill> standaloneSkills, Instant deadline) implements Selection { }
+            List<Package> packages, List<ManagedExtensionPackages.StandaloneSkill> standaloneSkills, Instant deadline) implements Selection {
+        @Override
+        public boolean hasAgents() {
+            return packages.stream().anyMatch(pkg -> pkg.manifest().components().contains("agents"));
+        }
+    }
 
     public Selection authorizeSelection(String tenant, String actor, String workspace, List<Pin> pins) {
         var saved = selection(tenant, actor, workspace, pins);
