@@ -23,6 +23,7 @@ import { zaiProvider } from './presets/zai.js';
 import { moonshotProvider } from './presets/moonshot.js';
 import { idealabProvider } from './presets/idealab.js';
 import { modelscopeProvider } from './presets/modelscope.js';
+import { amdTokenLabProvider } from './presets/amd-tokenlab.js';
 import { customProvider } from './presets/custom-provider.js';
 
 // Re-export all providers
@@ -41,6 +42,7 @@ export {
   moonshotProvider,
   idealabProvider,
   modelscopeProvider,
+  amdTokenLabProvider,
   customProvider,
 };
 export {
@@ -69,6 +71,7 @@ export const ALL_PROVIDERS: readonly ProviderConfig[] = [
   moonshotProvider,
   idealabProvider,
   modelscopeProvider,
+  amdTokenLabProvider,
   openRouterProvider,
   requestyProvider,
   customProvider,
