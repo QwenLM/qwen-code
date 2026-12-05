@@ -305,13 +305,18 @@ export function getLinters() {
       # no capture file; the terminal rm -rf then masks xargs' 123. Only the
       # capture count may red the lane: a shellcheck that reports a finding
       # exits non-zero yet still writes its capture file.
-      expected="$(printf '%s\\n' "$scripts" | wc -l)"
-      actual="$(ls -1 "$shellcheck_out" | wc -l)"
+      # Emit whatever diagnostics were captured before failing, so a transient
+      # capture failure stays distinguishable from a genuinely broken script.
+      cat "$shellcheck_out"/* | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
+      # BSD/macOS wc right-aligns its count with leading spaces; strip them
+      # or the message reads "captured        1 of        2 scripts".
+      expected="$(printf '%s\\n' "$scripts" | wc -l | tr -d ' ')"
+      actual="$(ls -1 "$shellcheck_out" | wc -l | tr -d ' ')"
       [ "$actual" -eq "$expected" ] || {
         echo "shellcheck: captured $actual of $expected scripts; refusing to pass" >&2
+        rm -rf "$shellcheck_out"
         exit 1
       }
-      cat "$shellcheck_out"/* | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
       rm -rf "$shellcheck_out"
     `,
       },

@@ -702,7 +702,14 @@ describe('git-sourced lint lanes', () => {
         'file',
         '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
       );
-      stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+      stub(
+        bin,
+        'shellcheck',
+        `echo "$@" >> '${shellcheckLog}'\necho 'good.sh:1:1: note: double quote to prevent globbing [SC2086]'`,
+      );
+      // BSD/macOS `wc` right-aligns its count with leading spaces; the lane
+      // must strip them or `captured 1 of 2 scripts` never matches.
+      stub(bin, 'wc', "n=$(/usr/bin/wc -l)\nprintf '%8s\\n' \"$n\"");
       // `mkdir` succeeds, so the dir exists; the stubbed `sh` refuses to run
       // the `bad.sh` child (no capture file), which must red the lane via the
       // capture-count guard, not the `mkdir` guard or shellcheck's own status.
@@ -714,6 +721,12 @@ describe('git-sourced lint lanes', () => {
       const result = runLane(linters.shellcheck.run, { repo, bin });
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('captured 1 of 2 scripts');
+      // The good child's diagnostic must reach stdout before the guard exits
+      // (the pre-guard cat emits it, not the terminal rm), so a transient
+      // capture failure stays distinguishable from a genuinely broken script.
+      expect(result.stdout).toContain(
+        'good.sh:1:1: warning: double quote to prevent globbing [SC2086]',
+      );
       // Only the good child reached shellcheck; the bad child produced no file.
       expect(readFileSync(shellcheckLog, 'utf8')).toContain('good.sh');
       expect(readFileSync(shellcheckLog, 'utf8')).not.toContain('bad.sh');
