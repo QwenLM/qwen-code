@@ -24,6 +24,11 @@ function mount(
   props: Partial<Parameters<typeof ChatContextHeader>[0]> = {},
   language: WebShellLanguage = 'en',
 ): HTMLDivElement {
+  // Unmount the previous root: a header with an active countdown stays
+  // subscribed to the module-level shared-now ticker, and an orphaned
+  // subscription pins a stale `interval` that never fires again.
+  act(() => root?.unmount());
+  container?.remove();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -471,6 +476,21 @@ describe('ChatContextHeader', () => {
     const unknown = mount();
     expect(
       unknown.querySelector('[data-testid="chat-header-loop-wakeup"]'),
+    ).toBeNull();
+  });
+
+  it('retires the loop-wakeup chip within one second of the tick firing (R1-7)', () => {
+    vi.useFakeTimers();
+    const fireAt = Date.now() + 1_500;
+    const view = mount({ loopNextTickAt: fireAt });
+    expect(
+      view.querySelector('[data-testid="chat-header-loop-wakeup"]'),
+    ).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(
+      view.querySelector('[data-testid="chat-header-loop-wakeup"]'),
     ).toBeNull();
   });
 });

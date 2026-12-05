@@ -2151,7 +2151,7 @@ export const ZH: Messages = {
   'scheduledTasks.sessionScopedSnapshot':
     '这是一个会话内定时任务，下面显示的是创建时的快照。',
   'scheduledTasks.empty': '还没有定时任务，创建一个开始吧。',
-  'scheduledTasks.loopWakeups': '待处理的循环唤醒（仅当前会话）',
+  'scheduledTasks.loopWakeups': '待处理的循环唤醒（仅存活会话）',
   'scheduledTasks.loopWakeupNextTick': (v) => `下次触发 ${v?.time ?? ''}`,
   'scheduledTasks.create': '创建',
   'scheduledTasks.creating': '创建中…',

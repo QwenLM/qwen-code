@@ -753,6 +753,19 @@ export function ScheduledTasksDialog({
   const lockedWorkspaceId = lockedWorkspace
     ? workspaceActionId(lockedWorkspace)
     : undefined;
+  // The page's wakeup scope: a locked page shows only its own workspace's
+  // wakeups (a primary lock is `undefined` — the same id the hook tags the
+  // primary's wakeups with); the unlocked multi-workspace aggregate shows all
+  // of them (rows then carry a workspace badge); the single-workspace page
+  // shows only the primary's.
+  const wakeupInPageView = useCallback(
+    (wakeup: DaemonLoopWakeup) => {
+      if (lockedWorkspace) return wakeup.workspaceId === lockedWorkspaceId;
+      if (isMultiWorkspace) return true;
+      return wakeup.workspaceId === undefined;
+    },
+    [lockedWorkspace, lockedWorkspaceId, isMultiWorkspace],
+  );
 
   const [tasks, setTasks] = useState<DaemonScheduledTask[] | null>(null);
   const confirmedDeletionsRef = useRef(new Set<string>());
@@ -790,29 +803,6 @@ export function ScheduledTasksDialog({
     }
   }, [hasWatchTask, sharedWatchesReload]);
   const autofixPrWatches = sharedAutofixPrWatches ?? localAutofixPrWatches;
-  // Loop-wakeup rows expire on their own: the map is only refreshed by the
-  // App's poll, so a fired (or stale) wakeup would keep rendering "next tick"
-  // until the next fetch without a local clock. The 1s tick runs only while a
-  // pending wakeup is still in the future — an open dialog with none stays
-  // static.
-  const [wakeupNow, setWakeupNow] = useState(() => Date.now());
-  const hasFutureWakeup = useMemo(
-    () =>
-      loopWakeups !== undefined &&
-      Array.from(loopWakeups.values()).some((w) => w.fireAtMs > wakeupNow),
-    [loopWakeups, wakeupNow],
-  );
-  useEffect(() => {
-    if (!hasFutureWakeup) return;
-    const interval = setInterval(() => setWakeupNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [hasFutureWakeup]);
-  const wakeupRows = useMemo(() => {
-    if (!loopWakeups) return [];
-    return Array.from(loopWakeups.values())
-      .filter((w) => w.fireAtMs > wakeupNow)
-      .sort((a, b) => a.fireAtMs - b.fireAtMs);
-  }, [loopWakeups, wakeupNow]);
   const [stoppingWatch, setStoppingWatch] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -1078,14 +1068,31 @@ export function ScheduledTasksDialog({
     void reload();
   }, [reload]);
 
-  // Tick the countdown clock once a second, but only while something is
-  // actually counting down — an all-disabled (or empty) list needs no timer.
+  // The dialog's single 1 s clock: the task countdowns and the pending-wakeup
+  // rows retire on the same tick, so a fired row never lingers a poll interval
+  // (and a dialog with neither stays static — no second timer of its own).
   const hasCountdown = !!tasks?.some((task) => task.nextRunAt != null);
+  const hasFutureWakeup = useMemo(
+    () =>
+      loopWakeups !== undefined &&
+      Array.from(loopWakeups.values()).some(
+        (w) => w.fireAtMs > now && wakeupInPageView(w),
+      ),
+    [loopWakeups, now, wakeupInPageView],
+  );
   useEffect(() => {
-    if (!hasCountdown) return;
+    if (!hasCountdown && !hasFutureWakeup) return;
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [hasCountdown]);
+  }, [hasCountdown, hasFutureWakeup]);
+  // Pending wakeups scoped to this page (see `wakeupInPageView`), future-only
+  // and soonest-first.
+  const wakeupRows = useMemo(() => {
+    if (!loopWakeups) return [];
+    return Array.from(loopWakeups.values())
+      .filter((w) => w.fireAtMs > now && wakeupInPageView(w))
+      .sort((a, b) => a.fireAtMs - b.fireAtMs);
+  }, [loopWakeups, now, wakeupInPageView]);
 
   // Refresh the list shortly after the soonest task is due, so its countdown
   // rolls to the next occurrence and lastFiredAt / run history refresh too.
@@ -2335,9 +2342,15 @@ export function ScheduledTasksDialog({
 
       {loadError && <div className={styles.loadError}>{loadError}</div>}
 
-      {tasks !== null && tasks.length === 0 && !loadError && (
-        <div className={styles.empty}>{t('scheduledTasks.empty')}</div>
-      )}
+      {tasks !== null &&
+        tasks.length === 0 &&
+        wakeupRows.length === 0 &&
+        !loadError && (
+          // The wakeup section renders independently below: "no scheduled
+          // tasks" would be wrong on a page whose only pending work is a
+          // session-only wakeup.
+          <div className={styles.empty}>{t('scheduledTasks.empty')}</div>
+        )}
 
       <div className={styles.list}>
         {(tasks ?? []).map((task) => {
@@ -2606,25 +2619,47 @@ export function ScheduledTasksDialog({
           <div className={styles.loopWakeupsHeading}>
             {t('scheduledTasks.loopWakeups')}
           </div>
-          {wakeupRows.map((wakeup) => (
-            <div key={wakeup.sessionId} className={styles.loopWakeupRow}>
-              <TimerIcon className={styles.loopWakeupIcon} aria-hidden="true" />
-              <span className={styles.loopWakeupName} title={wakeup.sessionId}>
-                {loopWakeupSessionNames?.get(wakeup.sessionId) ??
-                  wakeup.sessionId.slice(0, 8)}
-              </span>
-              <span className={styles.loopWakeupNext}>
-                {t('scheduledTasks.loopWakeupNextTick', {
-                  time: formatClockTime(wakeup.fireAtMs),
-                })}
-              </span>
-              <span className={styles.loopWakeupPrompt}>
-                {wakeup.prompt.length > 120
-                  ? `${wakeup.prompt.slice(0, 120)}…`
-                  : wakeup.prompt}
-              </span>
-            </div>
-          ))}
+          {wakeupRows.map((wakeup) => {
+            // The aggregate view mixes workspaces, so the row names its own;
+            // a locked (or single-workspace) page needs no badge.
+            const badgeWorkspace =
+              isMultiWorkspace && wakeup.workspaceId !== undefined
+                ? workspaceLabelCandidates.find(
+                    (ws) => ws.id === wakeup.workspaceId,
+                  )
+                : undefined;
+            return (
+              <div key={wakeup.sessionId} className={styles.loopWakeupRow}>
+                <TimerIcon
+                  className={styles.loopWakeupIcon}
+                  aria-hidden="true"
+                />
+                <span
+                  className={styles.loopWakeupName}
+                  title={wakeup.sessionId}
+                >
+                  {loopWakeupSessionNames?.get(wakeup.sessionId) ??
+                    wakeup.sessionId.slice(0, 8)}
+                </span>
+                {badgeWorkspace && (
+                  <span className={styles.loopWakeupWorkspace}>
+                    {renderWorkspacePill(
+                      badgeWorkspace.cwd,
+                      workspaceLabelCandidates,
+                    )}
+                  </span>
+                )}
+                <span className={styles.loopWakeupNext}>
+                  {t('scheduledTasks.loopWakeupNextTick', {
+                    time: formatClockTime(wakeup.fireAtMs, now),
+                  })}
+                </span>
+                <span className={styles.loopWakeupPrompt} title={wakeup.prompt}>
+                  {wakeup.prompt}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

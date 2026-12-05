@@ -90,6 +90,16 @@ Lists all scheduled jobs with their IDs and cron expressions.
 
 Cancels all scheduled jobs at once.
 
+### Pending loop wakeups in Web Shell
+
+A self-paced loop (a bare `/loop` with no interval) arms one pending wakeup for its next tick instead of a recurring cron job. In `qwen serve`, the Web Shell surfaces pending wakeups of the live sessions in three places:
+
+- The **Scheduled Tasks** page lists them in a **Pending loop wakeups (session-only)** section, with the owning session, the prompt that will run, and the next tick time.
+- The session sidebar shows a **Loop: next tick `HH:MM:SS`** marker next to a session with a pending wakeup.
+- The open session's header shows a **Loop · next tick `HH:MM:SS`** chip.
+
+Wakeups are session-only: they live in the running session, disappear once they fire or the session ends, and are never written to disk. The marker and chip hide themselves a second after the tick fires. The wakeups view follows the same `experimental.cron` switch as the loop tool itself.
+
 ## Set a one-time reminder
 
 For one-shot reminders, describe what you want in natural language instead of using `/loop`. Qwen Code schedules a single-fire task that deletes itself after running.

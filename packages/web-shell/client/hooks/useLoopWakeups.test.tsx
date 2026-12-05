@@ -9,7 +9,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useLoopWakeups } from './useLoopWakeups';
+import { loopWakeupFanoutIds, useLoopWakeups } from './useLoopWakeups';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -34,7 +34,7 @@ let wakeups: Map<
     fireAtMs: number;
     createdAt: number;
     prompt: string;
-    todoWorkChainId?: string;
+    workspaceId?: string;
   }
 > = new Map();
 
@@ -162,6 +162,115 @@ describe('useLoopWakeups', () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(3);
+
+    // The refresh must not fork a second poll chain: the original 30 s timer
+    // was superseded, so the next tick is 30 s after the last refresh run —
+    // not a stray tick on the original schedule.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_999);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(4);
+  });
+
+  it('leaves no stray poll after unmount following a refresh', async () => {
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+    await renderHarness();
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event('focus'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+    const fetchesAtUnmount =
+      sdkMock.actions.fetchScheduledTaskWakeups.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(
+      fetchesAtUnmount,
+    );
+  });
+
+  it('issues no fetches after the gate flips off following a refresh', async () => {
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+    await renderHarness();
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event('focus'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      enabled = false;
+      root?.render(<Harness />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(2);
+    expect(wakeups.size).toBe(0);
+  });
+
+  it('discards a stale in-flight poll when the gate flips off', async () => {
+    let resolveFetch!: (
+      value: Array<{
+        sessionId: string;
+        fireAtMs: number;
+        createdAt: number;
+        prompt: string;
+      }>,
+    ) => void;
+    sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    await renderHarness();
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      enabled = false;
+      root?.render(<Harness />);
+    });
+    // The pre-disable poll answers late: its result must not repopulate the
+    // gate-off view.
+    resolveFetch([
+      { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+    ]);
+    await act(async () => {});
+    expect(wakeups.size).toBe(0);
+  });
+
+  it('tags each merged wakeup with its workspace provenance', async () => {
+    workspaceIds = [undefined, 'ws-b'];
+    sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(async (id) =>
+      id === undefined
+        ? [{ sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' }]
+        : [
+            {
+              sessionId: 'sess-2',
+              fireAtMs: 3,
+              createdAt: 1,
+              prompt: 'q',
+            },
+          ],
+    );
+    await renderHarness();
+    expect(wakeups.get('sess-1')?.workspaceId).toBeUndefined();
+    expect(wakeups.get('sess-2')?.workspaceId).toBe('ws-b');
   });
 
   it('reports an empty map when a poll fails and retries on the next tick', async () => {
@@ -195,5 +304,32 @@ describe('useLoopWakeups', () => {
     await renderHarness();
     expect(wakeups.size).toBe(0);
     expect(wakeups instanceof Map).toBe(true);
+  });
+});
+
+describe('loopWakeupFanoutIds', () => {
+  it('fans out to the primary, trusted non-primary workspaces, and trusted live workspaces', () => {
+    expect(
+      loopWakeupFanoutIds(
+        [
+          { id: 'ws-primary', primary: true, trusted: true },
+          { id: 'ws-b', primary: false, trusted: true },
+          { id: 'ws-untrusted', primary: false, trusted: false },
+        ],
+        [{ id: 'ws-live' }],
+      ),
+    ).toEqual([undefined, 'ws-b', 'ws-live']);
+  });
+
+  it('keeps the primary on the unqualified route exactly once (R1-5)', () => {
+    const ids = loopWakeupFanoutIds(
+      [
+        { id: 'ws-primary', primary: true, trusted: true },
+        { id: 'ws-b', primary: false, trusted: true },
+      ],
+      [{ id: 'ws-live' }],
+    );
+    expect(ids.filter((id) => id === undefined)).toEqual([undefined]);
+    expect(ids).not.toContain('ws-primary');
   });
 });

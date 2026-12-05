@@ -141,7 +141,7 @@ async function mount(
         fireAtMs: number;
         createdAt: number;
         prompt: string;
-        todoWorkChainId?: string;
+        workspaceId?: string;
       }
     >;
     loopWakeupSessionNames?: Map<string, string>;
@@ -4708,6 +4708,7 @@ describe('ScheduledTasksDialog loop wakeups', () => {
       sessionId: string;
       fireAtMs: number;
       prompt: string;
+      workspaceId: string;
     }> = {},
   ) => ({
     sessionId: '11111111-2222-4333-8444-555555555555',
@@ -4748,13 +4749,18 @@ describe('ScheduledTasksDialog loop wakeups', () => {
     expect(section()!.textContent).not.toContain('012345678');
   });
 
-  it('truncates long prompts', async () => {
+  it('renders long prompts in full (the CSS ellipsis owns the overflow)', async () => {
     const prompt = `x`.repeat(200);
     const wakeup = makeWakeup({ prompt });
     await mount([], { loopWakeups: new Map([[wakeup.sessionId, wakeup]]) });
 
-    expect(section()!.textContent).toContain(`${prompt.slice(0, 120)}…`);
-    expect(section()!.textContent).not.toContain(`${prompt.slice(0, 121)}`);
+    const row = section()!;
+    expect(row.textContent).toContain(prompt);
+    // The full prompt is reachable via the hover tooltip.
+    const promptEl = Array.from(row.querySelectorAll('span')).find(
+      (el) => el.textContent === prompt,
+    );
+    expect(promptEl?.getAttribute('title')).toBe(prompt);
   });
 
   it('orders wakeups by next tick and skips already-fired ones', async () => {
@@ -4783,7 +4789,137 @@ describe('ScheduledTasksDialog loop wakeups', () => {
 
     const text = section()!.textContent ?? '';
     expect(text).not.toContain('fired');
-    expect(text.indexOf('first')).toBeLessThan(text.indexOf('second'));
+    // Both rows must exist before comparing their order — a filter or sort
+    // regression that drops the earliest row must fail, not pass at -1.
+    const firstIndex = text.indexOf('first');
+    const secondIndex = text.indexOf('second');
+    expect(firstIndex).toBeGreaterThanOrEqual(0);
+    expect(secondIndex).toBeGreaterThanOrEqual(0);
+    expect(firstIndex).toBeLessThan(secondIndex);
+  });
+
+  it('hides the empty state while a pending wakeup has nothing durable to show', async () => {
+    const wakeup = makeWakeup();
+    await mount([], { loopWakeups: new Map([[wakeup.sessionId, wakeup]]) });
+
+    expect(section()).not.toBeNull();
+    expect(document.body.textContent).not.toContain(
+      'No scheduled tasks yet. Create one to get started.',
+    );
+  });
+
+  it("lists only the locked workspace's wakeups on a locked page", async () => {
+    const primaryWakeup = makeWakeup({
+      sessionId: 'aaaaaaaa-0000-4000-8000-000000000001',
+      prompt: 'primary-only',
+    });
+    const otherWakeup = makeWakeup({
+      sessionId: 'bbbbbbbb-0000-4000-8000-000000000002',
+      workspaceId: 'ws-b',
+      prompt: 'belongs-to-ws-b',
+    });
+    await mount([], {
+      loopWakeups: new Map([
+        [primaryWakeup.sessionId, primaryWakeup],
+        [otherWakeup.sessionId, otherWakeup],
+      ]),
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'ws-b',
+          cwd: '/work/ws-b',
+          primary: false,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+      lockedWorkspace: {
+        id: 'ws-b',
+        cwd: '/work/ws-b',
+        primary: false,
+        trusted: true,
+        kind: 'ordinary',
+      },
+    });
+
+    const text = section()!.textContent ?? '';
+    expect(text).toContain('belongs-to-ws-b');
+    expect(text).not.toContain('primary-only');
+  });
+
+  it('shows a workspace badge on foreign wakeups in the unlocked multi-workspace view', async () => {
+    const primaryWakeup = makeWakeup({
+      sessionId: 'aaaaaaaa-0000-4000-8000-000000000001',
+      prompt: 'primary-only',
+    });
+    const otherWakeup = makeWakeup({
+      sessionId: 'bbbbbbbb-0000-4000-8000-000000000002',
+      workspaceId: 'ws-b',
+      prompt: 'belongs-to-ws-b',
+    });
+    await mount([], {
+      loopWakeups: new Map([
+        [primaryWakeup.sessionId, primaryWakeup],
+        [otherWakeup.sessionId, otherWakeup],
+      ]),
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'ws-b',
+          cwd: '/work/ws-b',
+          primary: false,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    });
+
+    const sectionEl = section()!;
+    // Both workspaces are listed in the aggregate view…
+    expect(sectionEl.textContent).toContain('primary-only');
+    expect(sectionEl.textContent).toContain('belongs-to-ws-b');
+    // …and the foreign row names its workspace (basename of its cwd).
+    expect(sectionEl.textContent).toContain('ws-b');
+    // The primary row carries no badge.
+    const rows = Array.from(sectionEl.querySelectorAll(':scope > div'));
+    const primaryRow = rows.find((row) =>
+      row.textContent?.includes('primary-only'),
+    );
+    const otherRow = rows.find((row) =>
+      row.textContent?.includes('belongs-to-ws-b'),
+    );
+    expect(primaryRow?.textContent).not.toContain('ws-b');
+    expect(otherRow?.textContent).toContain('ws-b');
+  });
+
+  it("retires a fired wakeup on the dialog's 1 s clock", async () => {
+    vi.useFakeTimers();
+    try {
+      const base = Date.now();
+      const wakeup = makeWakeup({ fireAtMs: base + 500 });
+      await mount([], { loopWakeups: new Map([[wakeup.sessionId, wakeup]]) });
+      expect(section()).not.toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(1_100);
+      });
+      // The row expired with the clock tick — no second timer of its own.
+      expect(section()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('omits the section for an empty map', async () => {

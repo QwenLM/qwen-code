@@ -277,6 +277,10 @@ export const RU_PART3: Record<
   'scheduledTasks.sessionScopedSnapshot':
     'Это задача по расписанию в рамках сессии. Показан снимок на момент создания.',
   'scheduledTasks.empty': 'Задач по расписанию пока нет. Создайте первую.',
+  'scheduledTasks.loopWakeups':
+    'Ожидающие пробуждения цикла (только живые сессии)',
+  'scheduledTasks.loopWakeupNextTick': (v) =>
+    `следующий запуск ${v?.time ?? ''}`,
   'scheduledTasks.create': 'Создать',
   'scheduledTasks.creating': 'Создание…',
   'scheduledTasks.cancel': 'Отмена',
@@ -701,6 +705,7 @@ export const RU_PART3: Record<
   'sidebar.toggleMenu': 'Переключить меню',
   'sidebar.newChat': 'Новый чат',
   'sidebar.newTask': 'Новая сессия',
+  'sidebar.loopWakeup': (v) => `Цикл: следующий запуск ${v?.time ?? ''}`,
   'sidebar.overloadPaused': 'Система перегружена — новые задачи приостановлены',
   'sidebar.overloadDetail': (v) =>
     `Коэффициент нагрузки хоста ${v?.['ratio'] ?? '?'}, p99 цикла событий ${v?.['lag'] ?? '?'} мс (${v?.['reason'] ?? 'unknown'}). Новые задачи возобновятся после спада нагрузки.`,
