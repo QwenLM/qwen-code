@@ -1695,6 +1695,10 @@ describe('post-merge push lane', () => {
     expect(String(savePrettier?.if)).toContain(
       "steps.run_prettier.outcome == 'success'",
     );
+    // The guard above is only meaningful if the step it names actually
+    // carries that id: a rename leaves `steps.run_prettier.outcome` empty and
+    // the save step silently never runs.
+    expect(stepByName.get('Run Prettier')?.id).toBe('run_prettier');
     expect(String(savePrettier?.if)).toContain("github.event_name == 'push'");
     expect(stepNames.indexOf('Save Prettier cache')).toBe(
       stepNames.indexOf('Run Prettier') + 1,
@@ -2068,6 +2072,22 @@ describe('GitHub helper tests', () => {
         expect(concurrency, step.name).toBeLessThanOrEqual(4);
       }
     }
+  });
+
+  it('pins the dependency-free fast lane to concurrency 4', () => {
+    // The dep-free fast lane is the path most fork PRs take, and its ~3x
+    // wall-clock win is this PR's headline gain. The bound above (1..4)
+    // accepts a silent revert to serial, so pin the exact value here or a
+    // future edit gives the parallelization back without a red test.
+    const step = Object.values(ci.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .find((candidate) =>
+        String(candidate.run ?? '').includes('env.HELPER_TESTS_DEP_FREE'),
+      );
+    expect(step, 'dep-free fast lane missing').toBeDefined();
+    expect(String(step.run)).toContain(
+      'node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}',
+    );
   });
 
   it('routes the battery tmpdir off the host /tmp tmpfs', () => {
