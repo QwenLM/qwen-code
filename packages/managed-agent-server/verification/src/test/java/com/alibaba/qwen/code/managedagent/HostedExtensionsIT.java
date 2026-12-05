@@ -414,11 +414,8 @@ class HostedExtensionsIT {
         var placements = spring.getBean(HarnessPlacementStore.class);
         // The park marker is committed before the Harness releases its placement;
         // killing it in that window forces lease expiry instead of a clean parked handoff.
-        await().atMost(Duration.ofSeconds(15))
-                .ignoreExceptionsMatching(e -> e instanceof java.net.ConnectException
-                        || e instanceof CannotAcquireLockException)
-                .untilAsserted(() ->
-                        assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED"));
+        waitFor(Duration.ofSeconds(15), () ->
+                assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED"));
     }
 
     private void startHarness() throws Exception {
