@@ -12,7 +12,7 @@
  */
 
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 // theme.ts builds a SyntaxStyle at module scope, which needs the OpenTUI
 // native FFI — unavailable in the test runtime. Stub the graphics surface.
@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => {
     dimensions: { width: 110, height: 40 },
     gitBranch: 'main' as string | undefined,
     promptTokens: 0,
+    selectionText: '',
+    selectionAvailable: true,
   };
   async function buildJsxRuntime() {
     const React = await import('react');
@@ -35,9 +37,14 @@ const mocks = vi.hoisted(() => {
       key?: React.Key,
     ) => {
       const config = key === undefined ? props : { ...props, key };
-      const children = (config?.content ??
-        config?.children ??
-        null) as React.ReactNode;
+      const rawContent = config?.content;
+      const children = (
+        rawContent && typeof rawContent === 'object' && 'chunks' in rawContent
+          ? (rawContent as { chunks: Array<{ text: string }> }).chunks
+              .map((chunk) => chunk.text)
+              .join('')
+          : (rawContent ?? config?.children ?? null)
+      ) as React.ReactNode;
       if (type === 'box' || type === 'text') {
         // jsdom drops unknown props, so the colour-bearing opentui attributes
         // are surfaced as data-* for assertions to pin.
@@ -45,6 +52,13 @@ const mocks = vi.hoisted(() => {
         const source = (config ?? {}) as Record<string, unknown>;
         for (const name of ['fg', 'bg', 'borderColor', 'attributes', 'id']) {
           if (source[name] !== undefined) dom[`data-${name}`] = source[name];
+        }
+        // The real renderable receives the handlers; pass them through so a
+        // mouse test can click the rendered run.
+        for (const name of ['onMouseDown', 'onMouseUp']) {
+          if (typeof source[name] === 'function') {
+            dom[name] = source[name];
+          }
         }
         return React.createElement(
           type === 'box' ? 'div' : 'span',
@@ -60,23 +74,50 @@ const mocks = vi.hoisted(() => {
     };
     return { jsx, jsxs: jsx, jsxDEV: jsx, Fragment: React.Fragment };
   }
+  const makeStyledText = (value: string) => ({
+    chunks: [{ text: value }],
+  });
   return {
     state,
     buildJsxRuntime,
-    styleText: vi.fn(
-      (value: string, _style: { color?: string; dim: boolean }) => value,
+    styleText: vi.fn((value: string) =>
+      makeStyledText(
+        // eslint-disable-next-line no-control-regex -- SGR fixture
+        value.replace(/\u001b\[[0-9;]*m/g, ''),
+      ),
+    ),
+    splitStyledText: vi.fn(
+      (
+        styled: { chunks: Array<{ text: string }> },
+        start: number,
+        end: number,
+      ) => {
+        const text = styled.chunks.map((chunk) => chunk.text).join('');
+        return [
+          makeStyledText(text.slice(0, start)),
+          makeStyledText(text.slice(start, end)),
+          makeStyledText(text.slice(end)),
+        ];
+      },
     ),
   };
 });
 
 vi.mock('@opentui/react', () => ({
   useTerminalDimensions: () => mocks.state.dimensions,
+  useRenderer: () => ({
+    getSelection: () =>
+      mocks.state.selectionAvailable
+        ? { getSelectedText: () => mocks.state.selectionText }
+        : null,
+  }),
 }));
 vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
 vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 
 vi.mock('./status-line-text.js', () => ({
   statusLineStyledText: mocks.styleText,
+  splitStyledText: mocks.splitStyledText,
 }));
 
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
@@ -372,6 +413,8 @@ describe('OpenTuiFooter', () => {
 
   beforeEach(() => {
     mocks.state.promptTokens = 0;
+    mocks.state.selectionText = '';
+    mocks.state.selectionAvailable = true;
     mocks.styleText.mockClear();
     mocks.state.gitBranch = 'main';
     mocks.state.dimensions = { width: 110, height: 40 };
@@ -466,6 +509,155 @@ describe('OpenTuiFooter', () => {
     expect(off.container.textContent).toContain(
       'qwen3-coder-plus reasoning off',
     );
+  });
+
+  it('opens the effort picker from the tier run and only that run', () => {
+    const onOpenEffort = vi.fn();
+    render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        onOpenEffort={onOpenEffort}
+        statusLine={{
+          lines: ['qwen3-coder-plus high · extra'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    const tier = screen.getByText('high');
+    mocks.state.selectionText = '';
+    fireEvent.mouseUp(tier, { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+
+    // A non-left button is not a tap.
+    fireEvent.mouseUp(tier, { button: 2 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+
+    // A drag that ends on the tier leaves selected text, so it is a selection
+    // release rather than a click.
+    mocks.state.selectionText = 'high';
+    fireEvent.mouseUp(tier, { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+
+    // The model name run stays inert; only the tier is a target. Reset the
+    // selection so this assertion is not silently blocked by the guard.
+    mocks.state.selectionText = '';
+    fireEvent.mouseUp(screen.getByText('qwen3-coder-plus'), { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+
+    // The run after the tier is inert too.
+    fireEvent.mouseUp(screen.getByText(/· extra/), { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the tier inert during a streaming turn', () => {
+    render(
+      <Footer
+        config={fakeConfig()}
+        streaming={true}
+        statusLine={{
+          lines: ['qwen3-coder-plus high · extra'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    // No handler is supplied mid-turn, so the tier is not split into a click
+    // target; the whole status line stays plain selectable text.
+    expect(screen.queryByText('high')).toBeNull();
+    expect(screen.getByText(/qwen3-coder-plus high/)).not.toBeNull();
+  });
+
+  it('opens the effort picker from an ANSI-bearing theme status line', () => {
+    const onOpenEffort = vi.fn();
+    render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        onOpenEffort={onOpenEffort}
+        statusLine={{
+          lines: ['\u001b[31mqwen3-coder-plus high\u001b[0m'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    // The visible tier is split out of the styled line, so the theme's SGR
+    // codes do not hide the click target.
+    fireEvent.mouseUp(screen.getByText('high'), { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+  });
+
+  it('treats a missing renderer selection as a tap', () => {
+    mocks.state.selectionAvailable = false;
+    const onOpenEffort = vi.fn();
+    render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        onOpenEffort={onOpenEffort}
+        statusLine={{
+          lines: ['qwen3-coder-plus high'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    fireEvent.mouseUp(screen.getByText('high'), { button: 0 });
+    expect(onOpenEffort).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the tier run inert when the status line wraps it apart', () => {
+    // A narrow footer wraps before the tier, so no rendered line contains the
+    // whole segment; the tier text stays plain instead of guessing a target.
+    mocks.state.dimensions = { width: 20, height: 40 };
+    const onOpenEffort = vi.fn();
+    const { container } = render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        onOpenEffort={onOpenEffort}
+        statusLine={{
+          lines: ['qwen3-coder-plus high'],
+          useThemeColors: true,
+          respectUserColors: false,
+          hideContextIndicator: false,
+          reasoningSegment: {
+            text: 'qwen3-coder-plus high',
+            effort: 'high',
+          },
+        }}
+      />,
+    );
+
+    expect(container.textContent).toContain('high');
+    fireEvent.mouseUp(screen.getByText(/high/), { button: 0 });
+    expect(onOpenEffort).not.toHaveBeenCalled();
   });
 
   it('omits the git segment outside a repository', () => {

@@ -18,7 +18,8 @@
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import wrapAnsi from 'wrap-ansi';
-import { useTerminalDimensions } from '@opentui/react';
+import { useRenderer, useTerminalDimensions } from '@opentui/react';
+import { MouseButton } from '@opentui/core';
 import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '../../config/settings.js';
 import type {
@@ -46,12 +47,45 @@ import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import { getCachedStringWidth, truncateToWidth } from '../utils/textUtils.js';
 import { formatExecutionSandbox } from '../utils/execution-sandbox-display.js';
 import { C } from './theme.js';
-import { statusLineStyledText } from './status-line-text.js';
+import { statusLineStyledText, splitStyledText } from './status-line-text.js';
+import { stripAnsi } from './a11y-plain-text.js';
 
 /** One coloured run of the footer's bottom hint row. */
 interface HintPart {
   text: string;
   color: string;
+}
+
+interface EffortClickSpan {
+  lineIndex: number;
+  start: number;
+  end: number;
+}
+
+/**
+ * Locate the tier run inside the wrapped status line so only that substring is
+ * clickable. The line may carry ANSI; locate the segment on its visible text
+ * and let the renderer split the styled chunks, so no escape sequence is cut.
+ */
+function findEffortSpan(
+  lines: readonly string[],
+  segment: string | undefined,
+  effort: string | undefined,
+): EffortClickSpan | undefined {
+  if (!segment || !effort || !segment.endsWith(` ${effort}`)) {
+    return undefined;
+  }
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const visible = stripAnsi(lines[lineIndex]!);
+    const at = visible.indexOf(segment);
+    if (at === -1) continue;
+    return {
+      lineIndex,
+      start: at + segment.length - effort.length,
+      end: at + segment.length,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -207,6 +241,8 @@ export interface OpenTuiFooterProps {
   /** Armed two-press quit warning: takes the bottom hint slot and gates the
    * status line off, as it does in ink. */
   exitHint?: string | null;
+  /** Opens the effort picker from the clickable tier in the status line. */
+  onOpenEffort?: () => void;
 }
 
 /** The status line (ink `Footer` parity). */
@@ -223,7 +259,9 @@ export function OpenTuiFooter({
   shellModeActive = false,
   vimMode,
   exitHint = null,
+  onOpenEffort,
 }: OpenTuiFooterProps) {
+  const renderer = useRenderer();
   const workflowMode = useWorkflowMode(config);
   const { width } = useTerminalDimensions();
   const generationConfig = config.getContentGeneratorConfig();
@@ -307,6 +345,16 @@ export function OpenTuiFooter({
   })
     .split('\n')
     .slice(0, 2);
+  // Only the tier run is a click target; a wrap that splits the model segment
+  // leaves the rest of the line as plain text.
+  const effortSpan = findEffortSpan(
+    statusLines,
+    statusLine.reasoningSegment?.text,
+    statusLine.reasoningSegment?.effort,
+  );
+  const statusTextStyle = {
+    dim: !statusLine.respectUserColors && !statusLine.useThemeColors,
+  };
   // One truncated line in ink; cut part by part against the remaining budget so
   // the coloured mode label survives narrowing instead of being dropped whole.
   const hintRow: HintPart[] = [];
@@ -406,15 +454,42 @@ export function OpenTuiFooter({
       >
         <box flexDirection="column" width={statusWidth}>
           {statusLine.lines.length > 0 &&
-            statusLines.map((line, index) => (
-              <text
-                key={index}
-                content={statusLineStyledText(line, {
-                  dim:
-                    !statusLine.respectUserColors && !statusLine.useThemeColors,
-                })}
-              />
-            ))}
+            statusLines.map((line, index) => {
+              if (effortSpan?.lineIndex !== index || !onOpenEffort) {
+                return (
+                  <text
+                    key={index}
+                    content={statusLineStyledText(line, statusTextStyle)}
+                  />
+                );
+              }
+              const [beforeText, effortText, afterText] = splitStyledText(
+                statusLineStyledText(line, statusTextStyle),
+                effortSpan.start,
+                effortSpan.end,
+              );
+              return (
+                <box key={index} flexDirection="row">
+                  {beforeText.chunks.length > 0 && (
+                    <text content={beforeText} />
+                  )}
+                  <box
+                    onMouseUp={(event) => {
+                      if (event.button !== MouseButton.LEFT) return;
+                      // A selectable-text click starts a zero-length selection;
+                      // a drag leaves text. Only the former is a tap.
+                      if (renderer.getSelection?.()?.getSelectedText().trim()) {
+                        return;
+                      }
+                      onOpenEffort?.();
+                    }}
+                  >
+                    <text content={effortText} />
+                  </box>
+                  {afterText.chunks.length > 0 && <text content={afterText} />}
+                </box>
+              );
+            })}
           {activeWorktree &&
             !settings.merged.ui?.hideBuiltinWorktreeIndicator && (
               <text attributes={2}>
