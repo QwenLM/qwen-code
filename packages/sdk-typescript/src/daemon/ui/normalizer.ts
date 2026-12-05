@@ -481,6 +481,9 @@ export function normalizeDaemonEvent(
       return [{ ...base, type: 'session.sub_session_task.changed', sessionId }];
     }
 
+    case 'sub_session_prepare':
+      return [];
+
     // ── Auth device-flow events (RFC 8628) ─────────────────
     case 'auth_device_flow_started':
       return normalizeAuthDeviceFlowStarted(event, base);

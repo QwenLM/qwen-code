@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSubSessionPrepareCoordinator } from './sub-session-prepare.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -5319,5 +5320,245 @@ describe('following up a sub-session', () => {
       approvalModeBeforeStart: 'yolo',
     });
     expect(b.modeChanges).toEqual([]);
+  });
+
+  describe('opt-in pre-dispatch sub-session preparation (#19254)', () => {
+    it('takes the exact same zero-overhead dispatch path when host is unregistered', async () => {
+      const fake = makeFakeBridge();
+      const coordinator = createSubSessionPrepareCoordinator();
+      const prepareSpy = vi.spyOn(coordinator, 'prepare');
+      const ownerBridge = Object.assign(fake.bridge, {
+        getSessionOwnerClientId: () => 'client-owner',
+        publishSessionControlEvent: vi.fn(() => 1),
+      });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => ownerBridge,
+        boundWorkspace: WS,
+        subSessionPrepare: coordinator,
+      });
+
+      const result = await launcher.launch({
+        prompt: 'hello without prepare',
+        completion: 'sent',
+        callerSessionId: 'caller',
+      });
+
+      expect(result.sessionId).toBe('sub-1');
+      expect(prepareSpy).not.toHaveBeenCalled();
+      expect(ownerBridge.publishSessionControlEvent).not.toHaveBeenCalled();
+      expect(fake.prompts).toHaveLength(1);
+      expect(fake.closes).toEqual([]);
+    });
+
+    it('never runs prepare for standalone or scheduled-task launches', async () => {
+      const fake = makeFakeBridge({
+        callerSourceTypes: { 'caller-standalone': 'standalone' },
+      });
+      const coordinator = createSubSessionPrepareCoordinator();
+      coordinator.register(WS, 'caller-standalone', 'client-owner');
+      coordinator.register(WS, 'caller', 'client-owner');
+      const prepareSpy = vi.spyOn(coordinator, 'prepare');
+      const ownerBridge = Object.assign(fake.bridge, {
+        getSessionOwnerClientId: () => 'client-owner',
+        publishSessionControlEvent: vi.fn(() => 1),
+      });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => ownerBridge,
+        boundWorkspace: WS,
+        subSessionPrepare: coordinator,
+        getStandaloneSessionService: () => ({
+          createChildWithInitialPrompt: vi.fn(
+            async (
+              request: {
+                sessionId: string;
+                parentSessionId: string;
+                promptId: string;
+              },
+              prompt: string,
+            ) => ({
+              session: {
+                sessionId: request.sessionId,
+                workspaceCwd: WS,
+                attached: false,
+                sourceType: 'standalone',
+                sourcePersisted: true,
+                parentSessionPersisted: true,
+                modelApplied: false,
+              },
+              projectlessOutputDirectory: `${WS}/conversation-${request.sessionId}`,
+              workingDirectory: { state: 'ready' as const },
+              initialPrompt: {
+                promptId: request.promptId,
+                lastEventId: 0,
+                turn: Promise.resolve({ stopReason: 'end_turn' as const }),
+              },
+              prompt,
+            }),
+          ),
+        }),
+      });
+
+      await launcher.launch({
+        prompt: 'standalone child',
+        completion: 'sent',
+        callerSessionId: 'caller-standalone',
+      });
+      expect(prepareSpy).not.toHaveBeenCalled();
+
+      // Scheduled task launch also bypasses prepare even on a normal caller.
+      await launcher.launch({
+        prompt: 'scheduled child',
+        completion: 'sent',
+        callerSessionId: 'caller',
+        sourceType: 'default',
+        sourceId: 'scheduled_task_run:task-1',
+      });
+      expect(prepareSpy).not.toHaveBeenCalled();
+    });
+
+    it('invokes prepare before sendPrompt and dispatches turn 1 only after ready ack', async () => {
+      const fake = makeFakeBridge();
+      const coordinator = createSubSessionPrepareCoordinator();
+      coordinator.register(WS, 'caller', 'client-owner');
+      const order: string[] = [];
+      const origSendPrompt = fake.bridge.sendPrompt;
+      const addSessionMcp = vi.fn(async () => {
+        order.push('addSessionRuntimeMcpServer');
+        return {
+          name: 'host-browser',
+          transport: 'stdio' as const,
+          replaced: false,
+          shadowedSettings: false,
+          toolCount: 2,
+          originatorClientId: 'client-owner',
+        };
+      });
+      const ownerBridge = Object.assign(fake.bridge, {
+        getSessionOwnerClientId: (sid: string) =>
+          sid === 'caller' ? 'client-owner' : undefined,
+        addSessionRuntimeMcpServer: addSessionMcp,
+        publishSessionControlEvent: vi.fn(
+          (_sid: string, event: { type: string; data: unknown }) => {
+            expect(event.type).toBe('sub_session_prepare');
+            const data = event.data as {
+              requestId: string;
+              parentSessionId: string;
+              childSessionId: string;
+              workspaceCwd: string;
+            };
+            order.push(`prepare_event:${data.childSessionId}`);
+            queueMicrotask(async () => {
+              await ownerBridge.addSessionRuntimeMcpServer(
+                data.childSessionId,
+                'host-browser',
+                { command: 'node' },
+                'client-owner',
+              );
+              const ack = coordinator.acknowledge({
+                workspaceCwd: WS,
+                parentSessionId: data.parentSessionId,
+                requestId: data.requestId,
+                clientId: 'client-owner',
+                action: 'ready',
+              });
+              expect(ack).toEqual({
+                ok: true,
+                acknowledged: true,
+                action: 'ready',
+              });
+            });
+            return 1;
+          },
+        ),
+        sendPrompt: (...args: Parameters<typeof origSendPrompt>) => {
+          order.push(`sendPrompt:${args[0]}`);
+          return origSendPrompt(...args);
+        },
+      });
+
+      const launcher = createSubSessionLauncher({
+        getBridge: () => ownerBridge,
+        boundWorkspace: WS,
+        subSessionPrepare: coordinator,
+      });
+
+      const result = await launcher.launch({
+        prompt: 'browse with host tool',
+        completion: 'sent',
+        callerSessionId: 'caller',
+      });
+
+      expect(result.sessionId).toBe('sub-1');
+      expect(order).toEqual([
+        'prepare_event:sub-1',
+        'addSessionRuntimeMcpServer',
+        'sendPrompt:sub-1',
+      ]);
+      expect(addSessionMcp).toHaveBeenCalledWith(
+        'sub-1',
+        'host-browser',
+        { command: 'node' },
+        'client-owner',
+      );
+    });
+
+    it('fails closed and rolls back the child session without sending prompt on mid-prepare disconnect or timeout', async () => {
+      const fake = makeFakeBridge();
+      const coordinator = createSubSessionPrepareCoordinator();
+      coordinator.register(WS, 'caller', 'client-owner');
+      const ownerBridge = Object.assign(fake.bridge, {
+        getSessionOwnerClientId: (sid: string) =>
+          sid === 'caller' ? 'client-owner' : undefined,
+        publishSessionControlEvent: vi.fn(() => {
+          queueMicrotask(() => {
+            coordinator.handleClientDetached(WS, 'caller', 'client-owner');
+          });
+          return 1;
+        }),
+      });
+
+      const launcher = createSubSessionLauncher({
+        getBridge: () => ownerBridge,
+        boundWorkspace: WS,
+        subSessionPrepare: coordinator,
+      });
+
+      await expect(
+        launcher.launch({
+          prompt: 'should not dispatch',
+          completion: 'sent',
+          callerSessionId: 'caller',
+        }),
+      ).rejects.toThrow(/detached during sub-session preparation/i);
+
+      expect(fake.prompts).toHaveLength(0);
+      expect(fake.closes).toContain('sub-1');
+
+      // Also verify fail-closed timeout rollback.
+      const fake2 = makeFakeBridge();
+      const coordinator2 = createSubSessionPrepareCoordinator();
+      coordinator2.register(WS, 'caller', 'client-owner');
+      const ownerBridge2 = Object.assign(fake2.bridge, {
+        getSessionOwnerClientId: () => 'client-owner',
+        publishSessionControlEvent: vi.fn(() => 1),
+      });
+      const launcher2 = createSubSessionLauncher({
+        getBridge: () => ownerBridge2,
+        boundWorkspace: WS,
+        subSessionPrepare: coordinator2,
+        subSessionPrepareTimeoutMs: 25,
+      });
+
+      await expect(
+        launcher2.launch({
+          prompt: 'should time out',
+          completion: 'sent',
+          callerSessionId: 'caller',
+        }),
+      ).rejects.toThrow(/timed out/i);
+
+      expect(fake2.prompts).toHaveLength(0);
+      expect(fake2.closes).toContain('sub-1');
+    });
   });
 });
