@@ -64,6 +64,12 @@ class RuntimeBindingRegistryTest {
         when(bindings.findByHarnessSession("tenant", "harness", null, 2))
                 .thenReturn(java.util.List.of(binding(2, RuntimeBindingRecord.State.READY, LEASE)));
         assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(binding(1, RuntimeBindingRecord.State.FAILED, LEASE)));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(binding(1, RuntimeBindingRecord.State.PROVISIONING, LEASE)));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
     }
 
     @Test

@@ -96,7 +96,10 @@ final class RuntimeBindingRegistry {
             return binding.getGeneration() == 1 && tenantId.equals(binding.getRequest().getScope().getTenantId())
                     && "session".equals(binding.getRequest().getScope().getIsolationClass())
                     && child.equals(binding.getRequest().getIsolationKey())
-                    && (historical || binding.getState() == RuntimeBindingRecord.State.READY)
+                    && (historical
+                            ? binding.getState() != RuntimeBindingRecord.State.FAILED
+                                    && binding.getState() != RuntimeBindingRecord.State.PROVISIONING
+                            : binding.getState() == RuntimeBindingRecord.State.READY)
                     ? binding : null;
         }
         if (!turnDispatched || member.getState() == RuntimeSessionRecord.State.ACQUIRING
