@@ -2960,6 +2960,7 @@ export class LocalManagedSessionAuthority {
     parsed: ReturnType<ManagedExtensionRecordBody['parse']>,
     operationId: string,
     reject: (message: string) => never,
+    replay = false,
   ): void {
     const previous = this.extensionRecord(domain, parsed.recordId);
     if (domain === 'schedule') {
@@ -3503,7 +3504,7 @@ export class LocalManagedSessionAuthority {
       }
     }
     if (previous === undefined) {
-      if (!body.isStart(parsed.record)) {
+      if (!body.isStart(parsed.record, replay)) {
         reject(
           `the first revision of ${domain} record ${parsed.recordId} must open its run.`,
         );
@@ -3516,7 +3517,7 @@ export class LocalManagedSessionAuthority {
       }
       return;
     }
-    if (!body.isSuccessor(previous.record, parsed.record)) {
+    if (!body.isSuccessor(previous.record, parsed.record, replay)) {
       reject(
         `${domain} record ${parsed.recordId} cannot follow its revision ${previous.revision}.`,
       );
@@ -3666,6 +3667,7 @@ export class LocalManagedSessionAuthority {
               `session log is corrupt: ${message}`,
             );
           },
+          true,
         );
         this.applyExtensionRevision(
           event.sequence,
@@ -3703,7 +3705,7 @@ export class LocalManagedSessionAuthority {
     if (isPreRegistrationEnvelope(value)) {
       return null;
     }
-    const parsed = body.parse(value);
+    const parsed = body.parse(value, true);
     await this.verifyExtensionResources(domain, parsed.record, true);
     // The record and what it references are verified; nothing reads it again.
     await this.verifyResource(recordRef, bytes);
@@ -3730,7 +3732,7 @@ export class LocalManagedSessionAuthority {
       const operation = parseMcpOperation(record);
       refs = [operation.argsRef, operation.resultRef];
     } else if (domain === 'hook_registration') {
-      refs = [parseHookRegistration(record).catalogRef];
+      refs = [parseHookRegistration(record, replay).catalogRef];
     } else if (domain === 'hook_execution') {
       const execution = parseHookExecution(record);
       refs = [execution.planRef, execution.inputRef, execution.resultRef];

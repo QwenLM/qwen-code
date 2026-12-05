@@ -377,7 +377,7 @@ export class HostedWorkspaceBroker {
     return servers.map((value: unknown) => {
       const server = object(value);
       const { transport, ...pin } = server;
-      const [parsed] = parseHostedMcpServers([pin]);
+      const [parsed] = parseHostedMcpServers([pin], true);
       const identity = `${parsed.serverId}\0${parsed.serverRevision}`;
       if (
         !['stdio', 'streamable-http', 'sse'].includes(String(transport)) ||
