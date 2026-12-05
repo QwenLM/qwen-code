@@ -288,7 +288,12 @@ const proxy = createServer(async (req, res) => {
               JSON.stringify({
                 ...reply,
                 status: 404,
-                headers: { 'content-type': 'application/json' },
+                // Keep the real holder's boot header so the SDK can act on
+                // this 404 instead of treating it as a pre-contract reply.
+                headers: {
+                  ...reply.headers,
+                  'content-type': 'application/json',
+                },
                 body: Buffer.from(
                   JSON.stringify({
                     code: 'hosted_session_not_found',
@@ -308,7 +313,10 @@ const proxy = createServer(async (req, res) => {
               JSON.stringify({
                 ...reply,
                 status: 400,
-                headers: { 'content-type': 'application/json' },
+                headers: {
+                  ...reply.headers,
+                  'content-type': 'application/json',
+                },
                 body: Buffer.from(
                   JSON.stringify({
                     code: 'fixture_load_rejected',
@@ -344,7 +352,7 @@ const proxy = createServer(async (req, res) => {
       const upstream = await fetch(url, {
         method: req.method,
         headers,
-        ...(outgoingBody.length ? { body: outgoingBody } : {}),
+        ...(outgoingBody.length ? { body: new Uint8Array(outgoingBody) } : {}),
         signal: AbortSignal.timeout(40_000),
       });
       const bytes = Buffer.from(await upstream.arrayBuffer());

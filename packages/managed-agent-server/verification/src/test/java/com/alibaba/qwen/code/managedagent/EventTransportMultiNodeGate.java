@@ -552,7 +552,10 @@ public class EventTransportMultiNodeGate {
     @Timeout(300)
     public void theFleetRollsTheFlagBackAndForth() throws Exception {
         Node a = node("a").start(true);
-        Node b = node("b").start(true);
+        Node b = node("b");
+        // Either control plane can dispatch to the same Harness in pull mode.
+        b.sessionStoreNode = a;
+        b.start(true);
         String session = createSession(a);
         watch(session);
         turn(a, session, "MQ3_FLAG_ON");
@@ -1133,6 +1136,7 @@ public class EventTransportMultiNodeGate {
         public Process spring;
         public int springPort;
         public String bootId;
+        private Node sessionStoreNode = this;
         private Duration skew = Duration.ZERO;
         private final StringBuilder harnessOutput = new StringBuilder();
 
@@ -1305,8 +1309,7 @@ public class EventTransportMultiNodeGate {
         }
 
         private void launch(boolean transport) throws Exception {
-            // A restart keeps the node's address: its Harness holds its
-            // Sessions against this store URL.
+            // Keep the listener address across a restart.
             if (springPort == 0) {
                 springPort = freePort();
             }
@@ -1320,7 +1323,7 @@ public class EventTransportMultiNodeGate {
             properties.put("spring.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver");
             properties.put("qwen.managed-agent.session-store.enabled", "true");
             properties.put("qwen.managed-agent.session-store.base-url",
-                    "http://127.0.0.1:" + springPort);
+                    "http://127.0.0.1:" + sessionStoreNode.springPort);
             properties.put("qwen.managed-agent.session-store.binding-key",
                     HostedGateTestSupport.PULL_BINDING_KEY);
             properties.put("qwen.managed-agent.session-store.workspace-id", WORKSPACE);

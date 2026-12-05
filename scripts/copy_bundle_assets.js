@@ -525,7 +525,13 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   console.log('Copying vendor directory...');
   if (existsSync(coreVendorDir)) {
     const destVendorDir = join(distDir, 'vendor');
-    copyRecursiveSync(coreVendorDir, destVendorDir);
+    copyRecursiveSync(coreVendorDir, destVendorDir, {
+      // Rust sources are build inputs for the committed helper binaries, not
+      // runtime assets, and shipping them pushes the npm package over its
+      // unpacked-size budget.
+      skipEntry: (_entry, sourcePath) =>
+        sourcePath === join(coreVendorDir, 'session-scan', 'src'),
+    });
     console.log('Copied vendor directory to dist/');
   } else {
     console.warn(`Warning: Vendor directory not found at ${coreVendorDir}`);
