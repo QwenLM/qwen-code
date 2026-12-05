@@ -318,6 +318,7 @@ import {
   normalizePermissionRules,
   PermissionRulesValidationError,
   PERMISSION_RULE_TYPES,
+  readNonPermissionRuleProviders,
   readPermissionRuleSet,
   type PermissionRuleSet,
 } from '../config/permission-settings.js';
@@ -8344,40 +8345,111 @@ class QwenAgent implements Agent {
     settingScope: SettingScope,
     settingsCwd: string,
     strict = false,
+    mergedSettings: unknown = this.settings.merged,
   ): void {
-    for (const ruleType of PERMISSION_RULE_TYPES) {
-      const oldRules = new Set(before[ruleType]);
-      const newRules = new Set(after[ruleType]);
-      const removed = before[ruleType].filter((rule) => !newRules.has(rule));
-      const added = after[ruleType].filter((rule) => !oldRules.has(rule));
+    const normalizeList = (rules: readonly string[]): string[] =>
+      rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0);
 
-      if (removed.length === 0 && added.length === 0) continue;
+    const deltas = PERMISSION_RULE_TYPES.map((ruleType) => {
+      const beforeNormalized = normalizeList(before[ruleType]);
+      const afterNormalized = normalizeList(after[ruleType]);
+      const oldRules = new Set(beforeNormalized);
+      const newRules = new Set(afterNormalized);
+      return {
+        ruleType,
+        removed: beforeNormalized.filter((rule) => !newRules.has(rule)),
+        added: afterNormalized.filter((rule) => !oldRules.has(rule)),
+      };
+    }).filter((delta) => delta.removed.length > 0 || delta.added.length > 0);
 
+    if (deltas.length === 0) return;
+
+    const canonicalSettingsCwd = this.canonicalWorkspacePath(settingsCwd);
+    const foreignMergedByWorkspace = new Map<string, unknown>();
+    if (deltas.some((delta) => delta.removed.length > 0)) {
+      const removedSummary = deltas
+        .flatMap((d) => d.removed.map((r) => `${d.ruleType}:${r}`))
+        .join(', ');
       for (const session of this.sessions.values()) {
-        if (settingScope === SettingScope.Workspace) {
-          // A workspace-scoped write only applies to sessions bound to the
-          // workspace it landed in. `settingsCwd` is the requesting session's
-          // stable workspace root; skip sessions in other workspaces so a
-          // worktree's grant/deny doesn't fan out to every live session with
-          // no record in their own settings files.
-          const sessionWorkspace = this.sessionWorkspaceRoot(
-            session.getConfig(),
-          );
-          if (
-            this.canonicalWorkspacePath(sessionWorkspace) !==
-            this.canonicalWorkspacePath(settingsCwd)
-          ) {
-            continue;
-          }
+        const sessionConfig = session.getConfig();
+        const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
+        const canonicalSessionWorkspace =
+          this.canonicalWorkspacePath(sessionWorkspace);
+        if (
+          settingScope === SettingScope.Workspace ||
+          canonicalSessionWorkspace === canonicalSettingsCwd ||
+          !sessionConfig.getPermissionManager?.() ||
+          foreignMergedByWorkspace.has(canonicalSessionWorkspace)
+        ) {
+          continue;
         }
-        const pm = session.getConfig().getPermissionManager?.();
-        if (!pm) continue;
-        // Isolate per-session failures: a stale/broken permission manager for
-        // one session must not abort syncing the rest (settings are already
-        // persisted, so the in-memory sync is best-effort).
         try {
-          for (const rule of removed) {
-            pm.removePersistentRule(rule, ruleType);
+          foreignMergedByWorkspace.set(
+            canonicalSessionWorkspace,
+            this.loadRequestSettings(sessionWorkspace).merged,
+          );
+        } catch (error) {
+          debugLogger.warn(
+            `Failed to load settings for foreign workspace ${sessionWorkspace} while syncing removed rules [${removedSummary}]; treating workspace retention as empty: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          foreignMergedByWorkspace.set(canonicalSessionWorkspace, undefined);
+        }
+      }
+    }
+
+    for (const { ruleType, removed, added } of deltas) {
+      for (const session of this.sessions.values()) {
+        const sessionConfig = session.getConfig();
+        const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
+        const canonicalSessionWorkspace =
+          this.canonicalWorkspacePath(sessionWorkspace);
+        if (
+          settingScope === SettingScope.Workspace &&
+          canonicalSessionWorkspace !== canonicalSettingsCwd
+        ) {
+          // Workspace writes apply only to sessions bound to `settingsCwd`.
+          continue;
+        }
+        const pm = sessionConfig.getPermissionManager?.();
+        if (!pm) continue;
+        // Isolate per-session failures so a broken manager does not abort sync.
+        try {
+          if (removed.length > 0) {
+            const sessionMergedSettings =
+              canonicalSessionWorkspace === canonicalSettingsCwd
+                ? mergedSettings
+                : foreignMergedByWorkspace.get(canonicalSessionWorkspace);
+            const bareOrSafeMode = Boolean(
+              sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
+            );
+            const nonPermissionRetained = readNonPermissionRuleProviders(
+              sessionMergedSettings,
+              {
+                bareOrSafeMode,
+                argvAllowedTools: this.argv.allowedTools,
+                argvExcludeTools: this.argv.excludeTools,
+              },
+            )[ruleType];
+            const foreignPermissionRetained =
+              !bareOrSafeMode &&
+              canonicalSessionWorkspace !== canonicalSettingsCwd
+                ? new Set(
+                    normalizeList(
+                      readPermissionRuleSet(sessionMergedSettings)[ruleType],
+                    ),
+                  )
+                : undefined;
+            for (const rule of removed) {
+              if (
+                nonPermissionRetained?.has(rule) ||
+                foreignPermissionRetained?.has(rule)
+              ) {
+                continue;
+              }
+              pm.removePersistentRule(rule, ruleType);
+            }
           }
           for (const rule of added) {
             pm.addPersistentRule(rule, ruleType);
@@ -16667,6 +16739,8 @@ class QwenAgent implements Agent {
           after,
           settingScope,
           settingsCwd,
+          false,
+          settings.merged,
         );
         return buildPermissionSettings(settings) as unknown as Record<
           string,

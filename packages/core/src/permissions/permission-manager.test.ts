@@ -3389,9 +3389,8 @@ describe('PermissionManager.removePersistentRule', () => {
   });
 
   it('removes only the first of two identical raw rules', async () => {
-    // Seeding through config bypasses `addPersistentRule`'s raw dedupe: cli
-    // `config.ts` concatenates `permissions.allow` with the deprecated
-    // `tools.allowed`, so one raw can arrive twice.
+    // Seeding through `getPermissionsAllow()` bypasses `addPersistentRule`'s
+    // raw dedupe, so duplicate entries in settings can arrive twice.
     const pm = makePm({
       permissionsAllow: ['Agent(review)', 'Agent(review)'],
     });
@@ -3406,23 +3405,69 @@ describe('PermissionManager.removePersistentRule', () => {
     expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
   });
 
-  it('cannot reach a rule AUTO mode has stashed, until it is restored', async () => {
-    // Deliberate contract pin: `initialize()` strips the wildcard into
-    // `strippedAllowRules.persistent`, which this method does not scan, so it
-    // reports false while the grant is still live after `restoreDangerousRules`.
+  it('purges a persistent allow rule stashed by AUTO mode so restoreDangerousRules does not resurrect it', async () => {
     const pm = makePm({
       approvalMode: 'auto',
-      permissionsAllow: ['Bash(python:*)'],
+      permissionsAllow: ['Bash(python:*)', 'Agent(review)'],
     });
     expect(
       pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
-    ).toEqual(['Bash(python:*)']);
+    ).toEqual(['Bash(python:*)', 'Agent(review)']);
     expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
 
-    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
+    // A non-allow removal must not reach the AUTO allow stash.
+    expect(pm.removePersistentRule('Bash(python:*)', 'deny')).toBe(false);
     expect(
       pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
-    ).toEqual(['Bash(python:*)']);
+    ).toEqual(['Bash(python:*)', 'Agent(review)']);
+
+    // Removing one stashed allow rule leaves sibling stashed rules intact.
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(true);
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Agent(review)']);
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
+
+    pm.restoreDangerousRules();
+    expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+  });
+
+  it('drains all duplicate stashed persistent copies of the same raw rule on one removal', async () => {
+    // When the same dangerous allow rule appears in both user and workspace
+    // settings, entering AUTO stashes both copies; removing the final scope
+    // entry issues a single `removePersistentRule` call that must clear all
+    // stashed persistent copies so AUTO exit cannot resurrect the rule.
+    const pm = makePm({
+      approvalMode: 'auto',
+      permissionsAllow: ['Bash(python:*)', 'Bash(python:*)', 'Agent(review)'],
+    });
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Bash(python:*)', 'Bash(python:*)', 'Agent(review)']);
+
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(true);
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Agent(review)']);
+
+    pm.restoreDangerousRules();
+    expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+  });
+
+  it('does not touch strippedAllowRules.session when removing a persistent rule in AUTO mode', async () => {
+    const pm = makePm();
+    pm.addSessionAllowRule('Bash(python:*)');
+    pm.stripDangerousRulesForAutoMode();
+    expect(pm.getStrippedDangerousRules()?.session.map((r) => r.raw)).toEqual([
+      'Bash(python:*)',
+    ]);
+
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
+    expect(pm.getStrippedDangerousRules()?.session.map((r) => r.raw)).toEqual([
+      'Bash(python:*)',
+    ]);
 
     pm.restoreDangerousRules();
     expect(await pm.evaluate(sh('python foo.py'))).toBe('allow');

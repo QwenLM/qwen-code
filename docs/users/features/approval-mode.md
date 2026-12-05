@@ -276,7 +276,9 @@ settings.json. See [auto-mode.md](./auto-mode.md#configuring-hints).
   `permissions.allow: ["Bash"]` (allow every shell command) defeats the
   classifier; entering Auto Mode temporarily disables such rules so the
   classifier can do its job. The rules are restored when you leave Auto
-  Mode. Settings on disk are never modified.
+  Mode, unless removed mid-session (and no other active source such as
+  another settings scope, legacy `tools.allowed`, or `--allowed-tools`
+  still grants the same rule). Settings on disk are never modified.
 - **Fail-closed**: when the classifier API is unreachable, the action is
   blocked rather than allowed. After two consecutive unavailable calls,
   the next tool call falls back to manual approval.
