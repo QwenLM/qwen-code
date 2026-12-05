@@ -43,6 +43,8 @@ import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
+import { PRETTIER_CACHE_LOCATION } from '../lint.js';
+
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const failureIssue = parse(
   readFileSync('.github/workflows/main-ci-failure-issue.yml', 'utf8'),
@@ -1678,20 +1680,29 @@ describe('post-merge push lane', () => {
     const savePrettier = stepByName.get('Save Prettier cache');
     expect(restorePrettier?.uses).toContain('actions/cache/restore@');
     expect(restorePrettier?.['continue-on-error']).toBe(true);
-    expect(restorePrettier?.with?.path).toBe(
-      'node_modules/.cache/prettier-cli-cache.json',
+    expect(restorePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
+    const prettierKey = String(restorePrettier?.with?.key ?? '');
+    expect(prettierKey).not.toContain('github.sha');
+    // The key must rotate on every input Prettier hashes into its store
+    // bucket, or a restored entry stays stale (nested Prettier configs) or
+    // cold (root .editorconfig/.gitignore) with both steps green.
+    expect(prettierKey).toContain("hashFiles('**/.prettierrc*'");
+    expect(prettierKey).toContain("'.editorconfig'");
+    expect(String(restorePrettier?.with?.['restore-keys'] ?? '')).toBe(
+      `${prettierKey}-`,
     );
-    expect(restorePrettier?.with?.key).not.toContain('github.sha');
-    expect(restorePrettier?.with?.['restore-keys']).toBeUndefined();
     expect(stepNames.indexOf('Restore Prettier cache')).toBe(
       stepNames.indexOf('Run Prettier') - 1,
     );
+    // actions/cache entries are immutable, so the save key must carry a
+    // per-run component; otherwise the first push wins and later runs never
+    // refresh the entry.
+    expect(String(savePrettier?.with?.key)).toBe(
+      `${prettierKey}-` + '${{ github.run_id }}',
+    );
     expect(savePrettier?.uses).toContain('actions/cache/save@');
     expect(savePrettier?.['continue-on-error']).toBe(true);
-    expect(savePrettier?.with?.path).toBe(
-      'node_modules/.cache/prettier-cli-cache.json',
-    );
-    expect(savePrettier?.with?.key).toBe(restorePrettier?.with?.key);
+    expect(savePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
     expect(String(savePrettier?.if)).toContain(
       "steps.run_prettier.outcome == 'success'",
     );
@@ -1700,6 +1711,11 @@ describe('post-merge push lane', () => {
     // the save step silently never runs.
     expect(stepByName.get('Run Prettier')?.id).toBe('run_prettier');
     expect(String(savePrettier?.if)).toContain("github.event_name == 'push'");
+    // The save guard's path must match the constant, or a one-sided rename
+    // silently stops persisting the cache while both suites stay green.
+    expect(String(savePrettier?.if)).toContain(
+      `hashFiles('${PRETTIER_CACHE_LOCATION}') != ''`,
+    );
     expect(stepNames.indexOf('Save Prettier cache')).toBe(
       stepNames.indexOf('Run Prettier') + 1,
     );
@@ -1778,6 +1794,14 @@ describe('post-merge push lane', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+    // The restore feeds only the full push scan: the PR incremental Prettier
+    // passes no --cache-location, so a pull_request restore downloads a file
+    // nobody opens. Its gate is otherwise Run Prettier's.
+    const RESTORE_PRETTIER_GATE = PRETTIER_GATE.replace(
+      ') }}',
+      ") && github.event_name != 'pull_request' }}",
+    );
+    expect(String(restorePrettier?.if)).toBe(RESTORE_PRETTIER_GATE);
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const WIDENED_GATES = {

@@ -2196,13 +2196,14 @@ jobs:
       # dependency-free helper step still gives github_ci_only
       # actionlint/yamllint feedback ahead of this lane.
       - name: 'Restore Prettier cache'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && github.event_name != 'pull_request' }}"
         timeout-minutes: 5
         continue-on-error: true
         uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: 'node_modules/.cache/prettier-cli-cache.json'
-          key: "prettier-v1-${{ hashFiles('.prettierrc*', '.prettierignore', 'pnpm-lock.yaml') }}"
+          key: "prettier-v1-${{ hashFiles('**/.prettierrc*', '**/prettier.config.*', '**/.prettierignore', '.editorconfig', '.gitignore', 'pnpm-lock.yaml') }}"
+          restore-keys: "prettier-v1-${{ hashFiles('**/.prettierrc*', '**/prettier.config.*', '**/.prettierignore', '.editorconfig', '.gitignore', 'pnpm-lock.yaml') }}-"
 
       - name: 'Run Prettier'
         id: 'run_prettier'
@@ -2216,7 +2217,7 @@ jobs:
         uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: 'node_modules/.cache/prettier-cli-cache.json'
-          key: "prettier-v1-${{ hashFiles('.prettierrc*', '.prettierignore', 'pnpm-lock.yaml') }}"
+          key: "prettier-v1-${{ hashFiles('**/.prettierrc*', '**/prettier.config.*', '**/.prettierignore', '.editorconfig', '.gitignore', 'pnpm-lock.yaml') }}-${{ github.run_id }}"
 
       - name: 'Run sensitive keyword linter'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -2277,7 +2278,8 @@ jobs:
             trap 'rm -rf "$HELPER_TMPDIR"' EXIT
           fi
           # Attempt 1: bounded concurrency (4); retry: serial (1).
-          # Each suite runs in its own Node process with its own temp dir.
+          # Every child and the retry share the one private TMPDIR exported
+          # above; a suite needing isolation must mkdtemp inside it.
           node --test --test-concurrency=4 ${{ env.HELPER_TESTS }} 2>&1 | tee "${RUNNER_TEMP}/helper-attempt1.log" || {
             node --test --test-concurrency=1 ${{ env.HELPER_TESTS }} &&
               echo "::warning::helper tests failed once and the retry absorbed it; attempt-1 failures: $(grep -E '^not ok' "${RUNNER_TEMP}/helper-attempt1.log" | head -5 | paste -sd ';' -) — count this toward the #12772 helper-battery recurrence threshold"
