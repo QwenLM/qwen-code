@@ -75,8 +75,10 @@ _resting_ 的空 `inFlightHeads: []` 旁也消费裸 `inFlightHead`（非空字�
 ### B —— 记录只存 nonce 哈希；佐证由 checker 强制
 
 - `requireBoundary` 在记录里存 `nonceSha256`（明文的 sha256）而非明文 `nonce`。明文
-  只写到容器本地 `$HOME/.qwen-verify-nonce`。宿主电池无法从哈希还原明文，因此产不出
-  匹配的日志行。
+  只写到容器本地 `$HOME/.qwen-verify-nonce`。宿主电池无法从哈希还原明文；绑定在于
+  轮次 harness 在 echo 时读到了容器本地值——强制 echo 把明文拷进 PR 可写 round dir，
+  故匹配行不说明电池在哪里运行（R2-1 / R3-7 在 skill、checker 拒绝与门禁注释间一致
+  限定此声称）。
 - `verify-pr-check.mjs` 新增权威的机器强制层：`containerNonceErrors(boundaryText,
 gateText, roundDir)`，由 `main` 调用（轮目录在那里可用，`checkArtifacts` 没
   有）。对由 `require-isolation` 记录支撑的 `mode:"container"` 声明，要求
@@ -151,6 +153,12 @@ bullet above」，与 VM 条目一致。attestation 注解点名操作者已确�
 - `scripts/tests/qwen-triage-workflow.test.js` —— step-5 flat 钉、VM 限定钉、checker
   唯一匹配器钉、step-5↔checker nonce 拼写钉（R6 延后）；shim-node replay 保留
   声明/teardown 见证（nonce 见证移至 checker 测试）。
+- `docs/design/verify-pr-watch.md` + `.zh-CN.md` —— 规范 watch 设计的形状守卫
+  文案对齐到梯推导守卫（F3：此前清单漏列）。
+- `docs/design/2026-11-14-verify-pr-java-container-recipe.md` + `.zh-CN.md` ——
+  配方 nonce/边界文案对齐到仅哈希记录；完整 waived 模型协调 sweep 当时延后为
+  R5-2，仍由 #17371 跟踪——verify-pr-deferred-residual-hardening.md（F1）曾提议
+  sweep，但合并照单采纳 main 的执行审批配方、不编辑该配方对（F3：此前清单漏列）。
 
 ## 范围边界
 
