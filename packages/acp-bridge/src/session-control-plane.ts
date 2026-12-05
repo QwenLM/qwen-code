@@ -1064,6 +1064,7 @@ interface SessionEntry {
    * counter is observed atomically across the awaiting boundary.
    */
   attachCount: number;
+  unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
    * Per-clientId attach reference ledger. Every `attachCount`
    * contribution that materialized into a registered clientId is
@@ -2516,6 +2517,7 @@ const MAX_EVENT_RING_SIZE = 1_000_000;
 // voter cancellation, session cancellation, and shutdown. Operators can set
 // `BridgeOptions.permissionResponseTimeoutMs` when they need a wall-clock cap.
 const DEFAULT_PERMISSION_TIMEOUT_MS = 0;
+const DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS = 5_000;
 // Bd1z5: per-session cap on pending permissions in flight. A chatty
 // agent making rapid `requestPermission` calls would otherwise grow
 // `pendingPermissions` unboundedly — each entry is a UUID + closure
@@ -2973,6 +2975,14 @@ export function createSessionControlPlane(
         // `resolvePositiveFiniteMs` / `resolvedChannelIdleTimeoutMs`.
         Math.min(permissionTimeoutRaw, 2_147_483_647)
       : 0; // 0 = disabled
+  const unattachedPermissionTimeoutRaw =
+    opts.unattachedPermissionTimeoutMs ??
+    DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS;
+  const unattachedPermissionTimeoutMs =
+    unattachedPermissionTimeoutRaw > 0 &&
+    Number.isFinite(unattachedPermissionTimeoutRaw)
+      ? Math.min(unattachedPermissionTimeoutRaw, 2_147_483_647)
+      : 0;
   const maxPendingRaw =
     opts.maxPendingPermissionsPerSession ?? DEFAULT_MAX_PENDING_PER_SESSION;
   const maxPendingPerSession =
@@ -4991,6 +5001,12 @@ export function createSessionControlPlane(
   // reservation) — never for owner-style registrations.
   const recordAttachRef = (entry: SessionEntry, clientId: string): void => {
     entry.attachRefs.set(clientId, (entry.attachRefs.get(clientId) ?? 0) + 1);
+    if (entry.unattachedPermissionTimers?.size) {
+      for (const timer of entry.unattachedPermissionTimers.values()) {
+        clearTimeout(timer);
+      }
+      entry.unattachedPermissionTimers.clear();
+    }
   };
 
   // Release one attach-ref for `clientId`. Returns true only when a
@@ -5250,6 +5266,7 @@ export function createSessionControlPlane(
         }).setLastUserPromptAt(entry.sessionId, timestamp);
       },
       opts.onResolveSubSessionWorkspace,
+      unattachedPermissionTimeoutMs,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler

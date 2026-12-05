@@ -1272,6 +1272,20 @@ export function createSubSessionLauncher(
     }
   };
 
+  const cancelUnattachedTimedOutTurn = async (
+    bridge: AcpSessionBridge,
+    sessionId: string,
+  ): Promise<void> => {
+    if (typeof bridge.cancelSession !== 'function') return;
+    try {
+      const summary = bridge.getSessionSummary?.(sessionId);
+      if (summary && (summary.attachCount ?? 0) > 0) return;
+      await bridge.cancelSession(sessionId, { sessionId });
+    } catch (error) {
+      log.debug('sub-session: timeout cancel failed', sessionId, error);
+    }
+  };
+
   const rollbackChildSession = async (
     bridge: AcpSessionBridge,
     sessionId: string,
@@ -2103,6 +2117,9 @@ export function createSubSessionLauncher(
                     `${Math.round(sentModeDrainTimeoutMs / 60_000)}min; releasing its ` +
                     `concurrency slot (the sub-session may still be running)`,
                 );
+                if (!reusing && !standalone && !stopAc.signal.aborted) {
+                  await cancelUnattachedTimedOutTurn(bridge, sessionId);
+                }
               }
               settledStatus = sentCompletionStatus(completion.stopReason);
               if (notify) {
@@ -2271,6 +2288,14 @@ export function createSubSessionLauncher(
           firstTurn,
           turnError,
         ]);
+        if (
+          stopReason === 'timeout' &&
+          !reusing &&
+          !standalone &&
+          !stopAc.signal.aborted
+        ) {
+          await cancelUnattachedTimedOutTurn(bridge, sessionId);
+        }
         return {
           sessionId,
           ...(remote ? { workspaceCwd: boundWorkspace } : {}),
