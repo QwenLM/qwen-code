@@ -51,6 +51,57 @@ const MCP_TOOL_NAME_PREFIX = 'mcp__';
 export interface PendingAction {
   toolName: string;
   toolParams: Record<string, unknown>;
+  /**
+   * The scheduler's id for this call. History is read after the model turn
+   * that issued the call was recorded, so the `functionCall` carrying this
+   * id is the pending call itself, not an action that already ran. Its
+   * sibling calls have not run either: a batch runs only after every call
+   * in it is decided.
+   */
+  callId?: string;
+}
+
+/** Label of a rendered call that has run. */
+const PRIOR_ACTION_LABEL = 'Prior action';
+
+/**
+ * Label of the other calls of the pending call's model turn. They have not
+ * run, and they run in the same batch as the pending call, so they stay in
+ * the transcript as part of what it does, labelled as not run.
+ */
+export const SAME_TURN_ACTION_LABEL = 'Requested in the same turn, not run yet';
+
+/**
+ * Index range in `messages` of the model turn that issued the pending call:
+ * the model entry holding `callId` and the model entries recorded right
+ * before and after it. The last entry holding the id is used, since the
+ * pending turn is the newest one. Undefined when the id is missing or not
+ * in `messages` (a sub-agent's call is classified against the session
+ * history, where its turn is not recorded).
+ */
+function findPendingCallTurn(
+  messages: readonly Content[],
+  callId: string | undefined,
+): { start: number; end: number } | undefined {
+  if (!callId) return undefined;
+  let at = messages.length - 1;
+  while (
+    at >= 0 &&
+    !(
+      messages[at]!.role === 'model' &&
+      messages[at]!.parts?.some((part) => part.functionCall?.id === callId)
+    )
+  ) {
+    at--;
+  }
+  if (at < 0) return undefined;
+  let start = at;
+  while (start > 0 && messages[start - 1]!.role === 'model') start--;
+  let end = at;
+  while (end + 1 < messages.length && messages[end + 1]!.role === 'model') {
+    end++;
+  }
+  return { start, end };
 }
 
 /**
@@ -97,7 +148,13 @@ export const MAX_HISTORICAL_ACTIONS_TOTAL_CHARS = 40_000;
  *
  * - Keeps user text (user intent is essential context).
  * - Renders each historical model functionCall as a user-role text turn
- *   (projected through `toAutoClassifierInput`).
+ *   (projected through `toAutoClassifierInput`). The pending call itself,
+ *   found by `pendingAction.callId`, is left out: it is listed once, as the
+ *   call to classify. The other calls of the turn that issued it are
+ *   labelled {@link SAME_TURN_ACTION_LABEL} rather than `Prior action`:
+ *   none of them has run, but they run in the same batch, so they are part
+ *   of what the pending call does (a script written by a sibling call is
+ *   what the pending call runs).
  * - Strips model text parts (anti-self-injection).
  * - Strips tool result parts (anti-untrusted-content-injection).
  * - Truncates to the most recent {@link MAX_TRANSCRIPT_MESSAGES} messages
@@ -116,8 +173,9 @@ export function buildClassifierContents(
 ): Content[] {
   const transcript: Content[] = [];
   // Indices into `transcript` of rendered historical actions, with the
-  // tool name kept for the omission form.
-  const historical: Array<{ index: number; toolName: string }> = [];
+  // tool name and label kept for the omission form.
+  const historical: Array<{ index: number; toolName: string; label: string }> =
+    [];
 
   // Slice to the recent window before processing. Truncating after the
   // assistant/user/function filtering would produce uneven windows when a
@@ -131,8 +189,9 @@ export function buildClassifierContents(
   );
   const pendingAskUserQuestionCallIds = new Set<string>();
   const projectedAnswerCallIds = new Set<string>();
+  const pendingTurn = findPendingCallTurn(recent, pendingAction.callId);
 
-  for (const msg of recent) {
+  for (const [index, msg] of recent.entries()) {
     if (msg.role === 'user') {
       let textParts: Part[] = [];
       const flushTextParts = () => {
@@ -163,22 +222,38 @@ export function buildClassifierContents(
       // Render each historical functionCall as a user-role text turn so it
       // survives every converter path. See module-level comment for why we
       // do not keep functionCall parts here.
+      const label =
+        pendingTurn && index >= pendingTurn.start && index <= pendingTurn.end
+          ? SAME_TURN_ACTION_LABEL
+          : PRIOR_ACTION_LABEL;
       for (const part of msg.parts ?? []) {
         const fc = (part as Part).functionCall;
         if (fc && typeof fc.name === 'string') {
+          if (pendingAction.callId && fc.id === pendingAction.callId) {
+            continue;
+          }
           if (
             fc.name === ToolNames.ASK_USER_QUESTION &&
             typeof fc.id === 'string'
           ) {
             pendingAskUserQuestionCallIds.add(fc.id);
           }
-          historical.push({ index: transcript.length, toolName: fc.name });
+          historical.push({
+            index: transcript.length,
+            toolName: fc.name,
+            label,
+          });
           transcript.push({
             role: 'user',
             parts: [
               {
                 text: boundHistoricalAction(
-                  formatHistoricalActionPrompt(fc.name, fc.args, toolRegistry),
+                  formatHistoricalActionPrompt(
+                    fc.name,
+                    fc.args,
+                    toolRegistry,
+                    label,
+                  ),
                 ),
               },
             ],
@@ -268,16 +343,16 @@ function boundHistoricalAction(text: string): string {
 /**
  * Enforce {@link MAX_HISTORICAL_ACTIONS_TOTAL_CHARS} across the rendered
  * historical actions, newest first. Actions that no longer fit are
- * replaced by `Prior action: name([omitted: transcript budget exhausted])`
- * — the tool name stays so the step sequence remains legible.
+ * replaced by `<label>: name([omitted: transcript budget exhausted])`
+ * — the tool name and label stay so the step sequence remains legible.
  */
 function applyHistoricalActionsBudget(
   transcript: Content[],
-  historical: ReadonlyArray<{ index: number; toolName: string }>,
+  historical: ReadonlyArray<{ index: number; toolName: string; label: string }>,
 ): void {
   let remaining = MAX_HISTORICAL_ACTIONS_TOTAL_CHARS;
   for (let i = historical.length - 1; i >= 0; i--) {
-    const { index, toolName } = historical[i];
+    const { index, toolName, label } = historical[i];
     const part = transcript[index].parts?.[0];
     const text = part && typeof part.text === 'string' ? part.text : '';
     if (remaining > 0 && text.length <= remaining) {
@@ -289,7 +364,7 @@ function applyHistoricalActionsBudget(
       role: 'user',
       parts: [
         {
-          text: `Prior action: ${toolName}([omitted: transcript budget exhausted])`,
+          text: `${label}: ${toolName}([omitted: transcript budget exhausted])`,
         },
       ],
     };
@@ -304,9 +379,10 @@ function formatHistoricalActionPrompt(
   toolName: string,
   toolArgs: unknown,
   toolRegistry: ToolRegistry,
+  label: string = PRIOR_ACTION_LABEL,
 ): string {
   const projected = projectFunctionArgs(toolName, toolArgs, toolRegistry);
-  return `Prior action: ${toolName}(${JSON.stringify(projected)})`;
+  return `${label}: ${toolName}(${JSON.stringify(projected)})`;
 }
 
 /**

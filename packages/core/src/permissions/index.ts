@@ -52,6 +52,7 @@ export {
   shouldFallback,
 } from './denialTracking.js';
 export { MAX_TRANSCRIPT_MESSAGES } from './classifier-transcript.js';
+export { readClassifierHistory } from './classifier-session-history.js';
 export {
   isDestructiveCommand,
   extractLastUserPrompt,
