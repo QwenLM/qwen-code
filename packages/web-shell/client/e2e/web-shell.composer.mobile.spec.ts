@@ -1443,6 +1443,76 @@ test('typing / in the touch composer opens the slash menu and selects a skill @s
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
+test('mobile @ shortcut opens the reference menu at the selection @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 430 });
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await page.route('**/list?*', (route) =>
+    route.fulfill({
+      json: {
+        kind: 'list',
+        path: '.',
+        entries: [{ name: 'notes.md', kind: 'file', ignored: false }],
+        truncated: false,
+      },
+    }),
+  );
+  await gotoSession(page, scenario, daemon);
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  const referenceMenu = page.locator(
+    '[data-web-shell-mobile-at-mention-panel]',
+  );
+  const insertAt = page
+    .locator('[data-web-shell-mobile-editing-actions]')
+    .getByRole('button', { name: 'Insert @', exact: true });
+
+  await insertAt.tap();
+  await expect(textarea).toHaveValue('@');
+  await expect(textarea).toBeFocused();
+  await expect(referenceMenu).toBeVisible();
+  await expect(insertAt).toHaveAttribute('aria-expanded', 'true');
+  await textarea.press('Escape');
+  await expect(referenceMenu).toBeHidden();
+  await expect(textarea).toHaveValue('@');
+
+  await textarea.fill('prefixREMOVE suffix');
+  await textarea.evaluate((element: HTMLTextAreaElement) =>
+    element.setSelectionRange(6, 12),
+  );
+  await insertAt.tap();
+  await expect(textarea).toHaveValue('prefix@ suffix');
+  await expect(textarea).toBeFocused();
+  await expect
+    .poll(() => textarea.evaluate((element) => element.selectionStart))
+    .toBe(7);
+
+  await referenceMenu.getByRole('option', { name: /^Files\b/ }).tap();
+  await expect(
+    referenceMenu.getByRole('textbox', { name: 'Search' }),
+  ).toBeFocused();
+  await referenceMenu.getByRole('option', { name: /notes\.md/ }).tap();
+  await expect(referenceMenu).toBeHidden();
+  await expect(textarea).toHaveValue('prefix suffix');
+  await expect(textarea).toBeFocused();
+  await expect(page.locator('[data-web-shell-composer-tag]')).toContainText(
+    'notes.md',
+  );
+  await expect
+    .poll(() => textarea.evaluate((element) => element.selectionStart))
+    .toBe(6);
+  await page.keyboard.type('!');
+  await expect(textarea).toHaveValue('prefix! suffix');
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    '@notes.md\n\nprefix! suffix',
+  );
+});
+
 test('?composer=codemirror escape hatch forces the CodeMirror path', async ({
   page,
 }, testInfo) => {
@@ -1469,7 +1539,7 @@ function minEditingKeyWidth(viewportWidth: number): number {
 }
 
 for (const width of [390, 320, 310, 240]) {
-  test(`editing row keeps all 7 editing keys on one row at ${width}px @smoke`, async ({
+  test(`editing row keeps all 8 editing keys on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -1487,7 +1557,7 @@ for (const width of [390, 320, 310, 240]) {
     await expect(
       page.getByRole('button', { name: 'Hide keyboard', exact: true }),
     ).toHaveCount(1);
-    expect(await buttons.count()).toBe(7);
+    expect(await buttons.count()).toBe(8);
     const row = page.locator('[data-web-shell-mobile-editing-actions]');
     const rowBox = (await row.boundingBox())!;
     const boxes = await Promise.all(
@@ -1908,7 +1978,7 @@ async function expectInlineEditingKeysUsable(
   viewportWidth: number,
 ) {
   const buttons = await editingKeys.locator('button').all();
-  expect(buttons).toHaveLength(7);
+  expect(buttons).toHaveLength(8);
   const actionsBox = (await actions.boundingBox())!;
   const minKeyWidth = minEditingKeyWidth(viewportWidth);
   const boxes = await Promise.all(
@@ -2038,7 +2108,7 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
   await expect(newBranchInput).toHaveCount(0);
 });
 
-for (const width of [240, 310, 320, 345, 390, 480]) {
+for (const width of [240, 310, 320, 345, 390, 460, 480]) {
   test(`mobile workspace opens on the first tap and keeps editing controls on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
@@ -2108,7 +2178,7 @@ for (const width of [240, 310, 320, 345, 390, 480]) {
     await expect(value).not.toHaveText(initialWorkspaceLabel);
 
     const branchLabel = composer.locator('[data-web-shell-git-branch-label]');
-    if (width >= 480) {
+    if (width >= 460) {
       // Medium iPad split: workspace and compact git share the single editing row.
       await expect(
         actions.locator('button[aria-label="Workspace"]'),
@@ -2556,7 +2626,7 @@ for (const width of [240, 360]) {
     ).toHaveCount(0);
 
     const buttons = actions.getByRole('button');
-    await expect(buttons).toHaveCount(7);
+    await expect(buttons).toHaveCount(8);
     const actionBox = (await actions.boundingBox())!;
     for (const button of await buttons.all()) {
       const box = (await button.boundingBox())!;
@@ -2796,9 +2866,9 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   );
   await textarea.evaluate((el) => el.blur());
 
-  // 7-key editing row still stays within bounds at 320px.
+  // The editing row still stays within bounds at 320px.
   const actions = page.locator('[data-web-shell-mobile-editing-actions]');
-  await expect(actions.getByRole('button')).toHaveCount(7);
+  await expect(actions.getByRole('button')).toHaveCount(8);
   expect(
     await actions.evaluate((el) => el.scrollWidth - el.clientWidth <= 1),
   ).toBe(true);

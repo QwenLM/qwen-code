@@ -1042,6 +1042,10 @@
   line-height: 18px;
 }
 
+.atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
+  font-size: 16px;
+}
+
 .atSearchInput::placeholder {
   color: var(--muted-foreground);
 }
@@ -3628,7 +3632,7 @@
   display: block;
 }
 
-/* Keep the 7 editing keys strictly on one row alongside any inline context. */
+/* Keep the editing keys on one row alongside any inline context. */
 .mobileEditingKeys {
   display: flex;
   align-items: center;
@@ -3679,9 +3683,8 @@
 .editorShell[data-web-shell-mobile-composer]
   .mobileEditingActions[data-mobile-layout='medium']
   .mobileEditingActionBtn {
-  width: 36px;
-  min-width: 34px;
-  flex: 0 1 36px;
+  width: 34px;
+  flex-basis: 34px;
 }
 
 .mobileEditingActions > button > svg,
@@ -3749,19 +3752,14 @@
     }
   }
 
-  /* The compact tier has to cover every width where seven 34px keys plus
-     their 2px gaps would not fit the row: that runs up to a 280px container
-     (a 320px phone), not just the 260px the six-key row needed.
-
-     Gaps go to zero here so seven 24px keys leave slack instead of filling
-     the row to the last pixel: at 240px the six 1px gaps plus the tail margin
-     put the content 1px over the row, which Chromium rounded away and WebKit
-     turned into a 1.66px spill past the composer box. */
-  @container (max-width: 280px) {
+  /* Eight 34px keys and their gaps need 286px before composer padding.
+     Use some of the padding and remove the gaps on the narrowest rows. */
+  @container (max-width: 313px) {
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActions {
       gap: 0;
       padding-block: 4px;
       margin-block: -4px;
+      margin-inline: -10px;
     }
 
     .editorShell[data-web-shell-mobile-composer]

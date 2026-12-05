@@ -1231,6 +1231,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerMobile.caretDown': '游標下移',
   'composerMobile.caretRight': '游標右移',
   'composerMobile.insertSlash': '插入斜線',
+  'composerMobile.insertAt': '插入 @',
   'composerMobile.stop': '停止',
   'composerMobile.attachments': (v) => `已新增附件/圖片：${v?.count ?? 0}`,
   'composerAdd.emptyState': '此處沒有可用的新增操作',
