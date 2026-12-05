@@ -48,7 +48,10 @@ import {
   microcompactHistory,
   type MicrocompactMeta,
   type MicrocompactOptions,
+  markEvictedMemoryBodies,
+  preserveManagedMemoryReads,
 } from '../services/microcompaction/microcompact.js';
+import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
 import {
   EXTRACT_TAIL_ENTRIES,
@@ -133,7 +136,6 @@ import {
   renderAutoMemoryFocusedSubtree,
   toAutoMemoryRef,
 } from '../memory/tree.js';
-import { isManagedMemoryPath } from '../memory/paths.js';
 import { isProjectSkillPath } from '../skills/skill-paths.js';
 import {
   ToolNames,
@@ -3838,17 +3840,13 @@ export class LlmClient {
     opts?: MicrocompactOptions,
   ): Promise<boolean> {
     try {
-      const projectRoot = this.config.getProjectRoot();
-      const targetDir = this.config.getTargetDir?.() ?? projectRoot;
-      const owner = this.config.getProjectMemoryOwner?.();
       const mcResult = microcompactHistory(
         this.getHistoryShallow(),
         lastCompletionTimestamp,
         this.config.getClearContextOnIdle(),
         {
           ...opts,
-          preserveReadFileResult: (filePath) =>
-            isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
+          preserveReadFileResult: preserveManagedMemoryReads(this.config),
         },
       );
       if (!mcResult.meta) {
@@ -3863,15 +3861,9 @@ export class LlmClient {
           mcResult.history,
           this.getChat().getCompletedToolCallIds(),
         );
+        notePromptCacheRewrite('microcompaction', this.config);
         await this.disarmFileReadCacheAfterEviction(m, 'microcompaction');
-        const memoryManager = this.config.getMemoryManager();
-        if (m.unresolvedEvictedMemoryBodies > 0) {
-          memoryManager.markAllMemoryBodiesEvictedFromHistory();
-        } else {
-          memoryManager.markMemoryBodiesEvictedFromHistory(
-            m.evictedMemoryBodies ?? [],
-          );
-        }
+        markEvictedMemoryBodies(this.config.getMemoryManager(), m);
       }
       if (m.triggerReason === 'size') {
         const pendingNote =
@@ -6891,14 +6883,7 @@ export class LlmClient {
         microcompactMeta,
         'compress-fast',
       );
-      const memoryManager = this.config.getMemoryManager();
-      if (microcompactMeta.unresolvedEvictedMemoryBodies > 0) {
-        memoryManager.markAllMemoryBodiesEvictedFromHistory();
-      } else {
-        memoryManager.markMemoryBodiesEvictedFromHistory(
-          microcompactMeta.evictedMemoryBodies ?? [],
-        );
-      }
+      markEvictedMemoryBodies(this.config.getMemoryManager(), microcompactMeta);
     }
     this.config.getMemoryManager().resetExhaustedBodyRefsForCurrentTurn();
     // The fast path rewrites history too, so the delivery state derived from

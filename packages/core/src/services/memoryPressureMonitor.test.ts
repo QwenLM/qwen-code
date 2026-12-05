@@ -21,6 +21,7 @@ import type { FileReadCache } from './fileReadCache.js';
 import type { Config } from '../config/config.js';
 import type { Content } from '@google/genai';
 import { MICROCOMPACT_CLEARED_MESSAGE } from './microcompaction/microcompact.js';
+import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import { MemoryDiagnosticsDumper } from './memoryDiagnosticsDumper.js';
 import { MemoryMetricType } from '../telemetry/metrics.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
@@ -88,6 +89,7 @@ vi.mock('node:fs', async (importOriginal) => ({
   readFileSync: (path: string) => getMockCgroupFile(path),
 }));
 
+vi.mock('../telemetry/prompt-cache-break-tracking.js');
 vi.mock('node:v8', () => ({
   getHeapStatistics: () => ({
     heap_size_limit: getMockHeapSizeLimit(),
@@ -167,6 +169,7 @@ function createMockConfig(
   return {
     getProjectRoot: () => '/mock/project',
     getTargetDir: () => '/mock/project',
+    getSessionId: () => 'mock-session',
     getFileReadCache: () =>
       ({
         clear: vi.fn(),
@@ -1022,6 +1025,35 @@ describe('MemoryPressureMonitor', () => {
       await checkAt(monitor, 11 * GB); // 11/16 = 0.6875 >= 0.65: hard pressure
 
       expect(setHistory).not.toHaveBeenCalled();
+    });
+
+    it('tells the prompt cache check only about a microcompaction it installs', async () => {
+      vi.mocked(notePromptCacheRewrite).mockClear();
+      const reads = Array.from({ length: 7 }, (_, i) => [
+        content(
+          'model',
+          fnCall('read_file', { file_path: `/f${i}.ts` }, `c${i}`),
+        ),
+        content('user', fnResponse('read_file', { output: `f${i}` }, `c${i}`)),
+      ]).flat();
+      const idle = createMonitor({
+        llmClient: chatClient(vi.fn(), [], { full: () => [] }),
+      });
+      await checkAt(idle, 10 * GB); // hard pressure, nothing to clear
+      expect(notePromptCacheRewrite).not.toHaveBeenCalled();
+      const setHistory = vi.fn();
+      const monitor = createMonitor({
+        llmClient: chatClient(setHistory, reads),
+      });
+
+      await checkAt(monitor, 11 * GB); // hard pressure
+
+      expect(setHistory).toHaveBeenCalled();
+      expect(notePromptCacheRewrite).toHaveBeenCalledOnce();
+      const [reason, chatConfig] = vi.mocked(notePromptCacheRewrite).mock
+        .calls[0] as [string, Config];
+      expect(reason).toBe('microcompaction');
+      expect(chatConfig.getSessionId()).toBe('mock-session');
     });
 
     it('compacts history and clears fileReadCache when meta is non-null', async () => {

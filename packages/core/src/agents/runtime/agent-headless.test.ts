@@ -74,6 +74,7 @@ import type {
   ToolConfig,
 } from './agent-types.js';
 import { AgentTerminateMode } from './agent-types.js';
+import { forgetPromptCacheBreakAgent } from '../../telemetry/prompt-cache-break-tracking.js';
 import { AgentCore } from './agent-core.js';
 import { AgentInteractive } from './agent-interactive.js';
 import { runAgentLoop } from '../../core/agent-loop.js';
@@ -104,6 +105,7 @@ vi.mock('../../core/agent-loop.js', async (importOriginal) => {
   return { ...actual, runAgentLoop: vi.fn(actual.runAgentLoop) };
 });
 vi.mock('../../core/llm-chat.js');
+vi.mock('../../telemetry/prompt-cache-break-tracking.js');
 vi.mock('../../core/contentGenerator.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../core/contentGenerator.js')>();
@@ -788,6 +790,34 @@ describe('subagent.ts', () => {
         );
         await scope.execute(new ContextState());
         expect(mockSendMessageStream.mock.calls[0][1].config.tools).toEqual([]);
+      });
+
+      it('forgets its prompt cache tracking when each run ends, failed or not', async () => {
+        const { config } = await createMockConfig();
+        mockSendMessageStream.mockImplementation(createMockStream(['stop']));
+        const scope = await AgentHeadless.create(
+          'cache-agent',
+          config,
+          { systemPrompt: 'Answer.' },
+          defaultModelConfig,
+          defaultRunConfig,
+          { tools: [] },
+        );
+        vi.mocked(forgetPromptCacheBreakAgent).mockClear();
+
+        await scope.execute(new ContextState());
+        mockSendMessageStream.mockImplementation(() => {
+          throw new Error('model down');
+        });
+        await expect(scope.execute(new ContextState())).rejects.toThrow(
+          'model down',
+        );
+
+        const id = scope.getCore().subagentId;
+        expect(vi.mocked(forgetPromptCacheBreakAgent).mock.calls).toEqual([
+          [id],
+          [id],
+        ]);
       });
 
       const prompt: PromptConfig = { systemPrompt: 'You are a test agent.' };

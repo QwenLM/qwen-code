@@ -11,6 +11,7 @@ import {
   vi,
   beforeEach,
   afterEach,
+  type Mock,
   type Mocked,
 } from 'vitest';
 
@@ -27,6 +28,7 @@ import { reportError } from '../utils/errorReporting.js';
 import { retryWithBackoff, isUnattendedMode } from '../utils/retry.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
+import { isSideRequest } from '../utils/side-request-context.js';
 import { CHARS_PER_TOKEN } from '../services/tokenEstimation.js';
 import { ModelsConfig } from '../models/modelsConfig.js';
 import { resolveModelConfig } from '../models/modelConfigResolver.js';
@@ -699,6 +701,48 @@ describe('BaseLlmClient', () => {
 
       expect(result.text).toBe('Hello, world');
       expect(result.usage).toEqual(usage);
+    });
+  });
+
+  describe('side request mark', () => {
+    // Read when the generator is called: the logging wrapper reads it there
+    // to keep these calls out of the chat's prompt-cache baseline.
+    const markedAtCall = (generator: Mock) => {
+      const marks: boolean[] = [];
+      const answer = generator.getMockImplementation();
+      generator.mockImplementation((...args: unknown[]) => {
+        marks.push(isSideRequest());
+        return answer?.(...args);
+      });
+      return marks;
+    };
+
+    it('marks the JSON call', async () => {
+      answerWithJson({ color: 'blue' });
+      const marks = markedAtCall(mockGenerateContent);
+
+      await client.generateJson(defaultOptions);
+
+      expect(marks).toEqual([true]);
+      expect(isSideRequest()).toBe(false);
+    });
+
+    it('marks the text call', async () => {
+      mockGenerateContent.mockResolvedValue(createMockTextResponse('hello'));
+      const marks = markedAtCall(mockGenerateContent);
+
+      await askHi();
+
+      expect(marks).toEqual([true]);
+    });
+
+    it('marks the streamed text call', async () => {
+      streamYields(mockTextStream(['hello']));
+      const marks = markedAtCall(mockGenerateContentStream);
+
+      await askHi({ stream: true });
+
+      expect(marks).toEqual([true]);
     });
   });
 

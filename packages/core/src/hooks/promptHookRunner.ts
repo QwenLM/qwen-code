@@ -21,6 +21,7 @@ import { HookEventName } from './types.js';
 import type { Config } from '../config/config.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { Content, GenerateContentResponse } from '@google/genai';
+import { runAsSideRequest } from '../utils/side-request-context.js';
 
 const debugLogger = createDebugLogger('PROMPT_HOOK_RUNNER');
 
@@ -326,13 +327,15 @@ export class PromptHookRunner {
 
       internalSignal.throwIfAborted();
       const response = await Promise.race([
-        generator.generateContent(
-          {
-            model: requestModel,
-            contents,
-            config: requestConfig,
-          },
-          PROMPT_HOOK_ID,
+        runAsSideRequest(() =>
+          generator.generateContent(
+            {
+              model: requestModel,
+              contents,
+              config: requestConfig,
+            },
+            PROMPT_HOOK_ID,
+          ),
         ),
         timeoutPromise,
         ...(signal ? [abortPromise] : []),

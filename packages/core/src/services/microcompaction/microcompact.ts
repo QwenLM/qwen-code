@@ -6,12 +6,17 @@
 
 import type { Content, Part } from '@google/genai';
 
-import type { ClearContextOnIdleSettings } from '../../config/config.js';
+import type {
+  ClearContextOnIdleSettings,
+  Config,
+} from '../../config/config.js';
 import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '../../config/clearContextDefaults.js';
 import { sanitizeMimeForPlaceholder } from '../compactionInputSlimming.js';
 import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
 import { isPersistedOutputStub } from '../../tools/truncation.js';
 import { getToolOutputRecovery } from '../../tools/tool-output-recovery.js';
+import { isManagedMemoryPath } from '../../memory/paths.js';
+import type { MemoryManager } from '../../memory/manager.js';
 
 export const MICROCOMPACT_CLEARED_MESSAGE = '[Old tool result content cleared]';
 export const MICROCOMPACT_CLEARED_IMAGE_PREFIX = '[Old inline media cleared:';
@@ -840,6 +845,42 @@ export interface MicrocompactMeta {
   unresolvedEvictedReads: number;
   /** Count of blanked search_memory results whose body refs could not be recovered. */
   unresolvedEvictedMemoryBodies: number;
+}
+
+/**
+ * The `preserveReadFileResult` every chat uses: read_file results of managed
+ * memory files stay in history, with relative paths resolved from the target
+ * directory.
+ */
+export function preserveManagedMemoryReads(
+  config: Pick<
+    Config,
+    'getProjectRoot' | 'getTargetDir' | 'getProjectMemoryOwner'
+  >,
+): (filePath: string) => boolean {
+  const projectRoot = config.getProjectRoot();
+  const targetDir = config.getTargetDir?.() ?? projectRoot;
+  const owner = config.getProjectMemoryOwner?.();
+  return (filePath) =>
+    isManagedMemoryPath(filePath, projectRoot, targetDir, owner);
+}
+
+/** Marks the memory bodies an installed microcompaction cleared from history. */
+export function markEvictedMemoryBodies(
+  memoryManager: Pick<
+    MemoryManager,
+    | 'markAllMemoryBodiesEvictedFromHistory'
+    | 'markMemoryBodiesEvictedFromHistory'
+  >,
+  meta: MicrocompactMeta,
+): void {
+  if (meta.unresolvedEvictedMemoryBodies > 0) {
+    memoryManager.markAllMemoryBodiesEvictedFromHistory();
+  } else {
+    memoryManager.markMemoryBodiesEvictedFromHistory(
+      meta.evictedMemoryBodies ?? [],
+    );
+  }
 }
 
 /**
