@@ -2561,7 +2561,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       writerShutdown: Promise<void>;
     };
     prompt: (args: Record<string, unknown>) => Promise<unknown>;
-    cancel: (args: { sessionId: string }) => Promise<void>;
+    cancel: Agent['cancel'];
     extMethod: (
       method: string,
       args: Record<string, unknown>,
@@ -8582,47 +8582,58 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('aborts a tracked prompt waiting at writer admission on cancel', async () => {
-    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const callerSessionId = sessionId.toUpperCase();
-    await setupSessionMocks(sessionId);
-    const { agent, agentPromise } = await bootAcpAgent();
-    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  it.each([
+    { meta: undefined, reason: 'qwen:user-cancel' },
+    {
+      meta: { 'qwen.cancelReason': 'interrupted' },
+      reason: 'qwen:prompt-interrupted',
+    },
+  ])(
+    'aborts a tracked prompt waiting at writer admission on cancel with $reason',
+    async ({ meta, reason }) => {
+      const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const callerSessionId = sessionId.toUpperCase();
+      await setupSessionMocks(sessionId);
+      const { agent, agentPromise } = await bootAcpAgent();
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
 
-    let releaseAdmission!: () => void;
-    const admissionGate = new Promise<void>((resolve) => {
-      releaseAdmission = resolve;
-    });
-    lastSessionMock?.prompt.mockImplementation(
-      async (
-        _params: unknown,
-        _invocationContext: unknown,
-        signal?: AbortSignal,
-      ) => {
-        // The prompt waits at writer admission inside Session.prompt: tracked
-        // in activePromptCalls, but no session pendingPrompt exists yet, so
-        // cancelPendingPrompt cannot reach it.
-        await admissionGate;
-        return { stopReason: signal?.aborted ? 'cancelled' : 'end_turn' };
-      },
-    );
+      let releaseAdmission!: () => void;
+      const admissionGate = new Promise<void>((resolve) => {
+        releaseAdmission = resolve;
+      });
+      lastSessionMock?.prompt.mockImplementation(
+        async (
+          _params: unknown,
+          _invocationContext: unknown,
+          signal?: AbortSignal,
+        ) => {
+          // The prompt waits at writer admission inside Session.prompt: tracked
+          // in activePromptCalls, but no session pendingPrompt exists yet, so
+          // cancelPendingPrompt cannot reach it.
+          await admissionGate;
+          return { stopReason: signal?.aborted ? 'cancelled' : 'end_turn' };
+        },
+      );
 
-    const prompt = agent.prompt({ sessionId: callerSessionId, prompt: [] });
-    await vi.waitFor(() => expect(lastSessionMock?.prompt).toHaveBeenCalled());
-    const admissionSignal = lastSessionMock?.prompt.mock.calls[0]?.[2] as
-      | AbortSignal
-      | undefined;
+      const prompt = agent.prompt({ sessionId: callerSessionId, prompt: [] });
+      await vi.waitFor(() =>
+        expect(lastSessionMock?.prompt).toHaveBeenCalled(),
+      );
+      const admissionSignal = lastSessionMock?.prompt.mock.calls[0]?.[2] as
+        | AbortSignal
+        | undefined;
 
-    await agent.cancel({ sessionId: callerSessionId });
-    expect(admissionSignal?.aborted).toBe(true);
-    expect(admissionSignal?.reason).toBe('qwen:user-cancel');
+      await agent.cancel({ sessionId: callerSessionId, _meta: meta });
+      expect(admissionSignal?.aborted).toBe(true);
+      expect(admissionSignal?.reason).toBe(reason);
 
-    releaseAdmission();
-    await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
+      releaseAdmission();
+      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
 
-    mockConnectionState.resolve();
-    await agentPromise;
-  });
+      mockConnectionState.resolve();
+      await agentPromise;
+    },
+  );
 
   it('does not serialize overlapping prompts behind the history-mutation gate', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
