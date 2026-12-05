@@ -94,6 +94,8 @@ public interface WorkspaceExecutionStore {
 
     public boolean isExternal(ContextBinding binding);
 
+    public default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
+
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority);
 

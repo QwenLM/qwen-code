@@ -11,6 +11,7 @@ import java.util.Map;
 public interface ExtensionPackages {
     public interface Selection {
         default List<ManagedExtensionPackages.StandaloneSkill> standaloneSkills() { return List.of(); }
+        default boolean hasAgents() { return false; }
     }
     default boolean hasSkillCatalog() { return false; }
     /** Whether a default Skill import can succeed for this actor and Workspace. */

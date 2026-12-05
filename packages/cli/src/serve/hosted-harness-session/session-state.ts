@@ -139,6 +139,7 @@ export interface HostedSession {
   toolProfile?: HostedWorkspaceToolProfile | typeof HOSTED_MCP_PROFILE;
   foregroundOnly?: boolean;
   publicChildAgentsVersion?: 1;
+  externalPackageChildren?: true;
   publicChildModelRoute?: PublicChildModelRoute;
   publicChildLaunchEnabled?: boolean;
   publication?: { owner: HttpToolPublicationOwner; captureBytes: number };

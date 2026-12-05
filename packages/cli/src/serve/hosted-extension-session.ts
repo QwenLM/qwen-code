@@ -5,6 +5,8 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { PublicChildExtensionAgent } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   publishManagedExtensionContributions,
@@ -88,6 +90,8 @@ export class HostedExtensionSession {
     private readonly session: ManagedSession,
     private readonly brokerOptions: HostedWorkspaceBrokerOptions,
     private readonly baseline: {
+      readonly externalPackageChildren?: true;
+      readonly externalChild?: PublicChildExtensionAgent;
       readonly mcpRevision: number;
       readonly mcpServers: readonly ManagedExtensionMcpSelection[];
       readonly hookCatalog: ManagedHookCatalogPin | null;
@@ -146,7 +150,10 @@ export class HostedExtensionSession {
     const active = this.history.findLast((entry) => entry.phase === 'active');
     const previous = this.history[0]?.previousBundleRef;
     const ref = active?.bundleRef ?? previous;
-    return ref ? this.bundle(ref) : undefined;
+    if (!ref) return undefined;
+    const bundle = await this.bundle(ref);
+    if (bundle.configRevision > 0) this.checkExternalChildSelection(bundle);
+    return bundle;
   }
 
   async packages(
@@ -572,6 +579,34 @@ export class HostedExtensionSession {
     };
   }
 
+  private checkExternalChildSelection(
+    selection:
+      | Pick<
+          ManagedExtensionEffectiveBundle,
+          'packages' | 'mcpServers' | 'hookCatalog'
+        >
+      | ManagedExtensionPrepareResult,
+  ): void {
+    const child = this.baseline.externalChild;
+    if (!child) return;
+    const servers = new Map<string, string>(
+      (child.mcpGrants ?? []).map((grant) => [
+        `${child.pin.extensionId}:${grant.serverName}`,
+        grant.definitionDigest,
+      ]),
+    );
+    if (
+      selection.packages.length !== 1 ||
+      !isDeepStrictEqual(selection.packages[0]!.pin, child.pin) ||
+      selection.hookCatalog !== null ||
+      selection.mcpServers.length !== servers.size ||
+      selection.mcpServers.some(
+        (server) => servers.get(server.serverId) !== server.definitionDigest,
+      )
+    )
+      throw new HostedExtensionRecoveryRequired();
+  }
+
   private async prepareRuntime(
     record: ManagedConfigInstallRecord,
     broker: HostedWorkspaceBroker,
@@ -608,6 +643,9 @@ export class HostedExtensionSession {
       baseHookCatalog: baseline.baseHookCatalog,
     });
     if (
+      (this.baseline.externalPackageChildren &&
+        (result['externalPackageChildren'] !== true ||
+          !broker.externalPackageProcessRuntime)) ||
       result['state'] !== 'prepared' ||
       result['revision'] !== record.configRevision ||
       result['executionMode'] !== baseline.executionMode ||
@@ -615,6 +653,23 @@ export class HostedExtensionSession {
     )
       throw new HostedExtensionRecoveryRequired();
     const prepared = result as unknown as ManagedExtensionPrepareResult;
+    if (this.baseline.externalChild) {
+      const serverNames = [
+        ...new Set(
+          (this.baseline.externalChild.mcpGrants ?? []).map(
+            (grant) => grant.serverName,
+          ),
+        ),
+      ].sort();
+      if (
+        !isDeepStrictEqual(
+          result['externalPackageChildMcpServers'],
+          serverNames,
+        )
+      )
+        throw new HostedExtensionRecoveryRequired();
+      this.checkExternalChildSelection(prepared);
+    }
     if (
       JSON.stringify(prepared.packages.map((entry) => entry.pin)) !==
       JSON.stringify(command.extensions)

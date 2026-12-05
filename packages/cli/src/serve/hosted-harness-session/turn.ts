@@ -867,6 +867,13 @@ export async function executeHostedTurn(
                     : undefined,
                   extensionAgents: extensionAgentsOf(session),
                   allowedToolNames: session.extensionAgentTools,
+                  processChildMember: !!(
+                    session.externalPackageChildren &&
+                    session.publicChildExtensionAgent
+                  ),
+                  extensionChild: session.externalPackageChildren
+                    ? session.publicChildExtensionAgent?.extensionAgent
+                    : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
                   context: workspaceContext,

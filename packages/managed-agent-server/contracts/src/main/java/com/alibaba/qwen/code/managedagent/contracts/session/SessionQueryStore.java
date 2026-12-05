@@ -2,12 +2,14 @@ package com.alibaba.qwen.code.managedagent.contracts.session;
 
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ExternalChildModelGrant;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
 import java.util.List;
 import java.util.Map;
@@ -18,6 +20,24 @@ import java.util.Optional;
  * lifecycle-operation views.
  */
 public interface SessionQueryStore {
+    String EXTERNAL_PACKAGE_SESSION_CREATION = "CREATE_EXTERNAL_PACKAGE_AGENT_SESSION";
+
+    /** Whether the creation receipt pinned the external process-package child protocol. */
+    default boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return false;
+    }
+
+    /** An admitted root returns empty. An admitted child returns exactly its pinned package's server names. */
+    default Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
+            List<Map<String, Object>> packages) {
+        throw new UnsupportedOperationException("The external child package launch is unavailable");
+    }
+
+    default Optional<ExternalChildModelGrant> findExternalChildModelGrant(SessionPrincipal principal,
+            SessionRecord root, String rootTurnId, String childSessionId) {
+        return Optional.empty();
+    }
+
     default Optional<SessionRecord> findSession(String tenantId, String sessionId) {
         return findSessionById(sessionId).filter(session -> tenantId.equals(session.tenantId()));
     }

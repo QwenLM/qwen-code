@@ -2578,7 +2578,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && harness.supportsPublicChildAgents()
-                && store.findChildLineage(session.tenantId(), session.sessionId()) == null;
+                && store.findChildLineage(session.tenantId(), session.sessionId()) == null
+                && (!store.hasExternalPackageChildAdmission(session.tenantId(), session.sessionId())
+                        || workspaces.externalPackageChildrenAllowed(session.workspace()));
     }
 
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
@@ -3043,6 +3045,22 @@ public class ManagedAgentService implements UserMessagePolicy {
         return requireReadableSession(
                 principal == null ? null : principal.tenantId(), principal,
                 sessionId);
+    }
+
+    /** Read the pinned model route for the original, currently executing package child. */
+    public StoreModels.ExternalChildModelGrant authorizeExternalChildModel(SessionPrincipal principal,
+            String rootSessionId, String rootTurnId, String childSessionId) {
+        if (principal != null) {
+            SessionRecord root = requireReadableSession(principal, rootSessionId);
+            if (root.workspace() != null && workspaces.isExternalPackageWorkspace(root.workspace())) {
+                var grant = store.findExternalChildModelGrant(principal, root, rootTurnId, childSessionId);
+                if (grant.isPresent()) {
+                    return grant.get();
+                }
+            }
+        }
+        throw new ManagedAgentException(409, "child_model_grant_unavailable",
+                "The external package child model grant is unavailable.");
     }
 
     /**

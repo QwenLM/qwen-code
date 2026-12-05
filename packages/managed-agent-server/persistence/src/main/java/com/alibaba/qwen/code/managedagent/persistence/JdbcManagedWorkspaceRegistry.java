@@ -50,6 +50,7 @@ public class JdbcManagedWorkspaceRegistry
     private BooleanSupplier externalFilesActivation = () -> false;
     private BooleanSupplier externalShellActivation = () -> false;
     private BooleanSupplier externalExecutionActivation = () -> false;
+    private BooleanSupplier externalPackageChildrenActivation = () -> false;
     private ExternalStorageRegistrationStore externalRegistrations;
     private ManagedAgentSettings properties;
 
@@ -67,6 +68,13 @@ public class JdbcManagedWorkspaceRegistry
             return settings.isExternalWorkspaceExecutionConfigured() && harness != null && warmer != null
                     && harness.supportsLifecycle(profile) && harness.supportsSessionExtensions()
                     && warmer.supportsWorkspaceClose(profile);
+        };
+        this.externalPackageChildrenActivation = () -> {
+            if (!settings.admitsExternalPackageChildAgents() || !externalExtensionsAvailable()) {
+                return false;
+            }
+            var harness = harnesses.getIfAvailable();
+            return harness != null && harness.supportsExternalPackageChildAgents();
         };
         this.externalFilesActivation = () -> {
             if (!settings.isExternalWorkspaceFilesConfigured()) {
@@ -109,6 +117,14 @@ public class JdbcManagedWorkspaceRegistry
         return externalExtensionsAvailable() && externalBindingCurrent(binding, WorkspaceToolProfiles.SHELL);
     }
 
+    public boolean externalPackageChildrenAllowed(ContextBinding binding) {
+        return externalPackageChildrenActivation.getAsBoolean() && isExternalPackageWorkspace(binding);
+    }
+
+    public boolean isExternalPackageWorkspace(ContextBinding binding) {
+        return externalBindingCurrent(binding, WorkspaceToolProfiles.SHELL, true);
+    }
+
     public boolean isExternal(ContextBinding binding) {
         return JdbcExternalWorkspaceOwnership.externalStorage(jdbc, binding);
     }
@@ -138,6 +154,10 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     private boolean externalBindingCurrent(ContextBinding binding, String profile) {
+        return externalBindingCurrent(binding, profile, false);
+    }
+
+    private boolean externalBindingCurrent(ContextBinding binding, String profile, boolean requireSharedExternal) {
         if (binding == null || properties == null || externalRegistrations == null
                 || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(binding.getContextConfigRef())) {
             return false;
@@ -152,6 +172,7 @@ public class JdbcManagedWorkspaceRegistry
         }
         var registered = externalRegistrations.find(binding.getTenantId(), binding.getStorageId()).orElse(null);
         return registered != null && binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
+                && (!requireSharedExternal || !registered.ephemeral() && "workspace".equals(registered.isolationClass()))
                 && (!WorkspaceToolProfiles.isExternalShell(profile) || !registered.ephemeral())
                 && properties.getRuntimeBroker().getExternalProviderId().equals(registered.providerId())
                 && ("workspace".equals(registered.isolationClass())

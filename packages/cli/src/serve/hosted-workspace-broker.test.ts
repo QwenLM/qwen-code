@@ -13,6 +13,7 @@ import {
   HostedWorkspaceBrokerTransportError,
 } from './hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
@@ -351,6 +352,46 @@ function runtimeResponse(provisionerKind?: unknown) {
     },
   };
 }
+
+it('pins a child prompt acquisition to the verified shared external process Runtime', async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  let isolationClass = 'session';
+  const broker = await fixture((_path, body) => {
+    requests.push(body);
+    const response = runtimeResponse('external-workspace');
+    return {
+      body: {
+        ...response,
+        childPromptId: body['childPromptId'],
+        bindingId: body['expectedBindingId'],
+        generation: body['expectedGeneration'],
+        scope: {
+          ...response.scope,
+          capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+          isolationClass,
+        },
+      },
+    };
+  });
+  await broker.warm();
+  expect(broker.externalPackageProcessRuntime).toBe(false);
+  isolationClass = 'workspace';
+  await broker.warm();
+  expect(broker.externalPackageProcessRuntime).toBe(true);
+  await broker.recordChildDispatch('turn');
+  expect(requests.at(-1)).toMatchObject({
+    childPromptId: 'turn',
+    expectedBindingId: 'binding',
+    expectedGeneration: '7',
+  });
+  await broker.acquire();
+  expect(requests.at(-1)).toMatchObject({
+    runtimeSessionId: 'turn',
+    expectedBindingId: 'binding',
+    expectedGeneration: '7',
+  });
+  expect(requests.at(-1)).not.toHaveProperty('recoveryBindingId');
+});
 
 it.each(['local-process', 'ssh-process', 'external-workspace'])(
   'reads %s provider metadata through HTTP warm and recovery acquire without extending identity',

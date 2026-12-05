@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.http;
 
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
@@ -53,9 +55,10 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final byte[] authorization;
     private final ExecutorService executor;
     private final HostTurnActionStore hostActions;
+    private final ChildResultRelayStore childRelays;
 
     RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
-            HostTurnActionStore hostActions) {
+            HostTurnActionStore hostActions, ChildResultRelayStore childRelays) {
         if (service == null) {
             throw new IllegalArgumentException("service is required");
         }
@@ -63,6 +66,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 .getBytes(StandardCharsets.UTF_8);
         this.service = service;
         this.hostActions = hostActions;
+        this.childRelays = childRelays;
         this.executor = new ThreadPoolExecutor(MAXIMUM_HTTP_THREADS, MAXIMUM_HTTP_THREADS,
                 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_QUEUED_REQUESTS),
                 Thread.ofPlatform().daemon().name("runtime-broker-http-", 0).factory(),
@@ -262,6 +266,28 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 });
                 return;
             }
+            if ("POST".equals(exchange.getRequestMethod()) && "/runtimes:confirm-child-dispatch".equals(relative)) {
+                Map<String, Object> body = requestBody(exchange, "child dispatch request");
+                requireProtocol(body);
+                JsonCodec.requiredString(body, "requestId", "child dispatch request");
+                String child = JsonCodec.requiredString(body, "harnessSessionId", "child dispatch request");
+                String prompt = JsonCodec.requiredString(body, "childPromptId", "child dispatch request");
+                String bindingId = JsonCodec.requiredString(body, "expectedBindingId", "child dispatch request");
+                String generation = JsonCodec.requiredString(body, "expectedGeneration", "child dispatch request");
+                if (lifecycleAuthority(exchange) != null) throw new IllegalArgumentException("Invalid child dispatch authority");
+                complete(exchange, service.selectedBinding(child, bindingId, Long.parseLong(generation), null), binding -> {
+                    if (!HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
+                        throw new IllegalArgumentException("Expected a shared child Runtime");
+                    }
+                    var scope = binding.getRequest().getScope();
+                    childRelays.recordDispatchRuntime(scope.getTenantId(), child, prompt, scope.getWorkspaceId(),
+                            Long.parseLong(scope.getWorkspaceGeneration()),
+                            new ChildResultRelayStore.DispatchRuntime(binding.getBindingId(), binding.getGeneration()));
+                    return Map.of("protocolVersion", 1, "harnessSessionId", child, "childPromptId", prompt,
+                            "bindingId", bindingId, "generation", generation);
+                });
+                return;
+            }
             if ("POST".equals(exchange.getRequestMethod())
                     && "/runtimes:warm".equals(relative)) {
                 Map<String, Object> body = requestBody(exchange, "warm request");
@@ -362,11 +388,20 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         String mountClaimId = body.containsKey("mountClaimId")
                 ? JsonCodec.requiredString(body, "mountClaimId", "acquire request") : null;
         CompletionStage<RuntimeSessionRecord> acquisition;
+        if (body.containsKey("expectedBindingId") != body.containsKey("expectedGeneration")
+                || body.containsKey("recoveryBindingId") != body.containsKey("recoveryGeneration")
+                || body.containsKey("expectedBindingId") && body.containsKey("recoveryBindingId")) {
+            throw new IllegalArgumentException("Invalid Runtime acquisition selector");
+        }
         if (body.containsKey("recoveryBindingId")) {
             acquisition = service.acquireRecovery(harnessSessionId, runtimeSessionId,
                     JsonCodec.requiredString(body, "recoveryBindingId", "acquire request"),
                     Long.parseLong(JsonCodec.requiredString(body, "recoveryGeneration", "acquire request")),
                     lifecycleAuthority(exchange), mountClaimId);
+        } else if (body.containsKey("expectedBindingId")) {
+            acquisition = service.acquirePinned(harnessSessionId, runtimeSessionId, turnKind,
+                    lifecycleAuthority(exchange), mountClaimId, JsonCodec.requiredString(body, "expectedBindingId", "acquire request"),
+                    Long.parseLong(JsonCodec.requiredString(body, "expectedGeneration", "acquire request")));
         } else {
             acquisition = service.acquire(harnessSessionId, runtimeSessionId, turnKind,
                     lifecycleAuthority(exchange), mountClaimId);

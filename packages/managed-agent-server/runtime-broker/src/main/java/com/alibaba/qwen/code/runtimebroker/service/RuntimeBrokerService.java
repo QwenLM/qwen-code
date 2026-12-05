@@ -147,6 +147,23 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return bindingRegistry.findLatestBindingByHarnessSession(tenantId, harnessSessionId, false);
     }
 
+    @Override
+    public RuntimeBindingRecord findChildDispatchBinding(String tenantId, String harnessSessionId, String promptId,
+            boolean turnDispatched, boolean historical, boolean soleTurn) {
+        return bindingRegistry.findChildDispatchBinding(tenantId, harnessSessionId, promptId, turnDispatched, historical, soleTurn);
+    }
+
+    @Override
+    public RuntimeBindingRecord recordedChildDispatchBinding(String tenant, String bindingId, long generation) {
+        var binding = bindingRepository.findById(bindingId);
+        if (binding == null || binding.getGeneration() != generation
+                || !tenant.equals(binding.getRequest().getScope().getTenantId())
+                || !com.alibaba.qwen.code.runtimebroker.HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
+            throw conflict("runtime_binding_changed", "Child dispatch Runtime is no longer identifiable");
+        }
+        return binding;
+    }
+
     public RuntimeBrokerService(HarnessSessionResolver sessionResolver,
             RuntimeProvisioner provisioner, RuntimeTransport transport,
             RuntimeBindingRepository bindingRepository,
@@ -728,7 +745,32 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return resolveScope(harnessId, true, authority).thenCompose(scope -> {
             RuntimeSession session = new RuntimeSession(harnessId,
                     runtimeId, turnKind, scope);
-            return acquireSession(session, mountClaimId);
+            return acquireSession(session, mountClaimId, null);
+        });
+    }
+
+    /** First tool acquisition must use the generation the child Harness acknowledged before inference. */
+    public CompletionStage<RuntimeSessionRecord> acquirePinned(String harnessSessionId, String runtimeSessionId,
+            String turnKind, RuntimeLifecycleAuthority authority, String mountClaimId, String bindingId, long generation) {
+        requireOpen(closed);
+        BrokerValues.requirePathSafe(BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
+        BrokerValues.requirePathSafe(BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"), "runtimeSessionId");
+        return selectedBinding(harnessSessionId, bindingId, generation, authority).thenCompose(binding ->
+                acquireSession(new RuntimeSession(harnessSessionId, runtimeSessionId, turnKind,
+                        binding.getRequest().getScope().withLifecycleAuthority(authority)), mountClaimId, binding));
+    }
+
+    public CompletionStage<RuntimeBindingRecord> selectedBinding(String harnessSessionId, String bindingId, long generation,
+            RuntimeLifecycleAuthority authority) {
+        requireOpen(closed);
+        return resolveScope(harnessSessionId, true, authority).thenApply(scope -> {
+            RuntimeBindingRecord binding = bindingRepository.findById(bindingId);
+            if (binding == null || !bindingId.equals(binding.getBindingId()) || binding.getGeneration() != generation
+                    || !provisionRequest(scope, harnessSessionId).equals(binding.getRequest())
+                    || binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()) {
+                throw conflict("runtime_binding_changed", "The selected Runtime binding no longer admits this Session");
+            }
+            return binding;
         });
     }
 
@@ -1739,7 +1781,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     }
 
     private CompletionStage<RuntimeSessionRecord> acquireSession(
-            RuntimeSession session, String mountClaimId) {
+            RuntimeSession session, String mountClaimId, RuntimeBindingRecord pinned) {
         String runtimeSessionId = session.getRuntimeSessionId();
         CompletableFuture<SessionContext> created =
                 new CompletableFuture<>();
@@ -1748,7 +1790,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         CompletableFuture<SessionContext> selected = existing == null
                 ? created : existing;
         if (existing == null) {
-            safeStage(() -> acquireNewSession(session)).whenComplete(
+            safeStage(() -> acquireNewSession(session, pinned)).whenComplete(
                     (context, error) -> {
                         if (error == null) {
                             created.complete(context);
@@ -1765,6 +1807,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 bindingRepository.requireHarnessAdmission(context.binding().getRequest(), session.getScope(),
                         session.getHarnessSessionId(), session.getScope().getLifecycleAuthority());
                 requireSameSession(context.session(), session);
+                if (pinned != null && !pinned.sameIdentity(context.binding())) {
+                    throw conflict("runtime_binding_changed", "The Runtime member belongs to a different generation");
+                }
                 record = requireAcquireSessionRecord(context);
                 context.mountClaim(mountClaimId);
             } finally {
@@ -1775,10 +1820,22 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     }
 
     private CompletionStage<SessionContext> acquireNewSession(
-            RuntimeSession session) {
+            RuntimeSession session, RuntimeBindingRecord pinned) {
         RuntimeProvisionRequest request = provisionRequest(
                 session.getScope(), session.getHarnessSessionId());
-        return bindingProvisioning.ensureBinding(request).thenCompose(binding -> {
+        CompletionStage<BindingContext> selected;
+        if (pinned == null) {
+            selected = bindingProvisioning.ensureBinding(request);
+        } else {
+            BindingContext live = bindingRegistry.matchingLiveBinding(pinned);
+            selected = live != null ? CompletableFuture.completedFuture(live)
+                    : bindingProvisioning.recoverBinding(pinned.getBindingId(), pinned.getGeneration(), true)
+                            .thenApply(bindingRegistry::requireLiveBinding);
+        }
+        return selected.thenCompose(binding -> {
+            if (pinned != null && !pinned.sameIdentity(binding.record())) {
+                throw conflict("runtime_binding_changed", "The selected Runtime generation changed");
+            }
             RuntimeSessionRecord candidate = new RuntimeSessionRecord(
                     session, binding.record().getBindingId(),
                     binding.record().getGeneration(),

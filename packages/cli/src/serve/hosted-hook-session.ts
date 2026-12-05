@@ -491,6 +491,7 @@ export class HostedHookSession {
     broker?: HostedWorkspaceBroker,
     private readonly lifecycleV2: () => boolean = () => false,
     runtimeSessionId?: string,
+    private readonly requirePromptHooks = false,
   ) {
     this.ownsBroker = broker === undefined;
     const previous = lifecycleV2()
@@ -526,8 +527,8 @@ export class HostedHookSession {
           registration.registrationId,
         )!.record,
       );
-      this.catalog = await this.read<ManagedHookCatalog>(
-        registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(registration.catalogRef),
       );
       return;
     }
@@ -537,6 +538,25 @@ export class HostedHookSession {
       0,
       signal,
     );
+  }
+
+  get hasOnlyPromptHooks(): boolean {
+    return (
+      this.catalog?.hooks.every(
+        (hook) => hook.config.type === HookType.Prompt,
+      ) === true
+    );
+  }
+
+  private admitCatalog(catalog: ManagedHookCatalog): ManagedHookCatalog {
+    if (
+      this.requirePromptHooks &&
+      catalog.hooks.some((hook) => hook.config.type !== HookType.Prompt)
+    )
+      throw new Error(
+        'External package children cannot execute process Hooks.',
+      );
+    return catalog;
   }
 
   get selectedPin(): ManagedHookCatalogPin {
@@ -1011,8 +1031,8 @@ export class HostedHookSession {
         .at(-1);
       if (!latest) throw new HostedHookRecoveryRequiredError();
       this.registration = parseHookRegistration(latest.record);
-      this.catalog = await this.read<ManagedHookCatalog>(
-        this.registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(this.registration.catalogRef),
       );
       return;
     }
@@ -1055,6 +1075,7 @@ export class HostedHookSession {
       )
     )
       throw new Error('Hook catalog unavailable.');
+    this.admitCatalog(catalog);
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,

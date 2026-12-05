@@ -192,6 +192,10 @@ public final class StoreModels {
             String parentChildRunId, int depth) {
     }
 
+    /** Model route pinned by an admitted external package child's bootstrap Turn. */
+    public record ExternalChildModelGrant(String childTurnId, String childPromptId, String childRunId,
+            String modelId, String authType, String endpointDigest, String providerPin) { }
+
     public enum SessionMutationKind {
         RENAME,
         UNARCHIVE

@@ -24,6 +24,12 @@ public interface ManagedAgentSettings {
                         || "workspace".equals(getRuntimeBroker().getBoundSessionIsolationClass()));
     }
 
+    public default boolean admitsExternalPackageChildAgents() {
+        return getHarness().isExternalWorkspacePackageChildAgentsEnabled()
+                && getHarness().isWorkspaceChildAgentsEnabled()
+                && isExternalWorkspaceExecutionConfigured();
+    }
+
     private static boolean isAbsolutePath(String directory) {
         try {
             return directory != null && Path.of(directory).isAbsolute();
@@ -72,6 +78,7 @@ public interface ManagedAgentSettings {
         }
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
+        public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
          * Explicit switch for the external foreground-Shell profile. The full

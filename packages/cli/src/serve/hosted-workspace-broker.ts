@@ -196,6 +196,11 @@ export class HostedWorkspaceBroker {
   private readonly baseUrl: URL;
   private leaseAcquired = false;
   private capability?: string;
+  private workspaceIsolated = false;
+  private dispatchRuntime?: {
+    initialBindingId: string;
+    initialGeneration: string;
+  };
   private readonly measuredResults = new Map<
     string,
     { measurements: ManagedToolMeasurements | null; resultDigest: string }
@@ -245,6 +250,18 @@ export class HostedWorkspaceBroker {
     generation: string;
     workspaceGeneration: string;
   };
+
+  get sharedLocalRuntime(): boolean {
+    return this.workspaceIsolated && this.provisionerKind === 'local-process';
+  }
+
+  get externalPackageProcessRuntime(): boolean {
+    return (
+      this.workspaceIsolated &&
+      this.provisionerKind === 'external-workspace' &&
+      this.capability === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST
+    );
+  }
 
   get runtimeSessionId(): string {
     return this.identity.runtimeSessionId;
@@ -323,6 +340,29 @@ export class HostedWorkspaceBroker {
   async warm(): Promise<void> {
     const response = await this.harnessRequest('/runtimes:warm', {});
     if (response['runtime'] !== undefined) this.readRuntime(response);
+  }
+
+  async recordChildDispatch(promptId: string): Promise<void> {
+    const runtime = this.runtime;
+    if (!runtime) throw new Error('Missing child dispatch Runtime.');
+    const response = await this.harnessRequest(
+      '/runtimes:confirm-child-dispatch',
+      {
+        childPromptId: promptId,
+        expectedBindingId: runtime.bindingId,
+        expectedGeneration: runtime.generation,
+      },
+    );
+    if (
+      response['childPromptId'] !== promptId ||
+      response['bindingId'] !== runtime.bindingId ||
+      response['generation'] !== runtime.generation
+    )
+      throw new Error('The child dispatch Runtime was not recorded.');
+    this.dispatchRuntime = {
+      initialBindingId: runtime.bindingId,
+      initialGeneration: runtime.generation,
+    };
   }
 
   async resolveCapabilities(): Promise<void> {
@@ -410,20 +450,27 @@ export class HostedWorkspaceBroker {
     return this.claim;
   }
 
-  async acquire(expected?: {
-    runtimeBindingId: string;
-    generation: string;
-  }): Promise<void> {
+  async acquire(
+    expected?:
+      | { runtimeBindingId: string; generation: string }
+      | { initialBindingId: string; initialGeneration: string },
+  ): Promise<void> {
+    expected ??= this.dispatchRuntime;
     this.claim = randomUUID();
     const response = await this.request('/tool-sessions:acquire', {
       turnKind: 'bootstrap',
       mountClaimId: this.claim,
-      ...(expected
+      ...(expected && 'initialBindingId' in expected
         ? {
-            recoveryBindingId: expected.runtimeBindingId,
-            recoveryGeneration: expected.generation,
+            expectedBindingId: expected.initialBindingId,
+            expectedGeneration: expected.initialGeneration,
           }
-        : {}),
+        : expected
+          ? {
+              recoveryBindingId: expected.runtimeBindingId,
+              recoveryGeneration: expected.generation,
+            }
+          : {}),
     });
     if (response['acquired'] !== true)
       throw new Error('Runtime did not acquire the Session.');
@@ -484,6 +531,7 @@ export class HostedWorkspaceBroker {
       )
         throw new Error('Runtime Broker provider is invalid.');
       this.provisionerKind = binding['provisionerKind'] as string | undefined;
+      this.workspaceIsolated = scope['isolationClass'] === 'workspace';
     }
   }
 
