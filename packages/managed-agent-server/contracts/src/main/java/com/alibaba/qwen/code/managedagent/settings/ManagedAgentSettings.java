@@ -148,6 +148,19 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public default boolean isSelfServiceEnabled() { return false; }
         public default boolean isRuntimeSkillImportEnabled() { return false; }
+        public default boolean isSkillAllowedToolsEnabled() { return false; }
+        public default List<String> getSkillGrantAllowedActors() { return List.of(); }
+        public default List<String> getSkillGrantAllowedSources() { return List.of(); }
+        public default List<String> getSkillGrantAllowedRules() { return List.of(); }
+        public default List<String> getSkillGrantDeniedRules() { return List.of(); }
+        public default boolean isMcpTrustEnabled() { return false; }
+        public default List<String> getMcpTrustAllowedActors() { return List.of(); }
+        public default List<String> getMcpTrustAllowedSources() { return List.of(); }
+        public default List<String> getMcpTrustAllowedServers() { return List.of(); }
+        public default boolean isSubagentApprovalModeEnabled() { return false; }
+        public default List<String> getSubagentApprovalModeAllowedActors() { return List.of(); }
+        public default List<String> getSubagentApprovalModeAllowedSources() { return List.of(); }
+        public default String getSubagentApprovalModeMax() { return "default"; }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }
@@ -200,6 +213,9 @@ public interface ManagedAgentSettings {
         public String getToken();
         public String getProvisioner();
         public Map<String, String> getProviderOptions();
+        public default String privateRootfs() {
+            return getProviderOptions().get("private-rootfs");
+        }
         public String getWorkspaceId();
         public String getWorkspaceGeneration();
         public String getWorkspaceCwd();

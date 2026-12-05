@@ -72,6 +72,7 @@ final class HarnessRequestChannel extends HttpClient {
         return thread;
     });
     private final ThreadLocal<String> session = new ThreadLocal<>();
+    private final ThreadLocal<Long> deadline = new ThreadLocal<>();
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
             HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
@@ -99,19 +100,29 @@ final class HarnessRequestChannel extends HttpClient {
         }
     }
 
+    <T> T beforeDeadline(long deadlineNanos, Supplier<T> action) {
+        deadline.set(deadlineNanos);
+        try {
+            return action.get();
+        } finally {
+            deadline.remove();
+        }
+    }
+
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
             throws IOException, InterruptedException {
-        return exchange(request, handler, session.get());
+        return exchange(request, handler, session.get(), deadline.get());
     }
 
     @Override
     public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
             HttpResponse.BodyHandler<T> handler) {
         String context = session.get();
+        Long deadlineNanos = deadline.get();
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return exchange(request, handler, context);
+                return exchange(request, handler, context, deadlineNanos);
             } catch (IOException | InterruptedException failure) {
                 throw new CompletionException(failure);
             }
@@ -129,8 +140,8 @@ final class HarnessRequestChannel extends HttpClient {
         waiters.shutdownNow();
     }
 
-    private <T> HttpResponse<T> exchange(HttpRequest request, HttpResponse.BodyHandler<T> handler, String context)
-            throws IOException, InterruptedException {
+    private <T> HttpResponse<T> exchange(HttpRequest request, HttpResponse.BodyHandler<T> handler, String context,
+            Long deadlineNanos) throws IOException, InterruptedException {
         if (request.headers().allValues("Accept").stream().anyMatch(value -> value.contains("text/event-stream"))) {
             throw new IOException("The holder channel carries no streaming exchange");
         }
@@ -160,6 +171,13 @@ final class HarnessRequestChannel extends HttpClient {
         var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
                 headers, HolderRequestCredentials.strip(request.uri().getRawPath(), body(request)));
         Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
+        if (deadlineNanos != null) {
+            long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remaining <= 0) {
+                throw new HttpTimeoutException("The Turn's dispatch deadline has passed");
+            }
+            timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
+        }
         String requestId = UUID.randomUUID().toString();
         requests.enqueue(placement, requestId, exchange, timeout.toMillis());
         queued.run();
