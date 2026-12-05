@@ -75,6 +75,16 @@ export interface SessionPr {
    * after binding; an empty array means "fetched, none".
    */
   issues?: SessionPrIssue[];
+  /**
+   * Durable evidence that a malformed `issues` snapshot was dropped on read,
+   * so `issues: undefined` here means "unknown", not "never fetched". Without
+   * it the first whole-list write for a sibling entry would sanitize the file
+   * and make the entry indistinguishable from a legacy binding, letting the
+   * refresh sweep retire it with a terminal `issues: []` while GitHub is
+   * unreachable. Cleared by the write that stores a fetched `issues` array;
+   * only consulted while `issues` is absent.
+   */
+  issuesDropped?: true;
 }
 
 export type SessionPrState = 'open' | 'merged' | 'closed';
@@ -285,7 +295,9 @@ function isValidSessionPr(value: unknown): value is SessionPr {
   if (!isValidSessionPrCore(value)) return false;
   return (
     (value['activity'] === undefined || isValidActivity(value['activity'])) &&
-    (value['issues'] === undefined || isValidSessionPrIssues(value['issues']))
+    (value['issues'] === undefined ||
+      isValidSessionPrIssues(value['issues'])) &&
+    (value['issuesDropped'] === undefined || value['issuesDropped'] === true)
   );
 }
 
@@ -352,6 +364,9 @@ function parseSessionPrListOnRead(
     }
     if (badIssues) {
       delete sanitized['issues'];
+      // Persisted by the next whole-list write so the drop survives a sibling
+      // entry's refresh instead of degrading to "never fetched".
+      sanitized['issuesDropped'] = true;
       fields.push('issues');
     }
     if (!isValidSessionPr(sanitized)) return null;
@@ -1146,6 +1161,8 @@ export function updateSessionPrStates(
         ...(issues ? { issues } : {}),
         ...(activity ? { activity } : {}),
       };
+      // A fetched snapshot answers the question the drop left open.
+      if (fetched.issues !== undefined) delete candidate.issuesDropped;
       if (!isValidSessionPr(candidate)) {
         return entry;
       }

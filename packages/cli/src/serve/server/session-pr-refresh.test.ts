@@ -1301,7 +1301,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     }
   });
 
-  it('does not converge a merged binding whose malformed issues snapshot was dropped on read', async () => {
+  it('skips terminal empty-list convergence for a merged binding carrying the dropped-issues marker, emits a deduped daemonLog warning, and still converges on authoritative NOT_FOUND', async () => {
     await seedSession(SESSION_A);
     const prPathA = sessionService.getPrSessionPathForArchiveState(
       SESSION_A,
@@ -1328,7 +1328,8 @@ describe('refreshWorkspaceSessionPrStates', () => {
     );
 
     // Negative control: a genuinely never-fetched merged binding in another
-    // session still converges to `issues: []` on cli_unavailable.
+    // session still converges to `issues: []` on cli_unavailable (and emits no
+    // dropped-snapshot warning).
     await seedSession(SESSION_B);
     const prPathB = sessionService.getPrSessionPathForArchiveState(
       SESSION_B,
@@ -1340,27 +1341,42 @@ describe('refreshWorkspaceSessionPrStates', () => {
       state: 'merged',
     });
 
-    for (const kind of [
-      'cli_unavailable',
-      'not_a_repo',
-      'repo_unresolved',
-    ] as const) {
+    const daemonLog = { warn: vi.fn() };
+    const unavailableReplies = [
+      { kind: 'cli_unavailable' as const },
+      { kind: 'not_a_repo' as const },
+      { kind: 'repo_unresolved' as const },
+      {
+        kind: 'failed' as const,
+        message: 'transient error',
+        gitRoot: runtime.workspaceCwd,
+      },
+    ];
+    for (const reply of unavailableReplies) {
       fetchGitHubPullRequestIssuesMock.mockClear();
-      fetchGitHubPullRequestIssuesMock.mockResolvedValue({ kind });
-      const res = await refreshWorkspaceSessionPrStates(runtime);
+      fetchGitHubPullRequestIssuesMock.mockResolvedValue(reply);
+      const res = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        daemonLog: daemonLog as never,
+      });
       // SESSION_B converges on the first iteration; SESSION_A must never gain `issues: []`.
       expect(res.scanned).toBe(2);
-      expect(res.updated).toBe(kind === 'cli_unavailable' ? 1 : 0);
+      expect(res.updated).toBe(reply.kind === 'cli_unavailable' ? 1 : 0);
       const rawA = JSON.parse(await fsp.readFile(prPathA, 'utf-8')) as {
         prs: Array<{ issues?: unknown }>;
       };
       expect(rawA.prs[0]?.issues).toEqual(overCapIssues);
       expect((await readSessionPrs(prPathB))?.[0]?.issues).toEqual([]);
     }
+    // Deduped daemonLog warning fires once across all 4 sweeps for SESSION_A
+    // and never for healthy SESSION_B.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+    );
 
-    // Foreign-repo merged entry with malformed issues is also not stamped `issues: []`.
-    // Seed an open PR on SESSION_B so the list query resolves `repoKey = github.com/o/r`
-    // without touching SESSION_C's sidecar on write.
+    // Foreign-repo merged entry with malformed issues is also not stamped `issues: []`,
+    // even when a healthy same-repo lookup runs in the same sweep (`lookupAnswered = true`).
     await upsertSessionPr(prPathB, {
       number: 47,
       url: 'https://github.com/o/r/pull/47',
@@ -1397,7 +1413,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
       ]),
     );
 
-    const healed = await refreshWorkspaceSessionPrStates(runtime);
+    const healed = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
     expect(healed.scanned).toBe(3);
     expect(healed.updated).toBe(2);
     // Healthy lookup heals SESSION_A's merged PR #44 with authoritative issues.
@@ -1411,6 +1429,125 @@ describe('refreshWorkspaceSessionPrStates', () => {
     expect(rawForeign.prs.find((p) => p.number === 46)?.issues).toEqual([
       19110,
     ]);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_C, dropped: '#46 (issues)' },
+    );
+
+    // Authoritative NOT_FOUND (`kind: 'ok'` with PR absent) MUST converge even
+    // a dropped-issues merged entry so deleted/transferred PRs do not burn
+    // GraphQL lookups every sweep forever.
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 48,
+            url: 'https://github.com/o/r/pull/48',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+    const converged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(converged.updated).toBe(1);
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([]);
+
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    const afterConverged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(afterConverged.updated).toBe(0);
+    // Only open PR #47 is re-queried on the next sweep; retired #48 is gone.
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+  });
+
+  it('keeps the dropped-issues veto after a sibling entry rewrites the whole sidecar', async () => {
+    // The veto must be durable: `updateSessionPrStates` re-reads the sanitized
+    // list and writes it wholesale, so a refresh for the open sibling erases
+    // the malformed `issues` from disk. Without a persisted marker the merged
+    // entry would then look never-fetched and the next unavailable sweep would
+    // retire it with a terminal `issues: []`.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from({ length: 11 }, (_, index) =>
+      closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 50,
+            url: 'https://github.com/o/r/pull/50',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(50, 'closed')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'cli_unavailable',
+    });
+
+    // Sweep 1 rewrites the sidecar for the sibling's state change.
+    const first = await refreshWorkspaceSessionPrStates(runtime);
+    expect(first.scanned).toBe(1);
+    expect(first.updated).toBe(1);
+    const afterWrite = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedAfterWrite = afterWrite.prs.find((p) => p.number === 44);
+    expect(mergedAfterWrite?.issues).toBeUndefined();
+    expect(mergedAfterWrite?.issuesDropped).toBe(true);
+    expect(afterWrite.prs.find((p) => p.number === 50)?.issues).toBeUndefined();
+
+    // Sweep 2 still cannot reach GitHub: the merged entry must stay unknown.
+    const second = await refreshWorkspaceSessionPrStates(runtime);
+    expect(second.scanned).toBe(1);
+    const final = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedFinal = final.prs.find((p) => p.number === 44);
+    expect(mergedFinal?.issues).toBeUndefined();
+    expect(mergedFinal?.issuesDropped).toBe(true);
+
+    // A healthy answer heals it and clears the marker.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([[44, [closingIssue(19110)]]]),
+    );
+    await refreshWorkspaceSessionPrStates(runtime);
+    const healed = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedHealed = healed.prs.find((p) => p.number === 44);
+    expect(mergedHealed?.issues).toEqual([closingIssue(19110)]);
+    expect(mergedHealed?.issuesDropped).toBeUndefined();
   });
 
   it('applies fetched issues to bindings spelled with non-canonical urls', async () => {

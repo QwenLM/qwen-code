@@ -1628,7 +1628,9 @@ describe('issue snapshot', () => {
       const detailed = await readSessionPrsDetailed(filePath);
       expect(detailed).toEqual({
         status: 'ok',
-        prs: [{ ...entry(100), state: 'open' }],
+        // The durable marker keeps "dropped" distinguishable from "never
+        // fetched" after a sibling entry's whole-list write sanitizes the file.
+        prs: [{ ...entry(100), state: 'open', issuesDropped: true }],
         droppedSnapshots: [
           { number: 100, url: entry(100).url, fields: ['issues'] },
         ],
@@ -1692,7 +1694,14 @@ describe('issue snapshot', () => {
     const keptActivity = await readSessionPrsDetailed(filePath);
     expect(keptActivity).toEqual({
       status: 'ok',
-      prs: [{ ...entry(100), state: 'open', activity: validActivity }],
+      prs: [
+        {
+          ...entry(100),
+          state: 'open',
+          activity: validActivity,
+          issuesDropped: true,
+        },
+      ],
       droppedSnapshots: [
         { number: 100, url: entry(100).url, fields: ['issues'] },
       ],
@@ -1729,8 +1738,8 @@ describe('issue snapshot', () => {
     expect(combined).toEqual({
       status: 'ok',
       prs: [
-        { ...entry(100), state: 'open' },
-        { ...entry(101), state: 'open' },
+        { ...entry(100), state: 'open', issuesDropped: true },
+        { ...entry(101), state: 'open', issuesDropped: true },
       ],
       droppedSnapshots: [
         { number: 100, url: entry(100).url, fields: ['activity', 'issues'] },
