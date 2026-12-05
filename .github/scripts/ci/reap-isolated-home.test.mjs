@@ -151,6 +151,19 @@ describe('reap-isolated-home selection', () => {
     );
   });
 
+  it('rejects a fixture PID that can collide with a real ancestor', () => {
+    // Witness the fakeProc chokepoint guard's false branch: a bare literal PID
+    // is rejected at the point the fixture table is consumed. Without this
+    // case, deleting the guard's assert leaves the suite green and the next
+    // fixture written with a raw PID silently reintroduces the #17694 flake.
+    withRoot((root) => {
+      assert.throws(
+        () => fakeProc({ root, procs: [{ pid: 200, env: { HOME } }] }),
+        /can collide with a real ancestor/,
+      );
+    });
+  });
+
   it('selects a daemon by its home-bearing environment, not its argv', () => {
     // The measured shape: argv names no home at all, HOME does.
     // This synthetic PID cannot collide with the reaper's real ancestor chain.
