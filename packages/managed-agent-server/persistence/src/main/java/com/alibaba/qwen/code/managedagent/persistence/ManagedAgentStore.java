@@ -868,6 +868,15 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
+    public boolean adoptIngestAdmission(String tenantId, String sessionId,
+            String turnId, String promptId, String writerId, String eventEpoch,
+            long lastEventId, Duration leaseDuration) {
+        return turnHandOff.adoptIngestAdmission(tenantId, sessionId, turnId, promptId, writerId,
+                eventEpoch, lastEventId, leaseDuration);
+    }
+
+    @Override
+    @Transactional
     public boolean recordStreamHandOff(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch, String harnessOwner,
             Duration leaseDuration) {
