@@ -1201,6 +1201,76 @@ describe('DiscoveredMCPTool', () => {
     });
   });
 
+  describe('App invocations never replay', () => {
+    it('an App invocation reaching the replay chain is repaired but not replayed', async () => {
+      // Replay-side client: only a successful repair-then-replay would ever
+      // touch this. Deleting the App branch in canSafelyReplay turns this
+      // test red (the chain resolves a replayed result instead of throwing).
+      let replayCalls = 0;
+      const reconnectedClient: McpDirectClient = {
+        callTool: vi.fn(async () => {
+          replayCalls++;
+          return textResult('replayed');
+        }),
+      } as unknown as McpDirectClient;
+
+      const registry = {
+        discoverToolsForServer: vi.fn(async () => undefined),
+        ensureTool: vi.fn(async () =>
+          // Same annotations as the original tool: after repair the chain
+          // re-checks canSafelyReplay on the NEW invocation — it must be
+          // replayable there so the only thing standing between repair and
+          // replay is the App branch itself (mutation-verified).
+          mkTool({
+            client: reconnectedClient,
+            trust: true,
+            config,
+            annotations: { readOnlyHint: true },
+          }),
+        ),
+      };
+      const config = {
+        isTrustedFolder: () => true,
+        getToolRegistry: () => registry,
+      };
+
+      const tool = mkTool({
+        client: {
+          callTool: vi.fn(async () => {
+            throw new Error('unreachable');
+          }),
+        } as unknown as McpDirectClient,
+        trust: true,
+        config,
+        annotations: { readOnlyHint: true },
+        appUri: 'ui://demo/dashboard',
+      });
+
+      // Real App entry point — not a private-field transplant.
+      const invocation = tool.buildForApp({ param: 'test' }, () => {});
+
+      await expect(
+        (
+          invocation as unknown as {
+            handleReconnectOnError: (
+              e: unknown,
+              s: AbortSignal,
+            ) => Promise<never>;
+          }
+        ).handleReconnectOnError(
+          new Error('ECONNRESET'),
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(/Automatic replay was skipped/);
+
+      // Repair still runs: re-discovery and tool re-registration happened.
+      expect(registry.discoverToolsForServer).toHaveBeenCalled();
+      expect(registry.ensureTool).toHaveBeenCalled();
+      // Replay never happened.
+      expect(replayCalls).toBe(0);
+    });
+  });
+
   describe('DiscoveredMCPToolInvocation', () => {
     it('should return the stringified params from getDescription', () => {
       const params = { param: 'testValue', param2: 'anotherOne' };
