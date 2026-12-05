@@ -545,7 +545,7 @@ describe('detectCredentialSignals', () => {
 });
 
 describe('git hardening', () => {
-  it('disables fsmonitor, hooks, credential helpers and excludesFile on every git read', () => {
+  it('disables fsmonitor, hooks, credential helpers and excludesFile, and pins stat freshness, on every git read', () => {
     expect(GIT_HARDENING).toEqual([
       '-c',
       'core.fsmonitor=false',
@@ -555,6 +555,12 @@ describe('git hardening', () => {
       'credential.helper=',
       '-c',
       'core.excludesFile=/dev/null',
+      // R10-3: a PR-writable .git/config could otherwise hide an in-place,
+      // same-size, mtime-restored edit from the launch clean-tree gate.
+      '-c',
+      'core.trustctime=true',
+      '-c',
+      'core.checkStat=default',
     ]);
     const { dir } = makeRepo();
     expect(localFilterOverrides(dir)).toEqual([]);

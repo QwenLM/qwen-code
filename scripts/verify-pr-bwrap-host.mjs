@@ -2507,16 +2507,29 @@ export async function runBwrapRound({
   // Positive evidence the workload was reached: bwrap's own mount-setup failure
   // and a command that never resolved both leave the marker absent, while a
   // command that ran and returned non-zero leaves it present.
+  // lstat only guards the leaf: a round can replace the artifact directory
+  // with a symlink, and both the read and the unlink would then follow it to
+  // a host path of its choosing. Require the marker to resolve to exactly the
+  // path this round created before touching it.
   let workloadStarted = false;
+  let markerResolves = false;
   try {
-    workloadStarted = lstatSync(hostMarkerPath).isFile();
+    markerResolves =
+      realpathSync(hostMarkerPath) === join(realArtifact, ROUND_START_MARKER);
   } catch {
-    workloadStarted = false;
+    markerResolves = false;
   }
-  try {
-    unlinkSync(hostMarkerPath);
-  } catch {
-    // Already absent.
+  if (markerResolves) {
+    try {
+      workloadStarted = lstatSync(hostMarkerPath).isFile();
+    } catch {
+      workloadStarted = false;
+    }
+    try {
+      unlinkSync(hostMarkerPath);
+    } catch {
+      // Already absent.
+    }
   }
 
   let outputStatus = 'complete';
@@ -2604,7 +2617,13 @@ export async function runBwrapRound({
     let safeGuestBoundary = null;
     try {
       const realCurrent = realpathSync(canonicalArtifact);
-      if (isPathWithinApprovedRoots(realCurrent, cleanupRoots)) {
+      // isPathWithinApprovedRoots excludes equality, so a standalone
+      // --artifact-dir is under no root and its guest-forged boundary would
+      // survive. Accept the round own resolved artifact dir explicitly.
+      if (
+        realCurrent === realArtifact ||
+        isPathWithinApprovedRoots(realCurrent, cleanupRoots)
+      ) {
         safeGuestBoundary = join(realCurrent, 'boundary.json');
       }
     } catch {

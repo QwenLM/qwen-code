@@ -989,6 +989,12 @@ export const GIT_HARDENING = [
   'credential.helper=',
   '-c',
   'core.excludesFile=/dev/null',
+  // A PR-writable .git/config can otherwise hide an in-place, same-size,
+  // mtime-restored edit from both halves of the launch clean-tree gate.
+  '-c',
+  'core.trustctime=true',
+  '-c',
+  'core.checkStat=default',
 ];
 
 const FILTER_NAME = /^filter\..*\.(clean|smudge|process)$/s;

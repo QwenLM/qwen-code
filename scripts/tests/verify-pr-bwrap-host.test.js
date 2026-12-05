@@ -13,6 +13,8 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  statSync,
+  utimesSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -3077,6 +3079,98 @@ describe.skipIf(!liveProbe.ok)(
       expect(stale.status).not.toBe(0);
       expect(JSON.parse(stale.stdout).ok).toBe(false);
       expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(false);
+    });
+
+    it('R10-1/2/3: a swapped artifact dir cannot steer the marker unlink, a standalone artifact dir loses a forged boundary, and stat-freshness config cannot hide an edit', async () => {
+      const root = makeTempDir('vbw-r10-');
+      const ctxDir = join(root, 'ctx');
+      mkdirSync(ctxDir, { recursive: true });
+
+      // R10-2: --artifact-dir disjoint from both the clone and the launcher.
+      const clone2 = join(root, 'c2');
+      const head2 = initGitPrClone(clone2);
+      const art2 = join(root, 'art2');
+      mkdirSync(art2, { recursive: true });
+      seedPassingArtifacts(art2, head2);
+      const ctx2 = writeHostContext(ctxDir, { headRefOid: head2 });
+      const forged = await runBwrapRound({
+        contextPath: ctx2.path,
+        contextSha256: ctx2.sha256,
+        artifactDir: art2,
+        prCloneDir: clone2,
+        launcherDir: join(root, 'l2'),
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          `rm -f /artifacts/.verify-round-started; printf '{"mode":"container"}' > /artifacts/boundary.json; exit 0`,
+        ],
+      });
+      expect(forged.ok).toBe(false);
+      expect(existsSync(join(art2, 'boundary.json'))).toBe(false);
+
+      // R10-1: the command swaps the nested artifact dir for a symlink to a
+      // sibling that holds a decoy marker. lstat guards only the leaf, so
+      // without the realpath check the host would unlink the decoy.
+      const clone1 = join(root, 'c1');
+      const head1 = initGitPrClone(clone1);
+      const victim = join(clone1, 'victim');
+      mkdirSync(victim, { recursive: true });
+      const decoy = join(victim, '.verify-round-started');
+      writeFileSync(decoy, 'host file the round must not delete');
+      const art1 = join(clone1, 'art');
+      mkdirSync(art1, { recursive: true });
+      seedPassingArtifacts(art1, head1);
+      commitFixtureTree(clone1, 'r10-1 fixture');
+      const head1b = spawnSync('git', ['-C', clone1, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      const ctx1 = writeHostContext(ctxDir, { headRefOid: head1b });
+      const swapped = await runBwrapRound({
+        contextPath: ctx1.path,
+        contextSha256: ctx1.sha256,
+        artifactDir: art1,
+        prCloneDir: clone1,
+        launcherDir: join(root, 'l1'),
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          'rm -rf /work/art && ln -s /work/victim /work/art; exit 0',
+        ],
+      });
+      expect(swapped.ok).toBe(false);
+      expect(existsSync(decoy)).toBe(true);
+
+      // R10-3: core.trustctime=false lets an in-place, same-size,
+      // mtime-restored edit pass both halves of the clean-tree gate.
+      const clone3 = join(root, 'c3');
+      initGitPrClone(clone3);
+      const tracked = join(clone3, 'tracked.txt');
+      writeFileSync(tracked, 'AAAA\n');
+      commitFixtureTree(clone3, 'r10-3 base');
+      const head3 = spawnSync('git', ['-C', clone3, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      const art3 = join(root, 'art3');
+      mkdirSync(art3, { recursive: true });
+      seedPassingArtifacts(art3, head3);
+      const ctx3 = writeHostContext(ctxDir, { headRefOid: head3 });
+      spawnSync('git', ['-C', clone3, 'config', 'core.trustctime', 'false'], {
+        encoding: 'utf8',
+      });
+      const st = statSync(tracked);
+      writeFileSync(tracked, 'BBBB\n');
+      utimesSync(tracked, st.atime, st.mtime);
+      const hidden = await runBwrapRound({
+        contextPath: ctx3.path,
+        contextSha256: ctx3.sha256,
+        artifactDir: art3,
+        prCloneDir: clone3,
+        launcherDir: join(root, 'l3'),
+      });
+      expect(hidden.ok).toBe(false);
+      expect(hidden.errors.join('\n')).toMatch(
+        /uncommitted changes at launch|hide their worktree state/,
+      );
     });
 
     it('R6 fail-closed: a bridge that never signals readiness stops the workload before it starts', () => {
