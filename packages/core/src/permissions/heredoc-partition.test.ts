@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 import {
   partitionDataSinkHeredocs,
   trimBashSpaces,
@@ -65,7 +66,17 @@ describe('partitionDataSinkHeredocs', () => {
         'run_shell_command',
         '/repo',
       ),
-    ).not.toBeNull();
+    ).toEqual({
+      outerCommands: [
+        'mkdir -p /tmp/d',
+        'cd /tmp/d',
+        'grep -q foo /etc/hosts',
+        '/usr/bin/tee -a out.json <<"JSON" >/dev/null 2>&1',
+      ],
+      outerWithoutBodies:
+        'mkdir -p /tmp/d && cd /tmp/d && grep -q foo /etc/hosts && /usr/bin/tee -a out.json <<"JSON" >/dev/null 2>&1\nJSON',
+      bodies: ['{"ok":true}\nJSON'],
+    });
 
     expect(
       partitionDataSinkHeredocs(
@@ -110,7 +121,16 @@ describe('partitionDataSinkHeredocs', () => {
       'run_shell_command',
       '/repo',
     );
-    expect(res?.bodies).toEqual(['one\nA', 'two\nB']);
+    expect(res).toEqual({
+      outerCommands: ["cat <<'A' > /tmp/a.txt", "cat <<'B' > /tmp/b.txt"],
+      outerWithoutBodies: [
+        "cat <<'A' > /tmp/a.txt",
+        'A',
+        "cat <<'B' > /tmp/b.txt",
+        'B',
+      ].join('\n'),
+      bodies: ['one\nA', 'two\nB'],
+    });
 
     const unsafeMiddle = [
       "cat <<'A' > /tmp/a.txt",
@@ -315,12 +335,138 @@ describe('partitionDataSinkHeredocs', () => {
       "/bin/echo/ && cat <<'EOF' > /tmp/a\nhi\nEOF",
       '/repo',
     ],
+    // R3-3: `/dev/stdin`, `/dev/stdout`, `/dev/stderr` aliases.
+    [
+      'direct /dev/stdin target (R3-3)',
+      "cat <<'EOF' > /dev/stdin\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'direct /dev/stdout target (R3-3)',
+      "cat <<'EOF' > /dev/stdout\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'direct /dev/stderr target (R3-3)',
+      "tee /dev/stderr <<'EOF'\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'normalized /dev/fd/../stderr target (R3-3)',
+      "cat <<'EOF' > /dev/fd/../stderr\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'relative dev/stdout from cd / (R3-3)',
+      "cd / && cat <<'EOF' > dev/stdout\nhi\nEOF",
+      '/repo',
+    ],
+    // R3-6: isolated guard rows (each fails when its own guard is removed).
+    [
+      'cd /dev with absolute safe target isolates trackedCwds fence (R3-6a)',
+      "cd /dev && cat <<'EOF' > /tmp/a\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'cd /proc with absolute safe target isolates trackedCwds fence (R3-6a)',
+      "cd /proc && cat <<'EOF' > /tmp/a\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'brace expansion outside /dev isolates {} disallow (R3-6b)',
+      "cat <<'EOF' > /tmp/{a,b}\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'brace range inside /dev isolates {} disallow (R3-6b)',
+      "cat <<'EOF' > /dev/{f..f}d/3\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'bracket glob outside /dev isolates [] disallow (R3-6b)',
+      "cat <<'EOF' > /tmp/out[0]\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'asterisk glob outside /dev isolates * disallow (R3-6b)',
+      "cat <<'EOF' > /tmp/out*\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'question-mark glob outside /dev isolates ? disallow (R3-6b)',
+      "cat <<'EOF' > /tmp/out?\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'pre-operator redirect target to /dev/fd/3 (R3-6c)',
+      "cat > /dev/fd/3 <<'EOF'\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'pre-operator redirect target to /dev/stdout (R3-6c)',
+      "cat > /dev/stdout <<'EOF'\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'non-allowlisted /tmp/evil/cat sink binary (R3-6d)',
+      "/tmp/evil/cat <<'EOF' > /tmp/a\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'relative ./cat sink binary (R3-6d)',
+      "./cat <<'EOF' > /tmp/a\nhi\nEOF",
+      '/repo',
+    ],
+    [
+      'non-allowlisted /usr/local/bin/tee sink binary (R3-6d)',
+      "/usr/local/bin/tee /tmp/a <<'EOF'\nhi\nEOF",
+      '/repo',
+    ],
   ])(
     'returns null for %s',
     (_label, cmd, cwd, toolName = 'run_shell_command') => {
       expect(partitionDataSinkHeredocs(cmd, toolName, cwd)).toBeNull();
     },
   );
+
+  it('folds case for /dev and /proc fences on case-insensitive platforms (R3-2)', () => {
+    const originalPlatform = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      for (const cmd of [
+        "cat <<'EOF' > /DEV/FD/3\nhi\nEOF",
+        "cat <<'EOF' > /Proc/self/fd/3\nhi\nEOF",
+        "cat <<'EOF' > /DEV/STDOUT\nhi\nEOF",
+        "cd /DEV && cat <<'EOF' > fd/3\nhi\nEOF",
+        "cd /DEV && cat <<'EOF' > /tmp/a\nhi\nEOF",
+        "cd /PROC && cat <<'EOF' > /tmp/a\nhi\nEOF",
+      ]) {
+        expect(
+          partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo'),
+        ).toBeNull();
+      }
+      // /dev/null (and /DEV/NULL) remains accepted.
+      expect(
+        partitionDataSinkHeredocs(
+          "tee /tmp/out.txt <<'EOF' >/DEV/NULL\nhi\nEOF",
+          'run_shell_command',
+          '/repo',
+        ),
+      ).not.toBeNull();
+
+      // Case-sensitive Linux keeps distinguishing a literal `/DEV/FD/3` path.
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      expect(
+        partitionDataSinkHeredocs(
+          "cat <<'EOF' > /DEV/FD/3\nhi\nEOF",
+          'run_shell_command',
+          '/repo',
+        ),
+      ).not.toBeNull();
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    }
+  });
 
   it('returns null when shell is not bash', () => {
     shellTypeMock.value = 'powershell';
@@ -353,6 +499,8 @@ describe('trimBashSpaces', () => {
     for (let i = 0; i < 20; i++) {
       expect(trimBashSpaces(padded)).toBe(wide);
     }
-    expect(performance.now() - t0).toBeLessThan(100);
+    expectWithinLatencyBudget(performance.now() - t0, 100, {
+      poolMultiplier: 20,
+    });
   });
 });

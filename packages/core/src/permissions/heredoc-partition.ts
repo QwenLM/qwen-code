@@ -112,8 +112,17 @@ function isDisallowedOuterChar(ch: string): boolean {
   return false;
 }
 
+function platformFoldsCase(): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin';
+}
+
+function normalizeDevicePath(input: string): string {
+  const norm = path.posix.normalize(input);
+  return platformFoldsCase() ? norm.toLowerCase() : norm;
+}
+
 function isDevOrProcCwd(cwd: string): boolean {
-  const norm = path.posix.normalize(cwd);
+  const norm = normalizeDevicePath(cwd);
   return (
     norm === '/dev' ||
     norm.startsWith('/dev/') ||
@@ -123,10 +132,13 @@ function isDevOrProcCwd(cwd: string): boolean {
 }
 
 function isDevFdOrProcPath(resolvedPath: string): boolean {
-  const norm = path.posix.normalize(resolvedPath);
+  const norm = normalizeDevicePath(resolvedPath);
   return (
     norm === '/dev/fd' ||
     norm.startsWith('/dev/fd/') ||
+    norm === '/dev/stdin' ||
+    norm === '/dev/stdout' ||
+    norm === '/dev/stderr' ||
     norm === '/dev/tcp' ||
     norm.startsWith('/dev/tcp/') ||
     norm === '/dev/udp' ||

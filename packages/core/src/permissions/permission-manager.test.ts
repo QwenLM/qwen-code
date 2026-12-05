@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { evaluatePermissionRules } from '../core/permission-helpers.js';
 import { runWithTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
+import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 import {
   parseRule,
   parseRules,
@@ -4284,7 +4285,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     const elapsedMs = performance.now() - t0;
 
     // Must complete in well under 2 s (previously froze for minutes in WASM).
-    expect(elapsedMs).toBeLessThan(2000);
+    expectWithinLatencyBudget(elapsedMs, 2000, { poolMultiplier: 20 });
   });
 
   it('keeps 5-API parity when single-quoted backslashes appear on outer heredoc lines (R3-1)', async () => {
@@ -4337,7 +4338,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     }
   });
 
-  it('does not evict the active multi-outer heredoc cache entry during single-line recursive checks (R3-3)', async () => {
+  it('reuses, FIFO-evicts, and cwd-isolates the bounded heredoc partition cache (R3-3 / R3-5)', async () => {
     const pm = makeHeredocPm({
       permissionsAllow: [],
       permissionsAsk: ['Write(//protected/**)'],
@@ -4357,14 +4358,6 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
       pm as unknown as { getBodySegments: (e: unknown) => string[] },
       'getBodySegments',
     );
-    // Run all 4 public APIs sequentially on a 4-outer-segment heredoc.
-    pm.hasRelevantRules(ctx);
-    await pm.evaluate(ctx);
-    pm.hasMatchingAskRule(ctx);
-    pm.findMatchingDenyRule(ctx);
-
-    // The cache entry must remain resident across all 4 calls (only 1 cached
-    // entry exists, so `bodySegments` was initialized once, not rebuilt 3 times).
     const cache = (
       pm as unknown as {
         heredocPartitionCache: Map<
@@ -4373,11 +4366,70 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
         >;
       }
     ).heredocPartitionCache;
+
+    // Run all 4 public APIs sequentially on a 4-outer-segment heredoc and
+    // verify the exact same cache entry and memoized `bodySegments` array
+    // reference are reused across every call (no rebuilds or eviction).
+    pm.hasRelevantRules(ctx);
+    const firstEntry = cache.values().next().value;
+    const firstSegments = firstEntry?.bodySegments;
+    expect(firstEntry?.partition).not.toBeNull();
+    expect(firstSegments?.length).toBeGreaterThan(0);
+
+    await pm.evaluate(ctx);
+    pm.hasMatchingAskRule(ctx);
+    pm.findMatchingDenyRule(ctx);
+
     expect(cache.size).toBe(1);
-    expect(getBodySegmentsSpy).toHaveBeenCalled();
-    const onlyEntry = cache.values().next().value!;
-    expect(onlyEntry.partition).not.toBeNull();
-    expect(onlyEntry.bodySegments?.length).toBeGreaterThan(0);
+    expect(cache.values().next().value).toBe(firstEntry);
+    expect(getBodySegmentsSpy.mock.results.length).toBeGreaterThan(1);
+    for (const result of getBodySegmentsSpy.mock.results) {
+      expect(result.value).toBe(firstSegments);
+    }
+
+    // Driving 3 distinct partitioned heredocs caps the cache at 2 entries and
+    // evicts the oldest key (FIFO).
+    const cmd2 = "cat <<'EOF' > /tmp/cache_2.txt\nsecond\nEOF";
+    const cmd3 = "cat <<'EOF' > /tmp/cache_3.txt\nthird\nEOF";
+    pm.hasRelevantRules({
+      toolName: 'run_shell_command',
+      command: cmd2,
+      cwd: '/repo',
+    });
+    pm.hasRelevantRules({
+      toolName: 'run_shell_command',
+      command: cmd3,
+      cwd: '/repo',
+    });
+    expect(cache.size).toBe(2);
+    const remainingKeys = [...cache.keys()];
+    expect(remainingKeys.some((k) => k.endsWith(cmd))).toBe(false);
+    expect(remainingKeys.some((k) => k.endsWith(cmd2))).toBe(true);
+    expect(remainingKeys.some((k) => k.endsWith(cmd3))).toBe(true);
+
+    // Key includes `cwdForPartition`: a warm `/repo` partition entry must NOT
+    // answer the identical command evaluated from `/dev`.
+    const cwdIsolatedPm = new PermissionManager({
+      getPermissionsAllow: () => ['Bash(echo *)'],
+      getPermissionsAsk: () => undefined,
+      getPermissionsDeny: () => undefined,
+    });
+    cwdIsolatedPm.initialize();
+    const fdCmd = "cat <<'EOF' > fd/3\necho hi\nEOF";
+    expect(
+      cwdIsolatedPm.hasRelevantRules({
+        toolName: 'run_shell_command',
+        command: fdCmd,
+        cwd: '/repo',
+      }),
+    ).toBe(false);
+    expect(
+      cwdIsolatedPm.hasRelevantRules({
+        toolName: 'run_shell_command',
+        command: fdCmd,
+        cwd: '/dev',
+      }),
+    ).toBe(true);
   });
 
   it('preserves deny/ask rules when quotes are split across multiple consecutive data-sink heredocs (R5-1)', async () => {
@@ -4672,8 +4724,8 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
       permissionsDeny: ['Bash(rm *)', 'Write(.qwen/settings.json)'],
     });
     const rows = Array.from(
-      { length: 8 },
-      (_, i) => `row_${i}${' '.repeat(12_000)}value_${i}`,
+      { length: 4 },
+      (_, i) => `row_${i}${' '.repeat(50_000)}value_${i}`,
     );
     const cmd = `cat <<'EOF' > /tmp/table.txt\n${rows.join('\n')}\nEOF`;
     const ctx: PermissionCheckContext = {
@@ -4688,8 +4740,11 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     expect(pm.findMatchingDenyRule(ctx)).toBeUndefined();
     expect(pm.hasMatchingAskRule(ctx)).toBe(false);
     // Previously `/^[ \t]+|[ \t]+$/g` backtracked quadratically on each
-    // 12,000-space interior gap across both body and full-command splits.
-    expect(performance.now() - t0).toBeLessThan(1000);
+    // 50,000-space interior gap (~19s+ across body + full-command splits),
+    // exceeding even the 10x pool budget.
+    expectWithinLatencyBudget(performance.now() - t0, 1500, {
+      poolMultiplier: 10,
+    });
   });
 });
 

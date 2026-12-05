@@ -1680,6 +1680,31 @@ export class PermissionManager {
     });
   }
 
+  /**
+   * Returns true when `command` is partitioned as a pure quoted-delimiter
+   * Bash data-sink heredoc (`cat`/`tee`). Reuses the bounded partition cache.
+   */
+  isPartitionedDataSinkHeredoc(command: string, cwd?: string): boolean {
+    const pathCtx: PathMatchContext | undefined =
+      this.config.getProjectRoot && this.config.getCwd
+        ? {
+            projectRoot: this.config.getProjectRoot(),
+            cwd: cwd ?? this.config.getCwd(),
+          }
+        : undefined;
+    const cwdForOps = pathCtx?.cwd ?? process.cwd();
+    const cwdForPartition =
+      pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+    return (
+      this.getHeredocPartitionEntry(
+        command,
+        'run_shell_command',
+        cwdForPartition,
+        cwdForOps,
+      ).partition !== null
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // Relevance check
   // ---------------------------------------------------------------------------
