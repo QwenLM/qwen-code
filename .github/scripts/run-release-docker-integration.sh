@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RELEASE_CONTAINER_OWNER/RUNNER_ENVIRONMENT are injected by the invoking steps' env blocks in release.yml.
 set -euo pipefail
 
 # shellcheck source=.github/scripts/apt-mirror-probe.sh
