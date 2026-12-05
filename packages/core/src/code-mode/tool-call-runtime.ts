@@ -105,6 +105,7 @@ export type ProjectCodeModeResult = (
 
 export function getCodeModeResultProjection(
   result: ToolResult,
+  emptyOutput?: string,
 ): ProjectCodeModeResult | undefined {
   const data = result.codeModeData;
   if (!data) return result.projectCodeModeShell;
@@ -130,7 +131,11 @@ export function getCodeModeResultProjection(
     const receipt = textParts.join('\n');
     return (output) =>
       textParts.length > 0 &&
-      (receipt ? output.startsWith(receipt) : output === '') &&
+      (receipt.trim() === ''
+        ? output === receipt ||
+          (emptyOutput !== undefined &&
+            (output === emptyOutput || output.startsWith(emptyOutput + '\n')))
+        : output.startsWith(receipt)) &&
       output.length + JSON.stringify(data.fields).length <=
         CODE_MODE_MAX_OUTPUT_CHARS
         ? { ...data.fields, output }

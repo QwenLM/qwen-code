@@ -11,15 +11,44 @@ import {
   mkdtempSync,
   mkdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { execFile, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+
+describe('specialized workflow triggers', () => {
+  it.each(['pull_request', 'push'])(
+    'validates Landlock dependency changes on %s',
+    (event) => {
+      const workflow = parse(
+        readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
+      );
+      expect(workflow.on[event].paths).toEqual(
+        expect.arrayContaining(['package.json', 'pnpm-lock.yaml']),
+      );
+    },
+  );
+
+  it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
+    'groups %s PR updates together and keeps distinct push commits queued',
+    (file) => {
+      const workflow = parse(
+        readFileSync(`.github/workflows/${file}.yml`, 'utf8'),
+      );
+      expect(workflow.concurrency).toEqual({
+        group:
+          '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}',
+        'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+      });
+    },
+  );
+});
 
 describe('TUI product evidence', () => {
   const workflow = parse(
@@ -385,6 +414,7 @@ describe('TUI product evidence', () => {
   const runAcceptance = (step, outputs, failLeg = '') => {
     const root = mkdtempSync(join(tmpdir(), 'tui-workflow-test-'));
     mkdirSync(join(root, 'integration-tests'));
+    symlinkSync(join(process.cwd(), '.github'), join(root, '.github'));
     try {
       const env = { ...process.env, RUNNER_TEMP: root, FAIL_LEG: failLeg };
       delete env.QWEN_E2E_RUNTIME;
@@ -399,7 +429,7 @@ describe('TUI product evidence', () => {
         'bash',
         [
           '-c',
-          `npx() { printf '%s\\t' "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" "$@"; printf '\\n'; [ "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" != "$FAIL_LEG" ]; }\n${step.run}`,
+          `npx() { printf '%s\\t' "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" "$@"; printf '\\n'; [ "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" != "$FAIL_LEG" ]; }\nexport -f npx\n${step.run}`,
         ],
         { cwd: root, env, encoding: 'utf8' },
       );
@@ -626,11 +656,16 @@ describe('TUI product evidence', () => {
         entry.name ===
         'Three-leg product acceptance (Node+Ink, Bun+Ink, Bun+OpenTUI)',
     );
-    expect(step.run).toContain('node:ink bun:ink bun:opentui');
-    expect(step.run).toContain('interactive/tui-foreground-shell.test.ts');
-    expect(step.run).toContain('--retry=0');
-    expect(step.run).toContain('--dangerouslyIgnoreUnhandledErrors=false');
-    expect(step.run).not.toContain(' -t ');
+    expect(step.run).toBe('bash .github/scripts/tui-parity-acceptance.sh full');
+    const script = readFileSync(
+      '.github/scripts/tui-parity-acceptance.sh',
+      'utf8',
+    );
+    expect(script).toContain('node:ink bun:ink bun:opentui');
+    expect(script).toContain('interactive/tui-foreground-shell.test.ts');
+    expect(script).toContain('--retry=0');
+    expect(script).toContain('--dangerouslyIgnoreUnhandledErrors=false');
+    expect(script).not.toContain(' -t ');
   });
 
   it('cancels superseded PRs while keeping dispatches independent', () => {
@@ -945,13 +980,31 @@ describe('TUI product evidence', () => {
     expect(workflow.jobs.noflicker.name).toBe('OpenTUI no-flicker gate');
   });
 
-  it('watches shared build inputs and retains all package dependencies', () => {
+  it('watches shared build inputs, retains CLI package dependencies, and excludes unrelated packages and unit tests', () => {
     // Exact set, not arrayContaining: a floor still passes when a later PR
     // drops a trigger, and the three entries it hides are load-bearing —
     // esbuild.config.js drives the bundle step, package.json drives the
     // --cli-only filter, tui-parity.yml is this workflow's own self-trigger.
     expect([...workflow.on.pull_request.paths].sort()).toEqual(
       [
+        '!**/*.md',
+        '!integration-tests/managed-loop/**',
+        '!packages/**/__snapshots__/**',
+        '!packages/**/__tests__/**',
+        '!packages/**/src/**/*.spec.*',
+        '!packages/**/src/**/*.test.*',
+        '!packages/chrome-extension/**',
+        '!packages/cua-driver/**',
+        '!packages/desktop/**',
+        '!packages/live-host/**',
+        '!packages/managed-agent-server/**',
+        '!packages/mobile-mcp/**',
+        '!packages/mobile-shell/**',
+        '!packages/sdk-java/**',
+        '!packages/sdk-python/**',
+        '!packages/vscode-ide-companion/**',
+        '!packages/web-shell/**',
+        '!scripts/tests/**',
         '.github/actions/**',
         '.github/scripts/**',
         '.github/workflows/tui-parity.yml',
@@ -969,9 +1022,6 @@ describe('TUI product evidence', () => {
         'tsconfig.json',
       ].sort(),
     );
-    expect(
-      workflow.on.pull_request.paths.some((path) => path.startsWith('!')),
-    ).toBe(false);
   });
 
   it('budgets cold setup and all three serial product acceptance legs', () => {
@@ -982,12 +1032,14 @@ describe('TUI product evidence', () => {
     const product = steps.find((step) =>
       step.name?.startsWith('Three-leg product acceptance'),
     );
-    const commands = product.run
-      .split('\n')
-      .filter((line) => line.includes('npx vitest run'));
-    expect(commands).toHaveLength(2);
-    for (const command of commands) {
-      expect(command).toContain('--dangerouslyIgnoreUnhandledErrors=false');
+    expect(product.run).toBe(
+      'bash .github/scripts/tui-parity-acceptance.sh full',
+    );
+    const { status, calls } = runAcceptance(product, flags(lanes));
+    expect(status).toBe(0);
+    expect(calls).toHaveLength(4);
+    for (const call of calls) {
+      expect(call).toContain('--dangerouslyIgnoreUnhandledErrors=false');
     }
   });
 
@@ -995,24 +1047,21 @@ describe('TUI product evidence', () => {
     const product = steps.find((step) =>
       step.name?.startsWith('Three-leg product acceptance'),
     );
-    expect(product.run).toMatch(/for leg in node:ink bun:ink bun:opentui; do/);
-    const runtimeLoop = product.run.match(
-      /for leg[^\n]*; do([\s\S]*?)\n\s*done/,
-    );
-    expect(runtimeLoop).not.toBeNull();
-    const commands = runtimeLoop[1]
-      .split('\n')
-      .filter((line) => line.includes('npx vitest run'));
-    expect(commands).toHaveLength(1);
-    expect(commands[0].split(/\s+/)).toContain(
-      'interactive/tui-session-recovery.test.ts',
-    );
+    const { status, calls } = runAcceptance(product, flags(lanes));
+    expect(status).toBe(0);
+    const legCalls = calls.slice(1);
+    expect(legCalls.map((call) => call[0])).toEqual([
+      'node:ink',
+      'bun:ink',
+      'bun:opentui',
+    ]);
+    for (const call of legCalls) {
+      expect(call).toContain('interactive/tui-session-recovery.test.ts');
+      expect(call).toContain('interactive/tui-extension-acquisition.test.ts');
+    }
     expect(
       existsSync('integration-tests/interactive/tui-session-recovery.test.ts'),
     ).toBe(true);
-    expect(commands[0].split(/\s+/)).toContain(
-      'interactive/tui-extension-acquisition.test.ts',
-    );
     expect(
       existsSync(
         'integration-tests/interactive/tui-extension-acquisition.test.ts',
@@ -1061,6 +1110,35 @@ describe('e2e workflow', () => {
     expect(yml.concurrency.group.trim()).toBe(
       "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}",
     );
+  });
+
+  it.each([
+    ['README.md', false],
+    ['docs/users/configuration/settings.md', false],
+    ['packages/cli/README.md', false],
+    ['packages/sdk-java/pom.xml', false],
+    ['packages/sdk-python/pyproject.toml', false],
+    ['packages/managed-agent-server/pom.xml', false],
+    ['packages/vscode-ide-companion/src/extension.ts', false],
+    ['scripts/tests/e2e-workflow.test.js', false],
+    ['.github/ISSUE_TEMPLATE/bug_report.yml', false],
+    ['.github/pull_request_template.md', false],
+    ['.github/workflows/e2e.yml', true],
+    ['packages/core/src/skills/bundled/qc-helper/SKILL.md', true],
+    ['packages/cli/src/commands/extensions/examples/context/QWEN.md', true],
+    [
+      'integration-tests/fixtures/chat-transcript-contract/v1/capability-matrix.md',
+      true,
+    ],
+    ['packages/web-shell/client/App.tsx', true],
+    ['packages/vscode-ide-companion/scripts/generate-notices.js', true],
+  ])('sets push E2E eligibility for %s to %s', (path, expected) => {
+    const match = yml.on.push.paths.findLast((pattern) => {
+      const glob = pattern.startsWith('!') ? pattern.slice(1) : pattern;
+      // GitHub's catch-all also includes dotfiles.
+      return glob === '**' || matchesGlob(path, glob);
+    });
+    expect(match !== undefined && !match.startsWith('!')).toBe(expected);
   });
 
   it('isolates child-process-heavy suites from the three parallel forks', () => {

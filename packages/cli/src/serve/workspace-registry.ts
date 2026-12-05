@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
@@ -114,6 +115,7 @@ function workspaceMemoryKey(workspaceCwd: string): string {
 }
 
 export interface WorkspaceGenerationGuard {
+  readonly id?: string;
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;
@@ -122,6 +124,7 @@ export interface WorkspaceGenerationGuard {
 export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
   let closed = false;
   return {
+    id: randomUUID(),
     get closed() {
       return closed;
     },
