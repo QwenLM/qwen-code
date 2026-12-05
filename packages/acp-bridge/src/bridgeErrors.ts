@@ -323,9 +323,11 @@ export class SystemOverloadedError extends Error {
     reason: 'cpu_load' | 'event_loop_lag' | 'observation_gap',
     loadRatio: number,
     eventLoopLagP99Ms: number,
+    loadReadable?: boolean,
   ) {
     super(
-      `System overloaded (${reason}: load ratio ${loadRatio.toFixed(2)}, ` +
+      `System overloaded (${reason}: load ratio ` +
+        `${loadReadable === false ? 'n/a' : loadRatio.toFixed(2)}, ` +
         `event-loop p99 ${Math.round(eventLoopLagP99Ms)} ms); ` +
         'new sessions are paused until load subsides',
     );

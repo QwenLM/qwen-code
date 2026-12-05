@@ -1186,6 +1186,26 @@ describe('buildDaemonStatusResponse', () => {
     });
   });
 
+  it('never prints a substitute load ratio for an unreadable CPU signal', async () => {
+    const snapshot: LoadAdmissionSnapshot = {
+      enabled: true,
+      overloaded: true,
+      reason: 'event_loop_lag',
+      loadRatio: 0,
+      eventLoopLagP99Ms: 1500,
+      sampledAtMs: 1_000,
+      loadReadable: false,
+    };
+    const response = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ loadAdmissionSnapshot: snapshot }),
+    );
+
+    const issue = response.issues.find((i) => i.code === 'system_overloaded');
+    expect(issue?.message).toContain('load ratio n/a');
+    expect(issue?.message).not.toContain('0.00');
+  });
+
   it('reports a normal load admission snapshot without an issue', async () => {
     const snapshot: LoadAdmissionSnapshot = {
       enabled: true,

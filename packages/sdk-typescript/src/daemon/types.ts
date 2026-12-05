@@ -1267,6 +1267,9 @@ export interface DaemonStatusReport {
       loadRatio: number;
       eventLoopLagP99Ms: number;
       sampledAtMs: number;
+      /** False when the CPU signal was unreadable; `loadRatio` is then not a
+       *  measurement. */
+      loadReadable?: boolean;
       /** Active monitor thresholds (omitted when disabled or on older daemons). */
       thresholds?: {
         loadRatioEnter: number;
