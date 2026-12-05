@@ -1026,6 +1026,7 @@ export function registerSseEventsRoutes(
       idleTimer.unref();
     }
     req.on('close', cleanup);
+    if (req.destroyed || res.destroyed) cleanup();
     // Swallow socket-level write errors. When the underlying TCP connection
     // dies (RST, mid-flight kill -9), the next `res.write` throws EPIPE.
     // Without an `error` listener Express forwards it to its default error

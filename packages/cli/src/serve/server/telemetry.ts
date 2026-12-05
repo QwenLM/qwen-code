@@ -974,6 +974,32 @@ export function resolveDaemonTelemetryRoute(
     ) {
       return { route: 'DELETE /workspace/session-groups/:groupId' };
     }
+    if (
+      /^\/session\/[^/]+\/mcp\/servers$/.test(suffix) &&
+      req.method === 'POST'
+    ) {
+      return { route: 'POST /session/:id/mcp/servers' };
+    }
+    if (
+      /^\/session\/[^/]+\/mcp\/servers\/[^/]+$/.test(suffix) &&
+      req.method === 'DELETE'
+    ) {
+      return { route: 'DELETE /session/:id/mcp/servers/:name' };
+    }
+    if (/^\/session\/[^/]+\/sub-session-prepare$/.test(suffix)) {
+      if (req.method === 'POST') {
+        return { route: 'POST /session/:id/sub-session-prepare' };
+      }
+      if (req.method === 'DELETE') {
+        return { route: 'DELETE /session/:id/sub-session-prepare' };
+      }
+    }
+    if (
+      /^\/session\/[^/]+\/sub-session-prepare\/[^/]+$/.test(suffix) &&
+      req.method === 'POST'
+    ) {
+      return { route: 'POST /session/:id/sub-session-prepare/:requestId' };
+    }
   }
   if (req.method === 'POST' && path === '/workspace/init') {
     return { route: 'POST /workspace/init' };

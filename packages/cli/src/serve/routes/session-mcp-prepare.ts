@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { AcpSessionBridge } from '@qwen-code/acp-bridge';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { SendBridgeError } from '../server/error-response.js';
@@ -31,11 +32,32 @@ export interface RegisterSessionMcpPrepareRoutesDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
   sendBridgeError: SendBridgeError;
-  parseAndValidateClientId: (
-    req: Request,
-    res: Response,
-  ) => string | undefined | null;
   daemonLog?: DaemonLogger;
+}
+
+function resolveSessionValidationBridges(
+  workspaceRegistry: WorkspaceRegistry,
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+): AcpSessionBridge[] {
+  const bridges: AcpSessionBridge[] = [runtime.bridge];
+  let parentSessionId: string | undefined;
+  try {
+    parentSessionId =
+      runtime.bridge.getSessionSummary(sessionId).parentSessionId;
+  } catch {
+    return bridges;
+  }
+  if (!parentSessionId) return bridges;
+  const parentOwner =
+    workspaceRegistry.resolveLiveSessionOwner(parentSessionId);
+  if (
+    parentOwner.kind === 'found' &&
+    parentOwner.runtime.bridge !== runtime.bridge
+  ) {
+    bridges.push(parentOwner.runtime.bridge);
+  }
+  return bridges;
 }
 
 function isAuthorizedSessionMcpClient(
@@ -44,7 +66,7 @@ function isAuthorizedSessionMcpClient(
   sessionId: string,
   clientId: string,
 ): boolean {
-  if (runtime.bridge.isKnownClientId(sessionId, clientId)) {
+  if (runtime.bridge.isKnownClientId?.(sessionId, clientId)) {
     return true;
   }
   let parentSessionId: string | undefined;
@@ -101,16 +123,10 @@ function requireTrustedSessionRuntime(
 function parseRequiredClientId(
   req: Request,
   res: Response,
-  qualified: boolean,
-  parseAndValidateClientId: (
-    req: Request,
-    res: Response,
-  ) => string | undefined | null,
+  bridges: readonly AcpSessionBridge[],
   errorMessage: string,
 ): string | undefined {
-  const clientId = qualified
-    ? parseAndValidateWorkspaceClientId(req, res)
-    : parseAndValidateClientId(req, res);
+  const clientId = parseAndValidateWorkspaceClientId(req, res, bridges);
   if (clientId === null) return undefined;
   if (!clientId) {
     res.status(400).json({
@@ -132,7 +148,6 @@ export function registerSessionMcpPrepareRoutes(
     mutate,
     safeBody,
     sendBridgeError,
-    parseAndValidateClientId,
     daemonLog,
   } = deps;
 
@@ -171,8 +186,7 @@ export function registerSessionMcpPrepareRoutes(
       const clientId = parseRequiredClientId(
         req,
         res,
-        qualified,
-        parseAndValidateClientId,
+        resolveSessionValidationBridges(workspaceRegistry, runtime, sessionId),
         '`X-Qwen-Client-Id` header is required for session runtime MCP mutation',
       );
       if (!clientId) return;
@@ -226,8 +240,11 @@ export function registerSessionMcpPrepareRoutes(
         const clientId = parseRequiredClientId(
           req,
           res,
-          qualified,
-          parseAndValidateClientId,
+          resolveSessionValidationBridges(
+            workspaceRegistry,
+            runtime,
+            sessionId,
+          ),
           '`X-Qwen-Client-Id` header is required for session runtime MCP mutation',
         );
         if (!clientId) return;
@@ -276,8 +293,7 @@ export function registerSessionMcpPrepareRoutes(
       const clientId = parseRequiredClientId(
         req,
         res,
-        qualified,
-        parseAndValidateClientId,
+        [runtime.bridge],
         '`X-Qwen-Client-Id` header is required to register sub-session preparation',
       );
       if (!clientId) return;
@@ -321,8 +337,7 @@ export function registerSessionMcpPrepareRoutes(
       const clientId = parseRequiredClientId(
         req,
         res,
-        qualified,
-        parseAndValidateClientId,
+        [runtime.bridge],
         '`X-Qwen-Client-Id` header is required to unregister sub-session preparation',
       );
       if (!clientId) return;
@@ -393,8 +408,7 @@ export function registerSessionMcpPrepareRoutes(
         const clientId = parseRequiredClientId(
           req,
           res,
-          qualified,
-          parseAndValidateClientId,
+          [runtime.bridge],
           '`X-Qwen-Client-Id` header is required to acknowledge sub-session preparation',
         );
         if (!clientId) return;

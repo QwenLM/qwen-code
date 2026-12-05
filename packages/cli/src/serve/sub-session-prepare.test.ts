@@ -52,6 +52,7 @@ function makeHarness() {
   ]);
 
   const bridge = {
+    knownClientIds: () => new Set(['client-owner', 'client-observer']),
     isKnownClientId: vi.fn(
       (sessionId: string, clientId: string) =>
         sessionId === 'parent-1' &&
@@ -104,10 +105,6 @@ function makeHarness() {
       const status =
         err instanceof Error && err.name === 'SessionNotFoundError' ? 404 : 500;
       res.status(status).json({ error: String(err) });
-    },
-    parseAndValidateClientId: (req) => {
-      const raw = req.headers['x-qwen-client-id'];
-      return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
     },
   });
 
@@ -233,5 +230,52 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       'client-owner',
     );
     await expect(pending).rejects.toThrow(/stream disconnected/i);
+  });
+
+  it('immediately rejects in-flight prepare on unregister and handleWorkspaceClosed', async () => {
+    const { bridge, subSessionPrepare } = makeHarness();
+    subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
+    subSessionPrepare.activeStreamConnect(
+      '/ws/primary',
+      'parent-1',
+      'client-owner',
+    );
+
+    const pendingUnreg = subSessionPrepare.prepare({
+      parentBridge: bridge,
+      parentWorkspaceCwd: '/ws/primary',
+      parentSessionId: 'parent-1',
+      ownerClientId: 'client-owner',
+      childSessionId: 'child-1',
+      childWorkspaceCwd: '/ws/primary',
+      timeoutMs: 30_000,
+    });
+    const unreg = subSessionPrepare.unregister(
+      '/ws/primary',
+      'parent-1',
+      'client-owner',
+    );
+    expect(unreg).toEqual({ enabled: false, removed: true });
+    await expect(pendingUnreg).rejects.toThrow(/unregistered/i);
+
+    subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
+    const pendingClose = subSessionPrepare.prepare({
+      parentBridge: bridge,
+      parentWorkspaceCwd: '/ws/primary',
+      parentSessionId: 'parent-1',
+      ownerClientId: 'client-owner',
+      childSessionId: 'child-2',
+      childWorkspaceCwd: '/ws/primary',
+      timeoutMs: 30_000,
+    });
+    subSessionPrepare.handleWorkspaceClosed('/ws/primary');
+    await expect(pendingClose).rejects.toThrow(/workspace closed/i);
+    expect(
+      subSessionPrepare.hasRegistration(
+        '/ws/primary',
+        'parent-1',
+        'client-owner',
+      ),
+    ).toBe(false);
   });
 });
