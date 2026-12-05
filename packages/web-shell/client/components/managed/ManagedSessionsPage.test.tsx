@@ -7703,6 +7703,74 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
+  it('rejects a Hook catalog whose object discriminator is not the Hook catalog', async () => {
+    mocks.client.listSessions.mockResolvedValue({
+      sessions: [
+        summary('s1'),
+        summary('s2', {
+          capabilities: { canSend: false, canCancel: false, hooks: true },
+        }),
+      ],
+    });
+    const fetchHooks = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        object: 'agent.mcp_catalog',
+        session_id: 's2',
+        catalogs: [
+          {
+            catalog_id: 'registered',
+            catalog_revision: 1,
+            hooks: [
+              {
+                hook_id: 'review-s2',
+                event_name: 'PreToolUse',
+                type: 'command',
+                matcher: 'Shell',
+                sequential: true,
+                async: false,
+                fail_closed: false,
+                once: false,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    provider = {
+      ...provider,
+      hooks: createJavaManagedAgentProvider({
+        baseUrl: 'https://managed.example',
+        fetch: fetchHooks,
+      }).hooks,
+    };
+    const slot = document.createElement('aside');
+    document.body.appendChild(slot);
+    try {
+      await render('s1', 'en', provider, slot);
+      const trigger = slot.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="menu"][aria-label$="Task s2"]',
+      );
+      expect(trigger).toBeTruthy();
+      await act(async () => {
+        trigger!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      expect(fetchHooks).not.toHaveBeenCalled();
+      const item = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].find((entry) => entry.textContent === 'Hooks');
+      await act(async () => item!.click());
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog.textContent).toContain('Task s2');
+      expect(dialog.textContent).not.toContain('review-s2');
+      expect(dialog.querySelector('[role="alert"]')).toBeTruthy();
+      expect(fetchHooks).toHaveBeenCalledTimes(1);
+    } finally {
+      slot.remove();
+    }
+  });
+
   it('reports an export failure for another Session without blaming this conversation', async () => {
     mocks.client.listSessions.mockResolvedValue({
       sessions: [summary('s1'), summary('s2')],
