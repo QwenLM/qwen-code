@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import TurndownService from 'turndown';
 import { WebShellCustomizationProvider } from '../../customization';
 import { getTranslator, I18nProvider } from '../../i18n';
-import { getSelectedReplyContent } from '../../utils/selectionClipboard';
+import {
+  getReplySelectionRange,
+  getSelectedReplyContent,
+} from '../../utils/selectionClipboard';
 import { getSelectedReplyText as getTranscriptSelectedReplyText } from '../../utils/selectionClipboard.transcript-stub';
 import type { SessionContentGenerator } from './AssistantMessage';
 import { WebShellPortalRootContext } from '../../portalRoot';
@@ -1103,6 +1106,41 @@ describe('AssistantMessage Markdown copy', () => {
     const footer = container.querySelector(`.${styles.messageFooter}`);
     expect(footer).not.toBeNull();
     expect(footer!.hasAttribute('data-selection-copy-chrome')).toBe(true);
+  });
+
+  it('clamps a selection reaching the footer button to the reply text', () => {
+    // Effect level: the real rendered footer, boundary on its first button
+    // (the shape a real footer selection resolves to), inside the row
+    // MessageList wraps the message in.
+    const container = render(
+      <AssistantMessage content="The answer body." showFooterActions />,
+    );
+    const row = document.createElement('div');
+    row.setAttribute('data-web-shell-message-row', '');
+    container.parentNode!.insertBefore(row, container);
+    row.append(container);
+    try {
+      const body = container.querySelector<HTMLElement>(
+        'div[class*=contentBody]',
+      )!;
+      const text = body.querySelector('p')!.firstChild! as Text;
+      const button = container.querySelector<HTMLButtonElement>(
+        `.${styles.messageFooter} button`,
+      )!;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(button, 0);
+      window.getSelection()!.addRange(range);
+      const result = getReplySelectionRange(body);
+      expect(result).not.toBeNull();
+      expect(getSelectedReplyContent(body, result!)).toEqual({
+        text: 'The answer body.',
+        markdown: 'The answer body.',
+      });
+    } finally {
+      row.remove();
+      window.getSelection()?.removeAllRanges();
+    }
   });
 
   it.each([

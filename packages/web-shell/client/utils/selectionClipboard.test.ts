@@ -789,6 +789,83 @@ describe('reply selection range at row edges', () => {
     expect(getReplySelectionRange(body)).toBeNull();
   });
 
+  // Agent-reply row shape: the content-bearing body, an unmarked
+  // steps/details block, and the marked action footer — no MessageTimestamp
+  // tip, because rows rendered with footer actions are not wrapped by it.
+  function agentRowFixture(withDetails: boolean) {
+    const row = document.createElement('div');
+    row.setAttribute('data-web-shell-message-row', '');
+    const body = document.createElement('div');
+    body.className = '_contentBody_9f2ab';
+    const line = document.createElement('p');
+    line.textContent = 'The answer body.';
+    body.append(line);
+    const details = document.createElement('div');
+    const step = document.createElement('span');
+    step.textContent = 'Bash ran ok';
+    details.append(step);
+    const footer = document.createElement('div');
+    footer.setAttribute('data-selection-copy-chrome', '');
+    const button = document.createElement('button');
+    button.textContent = 'Copy';
+    footer.append(button);
+    row.append(body, ...(withDetails ? [details] : []), footer);
+    document.body.append(row);
+    bodies.push(row);
+    return { row, body, line, details, footer, button };
+  }
+
+  it('clamps a trailing boundary on an unmarked child of the marked chrome', () => {
+    // A real footer boundary resolves to its first button, not to the marked
+    // container itself.
+    const { body, line, button } = agentRowFixture(false);
+    const text = line.firstChild! as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(button, 0);
+    window.getSelection()!.addRange(range);
+    const result = getReplySelectionRange(body);
+    expect(result).not.toBeNull();
+    expect(
+      result!.compareBoundaryPoints(Range.END_TO_END, fullBodyRange(body)),
+    ).toBe(0);
+    expect(getSelectedReplyContent(body, result!)).toEqual({
+      text: 'The answer body.',
+      markdown: 'The answer body.',
+    });
+  });
+
+  it('rejects a boundary in the marked footer when copyable content sits between the body and it', () => {
+    // The steps/details block is content the clamped span would silently
+    // drop, so the menu stays suppressed and the browser's own copy keeps
+    // the whole selection.
+    const { body, line, button } = agentRowFixture(true);
+    const text = line.firstChild! as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(button, 0);
+    window.getSelection()!.addRange(range);
+    expect(getReplySelectionRange(body)).toBeNull();
+  });
+
+  it('clamps a trailing boundary parked at the start of the following block', () => {
+    // The shape a triple-click produces: the trailing edge parks at offset 0
+    // of the next block, which on agent rows is the unmarked details block,
+    // not the footer. Nothing copyable sits before that position.
+    const { body, line, details } = agentRowFixture(true);
+    const text = line.firstChild! as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(details, 0);
+    window.getSelection()!.addRange(range);
+    const result = getReplySelectionRange(body);
+    expect(result).not.toBeNull();
+    expect(getSelectedReplyContent(body, result!)).toEqual({
+      text: 'The answer body.',
+      markdown: 'The answer body.',
+    });
+  });
+
   it('rejects a leading boundary in an unmarked author span of the same row', () => {
     const { row, body, line } = rowFixture(false);
     const author = document.createElement('span');

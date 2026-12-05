@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MessageTimestamp, formatTimestamp } from './MessageTimestamp';
+import {
+  getReplySelectionRange,
+  getSelectedReplyContent,
+} from '../utils/selectionClipboard';
 import { I18nProvider } from '../i18n';
 import { TranscriptRenderModeProvider } from '../transcriptRenderMode';
 import styles from './MessageTimestamp.module.css';
@@ -124,6 +128,46 @@ describe('MessageTimestamp', () => {
       </MessageTimestamp>,
     );
     expect(chatRow.querySelector('[data-selection-copy-chrome]')).toBeNull();
+  });
+
+  it('clamps a trailing boundary inside the marked tip to the body edge', () => {
+    // The shape a triple-click or edge drag produces: the boundary's
+    // container is a child of the marked tip, not the tip element itself.
+    const ts = new Date(2026, 5, 13, 9, 8, 7).getTime();
+    const container = render(
+      <MessageTimestamp timestamp={ts}>
+        <div className="_contentBody_9f2ab">
+          <p>The answer body.</p>
+        </div>
+      </MessageTimestamp>,
+    );
+    // MessageList wraps each row in [data-web-shell-message-row]; reproduce
+    // that so the gate's row-ownership guard resolves.
+    const row = document.createElement('div');
+    row.setAttribute('data-web-shell-message-row', '');
+    container.parentNode!.insertBefore(row, container);
+    row.append(container);
+    try {
+      const body = container.querySelector('div[class*=contentBody]')!;
+      const text = body.querySelector('p')!.firstChild! as Text;
+      const tip = container.querySelector<HTMLElement>(
+        `span.${styles.tip}[data-selection-copy-chrome]`,
+      )!;
+      const tipText = tip.firstChild! as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(tipText, tipText.length);
+      window.getSelection()!.addRange(range);
+      const result = getReplySelectionRange(body);
+      expect(result).not.toBeNull();
+      expect(getSelectedReplyContent(body, result!)).toEqual({
+        text: 'The answer body.',
+        markdown: 'The answer body.',
+      });
+    } finally {
+      row.remove();
+      window.getSelection()?.removeAllRanges();
+    }
   });
 
   it('renders no wrapper when timestamp is undefined', () => {

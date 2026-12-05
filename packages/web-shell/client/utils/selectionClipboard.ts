@@ -33,23 +33,25 @@ export function getReplySelectionRange(body: HTMLElement): Range | null {
   // trailing boundary on the row chrome — outside the body, so the copy
   // menu was suppressed even though the selection visibly covers the whole
   // line. Clamp that boundary to the body edge on a clone; the live
-  // selection is never mutated. Clamping is only safe when the boundary
-  // sits after the body, on declared chrome of the body's own message row,
-  // and does not belong to another message's body — cross-message
-  // selections and content-bearing row siblings (steps/details, author
-  // line) stay rejected, and a body with no resolvable row or chrome mark
-  // keeps rejecting. In the app markup row chrome always trails the body
-  // (the timestamp tip renders after its children, the assistant footer
-  // after the content), so only the trailing boundary can land on chrome;
-  // a leading boundary outside the body stays rejected.
+  // selection is never mutated. Clamping is only safe when it drops nothing
+  // the user selected, so the decision is made on the span, not on the
+  // boundary node's own chrome mark: the boundary must sit after the body,
+  // in the body's own message row, and the gap between the body's end and
+  // where the boundary resolves must hold no copyable content. Declared
+  // row chrome (the timestamp tip, the assistant action footer) and other
+  // ignored chrome (buttons, hidden marks) never count as content, so a
+  // boundary inside marked chrome — or parked at the start of the following
+  // block, the position a triple-click produces — clamps as long as it
+  // skips only chrome. Cross-message selections and content-bearing row
+  // siblings (steps/details text) stay rejected, and a body with no
+  // resolvable row keeps rejecting. In the app markup row chrome always
+  // trails the body (the timestamp tip renders after its children, the
+  // assistant footer after the content), so only the trailing boundary can
+  // land on chrome; a leading boundary outside the body stays rejected.
   if (
     startInside &&
     !endInside &&
-    !otherMessageBody(range.endContainer) &&
-    sameRowChrome(body, range.endContainer) &&
-    (body.compareDocumentPosition(range.endContainer) &
-      Node.DOCUMENT_POSITION_FOLLOWING) !==
-      0
+    trailingBoundaryClampsToBodyEdge(body, range)
   ) {
     const clamped = body.ownerDocument.createRange();
     clamped.setStart(range.startContainer, range.startOffset);
@@ -64,18 +66,71 @@ function otherMessageBody(node: Node): HTMLElement | null {
   return element?.closest('div[class*=contentBody]') ?? null;
 }
 
-// Clamping only narrows a selection whose outer boundary is declared chrome
-// of the body's own message row (the timestamp hint: triple-click, drag to
-// the row edge). A boundary in a different row, or in a content-bearing
-// sibling of the body (steps/details, author line), belongs to content the
-// copy payload would silently drop — reject it. Without a resolvable row or
-// chrome mark the guard fails closed.
-function sameRowChrome(body: HTMLElement, node: Node): boolean {
+// The clamp may narrow the selection but must never drop copyable content,
+// so it decides on what the clamped span skips — the gap between the body's
+// end and where the boundary resolves — rather than on the boundary node's
+// own chrome mark. The boundary must sit in the body's own message row,
+// after the body, and resolve either to declared row chrome or to the
+// content-free position a triple-click parks a trailing edge at (offset 0
+// of the following block). Anything copyable in between — steps/details
+// text — rejects the clamp; a chrome-only gap does not.
+function trailingBoundaryClampsToBodyEdge(
+  body: HTMLElement,
+  range: Range,
+): boolean {
+  const endContainer = range.endContainer;
+  const endOffset = range.endOffset;
   const row = body.closest('[data-web-shell-message-row]');
   if (!row) return false;
-  const element = node instanceof Element ? node : node.parentElement;
+  if (otherMessageBody(endContainer)) return false;
+  const element =
+    endContainer instanceof Element ? endContainer : endContainer.parentElement;
   if (!element || !row.contains(element)) return false;
-  return element.closest('[data-selection-copy-chrome]') !== null;
+  if (
+    (body.compareDocumentPosition(endContainer) &
+      Node.DOCUMENT_POSITION_FOLLOWING) ===
+    0
+  )
+    return false;
+  const chrome = element.closest('[data-selection-copy-chrome]');
+  const contentFreeBlockStart =
+    !chrome &&
+    endOffset === 0 &&
+    element instanceof Element &&
+    BLOCKS.test(element.tagName);
+  if (!chrome && !contentFreeBlockStart) return false;
+  const gap = body.ownerDocument.createRange();
+  gap.setStartAfter(body);
+  if (chrome) gap.setEndBefore(chrome);
+  else gap.setEnd(endContainer, endOffset);
+  return !gapContainsCopyableContent(gap);
+}
+
+// Text counts as gap content only when no ignored element (IGNORED —
+// buttons, hidden marks, the chart notice) stands between it and the gap's
+// edge, the same notion cloneSelected uses when building the payload.
+function gapContainsCopyableContent(gap: Range): boolean {
+  const document = gap.startContainer.ownerDocument!;
+  const scope = document.createElement('div');
+  scope.appendChild(gap.cloneContents());
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    if (node.textContent?.trim()) {
+      let ancestor = node.parentElement;
+      let ignored = false;
+      while (ancestor && ancestor !== scope) {
+        if (ancestor.matches(IGNORED)) {
+          ignored = true;
+          break;
+        }
+        ancestor = ancestor.parentElement;
+      }
+      if (!ignored) return true;
+    }
+    node = walker.nextNode();
+  }
+  return false;
 }
 
 function cloneSelected(node: Node, range: Range): Node | null {
