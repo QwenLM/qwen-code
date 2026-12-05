@@ -89,7 +89,6 @@ import {
   getLastApiPromptCancellation,
   markApiHistoryPrompt,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import { markTypedPrompt } from '@qwen-code/qwen-code-core/utils/typed-prompt.js';
 import {
   captureHookExecutionOwner,
   enterHookExecutionOwner,
@@ -104,8 +103,6 @@ import {
   isUserPromptSubmitContextPartText,
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
-import type { UserPromptSource } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   appendAsyncHookContextPart,
   drainAsyncHookContextPart,
@@ -571,13 +568,17 @@ import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
   matchExtensionByRef,
-  parseExtensionRef,
 } from '../../utils/extension-mention.js';
 import {
   buildMcpServerContextText,
   matchMcpServerByRef,
-  parseMcpServerRef,
 } from '../../utils/mcp-server-mention.js';
+import { readPromptSender, readPromptSource } from './prompt-sender.js';
+import {
+  collectExtensionMentionRefs,
+  collectMcpServerMentionRefs,
+  trackTypedText,
+} from './prompt-text-parts.js';
 
 // Import modular session components
 import type {
@@ -725,13 +726,6 @@ function readDaemonInputAnnotations(
       !!item && typeof item === 'object' && !Array.isArray(item),
   );
   return annotations.length > 0 ? structuredClone(annotations) : undefined;
-}
-function readPromptSource(value: unknown): UserPromptSource | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const { sessionId, workspaceCwd } = value as Record<string, unknown>;
-  return typeof sessionId === 'string' && typeof workspaceCwd === 'string'
-    ? { session_id: sessionId, cwd: workspaceCwd }
-    : undefined;
 }
 const TODO_STOP_GUARD_PROMPT_PREFIX = '[Todo Stop Guard] ';
 const TODO_STOP_GUARD_PROMPT_BODY_SUFFIX =
@@ -2143,36 +2137,6 @@ export async function fireSessionPermissionDeniedForAutoMode(
       debugLogger.warn(
         `PermissionDenied hook failed for tool ${callId}: ${hookError instanceof Error ? hookError.message : String(hookError)}`,
       );
-    }
-  }
-}
-
-const AT_TOKEN_RE = /@([^\s,;!?()[\]{}]+)/g;
-
-function collectExtensionMentionRefs(
-  text: string,
-  mentions: Map<string, string>,
-): void {
-  for (const match of text.matchAll(AT_TOKEN_RE)) {
-    const pathName = match[1];
-    if (!pathName) continue;
-    const ref = parseExtensionRef(pathName);
-    if (ref) {
-      mentions.set(ref.name.toLowerCase(), ref.name);
-    }
-  }
-}
-
-function collectMcpServerMentionRefs(
-  text: string,
-  mentions: Map<string, string>,
-): void {
-  for (const match of text.matchAll(AT_TOKEN_RE)) {
-    const pathName = match[1];
-    if (!pathName) continue;
-    const ref = parseMcpServerRef(pathName);
-    if (ref) {
-      mentions.set(ref.name.toLowerCase(), ref.name);
     }
   }
 }
@@ -7506,28 +7470,13 @@ export class Session implements SessionContext {
             const delegatedPromptSource = readPromptSource(
               promptMetadata?.[DAEMON_PROMPT_SOURCE_META_KEY],
             );
-            // Whether the sender says a person submitted this prompt. A
-            // channel says so in the origin of a message a person sent; the
-            // bridge stamps every channel prompt as a user prompt, its own
-            // loop and webhook jobs too. Otherwise the daemon says so: it
-            // stamps `userPrompt` false on what it dispatches itself, such as
-            // a scheduled run or a live task, and a client the daemon does not
-            // front sends no stamp. The UserPromptSubmit gate and the
-            // compaction mark below both read this.
-            const submittedByPerson = channelTurn
-              ? getChannelWorkflowOrigin()?.userInitiated === true
-              : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false;
-            // Whether a person typed these text blocks into this session, so
-            // the request sent from them is marked for compaction (#9455). A
-            // model-only prompt and a runtime Goal continuation are written by
-            // code. A prompt another session delegated was not typed into this
-            // one, and this session cannot tell a person's `/send` from a
-            // model's `create_sub_session` call.
-            const personTypedPrompt =
-              submittedByPerson &&
-              modelPrompt === undefined &&
-              goalTurn?.origin !== 'runtime' &&
-              delegatedPromptSource === undefined;
+            const { submittedByPerson, markTyped } = readPromptSender({
+              channelTurn,
+              promptMetadata,
+              modelPrompt,
+              goalOrigin: goalTurn?.origin,
+              delegatedPromptSource,
+            });
             const checkDelegatedPrompt =
               delegatedPromptSource !== undefined &&
               this.settings.merged.enableDelegatedPromptHooks === true;
@@ -7784,7 +7733,7 @@ export class Session implements SessionContext {
                   pendingSend.signal,
                   onFullTurnModel,
                   shouldRecordSlashCommand,
-                  { markTyped: personTypedPrompt },
+                  markTyped,
                 );
               } catch (error) {
                 logConversationFinishedEvent(
@@ -7816,11 +7765,7 @@ export class Session implements SessionContext {
               parts = await this.#resolvePrompt(
                 modelPromptBlocks,
                 pendingSend.signal,
-                {
-                  promptLast: true,
-                  markTyped: personTypedPrompt,
-                  onFullTurnModel,
-                },
+                { promptLast: true, markTyped, onFullTurnModel },
               );
             }
 
@@ -21139,8 +21084,7 @@ export class Session implements SessionContext {
    *
    * @param result The result from handleSlashCommand
    * @param originalPrompt The original prompt blocks
-   * @param forwarded.markTyped A person typed `originalPrompt`; when no
-   *   command is found it is sent as typed, so it is marked (#9455)
+   * @param markTyped A person typed `originalPrompt` (#9455)
    * @returns Parts to use for the prompt, or null if command was handled without needing model interaction
    */
   async #processSlashCommandResult(
@@ -21149,7 +21093,7 @@ export class Session implements SessionContext {
     abortSignal: AbortSignal,
     onFullTurnModel: (model: string) => boolean,
     shouldRecordResult: boolean,
-    forwarded: { markTyped: boolean },
+    markTyped: boolean,
   ): Promise<Part[] | null> {
     this.refreshContextFilesOnWrite =
       result.type === 'submit_prompt' &&
@@ -21341,11 +21285,9 @@ export class Session implements SessionContext {
         // No command was found or executed, resolve the original prompt
         // through the standard path that handles all block types. promptLast
         // keeps the user's instruction prominent (matches the normal path).
-        // No command expanded the text, so it is marked as the normal path
-        // marks it (#9455).
         return this.#resolvePrompt(originalPrompt, abortSignal, {
           promptLast: true,
-          markTyped: forwarded.markTyped,
+          markTyped,
           onFullTurnModel,
         });
 
@@ -21368,10 +21310,7 @@ export class Session implements SessionContext {
     // stays first and keeps carrying the "[User message received...]" prefix.
     options: {
       promptLast?: boolean;
-      /**
-       * The text blocks are what a person wrote: mark them for compaction
-       * (#9455). Not for a model-only prompt or a runtime Goal continuation.
-       */
+      /** A person wrote the text blocks: mark them (#9455). */
       markTyped?: boolean;
       onFullTurnModel?: (model: string) => boolean;
       deferBridgeConversions?: boolean;
@@ -21388,26 +21327,7 @@ export class Session implements SessionContext {
     const extensionMentions = new Map<string, string>();
     const mcpServerMentions = new Map<string, string>();
     const textPathSpecsToRead = new Map<string, string>();
-    // The text blocks of the request, apart from the pointers built below
-    // for resources and files. When a person wrote them (`markTyped`) they
-    // are marked, so a compaction that has to cut the turn down keeps their
-    // words; every other caller leaves them unmarked.
-    const typedTextParts = new Set<Part>();
-    const typedText = (text: string): Part => {
-      const part: Part = { text };
-      typedTextParts.add(part);
-      return part;
-    };
-    const hasTypedText = () =>
-      [...typedTextParts].some((part) => part.text?.trim());
-    const markTyped = (parts: Part[]): Part[] =>
-      options.markTyped
-        ? parts.map((part) =>
-            typedTextParts.has(part) && part.text?.trim()
-              ? markTypedPrompt(part)
-              : part,
-          )
-        : parts;
+    const typed = trackTypedText(options.markTyped);
     const preserveUnsupportedImageForBridge = shouldRunVisionBridge(
       this.config,
     );
@@ -21432,7 +21352,7 @@ export class Session implements SessionContext {
       }
       switch (part.type) {
         case 'text':
-          if (sshWorkspace) return typedText(part.text);
+          if (sshWorkspace) return typed.text(part.text);
           collectExtensionMentionRefs(part.text, extensionMentions);
           collectMcpServerMentionRefs(part.text, mcpServerMentions);
           for (const pathSpec of extractAtPathCommands(part.text)) {
@@ -21459,7 +21379,7 @@ export class Session implements SessionContext {
               textPathSpecsToRead.set(canonicalPath, pathSpec);
             }
           }
-          return typedText(part.text);
+          return typed.text(part.text);
         case 'image':
           if (preserveUnsupportedImageForBridge) {
             return {
@@ -21588,7 +21508,7 @@ export class Session implements SessionContext {
       extensionParts.length === 0 &&
       mcpServerParts.length === 0
     ) {
-      return finish(markTyped(partsToSend));
+      return finish(typed.mark(partsToSend));
     }
 
     if (
@@ -21597,7 +21517,7 @@ export class Session implements SessionContext {
       attachmentParts.length === 0
     ) {
       return finish([
-        ...markTyped(partsToSend),
+        ...typed.mark(partsToSend),
         ...extensionParts,
         ...mcpServerParts,
       ]);
@@ -21710,12 +21630,7 @@ export class Session implements SessionContext {
     // trims as before.
     const promptText =
       pathSpecsToRead.length > 0 ? initialQueryText : initialQueryText.trim();
-    // The instruction carries the person's text blocks and the pointers to
-    // what they attached; the attached content itself follows unmarked.
-    const promptPart: Part =
-      options.markTyped && hasTypedText()
-        ? markTypedPrompt({ text: promptText })
-        : { text: promptText };
+    const promptPart: Part = typed.prompt(promptText);
     // promptLast → instruction trails the reference content (prominence fix).
     // Default → original order (instruction first), byte-identical to the
     // pre-change behaviour the mid-turn drain path depends on.

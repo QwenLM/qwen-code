@@ -231,8 +231,8 @@ import {
   appendAsyncHookContextPart,
   drainAsyncHookContextPart,
   isAsyncHookContextPartText,
-  isStampedAsyncHookContextPart,
   mergeAsyncHookContextParts,
+  takeStampedAsyncHookParts,
 } from '../hooks/async-hook-context.js';
 import {
   TrustedUserAnswers,
@@ -4072,13 +4072,7 @@ export class LlmClient {
       options?.humanInput
         ? { text: options.humanInput.text }
         : undefined;
-    // A front end sends `humanInput` only with a prompt a person submitted
-    // (not a slash command, a Mod's prompt or a scheduled one). Marking that
-    // prompt lets a compaction that has to cut this turn down keep the
-    // person's own words. The mark goes on the request's first text part, so
-    // a caller that sends `humanInput` must either put the person's text
-    // first or mark it itself: ACP puts the instruction last and marks it,
-    // and a request already marked is left as it is (#9455).
+    // `humanInput` comes only with a prompt a person submitted (#9455).
     if (humanInput && options?.submittedByMod === undefined) {
       request = markFirstTextPartUnlessMarked(request);
     }
@@ -4439,36 +4433,15 @@ export class LlmClient {
 
     if (messageType === SendMessageType.Retry) {
       strippedRetryEntries = this.stripOrphanedUserEntriesFromHistory() ?? [];
-      // The stripped orphaned entry carries the async block the failed attempt
-      // drained and pushed. Recover it into the retention so the drain point
-      // re-attaches it (the registry is already cleared); removing it from the
-      // stripped entry keeps the restore path from re-adding a second copy.
-      let recoveredAsyncParts = 0;
-      for (const entry of strippedRetryEntries) {
-        const parts = entry.parts;
-        if (!parts) continue;
-        // Recover only parts this client stamped when it appended them; a
-        // shape-matched part the caller authored stays in the entry as text.
-        const isAsyncPart = (p: (typeof parts)[number]) =>
-          typeof p.text === 'string' && isStampedAsyncHookContextPart(p);
-        const asyncTexts = parts
-          .filter(isAsyncPart)
-          .map((p) => ({ text: p.text as string }));
-        if (asyncTexts.length > 0) {
-          entry.parts = parts.filter((p) => !isAsyncPart(p));
-          this.retainedAsyncHookParts.push(...asyncTexts);
-          recoveredAsyncParts += asyncTexts.length;
-        }
-      }
-      if (recoveredAsyncParts > 0) {
+      // The failed attempt's async block goes back into the retention.
+      const recovered = takeStampedAsyncHookParts(strippedRetryEntries);
+      this.retainedAsyncHookParts.push(...recovered);
+      if (recovered.length > 0) {
         debugLogger.info('[AsyncHook] recovered blocks from stripped entries', {
           entries: strippedRetryEntries.length,
-          recovered: recoveredAsyncParts,
+          recovered: recovered.length,
         });
       }
-      // The typed-prompt mark is set on a UserQuery only. A retry re-sends
-      // the prompt the failed send carried, so it takes that send's mark
-      // from the entry it dropped (#9455).
       request = markRetriedPrompt(request, strippedRetryEntries);
       // The matching dangling-`functionCall` repair runs inside
       // `chat.sendMessageStream` AFTER the user content is pushed, so any
