@@ -20,6 +20,7 @@ import { resolveReasoningForModel } from '@qwen-code/qwen-code-core/core/reasoni
 import { getResponseText } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { retryContext } from '@qwen-code/qwen-code-core/utils/retryContext.js';
+import { runAsSideRequest } from '@qwen-code/qwen-code-core/utils/side-request-context.js';
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import {
   getModelConfiguration,
@@ -237,20 +238,22 @@ async function streamGeneration(
   await emit({ type: 'started', model, modelSource });
   signal.throwIfAborted();
 
-  const stream = await contentGenerator.generateContentStream(
-    {
-      model,
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: {
-        abortSignal: signal,
-        tools: [],
-        ...(thinkingOff && {
-          thinkingConfig: { thinkingBudget: 0, includeThoughts: false },
-        }),
-        temperature: 0.2,
+  const stream = await runAsSideRequest(() =>
+    contentGenerator.generateContentStream(
+      {
+        model,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          abortSignal: signal,
+          tools: [],
+          ...(thinkingOff && {
+            thinkingConfig: { thinkingBudget: 0, includeThoughts: false },
+          }),
+          temperature: 0.2,
+        },
       },
-    },
-    `generation:${requestId}`,
+      `generation:${requestId}`,
+    ),
   );
 
   let seq = 0;

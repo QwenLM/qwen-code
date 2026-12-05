@@ -37,6 +37,7 @@ import { subagentNameContext } from '../utils/subagentNameContext.js';
 import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
+import { runAsSideRequest } from '../utils/side-request-context.js';
 import { getResponseText } from '../utils/partUtils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
@@ -558,25 +559,29 @@ export class BaseLlmClient {
 
     try {
       const apiCall = () =>
-        contentGenerator.generateContent(
-          {
-            model: requestModel,
-            config: {
-              ...budgetedConfig,
-              tools,
-              // Force the model to call the respond_in_schema tool rather
-              // than free-texting. Without this, Anthropic-native and
-              // some OpenAI-compat providers default to tool_choice=auto
-              // and may skip the tool call entirely — especially
-              // adaptive-thinking models that consume the tiny output
-              // budget on thinking before producing any tool_use.
-              toolConfig: {
-                functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
+        runAsSideRequest(() =>
+          contentGenerator.generateContent(
+            {
+              model: requestModel,
+              config: {
+                ...budgetedConfig,
+                tools,
+                // Force the model to call the respond_in_schema tool rather
+                // than free-texting. Without this, Anthropic-native and
+                // some OpenAI-compat providers default to tool_choice=auto
+                // and may skip the tool call entirely — especially
+                // adaptive-thinking models that consume the tiny output
+                // budget on thinking before producing any tool_use.
+                toolConfig: {
+                  functionCallingConfig: {
+                    mode: FunctionCallingConfigMode.ANY,
+                  },
+                },
               },
+              contents: requestContents,
             },
-            contents: requestContents,
-          },
-          promptId ?? '',
+            promptId ?? '',
+          ),
         );
 
       const result = await retryWithBackoff(apiCall, {
@@ -720,9 +725,8 @@ export class BaseLlmClient {
       // `proxy_read_timeout`; non-streaming is the unchanged default.
       const apiCall: () => Promise<GenerateTextResult> = stream
         ? async () => {
-            const responseStream = await contentGenerator.generateContentStream(
-              request,
-              promptId ?? '',
+            const responseStream = await runAsSideRequest(() =>
+              contentGenerator.generateContentStream(request, promptId ?? ''),
             );
             // Chunks are deltas, not cumulative snapshots, so concatenate.
             // getResponseText already drops thought parts; usageMetadata rides
@@ -740,9 +744,8 @@ export class BaseLlmClient {
             return { text, usage, hadToolCall };
           }
         : async () => {
-            const result = await contentGenerator.generateContent(
-              request,
-              promptId ?? '',
+            const result = await runAsSideRequest(() =>
+              contentGenerator.generateContent(request, promptId ?? ''),
             );
             return {
               text: getResponseText(result) ?? '',

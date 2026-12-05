@@ -24,6 +24,10 @@ import { OpenAIContentConverter } from '../openaiContentGenerator/converter.js';
 import { StreamingToolCallParser } from '../openaiContentGenerator/streamingToolCallParser.js';
 import { openaiRequestCaptureContext } from '../openaiContentGenerator/requestCaptureContext.js';
 import { markRequestDispatched } from './request-dispatch.js';
+import {
+  isSideRequest,
+  runAsSideRequest,
+} from '../../utils/side-request-context.js';
 import { setToolCallPreparations } from '../tool-call-preparation.js';
 import {
   convertResponsesEventToGemini,
@@ -515,22 +519,26 @@ const runContent = (
     promptId,
   );
 
+/** Each LLM span the generator starts is recorded as an owned span. */
+const mockOwnedLlmSpans = () =>
+  vi
+    .mocked(startLLMRequestSpanWithContext)
+    .mockImplementation((model, promptId, options) => {
+      const span = createOwnedLlmSpan(model, promptId, options);
+      return {
+        span: span as never,
+        context: {
+          label: span.__spanName,
+          span,
+          getValue: () => options?.sessionId,
+        } as never,
+      };
+    });
+
 describe('Managed invocation observation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(startLLMRequestSpanWithContext).mockImplementation(
-      (model, promptId, options) => {
-        const span = createOwnedLlmSpan(model, promptId, options);
-        return {
-          span: span as never,
-          context: {
-            label: span.__spanName,
-            span,
-            getValue: () => options?.sessionId,
-          } as never,
-        };
-      },
-    );
+    mockOwnedLlmSpans();
   });
   const scope = <T>(observe: ReturnType<typeof vi.fn>, run: () => T) =>
     withModelObservationScope(
@@ -675,19 +683,7 @@ describe('LoggingContentGenerator', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(isTelemetrySdkInitialized).mockReturnValue(true);
-    vi.mocked(startLLMRequestSpanWithContext).mockImplementation(
-      (model, promptId, options) => {
-        const span = createOwnedLlmSpan(model, promptId, options);
-        return {
-          span: span as never,
-          context: {
-            label: span.__spanName,
-            span,
-            getValue: () => options?.sessionId,
-          } as never,
-        };
-      },
-    );
+    mockOwnedLlmSpans();
     activeOtelContext.current = 'root';
     loggingSpanRecords.length = 0;
     loggingSpanNamesWithSetStatusFailure.clear();
@@ -3447,5 +3443,137 @@ describe('LoggingContentGenerator — Phase 4b retry context propagation', () =>
     expect(meta.requestSetupMs).toBe(3000);
     expect(meta.retryTotalDelayMs).toBe(2500);
     expect(meta.error).toBe('Stream span timed out (idle)');
+  });
+});
+
+const promptCacheCheck = vi.hoisted(() => ({
+  begin: vi.fn(),
+  sideRequestAtBegin: [] as boolean[],
+}));
+
+vi.mock('../../telemetry/prompt-cache-break-tracking.js', () => ({
+  beginPromptCacheBreakCheck: (...args: unknown[]) =>
+    promptCacheCheck.begin(...args),
+}));
+
+describe('prompt cache break check', () => {
+  const complete = vi.fn();
+  const cachedUsage = usage(50_000, 20, undefined, 48_000);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockOwnedLlmSpans();
+    complete.mockReset();
+    promptCacheCheck.begin.mockReset();
+    promptCacheCheck.begin.mockImplementation(() => {
+      promptCacheCheck.sideRequestAtBegin.push(isSideRequest());
+      return complete;
+    });
+    promptCacheCheck.sideRequestAtBegin = [];
+  });
+
+  it('keys the check by the session that owns the chat, not the trace context', async () => {
+    vi.mocked(startLLMRequestSpanWithContext).mockImplementation(
+      (model, promptId, options) => {
+        const span = createOwnedLlmSpan(model, promptId, options);
+        return {
+          span: span as never,
+          context: {
+            label: span.__spanName,
+            span,
+            getValue: () => 'trace-session',
+          } as never,
+        };
+      },
+    );
+
+    await collect(
+      await openStream(streams(resp('r1')), 'prompt-1', {
+        request: textRequest('hi'),
+      }),
+    );
+
+    expect(promptCacheCheck.begin.mock.calls[0]?.[0]).toMatchObject({
+      sessionId: 'test-session',
+    });
+  });
+
+  it('starts before the request is sent and finishes with the last usage of the stream', async () => {
+    const response = createResponse(
+      'r1',
+      'test-model',
+      [{ text: 'ok' }],
+      cachedUsage,
+    );
+
+    const stream = runAsSideRequest(() =>
+      openStream(streams(resp('r0'), response), 'prompt-1', {
+        request: textRequest('hi'),
+      }),
+    );
+    expect(promptCacheCheck.sideRequestAtBegin).toEqual([true]);
+    expect(complete).not.toHaveBeenCalled();
+    await collect(await stream);
+
+    const [{ sessionId, promptId, request }] = promptCacheCheck.begin.mock
+      .calls[0] as [
+      {
+        sessionId: string;
+        promptId: string;
+        request: () => { model: string; contents: unknown };
+      },
+    ];
+    expect(sessionId).toEqual(expect.any(String));
+    expect(promptId).toBe('prompt-1');
+    expect(request()).toMatchObject({
+      model: 'test-model',
+      contents: [userText('hi')],
+    });
+    expect(complete).toHaveBeenCalledOnce();
+    expect(complete.mock.calls[0][0]).toBe(cachedUsage);
+  });
+
+  it('does not finish a stream that fails', async () => {
+    const stream = await openStream(
+      failingStream(new Error('boom'), resp('r0')),
+      'prompt-1',
+    );
+
+    await expect(collect(stream)).rejects.toThrow('boom');
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('finishes a non-stream call with its usage', async () => {
+    const response = createResponse(
+      'r1',
+      'test-model',
+      [{ text: 'ok' }],
+      cachedUsage,
+    );
+
+    await runContent(resolving(response), 'prompt-1');
+
+    expect(promptCacheCheck.sideRequestAtBegin).toEqual([false]);
+    expect(complete).toHaveBeenCalledWith(cachedUsage);
+  });
+
+  it('passes the requested Anthropic cache lifetime', async () => {
+    await runContent(resolving(resp('r1')), 'prompt-1', {
+      overrides: { authType: AuthType.USE_ANTHROPIC, cacheRetention: '1h' },
+    });
+
+    expect(promptCacheCheck.begin).toHaveBeenCalledWith(
+      expect.objectContaining({ cacheLifetimeMs: 60 * 60_000 }),
+    );
+  });
+
+  it('keeps the request going when the check throws', async () => {
+    promptCacheCheck.begin.mockImplementation(() => {
+      throw new Error('hash failed');
+    });
+
+    const result = await runContent(resolving(resp('r1')), 'prompt-1');
+
+    expect(result.responseId).toBe('r1');
   });
 });

@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { estimateContentTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { notePromptCacheRewrite } from '@qwen-code/qwen-code-core/telemetry/prompt-cache-break-tracking.js';
 import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import {
   ChatCompressionService,
@@ -644,6 +645,7 @@ export class HostedContextCompression {
             .map((event) => event.payload['messageId'] as string),
         },
       );
+      notePromptCacheRewrite('compaction', config);
       this.options.onCompactionCommitted?.();
     } catch (cause) {
       if (this.options.session.authority.writesStopped) throw cause;

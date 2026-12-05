@@ -233,6 +233,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/daemon-workflow-mode.test.ts',
       './cli/daemon-workflow-background.test.ts',
       './cli/list_directory.test.ts',
+      './cli/prompt-cache-break.test.ts',
       './cli/tool-hook-context.test.ts',
       './cli/tool-hook-updated-input.test.ts',
       './cli/mods-prompt-submit.test.ts',
