@@ -924,6 +924,9 @@ export function upsertSessionPr(
       ...(role ? { role } : {}),
       ...(known?.activity ? { activity: known.activity } : {}),
       ...(known?.issues ? { issues: known.issues } : {}),
+      // A re-bind carries no fetched snapshot, so the drop evidence survives;
+      // only a write that stores `issues` may clear it.
+      ...(known?.issuesDropped && !known.issues ? { issuesDropped: true } : {}),
     };
     if (!isValidSessionPr(entry)) return existing;
     const next = capSessionPrListByAuthority([

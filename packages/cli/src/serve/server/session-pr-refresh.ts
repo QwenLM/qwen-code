@@ -531,6 +531,7 @@ export async function refreshWorkspaceSessionPrStates(
         options.daemonLog,
         sessionId,
         sidecar.droppedSnapshots,
+        `${archiveState}:${sessionId}`,
       );
       const prs = sidecar.prs;
       scanned += 1;
@@ -602,6 +603,12 @@ export async function refreshWorkspaceSessionPrStates(
   let repoKey: string | undefined;
   const isForeign = (url: string): boolean =>
     repoKey !== undefined && pullRequestKey(url)?.repo !== repoKey;
+  // Positive attestation, not the negation of `isForeign`: an all-merged
+  // workspace skips the list query, so `repoKey` stays unknown and `isForeign`
+  // reads every URL as same-repo. Retiring a marked binding needs proof it was
+  // the workspace's own PR that the lookup answered about.
+  const isAttestedSameRepo = (url: string): boolean =>
+    repoKey !== undefined && pullRequestKey(url)?.repo === repoKey;
   const aoneRepo = await resolveAoneWorkspaceRepo(
     runtime.workspaceCwd,
     runtime.env.effectiveEnv,
@@ -817,7 +824,13 @@ export async function refreshWorkspaceSessionPrStates(
       } else if (
         entry.merged &&
         (convergeMerged || isForeign(entry.url)) &&
-        !(entry.issuesDropped && (!lookupAnswered || isForeign(entry.url)))
+        !(
+          entry.issuesDropped &&
+          // Aone has no closing-issues lookup at all; its converge branch
+          // exists to retire merged bindings, so the marker must not veto it.
+          aoneRepo === undefined &&
+          (!lookupAnswered || !isAttestedSameRepo(entry.url))
+        )
       ) {
         // No lookup will ever snapshot this merged binding; an empty
         // snapshot (renders as none) retires it from the sweep. An entry

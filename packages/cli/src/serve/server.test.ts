@@ -115,6 +115,7 @@ import {
   Storage,
   TrustGateError,
   readSessionPrs,
+  toSessionPrInfo,
   updateCronTasks,
   updateSessionPrStates,
   writeSessionPrs,
@@ -29083,6 +29084,10 @@ describe('createServeApp', () => {
       );
       const prevDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
       delete process.env['QWEN_DEBUG_LOG_FILE'];
+      // The documented opt-out yields a stderr-only logger with no log path;
+      // this test reads the file, so it must not inherit that setting.
+      const prevDaemonLogFile = process.env['QWEN_DAEMON_LOG_FILE'];
+      delete process.env['QWEN_DAEMON_LOG_FILE'];
       await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
       await fsp.writeFile(
         sidecarPath,
@@ -29119,12 +29124,9 @@ describe('createServeApp', () => {
       bridge.seedSessionPrs = (id, prs) => {
         recordSeed(id, prs);
         if (id === sessionId && !liveSummary.prs?.length) {
-          // The real bridge normalizes through toSessionPrInfo, which keeps
-          // only the published fields; mirror that so the persisted
-          // `issuesDropped` bookkeeping cannot reach the response here.
-          liveSummary.prs = prs.map(
-            ({ issuesDropped: _bookkeeping, ...published }) => published,
-          );
+          // Use the production projection itself, so this test cannot
+          // manufacture the absence it asserts.
+          liveSummary.prs = prs.map(toSessionPrInfo);
         }
       };
       const app = createServeApp(
@@ -29138,15 +29140,17 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`);
         expect(res.status).toBe(200);
         expect(res.body.prsUnreadable).toBeUndefined();
+        // `toSessionPrInfo` publishes neither createdAt nor the bookkeeping
+        // marker, so the expected body carries only wire fields.
         expect(res.body.prs).toEqual([
           {
             number: 19134,
             url: 'https://github.com/QwenLM/qwen-code/pull/19134',
-            createdAt: '2026-12-03T22:06:28.323Z',
             state: 'open',
             source: 'create',
           },
         ]);
+        expect(JSON.stringify(res.body)).not.toContain('issuesDropped');
         // Repeat the identical status read against the unchanged sidecar:
         // dedupe must keep the daemon log to a single WARN line.
         const second = await request(app)
@@ -29155,8 +29159,8 @@ describe('createServeApp', () => {
         expect(second.status).toBe(200);
         await daemonLog.flush();
         const logPath = daemonLog.getLogPath();
-        expect(logPath).toBeDefined();
-        const logText = await fsp.readFile(logPath!, 'utf-8');
+        expect(logPath.length).toBeGreaterThan(0);
+        const logText = await fsp.readFile(logPath, 'utf-8');
         const matchingLines = logText
           .split('\n')
           .filter((line) =>
@@ -29173,6 +29177,11 @@ describe('createServeApp', () => {
           delete process.env['QWEN_DEBUG_LOG_FILE'];
         } else {
           process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogFile;
+        }
+        if (prevDaemonLogFile === undefined) {
+          delete process.env['QWEN_DAEMON_LOG_FILE'];
+        } else {
+          process.env['QWEN_DAEMON_LOG_FILE'] = prevDaemonLogFile;
         }
         await fsp.rm(sidecarPath, { force: true });
         await fsp.rm(logDir, { recursive: true, force: true });
@@ -29197,6 +29206,8 @@ describe('createServeApp', () => {
       );
       const prevDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
       delete process.env['QWEN_DEBUG_LOG_FILE'];
+      const prevDaemonLogFile = process.env['QWEN_DAEMON_LOG_FILE'];
+      delete process.env['QWEN_DAEMON_LOG_FILE'];
       await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
       const transcriptPath = path.join(
         path.dirname(sidecarPath),
@@ -29257,7 +29268,9 @@ describe('createServeApp', () => {
         ).bindings.find((entry) => entry.sessionId === sessionId);
         expect(row?.prs[0]?.number).toBe(19134);
         await daemonLog.flush();
-        const logText = await fsp.readFile(daemonLog.getLogPath(), 'utf-8');
+        const bindingsLogPath = daemonLog.getLogPath();
+        expect(bindingsLogPath.length).toBeGreaterThan(0);
+        const logText = await fsp.readFile(bindingsLogPath, 'utf-8');
         const matchingLines = logText
           .split('\n')
           .filter((line) =>
@@ -29274,6 +29287,11 @@ describe('createServeApp', () => {
           delete process.env['QWEN_DEBUG_LOG_FILE'];
         } else {
           process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogFile;
+        }
+        if (prevDaemonLogFile === undefined) {
+          delete process.env['QWEN_DAEMON_LOG_FILE'];
+        } else {
+          process.env['QWEN_DAEMON_LOG_FILE'] = prevDaemonLogFile;
         }
         await fsp.rm(sidecarPath, { force: true });
         await fsp.rm(transcriptPath, { force: true });

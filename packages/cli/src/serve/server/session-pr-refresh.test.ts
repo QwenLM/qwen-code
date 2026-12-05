@@ -378,6 +378,39 @@ describe('refreshWorkspaceSessionPrStates', () => {
       };
     }
 
+    it('still retires a marked merged binding: Aone has no closing-issues lookup', async () => {
+      // The marker veto is GitHub-only. On Aone no branch ever fetches an
+      // issue snapshot, so vetoing here would leave the entry inconvergeable
+      // and re-open the per-tick origin resolution this branch prevents.
+      await seedSession(SESSION_A);
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(prPath), { recursive: true });
+      await fsp.writeFile(
+        prPath,
+        JSON.stringify({
+          prs: [
+            {
+              number: 26430560,
+              url: AONE_URL,
+              createdAt: '2026-08-20T00:00:00.000Z',
+              state: 'merged',
+              issues: [19110],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+
+      await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        aoneBackend: fakeAoneBackend(),
+      });
+
+      expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+    });
+
     it('refreshes a binding state through mr view', async () => {
       await seedSession(SESSION_A);
       const prPath = sessionService.getPrSessionPathForArchiveState(
@@ -1548,6 +1581,133 @@ describe('refreshWorkspaceSessionPrStates', () => {
     const mergedHealed = healed.prs.find((p) => p.number === 44);
     expect(mergedHealed?.issues).toEqual([closingIssue(19110)]);
     expect(mergedHealed?.issuesDropped).toBeUndefined();
+  });
+
+  it('never retires a marked foreign merged binding when no list query resolved the workspace repo', async () => {
+    // All-merged workspace: `pendingNumbers` carries no open binding, so the
+    // list query is skipped and `repoKey` stays unknown. `isForeign` then
+    // reads every URL as same-repo, and an authoritative answer about the
+    // workspace's own PRs must not be taken as an answer about this one.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from({ length: 11 }, (_, index) =>
+      closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('keeps one warning per sidecar when a session has a clean archived half', async () => {
+    // The sweep reads both halves of a session. Keying the dedupe on the
+    // session alone lets the clean half re-arm the corrupt half every sweep.
+    await seedSession(SESSION_A);
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    await fsp.mkdir(path.dirname(activePath), { recursive: true });
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(
+      archivedPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 45,
+            url: 'https://github.com/o/r/pull/45',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const archivedTranscript = archivedPath.replace(/\.pr\.json$/, '.jsonl');
+    await fsp.copyFile(
+      activePath.replace(/\.pr\.json$/, '.jsonl'),
+      archivedTranscript,
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open'), pr(45, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, []],
+        [45, []],
+      ]),
+    );
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // Re-corrupt the active half so a second sweep reads it malformed again.
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
   });
 
   it('applies fetched issues to bindings spelled with non-canonical urls', async () => {
@@ -4784,6 +4944,51 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     // The untrusted workspace's sidecar must never be read or rewritten.
     expect((await readSessionPrs(untrustedPrPath))?.[0]?.state).toBe('open');
+
+    handle?.dispose();
+  });
+
+  it('hands its daemonLog to the sweep so dropped snapshots are reported', async () => {
+    // Pins the timer→sweep forward itself. The sweep's own suite passes a
+    // logger directly, and the serve-entry assertion inspects a stubbed timer,
+    // so neither covers this hop.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A);
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const daemonLog = { warn: vi.fn() };
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      daemonLog: daemonLog as never,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => {
+      expect(daemonLog.warn).toHaveBeenCalledWith(
+        'session PR sidecar dropped malformed derived snapshot',
+        { sessionId: SESSION_A, dropped: '#42 (issues)' },
+      );
+    });
 
     handle?.dispose();
   });

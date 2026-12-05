@@ -93,10 +93,16 @@ export function warnDroppedSessionPrSnapshots(
   daemonLog: DaemonLogger | undefined,
   sessionId: string,
   droppedSnapshots: readonly DroppedSessionPrSnapshot[] | undefined,
+  /**
+   * Dedupe identity of the file that was read. A session owns two sidecars
+   * (active and archived) and the sweep reads both, so keying on the session
+   * alone lets a clean half re-arm the corrupt half every sweep.
+   */
+  dedupeKey: string = sessionId,
 ): void {
   if (!daemonLog) return;
   if (!droppedSnapshots?.length) {
-    warnedDroppedByLogger.get(daemonLog)?.delete(sessionId);
+    warnedDroppedByLogger.get(daemonLog)?.delete(dedupeKey);
     return;
   }
   const dropped = formatDroppedSessionPrSnapshots(droppedSnapshots);
@@ -105,12 +111,12 @@ export function warnDroppedSessionPrSnapshots(
     seen = new Map<string, string>();
     warnedDroppedByLogger.set(daemonLog, seen);
   }
-  if (seen.get(sessionId) === dropped) return;
-  if (seen.size >= MAX_WARNED_DROPPED_SESSIONS && !seen.has(sessionId)) {
+  if (seen.get(dedupeKey) === dropped) return;
+  if (seen.size >= MAX_WARNED_DROPPED_SESSIONS && !seen.has(dedupeKey)) {
     const oldest = seen.keys().next().value;
     if (oldest !== undefined) seen.delete(oldest);
   }
-  seen.set(sessionId, dropped);
+  seen.set(dedupeKey, dropped);
   daemonLog.warn('session PR sidecar dropped malformed derived snapshot', {
     sessionId,
     dropped,

@@ -106,6 +106,15 @@ describe('toSessionPrInfo', () => {
       url: 'https://github.com/o/r/pull/7',
     });
   });
+
+  it('never publishes the dropped-issues bookkeeping marker', () => {
+    // Every published surface funnels through this projection, so a spread
+    // here (or a passthrough of the marker) would leak sidecar internals.
+    expect(toSessionPrInfo({ ...base, issuesDropped: true })).toEqual({
+      number: 7,
+      url: 'https://github.com/o/r/pull/7',
+    });
+  });
 });
 
 type StateUpdate =
@@ -1775,6 +1784,29 @@ describe('issue snapshot', () => {
     const afterUpsert = JSON.parse(await readRaw()) as { prs: SessionPr[] };
     expect(afterUpsert.prs.map((pr) => pr.number)).toEqual([100, 101]);
     expect(afterUpsert.prs[0]?.issues).toBeUndefined();
+  });
+
+  it('keeps the dropped-issues marker across a same-PR re-bind', async () => {
+    // A re-bind carries no fetched snapshot, so it must not erase the evidence
+    // that `issues` is unknown rather than never fetched. The metadata PATCH
+    // routes reach this path for a role edit or a state repair.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(100), state: 'open', issuesDropped: true }],
+      }),
+    );
+
+    await upsertSessionPr(filePath, {
+      number: 100,
+      url: entry(100).url,
+      state: 'merged',
+    });
+
+    const after = JSON.parse(await readRaw()) as { prs: SessionPr[] };
+    expect(after.prs[0]?.state).toBe('merged');
+    expect(after.prs[0]?.issues).toBeUndefined();
+    expect(after.prs[0]?.issuesDropped).toBe(true);
   });
 
   it('still rejects malformed issue updates at the write boundary', async () => {
