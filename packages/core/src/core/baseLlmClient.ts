@@ -275,7 +275,7 @@ function budgetOutputTokensForWindow(
   // it applied before side queries were budgeted. Two wires apply none at all —
   // Gemini/Vertex (`llm-content-generator.ts`) and OpenAI Responses
   // (`responses-pipeline.ts`) — so always emitting one would cap them at
-  // `defaultOutputCeiling` (8 192 for `gemini-2.5-pro`, via the
+  // `defaultOutputCeiling` (8 192 for `gemini-2.0-flash`, via the
   // `[/^gemini-/, LIMITS['8k']]` row) and silently truncate side-query output
   // that used to be uncapped.
   //

@@ -1787,20 +1787,31 @@ describe('BaseLlmClient', () => {
       expect(sentBudget()).toBeUndefined();
     });
 
-    it('does not cap a Gemini side query at the stale 8k output row', async () => {
+    it('does not cap a Gemini side query at the 8k fallback output row', async () => {
       // The Gemini/Vertex wire (`llm-content-generator.ts`) and the OpenAI
       // Responses wire (`responses-pipeline.ts`) never consulted
       // `defaultOutputCeiling`, so they sent no output limit at all. Emitting
-      // one unconditionally would cap every `gemini-2.5-*` side query at 8_192
-      // (`OUTPUT_PATTERNS`'s `[/^gemini-/, LIMITS['8k']]` row) against a
-      // 65_536 backend default — `/summary`, web-fetch extraction and the
-      // vision bridge truncated with no `finishReason` to reveal it.
-      useWindow('gemini-2.5-pro', 1_000_000);
+      // one unconditionally would cap every side query on a model that falls
+      // to `OUTPUT_PATTERNS`'s `[/^gemini-/, LIMITS['8k']]` row at 8_192, even
+      // where the backend allows more — `/summary`, web-fetch extraction and
+      // the vision bridge truncated with no `finishReason` to reveal it.
+      useWindow('gemini-2.0-flash', 1_000_000);
 
-      await askText('gemini-2.5-pro', 100);
+      await askText('gemini-2.0-flash', 100);
 
       expect(sentBudget()).not.toBe(8_192);
       expect(sentBudget()).toBeUndefined();
+    });
+
+    it('trims a Gemini 2.5 side query to the room left in a smaller window', async () => {
+      // Gemini 2.5's 64_000 ceiling exceeds the room a 100_000-token prompt
+      // leaves in a 128_000 window, so the window binds and the budget is
+      // emitted, where the old 8_192 ceiling never reached it.
+      useWindow('gemini-2.5-pro', 128_000);
+
+      await askText('gemini-2.5-pro', 100_000);
+
+      expect(sentBudget()).toBe(28_000);
     });
 
     it('never requests a ceiling >= the window, even for a small prompt', async () => {

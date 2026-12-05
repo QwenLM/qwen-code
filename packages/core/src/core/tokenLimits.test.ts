@@ -513,6 +513,44 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gemini-3-flash-preview', 'output')).toBe(65536);
     });
 
+    it('should return 64K output for Gemini 2.5', () => {
+      expect(tokenLimit('gemini-2.5-pro', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2.5-flash', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2.5-flash-lite', 'output')).toBe(65536);
+      expect(tokenLimit('models/gemini-2.5-pro', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2-5-pro', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2.5-flash-lite-preview-06-17', 'output')).toBe(
+        65536,
+      );
+      expect(tokenLimit('gemini-flash-latest', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-flash-lite-latest', 'output')).toBe(65536);
+      expect(defaultOutputCeiling('gemini-2.5-pro')).toBe(64000);
+    });
+
+    it('should keep the non-text Gemini 2.5 variants on the 8K fallback', () => {
+      expect(tokenLimit('gemini-2.5-flash-image', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-image-preview', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-preview-tts', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-pro-preview-tts', 'output')).toBe(8192);
+      expect(
+        tokenLimit('gemini-2.5-flash-native-audio-preview-09-2025', 'output'),
+      ).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-live-preview', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-lite-tts', 'output')).toBe(8192);
+      expect(
+        tokenLimit(
+          'gemini-2.5-flash-exp-native-audio-thinking-dialog',
+          'output',
+        ),
+      ).toBe(8192);
+    });
+
+    it('should keep Gemini 2.5 Computer Use at its 64,000 output limit', () => {
+      expect(
+        tokenLimit('gemini-2.5-computer-use-preview-10-2025', 'output'),
+      ).toBe(64000);
+    });
+
     it('should return correct output limits for Claude Opus 4.6 through 4.8', () => {
       expect(tokenLimit('claude-opus-4-6', 'output')).toBe(128_000);
       expect(tokenLimit('claude-opus-4-7', 'output')).toBe(128_000);
@@ -552,7 +590,8 @@ describe('tokenLimit with output type', () => {
     });
 
     it('should return fallback output limits for legacy Gemini', () => {
-      expect(tokenLimit('gemini-2.5-pro', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.0-flash', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-1.5-pro', 'output')).toBe(8192);
     });
 
     it('should return fallback output limits for legacy Claude', () => {
