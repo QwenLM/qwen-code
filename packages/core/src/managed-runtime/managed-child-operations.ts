@@ -167,6 +167,8 @@ export function admitsPublicChildMcpTool(
       (rule) =>
         rule === name ||
         rule === server ||
+        rule === 'mcp__*' ||
+        rule === 'mcp__*__*' ||
         (rule.endsWith('*') && name.startsWith(rule.slice(0, -1))),
     );
   return (

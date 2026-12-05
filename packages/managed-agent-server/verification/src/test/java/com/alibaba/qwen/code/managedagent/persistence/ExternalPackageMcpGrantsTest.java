@@ -169,6 +169,12 @@ class ExternalPackageMcpGrantsTest {
     }
 
     @Test
+    void denyAllMcpSpellingsRefuseEveryGrant() {
+        expectRefused(OPERATIONS, Set.of("mcp__*__*"));
+        expectRefused(OPERATIONS, Set.of("mcp__*"));
+    }
+
+    @Test
     void eachGrantMustCarryTheCommittedReferenceEvenWhenItsConfigurationWasAlreadyRead() {
         var forged = grant("list");
         forged.withObject("/catalogRef").put("digest", "e".repeat(64));

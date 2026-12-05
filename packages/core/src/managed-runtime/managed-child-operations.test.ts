@@ -1037,5 +1037,25 @@ describe('managed workflow child operations (#13803)', () => {
         ),
       ).toBe(false);
     });
+
+    it('denies every MCP tool for the mcp__* and mcp__*__* spellings', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          ['mcp__*__*'],
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__*'],
+          'review',
+        ),
+      ).toBe(false);
+    });
   });
 });

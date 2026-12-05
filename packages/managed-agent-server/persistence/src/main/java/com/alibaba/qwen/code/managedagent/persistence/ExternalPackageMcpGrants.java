@@ -111,6 +111,7 @@ final class ExternalPackageMcpGrants {
         String selector = prefix + "__" + operation;
         for (String rule : denied) {
             if (rule.equals(selector) || rule.equals(prefix)
+                    || rule.equals("mcp__*") || rule.equals("mcp__*__*")
                     || (rule.endsWith("*") && selector.startsWith(rule.substring(0, rule.length() - 1)))) {
                 return true;
             }
