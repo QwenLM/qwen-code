@@ -439,6 +439,13 @@ final class AgentEventJournal {
         return count != null && count > 0;
     }
 
+    Long findSourceEventTime(String tenantId, String sessionId, String sourceKey) {
+        return jdbc.queryForObject("SELECT MAX(gmt_create) FROM ma_public_event"
+                        + " WHERE stream_kind = 'SESSION' AND stream_id = ''"
+                        + " AND tenant_id = ? AND session_id = ? AND source_key = ?",
+                Long.class, tenantId, sessionId, sourceKey);
+    }
+
     // The suffix of a Harness source key is the journal event sequence.
     static long harnessSourceId(String sourceKey) {
         try {

@@ -502,6 +502,7 @@ export type HostedRefusalReason =
   | 'takeover_failed'
   | 'takeover_unrecovered'
   | 'takeover_unsupported'
+  | 'tenant_guard_contended'
   | 'turn_blocked'
   | 'turn_unsettled'
   | 'undo_unsettled'

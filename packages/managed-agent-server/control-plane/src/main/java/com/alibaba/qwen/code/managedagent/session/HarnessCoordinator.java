@@ -511,6 +511,8 @@ public class HarnessCoordinator {
      */
     private Attachment attach(SessionRecord session, TurnRecord claimed,
             boolean recoveringCancellation, AtomicBoolean leaseLost) {
+        int readinessRetries = 0;
+        long readinessDeadline = 0;
         while (true) {
             try {
                 if (session.harnessBootId() == null) {
@@ -538,6 +540,63 @@ public class HarnessCoordinator {
                         || !claimed.status().equals(current.status())) {
                     return null;
                 }
+            } catch (HarnessSessionRefusedFailure | HarnessHttpFailure refusal) {
+                // Preserve ordinary retries, including on a mixed fleet. Only a
+                // known readiness refusal on the prepared, unsubmitted load may
+                // outlast them, measured from this Turn's first durable READY.
+                if (session.workspace() == null || recoveringCancellation || claimed.submissionAttempted()
+                        || claimed.harnessEventEpoch() != null || !isLoadReadinessRefusal(refusal)
+                        || claimed.consecutiveFailures() - claimed.budgetExemptFailures() < maxPreAdmissionRetries
+                        || !runtimeWarmer.isEnabled()) {
+                    throw refusal;
+                }
+                if (readinessRetries == 0) {
+                    Long readyAt = store.findSourceEventTime(claimed.tenantId(), claimed.sessionId(),
+                            "runtime:ready:" + claimed.turnId());
+                    long remainingMillis = readyAt == null ? 0
+                            : preparationTimeout.toMillis() - Math.max(0L, clock.millis() - readyAt);
+                    readinessDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, remainingMillis));
+                }
+                if (!waitForPreparedLoad(claimed, leaseLost, refusal, readinessDeadline,
+                        claimed.retryCount() + readinessRetries++)) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    private static boolean isLoadReadinessRefusal(RuntimeException error) {
+        if (error instanceof HarnessSessionRefusedFailure refusal) {
+            return refusal.getStatusCode() == 503 && ("workspace_runtime_unavailable".equals(refusal.getCode())
+                    || ("managed_session_open_failed".equals(refusal.getCode())
+                            && "tenant_guard_contended".equals(refusal.getReason())));
+        }
+        return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
+                && "workspace_unavailable".equals(http.getErrorCode());
+    }
+
+    private boolean waitForPreparedLoad(TurnRecord turn, AtomicBoolean leaseLost,
+            RuntimeException refusal, long deadline, int attempt) {
+        long retryAt = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(retryDelay(retryInitialDelay, retryMaxDelay, attempt));
+        while (true) {
+            if (leaseLost.get() || !preparationTurnActive(turn)) {
+                return false;
+            }
+            long now = System.nanoTime();
+            long remaining = deadline - now;
+            if (remaining <= 0) {
+                throw refusal;
+            }
+            long delay = retryAt - now;
+            if (delay <= 0) {
+                return true;
+            }
+            try {
+                TimeUnit.NANOSECONDS.sleep(Math.min(TimeUnit.SECONDS.toNanos(1), Math.min(delay, remaining)));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
             }
         }
     }
@@ -1254,18 +1313,7 @@ public class HarnessCoordinator {
         try {
             while (true) {
                 requireLease(leaseLost);
-                TurnRecord current = store.findTurn(turn.tenantId(),
-                        turn.sessionId(), turn.turnId()).orElse(null);
-                if (current == null || !owner.equals(current.dispatchOwner())
-                        || current.dispatchLeaseUntil() == null
-                        || current.dispatchLeaseUntil() < store.databaseNow()
-                        || !Set.of("ACCEPTED", "RUNNING", "CANCELLING")
-                                .contains(current.status())) {
-                    return false;
-                }
-                if ("CANCELLING".equals(current.status())) {
-                    store.cancelBeforeAdmission(turn.tenantId(),
-                            turn.sessionId(), turn.turnId(), owner);
+                if (!preparationTurnActive(turn)) {
                     return false;
                 }
                 if (ready) {
@@ -1275,7 +1323,7 @@ public class HarnessCoordinator {
                         : harness.unclaimedDemandAgeMillis(
                                 session.tenantId(), session.sessionId());
                 long claimLeft = demandAge == null ? Long.MAX_VALUE
-                        : claimWaitLeft(current, demandAge);
+                        : claimWaitLeft(turn, demandAge);
                 if (claimLeft <= 0) {
                     throw new HarnessClaimWait(demandAge);
                 }
@@ -1353,6 +1401,19 @@ public class HarnessCoordinator {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Managed Runtime preparation was interrupted", error);
         }
+    }
+
+    private boolean preparationTurnActive(TurnRecord turn) {
+        TurnRecord current = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId()).orElse(null);
+        if (current == null || !owner.equals(current.dispatchOwner()) || current.dispatchLeaseUntil() == null
+                || current.dispatchLeaseUntil() < store.databaseNow()) {
+            return false;
+        }
+        if ("CANCELLING".equals(current.status())) {
+            store.cancelBeforeAdmission(turn.tenantId(), turn.sessionId(), turn.turnId(), owner);
+            return false;
+        }
+        return "ACCEPTED".equals(current.status()) || "RUNNING".equals(current.status());
     }
 
     long placementDrainRetryDelayNanos(int retryCount) {
