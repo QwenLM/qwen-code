@@ -638,6 +638,15 @@ public class HarnessPoolConnector implements HarnessConnector {
         waits.answered(tenant, requestId);
     }
 
+    @Override
+    public void observeTerminal(String tenant, String session, String boot, String prompt) {
+        channels.forEach((owner, channel) -> {
+            if (owner.bootId().equals(boot)) {
+                channel.connector().observeTerminal(tenant, session, boot, prompt);
+            }
+        });
+    }
+
     private static ManagedAgentException unavailable() {
         return new ManagedAgentException(503, "harness_pool_unavailable", "No compatible Harness owner is available");
     }
@@ -869,6 +878,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsMcpTrust() {
         return feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
     }
 
     @Override
