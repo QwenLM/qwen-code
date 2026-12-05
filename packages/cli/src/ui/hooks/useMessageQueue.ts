@@ -26,6 +26,7 @@ export interface QueuedGoalTurn extends GoalContinuationTurn {
 export interface QueuedUserSubmission {
   kind: 'user';
   modelText: string;
+  goalSteeringMessage?: QueuedMessage;
   submittedPrompt?: string;
   /** Editable user text; merged pastes can rename its placeholder IDs while
    * submittedPrompt retains the original Hook declaration. */
@@ -159,6 +160,13 @@ export interface QueuedMessage {
 }
 
 export const GOAL_COMMAND_RE = /^\/goal(?:\s|$)/;
+
+function findGoalSteeringMessage(messages: readonly QueuedMessage[]) {
+  return messages.find(
+    ({ text, deferUntilIdle, peer, shellMode }) =>
+      !deferUntilIdle && !peer && !shellMode && !isSlashCommand(text),
+  );
+}
 
 function aggregateUserMessages(
   messages: readonly QueuedMessage[],
@@ -300,13 +308,19 @@ export function useMessageQueue(): UseMessageQueueReturn {
     [],
   );
 
-  const peekNextUserBatchKey = useCallback(
-    (goalTurnActive = false) =>
-      goalTurnActive
-        ? undefined
-        : queueRef.current.find(({ text }) => !isSlashCommand(text))?.key,
-    [],
-  );
+  const peekNextUserBatchKey = useCallback((goalTurnActive = false) => {
+    const messages = queueRef.current;
+    if (!goalTurnActive) {
+      return messages.find(({ text }) => !isSlashCommand(text))?.key;
+    }
+    if (
+      goalQueueRef.current[0]?.windDown ||
+      messages.some(({ text }) => GOAL_COMMAND_RE.test(text))
+    ) {
+      return undefined;
+    }
+    return findGoalSteeringMessage(messages)?.key;
+  }, []);
   const hasQueuedUserMessages = useCallback(
     () => queueRef.current.length > 0,
     [],
@@ -365,10 +379,20 @@ export function useMessageQueue(): UseMessageQueueReturn {
           setQueuedMessages(queueRef.current);
           return aggregateUserMessages([goalCommand]);
         }
-        if (goalControlMode === 'priority') {
-          return claimGoalTurn() ?? null;
-        }
         if (goalControlMode === 'only') return null;
+        if (goalQueueRef.current[0]?.windDown) return claimGoalTurn() ?? null;
+
+        const goalSteeringMessage = findGoalSteeringMessage(queueRef.current);
+        if (!goalSteeringMessage) return claimGoalTurn() ?? null;
+
+        queueRef.current = queueRef.current.filter(
+          (message) => message !== goalSteeringMessage,
+        );
+        setQueuedMessages(queueRef.current);
+        return {
+          ...aggregateUserMessages([goalSteeringMessage]),
+          goalSteeringMessage,
+        };
       }
 
       const head = queueRef.current[0];
