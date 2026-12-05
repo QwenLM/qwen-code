@@ -479,6 +479,18 @@ export function sendGitError(
     res.status(400).json({ error: 'nothing_to_commit', message });
     return;
   }
+  // A selection that went stale between the dialog's refresh and the commit
+  // is a benign race, not a server fault: core raises it as a plain Error
+  // ("cannot commit: …") for the empty selection and for path states that
+  // stopped describing the selection.
+  if (/^cannot commit: /i.test(message)) {
+    res.status(400).json({ error: 'nothing_to_commit', message });
+    return;
+  }
+  // A selection that went stale between the dialog's refresh and the commit
+  // is a benign race, not a server fault: core raises it as a plain Error
+  // ("cannot commit: …") for the empty selection and for path states that
+  // stopped describing the selection.
   if (/detached HEAD/i.test(message)) {
     res.status(409).json({ error: 'detached_head', message });
     return;
@@ -762,8 +774,62 @@ async function handleCommit(
     return;
   }
   const all = body['all'] === true;
+  const rawPaths = body['paths'];
+  if (rawPaths !== undefined) {
+    if (
+      !Array.isArray(rawPaths) ||
+      rawPaths.length === 0 ||
+      rawPaths.some((p) => typeof p !== 'string' || !p)
+    ) {
+      res.status(400).json({
+        error: 'invalid_paths',
+        message: 'paths must be a non-empty array of strings',
+      });
+      return;
+    }
+    if (all) {
+      res.status(400).json({
+        error: 'paths_conflict_with_all',
+        message: 'paths and all are mutually exclusive',
+      });
+      return;
+    }
+  }
+  const paths = rawPaths as string[] | undefined;
+  const deletedPaths = body['deletedPaths'];
+  const recreatedPaths = body['recreatedPaths'];
+  const isSelectedPathList = (value: unknown): value is string[] =>
+    Array.isArray(value) &&
+    value.every((file) => typeof file === 'string' && paths?.includes(file));
+  if (
+    (deletedPaths !== undefined && !isSelectedPathList(deletedPaths)) ||
+    (recreatedPaths !== undefined && !isSelectedPathList(recreatedPaths))
+  ) {
+    res.status(400).json({
+      error: 'invalid_path_states',
+      message:
+        'deletedPaths and recreatedPaths must contain only selected paths',
+    });
+    return;
+  }
+  if (
+    Array.isArray(deletedPaths) &&
+    Array.isArray(recreatedPaths) &&
+    deletedPaths.some((file) => recreatedPaths.includes(file))
+  ) {
+    res.status(400).json({
+      error: 'invalid_path_states',
+      message: 'deletedPaths and recreatedPaths must not name the same path',
+    });
+    return;
+  }
   try {
-    const result = await gitCommit(cwd, message.trim(), { all }, env);
+    const result = await gitCommit(
+      cwd,
+      message.trim(),
+      { all, paths, deletedPaths, recreatedPaths },
+      env,
+    );
     res.status(200).json(result);
   } catch (err) {
     sendGitError(res, err, route, sendBridgeError, cwd);
