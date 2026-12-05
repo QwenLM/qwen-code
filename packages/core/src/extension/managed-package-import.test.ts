@@ -565,3 +565,39 @@ it('redacts literal env/header values when inspecting an existing archive', asyn
   });
   expect(JSON.stringify(inspection)).not.toContain('fixture-private-token');
 });
+
+it('emits subagentApprovalModes from prepareManagedPackageImport when agents declare approvalMode', async () => {
+  const root = path.join(temporary, 'subagent-mode');
+  await fs.mkdir(path.join(root, 'agents'), { recursive: true });
+  await fs.writeFile(
+    path.join(root, 'qwen-extension.json'),
+    JSON.stringify({ name: 'subagent-mode', version: '1.0.0' }),
+  );
+  await fs.writeFile(
+    path.join(root, 'agents', 'reviewer.md'),
+    [
+      '---',
+      'name: reviewer',
+      'description: Review code',
+      'approvalMode: auto-edit',
+      '---',
+      'Review code.',
+    ].join('\n'),
+  );
+  const archive = path.join(temporary, 'subagent-mode.tar.gz');
+  await tar.c({ gzip: true, cwd: root, file: archive }, [
+    'qwen-extension.json',
+    'agents/reviewer.md',
+  ]);
+  const source = await input(await fs.readFile(archive), 'extension');
+  const destination = path.join(temporary, 'subagent-mode-out');
+  await fs.mkdir(destination);
+  const prepared = await prepareManagedPackageImport(
+    source.file,
+    source.metadata,
+    { destination },
+  );
+  expect(prepared.subagentApprovalModes).toEqual({
+    'subagent-mode:reviewer': 'auto-edit',
+  });
+});

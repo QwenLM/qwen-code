@@ -440,10 +440,9 @@ import {
 } from './components/autofixPr/AutofixPrContext';
 import {
   autofixPrWatchesKey,
-  useAutofixPrWatches,
+  useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
-  indexAutofixPrWatches,
   nonEmptyCwd,
   watchOfTask,
   type IndexedAutofixPrWatch,
@@ -5180,6 +5179,9 @@ export function App({
   // The daemon lists the `/autofix-pr` watches of its workspaces' clones.
   const prWatchesAvailable =
     workspace.capabilities?.features?.includes('autofix_pr_watches') === true;
+  const prWatchesBatchAvailable =
+    workspace.capabilities?.features?.includes('autofix_pr_watches_batch') ===
+    true;
   const workspaceArtifactLibraryAvailable =
     workspace.capabilities?.features?.includes(
       WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
@@ -21300,36 +21302,21 @@ export function App({
     }
     return autofixPrWorkspaces.filter((ws) => ws.primary);
   }, [autofixPrWorkspaces, lockedWorkspaceCapability]);
-  const autofixPrWatchWorkspaceIds = useMemo(
-    () =>
-      autofixPrOperableWorkspaces.length > 0
-        ? autofixPrOperableWorkspaces.map((ws) =>
-            ws.primary ? undefined : ws.id,
-          )
-        : [undefined],
-    [autofixPrOperableWorkspaces],
-  );
   const autofixPrEnabled =
     prWatchesAvailable && projectFeaturesAvailable && !managedMode;
-  const sharedAutofixPrWatches = useAutofixPrWatches(
+  const {
+    workspaceIds: autofixPrWatchWorkspaceIds,
+    watches: sharedAutofixPrWatches,
+    watchIndex: autofixPrWatchIndex,
+  } = useSharedAutofixPrWatches(
     autofixPrEnabled,
-    autofixPrWatchWorkspaceIds,
-  );
-  const autofixPrWatchIndex = useMemo(() => {
-    const cwdByKey = new Map<string, string>();
-    autofixPrWatchWorkspaceIds.forEach((id, index) => {
-      const cwd =
-        autofixPrOperableWorkspaces[index]?.cwd ??
-        (id === undefined ? workspace.capabilities?.workspaceCwd : undefined);
-      if (cwd) cwdByKey.set(autofixPrWatchesKey(id), cwd);
-    });
-    return indexAutofixPrWatches(sharedAutofixPrWatches.lists, cwdByKey);
-  }, [
     autofixPrOperableWorkspaces,
-    autofixPrWatchWorkspaceIds,
-    sharedAutofixPrWatches.lists,
     workspace.capabilities?.workspaceCwd,
-  ]);
+    {
+      activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
+      batchAvailable: prWatchesBatchAvailable,
+    },
+  );
   const resolveAutofixWorkspaceCwd = useCallback(
     (requestedCwd?: string): string | undefined => {
       const normalized = nonEmptyCwd(requestedCwd);
