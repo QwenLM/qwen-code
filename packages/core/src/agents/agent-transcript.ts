@@ -606,6 +606,18 @@ function openHardenedTranscriptSync(
   );
 }
 
+/**
+ * Best-effort removal of a stale `.stream` sidecar left by a previous run.
+ *
+ * The lstat → unlink window is safe here: `unlink` never dereferences the
+ * final symlink component — it removes the directory entry itself — so a path
+ * swapped for a symlink after the check is unlinked, not followed (unlike the
+ * open/rename paths, which need the no-follow + identity checks). The lstat
+ * guards merely refuse non-regular, hard-linked, foreign-owned, or
+ * inode-unverifiable entries before a removal whose failure only disables
+ * streaming; the sidecar lives in the agent's private transcript directory,
+ * so no same-privilege escape is possible.
+ */
 function removeSafeStaleStreamFile(streamPath: string): boolean {
   try {
     const stats = fs.lstatSync(streamPath, { bigint: true });
