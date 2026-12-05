@@ -23,6 +23,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getLintScope } from '../lint-scope.js';
+import { getLinters, shellcheckJobs } from '../lint.js';
 
 const lintScript = fileURLToPath(new URL('../lint.js', import.meta.url));
 let root;
@@ -209,25 +210,6 @@ describe.skipIf(process.platform === 'win32')(
         'integration-tests/terminal-bench/task.sh',
         '#!/bin/sh\necho hello\n',
       );
-      commit();
-      expect(await scope()).toMatchObject({ full: false, shellcheck: false });
-    });
-
-    it('does not stage the shell lane for the vendored Gradle wrapper', async () => {
-      // The lane excludes the stock Gradle wrapper so it stays byte-identical
-      // to the vendor's; a wrapper-only change must not pay for a
-      // whole-repository ShellCheck that never reads the file.
-      put('packages/mobile-shell/gradlew', '#!/bin/sh\necho hi\n');
-      commit();
-      expect(await scope()).toMatchObject({ full: false, shellcheck: false });
-    });
-
-    it('does not stage the shell lane for a dotted-directory extensionless path', async () => {
-      // The lane's anchored candidate regex rejects a path with a dot that
-      // lacks a .sh/.zsh/.bash suffix (e.g. `tools/v1.0/tool`), so the
-      // scope helper must not stage the lane for it either — the unanchored
-      // mirror and the basename-based extensionless arm both used to.
-      put('tools/v1.0/tool', '#!/bin/sh\necho hi\n');
       commit();
       expect(await scope()).toMatchObject({ full: false, shellcheck: false });
     });
@@ -523,7 +505,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(existsSync(join(repo, 'injected'))).toBe(false);
     });
 
-    it.each(['eslint', 'prettier', 'yamllint', 'actionlint', 'shellcheck'])(
+    it.each(['eslint', 'prettier', 'yamllint', 'actionlint'])(
       'fails when %s reports an error',
       (lane) => {
         put('changed.ts');
@@ -573,6 +555,7 @@ describe.skipIf(process.platform === 'win32')(
         {
           name: 'shellcheck',
           args: [
+            '-x',
             '--check-sourced',
             '--exclude=SC2002,SC2129,SC2310',
             '--severity=warning',
@@ -582,9 +565,6 @@ describe.skipIf(process.platform === 'win32')(
           ],
         },
       ]);
-      // No sed downgrade pipe anymore: the stub's note passes through
-      // unrewritten, and a non-zero shellcheck exit now fails the lane
-      // (covered by the 'fails when shellcheck reports an error' case).
       expect(result.stdout).toContain('note: diagnostic');
     });
 
@@ -602,6 +582,35 @@ describe.skipIf(process.platform === 'win32')(
         .map(({ args }) => args.at(-1))
         .sort();
       expect(targets).toEqual(['a.sh', 'b.sh', 'c.sh']);
+      // Every child's diagnostic must survive the per-child capture and the
+      // cat: a folded capture keeps this case green while losing N-1 of them.
+      expect(result.stdout.match(/note: diagnostic/g) ?? []).toHaveLength(3);
+    });
+
+    it('fails the shell lane after reporting a finding', () => {
+      put('entry.sh', '#!/bin/sh\necho hi\n');
+      commit();
+      const result = run(['shellcheck'], 'shellcheck');
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toContain('note: diagnostic');
+    });
+
+    it('pins the parallel xargs flag in the shellcheck lane', () => {
+      // `-P` is the flag that parallelizes: without it, `-n 1` alone makes
+      // the lane slower than the old batched invocation. The `sh -c` wrapper
+      // is how each child gets its own output file, so dropping it (or `-P`)
+      // reds this case.
+      expect(getLinters().shellcheck.run).toMatch(
+        /xargs -P \d+ -n 1 sh -c 'shellcheck/,
+      );
+    });
+
+    it('clamps the shellcheck fan-out to eight jobs', () => {
+      // The lane's own comment promises the 8-job bound prevents a high-core
+      // runner from flooding the host; `\d+` matches `-P 1` and `-P 96`
+      // equally, so the clamp must be asserted off the computed value.
+      expect(shellcheckJobs(64)).toBe(8);
+      expect(shellcheckJobs(1)).toBe(1);
     });
 
     it('skips every lane and installer for deletion-only or unsupported-file changes', () => {

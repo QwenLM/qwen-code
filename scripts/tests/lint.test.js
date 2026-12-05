@@ -451,8 +451,7 @@ describe('linter directories', () => {
 // "fatal: detected dubious ownership", so the git-sourced file list reached
 // the lanes empty — yamllint failed on a zero-file invocation whose only
 // output was its own usage screen, and shellcheck PASSED having linted
-// nothing (its pipeline then ended in sed, which swallowed every upstream
-// status; the pipe has since been removed so findings fail the lane).
+// nothing (its pipeline ends in sed, which swallows every upstream status).
 // Both lanes now stage the list first and refuse to run on an empty one, so
 // the lane fails on git's own error instead of a misleading usage screen or
 // a false green. `xargs -r` alone would only convert the loud failure into
@@ -647,9 +646,7 @@ describe('git-sourced lint lanes', () => {
 
   it('shellcheck refuses to pass when no shell scripts are detected', async (ctx) => {
     const linters = await getLintersOrSkip(ctx);
-    // The candidate regex only admits extensionless or .sh/.zsh/.bash paths,
-    // so reaching the file(1) guard needs a candidate whose contents are not
-    // a script — a README.md is filtered out by the regex one stage earlier.
+    // Reach the file(1) guard; the empty-candidates case covers regex rejection.
     const { root, repo, bin } = setup({ 'tool.sh': 'plain text\n' });
     try {
       const shellcheckLog = path.join(root, 'shellcheck.log');
@@ -669,6 +666,30 @@ describe('git-sourced lint lanes', () => {
     }
   });
 
+  it('shellcheck refuses to pass when the per-child capture directory cannot be created', async (ctx) => {
+    const linters = await getLintersOrSkip(ctx);
+    const { root, repo, bin } = setup({ 'tool.sh': '#!/bin/sh\necho hi\n' });
+    try {
+      const shellcheckLog = path.join(root, 'shellcheck.log');
+      stub(
+        bin,
+        'file',
+        '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
+      );
+      stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+      // `mkdir` failing leaves the capture dir uncreated, so every child's
+      // redirect fails and no shellcheck runs; without the guard the lane's
+      // terminal `rm -rf` still exits 0 and the step reports green.
+      stub(bin, 'mkdir', 'exit 1');
+      const result = runLane(linters.shellcheck.run, { repo, bin });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('cannot create');
+      expect(existsSync(shellcheckLog)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('shellcheck lints exactly the files file(1) detects as shell scripts', async (ctx) => {
     const linters = await getLintersOrSkip(ctx);
     const { root, repo, bin } = setup({
@@ -682,10 +703,7 @@ describe('git-sourced lint lanes', () => {
         'file',
         '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
       );
-      // Emit one note:-level finding and verify two contracts end to end:
-      // stdout passes through unrewritten (the severity-downgrading sed pipe
-      // was removed — under /bin/sh it also swallowed the exit status), and
-      // a failing shellcheck now fails the lane.
+      // A finding must survive the output aggregation and fail the lane.
       stub(
         bin,
         'shellcheck',
@@ -697,11 +715,11 @@ describe('git-sourced lint lanes', () => {
       expect(result.stdout).toContain(
         'tool.sh:1:1: note: double quote to prevent globbing [SC2086]',
       );
-      // Exact argv: pins --format=gcc, the exclude list and the awk
-      // colon-strip (a surviving colon would log 'tool.sh:').
+      // Exact argv: pins --format=gcc, the exclude list and
+      // the awk colon-strip (a surviving colon would log 'tool.sh:').
       const args = readFileSync(shellcheckLog, 'utf8');
       expect(args.trim()).toBe(
-        '--check-sourced --exclude=SC2002,SC2129,SC2310' +
+        '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
           ' --severity=warning --format=gcc --color=never tool.sh',
       );
     } finally {
@@ -714,19 +732,11 @@ describe('git-sourced lint lanes', () => {
     const { root, repo, bin } = setup({ tool: '#!/bin/sh\necho hi\n' });
     try {
       const shellcheckLog = path.join(root, 'shellcheck.log');
-      stub(
-        bin,
-        'file',
-        '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do echo "$f: text/x-shellscript"; done',
-      );
       stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
       const result = runLane(linters.shellcheck.run, { repo, bin });
       expect(result.status).toBe(0);
-      // The only fixture that reaches the `[^.]+` arm is an extensionless
-      // shebang file; deleting that arm from the candidate regex must drop
-      // `tool` and turn this assertion red.
       expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-        '--check-sourced --exclude=SC2002,SC2129,SC2310' +
+        '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
           ' --severity=warning --format=gcc --color=never tool',
       );
     } finally {
@@ -760,7 +770,7 @@ describe('git-sourced lint lanes', () => {
         // Exact argv: pins the lane options and the awk colon-strip, and
         // proves this file (not a root-level namesake) reached shellcheck.
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '--check-sourced --exclude=SC2002,SC2129,SC2310' +
+          '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
             ` --severity=warning --format=gcc --color=never ${probePath}`,
         );
       } finally {
@@ -782,7 +792,7 @@ describe('git-sourced lint lanes', () => {
         const result = runLane(linters.shellcheck.run, { repo, bin });
         expect(result.status).toBe(0);
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '--check-sourced --exclude=SC2002,SC2129,SC2310' +
+          '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
             ` --severity=warning --format=gcc --color=never ${helperPath}`,
         );
       } finally {
