@@ -862,6 +862,21 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() {
         return linkedPreparation != null && feature(HarnessFeature.PACKAGE_PREPARATION_LINK);
     }

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RUNNER_TEMP/WORKDIR/BRANCH are passed through the allowlisted `env -i` child launch in qwen-autofix.yml.
 set -eo pipefail
 
 # Invoked as a child `bash` from the review-address verify step; inherits its

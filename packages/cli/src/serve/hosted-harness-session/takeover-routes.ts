@@ -49,6 +49,7 @@ import {
   stopParkedRuntimeExecutions,
 } from '../hosted-runtime-recovery.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
@@ -458,6 +459,7 @@ export function registerHostedTakeoverRoutes({
             mcp: session.mcp,
             clientFiles: session.clientFiles,
             skills: session.skills,
+            skillGrants: await refreshHostedSkillGrants(session),
             extensionConfig: session.extensionBundle
               ? {
                   revision: session.extensionBundle.configRevision,
