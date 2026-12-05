@@ -660,7 +660,7 @@ export class ManagedEmailAdapter {
       return;
     }
     const sender = acceptedHeaderSender(mail, this.settings.address);
-    if (!sender || !this.senderAllowed(sender)) {
+    if (!sender || !this.senderAllowed(sender) || noReplyAddress(sender)) {
       skip();
       return;
     }
@@ -998,9 +998,10 @@ export class ManagedEmailAdapter {
     const sender = acceptedHeaderSender(mail, this.settings.address);
     if (!sender) return undefined;
     const eventId = `${state.uidValidity}:${uid}`;
-    if (!this.senderAllowed(sender)) {
-      // The policy moved on since the claim: the pending event drops
-      // visibly rather than drive a Session the current policy forbids.
+    if (!this.senderAllowed(sender) || noReplyAddress(sender)) {
+      // The policy moved on since the claim, or the sender is a no-reply
+      // address that send() refuses to answer: the pending event drops
+      // visibly rather than drive a Session whose reply cannot be sent.
       this.log(
         `Managed email event ${eventId} is refused by the current sender policy; its claim drops.`,
       );
