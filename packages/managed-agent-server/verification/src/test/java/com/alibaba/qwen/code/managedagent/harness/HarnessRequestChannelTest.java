@@ -250,6 +250,22 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void aRetryCannotQueueAnEventPushAfterTheOriginalDeadline() {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events/push"))
+                .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        channel.beforeDeadline(deadlineNanos, () -> {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThatThrownBy(() -> channel.sendAsync(request, HttpResponse.BodyHandlers.discarding()).join())
+                        .hasCauseInstanceOf(HttpTimeoutException.class);
+            }
+            return null;
+        });
+        assertThat(queued).hasValue(1);
+        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+    }
+
+    @Test
     void aTakeoverAnswersPlacementChangedBeforeDeliveryAndAnUnknownOutcomeAfterIt() throws Exception {
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/actions/a/resolve"))
                 .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();

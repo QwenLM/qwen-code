@@ -19,6 +19,10 @@ import type {
   ManagedExtensionApplyCommand,
   ManagedExtensionEffectiveBundle,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
+import type {
+  ManagedSessionSkillGrantAuthorization,
+  ManagedSkillActivationContent,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -93,6 +97,8 @@ export interface HostedSession {
   sessionSkillsRef?: ManagedSessionDurableRef;
   skills?: HostedSkillCatalog;
   baseSkills?: HostedSkillCatalog;
+  skillActivations?: ManagedSkillActivationContent;
+  skillGrantAuthorization?: ManagedSessionSkillGrantAuthorization;
   extensions?: HostedExtensionSession;
   extensionBundle?: ManagedExtensionEffectiveBundle;
   extensionPackages?: readonly HostedExtensionPackage[];

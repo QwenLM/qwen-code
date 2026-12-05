@@ -22,4 +22,9 @@ public final class SdkHarnessRules implements HarnessRules {
     public Map<String, List<String>> nonEmptyPermissionRules(Map<String, List<String>> rules) {
         return HostedPermissionRules.nonEmpty(rules);
     }
+
+    @Override
+    public boolean validPermissionRule(String rule) {
+        return HostedPermissionRules.validRule(rule);
+    }
 }

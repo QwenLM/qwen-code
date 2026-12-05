@@ -472,9 +472,12 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.tools.listDirectory.enabled': '启用 ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     '启用内置 list_directory 工具。默认关闭；当它被显式列入 coreTools 白名单（--core-tools / tools.core）时会自动启用。',
-  'settings.label.tools.codeModeOnly': '仅代码模式（实验性）',
-  'settings.description.tools.codeModeOnly':
-    '普通工具只通过隔离的 exec JavaScript 工具暴露给模型。直接控制类工具仍然可用。在 safe 和 bare 模式下忽略。',
+  'settings.label.tools.mode': '工具调用模式',
+  'settings.description.tools.mode':
+    '直接调用、在独立沙箱里执行代码，或在主会话中保留 REPL 变量。安全和精简模式直接调用。',
+  'settings.option.tools.mode.direct': '直接调用',
+  'settings.option.tools.mode.code_mode': '代码模式',
+  'settings.option.tools.mode.repl': '持久化 REPL',
   'settings.label.tools.todoWrite.enabled': '启用 Todo Write',
   'settings.description.tools.todoWrite.enabled':
     '启用内置 todo_write 工具及其系统提示词引导。',
@@ -909,9 +912,12 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.tools.listDirectory.enabled': 'Включить ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     'Включить встроенный инструмент list_directory. По умолчанию выключен; включается автоматически, если явно в белом списке coreTools (--core-tools / tools.core).',
-  'settings.label.tools.codeModeOnly': 'Только режим кода (экспериментально)',
-  'settings.description.tools.codeModeOnly':
-    'Обычные инструменты доступны модели только через изолированный exec JavaScript. Инструменты прямого управления остаются. Игнорируется в режимах safe и bare.',
+  'settings.label.tools.mode': 'Режим вызова инструментов',
+  'settings.description.tools.mode':
+    'Прямой вызов, отдельная песочница на exec или REPL основного сеанса. Безопасный и минимальный режимы используют прямой вызов.',
+  'settings.option.tools.mode.direct': 'Прямой вызов',
+  'settings.option.tools.mode.code_mode': 'Режим кода',
+  'settings.option.tools.mode.repl': 'REPL с сохранением состояния',
   'settings.label.tools.todoWrite.enabled': 'Включить Todo Write',
   'settings.description.tools.todoWrite.enabled':
     'Включить встроенный инструмент todo_write и его подсказку в системном промпте.',
@@ -1292,9 +1298,12 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.tools.listDirectory.enabled': 'تفعيل ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     'تفعيل أداة list_directory المدمجة لسرد محتويات المجلدات.',
-  'settings.label.tools.codeModeOnly': 'وضع الكود فقط (تجريبي)',
-  'settings.description.tools.codeModeOnly':
-    'تُعرَض الأدوات العادية للنموذج فقط عبر أداة JavaScript exec المعزولة.',
+  'settings.label.tools.mode': 'وضع استدعاء الأدوات',
+  'settings.description.tools.mode':
+    'استدعاء مباشر، أو بيئة مستقلة لكل exec، أو REPL للجلسة الرئيسية. الوضعان الآمن والمجرّد يستخدمان الاستدعاء المباشر.',
+  'settings.option.tools.mode.direct': 'استدعاء مباشر',
+  'settings.option.tools.mode.code_mode': 'وضع الكود',
+  'settings.option.tools.mode.repl': 'REPL مستمر',
   'settings.label.tools.todoWrite.enabled': 'تفعيل Todo Write',
   'settings.description.tools.todoWrite.enabled':
     'تفعيل أداة todo_write المدمجة وإرشاداتها في موجه النظام.',
