@@ -22,6 +22,7 @@ import {
   matchesAnyServerPattern,
 } from '@qwen-code/qwen-code-core';
 import { loadSettings, SettingScope } from '../../../../config/settings.js';
+import { enableMcpServer } from '../../../../config/mcp-server-enable.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { ServerDetailStep } from '../../mcp/steps/ServerDetailStep.js';
 import { ToolListStep } from '../../mcp/steps/ToolListStep.js';
@@ -278,30 +279,8 @@ export const McpServerActionsView = ({
     const toolRegistry = config.getToolRegistry();
     try {
       if (server.isDisabled) {
-        // Enable: clear the extension-scoped disable flag (if any), drop from
-        // both exclusion lists + runtime, then rediscover.
-        const extensionName = server.config.extensionName;
-        if (extensionName) {
-          config
-            .getExtensionManager()
-            ?.setMcpServerDisabled(extensionName, serverName, false);
-        }
-        const settings = loadSettings();
-        for (const scope of [SettingScope.User, SettingScope.Workspace]) {
-          const excluded =
-            settings.forScope(scope).settings.mcp?.excluded || [];
-          if (excluded.includes(serverName)) {
-            settings.setValue(
-              scope,
-              'mcp.excluded',
-              excluded.filter((n: string) => n !== serverName),
-            );
-          }
-        }
-        const runtimeExcluded = config.getExcludedMcpServers() || [];
-        config.setExcludedMcpServers(
-          runtimeExcluded.filter((n) => n !== serverName),
-        );
+        const settings = loadSettings(config.getTargetDir());
+        enableMcpServer(settings, serverName, [{ config, settings }]);
         await toolRegistry?.discoverToolsForServer(serverName);
       } else if (server.source === 'extension') {
         // Disable via the extension-scoped preference so the global

@@ -150,7 +150,6 @@ export const legacyCoreBarrelImports = [
   'packages/cli/src/serve/routes/workspace-git-log.ts',
   'packages/cli/src/serve/routes/workspace-git.ts',
   'packages/cli/src/serve/routes/workspace-management.ts',
-  'packages/cli/src/serve/routes/workspace-mcp-config.ts',
   'packages/cli/src/serve/routes/workspace-models.ts',
   'packages/cli/src/serve/routes/workspace-trust.ts',
   'packages/cli/src/serve/scheduled-task-keepalive.ts',

@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { redactMcpServersSetting } from '../../config/mcp-server-secrets.js';
+import {
+  planMcpServerEnable,
+  type McpExclusion,
+} from '../../config/mcp-server-enable.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   getSettingDefinition,
@@ -321,7 +324,8 @@ function registerFor(
           const result = await runManagementOperation(target, async () => {
             let changed = false;
             let next: string[] = [];
-            let blocking: string[] = [];
+            let blocking: McpExclusion[] = [];
+            let remainingExclusions: McpExclusion[] = [];
             await withMcpServerMutationLock(
               target.workspaceCwd,
               settingScope,
@@ -332,34 +336,26 @@ function registerFor(
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];
                 if (action === 'enable') {
-                  const blockingScopes = [
-                    SettingScope.SystemDefaults,
-                    SettingScope.System,
-                    SettingScope.User,
-                    ...(settingScope === SettingScope.Workspace
-                      ? [SettingScope.Workspace]
-                      : []),
-                  ];
-                  blocking = blockingScopes.flatMap((candidateScope) =>
-                    (
-                      settings.forScope(candidateScope).settings.mcp
-                        ?.excluded ?? []
-                    ).filter(
-                      (pattern) =>
-                        matchesAnyServerPattern(serverName, [pattern]) &&
-                        (candidateScope !== settingScope ||
-                          pattern !== serverName),
-                    ),
+                  const plan = planMcpServerEnable(
+                    settings,
+                    serverName,
+                    [settingScope],
+                    isTrustedTarget(deps.workspaceRegistry, target),
                   );
-                  if (blocking.length > 0) return;
+                  blocking = plan.blocking;
+                  if (blocking.length) return;
+                  next = plan.updates[0]?.value ?? existing;
+                  remainingExclusions = plan.remaining.filter(
+                    ({ pattern }) => pattern === serverName,
+                  );
+                } else {
+                  next = existing.includes(serverName)
+                    ? existing
+                    : [...existing, serverName];
                 }
-                next =
-                  action === 'enable'
-                    ? existing.filter((pattern) => pattern !== serverName)
-                    : existing.includes(serverName)
-                      ? existing
-                      : [...existing, serverName];
-                changed = next.length !== existing.length;
+                changed =
+                  next.length !== existing.length ||
+                  next.some((pattern, index) => pattern !== existing[index]);
                 if (changed) {
                   await deps.persistSetting(
                     target.workspaceCwd,
@@ -373,15 +369,19 @@ function registerFor(
             );
             if (blocking.length > 0) {
               res.status(409).json({
-                error: `MCP server is excluded by pattern: ${blocking.join(', ')}`,
+                error: `MCP server is excluded by ${blocking
+                  .map(({ scope, pattern }) => `${scope} (${pattern})`)
+                  .join(', ')}`,
                 code: 'mcp_excluded_by_pattern',
-                patterns: blocking,
+                patterns: blocking.map(({ pattern }) => pattern),
+                exclusions: blocking,
               });
               return null;
             }
             return {
               changed,
               value: next,
+              remainingExclusions,
               activation: changed
                 ? scheduleMcpConfiguration(
                     affectedRuntimes(deps.workspaceRegistry, target, scope),
@@ -405,6 +405,9 @@ function registerFor(
             ok: true,
             changed: result.changed,
             activation: result.activation,
+            ...(result.remainingExclusions.length
+              ? { remainingExclusions: result.remainingExclusions }
+              : {}),
           });
         } catch (error) {
           deps.sendBridgeError(res, error, {
@@ -451,6 +454,25 @@ function publishConfiguration(
   } catch {
     // Durable configuration is already committed.
   }
+}
+
+/**
+ * Whether the merge will apply this workspace's own settings. `loadSettings`
+ * reads and merges the raw workspace layer regardless, so a guard keyed on the
+ * file alone refuses on patterns an untrusted folder never contributes.
+ */
+function isTrustedTarget(
+  registry: WorkspaceRegistry,
+  target: McpConfigTarget,
+): boolean {
+  if (target.runtime) return target.runtime.trusted;
+  const entry =
+    registry.getEntryByWorkspaceCwd(target.workspaceCwd) ??
+    registry.primaryEntry;
+  return (
+    registry.listManaged().find((runtime) => runtime.primary)?.trusted ??
+    entry.primary
+  );
 }
 
 export function registerWorkspaceMcpConfigRoutes(

@@ -114,6 +114,7 @@ interface FakeConfigState {
   gating: { excluded?: string[]; allowed?: string[]; pending?: string[] };
   /** Startup `--allowed-mcp-server-names` upper bound (K); default undefined. */
   bootAllowed?: string[];
+  bootExcluded?: string[];
   approvalMode?: ApprovalMode;
   bareMode?: boolean;
   safeMode?: boolean;
@@ -144,6 +145,7 @@ function makeFakeConfig(cwd: string, state: FakeConfigState) {
     // Default: no startup --allowed-mcp-server-names flag (settings fully win).
     // Individual tests override via state.bootAllowed.
     getCliAllowedMcpServerNames: () => state.bootAllowed,
+    getCliExcludedMcpServerNames: () => state.bootExcluded ?? [],
     setExcludedMcpServers,
     setAllowedMcpServers,
     setPendingMcpServers,
@@ -204,6 +206,34 @@ describe('registerMcpHotReload', () => {
     expect(watcher.addChangeListener).toHaveBeenCalledOnce();
     dispose();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'keeps CLI exclusions through a settings reload (bare mode: %s)',
+    async (bareMode) => {
+      const fc = makeFakeConfig(cwd, {
+        settingsMcp: {},
+        gating: { excluded: ['docs*'] },
+        bootExcluded: ['docs*'],
+        bareMode,
+      });
+      const topTier = { docs: { command: 'explicit' } };
+      registerMcpHotReload(watcher, settings, fc.config, topTier);
+      merged.mcp = { excluded: [] };
+      await listener([]);
+      expect(fc.setExcludedMcpServers).toHaveBeenCalledWith(['docs*']);
+    },
+  );
+
+  it('does not reconcile unchanged CLI exclusions on an unrelated edit', async () => {
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: {},
+      gating: { excluded: ['docs*'] },
+      bootExcluded: ['docs*'],
+    });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+    await listener([]);
+    expect(fc.reinitializeMcpServers).not.toHaveBeenCalled();
   });
 
   it('reconciles with the assembled map (incl. top-tier) on an mcpServers change', async () => {

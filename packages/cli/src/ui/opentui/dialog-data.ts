@@ -65,6 +65,10 @@ import type {
   ResolvedModelId,
 } from '@qwen-code/qwen-code-core';
 import { SettingScope } from '../../config/settings.js';
+import {
+  enableMcpServer,
+  McpEnableBlockedError,
+} from '../../config/mcp-server-enable.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
@@ -1139,31 +1143,7 @@ export async function applyMcpServerAction(
       }
       case 'toggle-disable': {
         if (server.isDisabled) {
-          // Enable: clear the extension flag and both exclusion lists.
-          const rawConfig = (config.getMcpServers?.() ?? {})[server.name] as
-            | { extensionName?: string }
-            | undefined;
-          const extensionName = rawConfig?.extensionName;
-          if (extensionName) {
-            config
-              .getExtensionManager()
-              ?.setMcpServerDisabled(extensionName, server.name, false);
-          }
-          for (const scope of [SettingScope.User, SettingScope.Workspace]) {
-            const scopeSettings = settings.forScope(scope).settings;
-            const currentExcluded = scopeSettings.mcp?.excluded ?? [];
-            if (currentExcluded.includes(server.name)) {
-              settings.setValue(
-                scope,
-                'mcp.excluded',
-                currentExcluded.filter((name: string) => name !== server.name),
-              );
-            }
-          }
-          const currentExcluded = config.getExcludedMcpServers() ?? [];
-          config.setExcludedMcpServers(
-            currentExcluded.filter((name: string) => name !== server.name),
-          );
+          enableMcpServer(settings, server.name, [{ config, settings }]);
           if (toolRegistry) {
             await toolRegistry.discoverToolsForServer(server.name);
           }
@@ -1249,7 +1229,7 @@ export async function applyMcpServerAction(
       message: `MCP action failed: ${
         error instanceof Error ? error.message : String(error)
       }`,
-      changed: true,
+      changed: !(error instanceof McpEnableBlockedError),
     };
   }
 }
