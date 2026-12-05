@@ -3989,6 +3989,8 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     }
 
     // Both calls parsed only the tiny outer segment(s), never the full 30 KB body.
+    // Floor the loop so an empty spy cannot make the bound check vacuous.
+    expect(resolveSpy.mock.calls.length).toBeGreaterThan(0);
     for (const call of resolveSpy.mock.calls) {
       expect(call[0].length).toBeLessThan(200);
     }
