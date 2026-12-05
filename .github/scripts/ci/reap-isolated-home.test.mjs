@@ -93,9 +93,10 @@ const HOME = '/runner/_temp/qwen-no-ak-home-43011096774-1';
 const OTHER = '/runner/_temp/qwen-no-ak-home-99999999999-1';
 
 // Synthetic selection PIDs must not collide with the real ancestor chain.
-// Keep the original offsets so glob order stays stable across the fixtures.
+// Base well below the safe-integer ceiling so the window cannot overflow, and
+// keep the original offsets so glob order stays stable across the fixtures.
 function fixturePid(offset) {
-  return Number.MAX_SAFE_INTEGER - 1_000 + offset;
+  return 2 ** 52 + offset;
 }
 
 // The real ancestor chain of this test process, including itself. The script
@@ -125,6 +126,20 @@ function reaped(result) {
 }
 
 describe('reap-isolated-home selection', () => {
+  it('keeps synthetic fixture PIDs clear of the real ancestor chain', () => {
+    // Real PIDs are bounded by the kernel's pid_max (at most 2**22 on 64-bit
+    // Linux), so fixtures must sit above it, and stay safe integers so the
+    // helper's window cannot silently overflow.
+    assert.ok(
+      fixturePid(101) > 2 ** 22,
+      'fixture pid must exceed the kernel pid range',
+    );
+    assert.ok(
+      Number.isSafeInteger(fixturePid(801)),
+      'fixture pid must stay a safe integer',
+    );
+  });
+
   it('selects a daemon by its home-bearing environment, not its argv', () => {
     // The measured shape: argv names no home at all, HOME does.
     // This synthetic PID cannot collide with the reaper's real ancestor chain.
