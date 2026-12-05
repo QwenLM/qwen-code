@@ -1563,6 +1563,7 @@ export interface DaemonSessionViewState {
   lastTurnComplete?: DaemonTurnCompleteData;
   lastTurnError?: DaemonTurnErrorData;
   rewindCount: number;
+  /** Reducer-produced metadata. Read the optional replay prefix from the wire event. */
   lastRewind?: DaemonSessionRewoundData;
   lastBranch?: DaemonSessionBranchedData;
 }
@@ -2383,12 +2384,14 @@ export function reduceDaemonSessionEvent(
     case PENDING_PROMPT_COMPLETED_EVENT:
     case 'channel_delivery_result':
       return base;
-    case 'session_rewound':
+    case 'session_rewound': {
+      const { replay: _replay, ...metadata } = event.data;
       return {
         ...base,
         rewindCount: base.rewindCount + 1,
-        lastRewind: mergeOriginator(event.data, event),
+        lastRewind: mergeOriginator(metadata, event),
       };
+    }
     case 'session_snapshot':
       return {
         ...base,
