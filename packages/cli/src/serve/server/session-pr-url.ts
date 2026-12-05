@@ -34,6 +34,36 @@ export function pullRequestKey(
   };
 }
 
+/**
+ * The `host/owner/repo` a binding URL names as a `gh --repo` selector, with a
+ * non-default port KEPT — the port is part of the endpoint gh must reach, and
+ * dropping it queries an Enterprise host on 443 forever. Deliberately not the
+ * identity key: `pullRequestKey` drops the port because the repository-identity
+ * comparisons (`samePullRequest`, the watch file key, the sweep's `isForeign`)
+ * must treat `host:8443/o/r` and `host/o/r` as one repository. This spelling
+ * only ever addresses a query.
+ *
+ * `canonicalSessionPrUrl` is NOT one of those: it keeps `URL.origin`, port
+ * included, and it is the gate every state/issue snapshot write passes — so a
+ * port-bearing binding only accepts an answer spelled with the same port.
+ *
+ * Normalised as the resolve route normalises a URL host: lowercased, `www.`
+ * stripped, with `URL.host`'s own default-port elision (`:443` on https).
+ */
+export function pullRequestRepoSelector(url: string): string | undefined {
+  const key = pullRequestKey(url);
+  if (!key) return undefined;
+  let host: string;
+  try {
+    host = new URL(url).host.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return undefined;
+  }
+  const slash = key.repo.indexOf('/');
+  if (!host || slash <= 0) return undefined;
+  return `${host}/${key.repo.slice(slash + 1)}`;
+}
+
 export function samePullRequest(left: string, right: string): boolean {
   const a = pullRequestKey(left);
   const b = pullRequestKey(right);

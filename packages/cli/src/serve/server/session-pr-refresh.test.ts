@@ -1289,7 +1289,20 @@ describe('refreshWorkspaceSessionPrStates', () => {
       expect(await refreshWorkspaceSessionPrStates(runtime)).toEqual({
         scanned: kind === 'not_a_repo' ? 1 : 2,
         updated: 1,
+        fallbackRepoConsumed: 1,
+        fallbackRepo: 'github.com/o/r',
+        fallbackRepoFailed: [{ selector: 'github.com/o/r', leg: 'issues' }],
       });
+      // Nothing pending, so the listing leg never ran: the structural failure
+      // retries against the repository the binding itself names, and the same
+      // failure there is what converges it — reported, not silent.
+      expect(fetchGitHubPullRequestIssuesMock).toHaveBeenNthCalledWith(
+        2,
+        workspaceCwd,
+        { GH_TOKEN: 'x' },
+        [kind === 'not_a_repo' ? 42 : 43],
+        'github.com/o/r',
+      );
       expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
 
       fetchGitHubPullRequestIssuesMock.mockClear();
@@ -1299,6 +1312,835 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
       expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
     }
+  });
+
+  it('refreshes a workspace that resolves no repository from its bindings own urls', async () => {
+    // An ops or docs directory is not a checkout: gh answers "no git remotes
+    // found" and every binding would stay frozen at its bind-time state.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: 'no git remotes found',
+        gitRoot: workspaceCwd,
+      })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [pr(42, 'merged')] });
+
+    expect(await refreshWorkspaceSessionPrStates(runtime)).toEqual({
+      scanned: 1,
+      updated: 1,
+      fallbackRepoConsumed: 1,
+      fallbackRepo: 'github.com/o/r',
+      fallbackRepoOk: [
+        { selector: 'github.com/o/r', leg: 'list' },
+        { selector: 'github.com/o/r', leg: 'issues' },
+      ],
+    });
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
+    expect(fetchGitHubPullRequestsMock).toHaveBeenNthCalledWith(
+      2,
+      workspaceCwd,
+      { GH_TOKEN: 'x' },
+      { state: 'all', limit: 500, slim: true, repo: 'github.com/o/r' },
+    );
+  });
+
+  it('derives the repository for every structural resolution failure', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const failures: Array<Awaited<ReturnType<typeof fetchGitHubPullRequests>>> =
+      [
+        { kind: 'not_a_repo' },
+        {
+          kind: 'failed',
+          message: 'no git remotes found',
+          gitRoot: workspaceCwd,
+        },
+        {
+          kind: 'failed',
+          message:
+            'none of the git remotes configured for this repository point to a known GitHub host',
+          gitRoot: workspaceCwd,
+        },
+      ];
+    for (const failure of failures) {
+      await upsertSessionPr(prPath, {
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'open',
+      });
+      fetchGitHubPullRequestsMock.mockClear();
+      fetchGitHubPullRequestsMock
+        .mockResolvedValueOnce(failure)
+        .mockResolvedValueOnce({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+
+      const result = await refreshWorkspaceSessionPrStates(runtime);
+
+      expect(result.fallbackRepoConsumed).toBe(1);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/o/r',
+      });
+      expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
+    }
+  });
+
+  it('never derives a repository from a transient list failure', async () => {
+    // A timeout or a platform hiccup must keep the last snapshot and retry
+    // the workspace's own repository, not redirect the query elsewhere.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'HTTP 502: Bad Gateway',
+      gitRoot: workspaceCwd,
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect(result.repoUnresolved).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('rotates the fallback repository across the repositories the bindings name', async () => {
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      { number: 42, url: 'https://github.com/a/one/pull/42', state: 'open' },
+    );
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_B, 'active'),
+      { number: 43, url: 'https://github.com/b/two/pull/43', state: 'open' },
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: workspaceCwd,
+    });
+
+    // Sorted window: a/one then b/two. One repository per sweep, and the
+    // offset the timer carries reaches the second instead of starving it.
+    for (const [repoSweepStart, repo] of [
+      [0, 'github.com/a/one'],
+      [1, 'github.com/b/two'],
+      [2, 'github.com/a/one'],
+    ] as const) {
+      fetchGitHubPullRequestsMock.mockClear();
+      const result = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        repoSweepStart,
+      });
+      expect(result.fallbackRepoConsumed).toBe(1);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo,
+      });
+    }
+  });
+
+  it('derives the repository for the issue lookup when no list query ran', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'repo_unresolved' })
+      .mockResolvedValueOnce(prIssues([[42, [closingIssue(7)]]]));
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.fallbackRepoConsumed).toBe(1);
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenNthCalledWith(
+      2,
+      workspaceCwd,
+      { GH_TOKEN: 'x' },
+      [42],
+      'github.com/o/r',
+    );
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([
+      closingIssue(7),
+    ]);
+  });
+
+  it('retires a merged binding without clearing its observed activity', async () => {
+    // The retirement write carries only `issues: []`, while the badge's
+    // attention signals live in `activity`. Neither direction may leak: an
+    // activity-bearing binding must still retire, and retiring it must not
+    // drop the activity the watch observed.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const url = 'https://github.com/o/r/pull/42';
+    await upsertSessionPr(prPath, { number: 42, url, state: 'merged' });
+    const activity = {
+      observedAt: '2026-11-09T00:00:00.000Z',
+      checks: 'failing' as const,
+      failingChecks: ['CI / build'],
+      latestComment: {
+        id: 'PRRC_1',
+        createdAt: '2026-11-09T01:00:00.000Z',
+        author: 'reviewer',
+      },
+    };
+    await updateSessionPrStates(prPath, new Map([[42, { url, activity }]]));
+    fetchGitHubPullRequestIssuesMock
+      .mockResolvedValueOnce({ kind: 'repo_unresolved' })
+      .mockResolvedValueOnce(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    const saved = (await readSessionPrs(prPath))?.[0];
+    expect(saved?.issues).toEqual([]);
+    expect(saved?.activity).toEqual(activity);
+  });
+
+  it('reports a workspace whose bindings name no repository at all', async () => {
+    // The bind url gate only requires http(s): a non-PR url persists, and
+    // pullRequestKey cannot derive a repository from it. Nothing can refresh
+    // this binding, and the timer must be able to say so once.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never addresses a host gh does not serve, however the binding spells it', async () => {
+    // A binding URL is stored text and gh sends the credential it holds for
+    // whatever host a selector names. A host outside github.com / GH_HOST /
+    // gh's own configuration contributes no selector at all — not a retry,
+    // not a credential.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitea.internal/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('does not trust the workspace remote host when deriving a repository', async () => {
+    // A checkout whose remote names a non-GitHub host resolves no GitHub
+    // repository. The sweep acts on stored text with no request in flight, so
+    // it must not present gh's enterprise credential to that host every tick
+    // — the resolve route's live-request trust source is dropped here.
+    execSync('git init -q', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@gitlab.example.com:o/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitlab.example.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: workspaceCwd,
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('keeps a non-default port on the listing selector and leaves the issue leg unaddressed', async () => {
+    // gh api takes no --repo and --hostname rejects a port, so the issue leg
+    // cannot serve this host; the listing leg still refreshes its state.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        // gh answers with the host it was addressed on, port included.
+        pullRequests: [
+          {
+            ...pr(42, 'merged'),
+            url: 'https://ghe.corp.example:8443/o/r/pull/42',
+          },
+        ],
+      });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(fetchGitHubPullRequestsMock).toHaveBeenNthCalledWith(
+      2,
+      workspaceCwd,
+      { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      {
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'ghe.corp.example:8443/o/r',
+      },
+    );
+    // The placeholder call is skipped as well: this workspace resolves no
+    // repository, so `{owner}`/`{repo}` would fail exactly as the port-bearing
+    // selector does. Spending a spawn on it every tick buys nothing.
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+    // A port-bearing window is not "unresolvable": the listing serves it.
+    expect(result.repoUnresolved).toBeUndefined();
+    expect(result.fallbackRepoConsumed).toBe(1);
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
+  });
+
+  it('reports a derived repository that could not be queried', async () => {
+    // Renamed, deleted or access-revoked: otherwise indistinguishable from a
+    // rate limit — nothing written, nothing logged, rotation slot spent.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: "Could not resolve to a Repository with the name 'o/r'.",
+        gitRoot: workspaceCwd,
+      });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.fallbackRepoFailed).toEqual([
+      { selector: 'github.com/o/r', leg: 'list' },
+    ]);
+    // The issue leg answered on the same selector: a separate fact, carried
+    // separately, and it must not re-arm the listing leg's latch.
+    expect(result.fallbackRepoOk).toEqual([
+      { selector: 'github.com/o/r', leg: 'issues' },
+    ]);
+    expect(result.fallbackRepoConsumed).toBe(1);
+    expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
+  });
+
+  it('never converges a merged binding of a repository this sweep did not address', async () => {
+    // An empty snapshot is FINAL: the entry leaves issueEntries and the window
+    // for good. Writing it for a repository the rotation has not reached yet
+    // would record "closes no issues" forever and never fetch the real one.
+    const issuesFor = (repo: string, pr: number, issue: number) => ({
+      kind: 'ok' as const,
+      pullRequests: new Map([
+        [
+          pr,
+          {
+            url: `https://github.com/${repo}/pull/${pr}`,
+            issues: [
+              {
+                number: issue,
+                url: `https://github.com/${repo}/issues/${issue}`,
+                state: 'open' as const,
+              },
+            ],
+          },
+        ],
+      ]),
+    });
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const pathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const pathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(pathA, {
+      number: 42,
+      url: 'https://github.com/a/one/pull/42',
+      state: 'merged',
+    });
+    await upsertSessionPr(pathB, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) => {
+        if (repo === undefined) return { kind: 'repo_unresolved' as const };
+        return repo === 'github.com/a/one'
+          ? issuesFor('a/one', 42, 7)
+          : issuesFor('b/two', 43, 8);
+      },
+    );
+
+    const first = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 0,
+    });
+
+    expect(first.fallbackRepo).toBe('github.com/a/one');
+    expect((await readSessionPrs(pathA))?.[0]?.issues).toEqual([
+      { number: 7, url: 'https://github.com/a/one/issues/7', state: 'open' },
+    ]);
+    // b/two was not addressed this sweep: no snapshot at all, so its turn
+    // still reaches it.
+    expect((await readSessionPrs(pathB))?.[0]?.issues).toBeUndefined();
+
+    const second = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      repoSweepStart: 1,
+    });
+
+    expect(second.fallbackRepo).toBe('github.com/b/two');
+    expect((await readSessionPrs(pathB))?.[0]?.issues).toEqual([
+      { number: 8, url: 'https://github.com/b/two/issues/8', state: 'open' },
+    ]);
+  });
+
+  it('reports a refused host even when another binding yields a selector', async () => {
+    // Otherwise the refused binding freezes for the daemon's lifetime with no
+    // query and no log line — the silent freeze this fallback exists to remove.
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const allowedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const refusedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(allowedPath, {
+      number: 7,
+      url: 'https://github.com/o/r/pull/7',
+      state: 'open',
+    });
+    await upsertSessionPr(refusedPath, {
+      number: 9,
+      url: 'https://gitea.internal/x/y/pull/9',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [pr(7, 'merged')] });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.fallbackRepo).toBe('github.com/o/r');
+    expect(result.ignoredHosts).toEqual(['gitea.internal']);
+    // "nothing to address" would be a false statement here: the fallback ran.
+    expect(result.repoUnresolved).toBeUndefined();
+    expect((await readSessionPrs(allowedPath))?.[0]?.state).toBe('merged');
+    expect((await readSessionPrs(refusedPath))?.[0]?.state).toBe('open');
+  });
+
+  it('skips a port-bearing slot on the issue leg and counts it as consumed', async () => {
+    // gh api --hostname rejects a port, so this leg cannot address that entry.
+    // Picking it forever would starve every repository later in the window.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    await seedSession(SESSION_B);
+    const portPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const plainPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(portPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    await upsertSessionPr(plainPath, {
+      number: 43,
+      url: 'https://github.com/a/one/pull/43',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) =>
+        repo === undefined
+          ? { kind: 'repo_unresolved' as const }
+          : {
+              kind: 'ok' as const,
+              pullRequests: new Map([
+                [
+                  43,
+                  {
+                    url: 'https://github.com/a/one/pull/43',
+                    issues: [
+                      {
+                        number: 8,
+                        url: 'https://github.com/a/one/issues/8',
+                        state: 'open' as const,
+                      },
+                    ],
+                  },
+                ],
+              ]),
+            },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(
+      enterpriseRuntime,
+      undefined,
+      { repoSweepStart: 0 },
+    );
+
+    expect(result.fallbackRepo).toBe('github.com/a/one');
+    // The skipped port slot counts, so the next sweep moves past it.
+    expect(result.fallbackRepoConsumed).toBe(2);
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenLastCalledWith(
+      workspaceCwd,
+      { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      [43],
+      'github.com/a/one',
+    );
+    expect((await readSessionPrs(plainPath))?.[0]?.issues).toEqual([
+      { number: 8, url: 'https://github.com/a/one/issues/8', state: 'open' },
+    ]);
+    // The port-bearing repository was not addressed: no false empty snapshot.
+    expect((await readSessionPrs(portPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('does not converge a port-bearing repository the listing served but no issue lookup reached', async () => {
+    // The listing can address host:port; gh api --hostname cannot. An empty
+    // snapshot is final, so a merged binding of that repository must keep
+    // `issues` undefined rather than record "closes no issues" forever.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    // An open binding on the same repository makes the listing leg run.
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://ghe.corp.example:8443/o/r/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        // #42 is deliberately absent from the listing (as one outside gh's
+        // limit window would be): a fetched entry would take the write loop's
+        // first branch and never reach the convergence guard under test.
+        pullRequests: [
+          {
+            ...pr(43, 'open'),
+            url: 'https://ghe.corp.example:8443/o/r/pull/43',
+          },
+        ],
+      });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(result.fallbackRepo).toBe('ghe.corp.example:8443/o/r');
+    const entries = (await readSessionPrs(prPath)) ?? [];
+    const merged = entries.find((entry) => entry.number === 42);
+    expect(merged?.state).toBe('merged');
+    expect(merged?.issues).toBeUndefined();
+    // Not even the placeholder call: this workspace resolves no repository, so
+    // `{owner}`/`{repo}` would fail exactly as the port-bearing selector does,
+    // and the recovery block cannot re-pick a slot the list leg consumed.
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+  });
+
+  it('reports an unresolvable workspace on the merged-only issue path', async () => {
+    // No pending state, so the listing leg never runs and never sets the flag:
+    // the issues leg must report it, or this workspace loses its only
+    // diagnostic.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    for (const call of fetchGitHubPullRequestIssuesMock.mock.calls) {
+      expect(call).toHaveLength(3);
+    }
+  });
+
+  it('never converges a merged binding when the window yielded nothing addressable', async () => {
+    // Every host refused: no lookup answered for any repository, so writing a
+    // final empty snapshot would retire the binding and contradict the
+    // ignoredHosts line saying it stays at its last snapshot.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://gitea.internal/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({ kind: 'not_a_repo' });
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(result.repoUnresolved).toBe(true);
+    expect(result.ignoredHosts).toEqual(['gitea.internal']);
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('never converges a merged-only window made only of port-bearing selectors', async () => {
+    // The listing leg never ran here, so nothing justified the silence: the
+    // issue leg cannot address a port, and no lookup answered.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_HOST: 'ghe.corp.example:8443' },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'repo_unresolved',
+    });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(result.repoUnresolved).toBeUndefined();
+    expect(result.fallbackRepoConsumed).toBeUndefined();
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
+  it('never lets one endpoint retire a merged binding naming another port of the same host', async () => {
+    // `host/o/r` and `host:8443/o/r` are one repository for identity but two
+    // endpoints for a query. The port-stripped key would let the 443 answer
+    // write a FINAL empty snapshot for the :8443 binding nobody looked up.
+    const ghConfig = await fsp.mkdtemp(path.join(os.tmpdir(), 'pr-gh-hosts-'));
+    await fsp.writeFile(
+      path.join(ghConfig, 'hosts.yml'),
+      '"ghe.corp.example":\n    oauth_token: x\n"ghe.corp.example:8443":\n    oauth_token: x\n',
+      'utf8',
+    );
+    const mixedRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: { GH_TOKEN: 'x', GH_CONFIG_DIR: ghConfig },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 7,
+      url: 'https://ghe.corp.example/o/r/pull/7',
+      state: 'merged',
+    });
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://ghe.corp.example:8443/o/r/pull/42',
+      state: 'merged',
+    });
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, numbers, repo) => {
+        if (repo === undefined) return { kind: 'repo_unresolved' as const };
+        // The addressed endpoint must only be asked about its own numbers.
+        expect(numbers).toEqual([7]);
+        expect(repo).toBe('ghe.corp.example/o/r');
+        return {
+          kind: 'ok' as const,
+          pullRequests: new Map([
+            [
+              7,
+              {
+                url: 'https://ghe.corp.example/o/r/pull/7',
+                issues: [
+                  {
+                    number: 9,
+                    url: 'https://ghe.corp.example/o/r/issues/9',
+                    state: 'open' as const,
+                  },
+                ],
+              },
+            ],
+          ]),
+        };
+      },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(mixedRuntime);
+
+    expect(result.fallbackRepo).toBe('ghe.corp.example/o/r');
+    const entries = (await readSessionPrs(prPath)) ?? [];
+    expect(entries.find((e) => e.number === 7)?.issues).toEqual([
+      {
+        number: 9,
+        url: 'https://ghe.corp.example/o/r/issues/9',
+        state: 'open',
+      },
+    ]);
+    // The :8443 endpoint was never queried: no final snapshot for it.
+    expect(entries.find((e) => e.number === 42)?.issues).toBeUndefined();
+    await fsp.rm(ghConfig, { recursive: true, force: true });
+  });
+
+  it('addresses the issue lookup once when the listing already named the repository', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [pr(42, 'merged')] });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([[42, [closingIssue(7)]]]),
+    );
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledWith(
+      workspaceCwd,
+      { GH_TOKEN: 'x' },
+      [42],
+      'github.com/o/r',
+    );
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([
+      closingIssue(7),
+    ]);
   });
 
   it('applies fetched issues to bindings spelled with non-canonical urls', async () => {
@@ -3112,6 +3954,11 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    // Every mock a timer test drives is installed here, not inherited from the
+    // refresh describe's beforeEach: `clearAllMocks` clears calls but keeps
+    // implementations, so a filtered (`-t` / `.only`) run would otherwise drive
+    // whatever the last unrelated test left behind.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
     baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-pr-timer-base-'));
     trustedCwd = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'qwen-pr-timer-trusted-'),
@@ -3191,6 +4038,616 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         env: { QWEN_SESSION_PR_REFRESH_MINUTES: '0' },
       }),
     ).toBeUndefined();
+  });
+
+  it('advances the fallback-repository window so the next tick reaches the other repository', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: trustedCwd,
+    });
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/b/two',
+      });
+
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(300_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      // A fixed prefix would query b/two forever and starve o/r.
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/o/r',
+      });
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('warns once about a workspace no repository can be derived for', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalled();
+      });
+      await vi.advanceTimersByTimeAsync(300_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('PR state refresh'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(trustedCwd);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('prunes the fallback-repository offset of a workspace removed from the registry', async () => {
+    // A surviving offset would resume the rotation mid-window on re-add, so
+    // the re-added workspace's first bound repository waits an extra rotation.
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'failed',
+      message: 'no git remotes found',
+      gitRoot: trustedCwd,
+    });
+    const runtimes: WorkspaceRuntime[] = [runtime];
+    const registry = {
+      listAll: () => runtimes,
+    } as unknown as WorkspaceRegistry;
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/b/two',
+      });
+
+      fetchGitHubPullRequestsMock.mockClear();
+      runtimes.length = 0;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(10);
+
+      runtimes.push(runtime);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      // Pruned → offset 0 → the first window entry again, not the second.
+      expect(fetchGitHubPullRequestsMock.mock.calls[1]?.[2]).toEqual({
+        state: 'all',
+        limit: 500,
+        slim: true,
+        repo: 'github.com/b/two',
+      });
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('re-arms the unresolvable warning when a workspace regains and loses its repository', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://example.com/o/r/issues/42',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
+      });
+      // A sweep that resolves a repository clears the warn-once latch.
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'not_a_repo' });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(3);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('resolves no GitHub repository'));
+      expect(warnings).toHaveLength(2);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('warns once when the derived repository itself could not be queried', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(4);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(trustedCwd);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('does not re-log a dead repository when the rotation succeeds elsewhere', async () => {
+    // The latch is per selector: a sweep that queried a DIFFERENT repository
+    // of the window says nothing about this one, so it must not re-arm it.
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://github.com/b/two/pull/43',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) => {
+      if (opts?.repo === undefined) return { kind: 'not_a_repo' as const };
+      if (opts.repo === 'github.com/b/two') {
+        return {
+          kind: 'failed' as const,
+          message: "Could not resolve to a Repository with the name 'b/two'.",
+          gitRoot: trustedCwd,
+        };
+      }
+      return {
+        kind: 'ok' as const,
+        pullRequests: [
+          { ...pr(42, 'open'), url: 'https://github.com/a/one/pull/42' },
+        ],
+      };
+    });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      // Three more ticks: b/two dead, a/one ok, b/two dead again.
+      for (let tick = 0; tick < 3; tick++) {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      }
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('github.com/b/two');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('re-arms the dead-repository warning when that repository recovers and dies again', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    let healthy = false;
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) => {
+      if (opts?.repo === undefined) return { kind: 'not_a_repo' as const };
+      return healthy
+        ? { kind: 'ok' as const, pullRequests: [pr(42, 'open')] }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          };
+    });
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      healthy = true;
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      healthy = false;
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(2);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('names a refused host once while another binding keeps refreshing', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 9,
+      url: 'https://gitea.internal/x/y/pull/9',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'open')] },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('not configured to serve'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('gitea.internal');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('re-arms the refused-host warning when the refused set changes and reverts', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    const setRefused = (url: string) =>
+      upsertSessionPr(prPath, { number: 9, url, state: 'open' });
+    await setRefused('https://gitea.internal/x/y/pull/9');
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'open')] },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      const tick = async () => {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      };
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      await setRefused('https://another.internal/x/y/pull/9');
+      await tick();
+      await setRefused('https://gitea.internal/x/y/pull/9');
+      await tick();
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('not configured to serve'));
+      // Each change of set is a new fact, including a revert to a set already
+      // warned about: the stale key must have been dropped.
+      expect(warnings).toHaveLength(3);
+      expect(warnings[0]).toContain('gitea.internal');
+      expect(warnings[1]).toContain('another.internal');
+      expect(warnings[2]).toContain('gitea.internal');
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('does not let an issue-leg success re-arm the listing leg latch on one selector', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    // The issue leg answers on the very selector whose listing keeps failing.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      for (let tick = 0; tick < 3; tick++) {
+        fetchGitHubPullRequestsMock.mockClear();
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await vi.waitFor(() => {
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+        });
+      }
+      const warnings = stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('could not be queried'));
+      expect(warnings).toHaveLength(1);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('names the closing-issue snapshot, not the PR states, when only the issue leg failed', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([runtime]);
+    await seedPendingBinding(runtime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : { kind: 'ok' as const, pullRequests: [pr(42, 'merged')] },
+    );
+    fetchGitHubPullRequestIssuesMock.mockImplementation(
+      async (_cwd, _env, _numbers, repo) =>
+        repo === undefined
+          ? { kind: 'repo_unresolved' as const }
+          : {
+              kind: 'failed' as const,
+              message: 'HTTP 502: Bad Gateway',
+              gitRoot: trustedCwd,
+            },
+    );
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const lines = stderr.mock.calls.map((call) => String(call[0]));
+      const issueLines = lines.filter((line) =>
+        line.includes('closing-issue snapshot'),
+      );
+      expect(issueLines).toHaveLength(1);
+      expect(issueLines[0]).toContain('github.com/o/r');
+      // The listing succeeded, so no line may claim the states are stale.
+      expect(lines.filter((l) => l.includes('could not be queried'))).toEqual(
+        [],
+      );
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
+  });
+
+  it('prunes the diagnostic latches of a workspace removed from the registry', async () => {
+    const runtime = timerRuntime('trusted', trustedCwd, true);
+    const prPath = await seedPendingBinding(runtime, SESSION_A, 42);
+    await upsertSessionPr(prPath, {
+      number: 9,
+      url: 'https://gitea.internal/x/y/pull/9',
+      state: 'open',
+    });
+    fetchGitHubPullRequestsMock.mockImplementation(async (_cwd, _env, opts) =>
+      opts?.repo === undefined
+        ? { kind: 'not_a_repo' as const }
+        : {
+            kind: 'failed' as const,
+            message: "Could not resolve to a Repository with the name 'o/r'.",
+            gitRoot: trustedCwd,
+          },
+    );
+    const runtimes: WorkspaceRuntime[] = [runtime];
+    const registry = {
+      listAll: () => runtimes,
+    } as unknown as WorkspaceRegistry;
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      const count = (needle: string) =>
+        stderr.mock.calls
+          .map((call) => String(call[0]))
+          .filter((line) => line.includes(needle)).length;
+      expect(count('could not be queried')).toBe(1);
+      expect(count('not configured to serve')).toBe(1);
+
+      // A tick with the workspace still registered must NOT drop the latch:
+      // a composite key matched as a whole cwd would be pruned every tick.
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(count('could not be queried')).toBe(1);
+      expect(count('not configured to serve')).toBe(1);
+
+      // Remove the workspace for a tick so the prune runs, then re-add it: an
+      // unpruned latch would stay silent for a condition that never changed.
+      runtimes.length = 0;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.advanceTimersByTimeAsync(10);
+      runtimes.push(runtime);
+      fetchGitHubPullRequestsMock.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+      });
+      expect(count('could not be queried')).toBe(2);
+      expect(count('not configured to serve')).toBe(2);
+    } finally {
+      handle?.dispose();
+      stderr.mockRestore();
+    }
   });
 
   it('drainNow keeps watch files the single-workspace scan cannot see', async () => {

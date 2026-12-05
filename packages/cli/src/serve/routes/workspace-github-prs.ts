@@ -13,15 +13,15 @@ import {
   fetchGitHubPullRequestFiles,
   fetchGitHubPullRequests,
   fetchPullRequestByReference,
-  fetchRemoteWebUrl,
+  canonicalGhRepoArg,
   getDefaultBranch,
-  ghEnv,
+  ghRepoArgHost,
   pullRequestViewUrl,
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
-import { readGhConfiguredHosts } from '../server/pr-watch-gh-hosts.js';
+import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { normalizeWatchHost } from '../server/pr-watch-observation.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -69,46 +69,6 @@ function parseResolvePrReference(
     }
   }
   return undefined;
-}
-
-function normalizeConfiguredHost(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  try {
-    const withScheme = /^https?:\/\//i.test(trimmed)
-      ? trimmed
-      : `https://${trimmed}`;
-    return normalizeWatchHost(new URL(withScheme).host);
-  } catch {
-    return undefined;
-  }
-}
-
-async function isAllowedResolvePrHost(
-  host: string,
-  cwd: string,
-  env: Readonly<Record<string, string | undefined>> | undefined,
-): Promise<boolean> {
-  if (host === 'github.com') return true;
-  const source = ghEnv(env);
-  const ghHost =
-    typeof source['GH_HOST'] === 'string'
-      ? normalizeConfiguredHost(source['GH_HOST'])
-      : undefined;
-  if (ghHost && ghHost === host) return true;
-  if (readGhConfiguredHosts(source, undefined, { keepPort: true }).has(host)) {
-    return true;
-  }
-  try {
-    const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
-    if (remoteWebUrl) {
-      const remoteHost = normalizeWatchHost(new URL(remoteWebUrl).host);
-      if (remoteHost === host) return true;
-    }
-  } catch {
-    // Unparseable or missing remote falls through to fail-closed refusal.
-  }
-  return false;
 }
 
 function sanitizeMessage(message: string, workspaceCwd: string): string {
@@ -340,7 +300,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     if (cwd === undefined) return;
 
     if (validatedRef.kind === 'url') {
-      const hostAllowed = await isAllowedResolvePrHost(
+      const hostAllowed = await isAllowedPrSelectorHost(
         validatedRef.host,
         cwd,
         runtime.env.effectiveEnv,
@@ -451,13 +411,48 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         repo = rawRepo;
       }
 
+      // A host-qualified slug names the endpoint gh presents its credential to,
+      // so it passes the same trust gate as the resolve route BEFORE any spawn.
+      // A hostless owner/repo resolves against github.com or GH_HOST and needs
+      // none; a malformed slug is left to the core helper's argv gate so it
+      // keeps its own invalid_repo answer.
+      const repoHost = repo === undefined ? undefined : ghRepoArgHost(repo);
+      if (repoHost !== undefined) {
+        // ghRepoArgHost already returns the URL-normalised spelling the gate's
+        // allowed set uses, so an explicit default port compares equal.
+        const hostAllowed = await isAllowedPrSelectorHost(
+          repoHost,
+          cwd,
+          runtime.env.effectiveEnv,
+        );
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
+        if (!hostAllowed) {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'pull request host is not configured for this workspace',
+            code: 'invalid_pr_reference',
+            status: 400,
+          });
+          return;
+        }
+      }
+
       applyReadHeaders(res);
       try {
         const result = await getPrFiles(
           cwd,
           number,
           runtime.env.effectiveEnv,
-          repo,
+          // gh builds its API base from the selector's host verbatim, so an
+          // explicit default port would reach `https://host:443/api/graphql`
+          // and answer 422. Hostless and malformed slugs pass through.
+          repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
         );
         switch (result.kind) {
           case 'ok':
