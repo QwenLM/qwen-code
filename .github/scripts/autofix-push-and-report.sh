@@ -36,10 +36,10 @@
 # step outputs unguarded, and adding `-u` would change behaviour rather than
 # preserve it.
 #
-# SHELLCHECK: the lane now runs at `--severity=warning` (no `--enable=all`)
+# SHELLCHECK: the lane now runs at `--severity=warning` (still `--enable=all`)
 # and gates on the aggregate xargs exit status, so a finding here really does
-# fail the lane — the old `--severity=style` + `--enable=all` + `sed` downgrade
-# pipe, which let every finding pass, is gone. The file-wide SC2154 disable at
+# fail the lane — the old `--severity=style` + `sed` downgrade pipe, which let
+# every finding pass, is gone. The file-wide SC2154 disable at
 # the top of this file covers the workflow-injected variables; the three codes
 # below are what the warning floor still reports here and why each is
 # suppressed:
