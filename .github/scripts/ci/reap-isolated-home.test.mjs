@@ -156,11 +156,16 @@ describe('reap-isolated-home selection', () => {
     // is rejected at the point the fixture table is consumed. Without this
     // case, deleting the guard's assert leaves the suite green and the next
     // fixture written with a raw PID silently reintroduces the #17694 flake.
+    // Probe both a clearly-collidable literal (200) and the guard's exact
+    // ceiling (2 ** 22): the latter pins the threshold, so lowering it to a
+    // value that admits real PIDs (e.g. p.pid > 4096) reddens this case.
     withRoot((root) => {
-      assert.throws(
-        () => fakeProc({ root, procs: [{ pid: 200, env: { HOME } }] }),
-        /can collide with a real ancestor/,
-      );
+      for (const pid of [200, 2 ** 22]) {
+        assert.throws(
+          () => fakeProc({ root, procs: [{ pid, env: { HOME } }] }),
+          /can collide with a real ancestor/,
+        );
+      }
     });
   });
 
