@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
 import org.slf4j.Logger;
@@ -12,14 +13,21 @@ public class UserMessageDispatcher {
     private static final Logger LOG = LoggerFactory.getLogger(UserMessageDispatcher.class);
     private final ManagedUserMessageStore messages;
     private final ManagedAgentService sessions;
+    private final HarnessConnector harness;
 
-    public UserMessageDispatcher(ManagedUserMessageStore messages, ManagedAgentService sessions) {
+    public UserMessageDispatcher(ManagedUserMessageStore messages, ManagedAgentService sessions,
+            HarnessConnector harness) {
         this.messages = messages;
         this.sessions = sessions;
+        this.harness = harness;
     }
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 1000)
     public void dispatch() {
+        // Any serving replica can repair legacy queues, even before its Harness negotiates features.
+        if (!harness.isAvailable()) {
+            return;
+        }
         messages.retireClosed();
         for (var session : messages.readySessions()) {
             try {
