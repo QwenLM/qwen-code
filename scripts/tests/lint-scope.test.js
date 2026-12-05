@@ -537,6 +537,20 @@ describe.skipIf(process.platform === 'win32')(
       ]);
     });
 
+    it('fails the incremental lane when oxlint reports an error', () => {
+      // `.oxlintrc.json` in the diff triggers a full scan, so it must stay in
+      // the base commit for the incremental lane to run at all.
+      put('.oxlintrc.json', '{}\n');
+      baseSha = commit();
+      put('changed.ts');
+      commit();
+      const result = run(['eslint'], 'oxlint');
+      expect(result.status).toBe(1);
+      // runChangedFiles exits after the failing oxlint spawn, so eslint never
+      // runs; a trailing eslint entry would mean the failure was ignored.
+      expect(result.calls.map(({ name }) => name)).toEqual(['oxlint']);
+    });
+
     it.each(['eslint', 'prettier', 'yamllint', 'actionlint'])(
       'fails when %s reports an error',
       (lane) => {
