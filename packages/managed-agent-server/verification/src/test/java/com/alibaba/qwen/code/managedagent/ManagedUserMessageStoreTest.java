@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -20,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Com
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Snapshot;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,6 +77,8 @@ class ManagedUserMessageStoreTest {
     private RequestDigests digests;
     @Autowired
     private ManagedAgentStore store;
+    @Autowired
+    private UserMessageDispatcher dispatcher;
 
     private JdbcManagedUserMessageStore messages;
     private String session;
@@ -583,6 +587,24 @@ class ManagedUserMessageStoreTest {
         var next = messages.readySessions();
         assertThat(next).hasSize(32);
         assertThat(next.subList(0, 4)).containsExactlyElementsOf(ordered.subList(32, 36));
+    }
+
+    @Test
+    void disabledDispatcherLeavesQueueForAnotherReplicaToRepair() {
+        Message queued = command("queued", submit("queued")).messages().getFirst();
+        dispatcher.dispatch();
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isZero();
+
+        // A legacy close left a queued message in a session with no further lifecycle command.
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        dispatcher.dispatch();
+        assertThat(state(queued)).isEqualTo("queued");
+
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        new UserMessageDispatcher(messages, agents, harness).dispatch();
+        assertThat(state(queued)).isEqualTo("withdrawn");
     }
 
     @Test

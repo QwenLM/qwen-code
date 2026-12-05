@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
-import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -24,7 +23,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestContext;
 import org.springframework.test.context.TestExecutionListeners;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.support.AbstractTestExecutionListener;
 import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
 import org.springframework.transaction.TransactionDefinition;
@@ -61,7 +59,7 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
 
     @DynamicPropertySource
     static void nativeDatabase(DynamicPropertyRegistry registry) {
-        // Other cached Spring contexts also run the global queue sweep.
+        // The paging assertions below need an otherwise empty queue table.
         database = new IsolatedManagedSchemaMySqlTestDatabase();
         var source = (DriverManagerDataSource) database.source();
         registry.add("spring.datasource.url", source::getUrl);
@@ -84,10 +82,6 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             }
         }
     }
-
-    // Only the explicit sweep may retire these committed concurrency fixtures.
-    @MockitoBean
-    private UserMessageDispatcher dispatcher;
 
     @Autowired
     @Qualifier("managedJdbcTemplate")
