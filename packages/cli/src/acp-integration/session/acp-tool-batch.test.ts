@@ -927,6 +927,47 @@ describe('runAcpToolBatch', () => {
     expect(onCallSettled).toHaveBeenCalledExactlyOnceWith(read.callId, 'error');
   });
 
+  it('queues subagent readiness behind the asynchronous tool start', async () => {
+    const agent = { ...read, callId: 'call_agent', name: 'agent', args: {} };
+    const startEntered = deferred<void>();
+    const finishStart = deferred<void>();
+    const readiness: unknown[] = [];
+    const sendUpdate: AcpToolBatchHost['sendUpdate'] = async (update) => {
+      readiness.push(update._meta?.['subagentSessionReady']);
+    };
+    const emitter = new ToolCallEmitter({
+      sessionId: 'session',
+      sendUpdate: async (update) => {
+        startEntered.resolve();
+        await finishStart.promise;
+        await sendUpdate(update);
+      },
+    });
+    host.sendUpdate = sendUpdate;
+    host.toolCallEmitter.emitStart = (params) => emitter.emitStart(params);
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        { status: 'executing', request: agent, invocation },
+      ]);
+      batch.options.onToolExecutionStarted(agent.callId, 1);
+      await startEntered.promise;
+      batch.options.outputUpdateHandler(agent.callId, {
+        subagentSessionReady: true,
+      });
+      finishStart.resolve();
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [agent],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(readiness).toEqual([false, true]);
+  });
+
   it('forwards shell heartbeats of a running call', async () => {
     const heartbeat = { type: 'shell_progress', elapsedMs: 5 };
     batch.run = async () => {

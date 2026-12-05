@@ -9307,17 +9307,35 @@ export function App({
       openSubagentPanelForSession,
     ],
   );
+  const toolCallsById = useMemo(() => {
+    const index = new Map<string, ACPToolCall>();
+    const visit = (tools: readonly ACPToolCall[]) => {
+      for (const tool of tools) {
+        if (!index.has(tool.callId)) index.set(tool.callId, tool);
+        if (tool.subTools) visit(tool.subTools);
+      }
+    };
+    for (const message of messages) {
+      if (message.role === 'tool_group') visit(message.tools);
+    }
+    return index;
+  }, [messages]);
+
+  const resolveAgentTaskTool = useCallback(
+    (task: DaemonSessionAgentTaskStatus): ACPToolCall =>
+      (task.toolUseId ? toolCallsById.get(task.toolUseId) : undefined) ??
+      agentTaskAsToolCall(task),
+    [toolCallsById],
+  );
+
   const openEnvironmentAgent = useCallback(
     (task: DaemonSessionAgentTaskStatus) => {
       if (!connection.sessionId) return;
       if (!artifactPanelOpenRef.current) {
         preserveEnvironmentPanelOnArtifactOpenRef.current = true;
       }
-      const tool = task.toolUseId
-        ? findToolCall(messages, task.toolUseId)
-        : undefined;
       openSubagentPanelForSession(
-        tool ?? agentTaskAsToolCall(task),
+        resolveAgentTaskTool(task),
         connection.sessionId,
         connection.workspaceCwd,
       );
@@ -9325,7 +9343,7 @@ export function App({
     [
       connection.sessionId,
       connection.workspaceCwd,
-      messages,
+      resolveAgentTaskTool,
       openSubagentPanelForSession,
     ],
   );
@@ -21960,6 +21978,14 @@ export function App({
     ],
   );
 
+  const getComposerTaskUnavailableReason = useCallback(
+    (task: ComposerChipTask): string | undefined => {
+      if (task.kind !== 'agent') return undefined;
+      return getSubagentDetailsUnavailableReason(resolveAgentTaskTool(task));
+    },
+    [resolveAgentTaskTool],
+  );
+
   const openComposerTask = useCallback(
     (task: ComposerChipTask, toggle = false) => {
       if (task.kind === 'remote-run') {
@@ -22019,11 +22045,8 @@ export function App({
           return;
         case 'agent': {
           if (!connection.sessionId) return;
-          const tool = task.toolUseId
-            ? findToolCall(messages, task.toolUseId)
-            : undefined;
           openSubagentPanelForSession(
-            tool ?? agentTaskAsToolCall(task),
+            resolveAgentTaskTool(task),
             connection.sessionId,
             connection.workspaceCwd,
           );
@@ -22041,9 +22064,9 @@ export function App({
       handleOpenShellDetails,
       isComposerTaskOpen,
       locateWorkflowTask,
-      messages,
       openSessionPanel,
       openSubagentPanelForSession,
+      resolveAgentTaskTool,
       selectArtifactPanelTab,
     ],
   );
@@ -30626,6 +30649,9 @@ export function App({
                             // their task surfaces.
                             includeAgents={environmentTasksReplacementEnabled}
                             onSelectTask={openComposerTask}
+                            getTaskUnavailableReason={
+                              getComposerTaskUnavailableReason
+                            }
                             isTaskOpen={isComposerTaskOpen}
                             onExplainTask={explainComposerTask}
                             onReturnToInput={handleReturnToEditor}

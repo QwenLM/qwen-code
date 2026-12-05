@@ -35,7 +35,7 @@
   cursor: pointer;
 }
 
-.chip:hover,
+.chip:not([aria-disabled='true']):hover,
 .chip:focus-visible,
 .chip[aria-expanded='true'] {
   background: var(--accent);
@@ -128,7 +128,7 @@
    open button owns the row padding and its hover fill, the stretched "?"
    covers the full row height, and the row keeps the accent only as the
    ancestor focus cue. No handler-less strip is left lit. */
-.listRowMain:hover,
+.listRowMain:not([aria-disabled='true']):hover,
 .listRow:focus-within {
   background: var(--accent);
 }
@@ -211,6 +211,12 @@
 
 .chipExplain:hover {
   background: var(--accent);
+}
+
+.chip[aria-disabled='true'],
+.listRowMain[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .rowIcon {

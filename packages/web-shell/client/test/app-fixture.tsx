@@ -1034,8 +1034,9 @@ const {
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
+      renderRealTaskChips: false,
       latestTaskChipsTasks: null as
-        | readonly DaemonSessionTaskWithWorkflowStatus[]
+        | readonly import('../utils/composerTasks').ComposerChipTask[]
         | null,
       latestTaskChipsIncludeAgents: null as boolean | null,
       latestTaskChipsOnSelectTask: null as
@@ -2708,18 +2709,17 @@ function mockComponent(path: string, exportName: string): void {
 
 vi.doMock('../components/ComposerTaskChips', async () => {
   const React = await import('react');
+  const actual = await vi.importActual<
+    typeof import('../components/ComposerTaskChips')
+  >('../components/ComposerTaskChips');
   return {
-    ComposerTaskChips: React.forwardRef(function ComposerTaskChips(props: {
-      tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
-      includeAgents: boolean;
-      onSelectTask: (
-        task: DaemonSessionTaskWithWorkflowStatus,
-        toggle?: boolean,
-      ) => void;
-      isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
-      onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
-      onReturnToInput?: (text?: string) => void;
-    }) {
+    ComposerTaskChips: React.forwardRef<
+      import('../components/ComposerTaskChips').ComposerTaskChipsHandle,
+      React.ComponentProps<typeof actual.ComposerTaskChips>
+    >(function ComposerTaskChips(props, ref) {
+      if (testState.renderRealTaskChips) {
+        return React.createElement(actual.ComposerTaskChips, { ...props, ref });
+      }
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
@@ -4216,6 +4216,7 @@ beforeEach(() => {
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
+  testState.renderRealTaskChips = false;
   testState.latestTaskChipsTasks = null;
   testState.latestTaskChipsIncludeAgents = null;
   testState.latestTaskChipsOnSelectTask = null;
