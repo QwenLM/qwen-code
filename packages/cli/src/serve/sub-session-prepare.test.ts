@@ -91,6 +91,8 @@ function makeHarness() {
         ? { kind: 'found', runtime }
         : { kind: 'not_found' },
     getByWorkspaceId: (id: string) => (id === 'ws-1' ? runtime : undefined),
+    getEntryByWorkspaceId: (id: string) =>
+      id === 'ws-1' ? { state: 'active', current: { runtime } } : undefined,
   } as unknown as WorkspaceRegistry;
 
   registerSessionMcpPrepareRoutes(app, {
@@ -277,5 +279,30 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
         'client-owner',
       ),
     ).toBe(false);
+  });
+
+  it('validates X-Qwen-Client-Id on workspace-qualified /workspaces/:workspace/session/:id/* routes', async () => {
+    const { app, subSessionPrepare } = makeHarness();
+
+    const invalid = await request(app)
+      .post('/workspaces/ws-1/session/parent-1/sub-session-prepare')
+      .set('X-Qwen-Client-Id', 'unknown-client')
+      .send({});
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.code).toBe('invalid_client_id');
+
+    const ok = await request(app)
+      .post('/workspaces/ws-1/session/parent-1/sub-session-prepare')
+      .set('X-Qwen-Client-Id', 'client-owner')
+      .send({});
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ ok: true, enabled: true });
+    expect(
+      subSessionPrepare.hasRegistration(
+        '/ws/primary',
+        'parent-1',
+        'client-owner',
+      ),
+    ).toBe(true);
   });
 });
