@@ -289,13 +289,14 @@ export function getLinters() {
       )}
       # -n 1 is what makes -P effective: without it xargs batches every
       # script into one serial invocation and the jobs flag never engages.
-      printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 shellcheck \\
-        --check-sourced \\
-        --enable=all \\
-        --exclude=SC2002,SC2129,SC2310 \\
-        --severity=style \\
-        --format=gcc \\
-        --color=never | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
+      # -x keeps --check-sourced following source into helpers once each
+      # invocation sees a single file; a per-child output file keeps parallel
+      # children from tearing a diagnostic mid-line into the shared pipe.
+      shellcheck_out="${TEMP_DIR}/shellcheck-out-$$"
+      mkdir -p "$shellcheck_out"
+      printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 sh -c 'shellcheck -x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310 --severity=style --format=gcc --color=never "$2" > "$1/$$"' sh "$shellcheck_out"
+      cat "$shellcheck_out"/* | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
+      rm -rf "$shellcheck_out"
     `,
       },
       yamllint: {

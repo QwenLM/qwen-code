@@ -555,6 +555,7 @@ describe.skipIf(process.platform === 'win32')(
         {
           name: 'shellcheck',
           args: [
+            '-x',
             '--check-sourced',
             '--enable=all',
             '--exclude=SC2002,SC2129,SC2310',
@@ -586,9 +587,11 @@ describe.skipIf(process.platform === 'win32')(
 
     it('pins the parallel xargs flag in the shellcheck lane', () => {
       // `-P` is the flag that parallelizes: without it, `-n 1` alone makes
-      // the lane slower than the old batched invocation.
+      // the lane slower than the old batched invocation. The `sh -c` wrapper
+      // is how each child gets its own output file, so dropping it (or `-P`)
+      // reds this case.
       expect(getLinters().shellcheck.run).toMatch(
-        /xargs -P \d+ -n 1 shellcheck/,
+        /xargs -P \d+ -n 1 sh -c 'shellcheck/,
       );
     });
 

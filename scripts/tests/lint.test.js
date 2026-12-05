@@ -696,7 +696,7 @@ describe('git-sourced lint lanes', () => {
       // the awk colon-strip (a surviving colon would log 'tool.sh:').
       const args = readFileSync(shellcheckLog, 'utf8');
       expect(args.trim()).toBe(
-        '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+        '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
           ' --severity=style --format=gcc --color=never tool.sh',
       );
     } finally {
@@ -730,7 +730,7 @@ describe('git-sourced lint lanes', () => {
         // Exact argv: pins the lane options and the awk colon-strip, and
         // proves this file (not a root-level namesake) reached shellcheck.
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+          '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
             ` --severity=style --format=gcc --color=never ${probePath}`,
         );
       } finally {
@@ -752,7 +752,7 @@ describe('git-sourced lint lanes', () => {
         const result = runLane(linters.shellcheck.run, { repo, bin });
         expect(result.status).toBe(0);
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+          '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
             ` --severity=style --format=gcc --color=never ${helperPath}`,
         );
       } finally {
