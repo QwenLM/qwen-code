@@ -4522,7 +4522,12 @@ describe('following up a sub-session', () => {
       expect(resolve).toHaveBeenCalledWith(sessionId);
       expect(read).toHaveBeenCalledWith(storedId, 'active');
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: WS, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: WS,
+          interactiveAttach: false,
+          parentSessionId: 'caller',
+        },
       ]);
     } finally {
       read.mockRestore();
@@ -5319,5 +5324,100 @@ describe('following up a sub-session', () => {
       approvalModeBeforeStart: 'yolo',
     });
     expect(b.modeChanges).toEqual([]);
+  });
+});
+
+describe('unattached sub-session permission bound (#19253)', () => {
+  const WS = '/tmp/ws-sub-session-perm';
+
+  it('threads personInitiated for /send spawns and interactiveAttach for follow-up resumes', async () => {
+    const fake = makeFakeBridge({
+      restoredCallerParents: { kid: 'caller' },
+      approvalModes: { caller: 'default', kid: 'default' },
+      resumable: ['kid'],
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const resumeReqs: Array<Record<string, unknown>> = [];
+    const origResume = fake.bridge.resumeSession.bind(fake.bridge);
+    fake.bridge.resumeSession = (async (req) => {
+      resumeReqs.push(req as unknown as Record<string, unknown>);
+      return origResume(req);
+    }) as AcpSessionBridge['resumeSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+    });
+
+    await launcher.launchForPerson({
+      prompt: 'human spawned',
+      callerSessionId: 'caller',
+    });
+    expect(fake.spawns[0]).toEqual(
+      expect.objectContaining({
+        parentSessionId: 'caller',
+        personInitiated: true,
+      }),
+    );
+
+    await launcher.launch({
+      prompt: 'model follow-up',
+      completion: 'first-turn',
+      sessionId: 'kid',
+      callerSessionId: 'caller',
+    });
+    expect(resumeReqs[0]).toEqual(
+      expect.objectContaining({
+        sessionId: 'kid',
+        interactiveAttach: false,
+      }),
+    );
+
+    await launcher.launchForPerson({
+      prompt: 'human follow-up',
+      sessionId: 'kid',
+      callerSessionId: 'caller',
+    });
+    expect(resumeReqs[1]).toEqual(
+      expect.objectContaining({
+        sessionId: 'kid',
+        interactiveAttach: true,
+      }),
+    );
+  });
+
+  it('does not cancel a healthy streaming sub-session when first-turn or sent drain times out', async () => {
+    const fake = makeFakeBridge({
+      events: () => [chunk('still building...')],
+      blockAfterEvents: true,
+    });
+    const cancelled: string[] = [];
+    fake.bridge.cancelSession = (async (sessionId: string) => {
+      cancelled.push(sessionId);
+    }) as AcpSessionBridge['cancelSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 25,
+      sentModeDrainTimeoutMs: 25,
+    });
+
+    const first = await launcher.launch({
+      prompt: 'long build',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(first.stopReason).toBe('timeout');
+    expect(first.result).toBe('still building...');
+
+    await launcher.launch({
+      prompt: 'long background build',
+      completion: 'sent',
+      callerSessionId: 'caller',
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(cancelled).toEqual([]);
   });
 });

@@ -1495,6 +1495,7 @@ export function createSubSessionLauncher(
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,
+      interactiveAttach: byPerson,
       ...metadata,
     });
     return { session, assertWorktreeReady };
@@ -1729,6 +1730,7 @@ export function createSubSessionLauncher(
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
           parentSessionId: info.callerSessionId,
+          ...(byPerson ? { personInitiated: true } : {}),
           ...(info.sourceType ? { sourceType: info.sourceType } : {}),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
           ...(info.model ? { modelServiceId: info.model } : {}),

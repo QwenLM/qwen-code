@@ -170,6 +170,16 @@ export interface PermissionMediator {
   vote(vote: PermissionVote): PermissionVoteOutcome;
 
   /**
+   * Expire an unattended permission request (for example on an unattached
+   * sub-session) directly without running policy voter authorization.
+   */
+  expireUnattended(
+    requestId: string,
+    timeoutMs: number,
+    rejectOptionId?: string,
+  ): boolean;
+
+  /**
    * Drop any pending state for the session — called when the
    * session is closed or evicted. Pending requests resolve as
    * `{ kind: 'cancelled', reason: 'session_closed' }`.

@@ -769,6 +769,10 @@ export interface BridgeClientSessionEntry {
   attachments: SessionAttachmentStore;
   recordingDegraded: boolean;
   clientIds: ReadonlyMap<string, number>;
+  attachCount?: number;
+  personInitiated?: boolean;
+  pendingUnattachedPermissions?: Map<string, string | undefined>;
+  unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   suspendedWorkflowApprovalRefs?: ReadonlyMap<string, ReadonlySet<symbol>>;
   pendingPermissionIds: Set<string>;
   /** Pollable pending human interactions, keyed by permission request id. */
@@ -950,6 +954,39 @@ export function clearGoalTurn(
  * theatre. Stage 4+ remote-sandbox deployments swap this `Client` for a
  * sandbox-aware variant.
  */
+export function armUnattachedPermissionTimer(
+  entry: BridgeClientSessionEntry,
+  requestId: string,
+  rejectOptionId: string | undefined,
+  timeoutMs: number,
+  mediator: Partial<Pick<PermissionMediator, 'expireUnattended'>>,
+): void {
+  if (
+    timeoutMs <= 0 ||
+    entry.parentSessionId === undefined ||
+    entry.personInitiated === true ||
+    (entry.attachCount ?? 0) > 0
+  ) {
+    return;
+  }
+  const existing = entry.unattachedPermissionTimers?.get(requestId);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+  }
+  const timer = setTimeout(() => {
+    entry.unattachedPermissionTimers?.delete(requestId);
+    if ((entry.attachCount ?? 0) > 0) return;
+    try {
+      mediator.expireUnattended?.(requestId, timeoutMs, rejectOptionId);
+    } catch {
+      // Already resolved or cancelled by another path.
+    }
+  }, timeoutMs);
+  timer.unref();
+  entry.unattachedPermissionTimers ??= new Map();
+  entry.unattachedPermissionTimers.set(requestId, timer);
+}
+
 export class BridgeClient implements Client {
   constructor(
     /**
@@ -978,7 +1015,8 @@ export class BridgeClient implements Client {
     private readonly mediator: Pick<
       PermissionMediator,
       'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
-    >,
+    > &
+      Partial<Pick<PermissionMediator, 'expireUnattended'>>,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
      * if no client vote arrives. 0 = disabled. Forwarded directly to
@@ -1124,6 +1162,7 @@ export class BridgeClient implements Client {
       timestamp: string | undefined,
     ) => Promise<void>,
     private readonly onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler,
+    private readonly unattachedPermissionTimeoutMs = 0,
   ) {}
 
   async requestPermission(
@@ -1300,12 +1339,41 @@ export class BridgeClient implements Client {
         allowedOptionIds,
         issuedAtMs: Date.now(),
       };
-      const resolution = await this.mediator.request(
-        record,
-        this.permissionTimeoutMs,
-      );
+      const promise = this.mediator.request(record, this.permissionTimeoutMs);
+      if (
+        entry.parentSessionId !== undefined &&
+        entry.personInitiated !== true &&
+        this.unattachedPermissionTimeoutMs > 0
+      ) {
+        const rejectOption = options.find(
+          (o: { kind?: unknown; optionId?: unknown }) =>
+            o.kind === 'reject_once' &&
+            typeof o.optionId === 'string' &&
+            allowedOptionIds.has(o.optionId),
+        );
+        const rejectOptionId =
+          typeof rejectOption?.optionId === 'string'
+            ? rejectOption.optionId
+            : undefined;
+        entry.pendingUnattachedPermissions ??= new Map();
+        entry.pendingUnattachedPermissions.set(requestId, rejectOptionId);
+        armUnattachedPermissionTimer(
+          entry,
+          requestId,
+          rejectOptionId,
+          this.unattachedPermissionTimeoutMs,
+          this.mediator,
+        );
+      }
+      const resolution = await promise;
       return resolutionToAcpResponse(resolution);
     } finally {
+      const activeTimer = entry.unattachedPermissionTimers?.get(requestId);
+      if (activeTimer !== undefined) {
+        clearTimeout(activeTimer);
+        entry.unattachedPermissionTimers?.delete(requestId);
+      }
+      entry.pendingUnattachedPermissions?.delete(requestId);
       entry.pendingPermissionIds.delete(requestId);
       entry.pendingInteractions.delete(requestId);
     }

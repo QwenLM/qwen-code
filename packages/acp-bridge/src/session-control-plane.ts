@@ -304,6 +304,7 @@ import { MCP_RESTART_SERVER_DEADLINE_MS } from './mcpTimeouts.js';
 import { defaultSpawnChannelFactory } from './spawnChannel.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import {
+  armUnattachedPermissionTimer,
   BridgeClient,
   clearGoalTurn,
   hasAvailableWorkflowApprovalClient,
@@ -1064,6 +1065,9 @@ interface SessionEntry {
    * counter is observed atomically across the awaiting boundary.
    */
   attachCount: number;
+  personInitiated?: boolean;
+  pendingUnattachedPermissions?: Map<string, string | undefined>;
+  unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
    * Per-clientId attach reference ledger. Every `attachCount`
    * contribution that materialized into a registered clientId is
@@ -2516,6 +2520,7 @@ const MAX_EVENT_RING_SIZE = 1_000_000;
 // voter cancellation, session cancellation, and shutdown. Operators can set
 // `BridgeOptions.permissionResponseTimeoutMs` when they need a wall-clock cap.
 const DEFAULT_PERMISSION_TIMEOUT_MS = 0;
+const DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS = 5_000;
 // Bd1z5: per-session cap on pending permissions in flight. A chatty
 // agent making rapid `requestPermission` calls would otherwise grow
 // `pendingPermissions` unboundedly — each entry is a UUID + closure
@@ -2973,6 +2978,14 @@ export function createSessionControlPlane(
         // `resolvePositiveFiniteMs` / `resolvedChannelIdleTimeoutMs`.
         Math.min(permissionTimeoutRaw, 2_147_483_647)
       : 0; // 0 = disabled
+  const unattachedPermissionTimeoutRaw =
+    opts.unattachedPermissionTimeoutMs ??
+    DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS;
+  const unattachedPermissionTimeoutMs =
+    unattachedPermissionTimeoutRaw > 0 &&
+    Number.isFinite(unattachedPermissionTimeoutRaw)
+      ? Math.min(unattachedPermissionTimeoutRaw, 2_147_483_647)
+      : 0;
   const maxPendingRaw =
     opts.maxPendingPermissionsPerSession ?? DEFAULT_MAX_PENDING_PER_SESSION;
   const maxPendingPerSession =
@@ -4991,6 +5004,12 @@ export function createSessionControlPlane(
   // reservation) — never for owner-style registrations.
   const recordAttachRef = (entry: SessionEntry, clientId: string): void => {
     entry.attachRefs.set(clientId, (entry.attachRefs.get(clientId) ?? 0) + 1);
+    if (entry.unattachedPermissionTimers?.size) {
+      for (const timer of entry.unattachedPermissionTimers.values()) {
+        clearTimeout(timer);
+      }
+      entry.unattachedPermissionTimers.clear();
+    }
   };
 
   // Release one attach-ref for `clientId`. Returns true only when a
@@ -5250,6 +5269,7 @@ export function createSessionControlPlane(
         }).setLastUserPromptAt(entry.sessionId, timestamp);
       },
       opts.onResolveSubSessionWorkspace,
+      unattachedPermissionTimeoutMs,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5773,6 +5793,7 @@ export function createSessionControlPlane(
     selection?: BridgeExecutionSelection,
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
+    personInitiated?: boolean,
   ): Promise<BridgeSession> {
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
@@ -6080,6 +6101,7 @@ export function createSessionControlPlane(
         undefined,
         {
           parentSessionId,
+          ...(personInitiated === true ? { personInitiated: true } : {}),
           sourceType,
           sourceId,
           worktree,
@@ -7772,6 +7794,7 @@ export function createSessionControlPlane(
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
       parentSessionId?: string;
+      personInitiated?: boolean;
       sourceType?: string;
       sourceId?: string;
       worktree?: {
@@ -7795,6 +7818,7 @@ export function createSessionControlPlane(
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
         : {}),
+      ...(options.personInitiated === true ? { personInitiated: true } : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.sourceId !== undefined ? { sourceId: options.sourceId } : {}),
       ...(options.worktree ? { worktree: options.worktree } : {}),
@@ -9050,9 +9074,10 @@ export function createSessionControlPlane(
           ? await resolveHistoryAnchorRecordId(existing, replayFields)
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
-      existing.attachCount++;
+      const interactiveAttach = req.interactiveAttach !== false;
+      if (interactiveAttach) existing.attachCount++;
       const clientId = registerClient(existing, req.clientId);
-      recordAttachRef(existing, clientId);
+      if (interactiveAttach) recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9186,14 +9211,15 @@ export function createSessionControlPlane(
       // owner's `requireZeroAttaches` disconnect-reaper observes our
       // intent. The IIFE folds this counter into `entry.attachCount`
       // at `createSessionEntry` time.
-      inFlight.coalesceState.count++;
+      const interactiveAttach = req.interactiveAttach !== false;
+      if (interactiveAttach) inFlight.coalesceState.count++;
       let restored: BridgeRestoredSession;
       try {
         restored = await inFlight.publicPromise;
       } catch (err) {
         // Roll back our reservation so a subsequent retry isn't
         // permanently skewed if the in-flight restore failed.
-        inFlight.coalesceState.count--;
+        if (interactiveAttach) inFlight.coalesceState.count--;
         throw err;
       }
       const entry = byId.get(restored.sessionId);
@@ -9201,7 +9227,7 @@ export function createSessionControlPlane(
         // Restore owner's session got reaped before our await
         // resumed (channel died mid-microtask, etc). Roll back the
         // reservation too — there's no entry for it to live on.
-        inFlight.coalesceState.count--;
+        if (interactiveAttach) inFlight.coalesceState.count--;
         throw new SessionNotFoundError(
           restored.sessionId,
           'the agent child likely crashed during session restore — retry to restore the session',
@@ -9213,8 +9239,10 @@ export function createSessionControlPlane(
         );
         assertAttachableSessionEntry(restored.sessionId, entry);
       } catch (error) {
-        inFlight.coalesceState.count--;
-        entry.attachCount = Math.max(0, entry.attachCount - 1);
+        if (interactiveAttach) {
+          inFlight.coalesceState.count--;
+          entry.attachCount = Math.max(0, entry.attachCount - 1);
+        }
         throw error;
       }
       // The owner's result carries replay fields selected for the OWNER'S
@@ -9243,8 +9271,10 @@ export function createSessionControlPlane(
       try {
         assertAttachableSessionEntry(restored.sessionId, entry);
       } catch (error) {
-        inFlight.coalesceState.count--;
-        entry.attachCount = Math.max(0, entry.attachCount - 1);
+        if (interactiveAttach) {
+          inFlight.coalesceState.count--;
+          entry.attachCount = Math.max(0, entry.attachCount - 1);
+        }
         throw error;
       }
       // NOTE: do NOT bump entry.attachCount here — `createSessionEntry`
@@ -9255,7 +9285,7 @@ export function createSessionControlPlane(
       const clientId = registerClient(entry, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
-      recordAttachRef(entry, clientId);
+      if (interactiveAttach) recordAttachRef(entry, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9794,9 +9824,11 @@ export function createSessionControlPlane(
         // Self + any coalescers we accumulated while the restore was
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
-        racedEntry.attachCount += 1 + coalesceState.count;
+        const interactiveAttach = req.interactiveAttach !== false;
+        racedEntry.attachCount +=
+          (interactiveAttach ? 1 : 0) + coalesceState.count;
         const clientId = registerClient(racedEntry, req.clientId);
-        recordAttachRef(racedEntry, clientId);
+        if (interactiveAttach) recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
           try {
@@ -11798,6 +11830,7 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
+        req.personInitiated === true,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel
@@ -18173,6 +18206,24 @@ export function createSessionControlPlane(
       // must keep the close-on-last-detach path reachable.
       if (clientId !== undefined && releaseAttachRef(entry, clientId)) {
         if (entry.attachCount > 0) entry.attachCount--;
+        if (
+          entry.attachCount === 0 &&
+          unattachedPermissionTimeoutMs > 0 &&
+          entry.pendingUnattachedPermissions?.size
+        ) {
+          for (const [
+            reqId,
+            rejectOptionId,
+          ] of entry.pendingUnattachedPermissions) {
+            armUnattachedPermissionTimer(
+              entry,
+              reqId,
+              rejectOptionId,
+              unattachedPermissionTimeoutMs,
+              permissionMediator,
+            );
+          }
+        }
       }
       unregisterClient(entry, clientId);
       // Last registered client left. Whether that means close, kill, or
