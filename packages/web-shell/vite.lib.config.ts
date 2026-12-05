@@ -401,10 +401,6 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/archived-sessions-messages.transcript-stub.ts',
     ],
     [
-      './client/components/sidebar/activity-messages.ts',
-      './client/components/sidebar/activity-messages.transcript-stub.ts',
-    ],
-    [
       './client/components/sidebar/pr-attention-messages.ts',
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
     ],

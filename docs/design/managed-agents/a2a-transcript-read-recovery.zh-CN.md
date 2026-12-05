@@ -1,8 +1,10 @@
 # 让 A2A 任务查询在 transcript 读取故障后恢复
 
+[English](a2a-transcript-read-recovery.md) | [简体中文](a2a-transcript-read-recovery.zh-CN.md)
+
 ## 问题与现状
 
-`GetTask` 遇到瞬时 transcript 读取错误时，已完成的 session-agent run 可能早已写入回复。目前 `jsonl.read` 会把读取失败作为空结果交给 `SessionService`。A2A session port 用 `fs.access(R_OK)` 检查活动路径，即使读取失败，权限检查也可能通过，并且该检查没有覆盖归档 transcript。`observeTask` 因此可能为标记为 `recorded: true` 的已完成 run 保存 `TASK_STATE_FAILED`。后续查询会持续返回已保存的失败。上游 main 的 `02dc72342b` 仍有这一行为，基于会话的 A2A 受 `experimental.agentCollaboration` 控制。
+`GetTask` 遇到瞬时 transcript 读取错误时，已完成的 session-agent run 可能早已写入回复。修复前，`jsonl.read` 会把读取失败作为空结果交给 `SessionService`。A2A session port 用 `fs.access(R_OK)` 检查活动路径，即使读取失败，权限检查也可能通过，并且该检查没有覆盖归档 transcript。`observeTask` 因此可能为标记为 `recorded: true` 的已完成 run 保存 `TASK_STATE_FAILED`。后续查询会持续返回已保存的失败。上游 main 的 `02dc72342b` 仍有这一行为，基于会话的 A2A 受 `experimental.agentCollaboration` 控制。
 
 较早的 PR 提议按需传播读取错误。评审指出缺少 JSON-RPC 错误映射和归档路径回归覆盖。另有评审提出了 JSONL 损坏和旧版本已保存错误结果的问题。[Issue #13738](https://github.com/QwenLM/qwen-code/issues/13738)、[PR #13797](https://github.com/QwenLM/qwen-code/pull/13797)。
 
@@ -35,7 +37,7 @@ A2A 请求继续绑定到选中且受信任的工作区运行时。沿用 grant 
 
 1. 正向审计追踪了服务调用方和选中运行时的边界。反向审计发现了陈旧归档副本回退、还原竞态以及列表和取消操作的部分副作用。设计补充了这些边界，并区分文件系统错误与内部错误。
 2. 正向审计确认了端到端覆盖。反向审计区分了普通路径查询的 `ENOENT` 与读取后 `stat` 的错误，并将不写入的保证限定在失败的观测。Node 探针也验证了异步 `EIO` 即使在读出部分内容后仍会让读取拒绝。
-3. 正向审计确认两条加载路径和四种任务方法均进入拟定的错误处理。反向审计用 `EMFILE`、普通 `ENOENT` 和归档超出上限异常验证了分类。没有剩余阻塞项。
+3. 正向审计确认两条加载路径和四种任务方法均进入拟定的错误处理。反向审计用 `EMFILE`、普通 `ENOENT` 和归档超出上限异常验证了分类。设计审计未发现剩余阻塞项。
 
 ## 验证结果
 
@@ -46,4 +48,4 @@ A2A 请求继续绑定到选中且受信任的工作区运行时。沿用 grant 
 | `EIO` 期间第一次 `GetTask` | 返回并保存 `TASK_STATE_FAILED`         | 返回 JSON-RPC `-32012`，未保存结果         |
 | 读取恢复后的 `GetTask`     | 返回同一个已保存的 `TASK_STATE_FAILED` | 返回并保存 `TASK_STATE_COMPLETED` 和原回复 |
 
-正常 transcript 在两次运行中均返回回复。文件缺失和可读取但回复属于其他 run 的 transcript 在两次运行中均返回预期的缺少回复失败。修复后的 bundle 使用 Node 22.18.0。CLI 和 core 定向测试分别通过 22 项和 391 项。`npm run build`、`npm run bundle`、`npm run typecheck`、定向 ESLint 和 Prettier 检查均通过。Linux 和 Windows 未测试。
+正常 transcript 在两次运行中均返回回复。文件缺失和可读取但回复属于其他 run 的 transcript 在两次运行中均返回预期的缺少回复失败。修复后的 bundle 使用 Node 22.18.0。CLI 和 core 定向测试分别通过 22 项和 391 项。`npm run build`、`npm run bundle`、`npm run typecheck`、定向 ESLint 和 Prettier 检查均通过。上述本地 daemon 探针在 macOS 上运行。

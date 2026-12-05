@@ -24,7 +24,6 @@ import * as ruPart4Stub from './i18n-ru-part4.transcript-stub';
 import * as ruPart5Stub from './i18n-ru-part5.transcript-stub';
 import * as ruPart6Stub from './i18n-ru-part6.transcript-stub';
 import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
-import * as activityStub from './components/sidebar/activity-messages.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
@@ -1493,12 +1492,6 @@ const ARCHIVED_PANEL_KEYS = [
   'sidebar.showAllWorkspaces',
   'sidebar.archivedPaginationHint',
 ] as const;
-
-it('keeps the activity catalogs empty in transcript mode', () => {
-  expect(activityStub.ACTIVITY_MESSAGES_EN).toEqual({});
-  expect(activityStub.ACTIVITY_MESSAGES_ZH).toEqual({});
-  expect(activityStub.ACTIVITY_MESSAGES_RU).toEqual({});
-});
 
 describe('archived conversations catalog parity', () => {
   it('carries every archived conversations key in every shipped catalog and keeps transcript stub empty', () => {

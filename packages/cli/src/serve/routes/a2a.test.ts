@@ -417,7 +417,7 @@ it.each(['replaced', 'untrusted', 'disabled'] as const)(
 
 describe('the default session port factory', () => {
   it.each(['active', 'archived', 'active with an archived copy'] as const)(
-    'recovers the same task after a transcript EIO (%s)',
+    'recovers the same task after an EIO reading the transcript (%s)',
     async (location) => {
       const callerId = headers['x-qwen-caller-id'];
       const agentId = headers['x-qwen-agent-id'];
