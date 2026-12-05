@@ -26,6 +26,7 @@ import type { ChatRecord } from './chatRecordingService.js';
 import {
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
+  type SessionScannerExecFile,
 } from './session-scanner.js';
 import {
   getRustSessionSearchMinBytes,
@@ -610,6 +611,198 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     expect(spawnCalls).toBe(1);
     expect(hits).toHaveLength(1);
     expect(hits[0]?.sessionId).toBe(SESSION_1);
+  });
+
+  it.each([
+    { label: 'explicit helper at the file threshold', spawn: true },
+    { label: 'env helper at the byte threshold', spawn: true, viaEnv: true },
+    { label: 'below both thresholds', belowThresholds: true },
+    { label: 'missing helper', missing: true },
+    { label: 'search disabled', disable: 'QWEN_DISABLE_RUST_SESSION_SEARCH' },
+    { label: 'scanner disabled', disable: 'QWEN_DISABLE_RUST_SESSION_SCAN' },
+    { label: 'lone surrogate query', loneSurrogate: true },
+  ])(
+    'uses at most one helper resolution per search: $label',
+    async (testCase) => {
+      const needle = 'resolve-once-needle';
+      writeRawSession(
+        SESSION_1,
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'u1',
+            message: { role: 'user', parts: [{ text: `${needle}\uD800` }] },
+          }),
+        ) + '\n',
+      );
+      const actualBin = path.join(runtimeBaseDir, 'resolve-once-helper');
+      // Use a non-canonical path without needing symlink privileges on Windows.
+      const fakeBin = `${runtimeBaseDir}${path.sep}.${path.sep}${path.basename(actualBin)}`;
+      if (!testCase.missing) fs.writeFileSync(actualBin, '', { mode: 0o755 });
+      const expectedBinary = testCase.spawn
+        ? fs.realpathSync(actualBin)
+        : undefined;
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+      if (testCase.disable) vi.stubEnv(testCase.disable, '1');
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', testCase.viaEnv ? fakeBin : '');
+      vi.stubEnv(
+        'QWEN_SESSION_SEARCH_MIN_FILES',
+        testCase.viaEnv || testCase.belowThresholds ? '2' : '1',
+      );
+      vi.stubEnv(
+        'QWEN_SESSION_SEARCH_MIN_BYTES',
+        testCase.viaEnv ? '1' : '1048576',
+      );
+
+      // Count resolution calls for the candidate path, not transcript I/O.
+      const existsCalls: string[] = [];
+      const realpathCalls: string[] = [];
+      const spawnCalls: string[] = [];
+      vi.resetModules();
+      vi.doMock('node:fs', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('node:fs')>();
+        const patched = {
+          ...actual,
+          existsSync: ((p: fs.PathLike) => {
+            existsCalls.push(String(p));
+            return actual.existsSync(p);
+          }) as typeof actual.existsSync,
+          realpathSync: ((p: fs.PathLike) => {
+            realpathCalls.push(String(p));
+            return actual.realpathSync(p);
+          }) as typeof actual.realpathSync,
+        };
+        return { ...patched, default: patched };
+      });
+
+      try {
+        const mod = await import('./session-search-scanner.js');
+        mod.setSessionSearchSpawnForTesting(((command: string) => {
+          spawnCalls.push(command);
+          const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
+          const stdout = new PassThrough();
+          const stdin = new PassThrough();
+          Object.assign(child, {
+            stdout,
+            stdin,
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+            kill: () => {
+              Object.assign(child, { killed: true });
+              return true;
+            },
+          });
+          setImmediate(() => {
+            stdout.write('{"version":1,"type":"header"}\n');
+            stdout.write('{"type":"done"}\n');
+            stdout.end();
+            Object.assign(child, { exitCode: 0 });
+            child.emit('close', 0, null);
+          });
+          return child;
+        }) as SessionSearchSpawn);
+
+        const query = testCase.loneSurrogate ? `${needle}\uD800` : needle;
+        const hits = await mod.searchSessionContentInDir({
+          chatsDir: chatsDir(),
+          query,
+          belongsToProject: async () => true,
+          ...(testCase.viaEnv ? {} : { binaryPath: fakeBin }),
+        });
+
+        expect(hits.map((hit) => hit.sessionId)).toEqual(
+          testCase.spawn ? [] : [SESSION_1],
+        );
+        expect(spawnCalls).toEqual(expectedBinary ? [expectedBinary] : []);
+        const skipsResolution = testCase.disable || testCase.loneSurrogate;
+        expect(existsCalls.filter((p) => p === fakeBin)).toHaveLength(
+          skipsResolution ? 0 : 1,
+        );
+        expect(realpathCalls.filter((p) => p === fakeBin)).toHaveLength(
+          skipsResolution || testCase.missing ? 0 : 1,
+        );
+      } finally {
+        vi.doUnmock('node:fs');
+        vi.resetModules();
+      }
+    },
+  );
+
+  it('does not spawn a search helper that a concurrent catalog scan retired after the gate', async () => {
+    // 64 transcripts and a signal make the byte-threshold pre-stat pass yield
+    // once, which is where a concurrent catalog scan can retire the helper.
+    writeRawSession(
+      SESSION_1,
+      JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u1',
+          message: {
+            role: 'user',
+            parts: [{ text: 'retired-mid-search-needle' }],
+          },
+        }),
+      ) + '\n',
+    );
+    for (let i = 0; i < 63; i++) {
+      const fillerId = `990e8400-e29b-41d4-a716-44655544${String(i).padStart(4, '0')}`;
+      writeRawSession(
+        fillerId,
+        JSON.stringify(
+          makeRecord(fillerId, {
+            uuid: `p${i}`,
+            message: { role: 'user', parts: [{ text: 'unrelated filler' }] },
+          }),
+        ) + '\n',
+      );
+    }
+    const fakeBin = path.join(runtimeBaseDir, 'retired-mid-search-helper');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '65');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '1');
+
+    const spawnCalls: string[] = [];
+    vi.resetModules();
+    try {
+      const mod = await import('./session-search-scanner.js');
+      const scanner = await import('./session-scanner.js');
+      mod.setSessionSearchSpawnForTesting(((command: string) => {
+        spawnCalls.push(command);
+        throw new Error('unexpected search spawn');
+      }) as unknown as SessionSearchSpawn);
+      const abort = new AbortController();
+      // Runs while the search is parked on its pre-stat yield and reports ENOENT
+      // for the same helper, which retires it for the rest of the process.
+      setImmediate(() => {
+        scanner.setSessionScannerExecFileForTesting(((
+          _file: string,
+          _args: readonly string[],
+          _opts: unknown,
+          cb: (error: Error | null, stdout: string) => void,
+        ) => {
+          cb(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }), '');
+          return undefined as never;
+        }) as unknown as SessionScannerExecFile);
+        void scanner.scanCatalogWithRust(chatsDir(), { binaryPath: fakeBin });
+      });
+
+      const hits = await mod.searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        query: 'retired-mid-search-needle',
+        searchOptions: { signal: abort.signal },
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      });
+
+      expect(hits.map((hit) => hit.sessionId)).toEqual([SESSION_1]);
+      expect(spawnCalls).toEqual([]);
+    } finally {
+      vi.resetModules();
+    }
   });
 
   it('retires permanent exit codes (2 and 127) while keeping transient exit code 1 retryable', async () => {

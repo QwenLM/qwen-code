@@ -505,6 +505,10 @@ export function resolveSessionScanner(
   return resolved;
 }
 
+export function isSessionScannerPathRetired(binary: string): boolean {
+  return failedBinaryReasons.has(binary);
+}
+
 export interface SessionScannerHealth {
   available: boolean;
   disabled: boolean;

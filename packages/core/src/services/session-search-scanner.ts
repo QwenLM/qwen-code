@@ -20,6 +20,7 @@ import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js'
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   isRustSessionScanDisabled,
+  isSessionScannerPathRetired,
   recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
@@ -28,8 +29,8 @@ import type {
   SessionContentSearchOptions,
 } from './sessionService.js';
 
-export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
-export const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
+const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
+const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
 const MAX_SEARCH_LINE_BYTES = 64 * 1024 * 1024;
 const SEARCH_TIMEOUT_MS = 30_000;
 const SESSION_SEARCH_CANCEL_YIELD_INTERVAL = 64;
@@ -98,11 +99,11 @@ export function getRustSessionSearchMinBytes(): number {
  * in sigma. Unify ς → σ on both sides before matching; it is
  * length-preserving, so the UTF-16 index mapping below stays valid.
  */
-export function normalizeSigma(text: string): string {
+function normalizeSigma(text: string): string {
   return text.replace(/ς/g, 'σ');
 }
 
-export function normalizeSessionSearchQuery(query: string): string {
+function normalizeSessionSearchQuery(query: string): string {
   return normalizeSigma(query.trim().replace(/\s+/g, ' ').toLowerCase());
 }
 
@@ -116,10 +117,7 @@ export function normalizeSessionSearchQuery(query: string): string {
  * JS-level fold; the lone-surrogate skip is required because a per-unit /
  * whole-string fold disagree on those inputs.
  */
-export function indexOfCaseInsensitive(
-  text: string,
-  lowerQuery: string,
-): number {
+function indexOfCaseInsensitive(text: string, lowerQuery: string): number {
   if (
     !HAS_LONE_SURROGATE.test(lowerQuery) &&
     !normalizeSigma(text.toLowerCase()).includes(lowerQuery)
@@ -145,7 +143,7 @@ export function indexOfCaseInsensitive(
  * from {@link indexOfCaseInsensitive}. Window boundaries are clamped off
  * surrogate-pair splits so no lone surrogate lands at a snippet edge.
  */
-export function buildSearchSnippet(
+function buildSearchSnippet(
   collapsed: string,
   lowerQuery: string,
   matchIndex: number,
@@ -207,7 +205,7 @@ function joinTextParts(parts: unknown): string {
  * `message.parts` are treated as empty rather than throwing, matching the
  * Rust scanner.
  */
-export function extractRecordSearchText(record: ChatRecord): string {
+function extractRecordSearchText(record: ChatRecord): string {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return '';
   if (record.type !== 'user' && record.type !== 'assistant') return '';
   if (record.subtype !== undefined) return '';
@@ -552,6 +550,8 @@ export async function searchSessionsWithRust(options: {
   belongsToProject: ProjectMembershipCheck;
   signal?: AbortSignal;
   binaryPath?: string;
+  /** Path already returned by `resolveSessionScanner(binaryPath)` for this search. */
+  resolvedBinaryPath?: string;
 }): Promise<SessionContentSearchHit[] | undefined> {
   const {
     chatsDir,
@@ -561,11 +561,19 @@ export async function searchSessionsWithRust(options: {
     belongsToProject,
     signal,
     binaryPath,
+    resolvedBinaryPath,
   } = options;
   signal?.throwIfAborted();
 
-  const binary = resolveSessionScanner(binaryPath);
-  if (!binary || failedSearchBinaryPaths.has(binary)) {
+  // Reuse the caller's resolution: one synchronous existsSync/realpathSync round
+  // trip per search instead of one at the gate and a second one here. A catalog
+  // or project-ID scan running in between may have retired the helper since.
+  const binary = resolvedBinaryPath ?? resolveSessionScanner(binaryPath);
+  if (
+    !binary ||
+    failedSearchBinaryPaths.has(binary) ||
+    isSessionScannerPathRetired(binary)
+  ) {
     return undefined;
   }
 
@@ -907,10 +915,11 @@ export async function searchSessionContentInDir(options: {
     maxFiles === Number.POSITIVE_INFINITY
       ? Math.max(1, sessionFileCount)
       : Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(maxFiles)));
-  const canTryRust =
-    !isRustSessionSearchDisabled() &&
-    !HAS_LONE_SURROGATE.test(lowerQuery) &&
-    resolveSessionScanner(binaryPath) !== undefined;
+  const resolvedBinaryPath =
+    !isRustSessionSearchDisabled() && !HAS_LONE_SURROGATE.test(lowerQuery)
+      ? resolveSessionScanner(binaryPath)
+      : undefined;
+  const canTryRust = resolvedBinaryPath !== undefined;
 
   let preStattedFiles: Array<{ name: string; mtime: number }> | undefined;
   let shouldTryRust = false;
@@ -960,6 +969,7 @@ export async function searchSessionContentInDir(options: {
       belongsToProject,
       signal,
       binaryPath,
+      resolvedBinaryPath,
     });
     if (rustHits !== undefined) {
       return rustHits;
