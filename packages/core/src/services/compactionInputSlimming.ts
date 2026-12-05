@@ -330,8 +330,15 @@ function estimateInlineImageTokens(
     }
     const dimensions = parseImageDimensions(bytes);
     if (!dimensions) return resolvedTokenEstimate;
-    return Math.ceil(
-      (dimensions.width * dimensions.height) / VISUAL_PIXELS_PER_TOKEN,
+    // Per-image minimum (#17316 reviewer round): a parseable 32×32 icon
+    // bills 1 raw token, which understates even the cheapest provider's
+    // accounting (Gemini floors a small image at 258). One patch-grid
+    // tile is the smallest honest charge.
+    return Math.max(
+      1,
+      Math.ceil(
+        (dimensions.width * dimensions.height) / VISUAL_PIXELS_PER_TOKEN,
+      ),
     );
   } catch {
     return resolvedTokenEstimate;

@@ -76,11 +76,11 @@ reference is returned (identity-equal). The orchestrator calls
 `slimCompactionInput` as the last step before `runSideQuery` in
 `chatCompressionService.ts`.
 
-### Layer 2: token estimation fix (`chatCompressionService.ts`)
+### Layer 2: token estimation fix (`services/compactionInputSlimming.ts`)
 
-`findCompressSplitPoint` currently uses `JSON.stringify(content).length`
-for char-count apportionment. Replace this with an
-`estimateContentChars` helper that:
+Binary parts were char-counted via `JSON.stringify(content).length`.
+They are now measured by `estimateContentChars` /
+`estimatePartChars` in the slimming module:
 
 - For `text` parts: `text.length`
 - For `inlineData` parts with a parseable static image header: the
@@ -91,12 +91,13 @@ for char-count apportionment. Replace this with an
 - For `functionCall` / `functionResponse` parts:
   `JSON.stringify(part).length` (unchanged behavior).
 
-This is the same constant the slimming module uses, so the budget the
-split-point algorithm sees matches what the slimmed prompt actually
-consumes downstream. To avoid duplicate walks, `compress()` precomputes
-`charCounts` once and passes them to `findCompressSplitPoint` (new
-optional 4th argument); the same array is reused for the
-`MIN_COMPRESSION_FRACTION` guard.
+Only the compaction side-query's transport guard
+(`baseLlmClient.ts`) passes `imageTokenFloor` so this estimate applies
+`max(resolution, floor)`; every other consumer (the gate, `/context`,
+the send-layer clamp) bills the pure resolution charge. There is no
+split-point algorithm at this head — the original draft's
+`findCompressSplitPoint` / precomputed-`charCounts` accounting was not
+part of the shipped slice; consumers call these helpers directly.
 
 ### Layer 3: microcompact image cleanup (`microcompaction/microcompact.ts`)
 
@@ -147,14 +148,17 @@ purpose — overestimating leads to earlier compaction (safe),
 underestimating to later compaction (unsafe). The maintainer-approved
 revision (#17321) replaces that for parseable static images: the
 estimate is the patch-grid formula the omni pipeline already uses,
-`ceil(width × height / (32 × 32 × 2))`, so a small screenshot and a 4K
-diagram no longer cost the same. The recorded tradeoff: small static
-images now price low and can compact later — accepted as the intended
-correction, not a regression; the counterweight is that char
-apportionment applies `max(resolution, floor)` rather than a branch
-back to flat, so a 4K image still bills its full resolution charge.
-Animated payloads (any GIF, APNG, animated WebP) and unparseable
-binaries keep the flat `imageTokenEstimate` until frame counting lands
+`ceil(width × height / (32 × 32 × 2))`, with a one-tile per-image
+minimum, so a small screenshot and a 4K diagram no longer cost the
+same. The recorded tradeoff: small static images now price low and can
+compact later — accepted as the intended correction, not a regression.
+Where each consumer applies the floor differs, and that split is the
+honest statement: only the compaction side-query's transport guard
+applies `max(resolution, floor)` (a 4K image still bills its full
+resolution charge there); the gate, `/context`, and the send-layer
+clamp bill the pure resolution charge. Animated payloads (any GIF,
+APNG, animated WebP) and unparseable binaries keep the flat
+`imageTokenEstimate` until frame counting lands
 — pricing a 60-frame GIF at the static formula would be a ~27×
 undercount in the unsafe direction. An explicitly configured estimate
 (`QWEN_IMAGE_TOKEN_ESTIMATE` or `chatCompression.imageTokenEstimate`

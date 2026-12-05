@@ -63,10 +63,10 @@ qwen-code 把工具返回的媒体挂在 `functionResponse.parts`（对标准
 `chatCompressionService.ts` 中于 `runSideQuery` 之前的最后一步调用
 `slimCompactionInput`。
 
-### 第 2 层：token 估算修复（`chatCompressionService.ts`）
+### 第 2 层：token 估算修复（`services/compactionInputSlimming.ts`）
 
-`findCompressSplitPoint` 目前用 `JSON.stringify(content).length` 做字符
-分摊。替换为 `estimateContentChars` 助手：
+二进制部件此前按 `JSON.stringify(content).length` 计字符。现在由瘦身
+模块的 `estimateContentChars` / `estimatePartChars` 度量：
 
 - `text` 部件：`text.length`
 - 带可解析静态图片头的 `inlineData` 部件：分辨率推导的 token 估算
@@ -76,10 +76,11 @@ qwen-code 把工具返回的媒体挂在 `functionResponse.parts`（对标准
 - `functionCall` / `functionResponse` 部件：
   `JSON.stringify(part).length`（行为不变）。
 
-这与瘦身模块使用的常数同源，切分点算法看到的预算与瘦身后的提示词
-下游实际消耗一致。为避免重复遍历，`compress()` 一次预计算
-`charCounts` 并传给 `findCompressSplitPoint`（新的可选第 4 参数）；
-同一数组复用于 `MIN_COMPRESSION_FRACTION` 门禁。
+只有压缩侧查询的传输守卫（`baseLlmClient.ts`）传入 `imageTokenFloor`，
+使估算应用 `max(resolution, floor)`；其余所有消费者（门禁、`/context`、
+发送层 clamp）按纯分辨率费用计价。本 head 没有切分点算法——原草案的
+`findCompressSplitPoint` / 预计算 `charCounts` 记账不随本次切片交付；
+消费者直接调用这些助手。
 
 ### 第 3 层：微压缩图片清理（`microcompaction/microcompact.ts`）
 
@@ -122,10 +123,12 @@ qwen-code 把工具返回的媒体挂在 `functionResponse.parts`（对标准
 ——高估导致更早压缩（安全），低估导致更晚压缩（不安全）。经维护者
 批准的修订（#17321）在可解析的静态图片上替换了它：估算采用 omni
 管线已在用的 patch-grid 公式 `ceil(width × height / (32 × 32 × 2))`，
-小截图与 4K 图不再同价。记录在案的取舍：小静态图现在计价低、可能
-更晚压缩——被接受为有意的修正而非回归；对应的配重是字符分摊采用
-`max(resolution, floor)` 而非回到平价分支，4K 图片仍按其完整分辨率
-费用计价。动画载荷（任何 GIF、APNG、动画 WebP）与不可解析二进制在
+并带每图一个 tile 的下限，小截图与 4K 图不再同价。记录在案的取舍：
+小静态图现在计价低、可能更晚压缩——被接受为有意的修正而非回归。
+各消费者对下限的应用并不相同，如实陈述这一分裂：只有压缩侧查询的
+传输守卫应用 `max(resolution, floor)`（4K 图片在该处仍按完整分辨率
+费用计价）；门禁、`/context` 与发送层 clamp 都按纯分辨率费用计价。
+动画载荷（任何 GIF、APNG、动画 WebP）与不可解析二进制在
 帧计数落地前保持平价 `imageTokenEstimate`——60 帧 GIF 按静态公式计价
 会造成约 27 倍的不安全方向低估。显式配置的估算
 （`QWEN_IMAGE_TOKEN_ESTIMATE` 或 `chatCompression.imageTokenEstimate`
