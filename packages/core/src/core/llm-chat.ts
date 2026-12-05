@@ -3907,9 +3907,10 @@ export class LlmChat {
               ? sentPendingContent
               : { ...sentPendingContent, parts: [] },
             this.lastPromptTokenCount +
-              estimateContentTokens([
-                { role: 'user', parts: unaccountedParts },
-              ]),
+              estimateContentTokens(
+                [{ role: 'user', parts: unaccountedParts }],
+                imageTokenEstimate,
+              ),
             this.lastOutputTokenCount,
             imageTokenEstimate,
             conservative,
@@ -8407,9 +8408,11 @@ export class LlmChat {
     if (this.lastPromptTokenCount > 0) {
       const unaccounted = this.unaccountedPartsSent();
       if (unaccounted.length > 0) {
-        this.lastPromptTokenCount += estimateContentTokens([
-          { role: 'user', parts: unaccounted },
-        ]);
+        this.lastPromptTokenCount += estimateContentTokens(
+          [{ role: 'user', parts: unaccounted }],
+          resolveSlimmingConfig(this.config.getChatCompression())
+            .imageTokenEstimate,
+        );
         this.telemetryService?.setLastPromptTokenCount(
           this.lastPromptTokenCount,
         );

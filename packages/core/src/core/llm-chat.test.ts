@@ -5377,7 +5377,11 @@ describe('LlmChat', async () => {
         // The compacted count leaves the pending message out, since this
         // send's estimates add it back. A reply without usage leaves that
         // count as the next send's base, which would then be short by the
-        // message; a reply with usage replaces it.
+        // message; a reply with usage replaces it. An image in the message
+        // counts at the configured estimate, as in the send's other estimates.
+        vi.mocked(mockConfig.getChatCompression).mockReturnValue({
+          imageTokenEstimate: 3_000,
+        });
         mockGeneratorConfig({ contextWindowSize: 64_000 });
         const pending: Part = {
           functionResponse: {
@@ -5385,6 +5389,9 @@ describe('LlmChat', async () => {
             name: 'read_file',
             response: { output: 'y'.repeat(80_000) },
           },
+        };
+        const image: Part = {
+          inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' },
         };
         chat.setHistory([
           userText('x'.repeat(80_000)),
@@ -5420,7 +5427,10 @@ describe('LlmChat', async () => {
           ),
         );
 
-        const events = await sendCollect([pending], 'prompt-15486-no-usage');
+        const events = await sendCollect(
+          [pending, image],
+          'prompt-15486-no-usage',
+        );
 
         expectCompressedEvent(events);
         const sent = chat
@@ -5428,14 +5438,85 @@ describe('LlmChat', async () => {
           .find((entry) =>
             entry.parts?.some((part) => part.functionResponse?.id === 'read-1'),
           );
-        expect(sent).toBeDefined();
+        expect(sent?.parts).toContainEqual(image);
         expect(chat.getLastPromptTokenCount()).toBe(
           promptTokenCount ??
             infoOf(compressedEvent(events)).newTokenCount +
-              estimateContentTokens([{ role: 'user', parts: sent!.parts }]),
+              estimateContentTokens(
+                [{ role: 'user', parts: sent!.parts }],
+                3_000,
+              ),
         );
       },
     );
+
+    it('counts an image a failed compaction send left unaccounted at the configured estimate (#15486)', async () => {
+      // A compaction send leaves its message out of the compacted count until
+      // its reply settles the count. When that send fails, the next send's
+      // baseline adds the message back, an image in it at the configured
+      // estimate.
+      vi.mocked(mockConfig.getChatCompression).mockReturnValue({
+        imageTokenEstimate: 3_000,
+      });
+      mockGeneratorConfig({ contextWindowSize: 64_000 });
+      const pending: Part = {
+        functionResponse: {
+          id: 'read-1',
+          name: 'read_file',
+          response: { output: 'y'.repeat(100_000) },
+        },
+      };
+      const images: Part[] = ['aW1hZ2Ux', 'aW1hZ2Uy'].map((data) => ({
+        inlineData: { mimeType: 'image/png', data },
+      }));
+      chat.setHistory([
+        userText('x'.repeat(80_000)),
+        {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: 'read-1',
+                name: 'read_file',
+                args: { file_path: 'big.txt' },
+              },
+            },
+          ],
+        },
+      ]);
+      chat.setLastPromptTokenCount(22_000);
+      withBaseLlmClient(
+        vi.fn().mockResolvedValue({
+          text: '<state_snapshot>compressed</state_snapshot>',
+        }),
+      );
+      mockStreamsOnce(
+        streamThenThrow([], new Error('stream dropped')),
+        textStream('done'),
+      );
+
+      await expect(
+        sendCollect([pending, ...images], 'prompt-15486-failed'),
+      ).rejects.toThrow('stream dropped');
+      const left = chat
+        .getHistory()
+        .find((entry) =>
+          entry.parts?.some((part) => part.functionResponse?.id === 'read-1'),
+        );
+      expect(left?.parts).toEqual(expect.arrayContaining(images));
+      const compactedCount = chat.getLastPromptTokenCount();
+      const compressSpy = vi.spyOn(
+        ChatCompressionService.prototype,
+        'compress',
+      );
+
+      await sendCollect('next', 'prompt-15486-next');
+
+      expect(compressSpy.mock.calls[0][1].originalTokenCount).toBe(
+        compactedCount +
+          estimateContentTokens([{ role: 'user', parts: left!.parts }], 3_000),
+      );
+    });
 
     it.each(['without', 'with'] as const)(
       'leaves a pending tool result out of the cold compacted count %s a retained tail (#15486)',
