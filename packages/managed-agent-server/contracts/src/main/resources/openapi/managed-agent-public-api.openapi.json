@@ -4589,6 +4589,39 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/session-hooks/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionHooks",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read the selected Session's latest settled Hook catalog. Requires a trusted actor with Session read access.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sanitized Session Hook catalog.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PublicHookCatalog" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/session-mcp/query": {
       "post": {
         "tags": ["WebShell"],
@@ -12705,6 +12738,12 @@
             "default": false,
             "description": "Public child orchestration support for this persisted Session; launch and caller authorization are checked separately."
           },
+          "hooks": {
+            "type": "boolean",
+            "default": false,
+            "description": "A trusted actor may query the settled Hook catalog for this visible Session. Each read checks Session access.",
+            "x-qwen-implementation-status": "implemented"
+          },
           "diagnostics": {
             "type": "boolean",
             "default": false,
@@ -13661,6 +13700,28 @@
           "session_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "package_child": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "parent_session_id",
+              "parent_turn_id",
+              "parent_child_run_id"
+            ],
+            "properties": {
+              "parent_session_id": { "type": "string", "format": "uuid" },
+              "parent_turn_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "parent_child_run_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
           },
           "kind": {
             "const": "permission"

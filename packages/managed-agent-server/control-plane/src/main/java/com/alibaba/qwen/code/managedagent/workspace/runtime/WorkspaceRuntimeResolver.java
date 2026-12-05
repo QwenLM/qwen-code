@@ -412,6 +412,15 @@ public final class WorkspaceRuntimeResolver {
         verifyMountIntact(mount);
     }
 
+    boolean matchesExternalPackageWorkspace(SessionRecord session, RuntimeScope scope) {
+        var binding = session.workspace();
+        return WorkspaceToolProfiles.SHELL.equals(session.toolProfile()) && session.agentDefinitionDigest() != null
+                && binding != null && session.tenantId().equals(scope.getTenantId())
+                && binding.getWorkspaceId().equals(scope.getWorkspaceId())
+                && Long.toString(binding.getWorkspaceGeneration()).equals(scope.getWorkspaceGeneration())
+                && authority.isExternalPackageWorkspace(binding);
+    }
+
     /** Resolves and authorizes a shared external Workspace scope without an owning Session. */
     public RuntimeScope resolveExternalWorkspace(
             String tenantId, String workspaceId, long workspaceGeneration, String actorId) {

@@ -63,6 +63,10 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
         return sessionCommands.findCommand(tenantId, operation, idempotencyKey);
     }
 
+    public boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return sessionQueries.hasExternalPackageChildAdmission(tenantId, sessionId);
+    }
+
     public Optional<SessionRecord> findSession(String tenantId, String sessionId) {
         return sessionQueries.findSession(tenantId, sessionId);
     }

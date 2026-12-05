@@ -171,6 +171,12 @@ public final class ApiModels {
         public boolean diagnostics() {
             return tasks;
         }
+
+        @JsonProperty("hooks")
+        public boolean hooks() {
+            // Both catalogs and task lists are available for every visible Session.
+            return tasks;
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

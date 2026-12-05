@@ -25,6 +25,12 @@ public interface RuntimeBrokerOperations {
     public RuntimeBindingRecord findLatestBindingByHarnessSessionAnyState(
             String tenantId, String harnessSessionId);
 
+    /** Looks up the original Turn member. Only a unique Session-private binding may stand in for a missing member. */
+    RuntimeBindingRecord findChildDispatchBinding(String tenantId, String harnessSessionId, String promptId,
+            boolean turnDispatched, boolean historical, boolean soleTurn);
+
+    RuntimeBindingRecord recordedChildDispatchBinding(String tenant, String bindingId, long generation);
+
     public boolean supportsDrainedStop();
 
     public void requestHarnessDrain(String tenantId, String harnessSessionId);

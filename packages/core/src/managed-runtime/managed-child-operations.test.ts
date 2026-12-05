@@ -21,6 +21,7 @@ import {
 import {
   MANAGED_CHILD_LIMITS,
   admitChildLaunch,
+  admitsPublicChildMcpTool,
   childAcceptanceBody,
   childAcceptanceConsumedBody,
   childAttachBody,
@@ -985,6 +986,56 @@ describe('managed workflow child operations (#13803)', () => {
         target: 'session',
         state: 'cancelled',
       });
+    });
+  });
+
+  describe('admitsPublicChildMcpTool', () => {
+    it('matches both qualified serverId and package-local server names and enforces denials across both', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          [],
+          'review',
+        ),
+      ).toBe(true);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          [],
+          'review',
+        ),
+      ).toBe(true);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__review:demo__*'],
+          'review',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__review:demo__echo'],
+          ['mcp__demo__echo'],
+          'review',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'demo',
+          'echo',
+          ['mcp__demo__echo'],
+          ['mcp__review:demo'],
+          'review',
+        ),
+      ).toBe(false);
     });
   });
 });

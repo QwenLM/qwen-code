@@ -154,6 +154,18 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void externalPackageChildrenCannotBeSentToAnOlderHarness() {
+        var create = CreateHarnessSession.builder().harnessSessionId(SESSION_ID)
+                .toolProfile("hosted-workspace-shell/1").publicChildAgentsVersion(1).externalPackageChildren(true).build();
+        var load = new LoadHarnessSession(SESSION_ID, null, false, "hosted-workspace-shell/1", true)
+                .withPublicChildAgentsVersion(1).withExternalPackageChildren(true);
+        try (HostedHarnessClient client = newClient()) {
+            assertThrows(DaemonProtocolException.class, () -> client.createSession(create));
+            assertThrows(DaemonProtocolException.class, () -> client.loadSessionBody(load));
+        }
+    }
+
+    @Test
     void packagePreparationStreamsWithoutCreatingASessionAndKeepsTheBootFence() throws Exception {
         capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
                 "\"hostedHarness\":{\"features\":[\"managed-package-preparation/1\"],"));

@@ -83,6 +83,8 @@ interface Prepared {
   readonly base: {
     readonly baseMcpServers: readonly ManagedExtensionMcpPin[];
     readonly baseHookCatalog: ManagedHookCatalogPin | null;
+    readonly externalPackageChildren?: true;
+    readonly externalPackageChildMcpServers?: readonly string[];
   };
   readonly mcpServers: readonly ManagedExtensionMcpPin[];
   readonly hookCatalog: ManagedHookCatalogPin | null;
@@ -91,8 +93,8 @@ interface Prepared {
 }
 
 export interface ManagedExtensionRuntimeDependencies {
-  /** External execution can serve Skills/MCP/hooks before public child Sessions. */
-  readonly agentsEnabled?: boolean;
+  /** An external workspace requires the Broker's per-Session authorization. */
+  readonly agentsEnabled?: boolean | 'authorized-session';
   readonly ownerJournalId?: string;
   readonly executionMode: 'linux-cgroup' | 'developer-process-group';
   readonly directory: string;
@@ -111,6 +113,7 @@ export interface ManagedExtensionRuntimeDependencies {
     environment: Readonly<Record<string, string>>,
     sessionId: string,
     publishedManifest?: unknown,
+    childMcpServers?: readonly string[],
   ) => Promise<ManagedPackageContributions>;
   readonly stage?: (
     sessionId: string,
@@ -275,6 +278,8 @@ export class ManagedExtensionRuntime {
       baseHookCatalog: ManagedHookCatalogPin | null;
       settings?: Readonly<Record<string, Readonly<Record<string, string>>>>;
       toolProfile?: string;
+      externalPackageChildren?: boolean;
+      externalPackageChildMcpServers?: unknown;
       packageManifests?: Readonly<Record<string, unknown>>;
     } = { baseMcpServers: [], baseHookCatalog: null },
   ): Promise<ManagedExtensionPrepareResult> {
@@ -285,9 +290,39 @@ export class ManagedExtensionRuntime {
       const existing =
         this.prepared.get(key) ??
         (await this.loadPrepared(sessionId, command.operationId));
+      if (
+        base.externalPackageChildren &&
+        (this.dependencies.agentsEnabled !== 'authorized-session' ||
+          base.toolProfile !== 'hosted-workspace-shell/1')
+      )
+        throw new Error('External package children are unavailable.');
+      const childServers = base.externalPackageChildMcpServers;
+      if (
+        childServers !== undefined &&
+        (!base.externalPackageChildren ||
+          command.extensions.length !== 1 ||
+          base.baseMcpServers.length !== 0 ||
+          base.baseHookCatalog !== null ||
+          !Array.isArray(childServers) ||
+          childServers.length > 32 ||
+          childServers.some(
+            (name, index) =>
+              typeof name !== 'string' ||
+              !/^[A-Za-z0-9_.-]{1,128}$/u.test(name) ||
+              name.includes('__') ||
+              (index > 0 && childServers[index - 1] >= name),
+          ))
+      )
+        throw new Error('Invalid external child MCP selection.');
       const publicBase = {
         baseMcpServers: base.baseMcpServers,
         baseHookCatalog: base.baseHookCatalog,
+        ...(base.externalPackageChildren
+          ? { externalPackageChildren: true as const }
+          : {}),
+        ...(childServers !== undefined
+          ? { externalPackageChildMcpServers: childServers as string[] }
+          : {}),
       };
       if (existing) {
         if (
@@ -306,9 +341,10 @@ export class ManagedExtensionRuntime {
             base.settings?.[pkg.pin.extensionId] ?? {},
             sessionId,
             base.packageManifests?.[pkg.pin.extensionId],
+            publicBase.externalPackageChildMcpServers,
           );
           validateExtensionToolProfile(
-            this.admissionContributions(contributions),
+            this.admissionContributions(contributions, publicBase),
             base.toolProfile,
           );
           if (
@@ -372,9 +408,10 @@ export class ManagedExtensionRuntime {
             base.settings?.[pin.extensionId] ?? {},
             sessionId,
             base.packageManifests?.[pin.extensionId],
+            publicBase.externalPackageChildMcpServers,
           );
           validateExtensionToolProfile(
-            this.admissionContributions(contributions),
+            this.admissionContributions(contributions, publicBase),
             base.toolProfile,
           );
           packages[packages.length - 1] = { pin, assetRoot, contributions };
@@ -718,16 +755,22 @@ export class ManagedExtensionRuntime {
     return filename;
   }
 
+  private admitsAgents(base: Prepared['base']): boolean {
+    return this.dependencies.agentsEnabled === 'authorized-session'
+      ? base.externalPackageChildren === true
+      : this.dependencies.agentsEnabled !== false;
+  }
+
   // Content-only runtimes never activate MCP or hooks, so the profile gate
   // must judge the content that will actually be served, not the inert
   // process components (#17714). Staged runtimes keep the full gate.
   private admissionContributions(
     contributions: ManagedPackageContributions,
+    base: Prepared['base'],
   ): ManagedPackageContributions {
-    const admitted =
-      this.dependencies.agentsEnabled === false
-        ? { ...contributions, agents: [] }
-        : contributions;
+    const admitted = this.admitsAgents(base)
+      ? contributions
+      : { ...contributions, agents: [] };
     if (this.dependencies.stage) return admitted;
     return { ...admitted, mcpServers: {}, hooks: {} };
   }
@@ -739,11 +782,19 @@ export class ManagedExtensionRuntime {
       expectedRevision: value.command.expectedRevision,
       revision: value.command.expectedRevision + 1,
       executionMode: this.dependencies.executionMode,
+      ...(value.base.externalPackageChildren && this.admitsAgents(value.base)
+        ? { externalPackageChildren: true }
+        : {}),
+      ...(value.base.externalPackageChildMcpServers !== undefined
+        ? {
+            externalPackageChildMcpServers:
+              value.base.externalPackageChildMcpServers,
+          }
+        : {}),
       packages: value.packages.map((pkg) => {
         const degradedComponents: Array<'agents' | 'mcp' | 'hooks'> = [];
         const agentsUnavailable =
-          this.dependencies.agentsEnabled === false &&
-          pkg.contributions.agents.length > 0;
+          !this.admitsAgents(value.base) && pkg.contributions.agents.length > 0;
         if (agentsUnavailable) degradedComponents.push('agents');
         if (!this.dependencies.stage)
           degradedComponents.push(
@@ -991,6 +1042,10 @@ export function registerManagedExtensionRuntimeRoutes(
                     typeof operation['toolProfile'] === 'string'
                       ? operation['toolProfile']
                       : undefined,
+                  externalPackageChildren:
+                    operation['externalPackageChildren'] === true,
+                  externalPackageChildMcpServers:
+                    operation['externalPackageChildMcpServers'],
                   packageManifests: operation['packageManifests'] as
                     | Readonly<Record<string, unknown>>
                     | undefined,
