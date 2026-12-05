@@ -87,6 +87,26 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   maintainers frequently post independent review comments under the same account
   that opened the PR (as occurred on `#18581` comments `7239376491` and
   `7239998370`).
+- Do not read intent out of a disposition attestation:
+  `reviewCoverage.evidence` and the published citation are checked for
+  structure, non-emptiness and URL presence, so a denial-shaped sentence
+  naming the URL (for example `We have not verified <url>`) satisfies the
+  citation requirement exactly as an affirmative one does. Distinguishing
+  them is the prose negation parsing the first Non-Goal forbids; the
+  attestation remains the round author's responsibility.
+- Do not claim the `metadata` axis witnesses cross-owner preservation on a
+  lane where both trees are builder-owned: a non-root process cannot create
+  an entry owned by another uid, and a `uid=0` probe is refused, so
+  `uid`/`gid` comparison can pass with zero ownership variation. Closing
+  this needs a fixture whose owners are planted by a root-capable setup step
+  and then probed after dropping to the non-root uid, plus a probe field
+  recording whether variation was observed; until then the axis attests
+  mode/xattr/sparse preservation only.
+- Do not author-gate the corroborated `/verify-pr` header exemption: a
+  leading verify header plus a leading metadata marker, a visible lead line
+  naming `Sandboxed verification:` or `Verdict:`, or the exact last-line
+  footer exempts any author, because all three channels are author-writable
+  by design and prior verify findings are carried by `previous-report.md`.
 
 ## Proposed Solution
 
@@ -145,7 +165,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     - valid `manifestSha256`, non-root `uid` matching `boundary-gate.json`,
       `xattrsSupported === true` with `xattrsObservedCount >= 1`, real sparse
       bytes, and a visible 12-hex `manifestSha256` prefix cited in `report.md`
-      (HTML comments stripped).
+      (HTML comments stripped). A payload that parses but is not an object
+      (`null`, `[]`, `{}`) is refused like an unparsable one:
+      `JSON.parse('null')` succeeds, so parse success alone is not evidence
+      of a measurement.
   - CI `publish-verify` forwards `$pub_ctx_dir/fidelity-probe.json` + `.sha256`
     when present and otherwise refuses transform `merge-ready` fail-closed.
 
@@ -187,17 +210,37 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       blockquote depth), CommonMark §4.4 indented code blocks, and inline code
       spans, normalizes fullwidth brackets/letters, and matches explicit
       `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` markers (excluding Markdown links
-      `[Tag](url)`), non-zero line-leading severity labels (`Critical: ...`,
-      `- **P1:** ...`, excluding zero/none/empty tails such as
-      `**Critical:** 0`, `**P0:** none`, `Blocker: 无`), ATX severity headings
-      (`## Critical`, `## P1 leaking fd in writer`, `## P1 (fail-open)`,
-      excluding status headings like `## P1 fixed in …` / `## P1 已修复` and
-      zero-count headings), or standalone Markdown pipe-table severity cells
-      (`| P1 | ... |`, `| P1 fail-open | ... |`, `| P1 🔴 |`,
-      `| Critical defect | ... |`, requiring a severity-column header for
-      non-finding-noun `Critical <word>` cells to avoid topic cells like
-      `| Critical path | 120ms |`, and excluding 2-column zero-count summary
-      rows such as `| Critical | 0 |`).
+      `[Tag](url)`), line-leading severity labels (`Critical: ...`,
+      `- **P1:** ...`, `- **Critical** Data loss ...` — a closing bold
+      marker is a label delimiter too), ATX severity headings
+      (`## Critical`, `## P1 leaking fd in writer`, `## P1 (fail-open)`),
+      or standalone Markdown pipe-table severity cells (`| P1 | ... |`,
+      `| P1 fail-open | ... |`, `| P1 🔴 |`, `| Critical overflow | ... |`,
+      `| **Critical:** Null deref |`). Inline code spans are masked before
+      HTML-comment scanning, so a backticked comment opener is literal
+      text and cannot swallow the lines after it, and emphasis runs are
+      matched by a single linear character class rather than a nested
+      quantifier (a star-of-stars backtracks exponentially, so a
+      36-character `## P1 ` plus 30 asterisks hung the publish-lane
+      check). A label is discharged only by a complete zero-count or
+      resolution assertion anchored at end of line (`**Critical:** 0`,
+      `**P0:** none`, `Blocker: 无`, `## Critical (0)`,
+      `## Critical — 0 issues`, `## P1 fixed in 91e4aa8d`, `## P1 已修复`);
+      a description merely opening with such a token stays blocking
+      (`## P1 0-click RCE`, `## P1 fixed-width overread`,
+      `## Critical verified builds crash`,
+      `## Critical none of the retry paths work`, `## P1 无法启动`), and a
+      resolution claim carrying an open cue is not a discharge
+      (`fixed in abc1234 but still crashes`, `已修复但仍崩溃`). Every
+      severity word takes the same qualified form in any table column —
+      there is no finding-noun allowlist and no severity-column-header
+      requirement, both of which left `Critical overflow` invisible
+      while `P1 overflow` blocked. A 2-column row whose other cell is a
+      zero count or a numeric measurement with a unit is the positive
+      evidence that the row reports a metric, not a finding
+      (`| Critical path | 120ms |`, `| Critical | 0 |`), under any header
+      name; a bare number is a count column and does not discharge
+      (`| Critical overflow | 3 |`).
     - `extractBlockingReviewItems` enforces PR URL coordinate binding and maps
       review signals **1-to-1 by canonical GitHub URL** (zero bilingual
       duplication and zero prose state-table inference):
@@ -212,7 +255,9 @@ the certified head `2490bb3f` using real `e2fsprogs`:
         `issueComment` carrying an explicit blocking tag (`resolved: false`,
         deduplicated by canonical URL).
     - Refuse `merge-ready` on missing/null/legacy `reviewSha256`, omitted
-      `--review-threads` when `reviewSha256` is present, or hard truncations
+      `--review-threads` when `reviewSha256` is present, a thread whose
+      `comments` array is empty (its body was never fetched, so it cannot
+      be classified), or hard truncations
       (`thread.commentCount > comments.length`, or `reviewCount > 100` with
       `reviewBodies.length >= 100`). For 100-item window truncations
       (`issueCommentCount > 100`, or `reviewCount > 100` with `< 100`

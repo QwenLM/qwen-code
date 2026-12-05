@@ -97,10 +97,57 @@ const REVIEW_URL_ANCHOR_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)#(discussion_r\d+|issuecomment-\d+|pullrequestreview-\d+)$/i;
 const BRACKET_BLOCKING_TAG_RE =
   /(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)(?!\()/i;
-const LINE_LEADING_BLOCKING_TAG_RE =
-  /^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+|#{1,6}[ \t]+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:[:：—–](?:\*\*|__)|(?:\*\*|__)[ \t]*[:：—–]|[ \t]*[:：—–]|[ \t]+-)(?![ \t]*(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无))(?=[ \t]*(?:[*_]+[ \t]*)*[^*_\s])/im;
-const HEADING_BLOCKING_TAG_RE =
-  /^[ \t]*(?:>[ \t]*)*#{1,6}[ \t]+(?:\*\*|__)?(?:P0|P1|Critical|Blocker)(?:\*\*|__)?(?=$|[ \t]+(?![:：—–-])(?!(?:\*\*|__)?(?:(?:fixed|closed|resolved|verified|done|addressed|handled|merged|released)\b|已修复|已解决|已关闭|已处理))(?!(?:[*_]+[ \t]*)*(?:0\b|none\b|n\/a\b|无|[(（][ \t]*(?:0\b|none\b|n\/a\b|无))))/im;
+// A label is discharged only by a complete zero-count or resolution assertion.
+// A description that merely opens with one of those tokens (`0-click RCE`,
+// `fixed-width overread`, `无法启动`) stays blocking, and a resolution claim
+// carrying an open cue (`fixed in abc1234 but still crashes`) is not a discharge.
+const ZERO_COUNT_TOKEN = '0\\b|none\\b|n\\/a\\b|无(?:缺陷|问题|阻塞项)?';
+const ZERO_COUNT_NOUN =
+  'issues?|findings?|items?|defects?|bugs?|problems?|缺陷|问题|阻塞项?';
+const OPEN_CUE_GUARD =
+  '(?![^\\n]*(?:\\bbut\\b|\\bhowever\\b|\\byet\\b|\\bstill\\b|但|仍|却))';
+const ZERO_COUNT_ASSERTION =
+  '(?:[(（][ \\t]*(?:' +
+  ZERO_COUNT_TOKEN +
+  ')(?:[ \\t]+(?:' +
+  ZERO_COUNT_NOUN +
+  '))?[ \\t]*[)）]|(?:' +
+  ZERO_COUNT_TOKEN +
+  ')(?:[ \\t]+(?:' +
+  ZERO_COUNT_NOUN +
+  '))?)[*_ \\t。.!！]*$';
+const RESOLVED_ASSERTION =
+  '(?:(?:fixed|closed|resolved|verified|done|addressed|handled|merged|released)(?:[ \\t]+(?:in|by|at|via|as|on|of)\\b' +
+  OPEN_CUE_GUARD +
+  '[^\\n]*)?|(?:已修复|已解决|已关闭|已处理)(?:[ \\t]*(?:于|在|由)' +
+  OPEN_CUE_GUARD +
+  '[^\\n]*)?)[*_ \\t。.!！]*$';
+// `[*_ \t]*` is the linear spelling of the ambiguous `(?:[*_]+[ \t]*)*`: the
+// star-of-stars enumerates every partition of an emphasis run, so a 36-character
+// `## P1 ` + 30 asterisks comment hung the publish-lane verdict check.
+const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
+  '^[ \\t]*(?:>[ \\t]*)*(?:[-*+][ \\t]+|\\d+[.)][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)' +
+    '(?:[:：—–](?:\\*\\*|__)|(?:\\*\\*|__)[ \\t]*[:：—–]|[ \\t]*[:：—–]|[ \\t]+-|(?:\\*\\*|__)[ \\t]+)' +
+    '(?![*_ \\t]*(?:' +
+    ZERO_COUNT_ASSERTION +
+    '))' +
+    '(?![*_ \\t]*(?:' +
+    RESOLVED_ASSERTION +
+    '))' +
+    '(?=[*_ \\t]*[^*_\\s])',
+  'im',
+);
+const HEADING_BLOCKING_TAG_RE = new RegExp(
+  '^[ \\t]*(?:>[ \\t]*)*#{1,6}[ \\t]+(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)(?:\\*\\*|__)?' +
+    '(?=$|[ \\t]+(?![:：—–-])' +
+    '(?![*_ \\t]*(?:' +
+    ZERO_COUNT_ASSERTION +
+    '))' +
+    '(?![*_ \\t]*(?:' +
+    RESOLVED_ASSERTION +
+    ')))',
+  'im',
+);
 const REVIEW_LEDGER_COMMENT_RE =
   /^[ \t]*<!--\s*qwen-review-ledger\s+([\s\S]*?)\s*-->[ \t]*$/gim;
 const LEDGER_BLOCKING_SEV_RE = /^(?:c|critical|blocker|p0|p1)$/i;
@@ -1893,18 +1940,18 @@ function findInlineCodeSpanEnd(line, start) {
   return { tickLen, end: -1 };
 }
 
-function stripInlineCodeSpans(line) {
+function stripInlineCodeSpans(line, { keepLength = false } = {}) {
   let out = '';
   let i = 0;
   while (i < line.length) {
     if (line[i] === '`' && countPrecedingBackslashes(line, i) % 2 === 0) {
       const { tickLen, end } = findInlineCodeSpanEnd(line, i);
       if (end !== -1) {
-        out += ' ';
+        out += keepLength ? ' '.repeat(end - i) : ' ';
         i = end;
         continue;
       }
-      out += '`'.repeat(tickLen);
+      out += (keepLength ? ' ' : '`').repeat(tickLen);
       i += tickLen;
       continue;
     }
@@ -2075,12 +2122,23 @@ function scanMarkdownVisibility(body, { keepHtmlComments = false } = {}) {
 
     let cleaned = rawLine;
     if (!keepHtmlComments) {
-      cleaned = rawLine.replace(/<!--[\s\S]*?-->/g, ' ');
-      const openIdx = cleaned.indexOf('<!--');
-      if (openIdx !== -1) {
-        cleaned = cleaned.slice(0, openIdx);
+      // An opener inside an inline code span is literal text, not a comment:
+      // scanning the raw line let one backticked `<!--` swallow every later line.
+      const masked = stripInlineCodeSpans(rawLine, { keepLength: true });
+      let visible = '';
+      let cursor = 0;
+      for (const m of masked.matchAll(/<!--[\s\S]*?-->/g)) {
+        visible += rawLine.slice(cursor, m.index) + ' ';
+        cursor = m.index + m[0].length;
+      }
+      const openIdx = masked.indexOf('<!--', cursor);
+      if (openIdx === -1) {
+        visible += rawLine.slice(cursor);
+      } else {
+        visible += rawLine.slice(cursor, openIdx);
         inHtmlComment = true;
       }
+      cleaned = visible;
     }
     lines.push(cleaned);
     fenced.push(false);
@@ -2201,14 +2259,21 @@ function isVerifyOrIgnoredBotComment(body, author = undefined) {
 }
 
 const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
-const SEVERITY_HEADER_RE =
-  /^(?:sev(?:erity|\.)?|level|priority|pri|grade|tier|class|impact|严重度|级别|优先级)$/i;
 const BARE_OR_PAREN_BLOCKING_CELL_RE =
-  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0\b|none\b|n\/a\b|无))[^)）]{1,32}[)）])?$/i;
-const QUALIFIED_BLOCKING_CELL_RE =
-  /^(?:p0|p1|critical|blocker)\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?$/i;
-const NON_PROSE_PREFIX_QUALIFIED_CELL_RE =
-  /^(?:(?:p0|p1|blocker)\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20}(?:\s+(?!0\b|none\b|n\/a\b|无)[a-z][a-z0-9_-]{0,20})?|critical\s+(?:issues?|findings?|bugs?|defects?|regressions?|blockers?|items?|errors?|leaks?|crashes?|问题|缺陷|阻塞))$/i;
+  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0(?![0-9A-Za-z_-])|none\b|n\/a\b|无))[^)）]{1,32}[)）])?$/i;
+// Every severity word takes the same qualified form in any column: an allowlist
+// of "finding nouns" after `Critical` left `Critical overflow` / `Critical race`
+// invisible while `P1 overflow` blocked. A two-column row whose other cell is a
+// numeric measurement *with a unit* is the positive evidence that the row
+// reports a metric, not a finding (`| Critical path | 120ms |`); a bare number is
+// a count column and does not discharge (`| Critical overflow | 3 |`).
+const QUALIFIED_BLOCKING_CELL_RE = new RegExp(
+  '^(?:p0|p1|critical|blocker)\\s*[:：—–]?\\s+(?!(?:' +
+    ZERO_COUNT_ASSERTION +
+    '))[a-z\\u4e00-\\u9fff][a-z0-9_\\u4e00-\\u9fff-]{0,20}(?:\\s+[a-z\\u4e00-\\u9fff][a-z0-9_\\u4e00-\\u9fff-]{0,20})?$',
+  'i',
+);
+const MEASUREMENT_CELL_RE = /^\d[\d.,]*\s*[a-z%µ]+$/i;
 const ZERO_COUNT_CELL_RE = /^(?:0|none|n\/a|无)$/i;
 const EDGE_EMOJI_RE =
   /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+|(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+$/gu;
@@ -2283,15 +2348,9 @@ function hasBlockingTableSeverityCell(prose) {
       i++;
       continue;
     }
-    const normHeaders = headerCells.map((h) =>
-      h.replace(/^[*_]+|[*_]+$/g, '').trim(),
-    );
-    const isBlockingCell = (cell, colIdx) =>
+    const isBlockingCell = (cell) =>
       BARE_OR_PAREN_BLOCKING_CELL_RE.test(cell) ||
-      NON_PROSE_PREFIX_QUALIFIED_CELL_RE.test(cell) ||
-      (colIdx < normHeaders.length &&
-        SEVERITY_HEADER_RE.test(normHeaders[colIdx]) &&
-        QUALIFIED_BLOCKING_CELL_RE.test(cell));
+      QUALIFIED_BLOCKING_CELL_RE.test(cell);
     i++;
     while (i < lines.length) {
       const rowCells = splitPipeCells(lines[i]);
@@ -2300,17 +2359,24 @@ function hasBlockingTableSeverityCell(prose) {
         cell
           .replace(EDGE_EMOJI_RE, '')
           .replace(/^[*_]+|[*_]+$/g, '')
+          .replace(/([:：—–])[*_]+/g, '$1')
+          .replace(/[*_]+([:：—–])/g, '$1')
           .replace(EDGE_EMOJI_RE, '')
           .trim(),
       );
-      if (normalized.some((c, idx) => isBlockingCell(c, idx))) {
-        const isZeroSummaryRow =
+      if (normalized.some((c) => isBlockingCell(c))) {
+        const isDischargedRow =
           rowCells.length === 2 &&
-          normalized.some((c) => ZERO_COUNT_CELL_RE.test(c)) &&
           normalized.every(
-            (c, idx) => isBlockingCell(c, idx) || ZERO_COUNT_CELL_RE.test(c),
+            (c) =>
+              isBlockingCell(c) ||
+              ZERO_COUNT_CELL_RE.test(c) ||
+              MEASUREMENT_CELL_RE.test(c),
+          ) &&
+          normalized.some(
+            (c) => ZERO_COUNT_CELL_RE.test(c) || MEASUREMENT_CELL_RE.test(c),
           );
-        if (!isZeroSummaryRow) return true;
+        if (!isDischargedRow) return true;
       }
       i++;
     }
@@ -2459,7 +2525,12 @@ export function extractBlockingReviewItems(
       errors.push('--review-threads contains a malformed thread entry');
       continue;
     }
-    if (thread.comments.length === 0) continue;
+    if (thread.comments.length === 0) {
+      errors.push(
+        '--review-threads thread is missing a comment URL (no comments fetched)',
+      );
+      continue;
+    }
     const firstComment = thread.comments.find(
       (c) =>
         isPlainObject(c) && typeof c.url === 'string' && c.url.trim() !== '',
@@ -3677,12 +3748,17 @@ export function checkArtifacts({
       );
     } else {
       let parsedProbe = null;
+      let probeParseFailed = false;
       try {
         parsedProbe = JSON.parse(rawProbe);
       } catch {
+        probeParseFailed = true;
         errors.push('fidelity-probe.json is not valid JSON');
       }
-      if (parsedProbe !== null) {
+      // JSON.parse('null') succeeds, so a null sentinel cannot double as the
+      // parse-failure flag: the four-byte artifact `null` would skip every
+      // probe check and let round-written declarations certify the five axes.
+      if (!probeParseFailed) {
         if (
           !isPlainObject(parsedProbe) ||
           parsedProbe.schema !== FIDELITY_PROBE_SCHEMA

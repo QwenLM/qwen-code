@@ -7467,6 +7467,25 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         /manifestSha256 does not match its payload/,
       );
 
+      // Review R13-2: JSON.parse('null') succeeds, so a null parse sentinel used
+      // to skip the whole probe block and let round-written fidelityAxes rows
+      // certify all five axes with no measurement artifact at all.
+      for (const [probeText, expected] of [
+        ['null', /fidelity-probe\.json schema must be/],
+        ['[]', /fidelity-probe\.json schema must be/],
+        ['{}', /fidelity-probe\.json schema must be/],
+        ['not json', /fidelity-probe\.json is not valid JSON/],
+      ]) {
+        const res = checkArtifacts({
+          files: makeTransformFiles('extract-repack', b0),
+          expectedBase: BASE_OID,
+          expectedHead: HEAD_OID,
+          coordinates: COORDS,
+          fidelityProbeText: probeText,
+        });
+        expect(res.errors.join('\n'), probeText).toMatch(expected);
+      }
+
       // Manifest prefix hidden inside HTML comment does not bind visible report.md.
       const hiddenManifest = checkArtifacts({
         files: {
@@ -7614,7 +7633,38 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(dupUnknown.errors.join('\n')).toMatch(/invalid axis "bogus-axis"/);
     });
 
-    it('runs measureFidelityTrees on real trees and verifies CLI --fidelity-probe + --fidelity-probe-sha256 binding and planted-file refusal', () => {
+    it('refuses a probe whose metadata axis is unsupported on the running platform, on every platform', () => {
+      const darwinBundle = makeSyntheticProbe({
+        axesOverrides: {
+          metadata: {
+            passed: false,
+            xattrsSupported: false,
+            xattrsUnsupportedPlatform: true,
+            xattrsObservedCount: 0,
+          },
+        },
+      });
+      const resDarwin = checkArtifacts({
+        files: makeTransformFiles('extract-repack', darwinBundle),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: darwinBundle.probeText,
+      });
+      expect(resDarwin.errors.join('\n')).toMatch(
+        /fidelity-probe\.json binding failed for axis "metadata": probe recorded passed=false/,
+      );
+    });
+
+    // Review R12-2: the metadata axis needs Linux xattrs, and the fixture needs
+    // GNU `touch -d` plus `mkfifo`. On darwin/win32 CPython still exposes
+    // os.setxattr, so `xattrAttached` is true while the probe forces
+    // xattrsSupported=false — the real-tree round can only be refused there.
+    // The refusal itself is pinned on every platform by the test above.
+    it('runs measureFidelityTrees on real trees and verifies CLI --fidelity-probe + --fidelity-probe-sha256 binding and planted-file refusal', ({
+      skip,
+    }) => {
+      if (process.platform !== 'linux') skip();
       const root = mkdtempSync(join(tmpdir(), 'verify-pr-fidelity-cli-'));
       tmpDirs.push(root);
       const src = join(root, 'src');
@@ -7722,7 +7772,10 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       );
       writeFileSync(
         join(artDir, 'boundary.json'),
-        JSON.stringify({ mode: 'container', detail: 'docker --network none' }),
+        JSON.stringify({
+          mode: 'container',
+          detail: 'docker --network none',
+        }),
       );
       writeFileSync(join(artDir, 'boundary-gate.json'), gateJson);
       writeFileSync(join(artDir, 'run.log'), `container-nonce: ${NONCE}\n`);
@@ -7760,28 +7813,6 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
           /extended attributes|probe recorded passed=false/,
         );
       }
-
-      // Simulated non-Linux (darwin) probe where metadata fails because xattrs are unsupported.
-      const darwinBundle = makeSyntheticProbe({
-        axesOverrides: {
-          metadata: {
-            passed: false,
-            xattrsSupported: false,
-            xattrsUnsupportedPlatform: true,
-            xattrsObservedCount: 0,
-          },
-        },
-      });
-      const resDarwin = checkArtifacts({
-        files: makeTransformFiles('extract-repack', darwinBundle),
-        expectedBase: BASE_OID,
-        expectedHead: HEAD_OID,
-        coordinates: COORDS,
-        fidelityProbeText: darwinBundle.probeText,
-      });
-      expect(resDarwin.errors.join('\n')).toMatch(
-        /fidelity-probe\.json binding failed for axis "metadata": probe recorded passed=false/,
-      );
 
       // Wrong --fidelity-probe-sha256 exits 1.
       const wrongSha = spawnSync(
@@ -8177,6 +8208,117 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
           '[P1] real blocker with forged non-matching footer.\n\n_— model via Qwen Code /verify-pr (no version)_',
         ),
       ).toBe(true);
+
+      // Verify-18 F1: an emphasis run must not partition exponentially. The
+      // star-of-stars spelling hung the publish-lane check on a 36-character
+      // comment, so both label paths are pinned to answer promptly.
+      for (const stars of [30, 2000]) {
+        const heading = `## P1 ${'*'.repeat(stars)}`;
+        const started = Date.now();
+        expect(hasBlockingSeverityTag(heading)).toBe(true);
+        expect(Date.now() - started).toBeLessThan(2000);
+        const lineLeading = `P1: ${'*'.repeat(stars)}`;
+        const lineStarted = Date.now();
+        expect(typeof hasBlockingSeverityTag(lineLeading)).toBe('boolean');
+        expect(Date.now() - lineStarted).toBeLessThan(2000);
+      }
+
+      // Verify-18 / review R1-1: a rendered label is blocking whatever delimiter
+      // the renderer produces, and a literal opener inside an inline code span
+      // must not swallow the lines after it.
+      expect(
+        hasBlockingSeverityTag('- **Critical** Data loss when saving a file.'),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag('- **P0** Data loss when saving a file.'),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '| Finding | Notes |\n| --- | --- |\n| **Critical:** Null dereference | crash |',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          'Intro `<!--` tail\n\n## P1 leaking fd in writer\n',
+        ),
+      ).toBe(true);
+      expect(
+        hasBlockingSeverityTag('Intro `<!--` tail\n\n[P1] still visible\n'),
+      ).toBe(true);
+
+      // Verify-18 F2: every severity word takes the same qualified form in any
+      // column; the finding-noun allowlist left these invisible.
+      for (const noun of [
+        'overflow',
+        'race',
+        'path traversal',
+        'use-after-free',
+        'double-free',
+        'leak',
+        'crash',
+        '问题',
+      ]) {
+        expect(
+          hasBlockingSeverityTag(
+            `| Finding | Notes |\n| --- | --- |\n| Critical ${noun} | Crash |`,
+          ),
+          noun,
+        ).toBe(true);
+      }
+
+      // Verify-18 F3: a description opening with a status or zero token is not a
+      // discharge; only a complete zero-count or resolution assertion is.
+      for (const heading of [
+        '## P1 fixed-width buffer overread',
+        '## P1 0-click RCE in parser',
+        '## Critical verified builds crash',
+        '## Critical none of the retry paths work',
+        '## P1 无法启动',
+        '## P1 fixed in abc1234 but still crashes',
+        '## P1 已修复但仍崩溃',
+      ]) {
+        expect(hasBlockingSeverityTag(heading), heading).toBe(true);
+      }
+      expect(hasBlockingSeverityTag('## P1: fixed in 91e4aa8d')).toBe(false);
+      expect(hasBlockingSeverityTag('## P1 — fixed in abc1234')).toBe(false);
+      expect(hasBlockingSeverityTag('## P1 已修复于 abc1234')).toBe(false);
+      expect(hasBlockingSeverityTag('## Critical (0)')).toBe(false);
+      expect(hasBlockingSeverityTag('## Critical (0 issues)')).toBe(false);
+      expect(hasBlockingSeverityTag('## Critical — 0 issues')).toBe(false);
+
+      // Verify-18 F4: a numeric measurement cell is the positive evidence that a
+      // two-column row reports a metric, under any header name.
+      for (const header of ['Metric', 'Impact', 'Latency', 'Benchmark']) {
+        expect(
+          hasBlockingSeverityTag(
+            `| ${header} | Notes |\n| --- | --- |\n| Critical path | 120ms |`,
+          ),
+          header,
+        ).toBe(false);
+        expect(
+          hasBlockingSeverityTag(
+            `| ${header} | Notes |\n| --- | --- |\n| Critical latency | 1.2s |`,
+          ),
+          header,
+        ).toBe(false);
+      }
+      expect(
+        hasBlockingSeverityTag(
+          '| Metric | Latency |\n| --- | --- |\n| Critical path | 120ms |',
+        ),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '| Impact | Notes |\n| --- | --- |\n| Critical regression | Crash |',
+        ),
+      ).toBe(true);
+      // A bare number is a count column, not a measurement: it must not
+      // discharge a finding row.
+      expect(
+        hasBlockingSeverityTag(
+          '| Finding | Count |\n| --- | --- |\n| Critical overflow | 3 |',
+        ),
+      ).toBe(true);
     });
 
     it('extractBlockingReviewItems applies 1 URL = 1 item deterministically (no bilingual duplication, enforces coordinates and trust)', () => {
@@ -8408,7 +8550,7 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       ]);
       const malformedEntries = extractBlockingReviewItems({
         threads: [
-          { resolved: false, comments: [] },
+          { resolved: false, commentCount: 3, comments: [] },
           {
             resolved: false,
             comments: [{ author: 'maint', body: '[P1] no url' }],
@@ -8419,9 +8561,11 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         issueComments: [],
       });
       expect(malformedEntries.errors).toEqual([
+        '--review-threads thread is missing a comment URL (no comments fetched)',
         '--review-threads thread is missing a comment URL',
         '--review-threads changeRequest is missing a URL',
       ]);
+      expect(malformedEntries.items).toEqual([]);
     });
 
     it('reportMentionsReviewUrl enforces anchor digit boundary and ignores comments/fences while matching backticked anchors', () => {

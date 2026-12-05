@@ -3540,7 +3540,15 @@ the report what the count holds.
    `report.md` and `comment.md` (when present) when marked `not-reproduced`,
    and also refuses `merge-ready` when host `pr.json` recorded `reviewSha256`
    as `null` (review fetch failed), predates `reviewSha256`, or when a hard
-   review truncation occurred.
+   review truncation occurred. A severity label is discharged only by a
+   complete zero-count or resolution assertion anchored at end of line, so a
+   description merely opening with a status or zero token stays blocking,
+   and a resolution claim carrying an open cue stays blocking too. A
+   two-column table row is discharged only when its other cell is a zero
+   count or a numeric measurement with a unit, while a bare number is a
+   count column and does not discharge a finding row. Every severity word
+   takes the same qualified form in any table column, with no finding-noun
+   allowlist and no severity-column header requirement.
 5. **Corrections**, when an earlier review round or bot comment described
    the code inaccurately (a wrong ARIA role, a wrong mechanism, a
    misattributed cause). State the correct fact with its evidence and label

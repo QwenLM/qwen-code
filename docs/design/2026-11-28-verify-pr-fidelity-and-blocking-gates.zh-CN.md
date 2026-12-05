@@ -74,6 +74,19 @@
   阻断仅凭 root 跑测把非 root 权限路径签发为 `merge-ready`。
 - 不自动排除 PR 作者本人的顶层评论：维护者经常用与提 PR 相同的账号发表独立复评
   （如 `#18581` 的 `7239376491` 与 `7239998370`）。
+- 不从处置声称中读出意图：`reviewCoverage.evidence` 与已发布引用只校验结构、非空
+  与 URL 存在性，因此点名该 URL 的否认句（例如 `We have not verified <url>`）与
+  肯定句一样满足引用要求。区分二者正是第一条非目标所禁止的散文否定句语法分析；
+  该声称仍由轮次作者负责。
+- 不声称 `metadata` 轴在两棵树都归构建者所有的车道上见证了跨属主保留：非 root
+  进程无法创建属主为其他 uid 的条目，而 `uid=0` 探针被拒付，因此 `uid`/`gid` 比对
+  可以在零属主差异下通过。闭合它需要由具备 root 能力的准备步骤植入属主、再降权到
+  非 root uid 后探测的夹具，以及探针记录是否观察到属主差异的字段；在此之前该轴
+  只声称 mode/xattr/稀疏保留。
+- 不对带佐证的 `/verify-pr` 头部豁免做作者门控：首部验证头加首部元数据标记、可见
+  且点名 `Sandboxed verification:` 或 `Verdict:` 的首行，或末行精确脚注，即豁免
+  任意作者，因为这三条通道按设计都可由作者书写，且历史验证发现由
+  `previous-report.md` 承接。
 
 ## 技术方案
 
@@ -124,6 +137,8 @@
     - `manifestSha256` 校验通过、非 root `uid` 与 `boundary-gate.json` 一致、
       `xattrsSupported === true` 且 `xattrsObservedCount >= 1`、真实稀疏字节、以及
       在剥除 HTML 注释的 `report.md` 可见正文中引用 12 位 `manifestSha256` 前缀。
+      能解析但不是对象的载荷（`null`、`[]`、`{}`）与解析失败同样拒绝：
+      `JSON.parse('null')` 会成功，故仅凭解析成功不构成已测量的证据。
   - CI `publish-verify` 在 `$pub_ctx_dir/fidelity-probe.json` + `.sha256` 存在时
     透传之，否则对变换类 `merge-ready` fail-closed 拒绝。
 
@@ -159,14 +174,28 @@
       离 HTML 注释、围栏代码块（追踪引用块嵌套深度）、CommonMark §4.4 缩进代码块
       与行内代码跨度，归一化全角方括号与字母，匹配显式
       `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` 标记（排除 Markdown 链接
-      `[Tag](url)`）、非零行首严重度标签（`Critical: ...`、`- **P1:** ...`，排
-      除 `**Critical:** 0`、`**P0:** none`、`Blocker: 无` 等零/无/空尾）、ATX
+      `[Tag](url)`）、行首严重度标签（`Critical: ...`、`- **P1:** ...`、
+      `- **Critical** Data loss ...`——闭合粗体标记同样是标签分隔符）、ATX
       严重度标题（`## Critical`、`## P1 leaking fd in writer`、
-      `## P1 (fail-open)`，排除 `## P1 fixed in …` / `## P1 已修复` 等状态标题与
-      零计数标题），或独立 Markdown 管道表格严重度单元格（`| P1 | ... |`、
-      `| P1 fail-open | ... |`、`| P1 🔴 |`、`| Critical defect | ... |`，非缺陷
-      名词的 `Critical <词>` 需落在严重度列标题下以排除 `| Critical path | 120ms |`
-      等主题格，并排除 `| Critical | 0 |` 等严格 2 列零计数汇总行）。
+      `## P1 (fail-open)`），或独立 Markdown 管道表格严重度单元格
+      （`| P1 | ... |`、`| P1 fail-open | ... |`、`| P1 🔴 |`、
+      `| Critical overflow | ... |`、`| **Critical:** Null deref |`）。扫描 HTML
+      注释前先按等长掩码屏蔽行内代码跨度，因此反引号包裹的注释起始符只是字面
+      文本，不会吞掉其后各行；强调符串由单一线性字符类匹配而非嵌套量词（星号套
+      星号会指数回溯，36 字符的 `## P1 ` 加 30 个星号即可挂死 publish 车道判定）。
+      标签只有在完整且锚定行尾的零计数或已解决断言下才予豁免
+      （`**Critical:** 0`、`**P0:** none`、`Blocker: 无`、`## Critical (0)`、
+      `## Critical — 0 issues`、`## P1 fixed in 91e4aa8d`、`## P1 已修复`）；仅以
+      这些词元开头的描述仍判阻塞（`## P1 0-click RCE`、
+      `## P1 fixed-width overread`、`## Critical verified builds crash`、
+      `## Critical none of the retry paths work`、`## P1 无法启动`），带开放线索
+      的已解决声称（`fixed in abc1234 but still crashes`、`已修复但仍崩溃`）不
+      构成豁免。每个严重度词在任意表格列都采用同一限定形式——既无缺陷名词白名
+      单，也无严重度列标题要求，二者曾使 `Critical overflow` 漏检而
+      `P1 overflow` 阻塞。严格 2 列行中另一格为零计数或带单位的数值度量，才是
+      该行报告指标而非发现的正面证据（`| Critical path | 120ms |`、
+      `| Critical | 0 |`），且不限列标题名称；裸数字是计数列，不构成豁免
+      （`| Critical overflow | 3 |`）。
     - `extractBlockingReviewItems` 强制校验 PR URL 坐标归属，并按**规范 GitHub URL
       1 对 1 映射为 1 条阻塞项**（无双语重复计数、无散文状态表推理）：
       - 每条未解决行内评审线程（`resolved: false`）；
@@ -177,7 +206,8 @@
       - 每条非 `DISMISSED` 且带显式阻塞标签的维护者或可信 bot `reviewBody` 或
         `issueComment`（`resolved: false`，按规范 URL 去重）。
     - 当 `reviewSha256` 缺失/为 `null`/旧快照、携带 `reviewSha256` 却省略
-      `--review-threads` 或发生硬截断（`thread.commentCount > comments.length`，或
+      `--review-threads`、某条线程的 `comments` 数组为空（其正文从未取回，无法
+      分类），或发生硬截断（`thread.commentCount > comments.length`，或
       `reviewCount > 100` 且 `reviewBodies.length >= 100`）时，拒绝 `merge-ready`。
       对于 100 条窗口截断（`issueCommentCount > 100`，或 `reviewCount > 100` 且
       `reviewBodies` 少于 100 条），输出告警并要求 `assertions.json notCovered` 携带
