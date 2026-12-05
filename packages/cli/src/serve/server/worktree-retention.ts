@@ -1120,15 +1120,21 @@ async function sweepWorktreeRetentionOnceInStorage(
     const recordFailure = (sessionId: string) => {
       if (!failureBackoff) return;
       const failures = (failureBackoff.get(sessionId)?.failures ?? 0) + 1;
+      const delay = Math.min(
+        RETENTION_FAILURE_BACKOFF_BASE_MS * 2 ** (failures - 1),
+        RETENTION_FAILURE_BACKOFF_MAX_MS,
+      );
       failureBackoff.set(sessionId, {
         failures,
-        retryAt:
-          Date.now() +
-          Math.min(
-            RETENTION_FAILURE_BACKOFF_BASE_MS * 2 ** (failures - 1),
-            RETENTION_FAILURE_BACKOFF_MAX_MS,
-          ),
+        retryAt: Date.now() + delay,
       });
+      // The suppressed sweep is otherwise silent (it pushes nothing into
+      // report.skipped/issues), so log each escalation once here — not per
+      // tick — to keep "backed off, still over limit" distinguishable from
+      // "converged".
+      writeStderrLine(
+        `qwen serve: worktree retention backed off session=${safeLogValue(sessionId)} failures=${failures} nextRetryMs=${delay}`,
+      );
     };
     for (const plan of candidates) {
       if (!assertCurrentRuntime(registry, runtime, canContinue)) {

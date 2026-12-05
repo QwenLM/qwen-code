@@ -674,6 +674,82 @@ describe('worktree retention with real repositories', () => {
     await expectRetainedSnapshot(target, failing);
   });
 
+  it('grows the backoff delay exponentially and saturates at the maximum', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'backoff-ladder',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'backoff-ladder-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    // failures 1→2→3 double the window: 60 s, 120 s, 240 s.
+    for (const [expected, delay] of [
+      [1, 60_000],
+      [2, 120_000],
+      [3, 240_000],
+    ] as const) {
+      await sweep(target, undefined, backoff);
+      const record = backoff.get(failing.id)!;
+      expect(record.failures).toBe(expected);
+      expect(record.retryAt - now).toBe(delay);
+      now = record.retryAt;
+    }
+
+    // failures 4→5 keep doubling; 6→7 hit the 30-minute cap and stay there.
+    for (const delay of [480_000, 960_000, 1_800_000, 1_800_000]) {
+      await sweep(target, undefined, backoff);
+      const record = backoff.get(failing.id)!;
+      expect(record.retryAt - now).toBe(delay);
+      now = record.retryAt;
+    }
+  });
+
+  it('logs each backoff escalation but stays silent while suppressed', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'backoff-log',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'backoff-log-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    const stderrWrite = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    const escalationLines = () =>
+      stderrWrite.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('backed off'));
+
+    await sweep(target, undefined, backoff);
+    const first = escalationLines();
+    expect(first).toHaveLength(1);
+    expect(first[0]).toContain(failing.id);
+    expect(first[0]).toContain('failures=1');
+
+    // The in-window sweep is suppressed and must not emit another notice.
+    stderrWrite.mockClear();
+    await sweep(target, undefined, backoff);
+    expect(escalationLines()).toHaveLength(0);
+
+    stderrWrite.mockRestore();
+  });
+
   it('backs off a checkout whose removal keeps failing', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 1);
@@ -2402,9 +2478,29 @@ describe('worktree retention with real repositories', () => {
       await vi.waitFor(() => {
         expect(captures).toBe(1);
       });
-      // Several subsequent ticks must be suppressed by the wired backoff map;
-      // without it every tick re-captures the failing checkout.
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Ticks are serialized by `inFlight`, so a second capture can only
+      // happen after the first sweep finishes. Wait for the first sweep to
+      // finish, then for a second sweep to start and finish, before asserting:
+      // without the wired backoff map the second sweep re-captures the failing
+      // checkout, so a slow first sweep cannot mask a missing wire.
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(true);
+        },
+        { interval: 10 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10 },
+      );
       expect(captures).toBe(1);
     } finally {
       await controller.stop();
