@@ -13,14 +13,22 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::sync::mpsc;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LITE_READ_BUF_SIZE: usize = 64 * 1024;
+const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
+const PRUNE_CHUNK_FLUSH_BYTES: usize = 128 * 1024;
+#[cfg(unix)]
+const PRUNE_CHANNEL_BOUND: usize = 4;
+const DEFAULT_MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 const DEFAULT_MAX_FILES: usize = 10_000;
 const PROMPT_CODE_POINT_CAP: usize = 201;
+const EXIT_CODE_LINE_TOO_LARGE: i32 = 3;
 const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256") {
     Some(v) => v,
     None => "unknown",
@@ -1726,6 +1734,1211 @@ fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) -> io::Resu
     out.flush()
 }
 
+// ---------- Multi-threaded JSONL transcript pruner (`prune-transcript`) ----------
+//
+// Strictly validates JSON syntax of skipped subtrees so malformed records inside
+// pruned fields are never hidden from TypeScript's `SessionExecutionEngineAccumulator`.
+// Any malformed line, multi-JSON line, duplicate/escaped key, or unrecognized
+// structure is emitted verbatim.
+
+enum PruneError {
+    Io(io::Error),
+    LineTooLarge(usize),
+}
+
+impl From<io::Error> for PruneError {
+    fn from(e: io::Error) -> Self {
+        PruneError::Io(e)
+    }
+}
+
+#[inline(always)]
+fn p_skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    i
+}
+
+// Strict RFC 8259 JSON string scanner. Returns `(end_index, has_escape)`.
+fn p_scan_str_strict(b: &[u8], mut i: usize) -> Option<(usize, bool)> {
+    if i >= b.len() || b[i] != b'"' {
+        return None;
+    }
+    i += 1;
+    let mut has_escape = false;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' {
+            return Some((i + 1, has_escape));
+        }
+        if c == b'\\' {
+            has_escape = true;
+            i += 1;
+            if i >= b.len() {
+                return None;
+            }
+            match b[i] {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 1,
+                b'u' => {
+                    if i + 4 >= b.len() {
+                        return None;
+                    }
+                    for k in 1..=4 {
+                        if !b[i + k].is_ascii_hexdigit() {
+                            return None;
+                        }
+                    }
+                    i += 5;
+                }
+                _ => return None,
+            }
+            continue;
+        }
+        if c < 0x20 {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn p_scan_number_strict(b: &[u8], mut i: usize) -> Option<usize> {
+    if i < b.len() && b[i] == b'-' {
+        i += 1;
+    }
+    if i >= b.len() {
+        return None;
+    }
+    if b[i] == b'0' {
+        i += 1;
+    } else if b[i].is_ascii_digit() {
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    } else {
+        return None;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        if i >= b.len() || !b[i].is_ascii_digit() {
+            return None;
+        }
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        if i >= b.len() || !b[i].is_ascii_digit() {
+            return None;
+        }
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    Some(i)
+}
+
+// Strict iterative JSON value validator (bounded depth to avoid stack overflow).
+fn p_skip_val_strict(b: &[u8], start: usize) -> Option<usize> {
+    let mut i = p_skip_ws(b, start);
+    if i >= b.len() {
+        return None;
+    }
+    // Stack entries: true = object, false = array.
+    let mut stack: Vec<bool> = Vec::new();
+    let mut expect_val = true;
+    loop {
+        i = p_skip_ws(b, i);
+        if i >= b.len() {
+            return None;
+        }
+        if expect_val {
+            match b[i] {
+                b'"' => {
+                    let (end, _) = p_scan_str_strict(b, i)?;
+                    i = end;
+                    expect_val = false;
+                }
+                b'{' => {
+                    if stack.len() >= 256 {
+                        return None;
+                    }
+                    i = p_skip_ws(b, i + 1);
+                    if i < b.len() && b[i] == b'}' {
+                        i += 1;
+                        expect_val = false;
+                    } else {
+                        stack.push(true);
+                        let (ke, _) = p_scan_str_strict(b, i)?;
+                        let c = p_skip_ws(b, ke);
+                        if c >= b.len() || b[c] != b':' {
+                            return None;
+                        }
+                        i = c + 1;
+                        expect_val = true;
+                        continue;
+                    }
+                }
+                b'[' => {
+                    if stack.len() >= 256 {
+                        return None;
+                    }
+                    i = p_skip_ws(b, i + 1);
+                    if i < b.len() && b[i] == b']' {
+                        i += 1;
+                        expect_val = false;
+                    } else {
+                        stack.push(false);
+                        expect_val = true;
+                        continue;
+                    }
+                }
+                b't' => {
+                    if b.get(i..i + 4) == Some(b"true") {
+                        i += 4;
+                        expect_val = false;
+                    } else {
+                        return None;
+                    }
+                }
+                b'f' => {
+                    if b.get(i..i + 5) == Some(b"false") {
+                        i += 5;
+                        expect_val = false;
+                    } else {
+                        return None;
+                    }
+                }
+                b'n' => {
+                    if b.get(i..i + 4) == Some(b"null") {
+                        i += 4;
+                        expect_val = false;
+                    } else {
+                        return None;
+                    }
+                }
+                b'-' | b'0'..=b'9' => {
+                    i = p_scan_number_strict(b, i)?;
+                    expect_val = false;
+                }
+                _ => return None,
+            }
+        }
+        while !expect_val {
+            let Some(&is_obj) = stack.last() else {
+                return Some(i);
+            };
+            i = p_skip_ws(b, i);
+            if i >= b.len() {
+                return None;
+            }
+            if is_obj {
+                match b[i] {
+                    b'}' => {
+                        stack.pop();
+                        i += 1;
+                    }
+                    b',' => {
+                        let kstart = p_skip_ws(b, i + 1);
+                        let (ke, _) = p_scan_str_strict(b, kstart)?;
+                        let c = p_skip_ws(b, ke);
+                        if c >= b.len() || b[c] != b':' {
+                            return None;
+                        }
+                        i = c + 1;
+                        expect_val = true;
+                    }
+                    _ => return None,
+                }
+            } else {
+                match b[i] {
+                    b']' => {
+                        stack.pop();
+                        i += 1;
+                    }
+                    b',' => {
+                        i += 1;
+                        expect_val = true;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+}
+
+// Parses a JSON object's direct members strictly, rejecting duplicate or escaped keys.
+fn p_parse_object_members<'a>(
+    obj: &'a [u8],
+    members: &mut Vec<(&'a [u8], &'a [u8])>,
+) -> Option<()> {
+    members.clear();
+    let mut i = p_skip_ws(obj, 0);
+    if i >= obj.len() || obj[i] != b'{' {
+        return None;
+    }
+    i = p_skip_ws(obj, i + 1);
+    if i >= obj.len() {
+        return None;
+    }
+    if obj[i] == b'}' {
+        return if p_skip_ws(obj, i + 1) == obj.len() {
+            Some(())
+        } else {
+            None
+        };
+    }
+    let mut seen: Option<HashSet<&'a [u8]>> = None;
+    loop {
+        let (ke, has_esc) = p_scan_str_strict(obj, i)?;
+        if has_esc {
+            return None;
+        }
+        let key = &obj[i + 1..ke - 1];
+        if let Some(ref mut set) = seen {
+            if !set.insert(key) {
+                return None;
+            }
+        } else if members.len() >= 16 {
+            let mut set = HashSet::with_capacity(members.len() * 2);
+            for (k, _) in members.iter() {
+                set.insert(*k);
+            }
+            if !set.insert(key) {
+                return None;
+            }
+            seen = Some(set);
+        } else if members.iter().any(|(k, _)| *k == key) {
+            return None;
+        }
+        let c = p_skip_ws(obj, ke);
+        if c >= obj.len() || obj[c] != b':' {
+            return None;
+        }
+        let vs = p_skip_ws(obj, c + 1);
+        let ve = p_skip_val_strict(obj, vs)?;
+        members.push((key, &obj[vs..ve]));
+        i = p_skip_ws(obj, ve);
+        if i >= obj.len() {
+            return None;
+        }
+        match obj[i] {
+            b',' => {
+                i = p_skip_ws(obj, i + 1);
+            }
+            b'}' => {
+                return if p_skip_ws(obj, i + 1) == obj.len() {
+                    Some(())
+                } else {
+                    None
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn p_emit_kv(out: &mut Vec<u8>, first: &mut bool, key: &[u8], val: &[u8]) {
+    if !*first {
+        out.push(b',');
+    }
+    *first = false;
+    out.push(b'"');
+    out.extend_from_slice(key);
+    out.extend_from_slice(b"\":");
+    out.extend_from_slice(val);
+}
+
+fn p_prune_ui_telemetry(sp: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    let mut sp_members = Vec::new();
+    p_parse_object_members(sp, &mut sp_members)?;
+    let ui_ev = sp_members
+        .iter()
+        .find(|(k, _)| *k == b"uiEvent")
+        .map(|(_, v)| *v)?;
+    if ui_ev.first() != Some(&b'{') {
+        return None;
+    }
+    let mut ev_members = Vec::new();
+    p_parse_object_members(ui_ev, &mut ev_members)?;
+    let ev_name = ev_members
+        .iter()
+        .find(|(k, _)| *k == b"event.name")
+        .map(|(_, v)| *v);
+    if let Some(en) = ev_name {
+        if en == b"\"hook_lifecycle\"" || en.contains(&b'\\') {
+            return None; // Keep full hook_lifecycle or escaped event.name payload verbatim.
+        }
+    }
+    if let Some((_, kind_v)) = ev_members.iter().find(|(k, _)| *k == b"kind") {
+        if *kind_v == b"\"hook\"" || kind_v.contains(&b'\\') {
+            return None; // parseHookLifecycle matches kind === "hook" even without event.name.
+        }
+    }
+    let prompt_id = ev_members
+        .iter()
+        .find(|(k, _)| *k == b"prompt_id")
+        .map(|(_, v)| *v);
+    out.extend_from_slice(b"{\"uiEvent\":{");
+    let mut first = true;
+    if let Some(en) = ev_name {
+        p_emit_kv(out, &mut first, b"event.name", en);
+    }
+    if let Some(pid) = prompt_id {
+        p_emit_kv(out, &mut first, b"prompt_id", pid);
+    }
+    out.extend_from_slice(b"}}");
+    Some(())
+}
+
+fn p_prune_file_history(sp: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    let mut sp_members = Vec::new();
+    p_parse_object_members(sp, &mut sp_members)?;
+    let snaps = sp_members
+        .iter()
+        .find(|(k, _)| *k == b"snapshots")
+        .map(|(_, v)| *v);
+    let Some(arr) = snaps else {
+        out.extend_from_slice(b"{}");
+        return Some(());
+    };
+    if arr.first() != Some(&b'[') {
+        out.extend_from_slice(b"{}");
+        return Some(());
+    }
+    let start_out = out.len();
+    out.extend_from_slice(b"{\"snapshots\":[");
+    let mut i = p_skip_ws(arr, 1);
+    if i >= arr.len() {
+        out.truncate(start_out);
+        return None;
+    }
+    let mut first = true;
+    let mut elem_members = Vec::new();
+    if arr[i] != b']' {
+        loop {
+            let ve = match p_skip_val_strict(arr, i) {
+                Some(e) => e,
+                None => {
+                    out.truncate(start_out);
+                    return None;
+                }
+            };
+            let elem = &arr[i..ve];
+            if !first {
+                out.push(b',');
+            }
+            first = false;
+            if elem.first() == Some(&b'{')
+                && p_parse_object_members(elem, &mut elem_members).is_some()
+            {
+                out.push(b'{');
+                if let Some((_, pid)) = elem_members.iter().find(|(k, _)| *k == b"promptId") {
+                    out.extend_from_slice(b"\"promptId\":");
+                    out.extend_from_slice(pid);
+                }
+                out.push(b'}');
+            } else {
+                out.extend_from_slice(elem);
+            }
+            i = p_skip_ws(arr, ve);
+            if i >= arr.len() {
+                out.truncate(start_out);
+                return None;
+            }
+            match arr[i] {
+                b',' => i = p_skip_ws(arr, i + 1),
+                b']' => break,
+                _ => {
+                    out.truncate(start_out);
+                    return None;
+                }
+            }
+        }
+    }
+    if p_skip_ws(arr, i + 1) != arr.len() {
+        out.truncate(start_out);
+        return None;
+    }
+    out.extend_from_slice(b"]}");
+    Some(())
+}
+
+fn p_json_val_is_truthy(val: &[u8]) -> bool {
+    match val {
+        b"false" | b"null" | b"\"\"" | b"0" | b"-0" | b"0.0" | b"-0.0" => false,
+        _ => {
+            if val.first() == Some(&b'{') || val.first() == Some(&b'[') || val == b"true" {
+                return true;
+            }
+            if val.first() == Some(&b'"') {
+                return val.len() > 2;
+            }
+            if let Ok(s) = std::str::from_utf8(val) {
+                if let Ok(n) = s.parse::<f64>() {
+                    return n != 0.0 && !n.is_nan();
+                }
+            }
+            true
+        }
+    }
+}
+
+fn p_prune_chat_compression(sp: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    let mut sp_members = Vec::new();
+    p_parse_object_members(sp, &mut sp_members)?;
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &sp_members {
+        match k {
+            b"compressedHistory" => {
+                if p_json_val_is_truthy(v) {
+                    p_emit_kv(out, &mut first, k, b"true");
+                } else {
+                    p_emit_kv(out, &mut first, k, v);
+                }
+            }
+            b"info" => {
+                p_emit_kv(out, &mut first, k, b"true");
+            }
+            _ => {}
+        }
+    }
+    out.push(b'}');
+    Some(())
+}
+
+fn p_prune_id_name(obj: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    let mut members = Vec::new();
+    p_parse_object_members(obj, &mut members)?;
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &members {
+        if k == b"id" || k == b"name" {
+            p_emit_kv(out, &mut first, k, v);
+        }
+    }
+    out.push(b'}');
+    Some(())
+}
+
+fn p_prune_inline_data(obj: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    let mut members = Vec::new();
+    p_parse_object_members(obj, &mut members)?;
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &members {
+        if k == b"data" && v.first() == Some(&b'"') && v.len() > 64 {
+            p_emit_kv(out, &mut first, k, b"\"\"");
+        } else {
+            p_emit_kv(out, &mut first, k, v);
+        }
+    }
+    out.push(b'}');
+    Some(())
+}
+
+// Conservative check for long (>256B) JSON strings: returns true only when an
+// unmistakable non-whitespace visible ASCII byte (outside escape sequences) is present.
+fn p_long_json_str_clearly_non_blank(val: &[u8]) -> bool {
+    if val.len() < 2 || val[0] != b'"' {
+        return false;
+    }
+    let inner = &val[1..val.len() - 1];
+    let mut i = 0;
+    while i < inner.len() {
+        let c = inner[i];
+        if c == b'\\' {
+            if i + 1 < inner.len() && inner[i + 1] == b'u' {
+                i += 6;
+            } else {
+                i += 2;
+            }
+            continue;
+        }
+        if (0x21..=0x7e).contains(&c) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn p_prune_part(part: &[u8], record_type: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    let mut members = Vec::new();
+    p_parse_object_members(part, &mut members)?;
+    let start_out = out.len();
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &members {
+        match k {
+            b"functionCall" | b"functionResponse" => {
+                if !first {
+                    out.push(b',');
+                }
+                first = false;
+                out.push(b'"');
+                out.extend_from_slice(k);
+                out.extend_from_slice(b"\":");
+                if v.first() == Some(&b'{') {
+                    if p_prune_id_name(v, out).is_none() {
+                        out.extend_from_slice(v);
+                    }
+                } else {
+                    out.extend_from_slice(v);
+                }
+            }
+            b"thought" => {
+                p_emit_kv(out, &mut first, k, v);
+            }
+            b"text" => {
+                if record_type == b"user" {
+                    p_emit_kv(out, &mut first, k, v);
+                } else if record_type == b"assistant" {
+                    if v.len() > 256 && p_long_json_str_clearly_non_blank(v) {
+                        p_emit_kv(out, &mut first, k, b"\"x\"");
+                    } else {
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                }
+                // For tool_result, text inside message.parts is never read by buildIndex.
+            }
+            b"inlineData" => {
+                if record_type == b"user" {
+                    if !first {
+                        out.push(b',');
+                    }
+                    first = false;
+                    out.extend_from_slice(b"\"inlineData\":");
+                    if v.first() == Some(&b'{') {
+                        if p_prune_inline_data(v, out).is_none() {
+                            out.extend_from_slice(v);
+                        }
+                    } else {
+                        out.extend_from_slice(v);
+                    }
+                }
+            }
+            _ => {
+                if record_type == b"user" {
+                    p_emit_kv(out, &mut first, k, v);
+                }
+            }
+        }
+    }
+    let _ = start_out;
+    out.push(b'}');
+    Some(())
+}
+
+fn p_prune_message(msg: &[u8], record_type: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    let mut members = Vec::new();
+    p_parse_object_members(msg, &mut members)?;
+    let start_out = out.len();
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &members {
+        if k == b"parts" && v.first() == Some(&b'[') {
+            if !first {
+                out.push(b',');
+            }
+            first = false;
+            out.extend_from_slice(b"\"parts\":[");
+            let mut i = p_skip_ws(v, 1);
+            if i >= v.len() {
+                out.truncate(start_out);
+                return None;
+            }
+            let mut pfirst = true;
+            if v[i] != b']' {
+                loop {
+                    let ve = match p_skip_val_strict(v, i) {
+                        Some(e) => e,
+                        None => {
+                            out.truncate(start_out);
+                            return None;
+                        }
+                    };
+                    let part = &v[i..ve];
+                    if !pfirst {
+                        out.push(b',');
+                    }
+                    pfirst = false;
+                    if part.first() == Some(&b'{') {
+                        let pstart = out.len();
+                        if p_prune_part(part, record_type, out).is_none() {
+                            out.truncate(pstart);
+                            out.extend_from_slice(part);
+                        }
+                    } else {
+                        out.extend_from_slice(part);
+                    }
+                    i = p_skip_ws(v, ve);
+                    if i >= v.len() {
+                        out.truncate(start_out);
+                        return None;
+                    }
+                    match v[i] {
+                        b',' => i = p_skip_ws(v, i + 1),
+                        b']' => break,
+                        _ => {
+                            out.truncate(start_out);
+                            return None;
+                        }
+                    }
+                }
+            }
+            if p_skip_ws(v, i + 1) != v.len() {
+                out.truncate(start_out);
+                return None;
+            }
+            out.push(b']');
+        } else {
+            p_emit_kv(out, &mut first, k, v);
+        }
+    }
+    out.push(b'}');
+    Some(())
+}
+
+fn prune_transcript_line(line: &[u8], out: &mut Vec<u8>) -> bool {
+    let mut members: Vec<(&[u8], &[u8])> = Vec::with_capacity(16);
+    if p_parse_object_members(line, &mut members).is_none() {
+        return false;
+    }
+    let mut typ: &[u8] = b"";
+    let mut subtype: &[u8] = b"";
+    for &(k, v) in &members {
+        if k == b"type" && v.len() >= 2 && v[0] == b'"' {
+            typ = &v[1..v.len() - 1];
+            if typ.contains(&b'\\') {
+                return false;
+            }
+        } else if k == b"subtype" && v.len() >= 2 && v[0] == b'"' {
+            subtype = &v[1..v.len() - 1];
+            if subtype.contains(&b'\\') {
+                return false;
+            }
+        }
+    }
+
+    let start_out = out.len();
+    out.push(b'{');
+    let mut first = true;
+    for &(k, v) in &members {
+        match k {
+            b"toolCallResult"
+            | b"backgroundTurn"
+            | b"gitBranch"
+            | b"model"
+            | b"cwd"
+            | b"version" => continue,
+            b"systemPayload" => match subtype {
+                b"attribution_snapshot" => {
+                    let mut sp_members = Vec::new();
+                    if v.first() == Some(&b'{')
+                        && p_parse_object_members(v, &mut sp_members).is_some()
+                    {
+                        if sp_members.iter().any(|(sk, _)| *sk == b"snapshot") {
+                            p_emit_kv(out, &mut first, k, b"{\"snapshot\":true}");
+                        } else {
+                            p_emit_kv(out, &mut first, k, b"{}");
+                        }
+                    } else {
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                }
+                b"memory_catalog_snapshot" | b"permission_context_snapshot" => continue,
+                b"ui_telemetry" => {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"systemPayload\":");
+                    if p_prune_ui_telemetry(v, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                }
+                b"file_history_snapshot" => {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"systemPayload\":");
+                    if p_prune_file_history(v, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                }
+                b"chat_compression" => {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"systemPayload\":");
+                    if p_prune_chat_compression(v, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                }
+                _ => p_emit_kv(out, &mut first, k, v),
+            },
+            b"message" => {
+                if matches!(typ, b"assistant" | b"tool_result" | b"user")
+                    && v.first() == Some(&b'{')
+                {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"message\":");
+                    if p_prune_message(v, typ, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        p_emit_kv(out, &mut first, k, v);
+                    }
+                } else {
+                    p_emit_kv(out, &mut first, k, v);
+                }
+            }
+            _ => p_emit_kv(out, &mut first, k, v),
+        }
+    }
+    let _ = start_out;
+    out.push(b'}');
+    true
+}
+
+fn emit_pruned_physical_line(
+    raw_before_lf: &[u8],
+    line_offset: u64,
+    max_line_bytes: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), PruneError> {
+    if raw_before_lf.len() > max_line_bytes {
+        return Err(PruneError::LineTooLarge(raw_before_lf.len()));
+    }
+    let line_no_cr = if raw_before_lf.last() == Some(&b'\r') {
+        &raw_before_lf[..raw_before_lf.len() - 1]
+    } else {
+        raw_before_lf
+    };
+    let trimmed_start = p_skip_ws(line_no_cr, 0);
+    if trimmed_start == line_no_cr.len() {
+        return Ok(());
+    }
+    let trimmed_end = line_no_cr
+        .iter()
+        .rposition(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .map(|p| p + 1)
+        .unwrap_or(trimmed_start);
+    let trimmed = &line_no_cr[trimmed_start..trimmed_end];
+    let _ = write!(out, "{}\t{}\t", line_offset, line_no_cr.len());
+    let before = out.len();
+    if !prune_transcript_line(trimmed, out) {
+        out.truncate(before);
+        out.extend_from_slice(trimmed);
+    }
+    out.push(b'\n');
+    Ok(())
+}
+
+#[cfg(unix)]
+fn pread_at_unix(file: &File, mut offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let n = file.read_at(&mut buf[filled..], offset)?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+        offset += n as u64;
+    }
+    Ok(filled)
+}
+
+#[cfg(unix)]
+fn find_next_newline_at(file: &File, start: u64, limit: u64) -> io::Result<Option<u64>> {
+    let mut pos = start;
+    let mut probe = [0u8; 64 * 1024];
+    let max_probe_end = limit.min(start.saturating_add(4 * 1024 * 1024));
+    while pos < max_probe_end {
+        let to_read = (max_probe_end - pos).min(probe.len() as u64) as usize;
+        let n = pread_at_unix(file, pos, &mut probe[..to_read])?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if let Some(rel) = probe[..n].iter().position(|&b| b == b'\n') {
+            return Ok(Some(pos + rel as u64 + 1));
+        }
+        pos += n as u64;
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn prune_partition_unix_with_sink<F>(
+    file: &File,
+    scan_start: u64,
+    p_start: u64,
+    p_end: u64,
+    max_line_bytes: usize,
+    mut sink: F,
+) -> Result<(), PruneError>
+where
+    F: FnMut(Vec<u8>) -> Result<bool, PruneError>,
+{
+    let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
+    let mut buf = vec![0u8; PRUNE_READ_BUF_SIZE];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut pending_offset = p_start;
+    let mut pos = p_start;
+    let mut bytes_read: u64 = 0;
+
+    while pos < p_end {
+        // Align every read to the global scan_start + k * PRUNE_READ_BUF_SIZE
+        // grid so cross-chunk max_line_bytes rejections report the exact same
+        // measuredBytes as JS fs.createReadStream(start: scanStartOffset).
+        let rel_from_scan = pos - scan_start;
+        let until_grid = PRUNE_READ_BUF_SIZE - (rel_from_scan as usize % PRUNE_READ_BUF_SIZE);
+        let to_read = (p_end - pos).min(until_grid as u64) as usize;
+        let n = pread_at_unix(file, pos, &mut buf[..to_read])?;
+        if n == 0 {
+            break;
+        }
+        bytes_read += n as u64;
+        let chunk = &buf[..n];
+        let mut cursor = 0usize;
+        while cursor < chunk.len() {
+            if let Some(nl_rel) = chunk[cursor..].iter().position(|&b| b == b'\n') {
+                let nl = cursor + nl_rel;
+                let piece = &chunk[cursor..nl];
+                if pending.is_empty() {
+                    emit_pruned_physical_line(
+                        piece,
+                        pos + cursor as u64,
+                        max_line_bytes,
+                        &mut out,
+                    )?;
+                } else {
+                    if pending.len() + piece.len() > max_line_bytes {
+                        return Err(PruneError::LineTooLarge(pending.len() + piece.len()));
+                    }
+                    pending.extend_from_slice(piece);
+                    emit_pruned_physical_line(
+                        &pending,
+                        pending_offset,
+                        max_line_bytes,
+                        &mut out,
+                    )?;
+                    pending.clear();
+                }
+                if out.len() >= PRUNE_CHUNK_FLUSH_BYTES {
+                    let flushed =
+                        std::mem::replace(&mut out, Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES));
+                    if !sink(flushed)? {
+                        return Ok(());
+                    }
+                }
+                cursor = nl + 1;
+            } else {
+                let piece = &chunk[cursor..];
+                if pending.is_empty() {
+                    pending_offset = pos + cursor as u64;
+                }
+                if pending.len() + piece.len() > max_line_bytes {
+                    return Err(PruneError::LineTooLarge(pending.len() + piece.len()));
+                }
+                pending.extend_from_slice(piece);
+                cursor = chunk.len();
+            }
+        }
+        pos += n as u64;
+    }
+    if bytes_read != p_end - p_start {
+        return Err(PruneError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "file truncated during scan",
+        )));
+    }
+    if !pending.is_empty() {
+        emit_pruned_physical_line(&pending, pending_offset, max_line_bytes, &mut out)?;
+    }
+    if !out.is_empty() {
+        let _ = sink(out)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn prune_sequential_streaming<W: Write>(
+    file: &mut File,
+    start_offset: u64,
+    end_offset: u64,
+    max_line_bytes: usize,
+    out_writer: &mut W,
+) -> Result<(), PruneError> {
+    file.seek(SeekFrom::Start(start_offset))?;
+    let mut out = Vec::with_capacity(PRUNE_CHUNK_FLUSH_BYTES);
+    let mut buf = vec![0u8; PRUNE_READ_BUF_SIZE];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut pending_offset = start_offset;
+    let mut pos = start_offset;
+    let mut bytes_read: u64 = 0;
+
+    while pos < end_offset {
+        let to_read = (end_offset - pos).min(buf.len() as u64) as usize;
+        let n = file.read(&mut buf[..to_read])?;
+        if n == 0 {
+            break;
+        }
+        bytes_read += n as u64;
+        let chunk = &buf[..n];
+        let mut cursor = 0usize;
+        while cursor < chunk.len() {
+            if let Some(nl_rel) = chunk[cursor..].iter().position(|&b| b == b'\n') {
+                let nl = cursor + nl_rel;
+                let piece = &chunk[cursor..nl];
+                if pending.is_empty() {
+                    emit_pruned_physical_line(
+                        piece,
+                        pos + cursor as u64,
+                        max_line_bytes,
+                        &mut out,
+                    )?;
+                } else {
+                    if pending.len() + piece.len() > max_line_bytes {
+                        return Err(PruneError::LineTooLarge(pending.len() + piece.len()));
+                    }
+                    pending.extend_from_slice(piece);
+                    emit_pruned_physical_line(
+                        &pending,
+                        pending_offset,
+                        max_line_bytes,
+                        &mut out,
+                    )?;
+                    pending.clear();
+                }
+                if out.len() >= PRUNE_CHUNK_FLUSH_BYTES {
+                    out_writer.write_all(&out)?;
+                    out.clear();
+                }
+                cursor = nl + 1;
+            } else {
+                let piece = &chunk[cursor..];
+                if pending.is_empty() {
+                    pending_offset = pos + cursor as u64;
+                }
+                if pending.len() + piece.len() > max_line_bytes {
+                    return Err(PruneError::LineTooLarge(pending.len() + piece.len()));
+                }
+                pending.extend_from_slice(piece);
+                cursor = chunk.len();
+            }
+        }
+        pos += n as u64;
+    }
+    if bytes_read != end_offset - start_offset {
+        return Err(PruneError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "file truncated during scan",
+        )));
+    }
+    if !pending.is_empty() {
+        emit_pruned_physical_line(&pending, pending_offset, max_line_bytes, &mut out)?;
+    }
+    if !out.is_empty() {
+        out_writer.write_all(&out)?;
+    }
+    Ok(())
+}
+
+fn cmd_prune_transcript(
+    file_path: &str,
+    start_offset: u64,
+    end_offset: u64,
+    max_line_bytes: usize,
+    threads: usize,
+) -> Result<(), PruneError> {
+    let path = Path::new(file_path);
+    let (mut file, meta) = match open_regular_nofollow(path) {
+        SafeOpen::Opened(f, m) => (f, m),
+        SafeOpen::Skip => {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "not a regular file",
+            )));
+        }
+        SafeOpen::Fallback => {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "unable to open file safely",
+            )));
+        }
+    };
+
+    let file_len = meta.len();
+    let actual_end = end_offset.min(file_len);
+    let stdout = io::stdout();
+    let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
+
+    if actual_end <= start_offset {
+        writeln!(
+            out,
+            "{{\"version\":1,\"bytesRead\":0,\"endsWithNewline\":false}}"
+        )?;
+        out.flush()?;
+        return Ok(());
+    }
+
+    let expected_bytes = actual_end - start_offset;
+
+    #[cfg(unix)]
+    {
+        let _ = &mut file;
+        let mut last = [0u8; 1];
+        let last_n = pread_at_unix(&file, actual_end - 1, &mut last)?;
+        if last_n != 1 {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated before scan",
+            )));
+        }
+        let ends_with_newline = last[0] == b'\n';
+        let worker_count = if expected_bytes >= 1024 * 1024 && threads > 1 {
+            threads.clamp(2, 8)
+        } else {
+            1
+        };
+
+        let mut bounds = Vec::with_capacity(worker_count + 1);
+        bounds.push(start_offset);
+        if worker_count > 1 {
+            for t in 1..worker_count {
+                let approx =
+                    start_offset + (expected_bytes / worker_count as u64) * t as u64;
+                if approx <= *bounds.last().unwrap() || approx >= actual_end {
+                    continue;
+                }
+                if let Some(split) = find_next_newline_at(&file, approx, actual_end)? {
+                    if split > *bounds.last().unwrap() && split < actual_end {
+                        bounds.push(split);
+                    }
+                }
+            }
+        }
+        bounds.push(actual_end);
+
+        writeln!(
+            out,
+            "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{}}}",
+            expected_bytes, ends_with_newline
+        )?;
+
+        let file_ref = &file;
+        if bounds.len() <= 2 {
+            prune_partition_unix_with_sink(
+                file_ref,
+                start_offset,
+                bounds[0],
+                bounds[1],
+                max_line_bytes,
+                |chunk| {
+                    out.write_all(&chunk)?;
+                    Ok(true)
+                },
+            )?;
+            out.flush()?;
+            return Ok(());
+        }
+
+        let mut stream_err: Option<PruneError> = None;
+        thread::scope(|s| {
+            let mut receivers = Vec::with_capacity(bounds.len() - 1);
+            for w in bounds.windows(2) {
+                let (ps, pe) = (w[0], w[1]);
+                let (tx, rx) =
+                    mpsc::sync_channel::<Result<Vec<u8>, PruneError>>(PRUNE_CHANNEL_BOUND);
+                receivers.push(rx);
+                s.spawn(move || {
+                    let res = prune_partition_unix_with_sink(
+                        file_ref,
+                        start_offset,
+                        ps,
+                        pe,
+                        max_line_bytes,
+                        |chunk| Ok(tx.send(Ok(chunk)).is_ok()),
+                    );
+                    if let Err(err) = res {
+                        let _ = tx.send(Err(err));
+                    }
+                });
+            }
+
+            'outer: for rx in &receivers {
+                for msg in rx.iter() {
+                    match msg {
+                        Ok(chunk) => {
+                            if let Err(e) = out.write_all(&chunk) {
+                                stream_err = Some(PruneError::Io(e));
+                                break 'outer;
+                            }
+                        }
+                        Err(err) => {
+                            stream_err = Some(err);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            // Drop all receivers before leaving thread::scope so any worker
+            // blocked on a bounded sync_channel unblocks immediately.
+            drop(receivers);
+        });
+        if let Some(err) = stream_err {
+            return Err(err);
+        }
+        out.flush()?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut last = [0u8; 1];
+        file.seek(SeekFrom::Start(actual_end - 1))?;
+        let last_n = file.read(&mut last)?;
+        if last_n != 1 {
+            return Err(PruneError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated before scan",
+            )));
+        }
+        let ends_with_newline = last[0] == b'\n';
+        writeln!(
+            out,
+            "{{\"version\":1,\"bytesRead\":{},\"endsWithNewline\":{}}}",
+            expected_bytes, ends_with_newline
+        )?;
+        prune_sequential_streaming(&mut file, start_offset, actual_end, max_line_bytes, &mut out)?;
+        out.flush()?;
+        Ok(())
+    }
+}
+
 // ---------- Subcommand: search-sessions ----------
 
 const SEARCH_READ_BUF_SIZE: usize = 256 * 1024;
@@ -2774,16 +3987,19 @@ fn main() {
         return;
     }
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|search-sessions|--source-sha256> [chats_dir] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|search-sessions|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
     let subcmd = args[1].as_str();
-    let dir = args[2].as_str();
+    let target = args[2].as_str();
     let mut threads = default_threads();
     let mut max_files = DEFAULT_MAX_FILES;
     let mut cursor_mtime: Option<f64> = None;
     let mut has_cursor_name = false;
+    let mut start_offset: u64 = 0;
+    let mut end_offset: u64 = u64::MAX;
+    let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
     let mut query_stdin = false;
 
     let mut i = 3usize;
@@ -2808,6 +4024,24 @@ fn main() {
             "--cursor-inclusive" => {
                 has_cursor_name = true;
             }
+            "--start-offset" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    start_offset = v;
+                }
+            }
+            "--end-offset" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    end_offset = v;
+                }
+            }
+            "--max-line-bytes" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    max_line_bytes = v;
+                }
+            }
             "--query-stdin" => {
                 query_stdin = true;
             }
@@ -2819,12 +4053,29 @@ fn main() {
         i += 1;
     }
 
+    if subcmd == "prune-transcript" {
+        match cmd_prune_transcript(target, start_offset, end_offset, max_line_bytes, threads) {
+            Ok(()) => return,
+            Err(PruneError::LineTooLarge(measured)) => {
+                eprintln!(
+                    "{{\"code\":\"line_too_large\",\"measuredBytes\":{}}}",
+                    measured
+                );
+                std::process::exit(EXIT_CODE_LINE_TOO_LARGE);
+            }
+            Err(PruneError::Io(e)) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     let res = match subcmd {
         "scan-catalog" => {
-            cmd_scan_catalog(dir, threads, max_files, cursor_mtime, has_cursor_name)
+            cmd_scan_catalog(target, threads, max_files, cursor_mtime, has_cursor_name)
         }
-        "scan-project-ids" => cmd_scan_project_ids(dir, threads, max_files),
-        "search-sessions" => cmd_search_sessions(dir, threads, max_files, query_stdin),
+        "scan-project-ids" => cmd_scan_project_ids(target, threads, max_files),
+        "search-sessions" => cmd_search_sessions(target, threads, max_files, query_stdin),
         _ => {
             eprintln!("unknown subcommand: {}", subcmd);
             std::process::exit(2);
