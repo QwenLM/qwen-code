@@ -468,6 +468,95 @@ describe('partitionDataSinkHeredocs', () => {
     }
   });
 
+  it('folds case on win32 too, where Git Bash still reports shell bash (R4-7)', () => {
+    const originalPlatform = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      for (const cmd of [
+        "cat <<'EOF' > /DEV/FD/3\nhi\nEOF",
+        "cat <<'EOF' > /DEV/STDOUT\nhi\nEOF",
+        "cd /DEV && cat <<'EOF' > fd/3\nhi\nEOF",
+        "cd /PROC && cat <<'EOF' > /tmp/a\nhi\nEOF",
+      ]) {
+        expect(
+          partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo'),
+        ).toBeNull();
+      }
+      expect(
+        partitionDataSinkHeredocs(
+          "tee /tmp/out.txt <<'EOF' >/DEV/NULL\nhi\nEOF",
+          'run_shell_command',
+          '/repo',
+        ),
+      ).not.toBeNull();
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    }
+  });
+
+  it('pins both sides of MAX_TRACKED_CWDS (R4-8)', () => {
+    const cds = (n: number) =>
+      Array.from({ length: n }, (_, i) => `cd /a${i + 1}`).join(' && ');
+    const sink = "cat <<'EOF' > /tmp/out.txt\nhi\nEOF";
+
+    // Base cwd plus seven `cd`s fills the bound exactly.
+    expect(
+      partitionDataSinkHeredocs(
+        `${cds(7)} && ${sink}`,
+        'run_shell_command',
+        '/repo',
+      ),
+    ).not.toBeNull();
+
+    // One more distinct cwd exceeds it and must bail.
+    for (const n of [8, 9, 40]) {
+      expect(
+        partitionDataSinkHeredocs(
+          `${cds(n)} && ${sink}`,
+          'run_shell_command',
+          '/repo',
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it('resolves relative cd targets against each tracked cwd and carries them across lines (R4-9)', () => {
+    // `../dev` from /repo is /dev, so the relative sink lands on /dev/fd/3.
+    expect(
+      partitionDataSinkHeredocs(
+        "cd ../dev && cat <<'EOF' > fd/3\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+
+    // The same cd on its own line must still be tracked for the heredoc below.
+    expect(
+      partitionDataSinkHeredocs(
+        "cd /dev\ncat <<'EOF' > fd/3\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+    expect(
+      partitionDataSinkHeredocs(
+        "cd ../dev\ncat <<'EOF' > fd/3\nhi\nEOF",
+        'run_shell_command',
+        '/repo',
+      ),
+    ).toBeNull();
+
+    // Accept direction: a relative cd into a plain subdirectory stays safe.
+    for (const cmd of [
+      "cd sub && cat <<'EOF' > out.txt\nhi\nEOF",
+      "cd sub\ncat <<'EOF' > out.txt\nhi\nEOF",
+    ]) {
+      expect(
+        partitionDataSinkHeredocs(cmd, 'run_shell_command', '/repo'),
+      ).not.toBeNull();
+    }
+  });
+
   it('returns null when shell is not bash', () => {
     shellTypeMock.value = 'powershell';
     expect(
