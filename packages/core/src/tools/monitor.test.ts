@@ -126,10 +126,26 @@ vi.mock('../utils/shell-utils.js', async (importOriginal) => {
 
 const mockIsShellCommandReadOnlyAST = vi.hoisted(() => vi.fn());
 const mockExtractCommandRules = vi.hoisted(() => vi.fn());
-vi.mock('../utils/shellAstParser.js', () => ({
-  isShellCommandReadOnlyASTInDirectory: mockIsShellCommandReadOnlyAST,
-  extractCommandRules: mockExtractCommandRules,
-}));
+vi.mock('../utils/shellAstParser.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/shellAstParser.js')>();
+  return {
+    isShellCommandReadOnlyASTInDirectory: mockIsShellCommandReadOnlyAST,
+    extractCommandRules: mockExtractCommandRules,
+    // The real guard, over the mocked rules of each sub-command.
+    extractPermissionRules: async (
+      command: string,
+      subCommands: readonly string[] = [command],
+    ) => {
+      if (await actual.rulesCannotDescribe(command)) return undefined;
+      const rules: string[] = [];
+      for (const sub of subCommands) {
+        rules.push(...(await mockExtractCommandRules(sub)));
+      }
+      return [...new Set(rules)];
+    },
+  };
+});
 import { MonitorTool, sanitizeMonitorLine } from './monitor.js';
 import type { Config } from '../config/config.js';
 import type {
@@ -490,6 +506,17 @@ describe('MonitorTool', () => {
         'Monitor(tail -f *)',
         'Monitor(rm -rf *)',
       ]);
+    });
+
+    it.each([
+      // A redirection holds `push origin main`, so the rule would be `git`.
+      'git < /dev/null push origin main',
+      // The heredoc body would become a command of its own: `rm *`.
+      'cat <<EOF > out.txt\nrm -rf build\nEOF',
+    ])('offers no rule for %j, which no rule can describe', async (command) => {
+      const details = await confirm(command);
+      expect(details.type).toBe('exec');
+      expect(details.permissionRules).toEqual([]);
     });
 
     it('falls back to a canonical Monitor rule if command extraction fails', async () => {

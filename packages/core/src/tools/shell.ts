@@ -104,7 +104,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
 import {
   isShellCommandReadOnlyASTInDirectory,
-  extractCommandRules,
+  extractPermissionRules,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
 import type Parser from 'web-tree-sitter';
@@ -3451,15 +3451,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ];
 
     // Extract minimum-scope permission rules only for sub-commands that
-    // actually need confirmation.
+    // actually need confirmation. A command no rule can describe gets none.
     let permissionRules: string[] = [];
     try {
-      const allRules: string[] = [];
-      for (const sub of effectiveSubCommands) {
-        const rules = await extractCommandRules(sub);
-        allRules.push(...rules);
-      }
-      permissionRules = [...new Set(allRules)].map((rule) => `Bash(${rule})`);
+      const rules = await extractPermissionRules(command, effectiveSubCommands);
+      permissionRules = (rules ?? []).map((rule) => `Bash(${rule})`);
     } catch (e) {
       debugLogger.warn('Failed to extract command rules:', e);
     }

@@ -5,7 +5,10 @@
  */
 
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import {
+  hasNoRuleToSave,
+  ToolConfirmationOutcome,
+} from '@qwen-code/qwen-code-core';
 import type {
   AgentSideConnection,
   PermissionOption,
@@ -72,7 +75,8 @@ function filterAlwaysAllowOptions(
     forceHideAlwaysAllow ||
     confirmation.autoModeFallback !== undefined ||
     (supportsHideAlwaysAllow(confirmation) &&
-      confirmation.hideAlwaysAllow === true);
+      confirmation.hideAlwaysAllow === true) ||
+    hasNoRuleToSave(confirmation);
   const visibleOptions = hideAlwaysAllow
     ? options.filter((option) => option.kind !== 'allow_always')
     : options;

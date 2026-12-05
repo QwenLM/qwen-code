@@ -118,6 +118,23 @@ describe('CronCreateTool gate', () => {
     expect(plain.type).not.toBe('exec');
   });
 
+  it('offers no rule for a gate no rule can describe', async () => {
+    // A redirection holds `push origin main`: `Monitor(git)` would allow
+    // every git command run by monitor or a gate.
+    const details = (await tool
+      .build({ ...params, gate: 'git < /dev/null push origin main' })
+      .getConfirmationDetails(signal())) as ToolExecuteConfirmationDetails;
+    expect(details.type).toBe('exec');
+    expect(details.permissionRules).toEqual([]);
+  });
+
+  it('still offers the whole gate as the rule when it yields none', async () => {
+    const details = (await tool
+      .build({ ...params, gate: '[ -f /tmp/flag ]' })
+      .getConfirmationDetails(signal())) as ToolExecuteConfirmationDetails;
+    expect(details.permissionRules).toEqual(['Monitor([ -f /tmp/flag ])']);
+  });
+
   describe('in default mode', () => {
     beforeEach(() => {
       config._scheduler.destroy();
