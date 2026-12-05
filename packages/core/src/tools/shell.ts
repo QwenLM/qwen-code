@@ -77,6 +77,7 @@ import {
   ShellExecutionService,
 } from '../services/shellExecutionService.js';
 import {
+  statusFileGuidance,
   statusFilePathFor,
   type ShellTaskRegistration,
 } from '../services/backgroundShellRegistry.js';
@@ -148,19 +149,6 @@ function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
     ? config.getTruncateToolOutputThreshold()
     : DEFAULT_SHELL_OUTPUT_THRESHOLD;
-}
-
-/**
- * Model-facing liveness guidance shared verbatim by both background
- * launch paths (`executeBackground` and the foreground→background
- * promote), so the two copies cannot drift (#7626).
- */
-function statusFileGuidance(statusPath: string): string {
-  return (
-    `status file: ${statusPath}\n` +
-    `To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled). ` +
-    `Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. \`python -u\` or \`stdbuf -oL\`).`
-  );
 }
 
 /**

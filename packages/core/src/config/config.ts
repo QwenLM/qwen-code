@@ -210,11 +210,13 @@ import { clearSessionCommits } from '../permissions/destructive-commands.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
+import type { AgentTask } from '../agents/background-tasks.js';
 import { MonitorRegistry } from '../services/monitorRegistry.js';
 import { normalizeImageGenerationBaseUrl } from '../services/image-generation-service.js';
 import { isImageGenerationCapable } from '../models/image-generation-capability.js';
 import { BackgroundAgentResumeService } from '../agents/background-agent-resume.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
+import { OrphanedShellRecovery } from '../services/orphaned-shell-recovery.js';
 import { WorkflowRunRegistry } from '../agents/workflow-run-registry.js';
 import { TurnBudget } from '../core/turn-budget.js';
 import {
@@ -3014,6 +3016,7 @@ export class Config {
   private readonly monitorRegistry = new MonitorRegistry();
   private backgroundAgentResumeService?: BackgroundAgentResumeService;
   private readonly backgroundShellRegistry = new BackgroundShellRegistry();
+  private readonly orphanedShellRecovery = new OrphanedShellRecovery();
   private readonly workflowRunRegistry = new WorkflowRunRegistry();
   // Derived Configs reach this one through the prototype, on purpose: a
   // workflow started inside a subagent measures against its session's turn.
@@ -4354,6 +4357,7 @@ export class Config {
       }
       registerSessionProjectDir(this.sessionId, this.storage.getProjectDir());
       this.sessionProjectDirRegistered = true;
+      this.orphanedShellRecovery.start(this);
       await this.initializeInternal(options, ripgrepAvailability);
       this.workflowModeReady = true;
       if (this.initialWorkflowMode !== undefined) {
@@ -4363,6 +4367,7 @@ export class Config {
       }
       this.refreshWorkflowMode();
     } catch (error) {
+      this.orphanedShellRecovery.stop();
       this.clearSessionRestoreProjection();
       if (this.sessionProjectDirRegistered) {
         unregisterSessionProjectDir(this.sessionId);
@@ -6903,8 +6908,9 @@ export class Config {
     }
     if (isSessionTransition) {
       logSessionEnd(this);
+      this.sessionId = nextSessionId;
+      this.orphanedShellRecovery.start(this);
     }
-    this.sessionId = nextSessionId;
     // Unconditional: startNewSession is only called on the canonical Config
     // instance (the one that already claimed via sessionEnvClaimed), so this
     // correctly updates the env var to reflect the new active session.
@@ -9004,6 +9010,7 @@ export class Config {
   }
 
   private async shutdownResourcesOnce(): Promise<void> {
+    this.orphanedShellRecovery.stop();
     this.getCodeModeSession()?.dispose();
     let resourceError: unknown;
     try {
@@ -13765,17 +13772,11 @@ export class Config {
   }
 
   getBackgroundAgentResumeService(): BackgroundAgentResumeService {
-    if (!this.backgroundAgentResumeService) {
-      this.backgroundAgentResumeService = new BackgroundAgentResumeService(
-        this,
-      );
-    }
-    return this.backgroundAgentResumeService;
+    return (this.backgroundAgentResumeService ??=
+      new BackgroundAgentResumeService(this));
   }
 
-  async loadPausedBackgroundAgents(
-    sessionId: string = this.getSessionId(),
-  ): Promise<ReadonlyArray<import('../agents/background-tasks.js').AgentTask>> {
+  async loadPausedBackgroundAgents(sessionId = this.getSessionId()) {
     if (sessionId !== this.getSessionId()) {
       this.debugLogger.warn(
         `Refusing to restore background agents for non-current session ${sessionId}.`,
@@ -13783,9 +13784,7 @@ export class Config {
       return [];
     }
     const service = this.getBackgroundAgentResumeService();
-    let recovered: ReadonlyArray<
-      import('../agents/background-tasks.js').AgentTask
-    >;
+    let recovered: readonly AgentTask[];
     try {
       recovered = await service.loadPausedBackgroundAgents(sessionId);
     } catch (error) {
