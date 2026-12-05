@@ -23,6 +23,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getLintScope } from '../lint-scope.js';
+import { getLinters } from '../lint.js';
 
 const lintScript = fileURLToPath(new URL('../lint.js', import.meta.url));
 let root;
@@ -581,6 +582,14 @@ describe.skipIf(process.platform === 'win32')(
         .map(({ args }) => args.at(-1))
         .sort();
       expect(targets).toEqual(['a.sh', 'b.sh', 'c.sh']);
+    });
+
+    it('pins the parallel xargs flag in the shellcheck lane', () => {
+      // `-P` is the flag that parallelizes: without it, `-n 1` alone makes
+      // the lane slower than the old batched invocation.
+      expect(getLinters().shellcheck.run).toMatch(
+        /xargs -P \d+ -n 1 shellcheck/,
+      );
     });
 
     it('skips every lane and installer for deletion-only or unsupported-file changes', () => {
