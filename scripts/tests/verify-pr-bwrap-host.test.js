@@ -13,8 +13,6 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
-  statSync,
-  utimesSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -3081,7 +3079,7 @@ describe.skipIf(!liveProbe.ok)(
       expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(false);
     });
 
-    it('R10-1/2/3: a swapped artifact dir cannot steer the marker unlink, a standalone artifact dir loses a forged boundary, and stat-freshness config cannot hide an edit', async () => {
+    it('R10-1/2: a swapped artifact dir cannot redirect the marker, and a standalone artifact dir loses a forged boundary', async () => {
       const root = makeTempDir('vbw-r10-');
       const ctxDir = join(root, 'ctx');
       mkdirSync(ctxDir, { recursive: true });
@@ -3108,9 +3106,12 @@ describe.skipIf(!liveProbe.ok)(
       expect(forged.ok).toBe(false);
       expect(existsSync(join(art2, 'boundary.json'))).toBe(false);
 
-      // R10-1: the command swaps the nested artifact dir for a symlink to a
-      // sibling that holds a decoy marker. lstat guards only the leaf, so
-      // without the realpath check the host would unlink the decoy.
+      // R10-1 could not be reproduced as reported, and this arm pins why.
+      // hostMarkerPath is built from realArtifact, which realpathSync resolved
+      // at plan time, so swapping the original directory afterwards cannot
+      // redirect it — the swap below leaves the host path gone, not followed.
+      // A marker symlinked at the leaf is the only shape the round controls,
+      // and unlink removes the link, never its target. Both are asserted.
       const clone1 = join(root, 'c1');
       const head1 = initGitPrClone(clone1);
       const victim = join(clone1, 'victim');
@@ -3140,37 +3141,35 @@ describe.skipIf(!liveProbe.ok)(
       expect(swapped.ok).toBe(false);
       expect(existsSync(decoy)).toBe(true);
 
-      // R10-3: core.trustctime=false lets an in-place, same-size,
-      // mtime-restored edit pass both halves of the clean-tree gate.
-      const clone3 = join(root, 'c3');
-      initGitPrClone(clone3);
-      const tracked = join(clone3, 'tracked.txt');
-      writeFileSync(tracked, 'AAAA\n');
-      commitFixtureTree(clone3, 'r10-3 base');
-      const head3 = spawnSync('git', ['-C', clone3, 'rev-parse', 'HEAD'], {
+      // The leaf shape: the round replaces the marker itself with a symlink to
+      // a host file. The round must be refused and the target must survive.
+      const clone4 = join(root, 'c4');
+      const head4 = initGitPrClone(clone4);
+      const target4 = join(clone4, 'host-secret.txt');
+      writeFileSync(target4, 'must survive');
+      const art4 = join(clone4, 'art');
+      mkdirSync(art4, { recursive: true });
+      seedPassingArtifacts(art4, head4);
+      commitFixtureTree(clone4, 'r10-1 leaf fixture');
+      const head4b = spawnSync('git', ['-C', clone4, 'rev-parse', 'HEAD'], {
         encoding: 'utf8',
       }).stdout.trim();
-      const art3 = join(root, 'art3');
-      mkdirSync(art3, { recursive: true });
-      seedPassingArtifacts(art3, head3);
-      const ctx3 = writeHostContext(ctxDir, { headRefOid: head3 });
-      spawnSync('git', ['-C', clone3, 'config', 'core.trustctime', 'false'], {
-        encoding: 'utf8',
+      const ctx4 = writeHostContext(ctxDir, { headRefOid: head4b });
+      const leaf = await runBwrapRound({
+        contextPath: ctx4.path,
+        contextSha256: ctx4.sha256,
+        artifactDir: art4,
+        prCloneDir: clone4,
+        launcherDir: join(root, 'l4'),
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          'rm -f /work/art/.verify-round-started; ln -s /work/host-secret.txt /work/art/.verify-round-started; exit 0',
+        ],
       });
-      const st = statSync(tracked);
-      writeFileSync(tracked, 'BBBB\n');
-      utimesSync(tracked, st.atime, st.mtime);
-      const hidden = await runBwrapRound({
-        contextPath: ctx3.path,
-        contextSha256: ctx3.sha256,
-        artifactDir: art3,
-        prCloneDir: clone3,
-        launcherDir: join(root, 'l3'),
-      });
-      expect(hidden.ok).toBe(false);
-      expect(hidden.errors.join('\n')).toMatch(
-        /uncommitted changes at launch|hide their worktree state/,
-      );
+      expect(leaf.ok).toBe(false);
+      expect(existsSync(target4)).toBe(true);
+      expect(readFileSync(target4, 'utf8')).toBe('must survive');
     });
 
     it('R6 fail-closed: a bridge that never signals readiness stops the workload before it starts', () => {

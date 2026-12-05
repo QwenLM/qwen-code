@@ -2507,29 +2507,20 @@ export async function runBwrapRound({
   // Positive evidence the workload was reached: bwrap's own mount-setup failure
   // and a command that never resolved both leave the marker absent, while a
   // command that ran and returned non-zero leaves it present.
-  // lstat only guards the leaf: a round can replace the artifact directory
-  // with a symlink, and both the read and the unlink would then follow it to
-  // a host path of its choosing. Require the marker to resolve to exactly the
-  // path this round created before touching it.
+  // hostMarkerPath is built from realArtifact, resolved at plan time, so the
+  // round cannot redirect its intermediate components afterwards; and unlink
+  // does not follow a leaf symlink. A marker symlinked at the leaf therefore
+  // reads as not-a-file and is removed as a link, never as its target.
   let workloadStarted = false;
-  let markerResolves = false;
   try {
-    markerResolves =
-      realpathSync(hostMarkerPath) === join(realArtifact, ROUND_START_MARKER);
+    workloadStarted = lstatSync(hostMarkerPath).isFile();
   } catch {
-    markerResolves = false;
+    workloadStarted = false;
   }
-  if (markerResolves) {
-    try {
-      workloadStarted = lstatSync(hostMarkerPath).isFile();
-    } catch {
-      workloadStarted = false;
-    }
-    try {
-      unlinkSync(hostMarkerPath);
-    } catch {
-      // Already absent.
-    }
+  try {
+    unlinkSync(hostMarkerPath);
+  } catch {
+    // Already absent.
   }
 
   let outputStatus = 'complete';
