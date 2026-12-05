@@ -148,6 +148,107 @@ jobs:
               const idsRebuilt = execFileSync(rebuilt, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
               assert.equal(idsCommitted, idsRebuilt, "committed and rebuilt scan-project-ids outputs differ");
 
+              // prune-transcript parity: CRLF/LF framing, provenance, hook_lifecycle, malformed dropped key, slice, line_too_large, symlink refusal
+              const ptFile = path.join(tmp, "transcript.jsonl");
+              const l1 = JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", type: "user", provenance: "real_user", message: { role: "user", parts: [{ text: "hi" }, { inlineData: { mimeType: "image/png", data: "A".repeat(200) } }] }, toolCallResult: { big: "x".repeat(500) } });
+              const l2 = JSON.stringify({ uuid: "u2", parentUuid: "u1", sessionId: id1, timestamp: "2026-12-03T00:00:01.000Z", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "hook_lifecycle", status: "ok", extra: "keep" } } });
+              const l3 = "{\"uuid\":\"u3\",\"toolCallResult\":NaN}";
+              fs.writeFileSync(ptFile, l1 + "\r\n" + l2 + "\n" + l3 + "\n");
+
+              const ptCommitted = execFileSync(committed, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              const ptRebuilt = execFileSync(rebuilt, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              assert.equal(ptCommitted, ptRebuilt, "committed and rebuilt prune-transcript outputs differ");
+
+              const ptLines = ptCommitted.trimEnd().split("\n");
+              assert.equal(ptLines.length, 4);
+              const header = JSON.parse(ptLines[0]);
+              assert.equal(header.version, 1);
+              assert.equal(header.bytesRead, fs.statSync(ptFile).size);
+              assert.equal(header.endsWithNewline, true);
+
+              const [o1, len1, body1] = ptLines[1].split("\t");
+              assert.equal(Number(o1), 0);
+              assert.equal(Number(len1), Buffer.byteLength(l1));
+              const rec1 = JSON.parse(body1);
+              assert.equal(rec1.provenance, "real_user");
+              assert.equal(rec1.toolCallResult, undefined);
+              assert.equal(rec1.message.parts[1].inlineData.mimeType, "image/png");
+              assert.equal(rec1.message.parts[1].inlineData.data, "");
+
+              const [o2, len2, body2] = ptLines[2].split("\t");
+              assert.equal(Number(o2), Buffer.byteLength(l1 + "\r\n"));
+              assert.equal(Number(len2), Buffer.byteLength(l2));
+              assert.equal(JSON.parse(body2).systemPayload.uiEvent.extra, "keep");
+
+              const [o3, len3, body3] = ptLines[3].split("\t");
+              assert.equal(Number(o3), Buffer.byteLength(l1 + "\r\n" + l2 + "\n"));
+              assert.equal(Number(len3), Buffer.byteLength(l3));
+              assert.equal(body3, l3, "malformed JSON inside dropped key must be emitted verbatim");
+
+              const sliceStart = Buffer.byteLength(l1 + "\r\n");
+              const sliceLen = Buffer.byteLength(l2 + "\n");
+              const sliceOut = execFileSync(rebuilt, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              const sliceCommitted = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              assert.equal(sliceOut, sliceCommitted, "rebuilt and committed slice outputs differ");
+              const sliceLines = sliceOut.trimEnd().split("\n");
+              assert.equal(sliceLines.length, 2);
+              const sliceHeader = JSON.parse(sliceLines[0]);
+              assert.equal(sliceHeader.bytesRead, sliceLen);
+              assert.equal(sliceHeader.endsWithNewline, true);
+              const [so, slen, sbody] = sliceLines[1].split("\t");
+              assert.equal(Number(so), sliceStart);
+              assert.equal(Number(slen), Buffer.byteLength(l2));
+              assert.equal(JSON.parse(sbody).uuid, "u2");
+
+              // No-trailing-newline fixture must report endsWithNewline: false and emit final line
+              const noNlFile = path.join(tmp, "no-nl.jsonl");
+              const noNlContent = l1 + "\n" + l2;
+              fs.writeFileSync(noNlFile, noNlContent);
+              const noNlRebuilt = execFileSync(rebuilt, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              const noNlCommitted = execFileSync(committed, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              assert.equal(noNlRebuilt, noNlCommitted, "rebuilt and committed no-trailing-newline outputs differ");
+              const noNlLines = noNlRebuilt.trimEnd().split("\n");
+              assert.equal(noNlLines.length, 3);
+              const noNlHeader = JSON.parse(noNlLines[0]);
+              assert.equal(noNlHeader.bytesRead, Buffer.byteLength(noNlContent));
+              assert.equal(noNlHeader.endsWithNewline, false);
+
+              // Multi-threaded (>1 MiB, >=2 workers) parity across both rebuilt and committed
+              const mtFile = path.join(tmp, "mt-transcript.jsonl");
+              const mtPad = "Z".repeat(2048);
+              const mtLines = [];
+              for (let i = 0; i < 600; i += 1) {
+                mtLines.push(JSON.stringify({ uuid: "m-" + i, parentUuid: i === 0 ? null : "m-" + (i - 1), sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", type: "assistant", toolCallResult: { big: mtPad }, message: { role: "model", parts: [{ text: "ok-" + i }] } }));
+              }
+              fs.writeFileSync(mtFile, mtLines.join("\n") + "\n");
+              assert.ok(fs.statSync(mtFile).size > 1024 * 1024, "multi-threaded fixture must exceed 1 MiB");
+              const mtRebuilt1 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtRebuilt4 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtCommitted4 = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              assert.equal(mtRebuilt4, mtRebuilt1, "rebuilt multi-threaded output must match --threads 1 byte-for-byte");
+              assert.equal(mtRebuilt4, mtCommitted4, "rebuilt and committed multi-threaded outputs differ");
+
+              for (const binPath of [rebuilt, committed]) {
+                let overflowCode = 0;
+                try {
+                  execFileSync(binPath, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
+                } catch (e) {
+                  overflowCode = e.status;
+                  assert.equal(JSON.parse(String(e.stderr)).code, "line_too_large");
+                }
+                assert.equal(overflowCode, 3, "line overflow must exit with code 3");
+
+                const symPt = path.join(tmp, "sym-transcript-" + path.basename(binPath) + ".jsonl");
+                if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
+                let symFailed = false;
+                try {
+                  execFileSync(binPath, ["prune-transcript", symPt], { stdio: "pipe", timeout: 10000 });
+                } catch {
+                  symFailed = true;
+                }
+                assert.equal(symFailed, true, "symlinked transcript must be refused");
+              }
+
               // Symlinked .jsonl pointing outside chats + FIFO .jsonl -> search-sessions must refuse both
               const id6 = "11111111-1111-4111-8111-111111111106";
               const outsideSession = path.join(tmp, "outside.jsonl");
