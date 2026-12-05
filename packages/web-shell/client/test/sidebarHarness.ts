@@ -157,6 +157,7 @@ export interface SidebarWorkspaceClient {
   listStandaloneSessionsPage: Mock;
   archiveStandaloneSessions: Mock;
   updateSessionMetadata: Mock;
+  moveSession: Mock;
 }
 
 export interface SidebarWorkspace {
@@ -185,6 +186,7 @@ export function createSidebarWorkspace(
     listStandaloneSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
     archiveStandaloneSessions: vi.fn(),
     updateSessionMetadata: vi.fn().mockResolvedValue({ prs: [] }),
+    moveSession: vi.fn(),
     workspaceByCwd: vi.fn(() => ({
       listWorkspaceSessions: vi.fn().mockResolvedValue([]),
       listSessionGroups: vi.fn().mockResolvedValue({

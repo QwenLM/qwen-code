@@ -32,6 +32,7 @@ export class SseObserver {
       readonly sessionId: string;
       readonly storeUrl: string;
       readonly tenantId: string;
+      readonly headers?: Record<string, string>;
       readonly timeoutMs: number;
     },
   ) {}
@@ -48,6 +49,7 @@ export class SseObserver {
       {
         method: surface === 'public' ? 'GET' : 'POST',
         headers: {
+          ...this.opts.headers,
           'X-Qwen-Tenant-Id': tenantId,
           Accept: 'text/event-stream',
           ...(surface === 'web' ? { 'Content-Type': 'application/json' } : {}),

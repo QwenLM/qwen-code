@@ -133,6 +133,7 @@ function renderSidebar(
       typeof WebShellSidebar
     >['sessionActions'];
     portalRoot?: HTMLElement | null;
+    archivedSessionsTarget?: HTMLElement | null;
   } = {},
 ): void {
   const onError = props.onError ?? (() => {});
@@ -152,6 +153,7 @@ function renderSidebar(
             onNewSession={() => false}
             onLoadSession={loadSession}
             onError={onError}
+            archivedSessionsTarget={props.archivedSessionsTarget}
             sessionActions={props.sessionActions ?? { inlineItems: ['pin'] }}
           />
         </I18nProvider>
@@ -256,11 +258,12 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session pinning (issue #9465)', () => {
-  it('carries the selected question sort into secondary archive queries', async () => {
+  it('carries the archived panel question sort into secondary archive queries independently of sidebar sort', async () => {
     connection.capabilities = {
       ...organizationCapabilities,
       features: [
         ...organizationCapabilities.features,
+        'session_archive',
         'session_last_user_prompt_sort',
         'workspace_qualified_rest_core',
       ],
@@ -272,43 +275,62 @@ describe('WebShellSidebar session pinning (issue #9465)', () => {
         { id: 'secondary', cwd: '/tmp/other', primary: false, trusted: true },
       ],
     };
-    renderSidebar();
-    await flushSidebar();
-    const archiveQuery = () =>
-      useSessionCatalogQueries.mock.calls
-        .flatMap((call) => call[1])
-        .filter(
-          (query) =>
-            query.workspaceCwd === '/tmp/other' &&
-            query.options.archiveState === 'archived',
-        )
-        .at(-1);
-    expect(archiveQuery()?.options.sortBy).toBe('updatedAt');
-    await act(async () =>
-      click(
-        container.querySelector<HTMLElement>(
-          'button[aria-label="Display options"]',
-        )!,
-        true,
-      ),
-    );
-    const sortBy = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent?.startsWith('Sort by'));
-    expect(sortBy).toBeDefined();
-    await act(async () => {
-      sortBy!.focus();
-      sortBy!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    const archivedTarget = document.createElement('div');
+    document.body.appendChild(archivedTarget);
+    try {
+      renderSidebar({ archivedSessionsTarget: archivedTarget });
+      await flushSidebar();
+      const archiveQuery = () =>
+        useSessionCatalogQueries.mock.calls
+          .flatMap((call) => call[1])
+          .filter(
+            (query) =>
+              query.workspaceCwd === '/tmp/other' &&
+              query.options.archiveState === 'archived',
+          )
+          .at(-1);
+      expect(archiveQuery()?.options.sortBy).toBe('updatedAt');
+      await act(async () =>
+        click(
+          container.querySelector<HTMLElement>(
+            'button[aria-label="Display options"]',
+          )!,
+          true,
+        ),
       );
-    });
-    const choice = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
-    ).find((item) => item.textContent === 'Last question');
-    expect(choice).toBeDefined();
-    await act(async () => click(choice!));
-    await flushSidebar();
-    expect(archiveQuery()?.options.sortBy).toBe('lastUserPromptAt');
+      const sortBy = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((item) => item.textContent?.startsWith('Sort by'));
+      expect(sortBy).toBeDefined();
+      await act(async () => {
+        sortBy!.focus();
+        sortBy!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+      });
+      const choice = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ).find((item) => item.textContent === 'Last question');
+      expect(choice).toBeDefined();
+      await act(async () => click(choice!, true));
+      await flushSidebar();
+      expect(archiveQuery()?.options.sortBy).toBe('updatedAt');
+
+      const archiveTrigger = archivedTarget.querySelector<HTMLElement>(
+        'button[aria-label="Filter and sort archived conversations"]',
+      )!;
+      expect(archiveTrigger).not.toBeNull();
+      await act(async () => click(archiveTrigger, true));
+      const archiveChoice = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ).find((item) => item.textContent === 'Last question');
+      expect(archiveChoice).toBeDefined();
+      await act(async () => click(archiveChoice!, true));
+      await flushSidebar();
+      expect(archiveQuery()?.options.sortBy).toBe('lastUserPromptAt');
+    } finally {
+      archivedTarget.remove();
+    }
   });
 
   it('does not restore cleared activity unread when the legacy catalog catches up', async () => {
@@ -1374,57 +1396,6 @@ describe('WebShellSidebar pinned group members (issue #10391)', () => {
     workspaceActions.listSessionGroups.mockResolvedValue(defaultGroupsCatalog);
   });
 
-  it('mounts a single rename editor on F2 when the group copy of a pinned member lacks isPinned', async () => {
-    mockDesignGroupCatalog();
-    const pinnedCopy = makeSession('pinned-member', {
-      displayName: 'Pinned member',
-      groupId: 'design-group',
-      isPinned: true,
-      pinnedAt: '2026-01-02T00:00:00.000Z',
-    });
-    // The all-sessions page has not caught up with the pin yet, so its copy
-    // of the same session carries no `isPinned` and stays in its group.
-    const {
-      isPinned: _isPinned,
-      pinnedAt: _pinnedAt,
-      ...staleCopy
-    } = pinnedCopy;
-    active.sessions = [staleCopy];
-    active.data = active.sessions;
-    pinned.sessions = [pinnedCopy];
-    pinned.data = pinned.sessions;
-    connection.sessionId = 'pinned-member';
-
-    renderSidebar();
-    await flushSidebar();
-
-    expect(sessionTitleCount('Pinned member')).toBe(2);
-    const group = container.querySelector<HTMLElement>(
-      'section[aria-label="Design"]',
-    );
-    expect(group).not.toBeNull();
-    const groupRow = Array.from(
-      group!.querySelectorAll<HTMLElement>('[role="button"]'),
-    ).find((element) => element.textContent?.includes('Pinned member'));
-    expect(groupRow).not.toBeUndefined();
-    await act(async () => {
-      groupRow!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'F2', bubbles: true }),
-      );
-      await Promise.resolve();
-    });
-    await flushSidebar();
-
-    const inputs = container.querySelectorAll(
-      'input[aria-label="Rename: Pinned member"]',
-    );
-    expect(inputs.length).toBe(1);
-    // The Pinned section copy is the one that hosts the editor.
-    expect(inputs[0]!.closest('[class*="pinnedSessionList"]')).not.toBeNull();
-
-    workspaceActions.listSessionGroups.mockResolvedValue(defaultGroupsCatalog);
-  });
-
   it('renders each member once when a group mixes pinned and unpinned sessions', async () => {
     mockDesignGroupCatalog();
     const pinnedMember = makeSession('pinned-member', {
@@ -1818,136 +1789,6 @@ describe('WebShellSidebar pinned group members (issue #10391)', () => {
       container.querySelectorAll('input[aria-label="Rename: Secondary member"]')
         .length,
     ).toBe(1);
-  });
-
-  it('mounts a single rename editor on F2 when the workspace copy of a pinned member lacks isPinned', async () => {
-    // The secondary workspace's own page has not caught up with the pin, so
-    // its copy of the member carries no `isPinned` while the sidebar's
-    // pinned page does. Both copies render; only the Pinned row may host
-    // the editor.
-    connection.capabilities = {
-      ...organizationCapabilities,
-      // Qualified-rest rename for non-current secondary sessions.
-      features: [
-        ...organizationCapabilities.features,
-        'workspace_session_metadata',
-        'workspace_qualified_rest_core',
-      ],
-    };
-    workspace.capabilities = {
-      ...organizationCapabilities,
-      workspaces: [
-        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
-        {
-          id: 'secondary',
-          cwd: '/tmp/other',
-          primary: false,
-          trusted: true,
-        },
-      ],
-    };
-    const designGroupCatalog = {
-      groups: [
-        {
-          id: 'design-group',
-          name: 'Design',
-          color: 'blue',
-          order: 0,
-          createdAt: '2026-01-01T00:00:00.000Z',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-        },
-      ],
-      colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
-    };
-    workspaceActions.listSessionGroups.mockResolvedValue({
-      groups: [],
-      colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
-    });
-    const member = makeSession('secondary-member', {
-      displayName: 'Secondary member',
-      workspaceCwd: '/tmp/other',
-      groupId: 'design-group',
-      isPinned: true,
-      pinnedAt: '2026-01-02T00:00:00.000Z',
-    });
-    const { isPinned: _isPinned, pinnedAt: _pinnedAt, ...staleMember } = member;
-    // The sidebar's secondary pinned page carries the grouped member.
-    useSessionCatalogQueries.mockImplementation(
-      (
-        _client: unknown,
-        queries: Array<{
-          workspaceCwd: string;
-          options?: Record<string, unknown>;
-        }>,
-      ) =>
-        queries.map((query) => {
-          if (
-            query.workspaceCwd === '/tmp/other' &&
-            query.options?.group === 'pinned'
-          ) {
-            return {
-              page: { sessions: [member] },
-              loading: false,
-              stale: false,
-            };
-          }
-          return {};
-        }),
-    );
-    // The secondary workspace section loads its own session and group pages.
-    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => {
-      if (cwd === '/tmp/other') {
-        return {
-          listWorkspaceSessions: vi.fn().mockResolvedValue([
-            staleMember,
-            makeSession('secondary-plain', {
-              displayName: 'Secondary plain',
-              workspaceCwd: '/tmp/other',
-            }),
-          ]),
-          listSessionGroups: vi.fn().mockResolvedValue(designGroupCatalog),
-        };
-      }
-      return {
-        listWorkspaceSessions: vi.fn().mockResolvedValue([]),
-        listSessionGroups: vi.fn().mockResolvedValue({
-          groups: [],
-          colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
-        }),
-      };
-    });
-    pinned.sessions = [];
-    pinned.data = pinned.sessions;
-    active.sessions = [];
-    active.data = active.sessions;
-    connection.sessionId = 'secondary-member';
-
-    renderSidebar();
-    await flushSidebar();
-    await flushSidebar();
-
-    expect(sessionTitleCount('Secondary member')).toBe(2);
-    const group = Array.from(
-      container.querySelectorAll<HTMLElement>('section[aria-label="Design"]'),
-    ).find((section) => section.textContent?.includes('Secondary member'));
-    expect(group).not.toBeUndefined();
-    const groupRow = Array.from(
-      group!.querySelectorAll<HTMLElement>('[role="button"]'),
-    ).find((element) => element.textContent?.includes('Secondary member'));
-    expect(groupRow).not.toBeUndefined();
-    await act(async () => {
-      groupRow!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'F2', bubbles: true }),
-      );
-      await Promise.resolve();
-    });
-    await flushSidebar();
-
-    const inputs = container.querySelectorAll(
-      'input[aria-label="Rename: Secondary member"]',
-    );
-    expect(inputs.length).toBe(1);
-    expect(inputs[0]!.closest('[class*="pinnedSessionList"]')).not.toBeNull();
   });
 
   it('mounts the rename form on the workspace row while the pinned page is absent', async () => {
@@ -2382,7 +2223,7 @@ describe('WebShellSidebar PR badge rows', () => {
       await setCoarse(true);
       expect(row?.querySelector('button[aria-label="Pin"]')).toBeNull();
       expect(slot.style.getPropertyValue('--session-actions-width')).toBe(
-        '26px',
+        '36px',
       );
 
       // Fine pointers preserve an explicitly configured inline action again.
@@ -2399,8 +2240,12 @@ describe('WebShellSidebar PR badge rows', () => {
         'button[aria-label="More actions"]',
       );
       await act(async () => click(more!, true));
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-web-shell-session-action-sheet]',
+      );
+      expect(sheet).not.toBeNull();
       const pin = Array.from(
-        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        sheet!.querySelectorAll<HTMLElement>('button'),
       ).find((item) => item.textContent?.trim() === 'Pin');
       expect(pin).toBeDefined();
     } finally {

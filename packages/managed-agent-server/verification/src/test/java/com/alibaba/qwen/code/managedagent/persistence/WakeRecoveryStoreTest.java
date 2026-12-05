@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -327,23 +328,83 @@ public class WakeRecoveryStoreTest {
     }
 
     @Test
-    void restartAndNewHeadDiscardPartialProofWithoutCertifyingConsumption() {
+    void restartOrSecondReplicaResumesPartialProofAndNewHeadDiscardsIt() {
         append("input.accepted", "pending", "monitor");
         for (int index = 0; index < 32; index++) {
             append("model.attempt", "pending", null);
         }
         var before = candidate();
         assertThat(store.hasPendingInput(before)).isEmpty();
-        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
-        store = new JdbcWakeRecoveryStore(reads);
-        assertThat(store.hasPendingInput(before)).isEmpty();
-        assertThat(reads.revisions.getFirst()).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isEqualTo(1L);
+
+        // A second replica (or restarted process) resumes from revision 32 instead of restarting at 0,
+        // completes the proof, and clears the checkpoint row.
+        var resumedReads = new CountingJdbcTemplate(jdbc.getDataSource());
+        var replicaB = new JdbcWakeRecoveryStore(resumedReads);
+        assertThat(replicaB.hasPendingInput(before)).contains(true);
+        assertThat(resumedReads.revisions).containsExactly(32L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isZero();
+
+        // Advance the head while a fresh partial checkpoint exists: the stale checkpoint must be
+        // discarded and restarted from revision 0 without certifying consumption.
+        var fresh = new JdbcWakeRecoveryStore(jdbc);
+        assertThat(fresh.hasPendingInput(before)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isEqualTo(1L);
         append("turn.settled", "pending", null);
         var after = candidate();
+        var afterReads = new CountingJdbcTemplate(jdbc.getDataSource());
+        store = new JdbcWakeRecoveryStore(afterReads);
         assertThat(store.recordPending(before, false)).isFalse();
         assertThat(store.hasPendingInput(after)).isEmpty();
-        assertThat(reads.revisions.get(32)).isZero();
+        assertThat(afterReads.revisions.getFirst()).isZero();
         assertThat(store.hasPendingInput(after)).contains(false);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isZero();
+    }
+
+    @Test
+    void secondReplicaReusesDeferredLoopCheckpointWithoutRereadingJournal() {
+        store.setNowMillis(() -> 1_000_000L);
+        ObjectNode future = event("input.accepted", "loop-future", "loop");
+        ((ObjectNode) future.get("payload")).put("notBefore", 2_000_000L);
+        appendBatch(future);
+        jdbc.update("UPDATE ma_session_head SET is_wake_pending = TRUE");
+        for (int index = 0; index < 40; index++) {
+            append("turn.settled", "settled-" + index, null);
+        }
+        var target = candidate();
+        assertThat(store.hasPendingInput(target)).isEmpty();
+        assertThat(store.hasPendingInput(target)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isEqualTo(1L);
+
+        // Before notBefore, a second replica reuses the persisted deferred proof with zero journal reads.
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        var replicaB = new JdbcWakeRecoveryStore(reads);
+        replicaB.setNowMillis(() -> 1_000_000L);
+        assertThat(replicaB.hasPendingInput(target)).isEmpty();
+        assertThat(reads.revisions).isEmpty();
+
+        // Once due, the deferred checkpoint expires and the replica proves from revision 0.
+        replicaB.setNowMillis(() -> 3_000_000L);
+        assertThat(replicaB.hasPendingInput(target)).isEmpty();
+        assertThat(reads.revisions.getFirst()).isZero();
+        assertThat(replicaB.hasPendingInput(target)).contains(true);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isZero();
+    }
+
+    @Test
+    void corruptCheckpointRowIsDiscardedAndRestartsCleanly() {
+        append("input.accepted", "pending", "monitor");
+        for (int index = 0; index < 32; index++) {
+            append("model.attempt", "pending", null);
+        }
+        var target = candidate();
+        assertThat(store.hasPendingInput(target)).isEmpty();
+        jdbc.update("UPDATE ma_wake_recovery_proof SET proof_json = 'not-json'");
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        var replicaB = new JdbcWakeRecoveryStore(reads);
+        assertThat(replicaB.hasPendingInput(target)).isEmpty();
+        assertThat(reads.revisions.getFirst()).isZero();
+        assertThat(replicaB.hasPendingInput(target)).contains(true);
     }
 
     @Test
@@ -416,12 +477,12 @@ public class WakeRecoveryStoreTest {
                     .replace("\"sessionId\":\"session\"", "\"sessionId\":\"" + session + "\"")
                     .getBytes(StandardCharsets.UTF_8);
             jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
-                            + " command_key_hash, transaction_id, operation, command_id, content_digest, first_sequence,"
+                            + " command_ref, transaction_id, operation, command_id, content_digest, first_sequence,"
                             + " last_sequence, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch,"
                             + " record_encoding, record_bytes, byte_length, record_digest, gmt_create)"
                             + " VALUES ('tenant', 'workspace', ?, ?, ?, ?, 'fixture', ?, ?, ?, ?, ?, 1, 'writer', ?,"
                             + " 0, 'identity', ?, ?, ?, 1)",
-                    session, row.get("journal_revision"), row.get("command_key_hash"), row.get("transaction_id"),
+                    session, row.get("journal_revision"), row.get("command_ref"), row.get("transaction_id"),
                     row.get("command_id"), row.get("content_digest"), row.get("first_sequence"),
                     row.get("last_sequence"), row.get("event_count"), "b".repeat(64), bytes, bytes.length,
                     DigestUtils.sha256Hex(bytes));
@@ -667,12 +728,12 @@ public class WakeRecoveryStoreTest {
         byte[] bytes = records.toString().getBytes(StandardCharsets.UTF_8);
         revision++;
         jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
-                        + " command_key_hash, transaction_id, operation, command_id, content_digest, first_sequence,"
+                        + " command_ref, transaction_id, operation, command_id, content_digest, first_sequence,"
                         + " last_sequence, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch,"
                         + " record_encoding, record_bytes, byte_length, record_digest, gmt_create)"
                         + " VALUES ('tenant', 'workspace', 'session', ?, ?, ?, 'fixture', ?, ?, ?, ?, ?, 1, 'writer', ?,"
                         + " 0, 'identity', ?, ?, ?, 1)",
-                revision, DigestUtils.sha256Hex("key-" + revision), "tx-" + revision, "command-" + revision,
+                revision, ManagedIdentityRefs.commandRef("fixture", "command-" + revision), "tx-" + revision, "command-" + revision,
                 "a".repeat(64), firstSequence, sequence, events.length, "b".repeat(64), bytes, bytes.length, DigestUtils.sha256Hex(bytes));
         jdbc.update("UPDATE ma_session_head SET journal_revision = ?, committed_sequence = ?", revision, sequence);
     }

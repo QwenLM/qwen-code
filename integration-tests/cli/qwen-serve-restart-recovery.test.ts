@@ -240,6 +240,9 @@ async function startDaemon(
       workspace,
       '--no-web',
       '--no-open',
+      // Restart recovery, not host-load admission, is under test here;
+      // keep a shared runner's load out of session creation.
+      '--no-load-admission',
       '--chat-recording',
       '--session-reap-interval-ms',
       '0',
@@ -486,7 +489,9 @@ describeDaemon('qwen serve — restart recovery', () => {
         if (record?.['code'] === 'daemon_runtime_starting') return false;
         expect(scan.status).toBe(200);
         scanItems = recoveryItems(scan.body);
-        return scanItems !== undefined;
+        return (
+          scanItems?.some((entry) => entry.sessionId === sessionId) ?? false
+        );
       },
       60_000,
     );
