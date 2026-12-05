@@ -759,6 +759,7 @@ interface SessionEntry {
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
   parentSessionId?: string;
+  ephemeralSubSession?: boolean;
   /** Immutable creator attribution, persisted in the transcript when present. */
   sourceType?: string;
   sourceId?: string;
@@ -3122,8 +3123,15 @@ export function createSessionControlPlane(
     return entry.childHolds !== null && entry.childHolds.size > 0;
   }
 
-  function isUnattachedSubSession(entry: SessionEntry): boolean {
-    return entry.parentSessionId !== undefined && entry.attachCount === 0;
+  function isEphemeralUnattachedSubSession(entry: SessionEntry): boolean {
+    return (
+      entry.ephemeralSubSession === true &&
+      entry.attachCount === 0 &&
+      !entry.promptActive &&
+      entry.pendingPromptList.length === 0 &&
+      !entry.goalTurnActive &&
+      entry.backgroundTurn === undefined
+    );
   }
 
   function childReportsNonTransientHeldWork(entry: SessionEntry): boolean {
@@ -3299,7 +3307,7 @@ export function createSessionControlPlane(
     ) {
       return false;
     }
-    return isUnattachedSubSession(entry)
+    return isEphemeralUnattachedSubSession(entry)
       ? !childReportsNonTransientHeldWork(entry)
       : !childReportsHeldWork(entry);
   }
@@ -3564,7 +3572,7 @@ export function createSessionControlPlane(
         entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: entry.sessionId,
           [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
-          ...(isUnattachedSubSession(entry)
+          ...(isEphemeralUnattachedSubSession(entry)
             ? { [ACTIVE_WORK_ABORT_TRANSIENT_PARAM]: true }
             : {}),
           drainTimeoutMs: sessionCloseDrainBudgetMs(
@@ -3733,6 +3741,12 @@ export function createSessionControlPlane(
         // was earned against a different state of the world.
         entry.activeWorkCloseFailures = 0;
         entry.activeWorkCloseRetryAt = null;
+        if (
+          isEphemeralUnattachedSubSession(entry) &&
+          !childReportsNonTransientHeldWork(entry)
+        ) {
+          void maybeCloseIdleSession(entry, 'child_transient_only');
+        }
       }
     }
     // Background tasks and held work finish only in these reports.
@@ -5791,6 +5805,7 @@ export function createSessionControlPlane(
     selection?: BridgeExecutionSelection,
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
+    ephemeralSubSession?: boolean,
   ): Promise<BridgeSession> {
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
@@ -6098,6 +6113,9 @@ export function createSessionControlPlane(
         undefined,
         {
           parentSessionId,
+          ...(ephemeralSubSession === true
+            ? { ephemeralSubSession: true }
+            : {}),
           sourceType,
           sourceId,
           worktree,
@@ -7790,6 +7808,7 @@ export function createSessionControlPlane(
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
       parentSessionId?: string;
+      ephemeralSubSession?: boolean;
       sourceType?: string;
       sourceId?: string;
       worktree?: {
@@ -7812,6 +7831,9 @@ export function createSessionControlPlane(
       createdAt: new Date().toISOString(),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
+        : {}),
+      ...(options.ephemeralSubSession === true
+        ? { ephemeralSubSession: true }
         : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.sourceId !== undefined ? { sourceId: options.sourceId } : {}),
@@ -11819,6 +11841,7 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
+        req.ephemeralSubSession === true,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel

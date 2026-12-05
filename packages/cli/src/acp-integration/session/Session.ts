@@ -5154,6 +5154,22 @@ export class Session implements SessionContext {
   }
 
   /**
+   * Whether this session currently has an active turn or queued/in-flight shell
+   * completion notifications that must not be discarded by an `abortTransientWork`
+   * conditional close.
+   */
+  hasNonAbortedShellOrTurnWorkForClose(): boolean {
+    return (
+      !this.disposed &&
+      (this.cwdRestorePending ||
+        this.channelTaskCaptures.size > 0 ||
+        this.#hasActiveTurn() ||
+        this.notificationQueue.some((item) => item.kind === 'shell') ||
+        this.currentShellNotificationActive)
+    );
+  }
+
+  /**
    * The Session's current active-work holds, derived on every call.
    *
    * Nothing here is bookkeeping kept in parallel with the real work: agent
