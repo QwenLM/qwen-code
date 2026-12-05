@@ -613,6 +613,20 @@ describe('tokenLimit with output type', () => {
     it('should return correct output limits for Kimi', () => {
       expect(tokenLimit('kimi-k2.5', 'output')).toBe(32768);
     });
+
+    it("should give Kimi Code's bare K3 aliases the K3 output limit", () => {
+      expect(tokenLimit('k3.1-pro', 'output')).toBe(131072);
+      expect(tokenLimit('k3.1-pro-highspeed', 'output')).toBe(131072);
+      expect(tokenLimit('moonshot/k3.1-pro', 'output')).toBe(131072);
+      expect(tokenLimit('k3', 'output')).toBe(131072);
+      expect(hasExplicitOutputLimit('k3.1-pro')).toBe(true);
+    });
+
+    it('should give the K3 256K variant the K3 output limit too', () => {
+      expect(tokenLimit('k3-256k', 'output')).toBe(131072);
+      expect(tokenLimit('kimi-k3-256k', 'output')).toBe(131072);
+      expect(hasExplicitOutputLimit('k3-256k')).toBe(true);
+    });
   });
 
   describe('default output limits', () => {
