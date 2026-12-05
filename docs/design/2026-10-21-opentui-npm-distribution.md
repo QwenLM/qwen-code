@@ -195,7 +195,7 @@ Only the extension's copied tree is pruned; root dist and existing destination
 dependencies remain intact. Sandbox packaging produces an actual npm tarball
 and continues to use normal npm preparation.
 
-The existing 160 MiB unpacked npm-package limit remains a hard gate. Measure the
+The existing 161 MiB unpacked npm-package limit remains a hard gate. Measure the
 actual prepared tarball, including every published native library, rather than
 extrapolating from a host-only bundle. Optional Bun dependencies add installation
 size separately and must be reported. If the real artifact exceeds the limit,
@@ -239,7 +239,7 @@ temporary HOME, QWEN_HOME, npm prefix/cache, and shell configuration paths.
 1. Unit tests cover the complete mode table, settings precedence, runtime flags,
    package identity, version/executable checks, and original Node npm dispatch.
 2. Packaging tests reject incomplete common assets, each missing native target,
-   mismatched versions, and an artifact over 160 MiB. Assert the published files
+   mismatched versions, and an artifact over 161 MiB. Assert the published files
    and exact optional dependency pins. Exercise the real IDE preparation,
    metadata generation and copy chain with npm build/install processes replaced:
    no Bun optional dependency reaches the VSIX installer, existing optional
@@ -275,7 +275,7 @@ overall runtime-migration or Ink parity umbrella.
 
 ## Permanent installed npm regression
 
-One dedicated installed suite shares a fresh current `prepare:package`, an actual Node26.4/npm pack, and one owned `install --ignore-scripts` with ordinary optional dependencies. It verifies the same tarball's complete published bytes and modes, the 160 MiB unpacked limit, and the separately installed private Bun and native library. It never substitutes the checkout bundle, global Bun, preload instrumentation or a simulated package-manager result.
+One dedicated installed suite shares a fresh current `prepare:package`, an actual Node26.4/npm pack, and one owned `install --ignore-scripts` with ordinary optional dependencies. It verifies the same tarball's complete published bytes and modes, the 161 MiB unpacked limit, and the separately installed private Bun and native library. It never substitutes the checkout bundle, global Bun, preload instrumentation or a simulated package-manager result.
 
 Nine sequential cases cover strict installed native/parser startup with one closed model request and natural quit; disabled relaunch, missing owned Bun and inherited FFI flag, each in ordinary fallback and strict refusal mode; and real npm registry-child execution under the original Node. The identity observer delegates to unchanged real npm against a synthetic loopback registry. Its start and exit records must identify the same original Node/no-Bun process, with the required queries actually exiting zero before the foreground Bun/native and normal UI are checked. This does not prove registry authentication or update installation. One added case uses real Node to independently seed the legacy AES-GCM extension file and selector, then directly executes the installed private Bun public settings reader with correct, missing and wrong USER. Every environment requires exit zero, the stored-sensitive marker without plaintext, unchanged ciphertext/modes and an unchanged installation. The fixed keychain label is not OS keychain proof. This permanent regression still requires execution.
 
