@@ -755,6 +755,71 @@ describe('worktree retention with real repositories', () => {
     expect(backoff.get(failing.id)?.failures).toBe(1);
   });
 
+  it('sheds a backoff entry once its session sidecar disappears', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'sidecar-gone',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'sidecar-gone-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    await sweep(target, undefined, backoff);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+
+    // Remove the sidecar out of band; the now-orphaned entry must be shed.
+    fs.rmSync(failing.sidecarPath);
+    await sweep(target, undefined, backoff);
+    expect(backoff.has(failing.id)).toBe(false);
+  });
+
+  it('sheds a backoff entry once its retry window exceeds the maximum', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'stale-backoff',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'stale-backoff-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    await sweep(target, undefined, backoff);
+    const record = backoff.get(failing.id);
+    expect(record?.failures).toBe(1);
+
+    // Pin the session so the sweep does not re-attempt (and re-record) the
+    // failure; a still-eligible candidate would be retried and re-added.
+    const isPinned = SessionOrganizationService.prototype.isSessionPinnedStrict;
+    const pinSpy = vi
+      .spyOn(SessionOrganizationService.prototype, 'isSessionPinnedStrict')
+      .mockImplementation(async function (
+        this: SessionOrganizationService,
+        sessionId: string,
+      ) {
+        if (sessionId === failing.id) return true;
+        return isPinned.call(this, sessionId);
+      });
+    try {
+      // RETENTION_FAILURE_BACKOFF_MAX_MS (worktree-retention.ts:67) is 30 min.
+      vi.spyOn(Date, 'now').mockReturnValue(record!.retryAt + 30 * 60_000);
+      await sweep(target, undefined, backoff);
+      expect(backoff.has(failing.id)).toBe(false);
+    } finally {
+      pinSpy.mockRestore();
+    }
+  });
+
   it.each(['another-session', 'missing'] as const)(
     'does not let a newest checkout whose marker is %s displace a healthy retained checkout',
     async (markerState) => {
