@@ -213,6 +213,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsMcpTrust() { return false; }
 
+    public default boolean supportsSubagentApprovalMode() { return false; }
+
     public default boolean supportsPackagePreparation() { return false; }
 
     public record PreparedPackage(Map<String, Object> descriptor, InputStream archive) implements AutoCloseable {
