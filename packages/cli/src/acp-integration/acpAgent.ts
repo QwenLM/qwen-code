@@ -8189,8 +8189,9 @@ class QwenAgent implements Agent {
     const mergedSettings = settings.merged as Record<string, unknown>;
 
     let extensions: ReturnType<ExtensionManager['getLoadedExtensions']> = [];
+    let extensionManager: ExtensionManager | undefined;
     try {
-      const extensionManager = new ExtensionManager({
+      extensionManager = new ExtensionManager({
         workspaceDir: cwd,
         isWorkspaceTrusted: settings.isTrusted,
         locale: getCurrentLanguage(),
@@ -8206,15 +8207,22 @@ class QwenAgent implements Agent {
 
     const extensionEntries = await Promise.all(
       extensions.map(async (extension) => {
+        // Versioned slots store settings outside the install directory; the
+        // manager owns that derivation, so reads must use the same
+        // coordinates the runtime MCP env resolution uses.
+        const settingsPathOptions =
+          extensionManager?.getExtensionSettingsPathOptions(extension);
         const userEnv = await getScopedEnvContents(
           extension.config,
           extension.id,
           ExtensionSettingScope.USER,
+          settingsPathOptions,
         );
         const workspaceEnv = await getScopedEnvContents(
           extension.config,
           extension.id,
           ExtensionSettingScope.WORKSPACE,
+          settingsPathOptions,
         );
         const settingDefs = extension.settings ?? [];
         return {
@@ -16602,6 +16610,7 @@ class QwenAgent implements Agent {
           settingKey,
           async () => value,
           extScope,
+          extensionManager.getExtensionSettingsPathOptions(extension),
         );
         // Unlike the sibling core-setting handlers, this persists through
         // `updateSetting` (extension settings store), not `settings.setValue`,

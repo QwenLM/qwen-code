@@ -127,6 +127,11 @@ const { mockExtensionManagerState } = vi.hoisted(() => ({
   mockExtensionManagerState: {
     extensions: [] as Array<Record<string, unknown>>,
     refreshCache: vi.fn().mockResolvedValue(undefined),
+    settingsPathOptions: undefined as
+      | ((
+          extension: Record<string, unknown>,
+        ) => Record<string, unknown> | undefined)
+      | undefined,
   },
 }));
 
@@ -738,6 +743,10 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   ExtensionManager: vi.fn().mockImplementation(() => ({
     refreshCache: mockExtensionManagerState.refreshCache,
     getLoadedExtensions: vi.fn(() => mockExtensionManagerState.extensions),
+    getExtensionSettingsPathOptions: vi.fn(
+      (extension: Record<string, unknown>) =>
+        mockExtensionManagerState.settingsPathOptions?.(extension),
+    ),
   })),
   ExtensionSettingScope: {
     USER: 'user',
@@ -1303,6 +1312,8 @@ import {
   findExistingProviderModels,
   getDefaultBaseUrlForProtocol,
   applyProviderInstallPlan,
+  getScopedEnvContents,
+  updateSetting,
   Storage,
   SessionTranscriptReader,
   InvalidSessionTranscriptCursorError,
@@ -2647,6 +2658,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
     mockExtensionManagerState.extensions = [];
     mockExtensionManagerState.refreshCache.mockResolvedValue(undefined);
+    mockExtensionManagerState.settingsPathOptions = undefined;
     mockRunManagedAutoMemoryDream.mockReset();
     mockRunManagedRememberByAgent.mockReset();
     mockExecuteGeneration.mockReset();
@@ -25361,6 +25373,70 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         value: 42,
       }),
     ).rejects.toThrowError(/value must be a string/);
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('qwen/settings reads and writes versioned extension settings at their store coordinates', async () => {
+    // A versioned slot keeps settings outside its install directory; the
+    // manager owns that derivation. Dropping the options at either call site
+    // silently falls back to the daemon cwd / raw service name, where the
+    // runtime MCP env resolution never looks.
+    const settingsPathOptions = {
+      workspaceDir: '/ws-a',
+      extensionDir: '/store/extension-versions/demo/v2',
+      workspaceEnvFilePath: '/store/workspace-env/ext-id/ws-a.env',
+      userSettingsDir: '/store/user-settings/demo',
+    };
+    mockExtensionManagerState.settingsPathOptions = () => settingsPathOptions;
+    const extension = {
+      id: 'ext-id',
+      name: 'demo',
+      version: '2.0.0',
+      versionSlot: 'v2',
+      isActive: true,
+      path: '/store/extension-versions/demo/v2',
+      commands: [],
+      skills: [],
+      settings: [{ name: 'Token', description: 'Token', envVar: 'TOKEN' }],
+      config: {
+        name: 'demo',
+        settings: [{ name: 'Token', description: 'Token', envVar: 'TOKEN' }],
+      },
+    };
+    mockExtensionManagerState.extensions = [extension];
+    const settings = makeCoreSettings();
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+
+    await agent.extMethod('qwen/settings/setExtensionSetting', {
+      extensionId: 'ext-id',
+      settingKey: 'TOKEN',
+      value: 'abc',
+      scope: 'workspace',
+    });
+    expect(vi.mocked(updateSetting)).toHaveBeenLastCalledWith(
+      extension.config,
+      'ext-id',
+      'TOKEN',
+      expect.any(Function),
+      'workspace',
+      settingsPathOptions,
+    );
+
+    await agent.extMethod('qwen/settings/getCore', {});
+    expect(vi.mocked(getScopedEnvContents)).toHaveBeenCalledWith(
+      extension.config,
+      'ext-id',
+      'user',
+      settingsPathOptions,
+    );
+    expect(vi.mocked(getScopedEnvContents)).toHaveBeenCalledWith(
+      extension.config,
+      'ext-id',
+      'workspace',
+      settingsPathOptions,
+    );
 
     mockConnectionState.resolve();
     await agentPromise;

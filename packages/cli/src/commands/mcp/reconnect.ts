@@ -44,7 +44,7 @@ async function getMcpServersFromConfig(
   );
   for (const extension of extensions) {
     if (extension.isActive) {
-      Object.entries(extension.config.mcpServers || {}).forEach(
+      Object.entries(extManager.getRuntimeMcpServers(extension) ?? {}).forEach(
         ([key, server]) => {
           if (mcpServers[key]) {
             return;

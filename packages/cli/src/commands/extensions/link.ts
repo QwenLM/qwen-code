@@ -7,6 +7,7 @@
 import type { CommandModule } from 'yargs';
 import {
   isExtensionCommittedWithWarningsError,
+  type ExtensionManager,
   type ExtensionInstallMetadata,
 } from '@qwen-code/qwen-code-core';
 import { getErrorMessage } from '../../utils/errors.js';
@@ -20,31 +21,63 @@ import { t } from '../../i18n/index.js';
 
 interface InstallArgs {
   path: string;
+  scope?: string;
+}
+
+function saveLinkScope(manager: ExtensionManager, name: string): void {
+  try {
+    manager.setExtensionScope(name, 'user');
+  } catch (error) {
+    writeStderrLine(
+      `Warning: Extension linked, but failed to save scope preference: ${getErrorMessage(error)}`,
+    );
+  }
 }
 
 export async function handleLink(args: InstallArgs) {
+  const isWorkspaceScope =
+    args.scope === 'workspace' || args.scope === 'project';
+  let extensionManager: ExtensionManager | undefined;
   try {
     const installMetadata: ExtensionInstallMetadata = {
       source: args.path,
       type: 'link',
     };
-    const extensionManager = await getExtensionManager();
+    const workspaceDir = process.cwd();
+    extensionManager = await getExtensionManager();
 
     const extension = await extensionManager.installExtension(
       installMetadata,
       requestConsentOrFail.bind(null, requestConsentNonInteractive),
+      undefined,
+      workspaceDir,
+      undefined,
+      isWorkspaceScope
+        ? { scope: 'workspace', workspacePath: workspaceDir, versioned: true }
+        : { scope: 'user' },
     );
     if (!extension) {
       writeStdoutLine(t('Link extension failed to install.'));
       return;
     }
+    if (args.scope && !isWorkspaceScope) {
+      saveLinkScope(extensionManager, extension.name);
+    }
     writeStdoutLine(
-      t('Extension "{{name}}" linked successfully and enabled.', {
-        name: extension.name,
-      }),
+      isWorkspaceScope
+        ? t(
+            'Extension "{{name}}" linked successfully and enabled for the current workspace.',
+            { name: extension.name },
+          )
+        : t('Extension "{{name}}" linked successfully and enabled.', {
+            name: extension.name,
+          }),
     );
   } catch (error) {
     if (isExtensionCommittedWithWarningsError(error)) {
+      if (args.scope && !isWorkspaceScope && extensionManager) {
+        saveLinkScope(extensionManager, error.identity.name);
+      }
       writeStderrLine(`Warning: ${getErrorMessage(error)}`);
       return;
     }
@@ -64,10 +97,18 @@ export const linkCommand: CommandModule = {
         describe: t('The name of the extension to link.'),
         type: 'string',
       })
+      .option('scope', {
+        describe: t(
+          'The scope to link the extension in: "user" (global, default) or "workspace" (current workspace only).',
+        ),
+        type: 'string',
+        choices: ['user', 'project', 'workspace'],
+      })
       .check((_) => true),
   handler: async (argv) => {
     await handleLink({
       path: argv['path'] as string,
+      scope: argv['scope'] as string | undefined,
     });
   },
 };

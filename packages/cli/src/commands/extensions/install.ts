@@ -91,7 +91,7 @@ export async function handleInstall(args: InstallArgs) {
     extensionManager = new ExtensionManager({
       workspaceDir,
       locale: getCurrentLanguage(),
-      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted ?? true,
+      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted === true,
       requestConsent,
       requestChoicePlugin: requestChoicePluginNonInteractive,
       usageStatisticsEnabled: resolveUsageStatisticsEnabled(
@@ -113,10 +113,10 @@ export async function handleInstall(args: InstallArgs) {
       workspaceDir,
       undefined,
       scope === 'project'
-        ? { scope: 'workspace', workspacePath: workspaceDir }
+        ? { scope: 'workspace', workspacePath: workspaceDir, versioned: true }
         : { scope: 'user' },
     );
-    if (args.scope) {
+    if (args.scope && scope === 'user') {
       try {
         extensionManager.setExtensionScope(extension.name, scope);
       } catch (scopeError) {
@@ -137,7 +137,7 @@ export async function handleInstall(args: InstallArgs) {
     );
   } catch (error) {
     if (isExtensionCommittedWithWarningsError(error)) {
-      if (args.scope && extensionManager) {
+      if (args.scope && scope === 'user' && extensionManager) {
         try {
           extensionManager.setExtensionScope(error.identity.name, scope);
         } catch (scopeError) {

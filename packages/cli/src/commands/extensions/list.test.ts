@@ -9,14 +9,14 @@ import { listCommand, handleList } from './list.js';
 import { t } from '../../i18n/index.js';
 import yargs from 'yargs';
 
-const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
+const mockGetAllLoadedExtensions = vi.hoisted(() => vi.fn());
 const mockToOutputString = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
-    getLoadedExtensions: mockGetLoadedExtensions,
+    getAllLoadedExtensions: mockGetAllLoadedExtensions,
     toOutputString: mockToOutputString,
   }),
   extensionToOutputString: mockToOutputString,
@@ -49,7 +49,7 @@ describe('handleList', () => {
       .spyOn(process, 'exit')
       .mockImplementation(() => undefined as never);
 
-    mockGetLoadedExtensions.mockReturnValueOnce([]);
+    mockGetAllLoadedExtensions.mockReturnValueOnce([]);
 
     await handleList();
 
@@ -69,14 +69,14 @@ describe('handleList', () => {
       { name: 'extension-1', version: '1.0.0' },
       { name: 'extension-2', version: '2.0.0' },
     ];
-    mockGetLoadedExtensions.mockReturnValueOnce(mockExtensions);
+    mockGetAllLoadedExtensions.mockReturnValueOnce(mockExtensions);
     mockToOutputString.mockImplementation(
       (ext) => `${ext.name} (${ext.version})`,
     );
 
     await handleList();
 
-    expect(mockGetLoadedExtensions).toHaveBeenCalled();
+    expect(mockGetAllLoadedExtensions).toHaveBeenCalled();
     expect(mockToOutputString).toHaveBeenCalledTimes(2);
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'extension-1 (1.0.0)\n\nextension-2 (2.0.0)',
@@ -85,12 +85,43 @@ describe('handleList', () => {
     processExitSpy.mockRestore();
   });
 
+  it('shows only active versioned extensions in the current workspace', async () => {
+    mockGetAllLoadedExtensions.mockReturnValue([
+      {
+        id: 'v1',
+        name: 'demo',
+        version: '1.0.0',
+        versionSlot: '1.0.0',
+        isActive: true,
+      },
+      {
+        id: 'v2',
+        name: 'demo',
+        version: '2.0.0',
+        versionSlot: '2.0.0',
+        isActive: false,
+      },
+    ]);
+    mockToOutputString.mockImplementation(
+      (ext) => `${ext.name} (${ext.version})`,
+    );
+
+    await handleList();
+    expect(mockGetAllLoadedExtensions).toHaveBeenCalled();
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith('demo (1.0.0)');
+
+    await handleList({ all: true });
+    expect(mockWriteStdoutLine).toHaveBeenLastCalledWith(
+      'demo (1.0.0)\n\ndemo (2.0.0)',
+    );
+  });
+
   it('should handle errors and exit with code 1', async () => {
     const processExitSpy = vi
       .spyOn(process, 'exit')
       .mockImplementation(() => undefined as never);
 
-    mockGetLoadedExtensions.mockImplementationOnce(() => {
+    mockGetAllLoadedExtensions.mockImplementationOnce(() => {
       throw new Error('List failed');
     });
 

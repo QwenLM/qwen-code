@@ -11,23 +11,44 @@ import { extensionToOutputString, getExtensionManager } from './utils.js';
 import { t, initializeI18n, resolveLanguageSetting } from '../../i18n/index.js';
 import { loadSettings } from '../../config/settings.js';
 
-export async function handleList() {
+interface ListArgs {
+  all?: boolean;
+}
+
+export async function handleList(args: ListArgs = {}) {
   try {
     const settings = loadSettings();
     await initializeI18n(
       resolveLanguageSetting(settings.merged.general?.language as string),
     );
     const extensionManager = await getExtensionManager();
-    const extensions = extensionManager.getLoadedExtensions();
+    const allExtensions = extensionManager.getAllLoadedExtensions();
 
-    if (!extensions || extensions.length === 0) {
+    if (!allExtensions || allExtensions.length === 0) {
       writeStdoutLine(t('No extensions installed.'));
       return;
     }
+
+    const cwd = process.cwd();
+    const extensions = args.all
+      ? allExtensions
+      : allExtensions.filter(
+          (extension) => !extension.versionSlot || extension.isActive,
+        );
+
+    if (extensions.length === 0) {
+      writeStdoutLine(
+        t(
+          'No extensions active in this workspace. Use --all to see all installed versions.',
+        ),
+      );
+      return;
+    }
+
     writeStdoutLine(
       extensions
-        .map((extension, _): string =>
-          extensionToOutputString(extension, extensionManager, process.cwd()),
+        .map((extension) =>
+          extensionToOutputString(extension, extensionManager, cwd),
         )
         .join('\n\n'),
     );
@@ -40,8 +61,17 @@ export async function handleList() {
 export const listCommand: CommandModule = {
   command: 'list',
   describe: t('Lists installed extensions.'),
-  builder: (yargs) => yargs,
-  handler: async () => {
-    await handleList();
+  builder: (yargs) =>
+    yargs.option('all', {
+      describe: t(
+        'Include versioned extensions bound only to other workspaces.',
+      ),
+      type: 'boolean',
+      default: false,
+    }),
+  handler: async (argv) => {
+    await handleList({
+      all: argv['all'] as boolean | undefined,
+    });
   },
 };

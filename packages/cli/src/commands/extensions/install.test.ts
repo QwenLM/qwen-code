@@ -9,6 +9,7 @@ import { handleInstall, installCommand } from './install.js';
 import yargs from 'yargs';
 
 const mockInstallExtension = vi.hoisted(() => vi.fn());
+const mockExtensionManager = vi.hoisted(() => vi.fn());
 const mockRefreshCache = vi.hoisted(() => vi.fn());
 const mockSetExtensionScope = vi.hoisted(() => vi.fn());
 const mockParseInstallSource = vi.hoisted(() => vi.fn());
@@ -29,7 +30,7 @@ const mockResolveExtensionTelemetryProxy = vi.hoisted(() =>
 );
 
 vi.mock('@qwen-code/qwen-code-core', () => ({
-  ExtensionManager: vi.fn().mockImplementation(() => ({
+  ExtensionManager: mockExtensionManager.mockImplementation(() => ({
     installExtension: mockInstallExtension,
     refreshCache: mockRefreshCache,
     setExtensionScope: mockSetExtensionScope,
@@ -90,11 +91,26 @@ describe('handleInstall', () => {
   beforeEach(() => {
     mockRefreshCache.mockResolvedValue(undefined);
     mockLoadSettings.mockReturnValue({ merged: {} });
-    mockIsWorkspaceTrusted.mockReturnValue(true);
+    mockIsWorkspaceTrusted.mockReturnValue({ isTrusted: true });
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('passes an undecided workspace to the manager as untrusted', async () => {
+    mockIsWorkspaceTrusted.mockReturnValue({});
+    mockParseInstallSource.mockResolvedValue({
+      type: 'local',
+      source: '/extension',
+    });
+    mockInstallExtension.mockResolvedValue({ name: 'test-extension' });
+
+    await handleInstall({ source: '/extension', scope: 'workspace' });
+
+    expect(mockExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({ isWorkspaceTrusted: false }),
+    );
   });
 
   it('should install an extension from a http source', async () => {
@@ -375,10 +391,7 @@ describe('handleInstall', () => {
     expect(mockWriteStderrLine).toHaveBeenCalledWith(
       'Warning: Extension committed but could not be reloaded.',
     );
-    expect(mockSetExtensionScope).toHaveBeenCalledWith(
-      'scoped-extension',
-      'project',
-    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
     expect(processSpy).not.toHaveBeenCalled();
 
     processSpy.mockRestore();
@@ -393,10 +406,7 @@ describe('handleInstall', () => {
 
     await handleInstall({ source: 'git@some-url', scope: 'project' });
 
-    expect(mockSetExtensionScope).toHaveBeenCalledWith(
-      'scoped-extension',
-      'project',
-    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
     expect(mockInstallExtension).toHaveBeenCalledWith(
       expect.any(Object),
       expect.any(Function),
@@ -406,6 +416,7 @@ describe('handleInstall', () => {
       {
         scope: 'workspace',
         workspacePath: expect.any(String),
+        versioned: true,
       },
     );
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
@@ -423,10 +434,10 @@ describe('handleInstall', () => {
       throw new Error('preference denied');
     });
 
-    await handleInstall({ source: 'git@some-url', scope: 'project' });
+    await handleInstall({ source: 'git@some-url', scope: 'user' });
 
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
-      'Extension "scoped-extension" installed successfully and enabled for the current workspace.',
+      'Extension "scoped-extension" installed successfully and enabled.',
     );
     expect(mockWriteStderrLine).toHaveBeenCalledWith(
       'Warning: Extension installed, but failed to save scope preference: preference denied',
@@ -460,10 +471,7 @@ describe('handleInstall', () => {
 
     await handleInstall({ source: 'git@some-url', scope: 'workspace' });
 
-    expect(mockSetExtensionScope).toHaveBeenCalledWith(
-      'scoped-extension',
-      'project',
-    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
     expect(mockInstallExtension).toHaveBeenCalledWith(
       expect.any(Object),
       expect.any(Function),

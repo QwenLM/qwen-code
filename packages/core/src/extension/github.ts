@@ -569,6 +569,9 @@ export async function checkForExtensionUpdate(
 ): Promise<ExtensionUpdateState> {
   signal?.throwIfAborted();
   const installMetadata = extension.installMetadata;
+  if (extension.versionSlot && installMetadata?.type !== 'link') {
+    return ExtensionUpdateState.NOT_UPDATABLE;
+  }
   if (installMetadata?.type === 'local') {
     if (installMetadata.source.startsWith('upload:')) {
       return ExtensionUpdateState.NOT_UPDATABLE;

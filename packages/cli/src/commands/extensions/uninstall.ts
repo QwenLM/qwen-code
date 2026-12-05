@@ -22,6 +22,7 @@ import { t, getCurrentLanguage } from '../../i18n/index.js';
 
 interface UninstallArgs {
   name: string; // can be extension name or source URL.
+  slot?: string;
 }
 
 export async function handleUninstall(args: UninstallArgs) {
@@ -35,14 +36,44 @@ export async function handleUninstall(args: UninstallArgs) {
         null,
         requestConsentNonInteractive,
       ),
-      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted ?? true,
+      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted === true,
       usageStatisticsEnabled: resolveUsageStatisticsEnabled(
         settings.privacy?.usageStatisticsEnabled,
       ),
       proxy: resolveExtensionTelemetryProxy(settings.proxy),
     });
     await extensionManager.refreshCache();
-    const result = await extensionManager.uninstallExtension(args.name, false);
+    let result;
+    if (args.slot !== undefined) {
+      const identifier = args.name.toLowerCase();
+      const selector = args.slot.toLowerCase();
+      const matches = extensionManager
+        .getAllLoadedExtensions()
+        .filter(
+          (ext) =>
+            (selector === 'primary'
+              ? !ext.versionSlot
+              : ext.versionSlot?.toLowerCase() === selector) &&
+            (ext.name.toLowerCase() === identifier ||
+              ext.installMetadata?.source.toLowerCase() === identifier),
+        );
+      if (matches.length === 0) {
+        throw new Error(
+          `Extension "${args.name}" matching slot "${args.slot}" not found.`,
+        );
+      }
+      if (matches.length > 1) {
+        throw new Error(
+          `Multiple extensions match "${args.name}" and slot "${args.slot}". Use the extension name.`,
+        );
+      }
+      result = await extensionManager.uninstallExtensionById(
+        matches[0]!.id,
+        false,
+      );
+    } else {
+      result = await extensionManager.uninstallExtension(args.name, false);
+    }
     writeStdoutLine(
       t('Extension "{{name}}" successfully uninstalled.', { name: args.name }),
     );
@@ -64,6 +95,13 @@ export const uninstallCommand: CommandModule = {
         describe: t('The name or source path of the extension to uninstall.'),
         type: 'string',
       })
+      .option('slot', {
+        describe: t(
+          'Version slot shown by extensions list --all, or "primary" for the global install.',
+        ),
+        type: 'string',
+        requiresArg: true,
+      })
       .check((argv) => {
         if (!argv.name) {
           throw new Error(
@@ -77,6 +115,7 @@ export const uninstallCommand: CommandModule = {
   handler: async (argv) => {
     await handleUninstall({
       name: argv['name'] as string,
+      slot: argv['slot'] as string | undefined,
     });
   },
 };

@@ -60,6 +60,7 @@ const setCommand: CommandModule<object, SetArgs> = {
       setting,
       promptForSetting,
       scope as ExtensionSettingScope,
+      extensionManager.getExtensionSettingsPathOptions(extension),
     );
   },
 };
@@ -96,15 +97,19 @@ const listCommand: CommandModule<object, ListArgs> = {
       return;
     }
 
+    const settingsPathOptions =
+      extensionManager.getExtensionSettingsPathOptions(extension);
     const userSettings = await getScopedEnvContents(
       extension.config,
       extension.id,
       ExtensionSettingScope.USER,
+      settingsPathOptions,
     );
     const workspaceSettings = await getScopedEnvContents(
       extension.config,
       extension.id,
       ExtensionSettingScope.WORKSPACE,
+      settingsPathOptions,
     );
     const mergedSettings = { ...userSettings, ...workspaceSettings };
 
