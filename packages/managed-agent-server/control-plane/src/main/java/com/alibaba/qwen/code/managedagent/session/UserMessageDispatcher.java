@@ -24,7 +24,10 @@ public class UserMessageDispatcher {
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 1000)
     public void dispatch() {
-        // Any serving replica can repair legacy queues, even before its Harness negotiates features.
+        // An instance without a Harness (a Session Store replica) leaves queue
+        // repair to one that can dispatch the recovered message. Availability,
+        // not feature negotiation, is the gate, so failover repair starts as
+        // soon as a replica has a Harness.
         if (!harness.isAvailable()) {
             return;
         }
