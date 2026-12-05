@@ -297,6 +297,9 @@ export class TeamManager {
   private leaderMessageCallback: LeaderMessageCallback | null = null;
   private leaderInboxCanPoll?: () => boolean;
   private leaderInboxSlotReserved = false;
+  private leaderInboxWorkPending = false;
+  private leaderInboxActivity = 0;
+  private leaderInboxWrites = 0;
 
   /**
    * Shutdown state is isolated per teammate, so one teammate's writes or
@@ -317,7 +320,7 @@ export class TeamManager {
   private readonly agentIdentities = new Map<string, TeammateIdentity>();
 
   /** Async coordination work kicked off from synchronous event emitters. */
-  private readonly pendingAsyncWork = new Set<Promise<unknown>>();
+  private readonly pendingAsyncWork = new Map<Promise<unknown>, boolean>();
 
   /** Pending plan approval requests keyed by opaque request id. */
   private readonly pendingPlanApprovals = new Map<
@@ -815,7 +818,9 @@ export class TeamManager {
         : undefined;
       let consumedShutdownToken = false;
 
+      this.leaderInboxWrites++;
       try {
+        this.markLeaderInboxWork();
         await writeMessage(this.teamFile.name, LEADER_NAME, {
           from: from ?? 'unknown',
           text: message,
@@ -829,6 +834,8 @@ export class TeamManager {
           this.settleShutdownResponse(sender.name, shutdownReservation, false);
         }
         throw error;
+      } finally {
+        this.leaderInboxWrites--;
       }
       if (sender && shutdownResponse && shutdownReservation) {
         consumedShutdownToken = this.settleShutdownResponse(
@@ -1020,8 +1027,8 @@ export class TeamManager {
    * lock-contention cost on the hot path. Only when that snapshot
    * actually shows unread messages do we take the file lock to consume
    * and mark them read atomically (so a concurrent writer or the other
-   * reader can't clobber or double-deliver). On a corrupt / unreadable
-   * inbox the file is quarantined and an empty batch returned.
+   * reader can't clobber or double-deliver). A failed read cannot settle
+   * the inbox. Quarantine malformed JSON and retry transient I/O errors.
    */
   private async consumeLeaderInbox(
     canConsume?: () => boolean,
@@ -1030,7 +1037,9 @@ export class TeamManager {
     try {
       snapshot = await readInbox(this.teamFile.name, LEADER_NAME);
     } catch (err) {
-      return this.quarantineLeaderInbox(err);
+      if (err instanceof SyntaxError) await this.quarantineLeaderInbox(err);
+      else debug.warn('Failed to read leader inbox:', getErrorMessage(err));
+      return undefined;
     }
     if (!snapshot.some((m) => !m.read)) {
       return [];
@@ -1056,12 +1065,9 @@ export class TeamManager {
   }
 
   /**
-   * Quarantine a corrupt / unreadable leader inbox to `.corrupt-{ts}`
-   * so a fresh inbox can replace it, and return an empty batch for this
-   * read. `readInbox` already maps the legitimate "no inbox yet" case
-   * (ENOENT) to [], so anything throwing past it is real corruption.
+   * Move malformed leader inbox JSON aside so a fresh inbox can replace it.
    */
-  private async quarantineLeaderInbox(err: unknown): Promise<MailboxMessage[]> {
+  private async quarantineLeaderInbox(err: SyntaxError): Promise<void> {
     const inboxPath = getInboxPath(this.teamFile.name, LEADER_NAME);
     debug.warn(
       `Quarantining corrupt leader inbox at ${inboxPath}: ${getErrorMessage(err)}`,
@@ -1073,7 +1079,6 @@ export class TeamManager {
         `Failed to quarantine ${inboxPath}: ${getErrorMessage(renameErr)}`,
       );
     }
-    return [];
   }
 
   // ─── Leader inbox polling ────────────────────────────────
@@ -1212,15 +1217,38 @@ export class TeamManager {
    * Called automatically when the first teammate is spawned.
    */
   private ensureLeaderInboxPolling(): void {
-    if (this.pollingInterval) return;
-    this.pollingInterval = setInterval(() => {
-      if (this.leaderInboxPollLock.isLocked()) return;
-      this.fireAndForget('pollLeaderInbox', this.drainLeaderInbox());
-    }, 500);
+    if (!this.pollingInterval) {
+      this.pollingInterval = setInterval(() => {
+        if (this.leaderInboxPollLock.isLocked()) return;
+        // The poll itself cannot keep the inbox busy.
+        this.fireAndForget('pollLeaderInbox', this.drainLeaderInbox(), false);
+      }, 500);
+    }
+    this.markLeaderInboxWork();
   }
 
   isLeaderInboxPolling(): boolean {
     return this.pollingInterval !== null;
+  }
+
+  hasLeaderInboxWork(): boolean {
+    return (
+      this.isLeaderInboxPolling() &&
+      (this.leaderInboxWorkPending || this.hasActiveTeammates())
+    );
+  }
+
+  private setLeaderInboxWorkPending(pending: boolean): void {
+    if (this.leaderInboxWorkPending === pending) return;
+    this.leaderInboxWorkPending = pending;
+    this.teamEventEmitter.emit(TeamEventType.LEADER_INBOX_WORK_CHANGED, {
+      pending,
+    });
+  }
+
+  private markLeaderInboxWork(): void {
+    this.leaderInboxActivity++;
+    if (this.isLeaderInboxPolling()) this.setLeaderInboxWorkPending(true);
   }
 
   /**
@@ -1230,6 +1258,7 @@ export class TeamManager {
     if (this.pollingInterval) {
       clearInterval(this.pollingInterval);
       this.pollingInterval = null;
+      this.setLeaderInboxWorkPending(false);
     }
   }
 
@@ -1254,7 +1283,28 @@ export class TeamManager {
     const canPoll = () =>
       this.leaderMessageCallback === callback &&
       this.leaderInboxCanPoll?.() !== false;
-    if (!callback || !canPoll()) return;
+    if (!callback) return;
+
+    const activity = this.leaderInboxActivity;
+    const isQuiet = () =>
+      this.leaderInboxWrites === 0 &&
+      ![...this.pendingAsyncWork.values()].includes(true) &&
+      !this.hasActiveTeammates();
+    const quietBeforeRead = isQuiet();
+    const isSettled = () =>
+      quietBeforeRead && activity === this.leaderInboxActivity && isQuiet();
+    if (!canPoll()) {
+      // A paused host can release a settled hold without consuming reports.
+      if (quietBeforeRead && this.leaderInboxWorkPending) {
+        const messages = await readInbox(this.teamFile.name, LEADER_NAME).catch(
+          () => undefined,
+        );
+        if (messages?.every((message) => message.read) && isSettled()) {
+          this.setLeaderInboxWorkPending(false);
+        }
+      }
+      return;
+    }
 
     // A teammate can write its final report and exit after an empty read.
     const terminatedBeforeRead = this.allTeammatesTerminated();
@@ -1274,12 +1324,14 @@ export class TeamManager {
     if (deferred || !newMessages) return;
 
     if (newMessages.length === 0) {
-      // A new teammate may also have joined while the read was in flight.
-      if (terminatedBeforeRead && this.allTeammatesTerminated()) {
-        this.stopLeaderInboxPolling();
-        this.teamEventEmitter.emit(TeamEventType.ALL_TEAMMATES_TERMINATED, {
-          timestamp: Date.now(),
-        });
+      if (isSettled()) {
+        this.setLeaderInboxWorkPending(false);
+        if (terminatedBeforeRead && this.allTeammatesTerminated()) {
+          this.stopLeaderInboxPolling();
+          this.teamEventEmitter.emit(TeamEventType.ALL_TEAMMATES_TERMINATED, {
+            timestamp: Date.now(),
+          });
+        }
       }
       return;
     }
@@ -1774,7 +1826,11 @@ export class TeamManager {
    * attached, so these otherwise-silent coordination failures are at
    * least observable to the leader driving the team.
    */
-  private fireAndForget(label: string, work: Promise<unknown>): void {
+  private fireAndForget(
+    label: string,
+    work: Promise<unknown>,
+    holdsLeaderInbox = true,
+  ): void {
     const tracked = work.catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       debug.warn(`${label} failed: ${msg}`);
@@ -1793,7 +1849,8 @@ export class TeamManager {
         debug.warn(`${label}: leader message callback threw: ${cbMsg}`);
       }
     });
-    this.pendingAsyncWork.add(tracked);
+    this.pendingAsyncWork.set(tracked, holdsLeaderInbox);
+    if (holdsLeaderInbox) this.markLeaderInboxWork();
     void tracked.finally(() => {
       this.pendingAsyncWork.delete(tracked);
     });
@@ -1816,7 +1873,7 @@ export class TeamManager {
     this.eventBridgeCleanups.clear();
 
     while (this.pendingAsyncWork.size > 0) {
-      await Promise.allSettled([...this.pendingAsyncWork]);
+      await Promise.allSettled(this.pendingAsyncWork.keys());
     }
 
     this.pendingMessages.clear();
@@ -1864,6 +1921,7 @@ export class TeamManager {
 
     const onStatusChange = (event: AgentStatusChangeEvent) => {
       recordActivity();
+      this.markLeaderInboxWork();
 
       if (event.newStatus === AgentStatus.RUNNING) {
         this.pendingFinalReports.delete(agentId);

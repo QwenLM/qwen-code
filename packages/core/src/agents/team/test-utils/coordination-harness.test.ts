@@ -12,6 +12,7 @@ import { AgentStatus } from '../../runtime/agent-types.js';
 import { TeamCoordinationHarness } from './coordination-harness.js';
 import type { FakeAgent, FakeAgentScript } from './fake-agent.js';
 import { createTask, listTasks, updateTask, getTask } from '../tasks.js';
+import * as teamTasks from '../tasks.js';
 import * as mailbox from '../mailbox.js';
 import { sendStructuredMessage, readInbox, getInboxPath } from '../mailbox.js';
 import { formatAgentId } from '../teamHelpers.js';
@@ -1673,6 +1674,88 @@ describe('TeamCoordinationHarness', () => {
       await h.teamManager.drainLeaderInbox();
       expect(callback).not.toHaveBeenCalled();
       expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+    });
+
+    it('keeps a paused hold only until the idle team inbox is empty', async () => {
+      const h = await createHarness();
+      const worker = await h.spawnTeammate('worker');
+      h.teamManager.setLeaderMessageCallback(vi.fn(), () => false);
+      worker.setStatus(AgentStatus.RUNNING);
+      await h.teamManager.sendMessage('leader', 'Read this later.', 'worker');
+      worker.setStatus(AgentStatus.IDLE);
+
+      await h.teamManager.drainLeaderInbox();
+      expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+
+      expect(await h.teamManager.getLeaderMessages()).toHaveLength(1);
+      await h.teamManager.drainLeaderInbox();
+      expect(h.teamManager.hasLeaderInboxWork()).toBe(false);
+      expect(h.teamManager.isLeaderInboxPolling()).toBe(true);
+
+      worker.setStatus(AgentStatus.RUNNING);
+      expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+    });
+
+    it('holds the quiet inbox while an idle teammate is being assigned work', async () => {
+      const h = await createHarness();
+      const worker = await h.spawnTeammate('worker');
+      h.teamManager.setLeaderMessageCallback(vi.fn());
+      worker.setStatus(AgentStatus.RUNNING);
+      await h.teamManager.sendMessage('leader', 'Finished.', 'worker');
+      worker.setStatus(AgentStatus.IDLE);
+      await vi.waitFor(async () => {
+        await h.teamManager.drainLeaderInbox();
+        expect(h.teamManager.hasLeaderInboxWork()).toBe(false);
+      });
+
+      let finishScan!: () => void;
+      const scan = new Promise<[]>((resolve) => {
+        finishScan = () => resolve([]);
+      });
+      const list = vi.spyOn(teamTasks, 'listTasks').mockReturnValueOnce(scan);
+      try {
+        await createTask(h.teamName, {
+          subject: 'Next task',
+          description: 'Trigger the idle teammate scan.',
+        });
+        expect(list).toHaveBeenCalledOnce();
+        await h.teamManager.drainLeaderInbox();
+        expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+
+        finishScan();
+        await vi.waitFor(async () => {
+          await h.teamManager.drainLeaderInbox();
+          expect(h.teamManager.hasLeaderInboxWork()).toBe(false);
+        });
+      } finally {
+        finishScan();
+        list.mockRestore();
+      }
+    });
+
+    it('leaves a valid inbox in place when its read fails transiently', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback);
+      await h.teamManager.sendMessage('leader', 'Retry this report.', 'worker');
+      const read = vi.spyOn(mailbox, 'readInbox').mockRejectedValueOnce(
+        Object.assign(new Error('transient mailbox read error'), {
+          code: 'EIO',
+        }),
+      );
+      try {
+        await h.teamManager.drainLeaderInbox();
+        expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+        expect(callback).not.toHaveBeenCalled();
+        expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+
+        await h.teamManager.drainLeaderInbox();
+        expect(callback).toHaveBeenCalledOnce();
+      } finally {
+        read.mockRestore();
+      }
     });
 
     it('leaves a report unread if polling pauses during the snapshot read', async () => {

@@ -5208,9 +5208,8 @@ export class Session implements SessionContext {
       .listUnfinalizedBackgroundAgentIds()) {
       holds.push({ category: 'agent', id: agentId });
     }
-    // The poll owns future reports until its final empty, terminal read.
     const team = this.#teamInbox?.manager;
-    if (team?.isLeaderInboxPolling()) {
+    if (team?.hasLeaderInboxWork()) {
       holds.push({ category: 'agent', id: `team:${team.getTeamFile().name}` });
     }
     const notificationIds = new Set<string>();
@@ -14073,9 +14072,8 @@ export class Session implements SessionContext {
     previous?.manager.setLeaderMessageCallback(null);
     if (previous && this.onActiveWorkChanged) {
       const emitter = previous.manager.getEventEmitter();
-      emitter.off(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
       emitter.off(
-        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        TeamEventType.LEADER_INBOX_WORK_CHANGED,
         this.onActiveWorkChanged,
       );
     }
@@ -14090,8 +14088,8 @@ export class Session implements SessionContext {
     if (
       !this.disposed &&
       (droppedReports ||
-        previous?.manager.isLeaderInboxPolling() ||
-        manager?.isLeaderInboxPolling())
+        previous?.manager.hasLeaderInboxWork() ||
+        manager?.hasLeaderInboxWork())
     ) {
       this.#activeWorkChanged();
     }
@@ -14099,9 +14097,8 @@ export class Session implements SessionContext {
     if (!team) return;
     if (this.onActiveWorkChanged) {
       const emitter = team.manager.getEventEmitter();
-      emitter.on(TeamEventType.TEAMMATE_JOINED, this.onActiveWorkChanged);
       emitter.on(
-        TeamEventType.ALL_TEAMMATES_TERMINATED,
+        TeamEventType.LEADER_INBOX_WORK_CHANGED,
         this.onActiveWorkChanged,
       );
     }

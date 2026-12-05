@@ -62,6 +62,7 @@ describe('TaskListTool', () => {
     const invocation = tool.build({});
     const result = await invocation.execute(new AbortController().signal);
     expect(result.error).toBeUndefined();
+    expect(result.returnDisplay).toBe('No tasks found.');
     expect(result.llmContent).toContain('No tasks found');
   });
 
