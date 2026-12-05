@@ -68,6 +68,8 @@ export default {
   Retry: '重试',
   'Connecting…': '正在连接…',
   'Loading models from provider…': '正在加载服务商模型…',
+  'Could not list models. Enter model IDs manually.':
+    '无法获取模型列表，请手动填写模型 ID。',
   'Recommended models · provider list unavailable, showing built-ins':
     '推荐模型 · 无法获取服务商列表，显示内置模型',
   'Generated UI': 'Generated UI 生成式界面',
@@ -821,7 +823,12 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': '仅代码模式（实验性）',
+  'Tool Mode': '工具调用模式',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接调用工具，每次 exec 使用新的 JavaScript 沙箱，或在主会话的多次 exec 调用之间保留 JavaScript 变量。 安全模式和精简模式使用直接调用。',
+  Direct: '直接调用',
+  'Code Mode': '代码模式',
+  'Persistent REPL': '持久化 REPL',
   'Mods (Experimental)': 'Mods（实验性）',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
@@ -835,6 +842,7 @@ export default {
   'Debug Keystroke Logging': '调试按键记录',
   'Language: UI': '语言：界面',
   'Language: Model': '语言：模型',
+  'Language: Display Translation': '语言：显示翻译',
   'Output Format': '输出格式',
   'Hide Window Title': '隐藏窗口标题',
   'Show Status in Title': '在标题中显示状态',
@@ -853,7 +861,6 @@ export default {
   'Screen Reader Mode': '屏幕阅读器模式',
   'Max Session Turns': '最大会话轮次',
   'Skip Next Speaker Check': '跳过下一个说话者检查',
-  'Skip Loop Detection': '跳过循环检测',
   'Skip Startup Context': '跳过启动上下文',
   'Enable OpenAI Logging': '启用 OpenAI 日志',
   'OpenAI Logging Directory': 'OpenAI 日志目录',
@@ -1149,8 +1156,11 @@ export default {
   // ============================================================================
   'Manage Qwen Code hooks': '管理 Qwen Code Hook',
   'List all configured hooks': '列出所有已配置的 Hook',
+  'No hooks were loaded.': '未加载任何 Hook。',
+  'skipped (invalid args)': '已跳过（args 无效）',
   // Hooks - Dialog
   Hooks: 'Hook',
+  'A hook stopped the turn: {{reason}}': 'Hook 已结束本轮对话：{{reason}}',
   'Loading hooks...': '正在加载 Hook...',
   'Error loading hooks:': '加载 Hook 出错：',
   'Press Escape to close': '按 Escape 关闭',
@@ -1631,6 +1641,7 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     '在 settings.modelProviders 中配置模型并确保设置了所需的环境变量。在交互模式下，运行 /auth 配置或切换 provider，或运行 /model --compaction（不带模型参数）从已配置的模型中选择。',
   'Voice Model': '语音模型',
+  'No voice detected. Please start speaking': '暂未检测到声音，请开始说话。',
   'Selected voice model is unavailable.': '所选语音模型不可用。',
   'Selected image model is unavailable.': '所选图像模型不可用。',
   "Voice model '{{model}}' is configured more than once. Remove duplicate model ids before selecting it for voice transcription.":
@@ -1708,6 +1719,8 @@ export default {
     '由于压缩摘要被截断，无法压缩聊天历史。',
   'Could not compress chat history due to an API error.':
     '由于 API 错误，无法压缩聊天历史。',
+  'Could not compress chat history because it is too large for the context window.':
+    '聊天历史过大，超出上下文窗口，无法压缩。',
   // ============================================================================
   // Commands - Directory
   // ============================================================================
@@ -1873,9 +1886,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '按任意键返回认证类型选择',
   'Waiting for Qwen OAuth authentication...': '正在等待 Qwen OAuth 认证...',
-  'Authentication timed out. Please try again.': '认证超时。请重试。',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '正在等待认证...（按 ESC 或 CTRL+C 取消）',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     '缺少 OpenAI 兼容认证的 API Key。请设置 settings.security.auth.apiKey 或设置 {{envKeyHint}} 环境变量。',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1917,6 +1927,18 @@ export default {
     '当前语音模型：{{voiceModel}}\n使用 "/model --voice <model-id>" 设置语音模型。',
   'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
     '当前视觉模型：{{visionModel}}\n使用 "/model --vision <model-id>" 设置视觉桥接模型。',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    '设置视觉桥接超时（秒，配合 --vision 使用）',
+  '--timeout can only be used with --vision.':
+    '--timeout 只能与 --vision 一起使用。',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    '无效的 --timeout 值 "{{value}}"。请使用正整数秒数，例如 60、60s 或 90000ms。',
+  'Vision bridge timeout: {{timeout}}': '视觉桥接超时：{{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    '已保存视觉桥接超时 {{timeout}}{{scope}}。更高优先级的设置使实际超时为 {{effectiveTimeout}}。',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    '视觉桥接超时：{{timeout}}\n使用 "/model --vision --timeout <seconds>" 修改。',
+  '{{timeout}} (default)': '{{timeout}}（默认）',
   'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
     '当前图像模型：{{imageModel}}\n使用 "/model --image <model-id>" 设置图像生成模型。',
   'Compaction model override cleared': '压缩模型覆盖已清除',
@@ -2096,6 +2118,8 @@ export default {
     '对话太长？用 /compress 总结历史，释放上下文。',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     '显示上下文窗口使用情况明细。使用 "/context detail" 查看逐项明细。',
+  'Save the context window for the current model.':
+    '保存当前模型的上下文窗口。',
 
   // ============================================================================
   // Exit Screen / Stats
@@ -2195,41 +2219,6 @@ export default {
   // Loading Phrases
   // ============================================================================
   'Waiting for user confirmation...': '等待用户确认...',
-  WITTY_LOADING_PHRASES: [
-    // --- 职场搬砖系列 ---
-    '正在努力搬砖，请稍候...',
-    '老板在身后，快加载啊！',
-    '头发掉光前，一定能加载完...',
-    '服务器正在深呼吸，准备放大招...',
-    '正在向服务器投喂咖啡...',
-
-    // --- 大厂黑话系列 ---
-    '正在赋能全链路，寻找关键抓手...',
-    '正在降本增效，优化加载路径...',
-    '正在打破部门壁垒，沉淀方法论...',
-    '正在拥抱变化，迭代核心价值...',
-    '正在对齐颗粒度，打磨底层逻辑...',
-    '大力出奇迹，正在强行加载...',
-
-    // --- 程序员自嘲系列 ---
-    '只要我不写代码，代码就没有 Bug...',
-    '正在把 Bug 转化为 Feature...',
-    '只要我不尴尬，Bug 就追不上我...',
-    '正在试图理解去年的自己写了什么...',
-    '正在猿力觉醒中，请耐心等待...',
-
-    // --- 合作愉快系列 ---
-    '正在询问产品经理：这需求是真的吗？',
-    '正在给产品经理画饼，请稍等...',
-
-    // --- 温暖治愈系列 ---
-    '每一行代码，都在努力让世界变得更好一点点...',
-    '每一个伟大的想法，都值得这份耐心的等待...',
-    '别急，美好的事物总是需要一点时间去酝酿...',
-    '愿你的代码永无 Bug，愿你的梦想终将成真...',
-    '哪怕只有 0.1% 的进度，也是在向目标靠近...',
-    '加载的是字节，承载的是对技术的热爱...',
-  ],
 
   // ============================================================================
   // Extension Settings Input

@@ -783,7 +783,12 @@ export default {
   Settings: '設置',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     '要查看更改，必須重啟 Qwen Code。按 r 退出並立即應用更改。',
-  'Code Mode Only (Experimental)': '僅程式碼模式（實驗性）',
+  'Tool Mode': '工具呼叫模式',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接呼叫工具、每次 exec 使用新的 JavaScript 沙箱，或在主工作階段的多次 exec 呼叫之間保留 JavaScript 變數。 安全模式與精簡模式使用直接呼叫。',
+  Direct: '直接呼叫',
+  'Code Mode': '程式碼模式',
+  'Persistent REPL': '持久化 REPL',
   'Mods (Experimental)': 'Mods（實驗性）',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     '在受信任的本機互動終端、無介面工作階段和 ACP 工作階段中載入已啟用擴充功能的實驗性 Mods。修改後需重新啟動。',
@@ -797,6 +802,7 @@ export default {
   'Debug Keystroke Logging': '調試按鍵記錄',
   'Language: UI': '語言：界面',
   'Language: Model': '語言：模型',
+  'Language: Display Translation': '語言：顯示翻譯',
   'Output Format': '輸出格式',
   'Hide Window Title': '隱藏窗口標題',
   'Show Status in Title': '在標題中顯示狀態',
@@ -815,7 +821,6 @@ export default {
   'Screen Reader Mode': '屏幕閱讀器模式',
   'Max Session Turns': '最大會話輪次',
   'Skip Next Speaker Check': '跳過下一個說話者檢查',
-  'Skip Loop Detection': '跳過循環檢測',
   'Skip Startup Context': '跳過啟動上下文',
   'Enable OpenAI Logging': '啟用 OpenAI 日誌',
   'OpenAI Logging Directory': 'OpenAI 日誌目錄',
@@ -1103,7 +1108,10 @@ export default {
     '您的終端已配置為支持多行輸入（Shift+Enter 和 Ctrl+Enter）的最佳體驗。',
   'Manage Qwen Code hooks': '管理 Qwen Code Hook',
   'List all configured hooks': '列出所有已配置的 Hook',
+  'No hooks were loaded.': '未載入任何 Hook。',
+  'skipped (invalid args)': '已略過（args 無效）',
   Hooks: 'Hook',
+  'A hook stopped the turn: {{reason}}': 'Hook 已結束本輪對話：{{reason}}',
   'Loading hooks...': '正在加載 Hook...',
   'Error loading hooks:': '加載 Hook 出錯：',
   'Press Escape to close': '按 Escape 關閉',
@@ -1511,6 +1519,7 @@ export default {
   'Image Model': '圖像模型',
   'Compaction Model': '壓縮模型',
   'Voice Model': '語音模型',
+  'No voice detected. Please start speaking': '暫未偵測到聲音，請開始說話。',
   'Selected compaction model is unavailable.': '所選壓縮模型不可用。',
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     '在 settings.modelProviders 中配置模型並確保設置了所需的環境變量。在交互模式下，運行 /auth 配置或切換 provider，或運行 /model --compaction（不帶模型參數）從已配置的模型中選擇。',
@@ -1583,6 +1592,8 @@ export default {
     '由於壓縮摘要被截斷，無法壓縮聊天歷史。',
   'Could not compress chat history due to an API error.':
     '由於 API 錯誤，無法壓縮聊天歷史。',
+  'Could not compress chat history because it is too large for the context window.':
+    '聊天歷史過大，超出上下文窗口，無法壓縮。',
   'Configuration is not available.': '配置不可用。',
   'Please provide at least one path to add.': '請提供至少一個要添加的路徑。',
   'The /directory add command is not supported in restrictive sandbox profiles. Please use --include-directories when starting the session instead.':
@@ -1687,9 +1698,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '按任意鍵返回認證類型選擇',
   'Waiting for Qwen OAuth authentication...': '正在等待 Qwen OAuth 認證...',
-  'Authentication timed out. Please try again.': '認證超時。請重試。',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '正在等待認證...（按 ESC 或 CTRL+C 取消）',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     '缺少 OpenAI 兼容認證的 API Key。請設置 settings.security.auth.apiKey 或設置 {{envKeyHint}} 環境變量。',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1728,6 +1736,18 @@ export default {
     '當前語音模型：{{voiceModel}}\n使用 "/model --voice <model-id>" 設置語音模型。',
   'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
     '當前視覺模型：{{visionModel}}\n使用 "/model --vision <model-id>" 設置視覺橋接模型。',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    '設置視覺橋接逾時（秒，搭配 --vision 使用）',
+  '--timeout can only be used with --vision.':
+    '--timeout 只能與 --vision 一起使用。',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    '無效的 --timeout 值 "{{value}}"。請使用正整數秒數，例如 60、60s 或 90000ms。',
+  'Vision bridge timeout: {{timeout}}': '視覺橋接逾時：{{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    '已儲存視覺橋接逾時 {{timeout}}{{scope}}。較高優先順序的設定使實際逾時為 {{effectiveTimeout}}。',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    '視覺橋接逾時：{{timeout}}\n使用 "/model --vision --timeout <seconds>" 修改。',
+  '{{timeout}} (default)': '{{timeout}}（預設）',
   'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
     '當前圖像模型：{{imageModel}}\n使用 "/model --image <model-id>" 設置圖像生成模型。',
   'Compaction model override cleared': '壓縮模型覆蓋已清除',
@@ -1977,32 +1997,6 @@ export default {
   '(Backups will be created and original files will be preserved)':
     '（將創建備份，原始檔案將保留）',
   'Waiting for user confirmation...': '等待用戶確認...',
-  WITTY_LOADING_PHRASES: [
-    '正在努力搬磚，請稍候...',
-    '老闆在身後，快加載啊！',
-    '頭髮掉光前，一定能加載完...',
-    '伺服器正在深呼吸，準備放大招...',
-    '正在向伺服器投餵咖啡...',
-    '正在賦能全鏈路，尋找關鍵抓手...',
-    '正在降本增效，優化加載路徑...',
-    '正在打破部門壁壘，沉澱方法論...',
-    '正在擁抱變化，迭代核心價值...',
-    '正在對齊顆粒度，打磨底層邏輯...',
-    '大力出奇跡，正在強行加載...',
-    '只要我不寫代碼，代碼就沒有 Bug...',
-    '正在把 Bug 轉化為 Feature...',
-    '只要我不尷尬，Bug 就追不上我...',
-    '正在試圖理解去年的自己寫了什麼...',
-    '正在猿力覺醒中，請耐心等待...',
-    '正在詢問產品經理：這需求是真的嗎？',
-    '正在給產品經理畫餅，請稍等...',
-    '每一行代碼，都在努力讓世界變得更好一點點...',
-    '每一個偉大的想法，都值得這份耐心的等待...',
-    '別急，美好的事物總是需要一點時間去醞釀...',
-    '願你的代碼永無 Bug，願你的夢想終將成真...',
-    '哪怕只有 0.1% 的進度，也是在向目標靠近...',
-    '加載的是字節，承載的是對技術的熱愛...',
-  ],
   'Enter value...': '請輸入值...',
   'Enter sensitive value...': '請輸入敏感值...',
   'Press Enter to submit, Escape to cancel': '按 Enter 提交，Escape 取消',
@@ -2120,6 +2114,8 @@ export default {
     '運行 /context detail 查看詳細分解。',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     '顯示上下文窗口使用情況分解。輸入 "/context detail" 查看詳細分解。',
+  'Save the context window for the current model.':
+    '儲存目前模型的上下文窗口。',
   'body loaded': '內容已加載',
   memory: '記憶',
   '{{region}} configuration updated successfully.': '{{region}} 配置更新成功。',
@@ -2663,6 +2659,8 @@ export default {
     'Qwen {{plan}} 已啟用 · 用量包含在你的方案中',
   'Recommended models · provider list unavailable, showing built-ins':
     '推薦模型 · 無法取得服務供應商清單，顯示內建模型',
+  'Could not list models. Enter model IDs manually.':
+    '無法取得模型清單，請手動輸入模型 ID。',
   'Sign out': '登出',
   'Signed in as {{email}}': '已登入 {{email}}',
   'Signed in successfully · {{email}}': '登入成功 · {{email}}',

@@ -73,30 +73,36 @@ PR 载荷的事件（`pull_request_target`、`pull_request_review`、
 
 ## 方案
 
-为无载荷的命令事件在路由条件中增加两个析取项：
+为无载荷命令、评审评论以及经 API 实证具备写权限的 fork PR 在路由条件中扩展如下：
 
 ```
 (github.repository == 'QwenLM/qwen-code' &&
  vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' &&
  ((github.event.pull_request &&
-   github.event.pull_request.head.repo.full_name == github.repository) ||
+   (github.event.pull_request.head.repo.full_name == github.repository ||
+    needs.precheck-pr.outputs.verified_write_permission == 'true')) ||
   github.event_name == 'issue_comment' ||
+  github.event_name == 'pull_request_review' ||
+  github.event_name == 'pull_request_review_comment' ||
   github.event_name == 'workflow_dispatch'))
   && ECS || ubuntu-latest
 ```
 
+（`qwen-triage.yml` 的 `authorize` 同样携带 `verified_write_permission` fork 析取项
+与 `issue_comment` / `workflow_dispatch`，但该工作流不监听
+`pull_request_review` 与 `pull_request_review_comment`。）
+
 按事件划分的行为：
 
-| 事件                                 | 改动前 | 改动后  |
-| ------------------------------------ | ------ | ------- |
-| `pull_request_target` 同仓           | ECS    | ECS     |
-| `pull_request_target` fork           | 托管   | 托管    |
-| `pull_request_review(_comment)` 同仓 | ECS    | ECS     |
-| `pull_request_review(_comment)` fork | 托管   | 托管    |
-| `issue_comment`（/review、/resolve） | 托管   | **ECS** |
-| `workflow_dispatch`                  | 托管   | **ECS** |
-
-只有最后两行发生变化。
+| 事件                                             | 改动前 | 改动后  |
+| ------------------------------------------------ | ------ | ------- |
+| `pull_request_target` 同仓                       | ECS    | ECS     |
+| `pull_request_target` fork（API 实证写权限作者） | 托管   | **ECS** |
+| `pull_request_target` fork（无写权限作者）       | 托管   | 托管    |
+| `pull_request_review(_comment)` 同仓             | ECS    | ECS     |
+| `pull_request_review(_comment)` fork（/review）  | 托管   | **ECS** |
+| `issue_comment`（/review、/resolve）             | 托管   | **ECS** |
+| `workflow_dispatch`                              | 托管   | **ECS** |
 
 该门步骤还以兄弟 job 的 gh 配置 pin 开场——`export GH_HOST=github.com` 加一个私有、
 带守卫的 `GH_CONFIG_DIR`——使携带 PAT 的 API 调用不会被改道经由池上共享且可写的
@@ -116,13 +122,18 @@ PR 载荷的事件（`pull_request_target`、`pull_request_review`、
    同时加载 `CI_DEV_BOT_PAT`（`route` 只用只读的 `github.token`）。`authorize` 形态
    相同（纯 API、加载一个 bot PAT），故遵循同一规则。
 
-3. **外科手术式，而非重写。** 同仓守卫对 PR 载荷事件原样保留；两个新析取项只覆盖那
-   些根本没有 `github.event.pull_request` 可供守卫的事件。托管回落与 ECS 开关均不
-   变。
+3. **fork PR 使用权威权限接口信号。** 对 `pull_request_target` fork PR，
+   `precheck-pr` 调用 `repos/{owner}/{repo}/collaborators/{author}/permission` 并
+   暴露 `verified_write_permission`（仅 `admin | maintain | write` 为真，排除
+   `read`-only 协作者）。`authorize` 将写权限实证的 `pull_request_target` fork PR
+   与评论/评审触发一并路由至 ECS，并向下游 `review-pr` 输出
+   `verified_write_permission`（在评论/评审触发下独立查询 PR 作者权限，维护者为外部
+   fork 发起 `/review` 时不会抬高外部作者的信任级别）。
 
 ## 约束
 
-- PR 载荷事件的 fork 守卫行为必须逐字节保持不变。
+- 未实证/无写权限的 `pull_request_target` fork PR 在 `authorize` 与 `review-pr`
+  上仍必须留在托管；此处不得用 `author_association` 替代权限 API 校验。
 - `MAINTAINER_ECS_RUNNER_DISABLED=true` 仍必须把一切事件强制到托管。
 - 仓库守卫（`github.repository == 'QwenLM/qwen-code'`）必须保留，使本仓库的 fork 不
   会路由到它们无法访问的池。

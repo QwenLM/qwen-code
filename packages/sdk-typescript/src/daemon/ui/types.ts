@@ -252,6 +252,8 @@ export interface DaemonTranscriptTimingMeta {
   durationMs: number;
   /** `kind === 'request'`: dispatch to first user-visible content. */
   ttftMs?: number;
+  /** `kind === 'request'`: request start to first user-visible content. */
+  firstVisibleOffsetMs?: number;
   /** `kind === 'request'`: 'error' means the request failed. */
   status?: 'ok' | 'error';
   responseId?: string;
@@ -318,6 +320,8 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
   subagentSessionReady?: boolean;
   toolCallId: string;
   title?: string;
+  /** Provenance of this event's title, not of the tool itself. */
+  titleIsMachine?: boolean;
   status?: string;
   toolName?: string;
   /**
@@ -653,7 +657,14 @@ export interface DaemonUiFollowupSuggestionEvent extends DaemonUiEventBase {
   type: 'followup.suggestion';
   sessionId: string;
   suggestion: string;
+  /**
+   * Additive ranked list of clickable follow-up prompts. Present only when the
+   * session opted in (`ui.followupSuggestionCount > 1`); `suggestion` may be
+   * empty when the list is the only hint.
+   */
+  suggestions?: string[];
   promptId: string;
+  daemonPromptId?: string;
 }
 
 /**
@@ -1183,6 +1194,7 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
   kind: 'tool';
   toolCallId: string;
   title: string;
+  titleIsMachine?: boolean;
   status: string;
   toolName?: string;
   /** Server-measured call timing; absent in older recordings. */
@@ -1330,11 +1342,14 @@ export interface DaemonTranscriptSidechannelState {
    * so consumers can correlate / suppress stale suggestions after a
    * fresh user prompt. Undefined until the daemon emits one for this
    * session. Self-invalidated by consumers on sendPrompt (no wire
-   * round-trip).
+   * round-trip). `suggestions`, when present, is the additive ranked
+   * chip list (empty `suggestion` means chips-only).
    */
   lastFollowupSuggestion?: {
     suggestion: string;
+    suggestions?: string[];
     promptId: string;
+    daemonPromptId?: string;
   };
   /**
    * Bounded sidechannel for forward-compatibility diagnostics
@@ -1409,7 +1424,8 @@ export interface DaemonTranscriptBlockChangeSummary {
   /**
    * The latest revision that was not a pure append to one streaming tail
    * block. For summaries from the same source, equal values therefore prove
-   * that every intervening revision was such an append.
+   * that every intervening revision was such an append. Passive Mod log lines
+   * can follow the streaming block without ending it.
    */
   tailAppendBarrierRevision: number;
   /** The streaming tail block changed at this revision, when eligible. */
@@ -1429,9 +1445,9 @@ export interface DaemonTranscriptTruncationDetail {
   oldestRetainedRecordId?: string;
   /**
    * Set for `kind: 'blocks'`: whether the eviction removed blocks from the
-   * OLDEST end. True for retention trimming (oldest-first), which can evict
-   * the record an exclusive pagination anchor points at; false for a tail-only
-   * rewind. Replay replacement can also change the oldest retained anchor.
+   * OLDEST end of the record-bearing history. True when retention trims the
+   * history prefix, false for Mod-log-only eviction or a tail-only rewind.
+   * Replay replacement can also change the oldest retained anchor.
    * Consumers should only re-anchor pagination when this is true.
    */
   evictedOldest?: boolean;

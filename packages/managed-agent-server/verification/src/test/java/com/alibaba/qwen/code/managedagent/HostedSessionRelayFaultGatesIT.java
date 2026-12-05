@@ -6,7 +6,6 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
@@ -45,7 +44,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -77,7 +75,6 @@ import java.util.regex.Pattern;
 import java.util.stream.LongStream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
-import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
@@ -166,7 +163,6 @@ class HostedSessionRelayFaultGatesIT {
     private HostedSessionRelayForwardingProxy storeProxy;
     private HostedSessionRelayForwardingProxy publicProxy;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private Path casesRoot;
 
@@ -513,9 +509,8 @@ class HostedSessionRelayFaultGatesIT {
             relay.countDown();
         }
         settleAndCheckDelivered(lead);
-        // The relay discovers only planned, accepting and unknown entries:
-        // one withdrawn before its first claim never enters the ledger,
-        // however many scans ran since the release.
+        // A cancelled command is discoverable through an existing open ledger row.
+        // This one was withdrawn before its first claim, so it has no row to reconcile.
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND"
                         + " delivery_id = ?",
@@ -785,10 +780,21 @@ class HostedSessionRelayFaultGatesIT {
         long mark = harnessLogMark();
         refuse(name, "INSERT", "NEW.session_id = '" + alice
                 + "' AND NEW.domain = 'session_command'");
+        // The Harness can report its local block before SIGKILL. Once Java
+        // accepts that marker, its read-only park intentionally skips takeover.
+        // Hold the marker at the wire so this case cuts before that acknowledgement.
+        String park = "outbound-recovery-block";
+        storeProxy.arm(HostedSessionRelayForwardingProxy.Rule.swallow(
+                (method, path, body) -> "POST".equals(method)
+                        && path.endsWith("/sessions/" + alice + "/events:ingest")
+                        && body.contains("\"end\":\"recovery_blocked\""), park));
         openSend();
         awaitRefusals(name);
         awaitHarnessLog(mark, "is recovery blocked: "
                 + "ManagedSessionAppendUnsettledError");
+        waiting().atMost(Duration.ofSeconds(30))
+                .pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
+                        assertThat(countOps(storeProxy, "swallowing " + park)).isEqualTo(1));
         String turn = onlyTurn(alice);
         // Unsettled, not answered: no entry, no ledger row, no answer, and
         // the Turn stays open rather than settling over its call.
@@ -796,8 +802,10 @@ class HostedSessionRelayFaultGatesIT {
         assertThat(deliveryRows()).isZero();
         assertThat(sendAnswers(alice)).isEmpty();
         assertThat(turnStatus(alice, turn)).isEqualTo("RUNNING");
-        dropRefusals();
-        restartHarness(alice);
+        restartHarness(alice, () -> {
+            dropRefusals();
+            storeProxy.release(park);
+        });
         awaitTurnStatus(alice, turn, "COMPLETED");
         assertThat(sendAnswers(alice)).containsExactly(
                 "The leader did not take the command before the wait ended;"
@@ -1179,10 +1187,9 @@ class HostedSessionRelayFaultGatesIT {
     /** The receipt's reply document on the lead, via its replyRef. */
     private JsonNode receiptReply(String lead, String member) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT CAST(res.inline_bytes AS CHAR) AS body,"
-                        + " r.session_scope_key AS scope FROM"
+                "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = 'session_command'"
@@ -1194,12 +1201,11 @@ class HostedSessionRelayFaultGatesIT {
         JsonNode receipt = body(rows.get(0));
         String replyRef = receipt.required("replyRef")
                 .required("resourceId").asText();
-        String scope = rows.get(0).get("scope").toString();
         List<Map<String, Object>> resources = jdbc.queryForList(
                 "SELECT CAST(inline_bytes AS CHAR) AS body"
                         + " FROM ma_resource WHERE tenant_id = ? AND"
-                        + " session_scope_key = ? AND resource_id = ?",
-                tenant, scope, replyRef);
+                        + " session_id = ? AND resource_id = ?",
+                tenant, lead, replyRef);
         assertThat(resources).as("replyRef resource").hasSize(1);
         return body(resources.get(0));
     }
@@ -1245,7 +1251,7 @@ class HostedSessionRelayFaultGatesIT {
         List<Map<String, Object>> records = jdbc.queryForList(
                 "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = ? ORDER BY r.record_id,"
@@ -1290,7 +1296,7 @@ class HostedSessionRelayFaultGatesIT {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = 'child_run' AND r.record_id = ?"
@@ -1338,7 +1344,7 @@ class HostedSessionRelayFaultGatesIT {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = 'child_run' AND r.record_id = ?"
@@ -1494,7 +1500,7 @@ class HostedSessionRelayFaultGatesIT {
                         + " event_type, gmt_create, data_json, is_terminal"
                         + " FROM ma_public_event WHERE tenant_id = ? AND"
                         + " session_id = ? AND stream_kind = 'SESSION' AND"
-                        + " stream_id = X'' ORDER BY sequence_id",
+                        + " stream_id = '' ORDER BY sequence_id",
                 tenant, session);
     }
 
@@ -1979,17 +1985,11 @@ class HostedSessionRelayFaultGatesIT {
         // FG9d's lost cancel reply: only the client's own request passes it.
         publicProxy = HostedSessionRelayForwardingProxy.start("public",
                 casesRoot.resolve("public-proxy.log"));
-        // Reserve the Harness port while the other fixture listeners bind.
-        try (ServerSocket reservation = new ServerSocket(reservePort(), 1,
-                java.net.InetAddress.getByName("127.0.0.1"))) {
-            harnessPort = reservation.getLocalPort();
-            startSpring(cli, node, caseCount, letter);
-            port = spring.getWebServer().getPort();
-            brokerPort = spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri()
-                    .getPort();
-            storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
-            publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
-        }
+        startSpring(cli, node, caseCount, letter);
+        port = spring.getWebServer().getPort();
+        brokerPort = port;
+        storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
+        publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         startHarness();
     }
 
@@ -2050,16 +2050,15 @@ class HostedSessionRelayFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url="
                         + storeProxy.baseUrl(),
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.session-store.writer-lease-duration=15s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url="
-                        + "http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -2126,10 +2125,10 @@ class HostedSessionRelayFaultGatesIT {
                         Map.of("openai", List.of(Map.of("id", "fg9-fixture",
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
+        Path healthFile = home.resolve("hosted-harness-health.json");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("harness-decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort,
@@ -2147,10 +2146,14 @@ class HostedSessionRelayFaultGatesIT {
                 "USERPROFILE", home.toString(),
                 "QWEN_HOME", config.toString(),
                 "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -2161,26 +2164,8 @@ class HostedSessionRelayFaultGatesIT {
                     temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new IllegalStateException(
-                        "Hosted Harness exited: "
-                                + Files.readString(harnessLog));
-            }
-            int status;
-            try {
-                HttpResponse<String> ready = http.send(
-                        HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                                + harnessPort + "/health"))
-                                .header("authorization", "Bearer " + TOKEN)
-                                .build(),
-                        HttpResponse.BodyHandlers.ofString());
-                status = ready.statusCode();
-            } catch (IOException ignored) {
-                status = -1;
-            }
-            assertThat(status).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     /** #13746 F2: the member's task on the lead names the member's child

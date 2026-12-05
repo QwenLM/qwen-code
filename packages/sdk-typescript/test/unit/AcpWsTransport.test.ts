@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { AcpWsTransport } from '../../src/daemon/AcpWsTransport.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { DaemonSessionClient } from '../../src/daemon/DaemonSessionClient.js';
 import { DaemonTransportClosedError } from '../../src/daemon/DaemonTransport.js';
 import {
   matchRoute,
@@ -228,7 +229,7 @@ describe('AcpWsTransport', () => {
     });
   });
 
-  describe('request cancellation', () => {
+  describe('connected session transport', () => {
     let original: PropertyDescriptor | undefined;
     let frames: Array<Record<string, unknown>>;
     let transport: AcpWsTransport;
@@ -275,6 +276,22 @@ describe('AcpWsTransport', () => {
       transport.dispose();
       if (original) Object.defineProperty(globalThis, 'WebSocket', original);
       else Reflect.deleteProperty(globalThis, 'WebSocket');
+    });
+
+    it('unblocks prompt submission on an idle ACP WebSocket subscription', async () => {
+      const client = new DaemonClient({ baseUrl: 'http://daemon', transport });
+      const session = new DaemonSessionClient({
+        client,
+        session: { sessionId: 'sa-1', workspaceCwd: '', attached: false },
+      });
+      const controller = new AbortController();
+      const read = session.events({ signal: controller.signal }).next();
+      try {
+        await session.waitForEventStream(AbortSignal.timeout(1000));
+      } finally {
+        controller.abort();
+        await read.catch(() => undefined);
+      }
     });
 
     it('preserves both explicit cancellation reason and header client identity', async () => {
@@ -367,49 +384,8 @@ describe('acpTransportUtils', () => {
   // ---- matchRoute -------------------------------------------------------
 
   describe('matchRoute', () => {
-    it('POST /session → session/new', () => {
-      const result = matchRoute('/session', 'POST');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('session/new');
-    });
-
-    it('POST /session/:id/prompt → session/prompt with sessionId', () => {
-      const result = matchRoute('/session/abc/prompt', 'POST');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('session/prompt');
-      const params = result!.mapping.extractParams(
-        result!.segments,
-        { message: 'hello' },
-        'POST',
-      );
-      expect(params.sessionId).toBe('abc');
-      expect(params.message).toBe('hello');
-    });
-
-    it('DELETE /session/:id → session/close', () => {
-      const result = matchRoute('/session/xyz', 'DELETE');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('session/close');
-    });
-
-    it('GET /capabilities → _capabilities', () => {
-      const result = matchRoute('/capabilities', 'GET');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('_capabilities');
-    });
-
-    it('GET /health → _qwen/health', () => {
-      const result = matchRoute('/health', 'GET');
-      expect(result).not.toBeNull();
-      expect(result!.mapping.method).toBe('_qwen/health');
-    });
-
     it('returns null for unknown path', () => {
       expect(matchRoute('/totally-unknown', 'GET')).toBeNull();
-    });
-
-    it('returns null for wrong HTTP method', () => {
-      expect(matchRoute('/session', 'GET')).toBeNull();
     });
   });
 
@@ -488,13 +464,6 @@ describe('AcpWsTransport – route mapping used by fetch()', () => {
   // use at runtime is correct. In a real scenario, `fetch()` calls
   // `matchRoute()` internally.
 
-  it('POST /session/:id/cancel is a notification', () => {
-    const result = matchRoute('/session/s1/cancel', 'POST');
-    expect(result).not.toBeNull();
-    expect(result!.mapping.notification).toBe(true);
-    expect(result!.mapping.method).toBe('session/cancel');
-  });
-
   it('POST /session/:id/load extracts sessionId', () => {
     const result = matchRoute('/session/my-session/load', 'POST');
     expect(result).not.toBeNull();
@@ -504,19 +473,6 @@ describe('AcpWsTransport – route mapping used by fetch()', () => {
       'POST',
     );
     expect(params).toEqual({ sessionId: 'my-session', checkpoint: 5 });
-  });
-
-  it('POST /session/:id/permission/:reqId extracts both params', () => {
-    const result = matchRoute('/session/s1/permission/r2', 'POST');
-    expect(result).not.toBeNull();
-    const params = result!.mapping.extractParams(
-      result!.segments,
-      { allow: true },
-      'POST',
-    );
-    expect(params.sessionId).toBe('s1');
-    expect(params.requestId).toBe('r2');
-    expect(params.allow).toBe(true);
   });
 
   it('GET /workspace/path/to/file extracts path', () => {

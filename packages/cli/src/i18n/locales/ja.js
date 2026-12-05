@@ -431,7 +431,6 @@ export default {
   'Screen Reader Mode': 'スクリーンリーダーモード',
   'Max Session Turns': '最大セッションターン数',
   'Skip Next Speaker Check': '次の発言者チェックをスキップ',
-  'Skip Loop Detection': 'ループ検出をスキップ',
   'Skip Startup Context': '起動時コンテキストをスキップ',
   'Enable OpenAI Logging': 'OpenAI ログを有効化',
   'OpenAI Logging Directory': 'OpenAI ログディレクトリ',
@@ -553,6 +552,8 @@ export default {
   'List all configured hooks': '設定済みのフックをすべて表示する',
   // Hooks - Dialog
   Hooks: 'フック',
+  'A hook stopped the turn: {{reason}}':
+    'フックがこのターンを終了しました：{{reason}}',
   'Loading hooks...': 'フックを読み込んでいます...',
   'Error loading hooks:': 'フックの読み込みエラー：',
   'Press Escape to close': 'Escape キーで閉じる',
@@ -903,6 +904,8 @@ export default {
     '圧縮サマリーが切り詰められたため、チャット履歴を圧縮できませんでした',
   'Could not compress chat history due to an API error.':
     'API エラーのため、チャット履歴を圧縮できませんでした',
+  'Could not compress chat history because it is too large for the context window.':
+    'チャット履歴がコンテキストウィンドウに収まらないため、圧縮できませんでした',
   // Directory
   'Configuration is not available.': '設定が利用できません',
   'Please provide at least one path to add.':
@@ -1137,10 +1140,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '認証タイプ選択に戻るには任意のキーを押してください',
   'Waiting for Qwen OAuth authentication...': 'Qwen OAuth認証を待っています...',
-  'Authentication timed out. Please try again.':
-    '認証がタイムアウトしました。再度お試しください',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '認証を待っています... (ESC または CTRL+C でキャンセル)',
   'Failed to authenticate. Message: {{message}}':
     '認証に失敗しました。メッセージ: {{message}}',
   'Authenticated successfully with {{authType}} credentials.':
@@ -1382,45 +1381,6 @@ export default {
   // Loading
   'Waiting for user confirmation...': 'ユーザーの確認を待っています...',
   // Witty Loading Phrases
-  WITTY_LOADING_PHRASES: [
-    '運任せで検索中...',
-    '中の人がタイピング中...',
-    'ロジックを最適化中...',
-    '電子の数を確認中...',
-    '宇宙のバグをチェック中...',
-    '大量の0と1をコンパイル中...',
-    'HDDと思い出をデフラグ中...',
-    'ビットをこっそり入れ替え中...',
-    'ニューロンの接続を再構築中...',
-    'どこかに行ったセミコロンを捜索中...',
-    'フラックスキャパシタを調整中...',
-    'フォースと交感中...',
-    'アルゴリズムをチューニング中...',
-    '白いウサギを追跡中...',
-    'カセットフーフー中...',
-    'ローディングメッセージを考え中...',
-    'ほぼ完了...多分...',
-    '最新のミームについて調査中...',
-    'この表示を改善するアイデアを思索中...',
-    'この問題を考え中...',
-    'それはバグでなく誰も知らない新機能だよ',
-    'ダイヤルアップ接続音が終わるのを待機中...',
-    'コードに油を追加中...',
-
-    // かなり意訳が入ってるもの
-    'イヤホンをほどき中...',
-    'カフェインをコードに変換中...',
-    '天動説を地動説に書き換え中...',
-    'プールで時計の完成を待機中...',
-    '笑撃的な回答を用意中...',
-    '適切なミームを記述中...',
-    'Aボタンを押して次へ...',
-    'コードにリックロールを仕込み中...',
-    'プログラマーが貧乏なのはキャッシュを使いすぎるから...',
-    'プログラマーがダークモードなのはバグを見たくないから...',
-    'コードが壊れた?叩けば治るさ',
-    'USBの差し込みに挑戦中...',
-  ],
 
   // ============================================================================
   // Custom API Key Configuration
@@ -1630,6 +1590,7 @@ export default {
   'Auto-connect to IDE': 'IDE に自動接続',
   'Language: UI': '言語: UI',
   'Language: Model': '言語: モデル',
+  'Language: Display Translation': '言語: 表示翻訳',
   'Show Line Numbers in Code': 'コードの行番号を表示',
   'Show Welcome Back Dialog': 'おかえりダイアログを表示',
   'Enable User Feedback': 'ユーザーフィードバックを有効化',

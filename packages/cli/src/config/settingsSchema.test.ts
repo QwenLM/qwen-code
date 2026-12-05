@@ -79,6 +79,28 @@ describe('SettingsSchema', () => {
     );
   });
 
+  it('declares default-on Web Shell sidebar entry switches', () => {
+    const { sidebar } = getSettingsSchema().ui.properties;
+    expect(sidebar).toMatchObject({
+      type: 'object',
+      category: 'UI',
+      showInDialog: false,
+    });
+    for (const key of [
+      'showPrWatches',
+      'showGoals',
+      'showArtifacts',
+    ] as const) {
+      expect(sidebar.properties?.[key]).toMatchObject({
+        type: 'boolean',
+        default: true,
+        category: 'UI',
+        requiresRestart: false,
+        showInDialog: true,
+      });
+    }
+  });
+
   describe('getSettingsSchema', () => {
     it('declares the operator-scoped model catalog refresh switch', () => {
       expect(getSettingsSchema().model.properties.catalogRefresh).toMatchObject(
@@ -231,13 +253,17 @@ describe('SettingsSchema', () => {
     });
 
     it('should have accessibility nested properties', () => {
-      expect(
-        getSettingsSchema().ui?.properties?.accessibility?.properties,
-      ).toBeDefined();
-      expect(
-        getSettingsSchema().ui?.properties?.accessibility.properties
-          ?.enableLoadingPhrases.type,
-      ).toBe('boolean');
+      const schema = getSettingsSchema();
+      const enableLoadingPhrases =
+        schema.ui?.properties?.accessibility?.properties?.enableLoadingPhrases;
+      const customWittyPhrases = schema.ui?.properties?.customWittyPhrases;
+      expect(schema.ui?.properties?.accessibility?.properties).toBeDefined();
+      expect(enableLoadingPhrases?.type).toBe('boolean');
+      expect(enableLoadingPhrases?.default).toBe(false);
+      expect(enableLoadingPhrases?.showInDialog).toBe(false);
+      expect(enableLoadingPhrases?.description).toMatch(/^Deprecated\./);
+      expect(customWittyPhrases?.showInDialog).toBe(false);
+      expect(customWittyPhrases?.description).toMatch(/^Deprecated\./);
     });
 
     it('should have fileFiltering nested properties', () => {
@@ -673,18 +699,6 @@ describe('SettingsSchema', () => {
       expect(model.maxToolCallsPerTurn.type).toBe('integer');
     });
 
-    it('should define model.loopProtection with warn as the default', () => {
-      const loopProtection =
-        getSettingsSchema().model.properties.loopProtection;
-
-      expect(loopProtection).toMatchObject({ type: 'enum', default: 'warn' });
-      expect(loopProtection.options?.map((option) => option.value)).toEqual([
-        'warn',
-        'stop',
-        'off',
-      ]);
-    });
-
     it('should define streamIdleTimeoutMs as a bounded generation setting', () => {
       const streamIdleTimeout =
         getSettingsSchema().model.properties.generationConfig.properties
@@ -977,6 +991,9 @@ describe('SettingsSchema', () => {
       expect(showToolCallDetails.default).toBe(true);
       expect(showToolCallDetails.showInDialog).toBe(true);
       expect(showToolCallDetails.requiresRestart).toBe(false);
+      expect(showToolCallDetails.description).toContain(
+        'click the summary to expand it and the first row of the expanded group to collapse it again',
+      );
     });
 
     it('should have showToolCallArgs in ui settings', () => {

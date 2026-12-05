@@ -31,6 +31,7 @@ import {
   type ModRenderElement,
   type ModRenderInput,
   type ModRenderSite,
+  type ModRenderSurface,
 } from './render-tree.js';
 import type {
   ModToolCallInput,
@@ -43,6 +44,7 @@ import {
   MOD_MAX_BYTES,
   type ModCommand,
   type ModCommandPresentation,
+  type ModHostReads,
   type ModLog,
   type ModModelHost,
   type ModReply,
@@ -146,12 +148,14 @@ export class ModRuntime {
     private readonly log: (entry: ModLog, plugin: string) => void,
     private readonly facts: () => ModSessionFacts,
     private readonly resolveTool?: ModToolResolver,
-    private readonly surface: 'terminal' | null = null,
+    private readonly surface: ModRenderSurface | null = null,
     private readonly abortTurn?: (turnId: string) => void,
     private readonly renderHost?: ModRenderHost,
     private readonly queuePrompt?: ModPromptQueue,
     private readonly completeModel?: ModModelHost,
     private readonly store?: ModStore,
+    private readonly reads?: ModHostReads,
+    private readonly isDebugLogEnabled: () => boolean = () => true,
   ) {
     this.worker = new Worker(workerEntry(), {
       stdout: true,
@@ -177,6 +181,7 @@ export class ModRuntime {
         this.answerTurnAbort(reply, root.id);
       else if (reply.type === 'prompt-queue')
         this.answerPromptQueue(reply, root.id);
+      else if (reply.type === 'read') this.answerRead(reply, root.id);
       else if (reply.type === 'store') {
         const remainingMs = reply.deadline - performance.now();
         if (remainingMs <= 0) return;
@@ -248,7 +253,7 @@ export class ModRuntime {
     log: (entry: ModLog, plugin: string) => void,
     signal: AbortSignal,
     resolveTool?: ModToolResolver,
-    surface: 'terminal' | null = null,
+    surface: ModRenderSurface | null = null,
     version = 'unknown',
     facts?: () => ModSessionFacts,
     abortTurn?: (turnId: string) => void,
@@ -263,6 +268,10 @@ export class ModRuntime {
     store?: ModStore,
     // Whether this host raises `tool.call` and `tool.check`.
     tools = true,
+    // Answers `$.env.get` and `$.settings.read`; absent, Mods read neither.
+    reads?: ModHostReads,
+    // Whether the host writes telemetry to its debug log.
+    isDebugLogEnabled?: () => boolean,
   ): Promise<ModRuntime> {
     if (
       plugins.length > 32 ||
@@ -294,6 +303,8 @@ export class ModRuntime {
       queuePrompt,
       completeModel,
       store,
+      reads,
+      isDebugLogEnabled,
     );
     try {
       const result = await runtime.request(
@@ -309,6 +320,7 @@ export class ModRuntime {
           submits: queuePrompt !== undefined,
           models: completeModel !== undefined,
           stores: store !== undefined,
+          reads: reads !== undefined,
         },
         signal,
         60_000,
@@ -345,7 +357,18 @@ export class ModRuntime {
             !/^[a-zA-Z0-9_-]{1,64}$/.test(command.name) ||
             typeof command.description !== 'string' ||
             (command.argumentHint !== undefined &&
-              typeof command.argumentHint !== 'string'),
+              typeof command.argumentHint !== 'string') ||
+            (command.aliases !== undefined &&
+              !(
+                Array.isArray(command.aliases) &&
+                command.aliases.every(
+                  (alias: unknown) =>
+                    typeof alias === 'string' &&
+                    /^[a-zA-Z0-9_-]{1,64}$/.test(alias),
+                )
+              )) ||
+            (command.isTerminalOnly !== undefined &&
+              command.isTerminalOnly !== true),
         )
       )
         throw new Error('Invalid Mod command declarations.');
@@ -818,6 +841,52 @@ export class ModRuntime {
     this.post({ type: 'prompt-queue-result', id: reply.id, refused }, root);
   }
 
+  private answerRead(
+    reply: Extract<ModReply, { type: 'read' }>,
+    root: number,
+  ): void {
+    let value: unknown;
+    let error: string | undefined;
+    try {
+      if (!this.reads)
+        throw new Error('This host gives Mods no environment or settings.');
+      if (reply.read.method === 'env.get') {
+        value = this.reads.env(reply.read.name);
+      } else {
+        const { source } = reply.read;
+        const settings = this.reads.settings();
+        value =
+          source === undefined
+            ? settings
+            : {
+                layers: settings.layers.filter(
+                  (layer) => layer.source === source,
+                ),
+              };
+      }
+    } catch (caught) {
+      error = (caught instanceof Error ? caught.message : String(caught)).slice(
+        0,
+        4000,
+      );
+    }
+    try {
+      this.post({ type: 'read-result', id: reply.id, value, error }, root);
+    } catch (caught) {
+      this.post(
+        {
+          type: 'read-result',
+          id: reply.id,
+          error: (caught instanceof Error
+            ? caught.message
+            : String(caught)
+          ).slice(0, 4000),
+        },
+        root,
+      );
+    }
+  }
+
   private async answerStore(
     reply: Extract<ModReply, { type: 'store' }>,
     root: number,
@@ -912,7 +981,11 @@ export class ModRuntime {
     signal.throwIfAborted();
     if (this.failure) throw this.failure;
     if (this.pending) throw new Error('A Mod dispatch is already running.');
-    const message = { ...request, facts: this.facts() };
+    const message = {
+      ...request,
+      facts: this.facts(),
+      debugLogEnabled: this.isDebugLogEnabled(),
+    };
     const json = JSON.stringify(message);
     if (
       Buffer.byteLength(json) >
