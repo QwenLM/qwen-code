@@ -435,6 +435,70 @@ describe('_recoverObjectsFromLine', () => {
     });
   });
 
+  it('reports onRecordLocation in order for glued and mixed forward+salvaged lines', () => {
+    const gluedRanges: Array<[number, number]> = [];
+    const gluedResult = parseLineTolerantWithIntegrity(
+      '{"a":1}{"b":2}',
+      '/tmp/test.jsonl',
+      (start, end) => gluedRanges.push([start, end]),
+    );
+    expect(gluedResult.records).toEqual([{ a: 1 }, { b: 2 }]);
+    expect(gluedRanges).toEqual([
+      [0, 7],
+      [7, 14],
+    ]);
+
+    const mixedLine = '{"a":1}{"torn":"x{"b":2}';
+    const mixedRanges: Array<[number, number]> = [];
+    const mixedResult = parseLineTolerantWithIntegrity(
+      mixedLine,
+      '/tmp/test.jsonl',
+      (start, end) => mixedRanges.push([start, end]),
+    );
+    expect(mixedResult.records).toEqual([{ a: 1 }, { b: 2 }]);
+    expect(mixedRanges).toEqual([
+      [0, 7],
+      [mixedLine.indexOf('{"b":2}'), mixedLine.length],
+    ]);
+  });
+
+  it('recovers suffix record with 600 nested items and 40+40 prefix/record candidates', () => {
+    const items600 = Array.from({ length: 600 }, (_, i) => ({ i }));
+    const suffix600 = { uuid: 'u600', type: 'turn', items: items600 };
+    expect(
+      _recoverObjectsFromLine('{"torn":"' + JSON.stringify(suffix600)),
+    ).toEqual([suffix600]);
+
+    const items40 = Array.from({ length: 40 }, (_, i) => ({ i }));
+    const suffix40 = { uuid: 'u40', type: 'turn', items: items40 };
+    expect(
+      _recoverObjectsFromLine(
+        '{"torn":"' + '{"p":1'.repeat(40) + JSON.stringify(suffix40),
+      ),
+    ).toEqual([suffix40]);
+  });
+
+  it('rejects salvaged quoted-payload duplicate record when read() checks continuity', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsonl-quoted-'));
+    try {
+      const filePath = path.join(dir, 'transcript.jsonl');
+      const u0 = JSON.stringify({ uuid: 'u0', parentUuid: null, type: 'user' });
+      const u1 = JSON.stringify({
+        uuid: 'u1',
+        parentUuid: 'u0',
+        type: 'assistant',
+      });
+      // Torn line whose string content quotes u1 (with parentUuid u0) cut at its closing brace
+      const tornQuoted =
+        '{"uuid":"u2","parentUuid":"u1","type":"assistant","message":{"parts":[{"text":"quoted {\\"uuid\\":\\"u1\\",\\"parentUuid\\":\\"u0\\",\\"type\\":\\"assistant\\"}';
+      fs.writeFileSync(filePath, `${u0}\n${u1}\n${tornQuoted}\n`, 'utf8');
+      const records = await read<{ uuid: string }>(filePath);
+      expect(records.map((r) => r.uuid)).toEqual(['u0', 'u1']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('does not falsely extract nested objects inside complete records', () => {
     const nested = '{"outer":{"inner":"value"}}';
     expect(_recoverObjectsFromLine(nested)).toEqual([

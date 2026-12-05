@@ -109,6 +109,9 @@ async function readFirstUserText(
   });
   try {
     const knownUuids = new Set<string>();
+    const lastRetainedUuidRef: { current: string | undefined } = {
+      current: undefined,
+    };
     let hasPriorRecords = false;
     for await (const line of lines) {
       const trimmed = line.trim();
@@ -121,6 +124,7 @@ async function readFirstUserText(
         parsed,
         knownUuids,
         hasPriorRecords,
+        lastRetainedUuidRef,
       );
       if (records.length > 0) {
         hasPriorRecords = true;
@@ -325,6 +329,9 @@ class VirtualSubagentTarget {
   private readonly streamedRounds = new Set<string>();
   private readonly streamRunIds = new Set<string>();
   private readonly knownTranscriptUuids = new Set<string>();
+  private readonly lastTranscriptUuidRef: { current: string | undefined } = {
+    current: undefined,
+  };
   private hasTranscriptRecords = false;
   private legacyStreamedSinceCanonical = false;
   private replayState: unknown;
@@ -367,6 +374,7 @@ class VirtualSubagentTarget {
     this.streamRunIds.clear();
     this.streamedRounds.clear();
     this.knownTranscriptUuids.clear();
+    this.lastTranscriptUuidRef.current = undefined;
     this.hasTranscriptRecords = false;
     this.legacyStreamedSinceCanonical = false;
   }
@@ -377,6 +385,7 @@ class VirtualSubagentTarget {
     this.streamRunIds.clear();
     this.streamedRounds.clear();
     this.knownTranscriptUuids.clear();
+    this.lastTranscriptUuidRef.current = undefined;
     this.hasTranscriptRecords = false;
     this.legacyStreamedSinceCanonical = false;
   }
@@ -423,6 +432,7 @@ class VirtualSubagentTarget {
             parsed,
             this.knownTranscriptUuids,
             this.hasTranscriptRecords,
+            this.lastTranscriptUuidRef,
           );
           if (records.length > 0) {
             this.hasTranscriptRecords = true;

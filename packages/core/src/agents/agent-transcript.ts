@@ -648,15 +648,13 @@ export function readLastTranscriptRecordUuidSync(
       );
       let records = parsed.records;
       if ((parsed.salvagedCount ?? 0) > 0) {
-        const { knownUuids, hasPriorRecords } = collectTranscriptKnownUuids(
-          lines,
-          i,
-          jsonlPath,
-        );
+        const { knownUuids, hasPriorRecords, lastRetainedUuidRef } =
+          collectTranscriptKnownUuids(lines, i, jsonlPath);
         records = filterTranscriptSalvageRecords(
           parsed,
           knownUuids,
           hasPriorRecords,
+          lastRetainedUuidRef,
         );
       }
       for (let j = records.length - 1; j >= 0; j--) {

@@ -153,13 +153,18 @@ function recoverObjectsFromLine<T = unknown>(
   let start = -1;
   let complete = true;
   let lastNonWs = '';
-  const candidateSuffixStarts: number[] = [];
+  const headCandidates: number[] = [];
+  const tailCandidates: number[] = [];
 
   const recordCandidate = (offset: number) => {
-    if (candidateSuffixStarts.length >= 512) {
-      candidateSuffixStarts.shift();
+    if (headCandidates.length < 16) {
+      headCandidates.push(offset);
+      return;
     }
-    candidateSuffixStarts.push(offset);
+    if (tailCandidates.length >= 512) {
+      tailCandidates.shift();
+    }
+    tailCandidates.push(offset);
   };
 
   for (let i = 0; i < line.length; i++) {
@@ -206,6 +211,7 @@ function recoverObjectsFromLine<T = unknown>(
         const fragment = line.slice(start, i + 1);
         try {
           out.push(JSON.parse(fragment) as T);
+          onRecordLocation?.(start, i + 1);
         } catch {
           complete = false;
           // Skip un-parseable fragment; caller may still recover others.
@@ -234,55 +240,62 @@ function recoverObjectsFromLine<T = unknown>(
   }
 
   // If a torn prefix or unparseable fragment prevented clean consumption,
-  // try candidates from the tail first (so brace-dense torn prefixes don't
-  // starve the trailing record) and fall back to the head (so deeply nested
-  // trailing records aren't starved by their own inner braces).
-  const MAX_SUFFIX_ATTEMPTS = 64;
-  const HALF_ATTEMPTS = MAX_SUFFIX_ATTEMPTS / 2;
-  const tryCandidate = (candidate: number): ParsedJsonlLine<T> | undefined => {
-    try {
-      const parsed = JSON.parse(line.slice(candidate));
-      if (
-        parsed !== null &&
-        typeof parsed === 'object' &&
-        !Array.isArray(parsed) &&
-        Object.keys(parsed).length > 0
-      ) {
-        onRecordLocation?.(candidate, line.length);
-        return {
-          records: [...out, parsed as T],
-          complete: false,
-          salvagedCount: 1,
-        };
+  // try up to 16 head candidates first (so deeply nested trailing records
+  // aren't starved by their own inner braces), then up to 48 tail candidates
+  // (so brace-dense torn prefixes don't starve the trailing record).
+  if (line.trimEnd().endsWith('}')) {
+    const MAX_HEAD_ATTEMPTS = 16;
+    const MAX_TAIL_ATTEMPTS = 48;
+    const tryCandidate = (
+      candidate: number,
+    ): ParsedJsonlLine<T> | undefined => {
+      try {
+        const parsed = JSON.parse(line.slice(candidate));
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          Object.keys(parsed).length > 0
+        ) {
+          onRecordLocation?.(candidate, line.length);
+          return {
+            records: [...out, parsed as T],
+            complete: false,
+            salvagedCount: 1,
+          };
+        }
+      } catch {
+        // Suffix was not valid JSON; try next candidate brace.
       }
-    } catch {
-      // Suffix was not valid JSON; try next candidate brace.
-    }
-    return undefined;
-  };
+      return undefined;
+    };
 
-  let tailAttempts = 0;
-  let tailIdx = candidateSuffixStarts.length - 1;
-  for (; tailIdx >= 0 && tailAttempts < HALF_ATTEMPTS; tailIdx--) {
-    const candidate = candidateSuffixStarts[tailIdx];
-    if (canStartRecoveredSuffix(line, candidate)) {
-      tailAttempts++;
-      const recovered = tryCandidate(candidate);
-      if (recovered) return recovered;
+    let headAttempts = 0;
+    for (
+      let headIdx = 0;
+      headIdx < headCandidates.length && headAttempts < MAX_HEAD_ATTEMPTS;
+      headIdx++
+    ) {
+      const candidate = headCandidates[headIdx];
+      if (canStartRecoveredSuffix(line, candidate)) {
+        headAttempts++;
+        const recovered = tryCandidate(candidate);
+        if (recovered) return recovered;
+      }
     }
-  }
 
-  let headAttempts = 0;
-  for (
-    let headIdx = 0;
-    headIdx <= tailIdx && headAttempts < HALF_ATTEMPTS;
-    headIdx++
-  ) {
-    const candidate = candidateSuffixStarts[headIdx];
-    if (canStartRecoveredSuffix(line, candidate)) {
-      headAttempts++;
-      const recovered = tryCandidate(candidate);
-      if (recovered) return recovered;
+    let tailAttempts = 0;
+    for (
+      let tailIdx = tailCandidates.length - 1;
+      tailIdx >= 0 && tailAttempts < MAX_TAIL_ATTEMPTS;
+      tailIdx--
+    ) {
+      const candidate = tailCandidates[tailIdx];
+      if (canStartRecoveredSuffix(line, candidate)) {
+        tailAttempts++;
+        const recovered = tryCandidate(candidate);
+        if (recovered) return recovered;
+      }
     }
   }
 
@@ -349,6 +362,7 @@ export function isOrphanTranscriptSalvage(
   obj: unknown,
   knownUuids: Set<string>,
   hasPriorRecords: boolean,
+  lastRetainedUuid?: string,
 ): boolean {
   if (
     typeof obj === 'object' &&
@@ -356,9 +370,19 @@ export function isOrphanTranscriptSalvage(
     'uuid' in obj &&
     typeof (obj as { uuid: unknown }).uuid === 'string'
   ) {
+    const uuid = (obj as { uuid: string }).uuid;
+    if (knownUuids.has(uuid)) {
+      return true;
+    }
     const parentUuid = (obj as { parentUuid?: unknown }).parentUuid;
     if (typeof parentUuid === 'string') {
-      return !knownUuids.has(parentUuid);
+      if (!knownUuids.has(parentUuid)) {
+        return true;
+      }
+      if (lastRetainedUuid !== undefined && parentUuid !== lastRetainedUuid) {
+        return true;
+      }
+      return false;
     }
     if (hasPriorRecords && (parentUuid === null || parentUuid === undefined)) {
       return true;
@@ -368,14 +392,16 @@ export function isOrphanTranscriptSalvage(
 }
 
 /**
- * Drops trailing salvaged records whose parentUuid is missing from knownUuids.
- * Preserves clean forward-scanned records untouched, and updates knownUuids with
- * every accepted record's UUID.
+ * Drops trailing salvaged records whose parentUuid is missing from knownUuids
+ * (or breaks continuity with lastRetainedUuidRef, or duplicates a known uuid).
+ * Preserves clean forward-scanned records untouched, and updates knownUuids and
+ * lastRetainedUuidRef with every accepted record's UUID.
  */
 export function filterTranscriptSalvageRecords<T>(
   parsed: ParsedJsonlLine<T>,
   knownUuids: Set<string>,
   hasPriorRecords: boolean,
+  lastRetainedUuidRef?: { current: string | undefined },
 ): T[] {
   const salvagedCount = parsed.salvagedCount ?? 0;
   const cleanCount = parsed.records.length - salvagedCount;
@@ -389,6 +415,7 @@ export function filterTranscriptSalvageRecords<T>(
         obj,
         knownUuids,
         hasPriorRecords || retained.length > 0,
+        lastRetainedUuidRef?.current,
       )
     ) {
       continue;
@@ -399,7 +426,11 @@ export function filterTranscriptSalvageRecords<T>(
       'uuid' in obj &&
       typeof (obj as { uuid: unknown }).uuid === 'string'
     ) {
-      knownUuids.add((obj as { uuid: string }).uuid);
+      const uuid = (obj as { uuid: string }).uuid;
+      knownUuids.add(uuid);
+      if (lastRetainedUuidRef) {
+        lastRetainedUuidRef.current = uuid;
+      }
     }
     retained.push(obj);
   }
@@ -410,8 +441,15 @@ export function collectTranscriptKnownUuids(
   lines: readonly string[],
   endLineExclusive: number,
   filePath: string,
-): { knownUuids: Set<string>; hasPriorRecords: boolean } {
+): {
+  knownUuids: Set<string>;
+  hasPriorRecords: boolean;
+  lastRetainedUuidRef: { current: string | undefined };
+} {
   const knownUuids = new Set<string>();
+  const lastRetainedUuidRef: { current: string | undefined } = {
+    current: undefined,
+  };
   let hasPriorRecords = false;
   for (let i = 0; i < endLineExclusive; i++) {
     const trimmed = lines[i]?.trim();
@@ -421,12 +459,13 @@ export function collectTranscriptKnownUuids(
       parsed,
       knownUuids,
       hasPriorRecords,
+      lastRetainedUuidRef,
     );
     if (retained.length > 0) {
       hasPriorRecords = true;
     }
   }
-  return { knownUuids, hasPriorRecords };
+  return { knownUuids, hasPriorRecords, lastRetainedUuidRef };
 }
 
 async function closeLineReader(
@@ -467,6 +506,9 @@ async function readLinesWithIntegrityInternal<T = unknown>(
 
     const results: T[] = [];
     const knownUuids = new Set<string>();
+    const lastRetainedUuidRef: { current: string | undefined } = {
+      current: undefined,
+    };
     let complete = true;
     let scannedLines = 0;
     for await (const line of rl) {
@@ -485,6 +527,7 @@ async function readLinesWithIntegrityInternal<T = unknown>(
         parsed,
         knownUuids,
         results.length > 0,
+        lastRetainedUuidRef,
       );
       for (const obj of records) {
         if (budget === 'records' && results.length >= count) break;
@@ -560,6 +603,9 @@ export async function read<T = unknown>(
 
     const results: T[] = [];
     const knownUuids = new Set<string>();
+    const lastRetainedUuidRef: { current: string | undefined } = {
+      current: undefined,
+    };
     for await (const line of rl) {
       const trimmed = line.trim();
       if (trimmed.length === 0) continue;
@@ -569,6 +615,7 @@ export async function read<T = unknown>(
         parsed,
         knownUuids,
         results.length > 0,
+        lastRetainedUuidRef,
       );
       results.push(...records);
     }

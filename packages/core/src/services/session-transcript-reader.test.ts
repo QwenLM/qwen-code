@@ -3904,6 +3904,27 @@ describe('SessionTranscriptReader', () => {
     expect(page.gaps).toEqual([]);
   });
 
+  it('keeps a salvaged suffix record whose parent lives in the cached prefix across incremental rebuild', async () => {
+    const u1 = record('u1', null, 'first prompt');
+    const a1 = record('a1', 'u1', 'first answer');
+    const filePath = await writeRawTranscript(`${jsonLine(u1)}${jsonLine(a1)}`);
+
+    // Warm the incremental index cache with the clean prefix
+    const warmPage = await readPage();
+    expect(uuids(warmPage.records)).toEqual(['u1', 'a1']);
+
+    // Append a torn prefix glued to a valid child whose parent is a1 in the cached prefix
+    const u2 = record('u2', 'a1', 'second prompt');
+    const tornDelta =
+      '{"type":"user","message":{"role":"user","parts":[{"text":"torn ' +
+      jsonLine(u2);
+    await fs.appendFile(filePath, tornDelta, 'utf8');
+
+    const incrementalPage = await readPage();
+    expect(uuids(incrementalPage.records)).toEqual(['u1', 'a1', 'u2']);
+    expect(incrementalPage.gaps).toEqual([]);
+  });
+
   it('keeps cursors valid after the in-memory key cache is reset', async () => {
     const { state } = await firstPage('hello', 'reply', 'next');
     const cursor = encodeCursor(state);

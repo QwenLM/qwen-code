@@ -95,18 +95,29 @@ export class SessionExecutionEngineAccumulator {
   private hasRecords = false;
   private complete = true;
   private readonly knownUuids = new Set<string>();
+  private readonly lastRetainedUuidRef: { current: string | undefined } = {
+    current: undefined,
+  };
 
   constructor(private readonly sessionId: string) {}
 
   static fromSnapshot(
     sessionId: string,
     snapshot: SessionExecutionEngineAccumulatorSnapshot,
+    knownUuids?: Iterable<string>,
+    lastRetainedUuid?: string,
   ): SessionExecutionEngineAccumulator {
     const accumulator = new SessionExecutionEngineAccumulator(sessionId);
     accumulator.engine = snapshot.engine;
     accumulator.reason = snapshot.reason;
     accumulator.hasRecords = snapshot.hasRecords;
     accumulator.complete = snapshot.complete;
+    if (knownUuids) {
+      for (const uuid of knownUuids) {
+        accumulator.knownUuids.add(uuid);
+      }
+    }
+    accumulator.lastRetainedUuidRef.current = lastRetainedUuid;
     return accumulator;
   }
 
@@ -129,6 +140,7 @@ export class SessionExecutionEngineAccumulator {
       parsed,
       this.knownUuids,
       this.hasRecords,
+      this.lastRetainedUuidRef,
     );
     for (const value of records) {
       this.hasRecords = true;

@@ -2769,12 +2769,13 @@ export class SessionService {
           );
           let records = parsed.records;
           if ((parsed.salvagedCount ?? 0) > 0) {
-            const { knownUuids, hasPriorRecords } =
+            const { knownUuids, hasPriorRecords, lastRetainedUuidRef } =
               jsonl.collectTranscriptKnownUuids(lines, i, filePath);
             const filtered = jsonl.filterTranscriptSalvageRecords(
               parsed,
               knownUuids,
               hasPriorRecords,
+              lastRetainedUuidRef,
             );
             if (readStart > 0 && filtered.length < parsed.records.length) {
               needsLargerWindow = true;
