@@ -8553,6 +8553,11 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         });
       await vi.waitFor(() => expect(cancellationSignal?.aborted).toBe(true));
       expect(cancellationSignal?.reason).toBe(reason);
+      expect(lastSessionMock?.cancelPromptAdmission).toHaveBeenCalledWith(
+        expect.objectContaining({ signal: cancellationSignal }),
+        reason,
+        true,
+      );
       expect(cancellationSettled).toBe(false);
       expect(lastSessionMock?.cancelPendingPrompt).not.toHaveBeenCalled();
       expect(lastSessionMock?.cancelMcpAppCalls).not.toHaveBeenCalled();

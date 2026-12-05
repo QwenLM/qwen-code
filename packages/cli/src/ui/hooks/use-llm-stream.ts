@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { withholdCancelledToolResult } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   completeRestoreToolResponse,
   type RestoreToolResponseBinding,
@@ -475,6 +476,7 @@ interface ToolResultRoundState {
   promptId: string | undefined;
   continuationOwner: ToolContinuationOwner | undefined;
   continuationWasCancelled: () => boolean;
+  wasExplicitlyCancelled: () => boolean;
   toolGoalBinding: GoalTurnBinding | undefined;
   endToolInteraction: (
     status: 'ok' | 'error' | 'cancelled',
@@ -871,6 +873,7 @@ export const useLlmStream = (
   workflowConfigRef.current = config;
   const [initError, setInitError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const explicitlyCancelledSignals = useRef(new WeakSet<AbortSignal>());
   const activeInteractionPromptIdRef = useRef<string | undefined>(undefined);
   const activeInteractionOwnerRef = useRef<
     NonNullable<ReturnType<typeof getActiveInteractionSpan>> | undefined
@@ -1758,9 +1761,13 @@ export const useLlmStream = (
     // Keep the submission lease until the command's state change settles.
     if (isCommandCancellationBlocked?.()) return false;
     setWorkflowKeywordActive(false);
+    const abort = (controller: AbortController) => {
+      if (!quiet) explicitlyCancelledSignals.current.add(controller.signal);
+      controller.abort();
+    };
     if (turnCancelledRef.current) {
       for (const controller of detachedToolContinuationAbortControllersRef.current) {
-        controller.abort();
+        abort(controller);
       }
       detachedToolContinuationAbortControllersRef.current.clear();
       return false;
@@ -1812,10 +1819,10 @@ export const useLlmStream = (
       foregroundAbortController &&
       !foregroundAbortController.signal.aborted
     ) {
-      foregroundAbortController.abort();
+      abort(foregroundAbortController);
     } else {
       for (const controller of detachedToolContinuationAbortControllersRef.current) {
-        controller.abort();
+        abort(controller);
       }
       detachedToolContinuationAbortControllersRef.current.clear();
     }
@@ -4394,6 +4401,7 @@ export const useLlmStream = (
         onAdmissionFailed?: () => void;
         onGoalClaimDeferred?: () => void;
         onRequestStarted?: () => void;
+        onCancelledBeforeDispatch?: () => void;
         steerInput?: SteerInput;
         submittedPrompt?: string;
         promptHook?: UserPromptSubmitDecision;
@@ -4658,6 +4666,7 @@ export const useLlmStream = (
         allowConcurrentBtwDuringResponse || isDetachedToolContinuation
           ? undefined
           : abortController;
+      let modelRequestDispatched = false;
       let keepToolContinuationAbortController = false;
       let sharedToolBatch: SharedToolBatchHandle | undefined;
       if (detachedAbortController) {
@@ -5133,6 +5142,11 @@ export const useLlmStream = (
             : abortSignal;
           const roundOptions: SendMessageOptions = {
             ...sendOptions,
+            ...(metadata?.onCancelledBeforeDispatch && {
+              onModelRequestDispatched: () => {
+                modelRequestDispatched = true;
+              },
+            }),
             ...(goalBinding
               ? {
                   goalPermit: goalBinding.permit,
@@ -5514,6 +5528,16 @@ export const useLlmStream = (
       });
       return submission
         .finally(() => {
+          if (
+            !modelRequestDispatched &&
+            (explicitlyCancelledSignals.current.has(abortSignal) ||
+              (detachedAbortController &&
+                explicitlyCancelledSignals.current.has(
+                  detachedAbortController.signal,
+                )))
+          ) {
+            metadata?.onCancelledBeforeDispatch?.();
+          }
           releaseSubmissionActivity();
           if (detachedAbortController && !keepToolContinuationAbortController) {
             detachedToolContinuationAbortControllersRef.current.delete(
@@ -6323,6 +6347,17 @@ export const useLlmStream = (
           : turnCancelledRef.current ||
             abortControllerRef.current?.signal.aborted === true;
 
+      const wasExplicitlyCancelled = () => {
+        const controller = continuationOwner
+          ? (continuationOwner.detachedAbortController ??
+            continuationOwner.foregroundAbortController)
+          : abortControllerRef.current;
+        return (
+          controller != null &&
+          explicitlyCancelledSignals.current.has(controller.signal)
+        );
+      };
+
       // Finalize any client-initiated tools as soon as they are done.
       // Skip ones whose callId already lives in chat history with a
       // matching `functionResponse` — the dedup block above already
@@ -6947,8 +6982,19 @@ export const useLlmStream = (
           const unpairedParts = sentResponses
             .filter((entry) => !pairedCallIds.has(entry.callId))
             .flatMap((entry) => entry.responseParts);
-          if (unpairedParts.length > 0)
-            llmClient.addHistory({ role: 'user', parts: unpairedParts });
+          if (unpairedParts.length > 0) {
+            const withhold = !toolGoalBinding && wasExplicitlyCancelled();
+            if (withhold)
+              config
+                .getChatRecordingService?.()
+                ?.recordToolResultsWithheld?.(unpairedParts);
+            llmClient.addHistory({
+              role: 'user',
+              parts: withhold
+                ? unpairedParts.map(withholdCancelledToolResult)
+                : unpairedParts,
+            });
+          }
         }
         markToolsAsSubmitted(
           llmTools.map((toolCall) => toolCall.request.callId),
@@ -7301,6 +7347,7 @@ export const useLlmStream = (
         promptId,
         continuationOwner,
         continuationWasCancelled,
+        wasExplicitlyCancelled,
         toolGoalBinding,
         endToolInteraction,
         releaseScheduler: shared?.releaseScheduler,
@@ -7343,6 +7390,7 @@ export const useLlmStream = (
       promptId,
       continuationOwner,
       continuationWasCancelled,
+      wasExplicitlyCancelled,
       toolGoalBinding,
       endToolInteraction,
       releaseScheduler,
@@ -7525,6 +7573,15 @@ export const useLlmStream = (
       if (continuationWasCancelled()) {
         drainedSteer?.restore();
         settleDrainedTeammates(false);
+        if (!toolGoalBinding && wasExplicitlyCancelled()) {
+          config
+            .getChatRecordingService?.()
+            ?.recordToolResultsWithheld?.(toolResultPartsForPause);
+          llmClient?.addHistory({
+            role: 'user',
+            parts: toolResultPartsForPause.map(withholdCancelledToolResult),
+          });
+        }
         if (toolGoalBinding) {
           if (llmClient) {
             llmClient.addHistory({
@@ -7559,10 +7616,40 @@ export const useLlmStream = (
         return;
       }
 
+      const sessionId = config.getSessionId();
+      const chat = llmClient?.getChat();
+      const callIds = toolResultPartsForPause.flatMap(({ functionResponse }) =>
+        functionResponse?.id ? [functionResponse.id] : [],
+      );
       releaseScheduler?.();
       await submitQuery(responsesToSend, SendMessageType.ToolResult, promptId, {
         steerInput: submissionSettlement,
         onDelivered: () => submissionSettlement?.accept(),
+        ...(!toolGoalBinding &&
+          callIds.length > 0 && {
+            onCancelledBeforeDispatch: () => {
+              if (
+                !chat ||
+                chat !== llmClient?.getChat() ||
+                sessionId !== config.getSessionId()
+              )
+                return;
+              config
+                .getChatRecordingService?.()
+                ?.recordToolResultsWithheld?.(toolResultPartsForPause);
+              const replaced = chat.withholdToolResults(callIds);
+              const missing = toolResultPartsForPause.filter(
+                ({ functionResponse }) =>
+                  functionResponse?.id && !replaced.has(functionResponse.id),
+              );
+              if (missing.length > 0) {
+                llmClient?.addHistory({
+                  role: 'user',
+                  parts: missing.map(withholdCancelledToolResult),
+                });
+              }
+            },
+          }),
         onAdmissionFailed: () => {
           submissionSettlement?.restore();
           endToolInteraction(

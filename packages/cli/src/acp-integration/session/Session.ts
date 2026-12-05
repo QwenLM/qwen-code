@@ -88,6 +88,7 @@ import {
   getLastApiHistoryPromptId,
   getLastApiPromptCancellation,
   markApiHistoryPrompt,
+  withholdCancelledToolResult,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   captureHookExecutionOwner,
@@ -2436,6 +2437,7 @@ export class Session implements SessionContext {
   private readonly mcpAppCalls = new Map<string, AbortController>();
   private pendingPrompt: AbortController | null = null;
   private pendingPromptAdmissionSignal: AbortSignal | undefined;
+  private readonly explicitlyCancelledPrompts = new WeakSet<AbortSignal>();
   private readonly userPromptCancellations = new WeakMap<AbortSignal, number>();
   private activeGoalProposalTurn?: AgentResponseCapture['goalProposalTurn'];
   private sessionReferenceScope?: {
@@ -5918,11 +5920,30 @@ export class Session implements SessionContext {
     return this.closing ? this.closeAbortReason : requestedReason;
   }
 
+  #markExplicitPromptCancellation(): void {
+    const signal = this.pendingPrompt?.signal;
+    if (
+      signal &&
+      signal !== this.activeGoalTurn?.controller.signal &&
+      this.config.getSessionExecutionEngine?.() !== 'managed'
+    ) {
+      this.explicitlyCancelledPrompts.add(signal);
+    }
+  }
+
   cancelPromptAdmission(
     controller: AbortController,
     requestedReason: string,
+    userStop = false,
   ): void {
     const reason = this.#classifyPromptCancelAbortReason(requestedReason);
+    if (
+      userStop &&
+      reason === USER_CANCEL_ABORT_REASON &&
+      controller.signal === this.pendingPromptAdmissionSignal
+    ) {
+      this.#markExplicitPromptCancellation();
+    }
     // AbortSignal.reason cannot change once aborted; retain later human intent
     // on this admission only, without transferring it to another prompt.
     if (
@@ -5984,6 +6005,7 @@ export class Session implements SessionContext {
 
     if (userStop && abortReason === USER_CANCEL_ABORT_REASON) {
       this.#stopMovedShells();
+      this.#markExplicitPromptCancellation();
     }
     if (this.pendingPrompt) {
       this.pendingPrompt.abort(abortReason);
@@ -8302,6 +8324,7 @@ export class Session implements SessionContext {
             let nextMessage: Content | null = { role: 'user', parts };
             markApiHistoryPrompt(nextMessage, historyPromptId);
             let turnCount = 0;
+            let nextMessageHasNewToolResults = false;
             // Puts a continue's stripped user run back while no request has
             // re-pushed it. A later send's push leaves the counter advanced,
             // so it cannot restore twice.
@@ -8485,6 +8508,7 @@ export class Session implements SessionContext {
                   sharedToolBatch,
                 );
                 nextMessage = nextAfterTools.message;
+                nextMessageHasNewToolResults = true;
                 if (toolRun.loopDetected) {
                   this.todoStopGuard.suspend();
                   await this.#preserveStoppedToolRun(
@@ -8541,6 +8565,8 @@ export class Session implements SessionContext {
 
               while (nextMessage !== null) {
                 turnCount++;
+                const hasNewToolResults = nextMessageHasNewToolResults;
+                nextMessageHasNewToolResults = false;
                 const restoresOriginalRetry =
                   isRetry && turnCount === 1 && strippedRetryEntries.length > 0;
                 if (pendingSend.signal.aborted) {
@@ -8563,6 +8589,12 @@ export class Session implements SessionContext {
                     // unresolvable) or promote a takeover to a rewind anchor.
                     if (isToolLapContinuation(nextMessage)) {
                       markApiHistoryPrompt(nextMessage, responseCapture.turnId);
+                    }
+                    if (hasNewToolResults) {
+                      this.#withholdExplicitlyCancelledToolResults(
+                        nextMessage,
+                        pendingSend.signal,
+                      );
                     }
                     chat.addHistory(nextMessage);
                   }
@@ -8614,6 +8646,12 @@ export class Session implements SessionContext {
                   const keepUnsent = (unsent: Content, full: boolean) => {
                     if (restoresOriginalRetry) return;
                     if (turnCount === 1 && putBackUnsentContinue()) return;
+                    if (hasNewToolResults) {
+                      this.#withholdExplicitlyCancelledToolResults(
+                        unsent,
+                        pendingSend.signal,
+                      );
+                    }
                     this.#preserveUnsentMessageHistory(unsent, full);
                     // A restore's notices now sit in history with its answer.
                     if (
@@ -8807,6 +8845,15 @@ export class Session implements SessionContext {
                         );
                       }
                       if (!restoresOriginalRetry) {
+                        if (
+                          hasNewToolResults &&
+                          sendResult.stopReason === 'cancelled'
+                        ) {
+                          this.#withholdExplicitlyCancelledToolResults(
+                            nextMessage,
+                            pendingSend.signal,
+                          );
+                        }
                         this.#preserveUnsentMessageHistory(
                           nextMessage,
                           preserveFullMessage,
@@ -9061,6 +9108,7 @@ export class Session implements SessionContext {
                       sharedToolBatch,
                     );
                   nextMessage = nextAfterTools.message;
+                  nextMessageHasNewToolResults = true;
                   if (toolRun.loopDetected) {
                     modTurn?.fail();
                     pauseGoalForLoopStop();
@@ -11889,10 +11937,23 @@ export class Session implements SessionContext {
     }
   }
 
+  #withholdExplicitlyCancelledToolResults(
+    message: Content,
+    signal: AbortSignal,
+  ): void {
+    if (!this.explicitlyCancelledPrompts.has(signal) || !message.parts) return;
+    this.config
+      .getChatRecordingService()
+      ?.recordToolResultsWithheld?.(message.parts);
+    message.parts = message.parts.map(withholdCancelledToolResult);
+  }
+
   async #preserveStoppedToolRun(
     toolRun: RunToolResult,
     abortSignal: AbortSignal,
   ): Promise<void> {
+    const tools: Content = { role: 'user', parts: toolRun.parts };
+    this.#withholdExplicitlyCancelledToolResults(tools, abortSignal);
     // Leave host-queued input in place, but preserve messages already removed
     // by a prior timed-out drain before returning the cancellation response.
     const midTurnParts = abortSignal.aborted
@@ -11906,7 +11967,7 @@ export class Session implements SessionContext {
       {
         role: 'user',
         parts: [
-          ...toolRun.parts,
+          ...(tools.parts ?? []),
           ...(toolRun.loopDetected
             ? [{ text: LOOP_DETECTED_CONTEXT_MESSAGE }]
             : []),
