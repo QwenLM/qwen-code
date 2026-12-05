@@ -1231,6 +1231,7 @@ export function deriveCollectorAcceptDeadlineMs(plan, collectorOptions = {}) {
 export async function runHardwareRound({
   contextPath,
   contextSha256,
+  reviewThreadsPath = null,
   launcherDir,
   vaultDir,
   approvedRoots = [],
@@ -1320,6 +1321,39 @@ export async function runHardwareRound({
     };
   }
   const contextSnapshot = ctxRead.parsed;
+  let realReviewThreads = null;
+  let reviewThreadsSha256 = null;
+  const resolvedReviewThreadsPath =
+    reviewThreadsPath ??
+    defaultReviewThreadsPathForContext(contextPath, contextSnapshot);
+  if (resolvedReviewThreadsPath !== null) {
+    const revRead = readSingleLinkJsonFile(resolvedReviewThreadsPath);
+    if (revRead.error) {
+      return {
+        ok: false,
+        errors: [`host reviewThreadsPath rejected: ${revRead.error}`],
+      };
+    }
+    realReviewThreads = realpathSync(resolve(resolvedReviewThreadsPath));
+    if (withinDir(realVault, realReviewThreads)) {
+      return {
+        ok: false,
+        errors: ['reviewThreadsPath must not reside inside vaultDir'],
+      };
+    }
+    reviewThreadsSha256 = createHash('sha256')
+      .update(revRead.text, 'utf8')
+      .digest('hex');
+    if (
+      typeof contextSnapshot.reviewSha256 === 'string' &&
+      reviewThreadsSha256 !== contextSnapshot.reviewSha256
+    ) {
+      return {
+        ok: false,
+        errors: ['reviewThreadsPath bytes do not match context reviewSha256'],
+      };
+    }
+  }
   const tcCheck = checkTrustClassification(
     contextSnapshot.trustClassification,
     contextSnapshot.headRefOid ?? null,
@@ -2711,22 +2745,27 @@ export async function runHardwareRound({
   let checkStdout = '';
   let checkStderr = '';
   if (runChecker && finalized.executionRecordPath) {
-    const chk = spawnSync(
-      process.execPath,
-      [
-        CHECK_SCRIPT,
-        '--context',
-        realContext,
-        '--context-sha256',
-        contextSha256,
-        '--execution-record',
-        finalized.executionRecordPath,
-        '--execution-record-sha256',
-        finalized.executionRecordSha256,
-        realVault,
-      ],
-      { encoding: 'utf8' },
-    );
+    const checkArgs = [
+      CHECK_SCRIPT,
+      '--context',
+      realContext,
+      '--context-sha256',
+      contextSha256,
+      '--execution-record',
+      finalized.executionRecordPath,
+      '--execution-record-sha256',
+      finalized.executionRecordSha256,
+    ];
+    if (realReviewThreads && reviewThreadsSha256) {
+      checkArgs.push(
+        '--review-threads',
+        realReviewThreads,
+        '--review-threads-sha256',
+        reviewThreadsSha256,
+      );
+    }
+    checkArgs.push(realVault);
+    const chk = spawnSync(process.execPath, checkArgs, { encoding: 'utf8' });
     checkExitCode = chk.status;
     checkStdout = chk.stdout ?? '';
     checkStderr = chk.stderr ?? '';
@@ -2762,13 +2801,50 @@ export async function runHardwareRound({
   };
 }
 
+// `verify-pr-prepare.mjs` writes `pr<N>.json` plus `pr<N>-review-threads.json`
+// into the same host-held directory; a caller may instead pass a context copied
+// beside a plain `review-threads.json`. Probe both names, preferring prepare's
+// own. Absent file -> null, and the checker then refuses merge-ready.
+export function defaultReviewThreadsPathForContext(
+  contextPath,
+  contextSnapshot = null,
+) {
+  if (typeof contextPath !== 'string' || contextPath.trim() === '') return null;
+  const real = resolve(contextPath);
+  const dir = dirname(real);
+  const stem = basename(real).replace(/\.json$/i, '');
+  const pr = contextSnapshot?.pr ?? contextSnapshot?.number;
+  const candidates = [
+    ...(Number.isInteger(pr) && pr > 0
+      ? [join(dir, `pr${pr}-review-threads.json`)]
+      : []),
+    join(dir, `${stem}-review-threads.json`),
+    join(dir, 'review-threads.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (lstatSync(candidate).isFile()) return candidate;
+    } catch {
+      // keep probing
+    }
+  }
+  return null;
+}
+
 async function main(argv) {
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(
       'Usage:\n' +
         '  node scripts/verify-pr-vm-runner.mjs probe [--firecracker-bin <path>] [--jailer-bin <path>] [--vfkit-bin <path>] [--seatbelt-profile <path>] [--vmm-uid <n>] [--vmm-gid <n>] [--provider-configured]\n' +
         '  node scripts/verify-pr-vm-runner.mjs select --context <snapshot> [--backend <name>] [--probe | --kvm | --vfkit --seatbelt-enforcing] [--provider-configured]\n' +
-        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json>\n',
+        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json> [--review-threads <host-review-threads.json>]\n' +
+        '\n' +
+        'run: the final check needs the review snapshot whenever the host context\n' +
+        'records reviewSha256. It defaults to pr<N>-review-threads.json beside\n' +
+        'pr<N>.json (the name verify-pr-prepare.mjs writes), falling back to a\n' +
+        'plain review-threads.json in the same directory, and is hash-checked\n' +
+        'against that digest; --review-threads overrides the path. With no\n' +
+        'snapshot the round cannot claim merge-ready.\n',
     );
     return 0;
   }
@@ -2900,9 +2976,27 @@ async function main(argv) {
   }
   if (argv[0] === 'run') {
     let configPath = null;
+    let reviewThreadsFlag = null;
     for (let i = 1; i < argv.length; i += 1) {
-      if (argv[i] === '--config') configPath = argv[(i += 1)] ?? null;
-      else {
+      if (argv[i] === '--config') {
+        const val = argv[(i += 1)];
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --config requires a value\n',
+          );
+          return 2;
+        }
+        configPath = val;
+      } else if (argv[i] === '--review-threads') {
+        const val = argv[(i += 1)];
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --review-threads requires a path\n',
+          );
+          return 2;
+        }
+        reviewThreadsFlag = val;
+      } else {
         process.stderr.write(
           `verify-pr vm-runner run: unknown option ${argv[i]}\n`,
         );
@@ -2921,6 +3015,8 @@ async function main(argv) {
       return 1;
     }
     const cfg = cfgRead.parsed;
+    const hostContext = readSingleLinkJsonFile(cfg.contextPath);
+    const contextSnapshot = hostContext.error ? null : hostContext.parsed;
     let plan;
     try {
       if (cfg.backend === 'firecracker') {
@@ -3034,6 +3130,13 @@ async function main(argv) {
     const result = await runHardwareRound({
       contextPath: cfg.contextPath,
       contextSha256: cfg.contextSha256,
+      // The requirement must have a producer: prepare writes the snapshot
+      // beside the host context, so default to that sibling rather than
+      // failing every `run --config` round on a flag nothing supplies.
+      reviewThreadsPath:
+        reviewThreadsFlag ??
+        cfg.reviewThreadsPath ??
+        defaultReviewThreadsPathForContext(cfg.contextPath, contextSnapshot),
       launcherDir: cfg.launcherDir,
       vaultDir: cfg.vaultDir,
       approvedRoots: Array.isArray(cfg.approvedRoots) ? cfg.approvedRoots : [],

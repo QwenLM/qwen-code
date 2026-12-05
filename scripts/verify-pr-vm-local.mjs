@@ -62,6 +62,7 @@ import {
 import {
   buildFirecrackerLaunchPlan,
   buildVfkitLaunchPlan,
+  defaultReviewThreadsPathForContext,
   runHardwareRound,
   selectBackend,
 } from './verify-pr-vm-runner.mjs';
@@ -1757,6 +1758,7 @@ export async function runLocalMicrovmRound({
   const roundResult = await runRound({
     contextPath: activeContextPath,
     contextSha256: activeContextSha256,
+    reviewThreadsPath: defaultReviewThreadsPathForContext(activeContextPath),
     launcherDir,
     vaultDir,
     approvedRoots: [realRunRoot, realJailBase],
@@ -1889,6 +1891,7 @@ export async function runLocalMicrovmRound({
     outputStatus: roundResult.outputStatus ?? null,
     teardownStatus: roundResult.teardownStatus ?? null,
     checkExitCode: roundResult.checkExitCode ?? null,
+    checkStdout: roundResult.checkStdout ?? '',
     sourceRootfsUnchanged: roundResult.sourceRootfsUnchanged ?? null,
     modelProxyStats: roundResult.modelProxyStats ?? null,
     depGatewayStats: roundResult.depGatewayStats ?? null,

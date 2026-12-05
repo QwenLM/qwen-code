@@ -33,6 +33,7 @@ import {
   REVIEW_STATE_QUERY,
   artifactDirName,
   classifyPrTrust,
+  detectFidelityTriggerPaths,
   detectCredentialSignals,
   detectIsolation,
   detectMandatoryEscalations,
@@ -357,11 +358,45 @@ function reviewPages() {
       },
     ],
   };
+  const reviews = {
+    totalCount: 4,
+    nodes: [
+      ...opinionated.nodes,
+      {
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:30:00Z',
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-3',
+        body: '[P1] data loss on resume',
+        author: { login: 'colleague' },
+        authorAssociation: 'MEMBER',
+        commit: { oid: OID('b') },
+      },
+      {
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:35:00Z',
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-4',
+        body: '   ',
+        author: { login: 'colleague' },
+        authorAssociation: 'MEMBER',
+        commit: { oid: OID('b') },
+      },
+      {
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:40:00Z',
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-5',
+        body: '[P0] outsider review body',
+        author: { login: 'outsider' },
+        authorAssociation: 'NONE',
+        commit: { oid: OID('b') },
+      },
+    ],
+  };
   const page = (nodes, hasNextPage) => ({
     data: {
       repository: {
         pullRequest: {
           latestOpinionatedReviews: opinionated,
+          reviews,
           comments,
           reviewThreads: {
             pageInfo: { hasNextPage, endCursor: hasNextPage ? 'c1' : 'c2' },
@@ -383,6 +418,26 @@ function reviewPages() {
       ],
       false,
     ),
+  ];
+}
+
+function cleanReviewPages() {
+  return [
+    {
+      data: {
+        repository: {
+          pullRequest: {
+            latestOpinionatedReviews: { nodes: [] },
+            reviews: { totalCount: 0, nodes: [] },
+            comments: { totalCount: 0, nodes: [] },
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    },
   ];
 }
 
@@ -1520,6 +1575,36 @@ describe('reviewState', () => {
         body: 'Blocking: the retry drops the cursor.',
       },
     ]);
+    expect(state.reviewCount).toBe(4);
+    expect(state.reviewBodies).toEqual([
+      {
+        author: 'maintainer',
+        association: 'COLLABORATOR',
+        state: 'CHANGES_REQUESTED',
+        submittedAt: '2026-11-01T01:00:00Z',
+        commit: OID('a'),
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-1',
+        body: 'Blocking: the retry drops the cursor.',
+      },
+      {
+        author: 'colleague',
+        association: 'MEMBER',
+        state: 'APPROVED',
+        submittedAt: '2026-11-01T02:00:00Z',
+        commit: OID('b'),
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-2',
+        body: 'LGTM',
+      },
+      {
+        author: 'colleague',
+        association: 'MEMBER',
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:30:00Z',
+        commit: OID('b'),
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-3',
+        body: '[P1] data loss on resume',
+      },
+    ]);
     // Only non-minimized OWNER/MEMBER/COLLABORATOR top-level comments survive,
     // while totalCount preserves whether `last: 100` truncated older comments.
     expect(state.issueCommentCount).toBe(105);
@@ -1540,7 +1625,7 @@ describe('reviewState', () => {
   // text only after running the new query against a real PR.
   it('sends the query that was checked against the live API', () => {
     expect(REVIEW_STATE_QUERY).toBe(
-      'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }',
+      'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviews(last: 100) { totalCount nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }',
     );
   });
 
@@ -1558,6 +1643,9 @@ describe('reviewState', () => {
       [{ data: { repository: { pullRequest: [] } } }],
       withPull({ reviewThreads: null }),
       withPull({ latestOpinionatedReviews: null }),
+      withPull({ reviews: null }),
+      withPull({ reviews: { totalCount: 1, nodes: [null] } }),
+      withPull({ reviews: { totalCount: 1, nodes: [[]] } }),
       withPull({ comments: null }),
       withPull({
         reviewThreads: {
@@ -1779,16 +1867,33 @@ describe.skipIf(process.platform === 'win32')(
       );
       writeFileSync(
         join(artifacts, 'report.md'),
-        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** ${declaration.mode === 'vm' ? 'attested VM, no host mounts or credentials' : 'host, maintainer-approved waiver'}.\n`,
+        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** ${declaration.mode === 'vm' ? 'attested VM, no host mounts or credentials' : 'host, maintainer-approved waiver'}.\n**Transform.** none.\n`,
       );
       writeFileSync(join(artifacts, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(artifacts, 'assertions.json'),
-        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+        JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
       );
       writeFileSync(join(artifacts, 'evidence', '01-ab-cells.png'), 'png');
       const contextPath =
         artifactArgs[artifactArgs.indexOf('--context-out') + 1];
+      const clonedReviewPath = join(
+        dirname(artifacts),
+        'verify-context',
+        'pr42-review-threads.json',
+      );
+      const hostReviewPath = join(dirname(contextPath), 'review-threads.json');
+      const reviewArgs = [];
+      if (existsSync(clonedReviewPath)) {
+        const reviewBytes = readFileSync(clonedReviewPath);
+        writeFileSync(hostReviewPath, reviewBytes);
+        reviewArgs.push(
+          '--review-threads',
+          hostReviewPath,
+          '--review-threads-sha256',
+          createHash('sha256').update(reviewBytes).digest('hex'),
+        );
+      }
       const runCheck = (args) =>
         spawnSync(process.execPath, [CHECK_SCRIPT, ...args, artifacts], {
           env: { ...gitEnv, QWEN_VERIFY_CONTEXT: '' },
@@ -1799,6 +1904,7 @@ describe.skipIf(process.platform === 'win32')(
         contextPath,
         '--context-sha256',
         createHash('sha256').update(readFileSync(contextPath)).digest('hex'),
+        ...reviewArgs,
       ]);
       const noContext = runCheck([]);
       const noDigest = runCheck(['--context', contextPath]);
@@ -1910,7 +2016,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: 'maintainer' },
           isCrossRepository: true,
         },
-        reviewPages(),
+        cleanReviewPages(),
         trust
           ? {
               user: { login: 'maintainer' },
@@ -1958,14 +2064,25 @@ describe.skipIf(process.platform === 'win32')(
       const declaration = JSON.parse(before[2].toString('utf8'));
       writeFileSync(
         join(artifacts, 'report.md'),
-        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n`,
+        `merge-ready · 1 passed · 0 failed · 1 total · ${head}\n\n## Methodology\n\n**Boundary.** host, maintainer-approved waiver.\n**Transform.** none.\n`,
       );
       writeFileSync(join(artifacts, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(artifacts, 'assertions.json'),
-        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+        JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
       );
       writeFileSync(join(artifacts, 'evidence', '01-ab-cells.png'), 'png');
+      const clonedReviewPath = join(
+        dirname(artifacts),
+        'verify-context',
+        'pr42-review-threads.json',
+      );
+      const hostReviewPath = join(dirname(contextPath), 'review-threads.json');
+      const reviewBytes = readFileSync(clonedReviewPath);
+      writeFileSync(hostReviewPath, reviewBytes);
+      const reviewSha256 = createHash('sha256')
+        .update(reviewBytes)
+        .digest('hex');
       const originalCheck = () =>
         spawnSync(
           process.execPath,
@@ -1975,6 +2092,10 @@ describe.skipIf(process.platform === 'win32')(
             contextPath,
             '--context-sha256',
             contextSha256,
+            '--review-threads',
+            hostReviewPath,
+            '--review-threads-sha256',
+            reviewSha256,
             artifacts,
           ],
           { env: { ...gitEnv, QWEN_VERIFY_CONTEXT: '' }, encoding: 'utf8' },
@@ -2042,6 +2163,10 @@ describe.skipIf(process.platform === 'win32')(
           contextPath,
           '--context-sha256',
           newDigest,
+          '--review-threads',
+          hostReviewPath,
+          '--review-threads-sha256',
+          reviewSha256,
           artifacts,
         ],
         { env: { ...gitEnv, QWEN_VERIFY_CONTEXT: '' }, encoding: 'utf8' },
@@ -2292,7 +2417,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: fixture.author },
           isCrossRepository: fixture.cross,
         };
-        const env = installFakeGh(snapshot, reviewPages(), {
+        const env = installFakeGh(snapshot, cleanReviewPages(), {
           user: { login: 'maintainer' },
           permissions: { maintainer: { permission: 'maintain' } },
         });
@@ -2351,7 +2476,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: 'maintainer' },
           isCrossRepository: true,
         },
-        reviewPages(),
+        cleanReviewPages(),
         {
           user: { login: 'maintainer' },
           permissions: { maintainer: { permission: 'maintain' } },
@@ -2471,7 +2596,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: 'someone-else' },
           isCrossRepository: true,
         },
-        reviewPages(),
+        cleanReviewPages(),
         {
           user: { login: 'maintainer' },
           permissions: { maintainer: { permission: 'admin' } },
@@ -2535,15 +2660,20 @@ describe.skipIf(process.platform === 'win32')(
         head,
       });
       const body = marker({ mode: 'vm', head, registrationNonce });
-      const env = installFakeGh(snapshotFor({ base, head }), reviewPages(), {
-        comment: {
-          id: 900001,
-          issue_url: 'https://api.github.com/repos/QwenLM/qwen-code/issues/42',
-          body,
-          user: { login: 'approver' },
+      const env = installFakeGh(
+        snapshotFor({ base, head }),
+        cleanReviewPages(),
+        {
+          comment: {
+            id: 900001,
+            issue_url:
+              'https://api.github.com/repos/QwenLM/qwen-code/issues/42',
+            body,
+            user: { login: 'approver' },
+          },
+          permissions: { approver: { permission: 'admin' } },
         },
-        permissions: { approver: { permission: 'admin' } },
-      });
+      );
       const result = runPrepare(dir, artifactArgs, env);
       expect(result.status).toBe(0);
       const declaration = JSON.parse(
@@ -3682,7 +3812,7 @@ describe.skipIf(process.platform === 'win32')(
             author: { login: 'maintainer' },
             isCrossRepository: true,
           },
-          reviewPages(),
+          cleanReviewPages(),
           trust
             ? {
                 user: { login: 'maintainer' },
@@ -3961,7 +4091,14 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     // from HEAD, so the full coordinates are the contract.
     expect(
       JSON.parse(readFileSync(join(artifacts, 'context.json'), 'utf8')),
-    ).toEqual({ repo: REPO, pr: 42, baseRefOid: base, headRefOid: head });
+    ).toMatchObject({
+      repo: REPO,
+      pr: 42,
+      baseRefOid: base,
+      headRefOid: head,
+      reviewSha256: null,
+      trustClassification: expect.objectContaining({ headRefOid: head }),
+    });
   });
 
   // A PR-committed symlink at the snapshot path would redirect the host-side
@@ -4108,6 +4245,20 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     expect(targetBytes).toBe('ORIGINAL-HOST-FILE');
   });
 
+  it('rejects a context-out path that collides with the review snapshot', () => {
+    const { dir, base, head } = makeRepo();
+    const env = installFakeGh(snapshotFor({ base, head }), reviewPages());
+    const outCtx = join(makeTmpDir(), 'pr42-review-threads.json');
+    const result = runPrepare(
+      dir,
+      ['42', '--repo', REPO, '--context-out', outCtx],
+      env,
+    );
+    expect(result.status).toBe(3);
+    expect(result.stderr).toMatch(/companion review-snapshot filename/);
+    expect(existsSync(outCtx)).toBe(false);
+  });
+
   // The CI lane writes the same review state beside its metadata, and a round
   // reads a missing file as "unknown": a failed fetch must leave none, not
   // even the one an earlier prepare wrote.
@@ -4115,20 +4266,50 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     const { dir, base, head } = makeRepo();
     const pages = reviewPages();
     const env = installFakeGh(snapshotFor({ base, head }), pages);
-    const result = runPrepare(dir, ['42', '--repo', REPO], env);
+    const outCtx = join(makeTmpDir(), 'pr42.json');
+    const result = runPrepare(
+      dir,
+      ['42', '--repo', REPO, '--context-out', outCtx],
+      env,
+    );
     expect(result.status).toBe(0);
+    expect(
+      readFileSync(join(outCtx, '..', 'pr42-review-threads.json'), 'utf8'),
+    ).toBe(`${JSON.stringify(reviewState(pages), null, 2)}\n`);
+    const preparedContext = JSON.parse(readFileSync(outCtx, 'utf8'));
+    expect(existsSync(join(outCtx, '..', 'context.json'))).toBe(false);
+    const artifacts = result.stdout.match(/artifacts {2}(\S+)/)?.[1];
+    const roundContext = JSON.parse(
+      readFileSync(join(artifacts, 'context.json'), 'utf8'),
+    );
+    expect(roundContext.reviewSha256).toBe(preparedContext.reviewSha256);
+    expect(roundContext.trustClassification).toEqual(
+      preparedContext.trustClassification,
+    );
     const reviewPath = join(
       realpathSync(dir),
       'tmp',
       'verify-context',
       'pr42-review-threads.json',
     );
-    expect(JSON.parse(readFileSync(reviewPath, 'utf8'))).toEqual(
-      reviewState(pages),
-    );
+    const reviewRaw = readFileSync(reviewPath, 'utf8');
+    expect(JSON.parse(reviewRaw)).toEqual(reviewState(pages));
+    const expectedReviewSha = createHash('sha256')
+      .update(reviewRaw, 'utf8')
+      .digest('hex');
     expect(result.stdout).toContain(
       `review     ${reviewPath} (2 of 3 threads unresolved, 1 change requests)`,
     );
+    expect(result.stdout).toContain(`  review-sha256  ${expectedReviewSha}`);
+    const contextSnapshotPath = join(
+      realpathSync(dir),
+      'tmp',
+      'verify-context',
+      'pr42.json',
+    );
+    expect(
+      JSON.parse(readFileSync(contextSnapshotPath, 'utf8')).reviewSha256,
+    ).toBe(expectedReviewSha);
     const args = ghApiArgs(env)
       .trim()
       .split('\n')
@@ -4177,6 +4358,10 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
       writeFileSync(env.FAKE_GH_REVIEW, answer);
       const odd = runPrepare(dir, ['42', '--repo', REPO], env);
       expect(odd.status).toBe(0);
+      expect(odd.stdout).not.toContain('review-sha256');
+      expect(
+        JSON.parse(readFileSync(contextSnapshotPath, 'utf8')).reviewSha256,
+      ).toBeNull();
       expect(existsSync(reviewPath)).toBe(false);
       expect(odd.stdout).toContain(
         `review     not written — ${reason}; the round lists review findings as not covered`,
@@ -4203,7 +4388,7 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     writeFileSync(join(artifacts, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(artifacts, 'assertions.json'),
-      JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+      JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
     );
     writeFileSync(
       join(artifacts, 'boundary.json'),
@@ -4222,7 +4407,10 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     );
     writeFileSync(join(artifacts, 'harness.log'), 'container-nonce: nonce\n');
     const writeReport = (oid) =>
-      writeFileSync(join(artifacts, 'report.md'), `merge-ready · ${oid}\n`);
+      writeFileSync(
+        join(artifacts, 'report.md'),
+        `merge-ready · ${oid}\n\n## Methodology\n\n**Boundary.** test boundary.\n**Transform.** none.\n`,
+      );
     const check = () =>
       spawnSync(
         process.execPath,
@@ -4401,6 +4589,41 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     );
     // The plaintext never rides the record: a host battery cannot copy it out.
     expect(JSON.stringify(record)).not.toContain(plaintext);
+    if (typeof process.getuid === 'function') {
+      expect(record.uid).toBe(process.getuid());
+    }
+  });
+
+  it('records explicit container uid (including uid=0 root vs non-root uid) in boundary-gate.json', () => {
+    const rootArt = makeTmpDir();
+    const rootHome = makeTmpDir();
+    expect(
+      requireBoundary(rootArt, {
+        env: { QWEN_VERIFY_CREDENTIAL_FREE: '1' },
+        exists: (p) => p === '/.dockerenv',
+        home: rootHome,
+        uid: 0,
+      }),
+    ).toBe(0);
+    const rootRecord = JSON.parse(
+      readFileSync(join(rootArt, 'boundary-gate.json'), 'utf8'),
+    );
+    expect(rootRecord.uid).toBe(0);
+
+    const userArt = makeTmpDir();
+    const userHome = makeTmpDir();
+    expect(
+      requireBoundary(userArt, {
+        env: { QWEN_VERIFY_CREDENTIAL_FREE: '1' },
+        exists: (p) => p === '/.dockerenv',
+        home: userHome,
+        uid: 1000,
+      }),
+    ).toBe(0);
+    const userRecord = JSON.parse(
+      readFileSync(join(userArt, 'boundary-gate.json'), 'utf8'),
+    );
+    expect(userRecord.uid).toBe(1000);
   });
 
   // R1-4: an unwritable/absent $HOME must fail the gate before the pass line,
@@ -5061,7 +5284,14 @@ exec ${JSON.stringify(realGit)} "$@"
     const artifacts = result.stdout.match(/artifacts {2}(\S+)/)?.[1];
     expect(
       JSON.parse(readFileSync(join(artifacts, 'context.json'), 'utf8')),
-    ).toEqual({ repo: REPO, pr: 42, baseRefOid: base, headRefOid: head });
+    ).toMatchObject({
+      repo: REPO,
+      pr: 42,
+      baseRefOid: base,
+      headRefOid: head,
+      reviewSha256: null,
+      trustClassification: expect.objectContaining({ headRefOid: head }),
+    });
   });
 
   it('refuses to run without a repository', () => {
@@ -5893,6 +6123,69 @@ describe('trust classification and mandatory escalation (§4)', () => {
       const artMatch = res.stdout.match(/^\s+artifacts\s+(.+)$/m);
       expect(artMatch).not.toBeNull();
       expect(existsSync(join(artMatch[1].trim(), 'boundary.json'))).toBe(false);
+    });
+
+    it('detectFidelityTriggerPaths detects production extract-repack/tar/image paths without diff keywords and records them in host context.json', () => {
+      expect(
+        detectFidelityTriggerPaths([
+          'scripts/tar-repacker.mjs',
+          'scripts/vm-rootfs.mjs',
+          'tools/build-image.sh',
+          'scripts/build-vm.sh',
+          'docs/design/verify-pr.md',
+          'scripts/tests/vm.test.js',
+          'scripts/verify-pr-check.mjs',
+        ]),
+      ).toEqual([
+        'scripts/build-vm.sh',
+        'scripts/tar-repacker.mjs',
+        'scripts/vm-rootfs.mjs',
+        'tools/build-image.sh',
+      ]);
+
+      // End-to-end prepare writes fidelityTriggerPaths into the digest-bound
+      // host snapshot even when `.gitattributes` marks the file `-diff`.
+      const { dir, base } = makeRepo();
+      writeFileSync(join(dir, '.gitattributes'), '*.mjs -diff\n');
+      writeFileSync(
+        join(dir, 'tar-repacker.mjs'),
+        'export const mode = "tar";\n',
+      );
+      execFileSync(
+        'git',
+        ['-C', dir, 'add', '.gitattributes', 'tar-repacker.mjs'],
+        { env: gitEnv },
+      );
+      execFileSync(
+        'git',
+        [
+          '-C',
+          dir,
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e.com',
+          'commit',
+          '-m',
+          'add tar repacker with -diff attribute',
+        ],
+        { env: gitEnv },
+      );
+      const newHead = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+        env: gitEnv,
+      }).trim();
+      const fakeGhEnv = installFakeGh(snapshotFor({ base, head: newHead }));
+      const outDir = makeTmpDir();
+      const contextOut = join(outDir, 'host-repack.json');
+      const res = runPrepare(
+        dir,
+        ['42', '--repo', REPO, '--context-out', contextOut],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      const written = JSON.parse(readFileSync(contextOut, 'utf8'));
+      expect(written.fidelityTriggerPaths).toEqual(['tar-repacker.mjs']);
     });
   });
 });
