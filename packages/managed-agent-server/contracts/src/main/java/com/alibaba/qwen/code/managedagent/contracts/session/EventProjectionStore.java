@@ -29,6 +29,9 @@ public interface EventProjectionStore {
     public List<EventRecord> findEvents(String tenantId, String sessionId,
             long afterSequence, int limit);
 
+    /** Creation time of the original idempotent event, or null if absent. */
+    Long findSourceEventTime(String tenantId, String sessionId, String sourceKey);
+
     /**
      * The public event tail of each Session's stream, across tenants; a
      * Session without a stream row is absent from the result.

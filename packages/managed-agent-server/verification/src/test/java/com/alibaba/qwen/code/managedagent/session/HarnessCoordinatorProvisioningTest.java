@@ -69,6 +69,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -359,24 +360,132 @@ class HarnessCoordinatorProvisioningTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void aLoadRefusalAfterPreparationStillMeetsTheOriginalBudget(boolean legacy) throws Exception {
+    @ValueSource(strings = {"workspace_unavailable", "workspace_runtime_unavailable", "managed_session_open_failed"})
+    void expiredOriginalReadyWindowPreservesTheLoadRefusalCode(String code) throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
             fixture.warming.complete(null);
-            fixture.refusal = legacy
-                    ? new HarnessHttpFailure("Workspace unavailable", null, 409, "{}", Map.of("code", "workspace_unavailable"))
-                    : new HarnessSessionRefusedFailure("Workspace unavailable", null, 503, "workspace_runtime_unavailable");
+            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
+                    .thenReturn(System.currentTimeMillis() - 60_000);
+            fixture.refusal = readinessRefusal(code);
             for (int attempt = 0; attempt < 3; attempt++) {
                 fixture.start();
                 fixture.join();
             }
 
-            assertThat(fixture.failureCode).isEqualTo(legacy ? "workspace_unavailable" : "workspace_runtime_unavailable");
+            assertThat(fixture.failureCode).isEqualTo(code);
             assertThat(fixture.current.retryCount()).isEqualTo(2);
             assertThat(fixture.current.budgetExemptFailures()).isZero();
             verify(fixture.store, times(2)).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), anyLong(), eq(false));
             verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+        }
+    }
+
+    private static RuntimeException readinessRefusal(String code) {
+        return "workspace_unavailable".equals(code)
+                ? new HarnessHttpFailure("Unavailable", null, 409, "{}", Map.of("code", code))
+                : new HarnessSessionRefusedFailure("Unavailable", null, 503, code,
+                        "managed_session_open_failed".equals(code) ? "tenant_guard_contended" : null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"workspace_unavailable", "workspace_runtime_unavailable", "managed_session_open_failed"})
+    void preparedLoadCanRecoverAfterFiveChargedRetries(String code) throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false, Duration.ofMillis(1), 5)) {
+            fixture.warming.complete(null);
+            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
+                    .thenReturn(System.currentTimeMillis());
+            AtomicInteger loads = new AtomicInteger();
+            when(fixture.harness.createOrLoad("tenant", "session", false)).thenAnswer(call -> {
+                if (loads.incrementAndGet() <= 6) {
+                    throw readinessRefusal(code);
+                }
+                return fixture.load();
+            });
+            for (int drive = 0; drive <= 5; drive++) {
+                fixture.start();
+                fixture.join();
+            }
+            assertThat(fixture.failureCode).isNull();
+            assertThat(loads.get()).isEqualTo(7);
+            verify(fixture.store, times(5)).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), anyLong(), eq(false));
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString());
+        }
+    }
+
+    @Test
+    void unclassifiedOpenFailureStillStopsAtTheOrdinaryBudget() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(2, false, "RUNNING", null);
+            fixture.warming.complete(null);
+            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
+                    .thenReturn(System.currentTimeMillis());
+            fixture.refusal = new HarnessSessionRefusedFailure("Writer fenced", null, 503, "managed_session_open_failed");
+            fixture.start();
+            fixture.join();
+            verify(fixture.harness).createOrLoad("tenant", "session", false);
+            assertThat(fixture.failureCode).isEqualTo("managed_session_open_failed");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void preparedLoadWaitStopsOnCancellationOrLeaseLoss(boolean cancel) throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(2, false, "RUNNING", null);
+            fixture.warming.complete(null);
+            fixture.refusal = readinessRefusal("managed_session_open_failed");
+            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn")).thenAnswer(call -> {
+                if (cancel) {
+                    fixture.current = turn(2, false, "CANCELLING", null);
+                } else {
+                    fixture.currentOwner = "replacement";
+                }
+                return System.currentTimeMillis();
+            });
+            fixture.start();
+            fixture.join();
+            verify(fixture.harness).createOrLoad("tenant", "session", false);
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            verify(fixture.store, times(cancel ? 1 : 0)).cancelBeforeAdmission(eq("tenant"), eq("session"),
+                    eq("turn"), anyString());
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
+    void repeatedContentionExhaustsOneReadyWindowWithTheOriginalCode() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofMillis(300), false, Duration.ofMillis(2))) {
+            fixture.current = turn(2, false, "RUNNING", null);
+            fixture.warming.complete(null);
+            fixture.refusal = readinessRefusal("managed_session_open_failed");
+            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
+                    .thenAnswer(call -> System.currentTimeMillis());
+            fixture.start();
+            fixture.join();
+            verify(fixture.store).findSourceEventTime("tenant", "session", "runtime:ready:turn");
+            verify(fixture.harness, atLeast(2)).createOrLoad("tenant", "session", false);
+            verify(fixture.store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
+                    anyString(), anyLong(), anyBoolean());
+            assertThat(fixture.failureCode).isEqualTo("managed_session_open_failed");
+        }
+    }
+
+    @Test
+    void readinessRefusalOnSubmittedTurnUsesPostAdmissionRetries() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.current = turn(2, true, "RUNNING", "epoch");
+            fixture.session = workspaceSession("boot");
+            fixture.refusal = readinessRefusal("managed_session_open_failed");
+            fixture.start();
+            fixture.join();
+            verify(fixture.harness).recoverManagedRuntime("tenant", "session", false);
+            verify(fixture.store, never()).findSourceEventTime(anyString(), anyString(), anyString());
+            verify(fixture.store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), anyLong(), eq(false));
+            verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+            assertThat(fixture.failureCode).isNull();
         }
     }
 
@@ -983,6 +1092,10 @@ class HarnessCoordinatorProvisioningTest {
         }
 
         private Fixture(Duration timeout, boolean shortLease, Duration retryDelay) {
+            this(timeout, shortLease, retryDelay, 2);
+        }
+
+        private Fixture(Duration timeout, boolean shortLease, Duration retryDelay, int maxPreAdmissionRetries) {
             ExecutorService executor = mock(ExecutorService.class);
             doAnswer(invocation -> {
                 FutureTask<Void> task = new FutureTask<>((Runnable) invocation.getArgument(0), null);
@@ -1039,7 +1152,7 @@ class HarnessCoordinatorProvisioningTest {
             when(harness.stream("tenant", "session", 0, "epoch")).thenAnswer(invocation -> terminalStream());
             ManagedAgentProperties properties = new ManagedAgentProperties();
             properties.getHarness().setLoadTimeout(timeout);
-            properties.getDispatch().setMaxPreAdmissionRetries(2);
+            properties.getDispatch().setMaxPreAdmissionRetries(maxPreAdmissionRetries);
             properties.getDispatch().setRetryInitialDelay(retryDelay);
             if (shortLease) {
                 properties.getDispatch().setLeaseDuration(Duration.ofMillis(100));

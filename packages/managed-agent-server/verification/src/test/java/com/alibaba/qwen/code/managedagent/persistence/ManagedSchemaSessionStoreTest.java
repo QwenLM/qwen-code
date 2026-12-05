@@ -80,6 +80,20 @@ public class ManagedSchemaSessionStoreTest {
     }
 
     @Test
+    void repeatedPreparationKeepsTheFirstReadyTimeForTheTurn() {
+        String source = "runtime:ready:turn";
+        assertThat(store.findSourceEventTime(tenant, session, source)).isNull();
+        long firstReady = clock.millis();
+        Runnable ready = () -> tx.executeWithoutResult(status -> store.appendPublicEventIfAbsent(
+                tenant, session, "turn", "environment.ready", Map.of(), false, source));
+        ready.run();
+        clock.advance(Duration.ofMinutes(10));
+        ready.run();
+        assertThat(store.findSourceEventTime(tenant, session, source)).isEqualTo(firstReady);
+        assertThat(store.findSourceEventTime(tenant, session, "runtime:ready:other")).isNull();
+    }
+
+    @Test
     void executionFactsReadNullableUnsignedWorkspaceGenerations() {
         assertThat(store.sessionsWithExecutionRegistryFacts(tenant, List.of(session))).isEmpty();
         jdbc.update(
