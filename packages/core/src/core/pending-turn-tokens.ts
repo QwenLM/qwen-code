@@ -1,0 +1,95 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Content, Part } from '@google/genai';
+import type { Config } from '../config/config.js';
+import {
+  AUTO_MEMORY_SNAPSHOT_METADATA,
+  getAutoMemorySnapshot,
+  withoutAutoMemorySnapshots,
+} from '../memory/request-context.js';
+import {
+  appendPermissionContext,
+  getPermissionContextSnapshot,
+} from './permission-context.js';
+import type { ChatCompressionInfo } from './turn.js';
+
+/**
+ * Counts for a compression record whose snapshot appends the pending message
+ * to the compacted history. Resume replays that snapshot and seeds its count
+ * from the record, so the record counts the message; the live counts leave
+ * it out because the next send adds it (#15486).
+ */
+export function withPendingMessageCounted(
+  info: ChatCompressionInfo,
+  pendingMessageTokens: number,
+): ChatCompressionInfo {
+  return {
+    ...info,
+    originalTokenCount: info.originalTokenCount + pendingMessageTokens,
+    newTokenCount: info.newTokenCount + pendingMessageTokens,
+  };
+}
+
+/**
+ * The pending turn as a request sent on top of `history` carries it: with
+ * the memory snapshot `LlmChat.getRequestHistoryForRoute` attaches when
+ * `history` does not hold the current catalog, with the permission snapshot
+ * it attaches when `history` does not hold the current approval mode, and
+ * without replayed memory snapshots when there is no catalog, since the
+ * request strips them. Estimates of what a send adds read this so they
+ * match the request (#15486).
+ */
+export function pendingContentAsSent(
+  pending: Content,
+  history: Content[],
+  config: Pick<Config, 'getAutoMemoryContext' | 'getApprovalMode'>,
+  permissionContextEnabled: boolean,
+): Content {
+  const catalog = config.getAutoMemoryContext?.() ?? '';
+  const snapshot = getAutoMemorySnapshot([...history, pending], catalog);
+  const withSnapshot = snapshot
+    ? { ...pending, parts: [...(pending.parts ?? []), snapshot] }
+    : pending;
+  const permissionSnapshot = permissionContextEnabled
+    ? getPermissionContextSnapshot(
+        [...history, pending],
+        config.getApprovalMode(),
+      )
+    : undefined;
+  const preview = [withSnapshot];
+  if (permissionSnapshot) {
+    appendPermissionContext(preview, permissionSnapshot);
+  }
+  const withContext = preview[0];
+  if (catalog) return withContext;
+  return (
+    withoutAutoMemorySnapshots([withContext])[0] ?? {
+      ...withContext,
+      parts: [],
+    }
+  );
+}
+
+/**
+ * The parts of `history` in `unaccountedParts` that the request carries: a
+ * memory snapshot is stripped from it while the memory catalog is hidden.
+ */
+export function unaccountedPartsSent(
+  history: Content[],
+  unaccountedParts: WeakSet<Part>,
+  config: Pick<Config, 'getAutoMemoryContext'>,
+): Part[] {
+  const catalogVisible = Boolean(config.getAutoMemoryContext?.());
+  return history.flatMap((entry) =>
+    (entry.parts ?? []).filter(
+      (part) =>
+        unaccountedParts.has(part) &&
+        (catalogVisible ||
+          part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true),
+    ),
+  );
+}

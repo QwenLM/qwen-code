@@ -4393,7 +4393,7 @@ describe('runNonInteractive', () => {
       markApiHistoryPrompt(content, 'client-A');
       const historyOwner = {
         history: [content],
-        unaccountedContextSnapshots: new WeakSet<Part>(),
+        unaccountedParts: new WeakSet<Part>(),
       } as unknown as LlmChat;
       mockLlmClient.getChat = vi.fn(() => ({
         getDebugResponses: mockGetDebugResponses,

@@ -47,6 +47,12 @@ import {
 import { beginRetryWait } from '../utils/retry-wait.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
+  pendingContentAsSent,
+  unaccountedPartsSent,
+  withPendingMessageCounted,
+} from './pending-turn-tokens.js';
+import type { TryCompressOptions } from './try-compress-options.js';
+import {
   appendPermissionContext,
   findLatestPermissionContext,
   getPermissionContextSnapshot,
@@ -142,7 +148,6 @@ import {
   ChatCompressionService,
   computeThresholds,
   MAX_CONSECUTIVE_FAILURES,
-  type CompactTrigger,
 } from '../services/chatCompressionService.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
@@ -863,83 +868,6 @@ export const userContentPushSnapshotKey = Symbol(
   'LlmChat.userContentPushSnapshot',
 );
 
-interface TryCompressOptions {
-  /**
-   * Explicit original token count for this attempt, with its provenance.
-   * Only a provider-reported count (e.g. `actualTokens` parsed from a
-   * context-overflow error) may claim `isEstimated: false`; limit/config/
-   * default fallbacks must carry `isEstimated: true` so UIs mark them
-   * instead of presenting them as API-reported counts.
-   */
-  originalTokenCountOverride?: {
-    count: number;
-    isEstimated: boolean;
-  };
-  trigger?: CompactTrigger;
-  /**
-   * Pending user message about to be sent. Threaded through to the
-   * compression service's cheap-gate so it can see the real prompt size
-   * even when `lastPromptTokenCount === 0` (first send after inherited
-   * history). See `estimatePromptTokens` for the fallback math.
-   */
-  pendingUserMessage?: Content;
-  /**
-   * Pre-computed all-inclusive effective prompt count from the caller. When
-   * set, the cheap-gate uses this instead of recomputing — avoids a second
-   * `getHistory(true)` clone per send and prevents provider-reported overflow
-   * counts from double-counting the previous model output.
-   */
-  precomputedEffectiveTokens?: number;
-  /**
-   * Context ceiling the server itself reported when it rejected the request
-   * with a context-overflow error (#13432). Forwarded to the compression
-   * service so reactive sizing runs against that ceiling instead of the
-   * window inferred from the model id, which the error just contradicted.
-   * Deliberately not read back through `getObservedServerInputLimit`: that
-   * map is informational and is only recorded on the omni-media degrade path,
-   * so a plain text session never populates it.
-   */
-  observedServerCeiling?: number;
-  /**
-   * Whether `observedServerCeiling` bounds the window (`'total'`) or only the
-   * prompt/input allowance (`'input'`), from the wording that reported it.
-   * Forwarded so the service can refuse to size an output budget against a
-   * bound the server never stated on the window (#13876).
-   */
-  observedServerCeilingKind?: 'input' | 'total';
-  /** Per-request overrides needed to preserve the main request cache prefix. */
-  requestGenerationConfig?: GenerateContentConfig;
-  /**
-   * Route the enclosing send targets. The entry adoption compares against
-   * this instead of the active route, so an in-send compression never
-   * re-adopts counts the active route retained while the request targets
-   * another one (#9506). Omitted by between-sends callers (manual
-   * `/compress`), which compress the active route's state. Forwarded to the
-   * compression service with `observedServerCeiling` so the ceiling only
-   * bounds a side-query that resolves to the route that reported it (#13876).
-   */
-  requestRouteKey?: string;
-  /**
-   * Delay writing the compression checkpoint until the caller has run any
-   * post-compression guards that may roll the in-memory chat state back.
-   */
-  deferChatCompressionRecord?: boolean;
-  /**
-   * Forwarded to the compression side-query system prompt. Sourced from
-   * `/compress <text>` invocation arg; appended after the base prompt as
-   * an `Additional Instructions:` block so the summary model can focus
-   * on the user's stated concern.
-   */
-  customInstructions?: string;
-  /**
-   * Set when this compression is triggered by an HTTP 413 request-body
-   * overflow instead of a token-count overflow (#10380). The compaction
-   * side-query then slims oversized tool-result text so it can itself fit
-   * under the same gateway body limit.
-   */
-  requestPayloadTooLarge?: boolean;
-}
-
 // Model-output validation errors (protocol tag leaks, malformed tool calls)
 // and transient stream anomalies (empty streams, no usable text, missing
 // finish reason) use an independent retry budget so they do not consume each
@@ -995,9 +923,12 @@ function getToolArgumentStallRetryError(error: unknown) {
  * provider usage arrives. Counts derived from an API baseline may already
  * preserve some non-visible overhead; double-counting it is accepted because
  * the error direction is safe and provider usage self-corrects it. An
- * under-counted prompt is the one way `prompt + max_tokens` can overflow the
- * window (issue #5950). Sized to the documented worst case; costs nothing on
- * large windows (the output ceiling binds long before the pad matters).
+ * under-counted prompt is one way `prompt + max_tokens` can overflow the
+ * window (issue #5950). The other is the output floor, which a count-based
+ * estimate caps without this pad (#15486), by at most
+ * MIN_CLAMPED_OUTPUT_TOKENS. Sized to the documented worst case; costs
+ * nothing on large windows (the output ceiling binds long before the pad
+ * matters).
  */
 const ESTIMATE_CLAMP_OVERHEAD_PAD = 20_000;
 
@@ -2561,7 +2492,11 @@ export class LlmChat {
    * still make compaction decisions based on their *own* context size.
    */
   private memorySnapshotsVisible: boolean | undefined;
-  private unaccountedContextSnapshots = new WeakSet<Part>();
+  // History parts the prompt count does not cover yet: context snapshots sent
+  // since the last usage report, and the message a compaction send carried,
+  // since that compaction's count leaves it out (#15486). A reply without
+  // usage adds them to the count.
+  private unaccountedParts = new WeakSet<Part>();
   private permissionContextEnabled = false;
   private lastPromptTokenCount = 0;
   private lastPromptTokenCountIsEstimated = false;
@@ -3116,6 +3051,23 @@ export class LlmChat {
     return requestHistory;
   }
 
+  private pendingContentAsSent(pending: Content, history: Content[]): Content {
+    return pendingContentAsSent(
+      pending,
+      history,
+      this.config,
+      this.permissionContextEnabled,
+    );
+  }
+
+  private unaccountedPartsSent(): Part[] {
+    return unaccountedPartsSent(
+      this.history,
+      this.unaccountedParts,
+      this.config,
+    );
+  }
+
   private getRequestHistoryForRoute(
     currentUserContent: Content | undefined,
     supportedModalities: InputModalities,
@@ -3151,12 +3103,12 @@ export class LlmChat {
       this.chatRecordingService?.recordPermissionContextSnapshot(
         permissionSnapshot,
       );
-      this.unaccountedContextSnapshots.add(permissionSnapshot);
+      this.unaccountedParts.add(permissionSnapshot);
     }
     if (snapshot && retainMemorySnapshot) {
       this.history = history;
       this.chatRecordingService?.recordMemoryCatalogSnapshot(snapshot);
-      this.unaccountedContextSnapshots.add(snapshot);
+      this.unaccountedParts.add(snapshot);
     }
     // Recovery controls are removed after continuation and cannot own a durable snapshot.
     const withCatalog =
@@ -3183,7 +3135,7 @@ export class LlmChat {
    */
   setLastPromptTokenCount(count: number, isEstimated = false): void {
     this.toolBudgetUsageAnchor = undefined;
-    this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.unaccountedParts = new WeakSet<Part>();
     this.memorySnapshotsVisible = Boolean(this.config.getAutoMemoryContext?.());
     this.lastPromptTokenCount = count;
     this.lastPromptTokenCountIsEstimated = isEstimated;
@@ -3221,7 +3173,7 @@ export class LlmChat {
     isEstimated = false,
   ): void {
     this.toolBudgetUsageAnchor = undefined;
-    this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.unaccountedParts = new WeakSet<Part>();
     // Usage saved with legacy memory on already counts visible snapshots. The
     // rare suppressed-at-save resume relies on the pad and reactive recovery.
     this.memorySnapshotsVisible = Boolean(this.config.getAutoMemoryContext?.());
@@ -3282,18 +3234,39 @@ export class LlmChat {
         ? originalTokenCountOverride.isEstimated
         : options?.precomputedEffectiveTokens !== undefined ||
           this.promptCountIsEstimateDerived();
+    // The service reads `originalTokenCount` as the prompt before the pending
+    // message (its gate adds that message itself) and keeps the message out
+    // of `newTokenCount` only on that reading. A precomputed effective count
+    // folds the pending turn in, so take it back out: otherwise the
+    // compacted count carries the turn and every later estimate adds it a
+    // second time (#15486). The send path passes that baseline itself; a
+    // caller passing only the effective count gets the turn subtracted as the
+    // request carries it, memory snapshot included.
+    const imageTokenEstimate = resolveSlimmingConfig(
+      this.config.getChatCompression(),
+    ).imageTokenEstimate;
+    const pendingTurnTokens = (history: Content[]): number =>
+      options?.pendingUserMessage
+        ? estimateContentTokens(
+            [this.pendingContentAsSent(options.pendingUserMessage, history)],
+            imageTokenEstimate,
+          )
+        : 0;
     const originalTokenCount =
       originalTokenCountOverride !== undefined
         ? originalTokenCountOverride.count
         : originalTokenCountIsEstimated
-          ? (options?.precomputedEffectiveTokens ??
-            estimateContentTokens(
-              options?.pendingUserMessage
-                ? [...this.getHistoryShallow(true), options.pendingUserMessage]
-                : this.getHistoryShallow(true),
-              resolveSlimmingConfig(this.config.getChatCompression())
-                .imageTokenEstimate,
-            ))
+          ? options?.precomputedEffectiveTokens !== undefined
+            ? (options.precomputedBaselineTokens ??
+              Math.max(
+                0,
+                options.precomputedEffectiveTokens -
+                  pendingTurnTokens(this.history),
+              ))
+            : estimateContentTokens(
+                this.getHistoryShallow(true),
+                imageTokenEstimate,
+              )
           : this.lastPromptTokenCount;
     debugLogger.debug(
       `[compaction] token-count provenance: prompt_id=${promptId}, ` +
@@ -3350,8 +3323,13 @@ export class LlmChat {
       if (!options?.deferChatCompressionRecord) {
         // Resume replaces history with this snapshot, so include the pending
         // question and do not share the live array mutated later in the turn.
+        // Its count adds the turn as the send after compaction carries it:
+        // the compacted history holds no memory snapshot, so the send may
+        // attach one, and a replayed snapshot the request strips adds nothing.
         await this.recordCompression({
-          info,
+          info: options?.pendingUserMessage
+            ? withPendingMessageCounted(info, pendingTurnTokens(newHistory))
+            : info,
           compressedHistory: options?.pendingUserMessage
             ? [...newHistory, options.pendingUserMessage]
             : newHistory,
@@ -3900,60 +3878,39 @@ export class LlmChat {
         // char/4 heuristic that can under-count by ~15-20K tokens; the reactive
         // overflow recovery below is the documented safety net when this
         // under-count causes hard-rescue to miss.
+        // `historyWalk` is the projection a count-less estimate walks; the
+        // effective count and its baseline pass one projection so a cold
+        // estimate copies the history once.
         const estimatePendingPrompt = (
           pending: Content,
           conservative = false,
+          withPendingContent = true,
+          historyWalk: Content[] = this.lastPromptTokenCount > 0
+            ? []
+            : this.getHistoryShallow(true),
         ): number => {
-          const catalog = this.config.getAutoMemoryContext?.() ?? '';
-          const snapshot = getAutoMemorySnapshot(
-            [...this.history, pending],
-            catalog,
+          const visiblePendingContent = this.pendingContentAsSent(
+            pending,
+            this.history,
           );
-          let pendingContent = snapshot
-            ? {
-                ...pending,
-                parts: [...(pending.parts ?? []), snapshot],
-              }
-            : pending;
-          const permissionSnapshot = this.permissionContextEnabled
-            ? getPermissionContextSnapshot(
-                [...this.history, pending],
-                this.config.getApprovalMode(),
-              )
-            : undefined;
-          if (permissionSnapshot) {
-            const preview = [pendingContent];
-            appendPermissionContext(preview, permissionSnapshot);
-            pendingContent = preview[0];
-          }
-          const visiblePendingContent = catalog
-            ? pendingContent
-            : (withoutAutoMemorySnapshots([pendingContent])[0] ?? {
-                ...pendingContent,
-                parts: [],
-              });
-          const unaccountedSnapshots =
-            this.lastPromptTokenCount > 0
-              ? this.history.flatMap((entry) =>
-                  (entry.parts ?? []).filter(
-                    (part) =>
-                      this.unaccountedContextSnapshots.has(part) &&
-                      (catalog ||
-                        part.partMetadata?.[PERMISSION_CONTEXT_METADATA]),
-                  ),
-                )
-              : [];
+          const unaccountedParts =
+            this.lastPromptTokenCount > 0 ? this.unaccountedPartsSent() : [];
+          // The REPL notice rides on the pending message, so a baseline
+          // without that message drops the notice too.
+          const sentPendingContent = withReplNotice(
+            [visiblePendingContent],
+            compressionInfo?.compressionStatus === CompressionStatus.COMPRESSED,
+          )[0];
           return estimatePromptTokens(
-            this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true),
-            withReplNotice(
-              [visiblePendingContent],
-              compressionInfo?.compressionStatus ===
-                CompressionStatus.COMPRESSED,
-            )[0],
+            historyWalk,
+            withPendingContent
+              ? sentPendingContent
+              : { ...sentPendingContent, parts: [] },
             this.lastPromptTokenCount +
-              estimateContentTokens([
-                { role: 'user', parts: unaccountedSnapshots },
-              ]),
+              estimateContentTokens(
+                [{ role: 'user', parts: unaccountedParts }],
+                imageTokenEstimate,
+              ),
             this.lastOutputTokenCount,
             imageTokenEstimate,
             conservative,
@@ -4225,7 +4182,14 @@ export class LlmChat {
         // failures fall through to reactive overflow after a few strikes.
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
-        const effectiveTokens = estimatePendingPrompt(userContent);
+        const pendingEstimateWalk =
+          this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true);
+        const effectiveTokens = estimatePendingPrompt(
+          userContent,
+          false,
+          true,
+          pendingEstimateWalk,
+        );
         const isHardTier = effectiveTokens >= hard;
         const shouldForceFromHard =
           !exactRoute &&
@@ -4236,12 +4200,10 @@ export class LlmChat {
           : undefined;
         const completedToolCallIdsBeforeHardRescue = this.completedToolCallIds;
         // The rollback history copies Part objects; preserve ownership on those copies.
-        const unaccountedContextSnapshotsBeforeHardRescue = new WeakSet<Part>(
+        const unaccountedPartsBeforeHardRescue = new WeakSet<Part>(
           historyBeforeHardRescue?.flatMap((entry, index) =>
             (entry.parts ?? []).filter((_, partIndex) =>
-              this.unaccountedContextSnapshots.has(
-                this.history[index].parts![partIndex],
-              ),
+              this.unaccountedParts.has(this.history[index].parts![partIndex]),
             ),
           ) ?? [],
         );
@@ -4297,6 +4259,12 @@ export class LlmChat {
             {
               pendingUserMessage: userContent,
               precomputedEffectiveTokens: effectiveTokens,
+              precomputedBaselineTokens: estimatePendingPrompt(
+                userContent,
+                false,
+                false,
+                pendingEstimateWalk,
+              ),
               requestGenerationConfig: params.config,
               requestRouteKey,
               deferChatCompressionRecord:
@@ -4375,8 +4343,7 @@ export class LlmChat {
             );
             // setHistory conservatively cleared loaded-skill tracking; the
             // restored bodies re-arm it on their next invoke.
-            this.unaccountedContextSnapshots =
-              unaccountedContextSnapshotsBeforeHardRescue;
+            this.unaccountedParts = unaccountedPartsBeforeHardRescue;
             this.lastPromptTokenCount = lastPromptTokenCountBeforeHardRescue;
             this.lastPromptTokenCountIsEstimated =
               lastPromptTokenCountWasEstimatedBeforeHardRescue;
@@ -4424,8 +4391,16 @@ export class LlmChat {
           compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
         ) {
           // Keep the pending question with the compressed answer on resume.
+          // Count the turn as this send carries it on the compacted history,
+          // as the auto record in tryCompress does (#15486).
           await this.recordCompression({
-            info: compressionInfo,
+            info: withPendingMessageCounted(
+              compressionInfo,
+              estimateContentTokens(
+                [this.pendingContentAsSent(userContent, this.history)],
+                imageTokenEstimate,
+              ),
+            ),
             compressedHistory: [...this.getHistoryShallow(), userContent],
             summaryPrefixLength:
               compressionInfo.summaryPrefixLength ??
@@ -4479,13 +4454,18 @@ export class LlmChat {
         // Add user content to history ONCE before any attempts. Later object
         // spreads preserve the identity marked before compression.
         this.history.push(userContent);
-        // Interrupted-prompt replay can carry detached snapshot parts itself.
+        // A compaction on this send sized the count without this message, so
+        // all of it is unaccounted (#15486). Otherwise only snapshot parts an
+        // interrupted-prompt replay carries are.
+        const compactionLeftMessageOut =
+          compressionInfo.compressionStatus === CompressionStatus.COMPRESSED;
         for (const part of userContent.parts ?? []) {
           if (
+            compactionLeftMessageOut ||
             part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true ||
             typeof part.partMetadata?.[PERMISSION_CONTEXT_METADATA] === 'string'
           ) {
-            this.unaccountedContextSnapshots.add(part);
+            this.unaccountedParts.add(part);
           }
         }
         this.syncReviewedSchemasForContent(userContent);
@@ -4531,7 +4511,8 @@ export class LlmChat {
         // lastPromptTokenCount is in scope and side queries (which set their
         // own maxOutputTokens via getBaseLlmClient()) stay exempt by
         // construction. This makes `prompt + max_tokens ≤ window` an invariant
-        // on every main-turn request (issue #5950).
+        // on every main-turn request (issue #5950), held against the unpadded
+        // estimate when that estimate starts from a count (#15486, below).
         //
         // The estimate above uses the surviving history and pending snapshot
         // before pushing userContent, avoiding double-counting on a history walk.
@@ -4540,9 +4521,18 @@ export class LlmChat {
         // estimatePromptTokens — "typically ~15-20K of under-estimate"). Some
         // counts based on prior API usage already preserve part of that
         // overhead, but conservatively double-counting it is safe and
-        // self-corrects when provider usage arrives. An under-count is the ONE
-        // way `prompt + max_tokens` can still overflow the window, so keep the
-        // pad until provider usage replaces the estimate.
+        // self-corrects when provider usage arrives. An under-count is one way
+        // `prompt + max_tokens` can still overflow the window, so keep the pad
+        // until provider usage replaces the estimate. The relaxed floor below
+        // is the other, by at most MIN_CLAMPED_OUTPUT_TOKENS.
+        // A count-based estimate already carries the overhead the pad stands
+        // for (API usage, or the remainder compaction keeps), so the pad may
+        // shrink its grant but must not also cap the floor: on a window
+        // smaller than the pad that left max_tokens 1 for a prompt that fits
+        // (#15486). A fresh walk misses that overhead, so its padded estimate
+        // still caps the floor.
+        const floorPromptTokensForClamp =
+          this.lastPromptTokenCount > 0 ? promptTokensForClamp : undefined;
         if (this.promptCountIsEstimateDerived()) {
           promptTokensForClamp += ESTIMATE_CLAMP_OVERHEAD_PAD;
           debugLogger.debug(
@@ -4556,6 +4546,7 @@ export class LlmChat {
           outputCeiling,
           contextWindowForClamp,
           promptTokensForClamp,
+          floorPromptTokensForClamp,
         );
         this.lastRequestMaxOutputTokens = clampedMaxOutputTokens;
         params = {
@@ -5965,24 +5956,38 @@ export class LlmChat {
               false,
             );
             self.history.pop();
-            const walkRecoveryEstimate =
-              estimateContentTokens(
-                recoveryContents,
-                recoveryImageTokenEstimate,
-              ) + ESTIMATE_CLAMP_OVERHEAD_PAD;
+            const unpaddedWalkRecoveryEstimate = estimateContentTokens(
+              recoveryContents,
+              recoveryImageTokenEstimate,
+            );
             const recoveryPromptEstimate = Math.max(
               countBasedRecoveryEstimate,
-              walkRecoveryEstimate,
+              unpaddedWalkRecoveryEstimate + ESTIMATE_CLAMP_OVERHEAD_PAD,
             );
-            // recoveryParams is always `params` or `escalatedParams`, both of
-            // which have maxOutputTokens set; the `?? outputCeiling` is a
-            // defensive fallback that never fires in practice.
-            const recoveryCeiling =
-              recoveryParams.config?.maxOutputTokens ?? outputCeiling;
+            // As on the first send: a count that already covers the walk
+            // carries the overhead the pad stands for, so the pad must not
+            // also cap the floor (#15486). Without such a count, the padded
+            // walk still does.
+            const floorRecoveryPromptEstimate =
+              countBasedRecoveryEstimate >= unpaddedWalkRecoveryEstimate
+                ? countBasedRecoveryEstimate
+                : undefined;
+            // The ceiling the attempt was sized from, before its window clamp:
+            // the escalation ceiling when the send escalated, else the
+            // request's own ceiling. Each iteration clamps to the window with
+            // its own estimate, so it must not also inherit an earlier clamp.
+            // That clamp was sized before any usage: on a fresh session the
+            // padded walk can squeeze the first grant to a few hundred tokens
+            // that a recovery with fresh usage would otherwise stay at
+            // (#15486).
+            const recoveryCeiling = shouldEscalateMaxOutputTokens
+              ? OUTPUT_TOKEN_CEILING
+              : outputCeiling;
             const iterationClampedMaxOutputTokens = clampOutputTokensToWindow(
               recoveryCeiling,
               contextWindowForClamp,
               recoveryPromptEstimate,
+              floorRecoveryPromptEstimate,
             );
             // Refresh the per-response limit the Turn reads (#16417): a
             // recovery iteration can end at MAX_TOKENS, and the rejection
@@ -6786,8 +6791,8 @@ export class LlmChat {
       const copied = copyContentContainer(content);
       // Startup restoration and microcompaction reinstall these defensive copies.
       content.parts?.forEach((part, index) => {
-        if (this.unaccountedContextSnapshots.has(part)) {
-          this.unaccountedContextSnapshots.add(copied.parts![index]);
+        if (this.unaccountedParts.has(part)) {
+          this.unaccountedParts.add(copied.parts![index]);
         }
       });
       return copied;
@@ -7761,7 +7766,7 @@ export class LlmChat {
             ) {
               this.retainCurrentTokenCounts();
             }
-            this.unaccountedContextSnapshots = new WeakSet<Part>();
+            this.unaccountedParts = new WeakSet<Part>();
             this.lastPromptTokenCount = lastPromptTokenCount;
             this.lastPromptTokenCountIsEstimated = false;
             this.lastOutputTokenCount = hasUsablePromptTokenCount
@@ -8398,27 +8403,22 @@ export class LlmChat {
       throw streamError;
     }
 
-    // 只对仍可见且尚未被提供方 usage 覆盖的上下文快照计费。
+    // A reply without usage leaves the count short by the parts it does not
+    // cover; add the ones the request carried.
     if (this.lastPromptTokenCount > 0) {
-      const catalogVisible = !!this.config.getAutoMemoryContext?.();
-      const snapshots = this.history.flatMap((entry) =>
-        (entry.parts ?? []).filter(
-          (part) =>
-            this.unaccountedContextSnapshots.has(part) &&
-            (catalogVisible ||
-              part.partMetadata?.[PERMISSION_CONTEXT_METADATA]),
-        ),
-      );
-      if (snapshots.length > 0) {
-        this.lastPromptTokenCount += estimateContentTokens([
-          { role: 'user', parts: snapshots },
-        ]);
+      const unaccounted = this.unaccountedPartsSent();
+      if (unaccounted.length > 0) {
+        this.lastPromptTokenCount += estimateContentTokens(
+          [{ role: 'user', parts: unaccounted }],
+          resolveSlimmingConfig(this.config.getChatCompression())
+            .imageTokenEstimate,
+        );
         this.telemetryService?.setLastPromptTokenCount(
           this.lastPromptTokenCount,
         );
       }
     }
-    this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.unaccountedParts = new WeakSet<Part>();
     this.history.push({
       role: 'model',
       parts: acceptedTurnParts,
