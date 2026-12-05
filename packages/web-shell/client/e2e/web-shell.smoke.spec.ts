@@ -2271,6 +2271,64 @@ test('lets a pasted image grow the composer without collapsing the text viewport
   await expect.poll(() => composerHeight(page)).toBe(initialHeight);
 });
 
+test('pasted image upload blocks sending until both references are ready @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  scenario.capabilities.features.push('session_attachments');
+  const daemon = await installScenario(page, scenario, testInfo);
+  const completions = [
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+  ];
+  let uploads = 0;
+  await page.route(
+    (url) =>
+      url.pathname.endsWith(`/session/${scenario.sessionId}/attachments`),
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.fallback();
+      const index = uploads++;
+      await completions[index]?.promise;
+      return route.fulfill({
+        status: 201,
+        json: {
+          type: 'image',
+          attachmentId: `pasted-${index + 1}.png`,
+          mimeType: 'image/png',
+          size: request.postDataBuffer()?.length,
+        },
+      });
+    },
+  );
+  await gotoSession(page, scenario, daemon);
+  await pasteComposerImages(page, 2);
+  await expect.poll(() => uploads).toBe(2);
+
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  const progress = page.getByRole('progressbar', { name: 'Uploading' });
+  await expect(progress).toHaveCount(2);
+  await expect(submit).toBeDisabled();
+  await page.locator('.cm-content').press('Enter');
+  expect(daemon.promptRequests()).toHaveLength(0);
+
+  completions[0]!.resolve();
+  await expect(progress).toHaveCount(1);
+  await expect(submit).toBeDisabled();
+  completions[1]!.resolve();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(uploads).toBe(2);
+  const { prompt } = requestBodyRecord(firstRequest(daemon.promptRequests()));
+  expect(prompt).toEqual([
+    { type: 'text', text: '' },
+    expect.objectContaining({ attachmentId: 'pasted-1.png' }),
+    expect.objectContaining({ attachmentId: 'pasted-2.png' }),
+  ]);
+});
+
 test('drops ordered PNG and BMP images and submits them without text @smoke', async ({
   page,
 }, testInfo) => {

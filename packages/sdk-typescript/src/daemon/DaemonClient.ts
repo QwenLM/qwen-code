@@ -5485,7 +5485,11 @@ export class DaemonClient {
     data: Blob,
     name: string,
     mimeType: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: {
+      signal?: AbortSignal;
+      clientId?: string;
+      onProgress?: (acknowledgedBytes: number) => void;
+    },
   ): Promise<DaemonSessionAttachmentReference> {
     opts?.signal?.throwIfAborted();
     if (data.size > 8 * 1024 * 1024) {
@@ -5628,7 +5632,11 @@ export class DaemonClient {
     data: Blob,
     name: string,
     mimeType: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: {
+      signal?: AbortSignal;
+      clientId?: string;
+      onProgress?: (acknowledgedBytes: number) => void;
+    },
   ): Promise<DaemonSessionAttachmentReference> {
     let release: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -5780,6 +5788,7 @@ export class DaemonClient {
         ) {
           throw new Error('Invalid attachment upload offset');
         }
+        opts?.onProgress?.(end);
       }
       const reference = await request(`${url}/complete`);
       if (

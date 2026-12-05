@@ -78,6 +78,10 @@ import {
   getComposerTagValue,
   getFollowupCompletion,
 } from '../hooks/useComposerCore';
+import {
+  getPastedImageUpload,
+  type PreparePastedImage,
+} from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
 import {
   useFileUpload,
@@ -435,6 +439,7 @@ interface ChatEditorProps {
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
@@ -2245,6 +2250,7 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      preparePastedImage,
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
@@ -2456,6 +2462,7 @@ export const ChatEditor = memo(
       onComposerTagClick,
       onFileTagClick: handleComposerTagClick,
       onImageIngestionNotice,
+      preparePastedImage,
       onFileUploadRequest: uploadEnabled ? triggerFilePicker : undefined,
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
@@ -5206,6 +5213,11 @@ export const ChatEditor = memo(
               <div className={styles.images} data-web-shell-composer-images>
                 {core.pastedImages.map((img, i) => {
                   const src = `data:${img.media_type};base64,${img.data}`;
+                  const upload = getPastedImageUpload(img);
+                  const progress =
+                    upload?.status === 'uploading'
+                      ? Math.min(99, Math.round(upload.progress * 100))
+                      : undefined;
                   return (
                     <div key={i} className={styles.imageThumb}>
                       <img
@@ -5215,6 +5227,29 @@ export const ChatEditor = memo(
                           onImagePreview ? () => onImagePreview(src) : undefined
                         }
                       />
+                      {progress !== undefined && (
+                        <div className={styles.imageUploadStatus}>
+                          <progress
+                            aria-label={t('composer.upload.uploading')}
+                            max={100}
+                            value={progress}
+                          />
+                          <span>{progress}%</span>
+                        </div>
+                      )}
+                      {(upload?.status === 'done' ||
+                        upload?.status === 'error') && (
+                        <span
+                          className={styles.imageUploadStatus}
+                          role="status"
+                        >
+                          {t(
+                            upload.status === 'done'
+                              ? 'composer.upload.done'
+                              : 'composer.upload.error',
+                          )}
+                        </span>
+                      )}
                       <button
                         type="button"
                         className={styles.imageRemove}
