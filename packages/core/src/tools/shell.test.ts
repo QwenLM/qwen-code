@@ -6372,6 +6372,7 @@ describe('ShellTool', () => {
         rootCommand: string;
         permissionRules: string[];
         warnings?: string[];
+        hideAlwaysAllow?: boolean;
       };
 
     it.each([undefined, '/test/dir/subdir', '/test/dir/subdir/..'])(
@@ -6479,6 +6480,15 @@ describe('ShellTool', () => {
 
       expect(details.rootCommand).toBe('npm');
       expect(details.permissionRules).toEqual(['Bash(npm run *)']);
+    });
+
+    it('should offer no rule for an interpreter reading stdin', async () => {
+      const details = await detailsOf(build('cat setup.py | python3'));
+
+      expect(details.permissionRules).toEqual([]);
+      // An empty list is not an explicit-interaction request: YOLO and the
+      // sibling sweep must still auto-approve it.
+      expect(details).not.toHaveProperty('hideAlwaysAllow');
     });
 
     it('should exclude already-allowed sub-commands from confirmation details in compound commands', async () => {

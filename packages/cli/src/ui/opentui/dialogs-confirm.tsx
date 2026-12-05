@@ -244,7 +244,11 @@ function buildTypePrompt(
         question: t("Allow execution of: '{{command}}'?", {
           command: details.rootCommand,
         }),
-        options: allowOnceOrAlways(details.permissionRules, showAlwaysAllow),
+        // An empty rule list has nothing an always-allow could save.
+        options: allowOnceOrAlways(
+          details.permissionRules,
+          showAlwaysAllow && details.permissionRules?.length !== 0,
+        ),
       };
     case 'mcp':
       return {
