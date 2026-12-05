@@ -99,6 +99,7 @@ import {
   splitCommands,
   stripShellWrapper,
 } from '../utils/shell-utils.js';
+import { splitCompoundCommand } from '../permissions/rule-parser.js';
 import { parse, type ControlOperator } from 'shell-quote';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
@@ -445,7 +446,27 @@ const PIPELINE_ALLOWED_OPERATORS = new Set<ControlOperator['op']>([
 ]);
 
 function getExitStatusSegment(command: string): string | null {
-  const segments = splitCommands(command);
+  // #11882: segment with the rule-matching splitter (splitCompoundCommand,
+  // the projection splitCommandForRules falls through to) instead of the
+  // legacy comment-blind `splitCommands`. For commands without command
+  // substitution the two agree on the plain separators (`&&`, `||`, `;`,
+  // `|`, `|&`, `&`, newlines), and the new one additionally keeps
+  // redirection spellings whole (`build &> log`, `build &>> log`) that the
+  // legacy splitter over-split, so those now reach the exit-status analysis
+  // as the single segment bash runs them as, instead of tripping the
+  // non-pipeline bail below.
+  //
+  // The two do NOT agree on `$()`/backtick bodies: `splitCommands`
+  // suppresses every split inside them while `splitCompoundCommand`
+  // models neither, so `grep -q pat $(cat list | head -1)` would
+  // over-split into segments bash never runs, the pipeline check below
+  // would then see the `(` of the substitution and reject the command,
+  // and a benign grep "no match" (exit 1) would be reported as
+  // SHELL_EXECUTE_ERROR. Until the splitter models substitution bodies,
+  // substitution-bearing commands keep the legacy treatment here.
+  const segments = hasShellSubstitution(command)
+    ? splitCommands(command)
+    : splitCompoundCommand(command);
   if (segments.length === 1) return segments[0]!;
 
   try {
