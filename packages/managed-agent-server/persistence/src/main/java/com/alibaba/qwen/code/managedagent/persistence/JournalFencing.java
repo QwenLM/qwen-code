@@ -175,7 +175,7 @@ final class JournalFencing {
     // commits use without the tenant guard; taking them before the Session
     // row would close a cycle with those lanes on the same Session.
     void requireSessionStorageOpen(String tenantId, String workspaceId, String sessionId) {
-        WorkspaceMigrationAdmission.requirePhysicalOpen(jdbc, tenantId,
+        WorkspaceMigrationAdmission.requirePhysicalOpenForAdmission(jdbc, tenantId,
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 

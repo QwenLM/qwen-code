@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -88,8 +89,11 @@ describe('TeamCreateTool', () => {
   it('creates a team and sets manager on config', async () => {
     const config = makeConfig();
     const tool = new TeamCreateTool(config);
-    const invocation = tool.build({ team_name: 'my-team' });
-    const result = await invocation.execute(new AbortController().signal);
+    const invocation = tool.build({ team_name: 'My Team' });
+    const result = await runWithCodeModeFields(() =>
+      invocation.execute(new AbortController().signal),
+    );
+    expect(result.codeModeData).toEqual({ fields: { team_name: 'my-team' } });
 
     expect(result.error).toBeUndefined();
     expect(result.llmContent).toContain('my-team');

@@ -21,6 +21,8 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
@@ -158,13 +160,13 @@ public final class JdbcRuntimeBindingRepository
                     if (current.getLossEvidence() == null) {
                         return current;
                     }
-                    List<RuntimeSessionRecord> batch =
-                            JdbcRuntimeSessionRepository.lockActiveSessions(connection, current);
+                    if (!holdersCleared || !current.hasStoppedWriters()) {
+                        JdbcToolExecutionRepository.abandonByBinding(connection, current);
+                        return current;
+                    }
+                    List<RuntimeSessionRecord> batch = JdbcRuntimeSessionRepository.lockActiveSessions(connection, current);
                     JdbcToolExecutionRepository.abandonByBinding(connection, current);
-                    if (!holdersCleared
-                            || !current.hasStoppedWriters()
-                            || JdbcToolExecutionRepository.hasActiveByBinding(
-                                    connection, current.getBindingId(), current.getGeneration())) {
+                    if (JdbcToolExecutionRepository.hasActiveByBinding(connection, current.getBindingId(), current.getGeneration())) {
                         return current;
                     }
                     Instant now = JdbcRepositorySupport.databaseNow(connection);
@@ -225,66 +227,46 @@ public final class JdbcRuntimeBindingRepository
                 || !jdbcSessions.usesDataSource(dataSource)) {
             throw new IllegalArgumentException("Admission requires the same DataSource");
         }
-        return JdbcRepositorySupport.transaction(
-                dataSource,
-                connection -> {
-                    lockPlacementDomain(
-                            connection, candidate.getSession().getScope().getTenantId());
-                    RuntimeBindingRecord binding =
-                            selectById(connection, candidate.getBindingId(), true);
-                    if (binding != null) {
-                        if (binding.getRequest().getStorageId() != null
-                                && storageFence(
-                                                connection,
-                                                binding.getRequest().getScope().getTenantId(),
-                                                binding.getRequest().getStorageId())
-                                        != null) {
-                            throw new RuntimeBrokerException(
-                                    409,
-                                    "workspace_migrating",
-                                    "Storage is under maintenance.",
-                                    false);
-                        }
-                        requirePhysicalStorageAdmission(connection, binding.getRequest());
-                        RuntimeAdmissionFences.requireHarnessAdmission(
-                                connection,
-                                candidate.getSession().getScope(),
-                                candidate.getSession().getHarnessSessionId(),
-                                candidate.getSession().getScope().getLifecycleAuthority(),
-                                fence(HarnessOwnership.sharesRuntimeSessions(binding.getRequest())));
-                    }
-                    RuntimeAdmission.requireReady(binding, candidate.getRuntimeGeneration());
-                    RuntimeScope scope = candidate.getSession().getScope();
-                    if (!binding.getRequest().getScope().equals(scope)) {
-                        throw new IllegalArgumentException("Session scope differs from binding");
-                    }
-                    RuntimeSessionRecord existing =
-                            JdbcRuntimeSessionRepository.selectSession(
-                                    connection, scope, candidate.getRuntimeSessionId(), true);
-                    if (existing != null) {
-                        if (!existing.sameIdentity(candidate)) {
-                            throw new IllegalArgumentException("Session identity differs");
-                        }
-                        if (existingOnly
-                                && existing.getState() != RuntimeSessionRecord.State.READY) {
-                            throw new RuntimeBrokerException(
-                                    409,
-                                    "runtime_session_not_ready",
-                                    "Runtime Session is not ready",
-                                    false);
-                        }
-                        return existing;
-                    }
-                    if (existingOnly) {
-                        throw new RuntimeBrokerException(
-                                409,
-                                "runtime_session_not_ready",
-                                "Runtime Session is not ready",
-                                false);
-                    }
-                    JdbcRuntimeSessionRepository.insertSession(connection, candidate);
-                    return candidate;
-                });
+        ExecutionAdmissionPlacement.SessionAdmissionPlan plan =
+                ExecutionAdmissionPlacement.planSession(dataSource, this, candidate);
+        RuntimeBindingRecord original = plan.original();
+        return JdbcRepositorySupport.transaction(dataSource, connection -> {
+            ExecutionAdmissionPlacement.lockSessionEntry(connection, original, candidate, plan.free());
+            RuntimeBindingRecord binding = selectById(connection, candidate.getBindingId(), LockMode.SHARE, 0);
+            if (binding != null) {
+                if (binding.getRequest().getStorageId() != null
+                        && storageFence(connection, binding.getRequest().getScope().getTenantId(),
+                                binding.getRequest().getStorageId()) != null) {
+                    throw new RuntimeBrokerException(409, "workspace_migrating", "Storage is under maintenance.", false);
+                }
+                requirePhysicalStorageAdmission(connection, binding.getRequest());
+                RuntimeAdmissionFences.requireHarnessAdmission(connection, candidate.getSession().getScope(),
+                        candidate.getSession().getHarnessSessionId(),
+                        candidate.getSession().getScope().getLifecycleAuthority(),
+                        fence(HarnessOwnership.sharesRuntimeSessions(binding.getRequest())));
+            }
+            RuntimeAdmission.requireReady(binding, candidate.getRuntimeGeneration());
+            RuntimeScope scope = candidate.getSession().getScope();
+            if (!binding.getRequest().getScope().equals(scope)) {
+                throw new IllegalArgumentException("Session scope differs from binding");
+            }
+            RuntimeSessionRecord existing = JdbcRuntimeSessionRepository.selectSession(
+                    connection, scope, candidate.getRuntimeSessionId(), true);
+            if (existing != null) {
+                if (!existing.sameIdentity(candidate)) {
+                    throw new IllegalArgumentException("Session identity differs");
+                }
+                if (existingOnly && existing.getState() != RuntimeSessionRecord.State.READY) {
+                    throw new RuntimeBrokerException(409, "runtime_session_not_ready", "Runtime Session is not ready", false);
+                }
+                return existing;
+            }
+            if (existingOnly) {
+                throw new RuntimeBrokerException(409, "runtime_session_not_ready", "Runtime Session is not ready", false);
+            }
+            JdbcRuntimeSessionRepository.insertSession(connection, candidate);
+            return candidate;
+        });
     }
 
     @Override
@@ -341,8 +323,7 @@ public final class JdbcRuntimeBindingRepository
                         if (HarnessOwnership.sharesRuntimeSessions(original.getRequest())) {
                             requireStorageAdmission(connection, original.getRequest());
                         }
-                        RuntimeBindingRecord binding =
-                                selectById(connection, candidate.getBindingId(), true);
+                        RuntimeBindingRecord binding = selectById(connection, candidate.getBindingId(), LockMode.SHARE, 0);
                         if (binding != null && HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
                             requireStorageAdmission(connection, binding.getRequest());
                             RuntimeAdmissionFences.requireHarnessAdmission(connection, binding.getRequest().getScope(),
@@ -357,7 +338,8 @@ public final class JdbcRuntimeBindingRepository
                                         connection,
                                         binding.getRequest().getScope(),
                                         candidate.getRuntimeSessionId(),
-                                        true),
+                                        LockMode.SHARE,
+                                        0),
                                 candidate);
                         ToolExecutionRecord receipt =
                                 ToolExecutionRows.selectByIdempotencyKey(
@@ -863,8 +845,7 @@ public final class JdbcRuntimeBindingRepository
                     // (design 2026-11-06-managed-binding-control-tenant-guards): lock
                     // the root, or placement without one, before the binding row.
                     lockBindingControl(connection, expected.getBindingId(), true);
-                    RuntimeBindingRecord binding =
-                            selectById(connection, expected.getBindingId(), true, 10);
+                    RuntimeBindingRecord binding = selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
                     RuntimeAdmission.requireReady(binding, expected.getRuntimeGeneration());
                     RuntimeAdmission.requireSession(
                             jdbcSessions.findByIdForUpdate(
@@ -1046,7 +1027,7 @@ public final class JdbcRuntimeBindingRepository
                                             + BINDING_COLUMNS
                                             + " FROM ma_runtime_binding WHERE is_recovery_candidate = 1"
                                             + " AND provisioner_kind = ?"
-                                            + " AND binding_id > ? AND resource_handle_version = 2"
+                                            + " AND binding_id > ?"
                                             + " AND binding_state IN ('PROVISIONING', 'READY',"
                                             + " 'DRAINING', 'RECOVERY_BLOCKED', 'LOST') AND NOT"
                                             + " EXISTS (SELECT 1 FROM ma_operation recovery WHERE"
@@ -1516,16 +1497,19 @@ public final class JdbcRuntimeBindingRepository
         return selectById(connection, BrokerValues.requireBindingId(bindingId, "bindingId"), false, 10);
     }
 
-    RuntimeBindingRecord selectById(Connection connection,
-            String bindingId, boolean forUpdate) throws SQLException {
-        return selectById(connection, bindingId, forUpdate, 0);
+    RuntimeBindingRecord selectById(Connection connection, String bindingId, boolean forUpdate) throws SQLException {
+        return selectById(connection, bindingId, forUpdate ? LockMode.UPDATE : LockMode.NONE, 0);
     }
 
-    RuntimeBindingRecord selectById(Connection connection,
-            String bindingId, boolean forUpdate, int queryTimeoutSeconds) throws SQLException {
-        String sql = "SELECT " + BINDING_COLUMNS
-                + " FROM ma_runtime_binding WHERE binding_id = ?"
-                + (forUpdate ? " FOR UPDATE" : "");
+    RuntimeBindingRecord selectById(Connection connection, String bindingId, boolean forUpdate,
+            int queryTimeoutSeconds) throws SQLException {
+        return selectById(connection, bindingId, forUpdate ? LockMode.UPDATE : LockMode.NONE, queryTimeoutSeconds);
+    }
+
+    RuntimeBindingRecord selectById(Connection connection, String bindingId, LockMode mode,
+            int queryTimeoutSeconds) throws SQLException {
+        String sql = "SELECT " + BINDING_COLUMNS + " FROM ma_runtime_binding WHERE binding_id = ?"
+                + JdbcLockClauses.clause(connection, mode);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setQueryTimeout(queryTimeoutSeconds);
             JdbcRepositorySupport.setIdentity(statement, 1, bindingId);
@@ -1580,7 +1564,9 @@ public final class JdbcRuntimeBindingRepository
             throws SQLException {
         RuntimeScope scope = request.getScope();
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? "
+                "SELECT MIN(CASE WHEN binding_state = 'DRAINING' AND is_drain_requested = 1 "
+                        + "THEN 1 ELSE 0 END) "
+                        + "FROM ma_runtime_binding WHERE tenant_id = ? "
                         + "AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
                         + "AND binding_state IN ('LOST', 'RECOVERY_BLOCKED', 'OPERATOR_RECOVERY', 'FAILED', 'DRAINING') "
                         + "AND (binding_state IN ('LOST', 'OPERATOR_RECOVERY', 'DRAINING') "
@@ -1600,7 +1586,7 @@ public final class JdbcRuntimeBindingRepository
                         + "AND NOT EXISTS (SELECT 1 FROM ma_storage target_storage WHERE target_storage.tenant_id = ma_runtime_binding.tenant_id "
                         + "AND target_storage.storage_id = ? "
                         + "AND target_storage.storage_kind = 'EPHEMERAL' AND target_storage.registration_state = 'REGISTERED')) "
-                        + "OR CAST(workspace_id AS BINARY(2048)) = CAST(? AS BINARY(2048))) LIMIT 1")) {
+                        + "OR CAST(workspace_id AS BINARY(2048)) = CAST(? AS BINARY(2048)))")) {
             JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 3, RuntimeProviderKinds.LOCAL_PROCESS);
@@ -1611,8 +1597,14 @@ public final class JdbcRuntimeBindingRepository
             JdbcRepositorySupport.setIdentity(statement, 7, scope.getWorkspaceId());
             try (ResultSet result = statement.executeQuery()) {
                 if (result.next()) {
-                    throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",
-                            "An earlier runtime placement still requires physical recovery", false);
+                    int retryable = result.getInt(1);
+                    if (!result.wasNull()) {
+                        boolean draining = retryable == 1;
+                        throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",
+                                draining ? "An earlier runtime placement is still draining"
+                                        : "An earlier runtime placement still requires physical recovery",
+                                draining);
+                    }
                 }
             }
         }

@@ -223,7 +223,7 @@ async function startRecordingProxy(model: LiveModel): Promise<ModelBackend> {
         const upstreamResponse = await fetch(`${upstream}${request.url}`, {
           method: request.method,
           headers,
-          body: body.length ? body : undefined,
+          body: body.length ? new Uint8Array(body) : undefined,
           signal: controller.signal,
         });
         const responseHeaders: Record<string, string> = {};
