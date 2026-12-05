@@ -188,7 +188,10 @@ import {
   shouldFirePermissionDeniedForAutoMode,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
-import { MAX_TRANSCRIPT_MESSAGES } from '../permissions/classifier-transcript.js';
+import {
+  callIdInSessionHistory,
+  readClassifierHistory,
+} from '../permissions/classifier-session-history.js';
 import {
   formatDenialStateLog,
   isApproveOutcome,
@@ -253,9 +256,7 @@ import {
 } from '../telemetry/index.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
-  getCurrentAgentChat,
   getRuntimeContentGenerator,
-  isTopLevelSession,
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
 } from '../agents/runtime/agent-context.js';
@@ -1995,18 +1996,6 @@ function producerContentEqual(
         )
       : output,
   );
-}
-
-/**
- * The pending call's ID when the classifier history can hold that call, else
- * `undefined`. The history is read from the session chat, and call IDs are
- * unique only within one chat: a sub-agent's call lives in its own chat, so
- * its ID could only match an unrelated, finished call of the session.
- */
-function callIdInSessionHistory(callId: string): string | undefined {
-  const issuedBySessionChat =
-    isTopLevelSession() && getCurrentAgentChat() === undefined;
-  return issuedBySessionChat ? callId : undefined;
 }
 
 export class CoreToolScheduler {
@@ -4591,16 +4580,7 @@ export class CoreToolScheduler {
               this.config,
               actionFingerprint,
             );
-            // `buildClassifierContents` retains only the most recent
-            // MAX_TRANSCRIPT_MESSAGES messages; ask the chat client for
-            // exactly that tail rather than triggering a
-            // `structuredClone` of the whole session on every non-
-            // fast-path AUTO call.
-            const llmClient = this.config.getLlmClient?.();
-            const messages =
-              llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-            const trustedUserAnswers =
-              llmClient?.getTrustedUserAnswers?.() ?? [];
+            const classifierHistory = readClassifierHistory(this.config);
             const decision = await this.withToolApiTiming(reqInfo, () =>
               runInRequestGoalContext(reqInfo, () =>
                 evaluateAutoMode({
@@ -4608,8 +4588,7 @@ export class CoreToolScheduler {
                   pmForcedAsk,
                   toolParams,
                   callId: callIdInSessionHistory(reqInfo.callId),
-                  messages,
-                  trustedUserAnswers,
+                  ...classifierHistory,
                   config: this.config,
                   signal,
                   skipClassifierReason: fallback.fallback
@@ -9397,10 +9376,7 @@ export class CoreToolScheduler {
             this.config,
             actionFingerprint,
           );
-          const llmClient = this.config.getLlmClient?.();
-          const messages =
-            llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-          const trustedUserAnswers = llmClient?.getTrustedUserAnswers?.() ?? [];
+          const classifierHistory = readClassifierHistory(this.config);
           const decision = await this.withToolApiTiming(
             pendingTool.request,
             () =>
@@ -9410,8 +9386,7 @@ export class CoreToolScheduler {
                   pmForcedAsk,
                   toolParams,
                   callId: callIdInSessionHistory(pendingTool.request.callId),
-                  messages,
-                  trustedUserAnswers,
+                  ...classifierHistory,
                   config: this.config,
                   signal,
                   skipClassifierReason: fallback.fallback
