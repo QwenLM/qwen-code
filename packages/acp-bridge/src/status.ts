@@ -723,6 +723,8 @@ export interface ServeSessionContextStatus {
       | 'interrupted_turn'
       | 'degraded_history';
     canContinue: boolean;
+    /** The daemon checked the persisted turn outcome for unattended replay. */
+    canAutoContinue?: boolean;
     cancellationConfirmationId?: string;
   };
   state: {

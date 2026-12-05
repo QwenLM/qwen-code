@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { Content } from '@google/genai';
 import {
   ChatRecordingService,
+  normalizeTurnResultError,
   type ChatCompressionRecordPayload,
   type ChatRecord,
 } from './chatRecordingService.js';
@@ -26,6 +27,7 @@ import {
   getApiHistoryPromptId,
   getLastApiHistoryPromptId,
   getLastApiPromptCancellation,
+  getLastApiPromptRecoveryBlock,
   markApiHistoryPrompt,
   cloneApiHistory,
 } from './session-api-history.js';
@@ -1079,6 +1081,37 @@ describe('cancelled prompt identity with automatic tails', () => {
     promptId: input.promptId,
     systemPayload: cancelledResult,
   };
+  it.each([
+    [{ status: 400, code: 'InvalidParameter.Range' }, 'settled'],
+    [{ type: 'invalid_request_error' }, 'settled'],
+    [{ code: 'MISSING_API_KEY' }, 'settled'],
+    [{ code: -32602 }, 'settled'],
+    [{ status: 503, code: 'Busy' }, 'manual_retry'],
+    [{ status: 401 }, 'manual_retry'],
+  ] as const)(
+    'restores the recorded retry decision for %o',
+    (fields, reason) => {
+      const error = Object.assign(new Error('provider failure'), fields);
+      const result = {
+        ...terminal,
+        systemPayload: {
+          promptId: 'client-1',
+          state: 'error' as const,
+          endedAt: 1,
+          error: normalizeTurnResultError(error, {}),
+        },
+      };
+      expect(result.systemPayload.error.canManuallyRetry).toBe(
+        reason === 'manual_retry',
+      );
+      expect(
+        getLastApiPromptRecoveryBlock([], [result], {
+          checkSettledPrompt: true,
+        }),
+      ).toEqual({ reason });
+    },
+  );
+
   const guard =
     '[Todo Stop Guard] 1 todo item(s) are still pending or in progress. Continue executing the current task now. Do not ask the user whether to continue. If progress requires user input, use the structured question or permission flow. If progress depends on external state, report the blocker explicitly.';
   it.each([

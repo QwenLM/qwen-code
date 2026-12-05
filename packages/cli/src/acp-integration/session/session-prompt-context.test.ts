@@ -905,7 +905,7 @@ describe('Session', () => {
           expect.objectContaining({
             promptId: 'daemon-prompt-id',
             state: 'error',
-            error: { message: 'model exploded' },
+            error: { message: 'model exploded', canManuallyRetry: true },
           }),
         );
         const errorPayload =

@@ -5,6 +5,7 @@
  */
 
 import type { Content, Part } from '@google/genai';
+import { classifyRetryError } from '../utils/retryErrorClassification.js';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
   ChatCompressionRecordPayload,
@@ -124,9 +125,27 @@ export function getLastApiPromptCancellation(
 ):
   | { reason: 'user' | 'unknown'; promptId: string; confirmationId?: string }
   | undefined {
+  const block = getLastApiPromptRecoveryBlock(history, records, {
+    trailingSystemNotifications,
+  });
+  return block && 'promptId' in block ? block : undefined;
+}
+
+/** Raw outcomes are absent from model history, even when it ends in a user message. */
+export function getLastApiPromptRecoveryBlock(
+  history: readonly Content[],
+  records: readonly ChatRecord[],
+  options: {
+    checkSettledPrompt?: boolean;
+    trailingSystemNotifications?: number;
+  },
+):
+  | { reason: 'user' | 'unknown'; promptId: string; confirmationId?: string }
+  | { reason: 'settled' | 'manual_retry'; confirmationId?: never }
+  | undefined {
   const promptId = getLastApiHistoryPromptId(
     history,
-    trailingSystemNotifications,
+    options.trailingSystemNotifications,
   );
   const isOwner = (record: ChatRecord) =>
     (record.type === 'user' && record.subtype === undefined) ||
@@ -155,7 +174,55 @@ export function getLastApiPromptCancellation(
     records.findLast(
       (record) => isOwner(record) && record.promptId === promptId,
     );
-  if (!owner) return cancellation(latest, false);
+  const settled = (record: ChatRecord | undefined) => {
+    if (!options.checkSettledPrompt || !record || !isResult(record))
+      return undefined;
+    const result = record.systemPayload;
+    if (!isTurnResultRecordPayload(result)) return undefined;
+    // An empty provider stream is recoverable on the next explicit load.
+    // Older recorders persisted only the canonical InvalidStreamError message.
+    const emptyStream =
+      result.error?.code === 'NO_RESPONSE_TEXT' ||
+      (result.error?.code === undefined &&
+        result.error?.message ===
+          'Model stream ended with empty response text.');
+    if (result.state === 'completed') {
+      const limitReached =
+        result.stopReason === 'max_turn_requests' ||
+        result.stopReason === 'max_tokens';
+      return { reason: limitReached ? 'manual_retry' : 'settled' } as const;
+    }
+    if (result.state !== 'error' || emptyStream) return undefined;
+
+    if (result.error?.canManuallyRetry !== undefined) {
+      return {
+        reason: result.error.canManuallyRetry ? 'manual_retry' : 'settled',
+      } as const;
+    }
+
+    // Older transcripts store numeric HTTP codes as strings. Restore the
+    // status for the same provider/transport classifier used at request time.
+    const code = result.error?.code;
+    const error =
+      code && /^[1-5]\d{2}$/.test(code)
+        ? Object.assign(new Error(result.error?.message), {
+            status: Number(code),
+          })
+        : result.error;
+    return {
+      reason:
+        classifyRetryError(error).diagnosis === 'fail-fast'
+          ? 'settled'
+          : 'manual_retry',
+    } as const;
+  };
+  if (!owner) {
+    const unrelated =
+      promptId && latest?.promptId && latest.promptId !== promptId;
+    return (
+      cancellation(latest, false) ?? (unrelated ? undefined : settled(latest))
+    );
+  }
   const results = records
     .slice(records.indexOf(owner) + 1)
     .filter(
@@ -169,7 +236,12 @@ export function getLastApiPromptCancellation(
     );
   const result = results.findLast((record) => cancellation(record, false));
   if (!result)
-    return results.length > 0 ? undefined : cancellation(latest, false);
+    return results.length > 0
+      ? settled(results.at(-1))
+      : (cancellation(latest, false) ??
+          (owner.daemonPromptId === undefined && latest?.promptId === undefined
+            ? settled(latest)
+            : undefined));
   const uniqueOwner =
     records.filter(
       (record) =>

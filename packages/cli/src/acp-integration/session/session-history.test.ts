@@ -82,6 +82,134 @@ describe('Session', () => {
       expect(getHistoryForRecovery).toHaveBeenCalledWith(50);
     });
 
+    it.each([
+      [
+        'provider refused the request',
+        { message: 'Bad Request', code: '400' },
+        false,
+        false,
+      ],
+      [
+        'provider returned a permanent HTTP failure with its own code',
+        core.normalizeTurnResultError(
+          Object.assign(new Error('Invalid request'), {
+            code: 'InvalidParameter.Range',
+            status: 400,
+          }),
+          {},
+        ),
+        false,
+        false,
+      ],
+      [
+        'provider failed temporarily',
+        { message: 'Internal error', code: '500' },
+        true,
+        false,
+      ],
+      [
+        'provider rate limited the request',
+        { message: 'Too many requests', code: '429' },
+        true,
+        false,
+      ],
+      [
+        'socket reset',
+        { message: 'Connection reset', code: 'ECONNRESET' },
+        true,
+        false,
+      ],
+      [
+        'stream ended without a finish reason',
+        { message: 'Model stream ended without a finish reason.' },
+        true,
+        false,
+      ],
+      [
+        'provider left an unclassified error',
+        { message: 'Unknown provider failure' },
+        true,
+        false,
+      ],
+      ['session limit stopped the turn', 'max_turn_requests', true, false],
+      ['token limit stopped the turn', 'max_tokens', true, false],
+      ['turn completed', 'end_turn', false, false],
+      [
+        'model returned an empty stream',
+        { message: 'Model stream ended with empty response text.' },
+        true,
+        true,
+      ],
+      [
+        'recorder marked an empty stream',
+        { message: 'no output', code: 'NO_RESPONSE_TEXT' },
+        true,
+        true,
+      ],
+      ['worker stopped before a result', undefined, true, true],
+    ] as const)(
+      'checks the persisted prompt outcome when %s',
+      async (_, outcome, manual, automatic) => {
+        const input: Content = { role: 'user', parts: [{ text: 'pending' }] };
+        markApiHistoryPrompt(input, 'client-turn');
+        vi.mocked(mockChat.getHistory).mockReturnValue([input]);
+        vi.mocked(mockChat.getHistoryShallow).mockReturnValue([input]);
+        const records = [
+          chatRecord({
+            uuid: 'input',
+            promptId: 'client-turn',
+            daemonPromptId: 'daemon-turn',
+            message: input,
+          }),
+        ];
+        if (outcome) {
+          records.push(
+            chatRecord({
+              uuid: 'result',
+              parentUuid: 'input',
+              type: 'system',
+              subtype: 'turn_result',
+              promptId: 'client-turn',
+              systemPayload: {
+                promptId: 'daemon-turn',
+                endedAt: 2500,
+                ...(typeof outcome === 'string'
+                  ? { state: 'completed', stopReason: outcome }
+                  : { state: 'error', error: outcome }),
+              },
+            }),
+          );
+        }
+        mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue(
+          records,
+        );
+
+        const status = await session.getRecoveryStatusForClient();
+        expect(status.kind).toBe('interrupted_prompt');
+        expect(status.canContinue).toBe(manual);
+        expect(status.canAutoContinue === true).toBe(automatic);
+        expect((await session.continueLastTurn()).accepted).toBe(manual);
+
+        vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue(
+          [input],
+        );
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+        await session.prompt({
+          sessionId: session.sessionId,
+          prompt: [],
+          _meta: { 'qwen.daemon.continueLastTurn': true },
+        });
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(
+          manual ? 1 : 0,
+        );
+        expect(
+          mockChatRecordingService.recordUserMessage,
+        ).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(['user', 'unknown', 'interrupted'] as const)(
       'checks raw transcript cancellation before admission (%s)',
       async (reason) => {
