@@ -77,12 +77,6 @@ Java 工作区查询返回 `capabilities.workspaceCreation: true` 时，工作�
 
 本地 Vite Java 演示可添加 `managedWorkspace=1`，或设置 `VITE_MANAGED_AGENT_WORKSPACE_BINDING=true`。`VITE_MANAGED_AGENT_MODEL_PRESETS` 为上述预设数组的 JSON；`VITE_MANAGED_AGENT_ACTOR_ID` 可通过 `X-Qwen-Actor-Id` 提供本地用户身份，同时进入存储隔离 scope。Java 列出当前用户已有授权的工作区，创建能力按上述服务端配置开启；本地演示需显式配置 `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Qwen-Actor-Id`，该配置仅用于可信 loopback 环境。文件工具执行还需要 Java 文档中的 Workspace files、Session Store、Broker mounts 和 Harness Broker 连接配置。
 
-## Managed 会话 Hooks
-
-在会话侧栏打开目标会话的操作菜单，选择 **Hooks**，可查看最近一次成功注册的 Hook 名称、事件、类型和匹配条件。面板在打开时通过 `POST /api/agent/web-shell/v1/session-hooks/query` 读取该会话的目录。服务端逐次校验会话读取权限，只返回公开描述字段。
-
-自定义宿主通过 `ManagedAgentProvider.hooks.list` 提供查询，并在支持此接口的会话上声明 `capabilities.hooks: true`。旧版服务省略此标志时，菜单会隐藏该项。
-
 ## Managed 工具结果
 
 `ManagedAgentWebShell` 与 `createJavaManagedAgentProvider` 支持 Java O3 工具结果。

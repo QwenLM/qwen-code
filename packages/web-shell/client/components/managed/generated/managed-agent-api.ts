@@ -640,23 +640,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agent/web-shell/v1/session-hooks/query": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Read the selected Session's latest settled Hook catalog. Requires a trusted actor with Session read access. */
-        post: operations["queryWebShellSessionHooks"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/agent/web-shell/v1/session-mcp/query": {
         parameters: {
             query?: never;
@@ -1962,11 +1945,6 @@ export interface components {
              */
             childAgents?: boolean;
             /**
-             * @description A trusted actor may query the settled Hook catalog for this visible Session. Each read checks Session access.
-             * @default false
-             */
-            hooks?: boolean;
-            /**
              * @description Passive persisted context, model statistics, resource inventory and direct child invocation queries are available. Each response declares its observation coverage independently of Runtime readiness or fresh Turn admission.
              * @default false
              */
@@ -2463,27 +2441,6 @@ export interface components {
         };
         /** @description state_changed, output or artifact. The set is open: a later minor version may add types and optional fields. Clients ignore unknown optional fields and unknown types, while still checkpointing event cursors; strict validation against an older minor response schema is not supported. Existing fields forbidden for a known type cannot be repurposed on that type. */
         TaskEventType: string;
-        PublicHookCatalog: {
-            /** @constant */
-            object: "agent.hook_catalog";
-            /** Format: uuid */
-            session_id: string;
-            catalogs: {
-                catalog_id: string;
-                catalog_revision: number;
-                hooks: {
-                    hook_id: string;
-                    event_name: string;
-                    /** @enum {string} */
-                    type: "command" | "http" | "prompt" | "function";
-                    sequential: boolean;
-                    async: boolean;
-                    fail_closed: boolean;
-                    once: boolean;
-                    matcher?: string;
-                }[];
-            }[];
-        };
         ToolResultPreview: {
             text: string;
             truncated: boolean;
@@ -5495,35 +5452,6 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-        };
-    };
-    queryWebShellSessionHooks: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WebShellSessionRequest"];
-            };
-        };
-        responses: {
-            /** @description Sanitized Session Hook catalog. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicHookCatalog"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            413: components["responses"]["PayloadTooLarge"];
         };
     };
     queryWebShellSessionMcp: {

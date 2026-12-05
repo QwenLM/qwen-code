@@ -22,7 +22,6 @@ export const MANAGED_CHAT_CAPABILITY_MAP: Record<
   sessionUnarchive: ['sessionOps'],
   sessionDelete: ['sessionOps'],
   actions: [],
-  hooks: [],
   childAgents: ['tasks'],
   tasks: ['tasks'],
   diagnostics: ['diagnostics'],

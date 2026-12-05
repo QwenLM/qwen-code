@@ -91,7 +91,6 @@ import {
 import { isManagedSessionRunning } from './managed-agent-provider';
 import { ManagedToolResultPanel } from './ManagedToolResultPanel';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
-import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
@@ -716,11 +715,6 @@ function ManagedSessionsContent({
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
   });
   const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
-  const [hookTarget, setHookTarget] = useState<{
-    provider: ManagedAgentProvider;
-    session: ManagedAgentSessionSummary;
-  }>();
-  useEffect(() => setHookTarget(undefined), [provider, clientId, sessionId]);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
@@ -891,11 +885,6 @@ function ManagedSessionsContent({
       exporting={exporting[session.sessionId]}
       onAction={lifecycleAction}
       onConfirm={lifecycle.confirm}
-      onHooks={
-        interactive && provider.hooks && session.capabilities.hooks === true
-          ? () => setHookTarget({ provider, session })
-          : undefined
-      }
       onRename={
         sidebar &&
         interactive &&
@@ -2400,15 +2389,6 @@ function ManagedSessionsContent({
             ? renderArchivedNavigation(archived)
             : createPortal(archived, archivedNavigationTarget);
         })()}
-      {interactive && hookTarget?.provider === provider && provider.hooks && (
-        <ManagedSessionHooksDialog
-          key={hookTarget.session.sessionId}
-          reader={provider.hooks}
-          session={hookTarget.session}
-          clientId={clientId}
-          onClose={() => setHookTarget(undefined)}
-        />
-      )}
       {confirmation && (
         <ManagedLifecycleConfirmation
           {...confirmation}

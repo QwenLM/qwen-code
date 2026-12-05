@@ -57,7 +57,6 @@ export type ManagedInputBlock = components['schemas']['InputBlock'];
 export type ManagedSessionSkills =
   components['schemas']['WebShellSessionSkills'];
 export type ManagedSessionMcp = components['schemas']['PublicMcpCatalog'];
-export type ManagedSessionHooks = components['schemas']['PublicHookCatalog'];
 export type ManagedWorkspaceFileLocator =
   | { sessionId: string; workspaceId?: never; cwdRelative?: never }
   | { sessionId?: never; workspaceId: string; cwdRelative: string };
@@ -279,7 +278,6 @@ export interface ManagedAgentSessionSummary {
     actions?: boolean;
     childAgents?: boolean;
     tasks?: boolean;
-    hooks?: boolean;
     diagnostics?: boolean;
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
@@ -514,12 +512,6 @@ export interface ManagedAgentProvider {
       sessionId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionSkills>;
-  };
-  readonly hooks?: {
-    list(
-      sessionId: string,
-      options: ManagedAgentRequestOptions,
-    ): Promise<ManagedSessionHooks>;
   };
   readonly mcp?: {
     list(

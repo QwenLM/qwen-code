@@ -183,10 +183,10 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
     id: 'hooks',
     category: 'knowledge',
     issue: 16546,
-    label: ['Hook configuration', 'Hook 配置'],
+    label: ['Hooks panel', 'Hooks 面板'],
     reason: [
-      'The Session actions menu shows the registered Hooks. Editing hook configuration belongs to the host.',
-      '会话操作菜单可以查看已注册的 Hook。Hook 配置由宿主管理。',
+      'Managed exposes a backend Hooks catalog but has no sidebar provider slot or management panel.',
+      'Managed 提供后端 Hooks 目录，但没有侧栏 provider 槽位或管理面板。',
     ],
   },
   {
