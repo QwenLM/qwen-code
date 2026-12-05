@@ -770,6 +770,8 @@ export interface BridgeClientSessionEntry {
   recordingDegraded: boolean;
   clientIds: ReadonlyMap<string, number>;
   attachCount?: number;
+  personInitiated?: boolean;
+  pendingUnattachedPermissions?: Map<string, string | undefined>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   suspendedWorkflowApprovalRefs?: ReadonlyMap<string, ReadonlySet<symbol>>;
   pendingPermissionIds: Set<string>;
@@ -952,6 +954,39 @@ export function clearGoalTurn(
  * theatre. Stage 4+ remote-sandbox deployments swap this `Client` for a
  * sandbox-aware variant.
  */
+export function armUnattachedPermissionTimer(
+  entry: BridgeClientSessionEntry,
+  requestId: string,
+  rejectOptionId: string | undefined,
+  timeoutMs: number,
+  mediator: Partial<Pick<PermissionMediator, 'expireUnattended'>>,
+): void {
+  if (
+    timeoutMs <= 0 ||
+    entry.parentSessionId === undefined ||
+    entry.personInitiated === true ||
+    (entry.attachCount ?? 0) > 0
+  ) {
+    return;
+  }
+  const existing = entry.unattachedPermissionTimers?.get(requestId);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+  }
+  const timer = setTimeout(() => {
+    entry.unattachedPermissionTimers?.delete(requestId);
+    if ((entry.attachCount ?? 0) > 0) return;
+    try {
+      mediator.expireUnattended?.(requestId, timeoutMs, rejectOptionId);
+    } catch {
+      // Already resolved or cancelled by another path.
+    }
+  }, timeoutMs);
+  timer.unref();
+  entry.unattachedPermissionTimers ??= new Map();
+  entry.unattachedPermissionTimers.set(requestId, timer);
+}
+
 export class BridgeClient implements Client {
   constructor(
     /**
@@ -981,7 +1016,7 @@ export class BridgeClient implements Client {
       PermissionMediator,
       'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
     > &
-      Partial<Pick<PermissionMediator, 'vote'>>,
+      Partial<Pick<PermissionMediator, 'expireUnattended'>>,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
      * if no client vote arrives. 0 = disabled. Forwarded directly to
@@ -1292,7 +1327,6 @@ export class BridgeClient implements Client {
     }
     entry.pendingPermissionIds.add(requestId);
     if (interaction) entry.pendingInteractions.set(requestId, interaction);
-    let unattachedTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const record: PermissionRequestRecord = {
         requestId,
@@ -1308,7 +1342,7 @@ export class BridgeClient implements Client {
       const promise = this.mediator.request(record, this.permissionTimeoutMs);
       if (
         entry.parentSessionId !== undefined &&
-        (entry.attachCount ?? 0) === 0 &&
+        entry.personInitiated !== true &&
         this.unattachedPermissionTimeoutMs > 0
       ) {
         const rejectOption = options.find(
@@ -1321,45 +1355,25 @@ export class BridgeClient implements Client {
           typeof rejectOption?.optionId === 'string'
             ? rejectOption.optionId
             : undefined;
-        unattachedTimer = setTimeout(() => {
-          entry.unattachedPermissionTimers?.delete(requestId);
-          if ((entry.attachCount ?? 0) > 0) return;
-          try {
-            const outcome = rejectOptionId
-              ? this.mediator.vote?.({
-                  requestId,
-                  sessionId: entry.sessionId,
-                  optionId: rejectOptionId,
-                  clientId: undefined,
-                  fromLoopback: true,
-                  receivedAtMs: Date.now(),
-                })
-              : undefined;
-            if (!outcome || outcome.kind !== 'resolved') {
-              this.mediator.vote?.({
-                requestId,
-                sessionId: entry.sessionId,
-                optionId: CANCEL_VOTE_SENTINEL,
-                clientId: undefined,
-                fromLoopback: true,
-                receivedAtMs: Date.now(),
-              });
-            }
-          } catch {
-            // Already resolved or cancelled by another path.
-          }
-        }, this.unattachedPermissionTimeoutMs);
-        unattachedTimer.unref();
-        entry.unattachedPermissionTimers ??= new Map();
-        entry.unattachedPermissionTimers.set(requestId, unattachedTimer);
+        entry.pendingUnattachedPermissions ??= new Map();
+        entry.pendingUnattachedPermissions.set(requestId, rejectOptionId);
+        armUnattachedPermissionTimer(
+          entry,
+          requestId,
+          rejectOptionId,
+          this.unattachedPermissionTimeoutMs,
+          this.mediator,
+        );
       }
       const resolution = await promise;
       return resolutionToAcpResponse(resolution);
     } finally {
-      if (unattachedTimer !== undefined) {
-        clearTimeout(unattachedTimer);
+      const activeTimer = entry.unattachedPermissionTimers?.get(requestId);
+      if (activeTimer !== undefined) {
+        clearTimeout(activeTimer);
         entry.unattachedPermissionTimers?.delete(requestId);
       }
+      entry.pendingUnattachedPermissions?.delete(requestId);
       entry.pendingPermissionIds.delete(requestId);
       entry.pendingInteractions.delete(requestId);
     }

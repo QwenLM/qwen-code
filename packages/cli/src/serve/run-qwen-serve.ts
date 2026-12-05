@@ -4897,6 +4897,17 @@ async function runQwenServeImpl(
       );
     }
   }
+  if (opts.unattachedPermissionTimeoutMs !== undefined) {
+    if (
+      !Number.isFinite(opts.unattachedPermissionTimeoutMs) ||
+      !Number.isInteger(opts.unattachedPermissionTimeoutMs) ||
+      opts.unattachedPermissionTimeoutMs < 0
+    ) {
+      throw new TypeError(
+        `Invalid unattachedPermissionTimeoutMs: ${opts.unattachedPermissionTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = disabled / wait forever).`,
+      );
+    }
+  }
   const rawExternalToolGuard = (opts as { externalToolGuard?: unknown })
     .externalToolGuard;
   if (
@@ -6892,6 +6903,11 @@ async function runQwenServeImpl(
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
+        ...(opts.unattachedPermissionTimeoutMs !== undefined
+          ? {
+              unattachedPermissionTimeoutMs: opts.unattachedPermissionTimeoutMs,
+            }
+          : {}),
         boundWorkspace,
         runtimeEpochSource: runtimeEpochSourceFor(boundWorkspace),
         acquireMcpAuthentication,
@@ -7561,6 +7577,11 @@ async function runQwenServeImpl(
           : {}),
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
+          : {}),
+        ...(opts.unattachedPermissionTimeoutMs !== undefined
+          ? {
+              unattachedPermissionTimeoutMs: opts.unattachedPermissionTimeoutMs,
+            }
           : {}),
         boundWorkspace: workspaceInput.cwd,
         runtimeEpochSource: runtimeEpochSourceFor(workspaceInput.cwd),
@@ -8627,6 +8648,12 @@ async function runQwenServeImpl(
             : {}),
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
+            : {}),
+          ...(opts.unattachedPermissionTimeoutMs !== undefined
+            ? {
+                unattachedPermissionTimeoutMs:
+                  opts.unattachedPermissionTimeoutMs,
+              }
             : {}),
           boundWorkspace: cwd,
           runtimeEpochSource: runtimeEpochSourceFor(cwd),

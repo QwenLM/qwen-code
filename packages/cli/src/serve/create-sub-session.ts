@@ -1272,20 +1272,6 @@ export function createSubSessionLauncher(
     }
   };
 
-  const cancelUnattachedTimedOutTurn = async (
-    bridge: AcpSessionBridge,
-    sessionId: string,
-  ): Promise<void> => {
-    if (typeof bridge.cancelSession !== 'function') return;
-    try {
-      const summary = bridge.getSessionSummary?.(sessionId);
-      if (summary && (summary.attachCount ?? 0) > 0) return;
-      await bridge.cancelSession(sessionId, { sessionId });
-    } catch (error) {
-      log.debug('sub-session: timeout cancel failed', sessionId, error);
-    }
-  };
-
   const rollbackChildSession = async (
     bridge: AcpSessionBridge,
     sessionId: string,
@@ -1509,6 +1495,7 @@ export function createSubSessionLauncher(
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,
+      interactiveAttach: byPerson,
       ...metadata,
     });
     return { session, assertWorktreeReady };
@@ -1743,6 +1730,7 @@ export function createSubSessionLauncher(
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
           parentSessionId: info.callerSessionId,
+          ...(byPerson ? { personInitiated: true } : {}),
           ...(info.sourceType ? { sourceType: info.sourceType } : {}),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
           ...(info.model ? { modelServiceId: info.model } : {}),
@@ -2117,9 +2105,6 @@ export function createSubSessionLauncher(
                     `${Math.round(sentModeDrainTimeoutMs / 60_000)}min; releasing its ` +
                     `concurrency slot (the sub-session may still be running)`,
                 );
-                if (!reusing && !standalone && !stopAc.signal.aborted) {
-                  await cancelUnattachedTimedOutTurn(bridge, sessionId);
-                }
               }
               settledStatus = sentCompletionStatus(completion.stopReason);
               if (notify) {
@@ -2288,14 +2273,6 @@ export function createSubSessionLauncher(
           firstTurn,
           turnError,
         ]);
-        if (
-          stopReason === 'timeout' &&
-          !reusing &&
-          !standalone &&
-          !stopAc.signal.aborted
-        ) {
-          await cancelUnattachedTimedOutTurn(bridge, sessionId);
-        }
         return {
           sessionId,
           ...(remote ? { workspaceCwd: boundWorkspace } : {}),

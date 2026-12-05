@@ -4522,7 +4522,12 @@ describe('following up a sub-session', () => {
       expect(resolve).toHaveBeenCalledWith(sessionId);
       expect(read).toHaveBeenCalledWith(storedId, 'active');
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: WS, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: WS,
+          interactiveAttach: false,
+          parentSessionId: 'caller',
+        },
       ]);
     } finally {
       read.mockRestore();
@@ -5325,56 +5330,66 @@ describe('following up a sub-session', () => {
 describe('unattached sub-session permission bound (#19253)', () => {
   const WS = '/tmp/ws-sub-session-perm';
 
-  it('(d) first-turn and sent both settle cleanly once a pending permission resolves as denied', async () => {
+  it('threads personInitiated for /send spawns and interactiveAttach for follow-up resumes', async () => {
     const fake = makeFakeBridge({
-      events: (pid) => [
-        {
-          id: 1,
-          type: 'permission_request',
-          promptId: pid,
-          data: { requestId: `req-${pid}` },
-        },
-        {
-          id: 2,
-          type: 'permission_resolved',
-          promptId: pid,
-          data: { requestId: `req-${pid}` },
-        },
-        chunk('permission denied, stopping cleanly'),
-        turnComplete(pid),
-      ],
+      restoredCallerParents: { kid: 'caller' },
+      approvalModes: { caller: 'default', kid: 'default' },
+      resumable: ['kid'],
+      events: (pid) => [chunk('done'), turnComplete(pid)],
     });
+    const resumeReqs: Array<Record<string, unknown>> = [];
+    const origResume = fake.bridge.resumeSession.bind(fake.bridge);
+    fake.bridge.resumeSession = (async (req) => {
+      resumeReqs.push(req as unknown as Record<string, unknown>);
+      return origResume(req);
+    }) as AcpSessionBridge['resumeSession'];
+
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
-      notifySentCompletion: true,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
     });
 
-    const first = await launcher.launch({
-      prompt: 'write a file',
-      completion: 'first-turn',
+    await launcher.launchForPerson({
+      prompt: 'human spawned',
       callerSessionId: 'caller',
     });
-    expect(first.stopReason).toBe('end_turn');
-    expect(first.result).toContain('permission denied');
+    expect(fake.spawns[0]).toEqual(
+      expect.objectContaining({
+        parentSessionId: 'caller',
+        personInitiated: true,
+      }),
+    );
 
     await launcher.launch({
-      prompt: 'write a file in background',
-      completion: 'sent',
+      prompt: 'model follow-up',
+      completion: 'first-turn',
+      sessionId: 'kid',
       callerSessionId: 'caller',
     });
-    await vi.waitFor(() =>
-      expect(
-        fake.notifications.some((n) =>
-          n.notification.modelText.includes('permission denied'),
-        ),
-      ).toBe(true),
+    expect(resumeReqs[0]).toEqual(
+      expect.objectContaining({
+        sessionId: 'kid',
+        interactiveAttach: false,
+      }),
+    );
+
+    await launcher.launchForPerson({
+      prompt: 'human follow-up',
+      sessionId: 'kid',
+      callerSessionId: 'caller',
+    });
+    expect(resumeReqs[1]).toEqual(
+      expect.objectContaining({
+        sessionId: 'kid',
+        interactiveAttach: true,
+      }),
     );
   });
 
-  it('cancels an unattached spawned sub-session turn on timeout', async () => {
+  it('does not cancel a healthy streaming sub-session when first-turn or sent drain times out', async () => {
     const fake = makeFakeBridge({
-      events: () => [chunk('waiting...')],
+      events: () => [chunk('still building...')],
       blockAfterEvents: true,
     });
     const cancelled: string[] = [];
@@ -5390,18 +5405,19 @@ describe('unattached sub-session permission bound (#19253)', () => {
     });
 
     const first = await launcher.launch({
-      prompt: 'hang first-turn',
+      prompt: 'long build',
       completion: 'first-turn',
       callerSessionId: 'caller',
     });
     expect(first.stopReason).toBe('timeout');
-    expect(cancelled).toEqual(['sub-1']);
+    expect(first.result).toBe('still building...');
 
     await launcher.launch({
-      prompt: 'hang sent',
+      prompt: 'long background build',
       completion: 'sent',
       callerSessionId: 'caller',
     });
-    await vi.waitFor(() => expect(cancelled).toEqual(['sub-1', 'sub-2']));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(cancelled).toEqual([]);
   });
 });
