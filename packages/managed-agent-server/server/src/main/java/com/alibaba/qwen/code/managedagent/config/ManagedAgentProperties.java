@@ -964,14 +964,6 @@ public class ManagedAgentProperties
             subagentApprovalModeAllowedSources = List.copyOf(value);
         }
 
-        public void setSubagentApprovalModeAllowedActors(List<String> value) {
-            subagentApprovalModeAllowedActors = List.copyOf(value);
-        }
-
-        public void setSubagentApprovalModeAllowedSources(List<String> value) {
-            subagentApprovalModeAllowedSources = List.copyOf(value);
-        }
-
         public void validate() {
             var rules = new SdkHarnessRules();
             for (String rule : skillGrantAllowedRules) {

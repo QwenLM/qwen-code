@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
+import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -104,21 +105,94 @@ final class AgentSessionAdmissions {
         this.managedExtensionExecutionEnabled = managedExtensionExecutionEnabled;
         this.workspaceMounts = workspaceMounts;
         this.createdRoots = createdRoots;
-        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock, storeRows, eventJournal, sessionCommands, configRecords, modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled);
+        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock,
+                storeRows, eventJournal, sessionCommands, configRecords,
+                modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled);
+    }
+
+    ChildSessionAdmissions childSessionAdmissions() {
+        return childSessionAdmissions;
     }
 
     Admission insertSessionCommand(String tenantId, String actorId,
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
+            List<Map<String, Object>> input, String payloadDigest) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest,
+                modelConfig, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId) {
+        return insertSessionCommand(tenantId,
+                actorId == null ? null
+                        : SessionPrincipal.ofUser(tenantId, actorId),
+                operation, idempotencyKey, requestDigest, agentId,
+                requestedRevision, title, input, payloadDigest, modelConfig,
+                memoryStoreId);
+    }
+
+    Admission insertSessionCommand(String tenantId,
+            SessionPrincipal principal, String operation,
+            String idempotencyKey, String requestDigest, String agentId,
+            String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest) {
+        return insertSessionCommand(tenantId, principal, operation,
+                idempotencyKey, requestDigest, agentId, requestedRevision,
+                title, input, payloadDigest, null);
+    }
+
+    /**
+     * Ownership-enforcing creation of an unbound Session, with or without a
+     * model configuration. The ownership row lands in the same transaction
+     * as the Session, receipt and creation event. A null principal is the
+     * legacy actorless arm and yields a row-less tenant-wide Session.
+     */
+    Admission insertSessionCommand(String tenantId,
+            SessionPrincipal principal, String operation,
+            String idempotencyKey, String requestDigest, String agentId,
+            String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig) {
+        return insertSessionCommand(tenantId, principal, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest,
+                modelConfig, null);
+    }
+
+    /**
+     * The creation entry point: ownership row, Session, receipt, memory
+     * binding and model configuration all land in the caller's transaction.
+     */
+    Admission insertSessionCommand(String tenantId,
+            SessionPrincipal principal, String operation,
+            String idempotencyKey, String requestDigest, String agentId,
+            String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId) {
+        if (principal != null) {
+            ManagedSessionPrincipal.requireTenant(tenantId, principal);
+        }
         try {
             if (!requireCreationScope(tenantId, idempotencyKey, false)) {
                 var receipt = ManagedReceipts.commandShared(jdbc, tenantId, operation, idempotencyKey);
                 if (receipt == null) {
                     throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
                 }
-                ManagedWorkspaceRegistry.requireSessionVisibility(
-                        storeRows.requireSession(tenantId, receipt.sessionId()), actorId, workspaces);
+                SessionRecord recorded = storeRows.requireSession(tenantId, receipt.sessionId());
+                requireSessionAuthority(tenantId, recorded.sessionId(), principal);
+                ManagedWorkspaceRegistry.requireSessionVisibility(recorded, principal, workspaces);
                 return sessionCommands.replayCommand(receipt, requestDigest);
             }
             requireModelConfiguration(modelConfig);
@@ -126,8 +200,11 @@ final class AgentSessionAdmissions {
                     false);
             Admission admission = insertSession(tenantId, operation, idempotencyKey,
                     requestDigest, agentId, title, input, payloadDigest,
-                    null, actorId, pin);
-            ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), memoryStoreId);
+                    null, principal == null ? null : principal.userId(), pin,
+                    false, null, principal);
+            ManagedMemoryStore.bind(jdbc, tenantId,
+                    principal == null ? null : principal.userId(),
+                    admission.sessionId(), memoryStoreId);
             if (modelConfig != null) {
                 modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
             }
@@ -138,6 +215,39 @@ final class AgentSessionAdmissions {
             }
             throw error;
         }
+    }
+
+    /** Requires that the principal owns the unbound Session exactly. */
+    void requireSessionOwnership(String tenantId, String sessionId,
+            SessionPrincipal principal) {
+        ManagedSessionPrincipal.requireOwnership(jdbc, tenantId, sessionId,
+                principal);
+    }
+
+    /** The read-only twin of {@link #requireSessionOwnership}. */
+    boolean ownsSession(String tenantId, String sessionId,
+            SessionPrincipal principal) {
+        return ManagedSessionPrincipal.owns(jdbc, tenantId, sessionId,
+                principal);
+    }
+
+    void requireSessionAuthority(String tenantId, String sessionId,
+            SessionPrincipal principal) {
+        ManagedSessionPrincipal.requireAuthority(jdbc, tenantId, sessionId,
+                principal);
+    }
+
+    void requireSessionReadAuthority(String tenantId, String sessionId,
+            SessionPrincipal principal) {
+        ManagedSessionPrincipal.requireReadAuthority(jdbc, tenantId, sessionId,
+                principal);
+    }
+
+    /** The raw-actor twin: no byte-bounded principal is constructed (R7-1). */
+    void requireSessionReadAuthority(String tenantId, String sessionId,
+            String actorId) {
+        ManagedSessionPrincipal.requireReadAuthority(jdbc, tenantId, sessionId,
+                actorId);
     }
 
     // Pre-admission capability read for default Skill discovery: resolves the
@@ -491,6 +601,14 @@ final class AgentSessionAdmissions {
             String requestDigest, String agentId, String title, List<Map<String, Object>> input,
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
             boolean planMode, String modelId) {
+        return insertSession(tenantId, operation, idempotencyKey, requestDigest, agentId, title,
+                input, payloadDigest, resolved, actorId, pin, planMode, modelId, null);
+    }
+
+    Admission insertSession(String tenantId, String operation, String idempotencyKey,
+            String requestDigest, String agentId, String title, List<Map<String, Object>> input,
+            String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
+            boolean planMode, String modelId, SessionPrincipal principal) {
         ContextBinding workspace = resolved == null ? null
                 : resolved.binding();
         long now = clock.millis();
@@ -537,8 +655,17 @@ final class AgentSessionAdmissions {
             SideQueryConversation.mainInputAccepted(jdbc, tenantId, sessionId);
         }
         if (resolved == null) {
+            // A present principal writes the durable ownership row; the legacy
+            // actorless arm (legacy_create) creates without one and stamps the
+            // command receipt with the nullable creator key.
+            if (principal != null) {
+                ManagedSessionPrincipal.insert(jdbc, tenantId, sessionId,
+                        principal, now);
+            }
             sessionCommands.insertCommand(tenantId, operation, idempotencyKey, requestDigest,
-                    sessionId, turnId, now);
+                    sessionId, turnId, "COMPLETED", null,
+                    principal == null ? actorKey
+                            : ManagedSessionPrincipal.actorKey(principal), now);
         } else {
             ManagedReceipts.insertCreation(jdbc, tenantId, actorKey,
                     idempotencyKey, requestDigest, sessionId, turnId, now);
