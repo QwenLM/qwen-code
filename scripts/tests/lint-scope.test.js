@@ -592,9 +592,12 @@ describe.skipIf(process.platform === 'win32')(
       // `-P` is the flag that parallelizes: without it, `-n 1` alone makes
       // the lane slower than the old batched invocation. The `sh -c` wrapper
       // is how each child gets its own output file, so dropping it (or `-P`)
-      // reds this case.
-      expect(getLinters().shellcheck.run).toMatch(
-        /xargs -P \d+ -n 1 sh -c 'shellcheck/,
+      // reds this case. `\d+` alone accepts `-P 1`, so pin the parsed count
+      // to the exported clamp or a serial fallback keeps every case green.
+      const shellcheckRun = getLinters().shellcheck.run;
+      expect(shellcheckRun).toMatch(/xargs -P \d+ -n 1 sh -c 'shellcheck/);
+      expect(Number(/xargs -P (\d+) -n 1/.exec(shellcheckRun)[1])).toBe(
+        shellcheckJobs(),
       );
     });
 

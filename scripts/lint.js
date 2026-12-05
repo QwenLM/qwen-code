@@ -301,6 +301,16 @@ export function getLinters() {
         exit 1
       }
       printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 sh -c 'shellcheck -x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310 --severity=style --format=gcc --color=never "$2" > "$1/$$"' sh "$shellcheck_out"
+      # A child whose redirect fails exits before shellcheck runs and leaves
+      # no capture file; the terminal rm -rf then masks xargs' 123. Only the
+      # capture count may red the lane: a shellcheck that reports a finding
+      # exits non-zero yet still writes its capture file.
+      expected="$(printf '%s\\n' "$scripts" | wc -l)"
+      actual="$(ls -1 "$shellcheck_out" | wc -l)"
+      [ "$actual" -eq "$expected" ] || {
+        echo "shellcheck: captured $actual of $expected scripts; refusing to pass" >&2
+        exit 1
+      }
       cat "$shellcheck_out"/* | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
       rm -rf "$shellcheck_out"
     `,

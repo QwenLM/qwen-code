@@ -689,6 +689,39 @@ describe('git-sourced lint lanes', () => {
     }
   });
 
+  it('shellcheck refuses to pass when a child cannot create its capture file', async (ctx) => {
+    const linters = await getLintersOrSkip(ctx);
+    const { root, repo, bin } = setup({
+      'good.sh': '#!/bin/sh\necho good\n',
+      'bad.sh': '#!/bin/sh\necho bad\n',
+    });
+    try {
+      const shellcheckLog = path.join(root, 'shellcheck.log');
+      stub(
+        bin,
+        'file',
+        '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
+      );
+      stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+      // `mkdir` succeeds, so the dir exists; the stubbed `sh` refuses to run
+      // the `bad.sh` child (no capture file), which must red the lane via the
+      // capture-count guard, not the `mkdir` guard or shellcheck's own status.
+      stub(
+        bin,
+        'sh',
+        'for last do :; done\ncase "$last" in\n  *bad.sh) exit 1 ;;\nesac\nexec /bin/sh "$@"',
+      );
+      const result = runLane(linters.shellcheck.run, { repo, bin });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('captured 1 of 2 scripts');
+      // Only the good child reached shellcheck; the bad child produced no file.
+      expect(readFileSync(shellcheckLog, 'utf8')).toContain('good.sh');
+      expect(readFileSync(shellcheckLog, 'utf8')).not.toContain('bad.sh');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('shellcheck lints exactly the files file(1) detects as shell scripts', async (ctx) => {
     const linters = await getLintersOrSkip(ctx);
     const { root, repo, bin } = setup({
