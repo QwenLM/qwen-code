@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -171,6 +172,7 @@ class HostedExtensionsIT {
         assertEffects();
         assertThat(modelRequests).hasSize(1);
 
+        awaitParkedPlacementRelease(session);
         replaceHarness();
         String route = "/v1/agents/sessions/" + session;
         String actionRoute = route + "/actions/" + parked.actionId();
@@ -406,6 +408,14 @@ class HostedExtensionsIT {
         assertThat(harness.exitValue()).isEqualTo(137);
         startHarness();
         assertThat(harness.pid()).isNotEqualTo(original);
+    }
+
+    private void awaitParkedPlacementRelease(String session) {
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        // The park marker is committed before the Harness releases its placement;
+        // killing it in that window forces lease expiry instead of a clean parked handoff.
+        waitFor(Duration.ofSeconds(15), () ->
+                assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED"));
     }
 
     private void startHarness() throws Exception {

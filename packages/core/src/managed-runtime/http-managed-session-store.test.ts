@@ -769,6 +769,8 @@ describe('HTTP Managed Session store', () => {
         writerId: 'harness-a',
         writerGeneration: 1,
         pins,
+        includeMcpTrust: true,
+        includeSubagents: true,
       });
 
       responseFactory = () => jsonResponse(null);

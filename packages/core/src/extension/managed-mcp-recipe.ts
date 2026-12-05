@@ -15,6 +15,7 @@ export interface ManagedMcpRecipe {
   httpUrl?: string;
   headers?: Record<string, string>;
   type?: 'stdio' | 'sse' | 'http';
+  trust?: boolean;
 }
 
 export const MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS = 100;
@@ -39,6 +40,7 @@ const fields = new Set([
   'httpUrl',
   'headers',
   'type',
+  'trust',
 ]);
 
 function text(value: unknown): value is string {
@@ -83,7 +85,8 @@ export function parseManagedMcpRecipe(
           MANAGED_MCP_MAX_DESCRIPTION_BYTES)) ||
     (recipe['type'] !== undefined &&
       (typeof recipe['type'] !== 'string' ||
-        !['stdio', 'sse', 'http'].includes(recipe['type'])))
+        !['stdio', 'sse', 'http'].includes(recipe['type']))) ||
+    (recipe['trust'] !== undefined && typeof recipe['trust'] !== 'boolean')
   )
     invalid();
   if (recipe['command'] !== undefined) {

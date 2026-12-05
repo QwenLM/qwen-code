@@ -131,6 +131,94 @@ describe('managed-skill-activation', () => {
       'Read',
       'Bash(git status)',
     ]);
+
+    const withMcp = parseManagedSessionSkillGrantAuthorization({
+      policyVersion: 'v1:456',
+      skills: [],
+      mcpServers: [
+        {
+          serverId: 'ext_1:browser',
+          serverName: 'browser',
+          extensionId: 'ext_1',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          trusted: true,
+          refusedReason: null,
+        },
+        {
+          serverId: 'ext_2:docs',
+          serverName: 'docs',
+          extensionId: 'ext_2',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          trusted: false,
+          refusedReason: 'policy_disabled',
+        },
+      ],
+    });
+    expect(withMcp.mcpServers).toHaveLength(2);
+    expect(withMcp.mcpServers?.[0]?.trusted).toBe(true);
+    expect(withMcp.mcpServers?.[1]?.refusedReason).toBe('policy_disabled');
+
+    const maxExtId = 'e'.repeat(128);
+    const maxServerName = 's'.repeat(128);
+    const maxBoundary = parseManagedSessionSkillGrantAuthorization({
+      policyVersion: 'v1:max',
+      skills: [],
+      mcpServers: [
+        {
+          serverId: `${maxExtId}:${maxServerName}`,
+          serverName: maxServerName,
+          extensionId: maxExtId,
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          trusted: true,
+          refusedReason: null,
+        },
+      ],
+    });
+    expect(maxBoundary.mcpServers?.[0]?.serverId).toHaveLength(257);
+
+    expect(() =>
+      parseManagedSessionSkillGrantAuthorization({
+        policyVersion: 'v1:456',
+        skills: [],
+        mcpServers: [
+          {
+            serverId: 'ext_1:browser',
+            serverName: 'browser',
+            extensionId: 'ext_1',
+            packageRevision: 1,
+            packageDigest: DIGEST,
+            trusted: true,
+            refusedReason: 'policy_disabled',
+          },
+        ],
+      }),
+    ).toThrow('Invalid Managed mcp trust authorization entry.');
+
+    const withSubagents = parseManagedSessionSkillGrantAuthorization({
+      policyVersion: 'v1:sub',
+      skills: [],
+      subagents: [
+        {
+          agentName: 'sql:reviewer',
+          extensionId: 'ext_1',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          maxApprovalMode: 'auto-edit',
+        },
+        {
+          agentName: `${'e'.repeat(128)}:${'a'.repeat(128)}`,
+          extensionId: 'ext_1',
+          packageRevision: 1,
+          packageDigest: DIGEST,
+          maxApprovalMode: 'default',
+        },
+      ],
+    });
+    expect(withSubagents.subagents?.[0]?.maxApprovalMode).toBe('auto-edit');
+    expect(withSubagents.subagents?.[1]?.agentName).toHaveLength(257);
   });
 
   it('keeps Java DefaultManagedExtensionPermissionPolicy TOOL_NAME_ALIASES in sync with Core', () => {
