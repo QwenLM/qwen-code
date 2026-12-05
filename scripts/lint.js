@@ -305,13 +305,20 @@ export function getLinters() {
       # The count guard is independent of the findings gate below: a
       # shellcheck that reports a finding exits non-zero yet still writes
       # its capture file, so only a missing capture may trip this check.
-      expected="$(printf '%s\\n' "$scripts" | wc -l)"
-      actual="$(ls -1 "$shellcheck_out" | wc -l)"
+      # Emit whatever diagnostics were captured before the guard can fail,
+      # so a transient capture failure stays distinguishable from a
+      # genuinely broken script. No sed severity rewrite: --severity=warning
+      # already suppresses note/style lines.
+      cat "$shellcheck_out"/*
+      # BSD/macOS wc right-aligns its count with leading spaces; strip them
+      # or the message reads "captured        1 of        2 scripts".
+      expected="$(printf '%s\\n' "$scripts" | wc -l | tr -d ' ')"
+      actual="$(ls -1 "$shellcheck_out" | wc -l | tr -d ' ')"
       [ "$actual" -eq "$expected" ] || {
         echo "shellcheck: captured $actual of $expected scripts; refusing to pass" >&2
+        rm -rf "$shellcheck_out"
         exit 1
       }
-      cat "$shellcheck_out"/*
       rm -rf "$shellcheck_out"
       exit "$status"
     `,
