@@ -97,6 +97,7 @@ import {
 } from '../utils/promptAdmission';
 import {
   getActiveTodosForPlanRevision,
+  getFloatingTodos,
   isExitPlanApprovalRequest,
 } from '../utils/todos';
 import { findMonitorTaskForTool } from '../utils/monitorTasks';
@@ -153,10 +154,12 @@ import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { TodoPanel } from './panels/TodoPanel';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
 import { useApprovalModes } from '../hooks/useApprovalModes';
+import { useStableArray } from '../hooks/useShallowMemo';
 import { createContextUsageMessageData } from './messages/ContextUsageMessage';
 import type {
   TurnOutputKind,
@@ -788,6 +791,22 @@ export function ChatPane({
         : [],
     [isExitPlanApproval, messages, pendingToolApproval, sessionWorkflowEnabled],
   );
+  // Per-pane floating todo chip — the pane's own session todos, mirroring the
+  // main view's footer panel. `messages` comes from this pane's transcript (it
+  // sits under its own DaemonSessionProvider), so the chip tracks whichever
+  // session the pane shows. Hidden while the transcript catches up or once
+  // there is nothing left to track.
+  const floatingTodosState = useMemo(
+    () => getFloatingTodos(messages),
+    [messages],
+  );
+  const floatingTodos = useStableArray(floatingTodosState.todos, (todo) =>
+    JSON.stringify([todo.id, todo.status, todo.content, todo.blockedBy ?? []]),
+  );
+  const showFloatingTodos =
+    !connection.catchingUp &&
+    floatingTodos.length > 0 &&
+    !floatingTodosState.allCompleted;
   // Tracked in a ref so an async approval-mode switch (handleSelectMode) reads
   // the approval current when setApprovalMode *resolves*, not a stale one
   // captured at click time — mirrors App's pendingApprovalRef.
@@ -2343,6 +2362,19 @@ export function ChatPane({
                     footerClassName={styles.footer}
                     decisionClassName={styles.approval}
                     decisionTestId="pane-approval"
+                    footerHeader={
+                      showFloatingTodos ? (
+                        <div className={styles.bottomPanels}>
+                          <TodoPanel
+                            todos={floatingTodos}
+                            hasLiveActivity={
+                              streamingState !== 'idle' ||
+                              sessionHasActivePrompt
+                            }
+                          />
+                        </div>
+                      ) : undefined
+                    }
                     transcriptRef={transcriptViewportRef}
                     sessionViewportEnabled
                     workspaceFeaturesEnabled
