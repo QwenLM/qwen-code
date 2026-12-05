@@ -2196,7 +2196,8 @@ jobs:
       # dependency-free helper step still gives github_ci_only
       # actionlint/yamllint feedback ahead of this lane.
       - name: 'Restore Prettier cache'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && github.event_name != 'pull_request' }}"
+        id: 'prettier_cache'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
         timeout-minutes: 5
         continue-on-error: true
         uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
@@ -2218,6 +2219,14 @@ jobs:
         with:
           path: 'node_modules/.cache/prettier-cli-cache.json'
           key: "prettier-v1-${{ hashFiles('**/.prettierrc*', '**/prettier.config.*', '**/.prettierignore', '.editorconfig', '.gitignore', 'pnpm-lock.yaml') }}-${{ github.run_id }}"
+
+      # Both cache steps are continue-on-error and a restore miss reports the
+      # same success as a hit, so a permanently cold cache would stay green.
+      # Surface the one real signal (the save key ends in run_id, so an exact
+      # `cache-hit` is impossible by construction) into the step summary.
+      - name: 'Report Prettier cache'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        run: 'echo "Prettier cache matched=${{ steps.prettier_cache.outputs.cache-matched-key }}" >> "$GITHUB_STEP_SUMMARY"'
 
       - name: 'Run sensitive keyword linter'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"

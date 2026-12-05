@@ -1662,7 +1662,10 @@ describe('post-merge push lane', () => {
     );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
-    const CACHE_HELPERS = new Set(['Restore Prettier cache']);
+    const CACHE_HELPERS = new Set([
+      'Restore Prettier cache',
+      'Report Prettier cache',
+    ]);
     // Order and completeness in one shot: the full-gated steps that are not
     // part of the shared prelude must be exactly this list, in this order.
     expect(
@@ -1679,6 +1682,9 @@ describe('post-merge push lane', () => {
     const restorePrettier = stepByName.get('Restore Prettier cache');
     const savePrettier = stepByName.get('Save Prettier cache');
     expect(restorePrettier?.uses).toContain('actions/cache/restore@');
+    // The report step names this id; without it the cache-hit report is
+    // empty and a cold cache stays green.
+    expect(restorePrettier?.id).toBe('prettier_cache');
     expect(restorePrettier?.['continue-on-error']).toBe(true);
     expect(restorePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
     const prettierKey = String(restorePrettier?.with?.key ?? '');
@@ -1794,14 +1800,18 @@ describe('post-merge push lane', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
-    // The restore feeds only the full push scan: the PR incremental Prettier
-    // passes no --cache-location, so a pull_request restore downloads a file
-    // nobody opens. Its gate is otherwise Run Prettier's.
-    const RESTORE_PRETTIER_GATE = PRETTIER_GATE.replace(
-      ') }}',
-      ") && github.event_name != 'pull_request' }}",
+    // The restore runs wherever Run Prettier does. The incremental PR lane
+    // restores a ~1.6 MB entry nobody opens, but a full-scope PR run (lint
+    // config or dependency change) opens the store and needs the warm entry.
+    expect(String(restorePrettier?.if)).toBe(PRETTIER_GATE);
+    // A restore miss and a hit are indistinguishable at the step level, so
+    // the report step is the only observable signal for a cold cache.
+    const reportPrettier = stepByName.get('Report Prettier cache');
+    expect(String(reportPrettier?.if)).toBe(PRETTIER_GATE);
+    expect(String(reportPrettier?.run)).toContain(
+      'steps.prettier_cache.outputs.cache-matched-key',
     );
-    expect(String(restorePrettier?.if)).toBe(RESTORE_PRETTIER_GATE);
+    expect(String(reportPrettier?.run)).toContain('$GITHUB_STEP_SUMMARY');
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const WIDENED_GATES = {
