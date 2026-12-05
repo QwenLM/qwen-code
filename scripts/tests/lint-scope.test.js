@@ -339,6 +339,7 @@ describe.skipIf(process.platform === 'win32')(
       mkdirSync(bin, { recursive: true });
       for (const name of [
         'eslint',
+        'oxlint',
         'prettier',
         'shellcheck',
         'yamllint',
@@ -502,6 +503,52 @@ describe.skipIf(process.platform === 'win32')(
         result.calls.find(({ name }) => name === 'actionlint').args,
       ).not.toContain('./.github/actions/local/action.yml');
       expect(existsSync(join(repo, 'injected'))).toBe(false);
+    });
+
+    it('skips oxlint in the incremental eslint lane when .oxlintrc.json is absent', () => {
+      put('changed.ts');
+      commit();
+      const result = run(['eslint']);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls.map(({ name }) => name)).toEqual(['eslint']);
+    });
+
+    it('runs oxlint before eslint in the incremental lane when .oxlintrc.json exists', () => {
+      // `.oxlintrc.json` in the diff triggers a full scan, so it must live in
+      // the base commit for the incremental lane to run at all.
+      put('.oxlintrc.json', '{}\n');
+      baseSha = commit();
+      put('changed.ts');
+      // A non-JS sibling keeps the oxlint target assertion load-bearing:
+      // oxlint must stay on the eslint scope, not the wider prettier scope.
+      put('README.md', '# change\n');
+      commit();
+      const result = run(['eslint']);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls.map(({ name }) => name)).toEqual([
+        'oxlint',
+        'eslint',
+      ]);
+      expect(result.calls.find(({ name }) => name === 'oxlint').args).toEqual([
+        '--deny-warnings',
+        '--no-error-on-unmatched-pattern',
+        '--',
+        './changed.ts',
+      ]);
+    });
+
+    it('fails the incremental lane when oxlint reports an error', () => {
+      // `.oxlintrc.json` in the diff triggers a full scan, so it must stay in
+      // the base commit for the incremental lane to run at all.
+      put('.oxlintrc.json', '{}\n');
+      baseSha = commit();
+      put('changed.ts');
+      commit();
+      const result = run(['eslint'], 'oxlint');
+      expect(result.status).toBe(1);
+      // runChangedFiles exits after the failing oxlint spawn, so eslint never
+      // runs; a trailing eslint entry would mean the failure was ignored.
+      expect(result.calls.map(({ name }) => name)).toEqual(['oxlint']);
     });
 
     it.each(['eslint', 'prettier', 'yamllint', 'actionlint'])(
