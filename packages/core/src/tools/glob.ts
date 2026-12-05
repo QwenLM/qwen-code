@@ -77,12 +77,78 @@ export function sortFileEntries(
   return sortedEntries;
 }
 
+interface GlobListingOptions {
+  pattern: string;
+  searchLocationDescription: string;
+  hitCollectionLimit: boolean;
+  fileLimit: number;
+}
+
+type GlobListing = ToolResult & { globListingOptions?: GlobListingOptions };
+
+function renderGlobMatches(
+  paths: string[],
+  options: GlobListingOptions,
+): GlobListing {
+  const { pattern, searchLocationDescription, fileLimit, hitCollectionLimit } =
+    options;
+  // Code-mode callers read the path list from `codeModeData`, not from the
+  // display text, so every listing carries it.
+  const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
+  if (paths.length === 0) {
+    return {
+      llmContent: `No files found matching pattern "${pattern}" ${searchLocationDescription}`,
+      returnDisplay: 'No files found',
+      ...(codeMode && {
+        codeModeData: { paths: [], truncated: hitCollectionLimit },
+      }),
+    };
+  }
+  const shown = paths.slice(0, fileLimit);
+  const total = paths.length;
+  const prefix = hitCollectionLimit ? 'Found at least' : 'Found';
+  const truncated = hitCollectionLimit || total > shown.length;
+  let message = `${prefix} ${total} file(s) matching "${pattern}" ${searchLocationDescription}, sorted by modification time (newest first):\n---\n${shown.join('\n')}`;
+  if (hitCollectionLimit) {
+    message += `\n---\n[Results truncated after scanning ${total} matching files. Narrow the pattern or path.]`;
+  } else if (truncated) {
+    const omitted = total - shown.length;
+    message += `\n---\n[${omitted} ${omitted === 1 ? 'file' : 'files'} truncated] ...`;
+  }
+  return {
+    llmContent: message,
+    returnDisplay: `${prefix} ${total} matching file(s)${truncated ? ' (truncated)' : ''}`,
+    resultFilePaths: shown,
+    collectedFilePaths: paths,
+    globListingOptions: options,
+    ...(codeMode && {
+      codeModeData: { paths: shown, truncated },
+    }),
+  };
+}
+
+/** Render the certified paths with the same formatter as the original search. */
+export function omitGlobMatches(
+  result: GlobListing,
+  withheld: ReadonlySet<string>,
+): ToolResult {
+  if (!result.globListingOptions || !result.collectedFilePaths) {
+    throw new Error(
+      'Glob results must stay within the Session working directory.',
+    );
+  }
+  return renderGlobMatches(
+    result.collectedFilePaths.filter((hit) => !withheld.has(hit)),
+    result.globListingOptions,
+  );
+}
+
 /**
  * Parameters for the GlobTool
  */
 export interface GlobToolParams {
   /**
-   * The glob pattern to match files against
+   * The glob pattern to match file and directory paths against
    */
   pattern: string;
 
@@ -288,72 +354,23 @@ class GlobToolInvocation extends BaseToolInvocation<
         }
       }
 
-      const filteredEntries = allFilteredEntries;
-      const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
-
-      if (!filteredEntries || filteredEntries.length === 0) {
-        return {
-          llmContent: `No files found matching pattern "${this.params.pattern}" ${searchLocationDescription}`,
-          returnDisplay: `No files found`,
-          ...(codeMode && {
-            codeModeData: { paths: [], truncated: hitCollectionLimit },
-          }),
-        };
-      }
-
-      // Set filtering such that we first show the most recent files
-      const oneDayInMs = 24 * 60 * 60 * 1000;
-      const nowTimestamp = new Date().getTime();
-
-      // Sort the filtered entries using the new helper function
       const sortedEntries = sortFileEntries(
-        filteredEntries,
-        nowTimestamp,
-        oneDayInMs,
+        allFilteredEntries,
+        Date.now(),
+        24 * 60 * 60 * 1000,
       );
-
-      const totalFileCount = sortedEntries.length;
-      const fileLimit = Math.min(
-        MAX_FILE_COUNT,
-        this.config.getTruncateToolOutputLines(),
+      return renderGlobMatches(
+        sortedEntries.map((entry) => entry.fullpath()),
+        {
+          pattern,
+          searchLocationDescription,
+          hitCollectionLimit,
+          fileLimit: Math.min(
+            MAX_FILE_COUNT,
+            this.config.getTruncateToolOutputLines(),
+          ),
+        },
       );
-      const truncated = hitCollectionLimit || totalFileCount > fileLimit;
-
-      // Limit to fileLimit if needed
-      const entriesToShow = truncated
-        ? sortedEntries.slice(0, fileLimit)
-        : sortedEntries;
-
-      const sortedAbsolutePaths = entriesToShow.map((entry) =>
-        entry.fullpath(),
-      );
-      const fileListDescription = sortedAbsolutePaths.join('\n');
-
-      let resultMessage = hitCollectionLimit
-        ? `Found at least ${totalFileCount} file(s) matching "${this.params.pattern}" ${searchLocationDescription}`
-        : `Found ${totalFileCount} file(s) matching "${this.params.pattern}" ${searchLocationDescription}`;
-      resultMessage += `, sorted by modification time (newest first):\n---\n${fileListDescription}`;
-
-      // Add truncation notice if needed
-      if (hitCollectionLimit) {
-        resultMessage += `\n---\n[Results truncated after scanning ${totalFileCount} matching files. Narrow the pattern or path.]`;
-      } else if (truncated) {
-        const omittedFiles = totalFileCount - fileLimit;
-        const fileTerm = omittedFiles === 1 ? 'file' : 'files';
-        resultMessage += `\n---\n[${omittedFiles} ${fileTerm} truncated] ...`;
-      }
-
-      return {
-        llmContent: resultMessage,
-        returnDisplay: `${hitCollectionLimit ? 'Found at least' : 'Found'} ${totalFileCount} matching file(s)${truncated ? ' (truncated)' : ''}`,
-        resultFilePaths: sortedAbsolutePaths,
-        ...(codeMode && {
-          codeModeData: { paths: sortedAbsolutePaths, truncated },
-        }),
-        // The certified count covers the collected set, not the display
-        // slice — containment consumers must check this, never the slice.
-        collectedFilePaths: sortedEntries.map((entry) => entry.fullpath()),
-      };
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -400,12 +417,12 @@ export class GlobTool extends BaseDeclarativeTool<GlobToolParams, ToolResult> {
     super(
       GlobTool.Name,
       ToolDisplayNames.GLOB,
-      'Fast file pattern matching tool that works with any codebase size\n- Supports glob patterns like "**/*.js" or "src/**/*.ts"\n- Returns matching file paths sorted by modification time\n- Use this tool when you need to find files by name patterns',
+      'Fast file pattern matching tool that works with any codebase size\n- Supports glob patterns like "**/*.js" or "src/**/*.ts"\n- Returns matching file and directory paths sorted by modification time\n- Use this tool when you need to find files or directories by name patterns',
       Kind.Search,
       {
         properties: {
           pattern: {
-            description: 'The glob pattern to match files against',
+            description: 'The glob pattern to match files and directories',
             type: 'string',
           },
           path: {

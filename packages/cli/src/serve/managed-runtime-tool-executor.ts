@@ -28,7 +28,10 @@ import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js'
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
-import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
+import {
+  GlobTool,
+  omitGlobMatches,
+} from '@qwen-code/qwen-code-core/tools/glob.js';
 import { WebFetchTool } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { ShellTool } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { TodoWriteTool } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
@@ -2858,28 +2861,46 @@ export class ManagedToolExecutor {
           (result as { resultFilePaths?: unknown }).resultFilePaths;
         if (Array.isArray(resultPaths)) {
           const realRoot = await realpathDeepestExisting(root);
+          const withheld = new Set<string>();
           for (const hit of resultPaths) {
             if (typeof hit !== 'string') continue;
-            const effective = path.join(
-              await realpathDeepestExisting(path.dirname(hit)),
-              path.basename(hit),
-            );
+            const realParent = await realpathDeepestExisting(path.dirname(hit));
+            const effective = path.join(realParent, path.basename(hit));
             const relative = path.relative(realRoot, effective);
-            if (
-              escapesSession(relative) ||
+            const ownedParent =
+              relative !== '' &&
               (await this.ownsAnotherSessionDir?.(
                 tools.sessionId,
-                effective,
+                realParent,
                 realRoot,
-              ))
+              ));
+            // A directory hit is admitted only as a sibling estate's own
+            // name — a direct child of the caller's root. Deeper in-estate
+            // directories have an owned parent and are withheld, not thrown
+            // on: refusing the set would hide the caller's own files, which
+            // this change set out to fix. Withholding keeps the count
+            // certifying what is actually returned.
+            if (
+              escapesSession(relative) ||
+              (ownedParent && !(await isDirectoryHit(effective)))
             ) {
               // The sibling-ownership arm carries the same message: it names
               // no hit, and a root-bound caller's effective boundary excludes
               // sibling estates even though they sit inside its own root.
+              // It judges the hit's parent, not the hit: the estate's own name
+              // is a direct child of the caller's root whose listing reveals
+              // nothing of the estate's contents. Everything inside that
+              // estate has an owned parent and is still refused.
               throw new Error(
                 'Glob results must stay within the Session working directory.',
               );
             }
+            if (ownedParent) {
+              withheld.add(hit);
+            }
+          }
+          if (withheld.size > 0) {
+            result = omitGlobMatches(result, withheld);
           }
         }
         result = relativizeGlobResult(result, root);
@@ -3308,6 +3329,15 @@ function relativizeGlobResult(
     };
   }
   return next;
+}
+
+/** A glob hit that names a directory rather than a file. */
+async function isDirectoryHit(hit: string): Promise<boolean> {
+  try {
+    return (await fs.stat(hit)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** The relative-shape test every containment check shares. */
