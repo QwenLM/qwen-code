@@ -82,7 +82,9 @@ final class RuntimeBindingRegistry {
             boolean turnDispatched, boolean historical, boolean soleTurn) {
         RuntimeSessionRecord member = sessionRepository.findHistorical(tenantId, child, promptId);
         if (member == null) {
-            if (!soleTurn) return null;
+            if (!soleTurn) {
+                return null;
+            }
             // Older text-only children warmed a private binding without acquiring a member.
             // A workspace binding is never indexed by child, and a replacement generation
             // cannot identify the original dispatch even after its predecessor was collected.
