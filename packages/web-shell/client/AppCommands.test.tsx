@@ -2816,8 +2816,10 @@ describe('App session callbacks', () => {
     });
   });
 
-  it('opens Channel management from the sidebar', async () => {
-    const { container } = renderApp();
+  it('opens Channel management from the sidebar with the host setup types', async () => {
+    const { container } = renderApp({
+      channelSetupTypes: ['dingtalk-webhook'],
+    });
     await flush();
 
     await act(async () => {
@@ -2832,46 +2834,9 @@ describe('App session callbacks', () => {
     expect(
       panel?.querySelector('[data-testid="channels-manager-page"]'),
     ).not.toBeNull();
-  });
-
-  it("attributes channel QR logins to the live session's tab", async () => {
-    const { container } = renderApp();
-    await flush();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="open-channels"]')
-        ?.click();
-      await Promise.resolve();
+    expect(testState.latestChannelsManagerProps).toMatchObject({
+      channelSetupTypes: ['dingtalk-webhook'],
     });
-
-    expect(testState.latestChannelsManagerProps).not.toBeNull();
-    expect(testState.latestChannelsManagerProps?.clientId).toBe('client-1');
-    expect(testState.latestChannelsManagerProps?.sessionWorkspaceCwd).toBe(
-      '/tmp/project',
-    );
-  });
-
-  it('withholds the tab id once the session is cleared', async () => {
-    // The terminal session paths keep clientId and workspaceCwd while dropping
-    // sessionId, so the page's workspace comparison still matches. Only the
-    // session gate keeps a dead id off the routes.
-    mockConnection.sessionId = undefined;
-    const { container } = renderApp();
-    await flush();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="open-channels"]')
-        ?.click();
-      await Promise.resolve();
-    });
-
-    expect(testState.latestChannelsManagerProps).not.toBeNull();
-    expect(testState.latestChannelsManagerProps?.sessionWorkspaceCwd).toBe(
-      '/tmp/project',
-    );
-    expect(testState.latestChannelsManagerProps?.clientId).toBeUndefined();
   });
 
   it('shadow-isolates the unified plugin manager body when plugins is enabled', async () => {

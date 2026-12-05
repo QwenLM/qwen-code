@@ -212,5 +212,9 @@
       "@lydell/node-pty": ["../node_modules/@lydell/node-pty/node-pty.d.ts"]
     }
   },
-  "include": ["**/*.ts", "**/*.tsx"]
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "../packages/web-shell/client/vite-env.d.ts"
+  ]
 }

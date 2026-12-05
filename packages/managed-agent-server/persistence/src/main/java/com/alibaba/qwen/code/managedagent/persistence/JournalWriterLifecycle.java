@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -307,7 +308,7 @@ final class JournalWriterLifecycle {
         JournalStoreRows.validateStableId(request.writerId(), "writerId", 128);
         JournalStoreRows.validateCounter(request.writerGeneration(), "writerGeneration", 1);
         validateLeaseMillis(request.leaseMillis());
-        fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
+        var placement = fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
         fencing.lockSessionFirst(tenantId, sessionId);
         JournalStoreRows.HeadRow head = storeRows.requireHeartbeatHead(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
@@ -328,6 +329,9 @@ final class JournalWriterLifecycle {
                 now.getTime(),
                 tenantId,
                 sessionId);
+        if (cleanup && placement != null) {
+            JdbcHarnessPlacementStore.consumeClaim(jdbc, tenantId, sessionId);
+        }
         if (request.activation() != null) {
             var activation = request.activation();
             JournalStoreRows.validateStableId(activation.activationId(), "activationId", 128);
@@ -542,7 +546,7 @@ final class JournalWriterLifecycle {
                 + " AND domain = ? AND record_id = ? AND record_kind = 'DOMAIN'",
                 (row, index) -> row.getString(1), tenantId, sessionId, JdbcHarnessPlacementStore.RELEASE_DOMAIN, recordId);
         if (!saved.isEmpty()) {
-            var resource = storeRows.findResource(tenantId, sessionId, saved.getFirst(), false);
+            var resource = storeRows.findResource(tenantId, sessionId, saved.getFirst(), LockMode.NONE);
             if (resource == null) {
                 throw JdbcHarnessPlacementStore.blocked("harness_release_receipt_missing");
             }

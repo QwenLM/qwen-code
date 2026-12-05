@@ -220,7 +220,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'auth_provider_install', 'workspace_memory',
  'workspace_agents', 'workspace_agent_generate', 'workspace_env',
  'workspace_preflight', 'session_context', 'session_context_usage',
- 'session_supported_commands', 'session_tasks', 'scheduled_task_owner_selection', 'scheduled_task_gate', 'autofix_pr_watches', 'session_monitor_tool_correlation', 'session_stats',
+ 'session_supported_commands', 'session_tasks', 'scheduled_task_owner_selection', 'scheduled_task_gate', 'autofix_pr_watches', 'autofix_pr_watches_batch', 'session_monitor_tool_correlation', 'session_stats',
  'session_lsp', 'session_resources', 'session_status',
  'session_close', 'session_metadata', 'session_organization',
  'session_archive', 'mcp_guardrails',
@@ -651,6 +651,23 @@ of the `/autofix-pr` design) but `thisSession`, `worktreePath`, `pushTarget`,
 which may be no session of this daemon. Stopping a watch is the skill's
 (`/autofix-pr stop <n>` in the session that owns it); these routes change
 nothing.
+
+`autofix_pr_watches_batch` advertises `POST /autofix-pr/watches` (selected-runtime
+batch ownership, charged to the `read` rate-limit tier). Request body:
+`{ workspaces: string[] }` with 1–100 explicit workspace selectors (each bounded
+by the shared workspace-selector length cap). The daemon validates registration
+(`404 workspace_not_found`, never falling back to the primary workspace),
+runtime currency (`503 workspace_runtime_unavailable`), and trust
+(`403 untrusted_workspace`) independently per member, groups trusted workspaces
+sharing the same git clone via spawn-free async `.git`/`commondir` resolution,
+runs `git worktree list` and the clone scan once per group after verifying each
+member lies inside the representative's reported worktrees (falling back
+individually on any mismatch), and responds `200` with `Cache-Control: no-store`
+and `{ v: 1, clones: Record<string, AutofixPrWatchesView>, workspaces: Array<...> }`
+where `clones` omits any clone whose grouped members all closed mid-flight.
+Clients pre-flight `autofix_pr_watches_batch` once before batching polls and
+retain the single-workspace `GET` routes for single-workspace daemons and older
+daemons.
 
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
