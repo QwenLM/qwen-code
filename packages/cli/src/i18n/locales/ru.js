@@ -3019,6 +3019,8 @@ export default {
     'Не удалось загрузить статистику. Нажмите r, чтобы повторить.',
   '⚠️ History gap: earlier conversation was lost before this point (storage interruption) and could not be recovered.':
     '⚠️ Пробел в истории: предыдущий разговор был потерян до этой точки (сбой хранилища) и не удалось восстановить.',
+  '⚠️ Earlier conversation was not loaded: this session is too large to restore in full, so only its most recent part is shown.':
+    '⚠️ Предыдущая часть разговора не загружена: сессия слишком велика для полного восстановления, поэтому показана только его последняя часть.',
   'Precondition check': 'Проверка предусловия',
   'Precondition not met — this scheduled run was skipped.':
     'Предусловие не выполнено — этот запланированный запуск пропущен.',

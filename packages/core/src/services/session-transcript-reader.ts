@@ -23,7 +23,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
-import type { Content, Part } from '@google/genai';
+import type { Content } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import * as jsonl from '../utils/jsonl-utils.js';
@@ -60,10 +60,7 @@ import {
   type TitleSource,
   type UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
-import {
-  isApiHistoryCompressionCandidate,
-  SessionApiHistoryAccumulator,
-} from './session-api-history.js';
+import { SessionApiHistoryAccumulator } from './session-api-history.js';
 import {
   isResumeTokenCountsCandidate,
   ResumeTokenCountsAccumulator,
@@ -72,7 +69,6 @@ import {
 import {
   getLatestSessionPromptTurn,
   getSessionTurnRecordHint,
-  type SessionTurnRecordHint,
   SessionTurnStateAccumulator,
 } from './session-turn-state.js';
 import {
@@ -121,16 +117,53 @@ import {
   isTranscriptConversationRecord,
   projectUserTranscriptForDisplay,
   stripGeneratedAttachmentTokens,
+  type TranscriptGapReason,
   type TranscriptRecordInput,
   type TranscriptRecordType,
   validateTranscriptRecord,
   walkTranscriptUuidChain,
 } from '../utils/transcript-records.js';
 import {
-  parseBranchCheckpointPayload,
   resolveBranchPoints,
   type BranchPointRecord,
 } from './branch-points.js';
+
+import {
+  appendBranchPointRecord,
+  appendIndexFragment,
+  CooperativeReadScheduler,
+  findWindowStart,
+  forEachLineInSnapshot,
+  isAssistantPreviewCandidate,
+  isObjectRecord,
+  navigationDisplayText,
+  navigationKindForRecord,
+  newIndexEntry,
+  resetSessionTranscriptScanForTest,
+  scanTranscriptPrefix,
+  SessionTranscriptPageTooLargeError,
+  SessionTranscriptSnapshotUnavailableError,
+  SessionTranscriptTooLargeError,
+  type RecordSegment,
+  type SessionTranscriptNavigationTurnKind,
+  type TranscriptWindow,
+  type UuidIndexEntry,
+} from './session-transcript-index-scan.js';
+
+export {
+  getSessionTranscriptMaxLineBytes,
+  navigationKindForRecord,
+  SESSION_TRANSCRIPT_MAX_LINE_BYTES,
+  SessionTranscriptPageTooLargeError,
+  SessionTranscriptSnapshotUnavailableError,
+  SessionTranscriptTooLargeError,
+  setSessionTranscriptCooperativeReadBudgetForTest,
+  setSessionTranscriptMaxLineBytesForTest,
+  setSessionTranscriptReadStreamBytesHookForTest,
+  type SessionTranscriptLimitDimension,
+  type SessionTranscriptNavigationTurnKind,
+  type TranscriptReadStreamBytesEvent,
+} from './session-transcript-index-scan.js';
 
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
 // record can produce several events, and a backward page may expand past
@@ -140,7 +173,7 @@ export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_CURSOR_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
-export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
+const SESSION_TRANSCRIPT_MAX_WINDOW_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES = 256 * 1024 * 1024;
 const SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
@@ -169,67 +202,7 @@ export class InvalidSessionTranscriptTurnAnchorError extends Error {
   }
 }
 
-export class SessionTranscriptSnapshotUnavailableError extends Error {
-  constructor(sessionId: string) {
-    super(`Transcript snapshot is unavailable for session ${sessionId}`);
-    this.name = 'SessionTranscriptSnapshotUnavailableError';
-  }
-}
-
 class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
-
-export type SessionTranscriptLimitDimension =
-  | 'snapshot'
-  | 'line'
-  | 'index'
-  | 'replay'
-  | 'artifact_library';
-
-export class SessionTranscriptTooLargeError extends Error {
-  readonly dimension: SessionTranscriptLimitDimension;
-  readonly measuredBytes?: number;
-  readonly retryable?: boolean;
-
-  constructor(
-    readonly sessionId: string,
-    readonly snapshotSize: number,
-    readonly maxBytes: number,
-    details?: {
-      dimension?: SessionTranscriptLimitDimension;
-      measuredBytes?: number;
-      retryable?: boolean;
-    },
-  ) {
-    const dimension = details?.dimension ?? 'snapshot';
-    const measuredBytes = details?.measuredBytes;
-    const message =
-      dimension === 'snapshot'
-        ? `Transcript snapshot for session ${sessionId} is too large to index (${snapshotSize} bytes, max ${maxBytes} bytes)`
-        : `Transcript ${dimension} for session ${sessionId} exceeds limit (${measuredBytes ?? snapshotSize} bytes, max ${maxBytes} bytes; file size ${snapshotSize} bytes)`;
-    super(message);
-    this.name = 'SessionTranscriptTooLargeError';
-    this.dimension = dimension;
-    if (measuredBytes !== undefined) {
-      this.measuredBytes = measuredBytes;
-    }
-    if (details?.retryable !== undefined) {
-      this.retryable = details.retryable;
-    }
-  }
-}
-
-export class SessionTranscriptPageTooLargeError extends Error {
-  constructor(
-    readonly sessionId: string,
-    readonly pageBytes: number,
-    readonly maxBytes: number,
-  ) {
-    super(
-      `Transcript page for session ${sessionId} exceeds the page budget (${pageBytes} bytes, max ${maxBytes} bytes)`,
-    );
-    this.name = 'SessionTranscriptPageTooLargeError';
-  }
-}
 
 export interface SessionTranscriptCursorState {
   v: typeof SESSION_TRANSCRIPT_CURSOR_VERSION;
@@ -255,11 +228,6 @@ export interface SessionTranscriptSnapshotState {
   startTime: string;
   lastUpdated: string;
 }
-
-export type SessionTranscriptNavigationTurnKind =
-  | 'prompt'
-  | 'realtime'
-  | 'scheduled';
 
 export interface SessionTranscriptNavigationTurn {
   ordinal: number;
@@ -575,13 +543,6 @@ interface SessionTranscriptFileIdentity {
   ino: number;
 }
 
-interface RecordSegment {
-  offset: number;
-  length: number;
-  sequence: number;
-  fragmentIndex: number;
-}
-
 interface CachedPhysicalLine {
   offset: number;
   length: number;
@@ -600,29 +561,6 @@ interface AggregatedRecordReadContext {
   scheduler: CooperativeReadScheduler;
   lineCache: { value?: CachedPhysicalLine };
   preloadedRecords?: Map<string, ChatRecord>;
-}
-
-interface UuidIndexEntry {
-  parentUuid: string | null;
-  lastUserPromptAt?: string;
-  sessionIdMatchesFile: boolean;
-  type: ChatRecord['type'];
-  subtype?: TranscriptRecordInput['subtype'];
-  inherited: boolean;
-  sideTaskSource: boolean;
-  apiHistoryCompressionCandidate: boolean;
-  resumeTokenCountsCandidate: boolean;
-  attributionSnapshotCandidate: boolean;
-  uiTelemetryCandidate: boolean;
-  goalRecoveryCandidate: boolean;
-  turnHint: SessionTurnRecordHint;
-  navigationKind?: SessionTranscriptNavigationTurnKind;
-  navigationOrdinal?: number;
-  navigationTextSuppressed: boolean;
-  assistantPreviewCandidate: boolean;
-  turnResultPromptId?: string;
-  daemonPromptId?: string;
-  segments: RecordSegment[];
 }
 
 interface TranscriptNavigationTurnHint {
@@ -661,6 +599,12 @@ interface TranscriptIndex {
    * account for these records.
    */
   projectedRecords?: ReadonlyMap<string, ChatRecord>;
+  /**
+   * Present when the snapshot is larger than the index cap. Only its last
+   * lines are indexed; the prefix is still parsed for validation and for the
+   * few records restore needs from it.
+   */
+  window?: TranscriptWindow;
 }
 
 interface CacheEntry {
@@ -703,9 +647,6 @@ const INDEX_HINT_BASE_BYTES = 64;
 const INDEX_CONTAINER_BASE_BYTES = 64;
 const INDEX_CONTAINER_SLOT_BYTES = 8;
 const INDEX_MAP_ENTRY_BYTES = 48;
-const READ_CHUNK_SIZE = 64 * 1024;
-const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
-const COOPERATIVE_READ_TIME_BUDGET_MS = 8;
 const CURSOR_HMAC_KEY_BYTES = 32;
 const CURSOR_HMAC_KEY_FILENAME = 'session-transcript-cursor-key';
 const SESSION_TRANSCRIPT_SESSION_ID_PATTERN = /^[0-9a-fA-F-]{32,36}$/;
@@ -810,12 +751,6 @@ export type TranscriptIndexBuildModeEvent = {
   mode: 'full' | 'incremental';
   startOffset: number;
   snapshotSize: number;
-};
-
-export type TranscriptReadStreamBytesEvent = {
-  filePath: string;
-  startOffset: number;
-  bytesRead: number;
 };
 
 export type PromptTimeScanModeEvent = {
@@ -1014,15 +949,12 @@ function trimPromptTimeScopes(): void {
 // who can already read the key file next to the transcripts it signs.
 const cursorHmacKeys = new Map<string, Buffer>();
 let indexCacheMaxBytesForTest: number | undefined;
+let maxIndexBytesForTest: number | undefined;
 let indexCacheOversizedMaxBytesForTest: number | undefined;
 let maxIndexEstimateBytesForTest: number | undefined;
 let availableHeapBudgetForTest: number | undefined;
-let maxLineBytesForTest: number | undefined;
 let maxAllReplayBytesForTest: number | undefined;
 let expandedPageBytesForTest: number | undefined;
-let cooperativeReadByteBudgetForTest: number | undefined;
-let cooperativeReadTimeBudgetMsForTest: number | undefined;
-let cooperativeYieldHookForTest: (() => void) | undefined;
 let selectedLineReadHookForTest:
   | ((offset: number, length: number) => void | Promise<void>)
   | undefined;
@@ -1036,121 +968,14 @@ let indexBuildModeHookForTest:
 let promptTimeScanModeHookForTest:
   | ((event: PromptTimeScanModeEvent) => void)
   | undefined;
-let readStreamBytesHookForTest:
-  | ((event: TranscriptReadStreamBytesEvent) => void)
-  | undefined;
 let maxPromptTailRecordsForTest: number | undefined;
 
-class CooperativeReadScheduler {
-  private processedBytes = 0;
-  private startedAt = performance.now();
-
-  async afterUnit(sourceBytes: number, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    this.processedBytes += sourceBytes;
-    const byteBudget =
-      cooperativeReadByteBudgetForTest ?? COOPERATIVE_READ_BYTE_BUDGET;
-    const timeBudgetMs =
-      cooperativeReadTimeBudgetMsForTest ?? COOPERATIVE_READ_TIME_BUDGET_MS;
-    if (
-      this.processedBytes < byteBudget &&
-      performance.now() - this.startedAt < timeBudgetMs
-    ) {
-      return;
-    }
-
-    cooperativeYieldHookForTest?.();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    signal?.throwIfAborted();
-    this.processedBytes = 0;
-    this.startedAt = performance.now();
-  }
+function getMaxIndexBytes(): number {
+  return maxIndexBytesForTest ?? SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
 }
 
 function getExpandedPageBytes(): number {
   return expandedPageBytesForTest ?? SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES;
-}
-
-function projectBranchPointParts(record: ChatRecord): Part[] {
-  return ((record.message?.parts ?? []) as unknown[]).flatMap((rawPart) => {
-    const projected: Part[] = [];
-    if (rawPart === null || typeof rawPart !== 'object') return projected;
-    const part = rawPart as Part;
-    if (part.functionCall) {
-      projected.push({
-        functionCall: {
-          ...(part.functionCall.id !== undefined
-            ? { id: part.functionCall.id }
-            : {}),
-          ...(part.functionCall.name !== undefined
-            ? { name: part.functionCall.name }
-            : {}),
-        },
-      });
-    }
-    if (part.functionResponse) {
-      projected.push({
-        functionResponse: {
-          ...(part.functionResponse.id !== undefined
-            ? { id: part.functionResponse.id }
-            : {}),
-          ...(part.functionResponse.name !== undefined
-            ? { name: part.functionResponse.name }
-            : {}),
-        },
-      });
-    }
-    if (
-      record.type === 'assistant' &&
-      part.thought !== true &&
-      typeof part.text === 'string' &&
-      part.text.trim().length > 0
-    ) {
-      projected.push({ text: 'visible' });
-    }
-    return projected;
-  });
-}
-
-function projectBranchPointRecord(record: ChatRecord): BranchPointRecord {
-  const parts = projectBranchPointParts(record);
-  const checkpointPayload =
-    record.subtype === 'branch_checkpoint'
-      ? parseBranchCheckpointPayload(record.systemPayload)
-      : undefined;
-  return {
-    uuid: record.uuid,
-    parentUuid: record.parentUuid,
-    type: record.type,
-    ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
-    ...(parts.length > 0 ? { message: { parts } } : {}),
-    ...(checkpointPayload !== undefined
-      ? { systemPayload: checkpointPayload }
-      : {}),
-  };
-}
-
-function appendBranchPointRecord(
-  records: Map<string, BranchPointRecord>,
-  record: ChatRecord,
-): void {
-  const projected = projectBranchPointRecord(record);
-  const existing = records.get(record.uuid);
-  if (!existing) {
-    records.set(record.uuid, projected);
-    return;
-  }
-  const parts = [
-    ...(existing.message?.parts ?? []),
-    ...(projected.message?.parts ?? []),
-  ];
-  // Duplicate uuids merge strictly first-wins for identity fields, matching
-  // the byUuid index and fragment aggregation, so the reader never advertises
-  // a branch marker that the first-wins fork path cannot honor.
-  records.set(record.uuid, {
-    ...existing,
-    ...(parts.length > 0 ? { message: { parts } } : {}),
-  });
 }
 
 function makeSessionTranscriptNotFoundError(
@@ -1165,10 +990,6 @@ function makeSessionTranscriptNotFoundError(
   return error;
 }
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isFileMissingError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -1176,23 +997,6 @@ function isFileMissingError(error: unknown): boolean {
     'code' in error &&
     error.code === 'ENOENT'
   );
-}
-
-function isAttributionSnapshotCandidate(record: ChatRecord): boolean {
-  return (
-    record.subtype === 'attribution_snapshot' &&
-    isObjectRecord(record.systemPayload) &&
-    'snapshot' in record.systemPayload
-  );
-}
-
-function isRestoreUiTelemetryCandidate(record: ChatRecord): boolean {
-  if (record.type !== 'system' || record.subtype !== 'ui_telemetry') {
-    return false;
-  }
-  const uiEvent = (record.systemPayload as UiTelemetryRecordPayload | undefined)
-    ?.uiEvent;
-  return isObjectRecord(uiEvent) && !isLifecycleUiTelemetryEvent(uiEvent);
 }
 
 function isFiniteNonNegativeInteger(value: unknown): value is number {
@@ -1563,89 +1367,6 @@ function normalizeMaxBytes(maxBytes: number | undefined): number | undefined {
     );
   }
   return maxBytes;
-}
-
-function navigationDisplayText(text: string, systemPayload: unknown): string {
-  const stripped = stripGeneratedAttachmentTokens(text, systemPayload);
-  return isUserPromptSubmitContextPartText(stripped) ? '' : stripped;
-}
-
-export function navigationKindForRecord(
-  record: ChatRecord,
-): SessionTranscriptNavigationTurnKind | undefined {
-  if (record.type !== 'user') return undefined;
-  if (
-    record.subtype === 'goal_runtime' ||
-    record.subtype === 'notification' ||
-    record.subtype === 'mid_turn_user_message' ||
-    record.subtype === 'agent_mention' ||
-    record.subtype === 'agent_message'
-  ) {
-    return undefined;
-  }
-  if (record.subtype === 'cron') {
-    const payload = isObjectRecord(record.systemPayload)
-      ? record.systemPayload
-      : undefined;
-    const displayText =
-      typeof payload?.['displayText'] === 'string'
-        ? navigationDisplayText(payload['displayText'], record.systemPayload)
-        : '';
-    return displayText.trim().length > 0 ? 'scheduled' : undefined;
-  }
-
-  const projection = projectUserTranscriptForDisplay(record);
-  const displayText =
-    projection.displayText === undefined
-      ? undefined
-      : navigationDisplayText(projection.displayText, record.systemPayload);
-  const hasVisibleText =
-    displayText !== undefined
-      ? displayText.trim().length > 0
-      : projection.parts.some(
-          (part) =>
-            isObjectRecord(part) &&
-            typeof part['text'] === 'string' &&
-            part['text'].trim().length > 0 &&
-            !isUserPromptSubmitContextPartText(part['text']),
-        );
-  const hasVisibleAttachment =
-    projection.parts.some((part) => {
-      if (!isObjectRecord(part) || !isObjectRecord(part['inlineData'])) {
-        return false;
-      }
-      const inlineData = part['inlineData'];
-      return (
-        typeof inlineData['data'] === 'string' &&
-        typeof inlineData['mimeType'] === 'string' &&
-        inlineData['mimeType'].startsWith('image/')
-      );
-    }) ||
-    (isObjectRecord(record.systemPayload) &&
-      Array.isArray(record.systemPayload['attachmentReferences']) &&
-      record.systemPayload['attachmentReferences'].some(
-        (reference) =>
-          isObjectRecord(reference) &&
-          (reference['type'] === 'image' || reference['type'] === 'resource') &&
-          typeof reference['attachmentId'] === 'string' &&
-          typeof reference['mimeType'] === 'string' &&
-          typeof reference['size'] === 'number',
-      ));
-  if (!hasVisibleText && !hasVisibleAttachment) return undefined;
-  return record.subtype === 'realtime_message' ? 'realtime' : 'prompt';
-}
-
-function isAssistantPreviewCandidate(record: ChatRecord): boolean {
-  return (
-    record.type === 'assistant' &&
-    (record.message?.parts ?? []).some(
-      (part) =>
-        isObjectRecord(part) &&
-        part['thought'] !== true &&
-        typeof part['text'] === 'string' &&
-        part['text'].trim().length > 0,
-    )
-  );
 }
 
 function compactPreviewText(text: string, maxCodePoints: number): string {
@@ -2150,10 +1871,6 @@ function getMaxIndexEstimateBytes(): number {
   );
 }
 
-export function getSessionTranscriptMaxLineBytes(): number {
-  return maxLineBytesForTest ?? SESSION_TRANSCRIPT_MAX_LINE_BYTES;
-}
-
 function getMaxAllReplayBytes(): number {
   return maxAllReplayBytesForTest ?? SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES;
 }
@@ -2241,7 +1958,8 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
     total +=
       INDEX_ENTRY_BASE_BYTES +
       estimateStringBytes(gap.childUuid) +
-      estimateStringBytes(gap.missingParentUuid);
+      estimateStringBytes(gap.missingParentUuid) +
+      estimateStringBytes(gap.reason);
   }
   for (const [uuid, entry] of index.byUuid) {
     total += estimateUuidIndexEntryBytes(uuid, entry);
@@ -2263,6 +1981,12 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
       INDEX_ENTRY_BASE_BYTES +
       estimateStringBytes(assistantUuid) +
       estimateStringBytes(checkpointUuid);
+  }
+  if (index.window) {
+    total +=
+      INDEX_ENTRY_BASE_BYTES +
+      index.window.retainedBytes * INDEX_STRING_BYTES +
+      estimateStringBytes(index.window.lastAssistantModel);
   }
 
   return total;
@@ -2806,142 +2530,6 @@ async function updateHashFromRange(
   return bytesHashed === expectedLength;
 }
 
-async function forEachLineInSnapshot(
-  filePath: string,
-  snapshotSize: number,
-  sessionId: string,
-  onLine: (
-    line: Buffer,
-    offset: number,
-    length: number,
-  ) => boolean | void | Promise<boolean | void>,
-  options: {
-    startOffset?: number;
-    signal?: AbortSignal;
-    onRawChunk?: (chunk: Buffer) => void;
-  } = {},
-): Promise<void> {
-  const startOffset = options.startOffset ?? 0;
-  const signal = options.signal;
-  signal?.throwIfAborted();
-  if (snapshotSize <= startOffset) return;
-  const maxLineBytes = getSessionTranscriptMaxLineBytes();
-  const scheduler = new CooperativeReadScheduler();
-  let pending: Buffer[] = [];
-  let pendingLength = 0;
-  let pendingOffset = startOffset;
-  let streamOffset = startOffset;
-  let stoppedEarly = false;
-  const stream = fs.createReadStream(filePath, {
-    start: startOffset,
-    end: snapshotSize - 1,
-    highWaterMark: READ_CHUNK_SIZE,
-  });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
-
-  const makePendingLine = (): Buffer =>
-    pending.length === 1 ? pending[0]! : Buffer.concat(pending, pendingLength);
-
-  try {
-    for await (const chunk of stream) {
-      signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      options.onRawChunk?.(buffer);
-      let lineStart = 0;
-      while (lineStart < buffer.length) {
-        const lineEnd = buffer.indexOf(0x0a, lineStart);
-        if (lineEnd === -1) break;
-        const lineOffset =
-          pendingLength > 0 ? pendingOffset : streamOffset + lineStart;
-        const currentLine = buffer.subarray(lineStart, lineEnd);
-        const totalLineLength = pendingLength + currentLine.length;
-        if (totalLineLength > maxLineBytes) {
-          throw new SessionTranscriptPageTooLargeError(
-            sessionId,
-            totalLineLength,
-            maxLineBytes,
-          );
-        }
-        const rawLine =
-          pendingLength > 0
-            ? Buffer.concat([...pending, currentLine], totalLineLength)
-            : currentLine;
-        const line =
-          rawLine.length > 0 && rawLine[rawLine.length - 1] === 0x0d
-            ? rawLine.subarray(0, rawLine.length - 1)
-            : rawLine;
-        const keepGoing = await onLine(line, lineOffset, line.length);
-        if (keepGoing === false) {
-          stoppedEarly = true;
-          stream.destroy();
-          break;
-        }
-        await scheduler.afterUnit(line.length, signal);
-        pending = [];
-        pendingLength = 0;
-        lineStart = lineEnd + 1;
-      }
-      if (stoppedEarly) break;
-
-      if (lineStart < buffer.length) {
-        if (pendingLength === 0) {
-          pendingOffset = streamOffset + lineStart;
-        }
-        const tail = buffer.subarray(lineStart);
-        const nextPendingLength = pendingLength + tail.length;
-        if (nextPendingLength > maxLineBytes) {
-          throw new SessionTranscriptPageTooLargeError(
-            sessionId,
-            nextPendingLength,
-            maxLineBytes,
-          );
-        }
-        pending.push(tail);
-        pendingLength = nextPendingLength;
-      }
-      streamOffset += buffer.length;
-    }
-
-    signal?.throwIfAborted();
-    if (!stoppedEarly && pendingLength > 0) {
-      const rawLine = makePendingLine();
-      const line =
-        rawLine[rawLine.length - 1] === 0x0d
-          ? rawLine.subarray(0, rawLine.length - 1)
-          : rawLine;
-      const keepGoing = await onLine(line, pendingOffset, line.length);
-      if (keepGoing !== false) {
-        await scheduler.afterUnit(line.length, signal);
-      }
-    }
-  } catch (error) {
-    if (signal?.aborted) {
-      throw signal.reason;
-    }
-    throw error;
-  } finally {
-    if (signal) {
-      signal.removeEventListener('abort', onAbort);
-    }
-    readStreamBytesHookForTest?.({
-      filePath,
-      startOffset,
-      bytesRead: stream.bytesRead,
-    });
-    stream.destroy();
-  }
-}
-
 async function readSegmentRecords(
   handle: fsp.FileHandle,
   filePath: string,
@@ -3018,7 +2606,11 @@ async function forEachAggregatedRecord(
   }
   for (const uuid of uuids) {
     const entry = index.byUuid.get(uuid);
-    if (!entry) continue;
+    if (!entry) {
+      const retainedRecord = index.window?.retainedRecords.get(uuid);
+      if (retainedRecord) await onRecord(retainedRecord);
+      continue;
+    }
     const preloadedRecord = context.preloadedRecords?.get(uuid);
     if (preloadedRecord) {
       context.preloadedRecords?.delete(uuid);
@@ -3047,7 +2639,7 @@ async function forEachAggregatedRecord(
 }
 
 async function withAggregatedRecordReadContext<T>(
-  index: TranscriptIndex,
+  index: Pick<TranscriptIndex, 'filePath' | 'projectedRecords'>,
   callback: (context: AggregatedRecordReadContext) => Promise<T>,
 ): Promise<T> {
   let handle: fsp.FileHandle;
@@ -3118,54 +2710,6 @@ function lastUserPromptFromIndex(index: TranscriptIndex): string | undefined {
   return undefined;
 }
 
-/**
- * The index entry for one record's first fragment.
- *
- * Shared so a projection-backed index answers navigation, goal and turn
- * questions exactly the way the physical scanner does; two copies of this field
- * list would drift and give a Managed session a different history than a legacy
- * one.
- */
-function newIndexEntry(
-  record: ChatRecord,
-  sessionId: string,
-  segments: RecordSegment[],
-): UuidIndexEntry {
-  const navigationKind = navigationKindForRecord(record);
-  return {
-    parentUuid: record.parentUuid,
-    lastUserPromptAt: userPromptTimestamp(record),
-    sessionIdMatchesFile: record.sessionId === sessionId,
-    type: record.type,
-    ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
-    inherited: record.forkedFrom !== undefined,
-    sideTaskSource:
-      record.type === 'system' &&
-      record.subtype === 'session_source' &&
-      isObjectRecord(record.systemPayload) &&
-      record.systemPayload['sourceType'] === 'side_task',
-    apiHistoryCompressionCandidate: isApiHistoryCompressionCandidate(record),
-    resumeTokenCountsCandidate: isResumeTokenCountsCandidate(record),
-    attributionSnapshotCandidate: isAttributionSnapshotCandidate(record),
-    uiTelemetryCandidate: isRestoreUiTelemetryCandidate(record),
-    goalRecoveryCandidate: isGoalRecoveryCandidate(record),
-    turnHint: getSessionTurnRecordHint(record, sessionId),
-    ...(navigationKind ? { navigationKind } : {}),
-    ...(typeof record.daemonPromptId === 'string'
-      ? { daemonPromptId: record.daemonPromptId }
-      : {}),
-    navigationTextSuppressed:
-      record.subtype === 'cron' ||
-      projectUserTranscriptForDisplay(record).displayText !== undefined,
-    assistantPreviewCandidate: isAssistantPreviewCandidate(record),
-    ...(record.subtype === 'turn_result' &&
-    isTurnResultRecordPayload(record.systemPayload)
-      ? { turnResultPromptId: record.systemPayload.promptId }
-      : {}),
-    segments,
-  };
-}
-
 async function buildIndex(params: {
   filePath: string;
   fileIdentity: SessionTranscriptFileIdentity;
@@ -3177,17 +2721,23 @@ async function buildIndex(params: {
   const { filePath, fileIdentity, snapshotSize, lastUpdated, signal } = params;
   signal?.throwIfAborted();
   const sessionId = path.basename(filePath, '.jsonl');
-  if (snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES) {
+  const maxIndexBytes = getMaxIndexBytes();
+  const needsWindow = snapshotSize > maxIndexBytes;
+  const maxWindowBytes = Math.min(
+    maxIndexBytes,
+    SESSION_TRANSCRIPT_MAX_WINDOW_BYTES,
+  );
+  const tooLarge = (cause: string): SessionTranscriptTooLargeError => {
     debugLogger.warn(
       `index rejected: snapshot too large session=${sessionId} ` +
-        `snapshotSize=${snapshotSize} max=${SESSION_TRANSCRIPT_MAX_INDEX_BYTES}`,
+        `snapshotSize=${snapshotSize} max=${maxIndexBytes} cause=${cause}`,
     );
-    throw new SessionTranscriptTooLargeError(
+    return new SessionTranscriptTooLargeError(
       sessionId,
       snapshotSize,
-      SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+      maxIndexBytes,
     );
-  }
+  };
 
   let builtIndex: TranscriptIndex;
   let usedBase:
@@ -3200,6 +2750,7 @@ async function buildIndex(params: {
     signal?.throwIfAborted();
     let prefixHash: crypto.Hash | undefined;
     if (
+      !needsWindow &&
       params.base &&
       params.base.index.snapshotSize > 0 &&
       params.base.index.snapshotSize < snapshotSize
@@ -3215,7 +2766,9 @@ async function buildIndex(params: {
         scanStartOffset = usedBase.index.snapshotSize;
       }
     }
-    const snapshotHash = prefixHash ?? crypto.createHash('sha256');
+    const snapshotHash = needsWindow
+      ? undefined
+      : (prefixHash ?? crypto.createHash('sha256'));
     let lastByte = usedBase ? 0x0a : -1;
 
     const executionEngine = usedBase
@@ -3305,6 +2858,16 @@ async function buildIndex(params: {
         estimateStringBytes(filePath);
 
     try {
+      if (needsWindow) {
+        scanStartOffset = await findWindowStart(
+          filePath,
+          snapshotSize,
+          maxWindowBytes,
+          signal,
+        );
+        if (scanStartOffset >= snapshotSize)
+          throw tooLarge('no line in window');
+      }
       await forEachLineInSnapshot(
         filePath,
         snapshotSize,
@@ -3371,46 +2934,19 @@ async function buildIndex(params: {
               const target: UuidIndexEntry = usedBase
                 ? {
                     ...existing,
-                    segments: [...existing.segments, segment],
+                    segments: [...existing.segments],
                     turnHint: { ...existing.turnHint },
                   }
                 : existing;
-              if (usedBase) {
-                byUuid.set(record.uuid, target);
-              } else {
-                target.segments.push(segment);
-              }
-              const fragmentRecord = {
-                ...(record as unknown as ChatRecord),
-                type: target.type,
-                subtype: target.subtype,
-                systemPayload: target.navigationTextSuppressed
-                  ? { displayText: '', hookContext: '' }
-                  : undefined,
-              } as ChatRecord;
-              estimatedIndexBytes +=
-                INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
-              target.sessionIdMatchesFile &&= record.sessionId === sessionId;
-              target.navigationKind ??= navigationKindForRecord(fragmentRecord);
-              target.assistantPreviewCandidate ||=
-                isAssistantPreviewCandidate(fragmentRecord);
-              target.uiTelemetryCandidate ||= isRestoreUiTelemetryCandidate({
-                ...(record as unknown as ChatRecord),
-                type: target.type,
-                subtype: target.subtype,
-              } as ChatRecord);
-              if (target.type === 'assistant' && record.usageMetadata) {
-                target.resumeTokenCountsCandidate =
-                  isResumeTokenCountsCandidate({
-                    ...(record as unknown as ChatRecord),
-                    type: target.type,
-                    subtype: target.subtype,
-                  } as unknown as ChatRecord);
-              }
-              target.turnHint.countsAsUserPrompt ||= getSessionTurnRecordHint(
+              if (usedBase) byUuid.set(record.uuid, target);
+              appendIndexFragment(
+                target,
                 record as unknown as ChatRecord,
                 sessionId,
-              ).countsAsUserPrompt;
+                segment,
+              );
+              estimatedIndexBytes +=
+                INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
             } else {
               const chatRecord = record as unknown as ChatRecord;
               const entry = newIndexEntry(chatRecord, sessionId, [segment]);
@@ -3462,8 +2998,9 @@ async function buildIndex(params: {
         {
           startOffset: scanStartOffset,
           signal,
+          ...(needsWindow ? { maxLineBytes: maxWindowBytes } : {}),
           onRawChunk: (chunk) => {
-            if (chunk.length > 0) {
+            if (snapshotHash && chunk.length > 0) {
               snapshotHash.update(chunk);
               lastByte = chunk[chunk.length - 1]!;
             }
@@ -3474,9 +3011,11 @@ async function buildIndex(params: {
       if (isFileMissingError(error)) {
         throw new SessionTranscriptSnapshotUnavailableError(sessionId);
       }
+      if (needsWindow && error instanceof SessionTranscriptPageTooLargeError) {
+        throw tooLarge('line over window limit');
+      }
       throw error;
     }
-    sourceReadComplete &&= executionEngine.sourceComplete;
 
     for (const [uuid, entry] of byUuid) {
       if (!entry.sessionIdMatchesFile) {
@@ -3488,27 +3027,156 @@ async function buildIndex(params: {
     }
 
     if (!leafUuid || !firstRecordUuid) {
+      if (needsWindow) throw tooLarge('no conversation in window');
       debugLogger.warn(
         `index build failed: no active transcript records session=${sessionId}`,
       );
       throw new EmptySessionTranscriptError(sessionId);
     }
     const rawStartTime = startTime;
-    const resolvedStartTime = startTime ?? lastUpdated;
-    const restoreStartTime = firstRecordTimestamp ?? resolvedStartTime;
+    let resolvedStartTime = startTime ?? lastUpdated;
+    let restoreStartTime = firstRecordTimestamp ?? resolvedStartTime;
 
-    const chain = walkTranscriptUuidChain(leafUuid, (uuid) => {
-      const entry = byUuid.get(uuid);
-      return entry && isTranscriptConversationRecord(entry)
-        ? {
-            uuid,
-            parentUuid: entry.parentUuid,
-            sessionId,
-            timestamp: resolvedStartTime,
-            type: 'system',
+    const walkChain = (leaf: string) =>
+      walkTranscriptUuidChain(leaf, (uuid) => {
+        const entry = byUuid.get(uuid);
+        return entry && isTranscriptConversationRecord(entry)
+          ? {
+              uuid,
+              parentUuid: entry.parentUuid,
+              sessionId,
+              timestamp: resolvedStartTime,
+              type: 'system',
+            }
+          : undefined;
+      });
+    let chain = walkChain(leafUuid);
+
+    let window: TranscriptWindow | undefined;
+    let gapReason: TranscriptGapReason | undefined;
+    if (needsWindow) {
+      let prefix: Awaited<ReturnType<typeof scanTranscriptPrefix>>;
+      const missingParentUuid = chain.gaps[0]?.missingParentUuid;
+      try {
+        prefix = await scanTranscriptPrefix({
+          filePath,
+          snapshotSize,
+          windowStart: scanStartOffset,
+          maxIndexBytes: maxWindowBytes,
+          maxRetainedBytes: Math.min(
+            maxWindowBytes,
+            Math.max(
+              0,
+              Math.floor(
+                (maxIndexBuildBytes - estimatedIndexBytes) / INDEX_STRING_BYTES,
+              ),
+            ),
+          ),
+          signal,
+          sessionId,
+          executionEngine,
+          missingParentUuid,
+          windowEntries: byUuid,
+          branchPointRecords,
+        });
+      } catch (error) {
+        if (isFileMissingError(error)) {
+          throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+        }
+        // The streaming line limit also applies to the unindexed prefix.
+        if (error instanceof SessionTranscriptPageTooLargeError) {
+          throw tooLarge('prefix line over cap');
+        }
+        throw error;
+      }
+      if (
+        prefix.managed ||
+        physicalRecords.some(
+          (record) => record.subtype === MANAGED_SESSION_HEADER_SUBTYPE,
+        )
+      ) {
+        throw tooLarge('managed log');
+      }
+      if (prefix.splitRecords.size > 0) {
+        await withAggregatedRecordReadContext({ filePath }, async (context) => {
+          for (const [uuid, split] of prefix.splitRecords) {
+            const windowEntry = byUuid.get(uuid)!;
+            for (const segment of windowEntry.segments) {
+              for (const record of await readSegmentRecords(
+                context.handle,
+                filePath,
+                segment,
+                uuid,
+                context.lineCache,
+              )) {
+                appendIndexFragment(split.entry, record, sessionId, segment);
+                if (isTranscriptConversationRecord(record)) {
+                  appendBranchPointRecord(branchPointRecords, record);
+                }
+              }
+              await context.scheduler.afterUnit(segment.length, signal);
+            }
+            byUuid.set(uuid, split.entry);
           }
-        : undefined;
-    });
+        });
+      }
+      sourceReadComplete &&= prefix.sourceReadComplete;
+      window = prefix.window;
+      resolvedStartTime =
+        prefix.firstConversationTimestamp ?? resolvedStartTime;
+      if (prefix.firstRecord) {
+        firstRecordUuid = prefix.firstRecord.uuid;
+        restoreStartTime = prefix.firstRecord.timestamp ?? resolvedStartTime;
+      }
+      chain = walkChain(leafUuid);
+      const restoredMissingParentUuid = chain.gaps[0]?.missingParentUuid;
+      let containsMissingParent = prefix.containsMissingParent;
+      if (restoredMissingParentUuid !== missingParentUuid) {
+        containsMissingParent = false;
+        if (restoredMissingParentUuid) {
+          try {
+            await forEachLineInSnapshot(
+              filePath,
+              scanStartOffset,
+              sessionId,
+              (line) => {
+                const text = line.toString('utf8').trim();
+                if (text.length === 0) return undefined;
+                for (const value of jsonl.parseLineTolerant<unknown>(
+                  text,
+                  filePath,
+                )) {
+                  const record = validateTranscriptRecord(value).record;
+                  if (record && record.sessionId !== sessionId) {
+                    throw new SessionTranscriptSnapshotUnavailableError(
+                      sessionId,
+                    );
+                  }
+                  if (record?.uuid === restoredMissingParentUuid) {
+                    containsMissingParent =
+                      isTranscriptConversationRecord(record);
+                    return false;
+                  }
+                }
+                return undefined;
+              },
+              { maxLineBytes: maxWindowBytes, signal },
+            );
+          } catch (error) {
+            if (isFileMissingError(error)) {
+              throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+            }
+            if (error instanceof SessionTranscriptPageTooLargeError) {
+              throw tooLarge('prefix line over cap');
+            }
+            throw error;
+          }
+        }
+      }
+      if (containsMissingParent) gapReason = 'transcript_window';
+    }
+    sourceReadComplete &&= executionEngine.sourceComplete;
+
     const runtimeUuids = [...chain.uuids];
     const sourceBoundary = runtimeUuids.findIndex(
       (uuid) => byUuid.get(uuid)?.sideTaskSource === true,
@@ -3577,7 +3245,9 @@ async function buildIndex(params: {
         }
       }
     }
-    const gaps: HistoryGap[] = [...chain.gaps];
+    const gaps: HistoryGap[] = chain.gaps.map((gap) =>
+      gapReason ? { ...gap, reason: gapReason } : gap,
+    );
     if (chain.cycleUuid) {
       debugLogger.debug(
         `active chain terminated: cycle session=${sessionId} uuid=${chain.cycleUuid}`,
@@ -3603,13 +3273,21 @@ async function buildIndex(params: {
         `branchPoints=${branchPointsByAssistantUuid.size}`,
     );
 
+    const engineState = executionEngine.finish({
+      filePath,
+      ...fileIdentity,
+      size: snapshotSize,
+      lastUpdated,
+    });
+    if (
+      needsWindow &&
+      engineState.status === 'verified' &&
+      engineState.engine === 'managed'
+    ) {
+      throw tooLarge('managed log');
+    }
     builtIndex = {
-      executionEngine: executionEngine.finish({
-        filePath,
-        ...fileIdentity,
-        size: snapshotSize,
-        lastUpdated,
-      }),
+      executionEngine: engineState,
       filePath,
       fileIdentity,
       snapshotSize,
@@ -3628,6 +3306,7 @@ async function buildIndex(params: {
       lastUpdated,
       byUuid,
       branchPointsByAssistantUuid,
+      ...(window ? { window } : {}),
     };
     const finalEstimatedBytes = estimateIndexCacheBytes(builtIndex);
     if (finalEstimatedBytes > maxIndexBuildBytes) {
@@ -3658,15 +3337,17 @@ async function buildIndex(params: {
       );
     }
 
-    pendingIncrementalIndexStates.set(builtIndex, {
-      branchPointRecords,
-      executionEngine: executionEngine.snapshot(),
-      firstRecordTimestamp,
-      rawStartTime,
-      loopEstimatedBytes: estimatedIndexBytes,
-      prefixSha256: snapshotHash.digest('hex'),
-      endsWithNewline: lastByte === 0x0a,
-    });
+    if (snapshotHash) {
+      pendingIncrementalIndexStates.set(builtIndex, {
+        branchPointRecords,
+        executionEngine: executionEngine.snapshot(),
+        firstRecordTimestamp,
+        rawStartTime,
+        loopEstimatedBytes: estimatedIndexBytes,
+        prefixSha256: snapshotHash.digest('hex'),
+        endsWithNewline: lastByte === 0x0a,
+      });
+    }
   } finally {
     releaseBuild();
   }
@@ -6122,36 +5803,53 @@ export class SessionTranscriptReader {
       index,
       (entry) => entry.resumeTokenCountsCandidate,
     );
-    const attributionUuid = lastUuidMatching(
-      index,
-      (entry) => entry.attributionSnapshotCandidate,
+    // An over-cap index falls back to the prefix for what the window does not
+    // record again.
+    const prefix = index.window;
+    const withPrefix = (uuid: string | undefined, uuids: string[]) =>
+      uuid === undefined ? uuids : [uuid, ...uuids];
+    const attributionUuid =
+      lastUuidMatching(index, (entry) => entry.attributionSnapshotCandidate) ??
+      prefix?.attributionUuid;
+    const parentSessionUuid =
+      lastUuidMatching(
+        index,
+        (entry) =>
+          entry.type === 'system' && entry.subtype === 'parent_session',
+      ) ?? prefix?.parentSessionUuid;
+    const sessionSourceUuid =
+      lastUuidMatching(
+        index,
+        (entry) =>
+          entry.type === 'system' && entry.subtype === 'session_source',
+      ) ?? prefix?.sessionSourceUuid;
+    const sessionModelUuids = withPrefix(
+      prefix?.sessionModelUuid,
+      index.runtimeUuids.filter((uuid) => {
+        const entry = index.byUuid.get(uuid);
+        return entry?.type === 'system' && entry.subtype === 'session_model';
+      }),
     );
-    const parentSessionUuid = lastUuidMatching(
-      index,
-      (entry) => entry.type === 'system' && entry.subtype === 'parent_session',
-    );
-    const sessionSourceUuid = lastUuidMatching(
-      index,
-      (entry) => entry.type === 'system' && entry.subtype === 'session_source',
-    );
-    const sessionModelUuids = index.runtimeUuids.filter((uuid) => {
-      const entry = index.byUuid.get(uuid);
-      return entry?.type === 'system' && entry.subtype === 'session_model';
-    });
     const sessionModelSet = new Set(sessionModelUuids);
-    const sessionApprovalModeUuids = index.runtimeUuids.filter((uuid) => {
-      const entry = index.byUuid.get(uuid);
-      return (
-        entry?.type === 'system' && entry.subtype === 'session_approval_mode'
-      );
-    });
+    const sessionApprovalModeUuids = withPrefix(
+      prefix?.sessionApprovalModeUuid,
+      index.runtimeUuids.filter((uuid) => {
+        const entry = index.byUuid.get(uuid);
+        return (
+          entry?.type === 'system' && entry.subtype === 'session_approval_mode'
+        );
+      }),
+    );
     const sessionApprovalModeSet = new Set(sessionApprovalModeUuids);
-    const sessionWorkflowModeUuids = index.runtimeUuids.filter((uuid) => {
-      const entry = index.byUuid.get(uuid);
-      return (
-        entry?.type === 'system' && entry.subtype === 'session_workflow_mode'
-      );
-    });
+    const sessionWorkflowModeUuids = withPrefix(
+      prefix?.sessionWorkflowModeUuid,
+      index.runtimeUuids.filter((uuid) => {
+        const entry = index.byUuid.get(uuid);
+        return (
+          entry?.type === 'system' && entry.subtype === 'session_workflow_mode'
+        );
+      }),
+    );
     const sessionWorkflowModeSet = new Set(sessionWorkflowModeUuids);
     // The legacy-model fallback reads the last assistant record's `model`.
     // Without an explicit selection it is only dispatched when it happens to
@@ -6187,11 +5885,12 @@ export class SessionTranscriptReader {
           )
         : [],
     );
-    const sourcesUuid = index.physicalRecords.findLast(
-      (record) =>
-        record.type === 'system' &&
-        record.subtype === 'session_sources_snapshot',
-    )?.uuid;
+    const sourcesUuid =
+      index.physicalRecords.findLast(
+        (record) =>
+          record.type === 'system' &&
+          record.subtype === 'session_sources_snapshot',
+      )?.uuid ?? index.window?.sourcesUuid;
     const sourceRecords: ChatRecord[] = [];
     const artifactUuids = selectArtifactUuids(index);
     const artifactSet = new Set(artifactUuids);
@@ -6205,6 +5904,13 @@ export class SessionTranscriptReader {
         lastAssistantUuid,
       ].filter((uuid): uuid is string => uuid !== undefined),
     );
+    // Not on the window's chain. Read first, so a setting the window records
+    // again is dispatched after them.
+    const prefixUuids = prefix
+      ? [...prefix.retainedRecords.keys()].filter(
+          (uuid) => metadataSet.has(uuid) || uuid === attributionUuid,
+        )
+      : [];
     const apiHistory = new SessionApiHistoryAccumulator();
     const resumeTokenCounts = new ResumeTokenCountsAccumulator();
     const turnState = new SessionTurnStateAccumulator(sessionId);
@@ -6382,6 +6088,7 @@ export class SessionTranscriptReader {
           readContext.preloadedRecords = deferredPreReadRecords;
           const remainingUuids = Array.from(
             new Set([
+              ...prefixUuids,
               ...selectedRuntimeUuids,
               ...artifactUuids,
               ...(sourcesUuid ? [sourcesUuid] : []),
@@ -6416,6 +6123,7 @@ export class SessionTranscriptReader {
     }
     const customTitle = persistedTitle.title;
     const titleSource = persistedTitle.source;
+    lastAssistantModel ??= prefix?.lastAssistantModel;
 
     const turnStateValue = turnState.finish();
     const replayRecords = replaySelection
@@ -6859,11 +6567,12 @@ export class SessionTranscriptReader {
         ? undefined
         : replaySelection.index.replayUuids[goalStatePosition];
     const goalStateSet = new Set(goalStateUuid ? [goalStateUuid] : []);
-    const sourcesUuid = index.physicalRecords.findLast(
-      (record) =>
-        record.type === 'system' &&
-        record.subtype === 'session_sources_snapshot',
-    )?.uuid;
+    const sourcesUuid =
+      index.physicalRecords.findLast(
+        (record) =>
+          record.type === 'system' &&
+          record.subtype === 'session_sources_snapshot',
+      )?.uuid ?? index.window?.sourcesUuid;
     const sourceRecords: ChatRecord[] = [];
     const artifactUuids = selectArtifactUuids(index);
     const artifactSet = new Set(artifactUuids);
@@ -7227,22 +6936,19 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   lastUserPromptUpdates.clear();
   indexCache.clear();
   cursorHmacKeys.clear();
+  resetSessionTranscriptScanForTest();
   indexCacheMaxBytesForTest = undefined;
+  maxIndexBytesForTest = undefined;
   indexCacheOversizedMaxBytesForTest = undefined;
   maxIndexEstimateBytesForTest = undefined;
   availableHeapBudgetForTest = undefined;
-  maxLineBytesForTest = undefined;
   maxAllReplayBytesForTest = undefined;
   expandedPageBytesForTest = undefined;
-  cooperativeReadByteBudgetForTest = undefined;
-  cooperativeReadTimeBudgetMsForTest = undefined;
-  cooperativeYieldHookForTest = undefined;
   selectedLineReadHookForTest = undefined;
   indexBuildCompleteHookForTest = undefined;
   maxConcurrentTranscriptBuildsForTest = undefined;
   indexBuildModeHookForTest = undefined;
   promptTimeScanModeHookForTest = undefined;
-  readStreamBytesHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
 }
 
@@ -7264,12 +6970,6 @@ export function setSessionTranscriptPromptTimeScanModeHookForTest(
   promptTimeScanModeHookForTest = hook;
 }
 
-export function setSessionTranscriptReadStreamBytesHookForTest(
-  hook: ((event: TranscriptReadStreamBytesEvent) => void) | undefined,
-): void {
-  readStreamBytesHookForTest = hook;
-}
-
 export function setSessionTranscriptMaxPromptTailRecordsForTest(
   maxRecords: number | undefined,
 ): void {
@@ -7285,16 +6985,6 @@ export function getSessionTranscriptBuildSemaphoreStatsForTest(): {
 
 export function clearSessionTranscriptIndexCacheEntriesForTest(): void {
   indexCache.clear();
-}
-
-export function setSessionTranscriptCooperativeReadBudgetForTest(
-  byteBudget: number,
-  timeBudgetMs: number,
-  onYield?: () => void,
-): void {
-  cooperativeReadByteBudgetForTest = byteBudget;
-  cooperativeReadTimeBudgetMsForTest = timeBudgetMs;
-  cooperativeYieldHookForTest = onYield;
 }
 
 export function setSessionTranscriptIndexBuildCompleteHookForTest(
@@ -7316,6 +7006,12 @@ export function setSessionTranscriptIndexCacheMaxBytesForTest(
   pruneCache();
 }
 
+export function setSessionTranscriptMaxIndexBytesForTest(
+  maxBytes: number,
+): void {
+  maxIndexBytesForTest = maxBytes;
+}
+
 export function setSessionTranscriptIndexCacheOversizedMaxBytesForTest(
   maxBytes: number,
 ): void {
@@ -7333,12 +7029,6 @@ export function setSessionTranscriptMaxIndexEstimateBytesForTest(
   maxBytes: number | undefined,
 ): void {
   maxIndexEstimateBytesForTest = maxBytes;
-}
-
-export function setSessionTranscriptMaxLineBytesForTest(
-  maxBytes: number | undefined,
-): void {
-  maxLineBytesForTest = maxBytes;
 }
 
 export function setSessionTranscriptMaxAllReplayBytesForTest(
