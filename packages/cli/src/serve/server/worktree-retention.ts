@@ -970,7 +970,8 @@ async function removeRetainedCheckout(
           plan,
           attemptSnapshot,
           outcome.removal !== undefined,
-        ))
+        )) &&
+        outcome.failed !== true
       ) {
         return 'skipped';
       }

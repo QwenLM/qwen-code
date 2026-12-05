@@ -2919,6 +2919,61 @@ describe('worktree retention with real repositories', () => {
     }
   });
 
+  it('backs off an errored preserve whose binding cannot be cleared', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const session = await makeRetainedSession(target, {
+      slug: 'errored-preserve-stuck-binding',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'errored-preserve-stuck-binding-newer',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const isPinned = SessionOrganizationService.prototype.isSessionPinnedStrict;
+    const removeSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'removeUserWorktree',
+    );
+    let threwAfterBinding = false;
+    vi.spyOn(
+      SessionOrganizationService.prototype,
+      'isSessionPinnedStrict',
+    ).mockImplementation(async function (
+      this: SessionOrganizationService,
+      sessionId: string,
+    ) {
+      if (!threwAfterBinding && sessionId === session.id) {
+        const state = await readWorktreeSessionStrict(session.sidecarPath);
+        if (
+          state.state === 'valid' &&
+          state.session.worktreeRemoved !== undefined
+        ) {
+          threwAfterBinding = true;
+          // The post-binding guard errored; drop the marker so the binding
+          // clear's ownership re-check fails and it returns false instead of
+          // clearing the persisted binding.
+          fs.rmSync(path.join(session.worktreePath, WORKTREE_SESSION_FILE));
+          throw new Error('injected post-binding guard exception');
+        }
+      }
+      return isPinned.call(this, sessionId);
+    });
+
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    const outcome = await sweep(target, undefined, backoff);
+
+    expect(threwAfterBinding).toBe(true);
+    expect(outcome.removed).toEqual([]);
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(session.worktreePath)).toBe(true);
+    // The errored preserve must back off even though the binding could not be
+    // cleared; without that it is re-captured every tick at full cost.
+    expect(backoff.get(session.id)?.failures).toBe(1);
+    expect(backoff.get(session.id)?.retryAt).toBeGreaterThan(Date.now());
+  });
+
   it('clears a persisted attempt binding when post-write verification throws inside beforeRemoval', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 1);
