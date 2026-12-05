@@ -277,7 +277,11 @@ export function getLinters() {
         // 2026-09-24 dubious-ownership failure, #12647) otherwise passed
         // the lane having linted nothing.
         run: `${stageGitFileList('shellcheck')}
-      candidates="$(printf '%s\\n' "$files" | grep -v '^integration-tests/terminal-bench/' | grep -E '^([^.]+|.*\\.(sh|zsh|bash))')"${refuseEmptyList(
+      # The $ anchor is load-bearing: without it '^([^.]+' matches every
+      # tracked path not starting with a dot (~21k files) and the file(1)
+      # stage below scans them all (14s locally, 60s under execSync) for the
+      # same 95-script result. Verified byte-identical script sets on main.
+      candidates="$(printf '%s\\n' "$files" | grep -v '^integration-tests/terminal-bench/' | grep -E '^([^.]+|.*\\.(sh|zsh|bash))$')"${refuseEmptyList(
         'shellcheck',
         'candidates',
         'git ls-files matched no shell-script candidates',
@@ -289,13 +293,17 @@ export function getLinters() {
       )}
       # -n 1 is what makes -P effective: without it xargs batches every
       # script into one serial invocation and the jobs flag never engages.
+      # No sed rewrite and no pipe: a trailing pipeline stage swallows the
+      # exit status under /bin/sh (no pipefail), which kept this lane green
+      # with 134 warning-level findings on main. Notes stay advisory via
+      # --severity=warning; xargs still aggregates child failures under -P.
       printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 shellcheck \\
         --check-sourced \\
         --enable=all \\
         --exclude=SC2002,SC2129,SC2310 \\
-        --severity=style \\
+        --severity=warning \\
         --format=gcc \\
-        --color=never | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
+        --color=never
     `,
       },
       yamllint: {

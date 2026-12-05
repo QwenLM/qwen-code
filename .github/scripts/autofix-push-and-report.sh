@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # PR/REPO/BRANCH/ISSUE/WORKDIR come from the review-address job env, AUTOFIX_BOT/MAX_ROUNDS/TAKEOVER_* from the workflow env, and OUTCOME/CHECKED_OUT_HEAD/NEWEST/KISS_AUDIT/RESANITIZE_SHA256/TRUSTED_PATH/GROWTH_BASE_* from the 'Push and report' step env in qwen-autofix.yml; RUNNER_TEMP/GITHUB_RUN_ID/GITHUB_STEP_SUMMARY are runner-provided.
 # Push the round's commit to the PR head and post the round report.
 #
 # The body below is the 'Push and report' step of review-address in

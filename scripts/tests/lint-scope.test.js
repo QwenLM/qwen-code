@@ -504,7 +504,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(existsSync(join(repo, 'injected'))).toBe(false);
     });
 
-    it.each(['eslint', 'prettier', 'yamllint', 'actionlint'])(
+    it.each(['eslint', 'prettier', 'yamllint', 'actionlint', 'shellcheck'])(
       'fails when %s reports an error',
       (lane) => {
         put('changed.ts');
@@ -557,14 +557,17 @@ describe.skipIf(process.platform === 'win32')(
             '--check-sourced',
             '--enable=all',
             '--exclude=SC2002,SC2129,SC2310',
-            '--severity=style',
+            '--severity=warning',
             '--format=gcc',
             '--color=never',
             'entry.sh',
           ],
         },
       ]);
-      expect(result.stdout).toContain('warning: diagnostic');
+      // No sed downgrade pipe anymore: the stub's note passes through
+      // unrewritten, and a non-zero shellcheck exit now fails the lane
+      // (covered by the 'fails when shellcheck reports an error' case).
+      expect(result.stdout).toContain('note: diagnostic');
     });
 
     it('spreads the shell lane across one shellcheck invocation per script', () => {
