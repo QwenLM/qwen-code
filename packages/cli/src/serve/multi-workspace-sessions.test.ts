@@ -25,6 +25,7 @@ import {
   setDebugLogSession,
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core';
+import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
@@ -6779,6 +6780,60 @@ describe('multi-workspace session dispatch', () => {
         .set('Host', host());
       expect(invalidLimit.status).toBe(400);
       expect(invalidLimit.body.code).toBe('invalid_transcript_limit');
+    });
+  });
+
+  it('reads only the current Host-owned agent transcript', async () => {
+    await withRuntimeDir(async () => {
+      const sourceSessionId = '550e8400-e29b-41d4-a716-446655440276';
+      const nativeSessionId = '550e8400-e29b-41d4-a716-446655440277';
+      await writeStoredSession({
+        sessionId: nativeSessionId,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'host transcript',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      const { app, registry } = makeHarness();
+      const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
+      const params = {
+        sourceSessionId,
+        workspaceGeneration: guard.id,
+        agentId: 'test-agent',
+        runId: 'test-run',
+      };
+      const read = (workspaceGeneration = guard.id) =>
+        request(app)
+          .get(
+            `/workspaces/secondary-id/session/${nativeSessionId}/agent-transcript`,
+          )
+          .query({ ...params, workspaceGeneration })
+          .set('Host', host());
+      await updateSessionAgents(SECONDARY_CWD, sourceSessionId, (file) => {
+        file.bindings[params.agentId] = {
+          agentId: params.agentId,
+          nativeSessionId,
+        };
+        file.runs.push({
+          id: params.runId,
+          agentId: params.agentId,
+          status: 'running',
+          triggerRecordIds: [],
+          chainDepth: 0,
+          createdAt: Date.now(),
+          attempts: 1,
+        });
+      });
+      await read().expect(404);
+      await updateSessionAgents(SECONDARY_CWD, sourceSessionId, (file) => {
+        file.bindings[params.agentId]!.remotePersona = { name: 'Host agent' };
+      });
+      await read('stale-generation').expect(404);
+      const transcript = await read().expect(200);
+      expect(transcript.body.sessionId).toBe(nativeSessionId);
+      expect(JSON.stringify(transcript.body.events)).toContain(
+        'host transcript',
+      );
     });
   });
 
