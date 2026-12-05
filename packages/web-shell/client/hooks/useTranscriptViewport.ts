@@ -19,7 +19,10 @@ import {
   type Translator,
 } from '../adapters/localizedMessages';
 import type { Message } from '../adapters/types';
-import type { ConversationSearchHit } from '../daemon/session/turn-navigation-store';
+import {
+  provisionalTurnAt,
+  type ConversationSearchHit,
+} from '../daemon/session/turn-navigation-store';
 
 export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   const store = useDaemonHistoryNavigationStore();
@@ -134,8 +137,7 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
       setLoading(true);
       setError(false);
       try {
-        const provisional =
-          navigation.provisionalTurns[ordinal - navigation.totalTurns];
+        const provisional = provisionalTurnAt(navigation, ordinal);
         const location = hit
           ? await store.locateViewportSearchHit(hit, request, () =>
               store.setViewportAnchor(viewportId),
@@ -181,13 +183,7 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
         }
       }
     },
-    [
-      navigation.provisionalTurns,
-      navigation.totalTurns,
-      state.revision,
-      store,
-      viewportId,
-    ],
+    [navigation, state.revision, store, viewportId],
   );
 
   const continueLive = useCallback(

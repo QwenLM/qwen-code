@@ -135,6 +135,35 @@ export interface DaemonTurnNavigationSnapshot {
   error?: DaemonTurnNavigationError;
 }
 
+/**
+ * The provisional turn (still loading in) for an ordinal. The provisional
+ * list is indexed by `ordinal - totalTurns`; the offset is one convention,
+ * written once here so rail, pill and viewport cannot drift apart.
+ */
+export function provisionalTurnAt(
+  state: Pick<DaemonTurnNavigationSnapshot, 'totalTurns' | 'provisionalTurns'>,
+  ordinal: number,
+): DaemonProvisionalTurn | undefined {
+  return state.provisionalTurns[ordinal - state.totalTurns];
+}
+
+/**
+ * The display label for an ordinal: its turn-index entry, else the
+ * provisional turn loading in.
+ */
+export function turnLabel(
+  state: Pick<
+    DaemonTurnNavigationSnapshot,
+    'totalTurns' | 'provisionalTurns' | 'indexPages'
+  >,
+  ordinal: number,
+): string | undefined {
+  for (const page of state.indexPages.values())
+    for (const turn of page.turns)
+      if (turn.ordinal === ordinal) return turn.label;
+  return provisionalTurnAt(state, ordinal)?.label;
+}
+
 export interface DaemonTurnNavigationClient {
   owner: object;
   getTurnIndexPage(
