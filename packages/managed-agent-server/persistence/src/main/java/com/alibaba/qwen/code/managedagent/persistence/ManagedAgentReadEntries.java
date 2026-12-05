@@ -226,4 +226,8 @@ class ManagedAgentReadEntries {
     public long databaseNow() {
         return turnExecution.databaseNow();
     }
+
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
+    }
 }
