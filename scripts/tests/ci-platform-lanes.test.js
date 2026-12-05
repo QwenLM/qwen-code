@@ -1660,6 +1660,7 @@ describe('post-merge push lane', () => {
     );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
+    const CACHE_HELPERS = new Set(['Restore Prettier cache']);
     // Order and completeness in one shot: the full-gated steps that are not
     // part of the shared prelude must be exactly this list, in this order.
     expect(
@@ -1667,10 +1668,34 @@ describe('post-merge push lane', () => {
         .filter(
           (x) =>
             String(x.if ?? '').includes("ci_profile == 'full'") &&
-            !prelude.has(x.name),
+            !prelude.has(x.name) &&
+            !CACHE_HELPERS.has(x.name),
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
+    const stepNames = steps.map((x) => x.name);
+    const restorePrettier = stepByName.get('Restore Prettier cache');
+    const savePrettier = stepByName.get('Save Prettier cache');
+    expect(restorePrettier?.uses).toContain('actions/cache/restore@');
+    expect(restorePrettier?.['continue-on-error']).toBe(true);
+    expect(restorePrettier?.with?.path).toBe(
+      'node_modules/.cache/prettier-cli-cache.json',
+    );
+    expect(stepNames.indexOf('Restore Prettier cache')).toBe(
+      stepNames.indexOf('Run Prettier') - 1,
+    );
+    expect(savePrettier?.uses).toContain('actions/cache/save@');
+    expect(savePrettier?.['continue-on-error']).toBe(true);
+    expect(savePrettier?.with?.path).toBe(
+      'node_modules/.cache/prettier-cli-cache.json',
+    );
+    expect(String(savePrettier?.if)).toContain(
+      "steps.run_prettier.outcome == 'success'",
+    );
+    expect(String(savePrettier?.if)).toContain("github.event_name == 'push'");
+    expect(stepNames.indexOf('Save Prettier cache')).toBe(
+      stepNames.indexOf('Run Prettier') + 1,
+    );
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;
@@ -1722,7 +1747,7 @@ describe('post-merge push lane', () => {
       'Check Web Shell and VS Code companion notices are up-to-date':
         'git status --porcelain packages/vscode-ide-companion/NOTICES.txt',
       'Run .github/scripts helper tests':
-        'node --test --test-concurrency=1 ${{ env.HELPER_TESTS }}',
+        'node --test --test-concurrency=4 ${{ env.HELPER_TESTS }}',
     };
     expect(
       Object.keys(LOAD_BEARING_RUN).sort(),
@@ -2020,7 +2045,7 @@ describe('GitHub helper tests', () => {
     );
   });
 
-  it('runs every invocation serially', () => {
+  it('bounds concurrency on every helper-test invocation', () => {
     const helperSteps = Object.values(ci.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => String(step.run ?? '').includes('env.HELPER_TESTS'));
@@ -2033,7 +2058,11 @@ describe('GitHub helper tests', () => {
         .filter((segment) => segment.startsWith('node --test'));
       expect(invocations, step.name).not.toHaveLength(0);
       for (const invocation of invocations) {
-        expect(invocation, step.name).toContain('--test-concurrency=1');
+        const match = invocation.match(/--test-concurrency=(\d+)/);
+        expect(match, step.name).not.toBeNull();
+        const concurrency = Number(match[1]);
+        expect(concurrency, step.name).toBeGreaterThanOrEqual(1);
+        expect(concurrency, step.name).toBeLessThanOrEqual(4);
       }
     }
   });
@@ -2077,8 +2106,10 @@ describe('GitHub helper tests', () => {
     );
     expect(step, 'helper-tests step missing').toBeDefined();
     const invocations =
-      String(step.run).match(/node --test --test-concurrency=1/g) ?? [];
+      String(step.run).match(/node --test --test-concurrency=(\d+)/g) ?? [];
     expect(invocations).toHaveLength(2);
+    // Retry falls back to serial execution to absorb contention flakes.
+    expect(invocations[1]).toBe('node --test --test-concurrency=1');
     expect(String(step.run)).toContain('||');
     // The retry re-runs the SAME battery, not a cheaper subset.
     expect(String(step.run)).not.toContain('HELPER_TESTS_DEP_FREE');
