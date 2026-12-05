@@ -4974,7 +4974,7 @@ describe('stash ownership regressions', () => {
       rejectDrain = rej;
     });
     mockSendQQMessage.mockReturnValueOnce(drainPromise);
-    onResponseChunk(ch, 'test-chat', 'T2-REST', 's1');
+    onResponseChunk(ch, 'test-chat', 'T2-REST', 's1', undefined, 'SOURCE2');
     vi.advanceTimersByTime(2000);
     await drain();
     const drainedState = (
@@ -4990,8 +4990,12 @@ describe('stash ownership regressions', () => {
     // Turn 3 starts and stashes its own head, occupying the stash slot.
     setReplyMsgId(ch, 'test-chat', 'msg-C');
     onPromptStart(ch, 'test-chat', 's1', 'msg-C');
-    onResponseChunk(ch, 'test-chat', 'T3-HEAD', 's1');
-    expect(orphanBuffer.get('s1')).toEqual({ turn: 3, text: 'T3-HEAD' });
+    onResponseChunk(ch, 'test-chat', 'T3-HEAD', 's1', undefined, 'SOURCE3');
+    expect(orphanBuffer.get('s1')).toEqual({
+      turn: 3,
+      text: 'T3-HEAD',
+      sourceLabel: 'SOURCE3',
+    });
 
     // The drained send carrying turn 2's sealed head fails permanently. The
     // re-stash must merge into turn 3's stash rather than skip it: skipping
@@ -5017,7 +5021,9 @@ describe('stash ownership regressions', () => {
     // and with the failed attempt's single copy that is two overall — so a
     // double delivery cannot pass.
     const afterFailure = sentContents().slice(beforeFailure);
-    expect(afterFailure.some((c) => c.includes('T2-HEAD '))).toBe(true);
+    expect(afterFailure.find((c) => c.includes('T2-HEAD '))).toContain(
+      'SOURCE2',
+    );
     expect(afterFailure.filter((c) => c.includes('T2-HEAD '))).toHaveLength(1);
     expect(sentContents().filter((c) => c.includes('T2-HEAD '))).toHaveLength(
       2,
@@ -5026,6 +5032,7 @@ describe('stash ownership regressions', () => {
       turn: 3,
       text: 'T2-HEAD T3-HEAD',
       pre: 'T2-HEAD ',
+      sourceLabel: 'SOURCE2',
     });
   });
 

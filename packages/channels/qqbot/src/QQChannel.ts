@@ -4108,6 +4108,7 @@ export class QQChannel extends ChannelBase {
     if (existing !== undefined) {
       const successorText = truncateUtf16Units(existing.text, room);
       const dropped = existing.text.length - successorText.length;
+      const sourceLabel = state.sourceLabel ?? existing.sourceLabel;
       merged = {
         turn: existing.turn,
         text: sealed + successorText,
@@ -4122,9 +4123,7 @@ export class QQChannel extends ChannelBase {
               capLogged: (existing.capLogged ?? 0) + dropped,
             }
           : {}),
-        ...(existing.sourceLabel !== undefined
-          ? { sourceLabel: existing.sourceLabel }
-          : {}),
+        ...(sourceLabel !== undefined ? { sourceLabel } : {}),
       };
       // `pre` is a prefix of `text` and is what onResponseComplete prepends, so
       // it must never outrun the kept text; the trims above keep that true, and
