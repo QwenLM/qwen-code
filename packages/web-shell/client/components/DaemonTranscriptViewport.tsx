@@ -57,6 +57,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
 >(function DaemonSessionTranscriptViewport(
   {
     approvalOverlayActive,
+    pinnedPrompt,
     sessionViewportEnabled: _sessionViewportEnabled,
     sessionViewportComponent: _sessionViewportComponent,
     ...props
@@ -94,10 +95,12 @@ const DaemonSessionTranscriptViewport = forwardRef<
     selectSearchHit,
     continueLive,
   } = viewport;
+  const turnNavigation =
+    viewport.navigation.mode === 'ready' ||
+    viewport.navigation.mode === 'loading';
   const globalNavigation =
     !props.hideSessionTimeline &&
-    (viewport.navigation.mode === 'ready' ||
-      viewport.navigation.mode === 'loading') &&
+    turnNavigation &&
     viewport.navigation.effectiveTurnCount >=
       SESSION_TIMELINE_MIN_VISIBLE_ENTRIES;
   const root = useRef<HTMLDivElement>(null);
@@ -185,7 +188,8 @@ const DaemonSessionTranscriptViewport = forwardRef<
   };
 
   const blockOrdinal = useMemo(() => {
-    if (!globalNavigation) return undefined;
+    if (!globalNavigation && !(pinnedPrompt && turnNavigation))
+      return undefined;
     const navigation = viewport.navigation;
     const map = new Map<string, number>();
     for (const page of navigation.indexPages.values())
@@ -197,43 +201,120 @@ const DaemonSessionTranscriptViewport = forwardRef<
       if (turn.blockId) map.set(turn.blockId, navigation.totalTurns + index);
     });
     return map;
-  }, [globalNavigation, viewport.navigation]);
-  const [follow, setFollow] = useState<TurnFollowRange | undefined>(undefined);
+  }, [globalNavigation, pinnedPrompt, turnNavigation, viewport.navigation]);
+  // The prompt row of a long turn can leave the virtualizer's overscan, so the
+  // mounted rows alone cannot say which turn they belong to.
+  const turnOrdinal = useMemo(() => {
+    if (!blockOrdinal) return undefined;
+    const map = new Map<string, number>();
+    let ordinal: number | undefined;
+    for (const message of messages) {
+      const ids = message.sourceBlockIds ?? [];
+      for (const id of ids) ordinal = blockOrdinal.get(id) ?? ordinal;
+      if (ordinal !== undefined) for (const id of ids) map.set(id, ordinal);
+    }
+    return map;
+  }, [blockOrdinal, messages]);
+  // The pill's label source: each user message's text (mid-turn insertions
+  // included) by its source block id. A turn's later user message supersedes
+  // its opening prompt as the label.
+  const userTextByBlock = useMemo(() => {
+    if (!(pinnedPrompt && turnNavigation)) return undefined;
+    const map = new Map<string, string>();
+    for (const message of messages) {
+      if (message.role === 'user' && message.content)
+        for (const id of message.sourceBlockIds ?? [])
+          map.set(id, message.content);
+    }
+    return map;
+  }, [pinnedPrompt, turnNavigation, messages]);
+  const [follow, setFollow] = useState<
+    | (TurnFollowRange & {
+        promptInView: boolean;
+        lastUserText?: string;
+      })
+    | undefined
+  >(undefined);
   const followFrame = useRef<number | undefined>(undefined);
   const updateFollow = useCallback(() => {
     const scroll = scroller();
-    if (!scroll || !blockOrdinal || !navigationVisible) {
+    if (
+      !scroll ||
+      !blockOrdinal ||
+      !turnOrdinal ||
+      !(navigationVisible || pinnedPrompt)
+    ) {
       setFollow(undefined);
       return;
     }
     const rect = scroll.getBoundingClientRect();
-    const next = followRangeFromRows(
-      rows().map((row) => {
-        let ordinal: number | undefined;
-        for (const id of row.dataset.sourceBlockIds?.split(',') ?? []) {
-          const mapped = blockOrdinal.get(id);
-          if (
-            mapped !== undefined &&
-            (ordinal === undefined || mapped < ordinal)
-          )
-            ordinal = mapped;
-        }
-        const bounds = row.getBoundingClientRect();
-        return { top: bounds.top, bottom: bounds.bottom, ordinal };
-      }),
-      rect.top,
-      rect.bottom,
-    );
+    const measured = rows().map((row) => {
+      const ids = row.dataset.sourceBlockIds?.split(',') ?? [];
+      let ordinal: number | undefined;
+      for (const id of ids) {
+        const mapped = turnOrdinal.get(id);
+        if (mapped !== undefined && (ordinal === undefined || mapped < ordinal))
+          ordinal = mapped;
+      }
+      const bounds = row.getBoundingClientRect();
+      return {
+        top: bounds.top,
+        bottom: bounds.bottom,
+        ordinal,
+        // A turn's collapse and outputs rows carry its prompt's block id too.
+        prompts: row.dataset.messageRowKey?.startsWith('msg:')
+          ? ids.map((id) => blockOrdinal.get(id))
+          : [],
+        userText:
+          row.dataset.messageRowKey?.startsWith('msg:') && userTextByBlock
+            ? ids
+                .map((id) => userTextByBlock.get(id))
+                .find((text) => text !== undefined)
+            : undefined,
+      };
+    });
+    const range = followRangeFromRows(measured, rect.top, rect.bottom);
+    // The label is the last user message (mid-turn insertions included) whose
+    // row starts at or above the reading line — the same anchor a third down
+    // the viewport that followRangeFromRows uses for the current turn.
+    const line = rect.top + (rect.bottom - rect.top) / 3;
+    const lastUser = measured
+      .filter((row) => row.userText !== undefined && row.top <= line)
+      .pop();
+    const next = range && {
+      ...range,
+      promptInView:
+        measured.some(
+          (row) =>
+            row.prompts.includes(range.current) &&
+            row.bottom > rect.top &&
+            row.top < rect.bottom,
+        ) ||
+        (lastUser
+          ? lastUser.bottom > rect.top && lastUser.top < rect.bottom
+          : false),
+      lastUserText: lastUser?.userText,
+    };
     setFollow((previous) =>
       previous &&
       next &&
       previous.start === next.start &&
       previous.end === next.end &&
-      previous.current === next.current
+      previous.current === next.current &&
+      previous.promptInView === next.promptInView &&
+      previous.lastUserText === next.lastUserText
         ? previous
         : next,
     );
-  }, [scroller, rows, blockOrdinal, navigationVisible]);
+  }, [
+    scroller,
+    rows,
+    blockOrdinal,
+    turnOrdinal,
+    userTextByBlock,
+    navigationVisible,
+    pinnedPrompt,
+  ]);
   const scheduleFollow = useCallback(() => {
     if (followFrame.current !== undefined) return;
     followFrame.current = requestAnimationFrame(() => {
@@ -367,6 +448,17 @@ const DaemonSessionTranscriptViewport = forwardRef<
       restoring.current = false;
     };
   }, [messages, viewKey, historical, viewport.target, capture, rows, scroller]);
+
+  const pinnedLabel =
+    pinnedPrompt && follow && !follow.promptInView
+      ? (follow.lastUserText ??
+        [...viewport.navigation.indexPages.values()]
+          .flatMap((page) => page.turns)
+          .find((entry) => entry.ordinal === follow.current)?.label ??
+        viewport.navigation.provisionalTurns[
+          follow.current - viewport.navigation.totalTurns
+        ]?.label)
+      : undefined;
 
   const load = (direction: 'older' | 'newer') => {
     if (loadFrame.current !== undefined) return;
@@ -584,6 +676,16 @@ const DaemonSessionTranscriptViewport = forwardRef<
               />
             </ModRowsProvider>
           </TurnCallsProvider>
+          {pinnedLabel && (
+            <div className={styles.pinnedPrompt} aria-hidden="true">
+              <div
+                className={styles.pinnedPromptText}
+                data-pinned-turn-prompt={follow?.current}
+              >
+                {pinnedLabel}
+              </div>
+            </div>
+          )}
           {deletion && !historical && (
             <MessageDeletionToolbar controls={deletion} />
           )}
