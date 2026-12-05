@@ -13,6 +13,10 @@ import type { LoadedSettings } from '../../config/settings.js';
 // Mock i18n module
 vi.mock('../../i18n/index.js', () => ({
   setLanguageAsync: vi.fn().mockResolvedValue(undefined),
+  resolveLanguageSetting: vi.fn(
+    (settingsLanguage?: string) =>
+      process.env['QWEN_CODE_LANG'] || settingsLanguage || 'auto',
+  ),
   getCurrentLanguage: vi.fn().mockReturnValue('en'),
   detectSystemLanguage: vi.fn().mockReturnValue('en'),
   getLanguageNameFromLocale: vi.fn((locale: string) => {
@@ -83,6 +87,7 @@ describe('languageCommand', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('QWEN_CODE_LANG', '');
     mockContext = createMockCommandContext({
       services: {
         config: {
@@ -118,6 +123,7 @@ describe('languageCommand', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
   });
 
   describe('command metadata', () => {
@@ -443,6 +449,113 @@ describe('languageCommand', () => {
         undefined,
         { throwOnWriteFailure: true },
       );
+    });
+
+    it('applies the trusted workspace language when --global only saves user settings', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+      (mockContext.services.settings as { isTrusted?: boolean }).isTrusted =
+        true;
+      (mockContext.services.settings as { merged?: unknown }).merged = {
+        general: { language: 'zh' },
+      };
+
+      await languageCommand.action(mockContext, 'ui de --global');
+
+      expect(mockContext.services.settings.setValue).toHaveBeenCalledWith(
+        'user',
+        'general.language',
+        'de',
+        undefined,
+        { throwOnWriteFailure: true },
+      );
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('zh');
+    });
+
+    it('applies the saved language with --global when no workspace override exists', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+      (mockContext.services.settings as { merged?: unknown }).merged = {
+        general: { language: 'de' },
+      };
+
+      await languageCommand.action(mockContext, 'ui de --global');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('de');
+    });
+
+    it('applies the saved language with --project when trusted', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+      (mockContext.services.settings as { isTrusted?: boolean }).isTrusted =
+        true;
+      (mockContext.services.settings as { merged?: unknown }).merged = {
+        general: { language: 'zh' },
+      };
+
+      await languageCommand.action(mockContext, 'ui zh --project');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('zh');
+    });
+
+    it('reads the merged language after persisting --project', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+      const settings = mockContext.services.settings as unknown as {
+        isTrusted?: boolean;
+        merged: { general?: { language?: string } };
+        setValue: (scope: string, key: string, value: string) => void;
+      };
+      settings.isTrusted = true;
+      settings.merged = { general: { language: 'zh' } };
+      settings.setValue = vi.fn(
+        (_scope: string, key: string, value: string) => {
+          if (key === 'general.language') {
+            settings.merged = { general: { language: value } };
+          }
+        },
+      );
+
+      await languageCommand.action(mockContext, 'ui de --project');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('de');
+    });
+
+    it('uses QWEN_CODE_LANG over the saved setting when applying the language', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+      vi.stubEnv('QWEN_CODE_LANG', 'ru');
+      (mockContext.services.settings as { merged?: unknown }).merged = {
+        general: { language: 'de' },
+      };
+
+      await languageCommand.action(mockContext, 'ui de --global');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('ru');
+    });
+
+    it('reports the effective language in the confirmation message', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+      vi.mocked(i18n.getCurrentLanguage).mockReturnValue('zh');
+      (mockContext.services.settings as { merged?: unknown }).merged = {
+        general: { language: 'zh' },
+      };
+
+      const result = await languageCommand.action(
+        mockContext,
+        'ui de --global',
+      );
+      const message = result && 'content' in result ? result.content : '';
+
+      expect(message).toContain('zh-CN');
+      expect(message).not.toContain('de-DE');
     });
 
     it('rejects --project in an untrusted workspace without persisting', async () => {
