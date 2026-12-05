@@ -304,6 +304,15 @@ describe('defaultModalities', () => {
         'mistralai/Mistral-Small-3.1-24B-Instruct-2503',
       ],
       ['mistral-small3.2 (Ollama)', IMAGE, 'mistral-small3.2:24b'],
+      ['gemma-3-27b-it', IMAGE, 'google/gemma-3-27b-it'],
+      ['gemma3 (Ollama)', IMAGE, 'gemma3:27b'],
+      ['gemma-3-12b-it', IMAGE, 'google/gemma-3-12b-it'],
+      ['gemma-4-E4B-it', IMAGE, 'google/gemma-4-E4B-it'],
+      ['gemma4 (Ollama)', IMAGE, 'gemma4:31b'],
+      ['gemma4:e4b (Ollama)', IMAGE, 'gemma4:e4b'],
+      ['gemma4:e2b (Ollama)', IMAGE, 'gemma4:e2b'],
+      ['gemma4:e4b quantized (Ollama)', IMAGE, 'gemma4:e4b-it-q4_K_M'],
+      ['gemma4:e4b behind an auth prefix', IMAGE, 'ollama:gemma4:e4b'],
     ]);
 
     casesFor('returns text-only for', [
@@ -314,6 +323,15 @@ describe('defaultModalities', () => {
         TEXT_ONLY,
         'mistralai/Mistral-Small-24B-Instruct-2501',
       ],
+      ['Gemma 3 1B (text model)', TEXT_ONLY, 'google/gemma-3-1b-it'],
+      ['Gemma 3 270M (text model)', TEXT_ONLY, 'google/gemma-3-270m-it'],
+      ['gemma3:1b (Ollama)', TEXT_ONLY, 'gemma3:1b'],
+      ['gemma3:1b QAT (Ollama)', TEXT_ONLY, 'gemma3:1b-it-qat'],
+      ['gemma3:1b behind an auth prefix', TEXT_ONLY, 'ollama:gemma3:1b'],
+      ['gemma-3:1b', TEXT_ONLY, 'gemma-3:1b'],
+      ['gemma3:270m (Ollama)', TEXT_ONLY, 'gemma3:270m'],
+      ['gemma3:270m QAT (Ollama)', TEXT_ONLY, 'gemma3:270m-it-qat'],
+      ['Gemma 2', TEXT_ONLY, 'google/gemma-2-9b-it'],
     ]);
   });
 
