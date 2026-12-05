@@ -74,7 +74,10 @@ import {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY } from '../channel-worker-prompt-authorization.js';
 import { resolveWorkspaceWorktreeRootSetting } from '../server/worktree-root.js';
-import type { SubSessionPrepareCoordinator } from '../sub-session-prepare.js';
+import {
+  createSubSessionPrepareCoordinator,
+  type SubSessionPrepareCoordinator,
+} from '../sub-session-prepare.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import {
@@ -1406,7 +1409,7 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
-    private readonly subSessionPrepare?: SubSessionPrepareCoordinator,
+    private readonly subSessionPrepare: SubSessionPrepareCoordinator = createSubSessionPrepareCoordinator(),
     private readonly workspaceRegistry?: WorkspaceRegistry,
   ) {
     this.agentManager = createDaemonSubagentManager(boundWorkspace);
@@ -5676,6 +5679,7 @@ export class AcpDispatcher {
           if (
             !name ||
             name.length > MAX_NAME_LENGTH ||
+            !/^[A-Za-z0-9_-]+$/.test(name) ||
             name === '__proto__' ||
             name === 'constructor' ||
             name === 'prototype'
@@ -5685,7 +5689,8 @@ export class AcpDispatcher {
                 error(
                   id,
                   RPC.INVALID_PARAMS,
-                  `\`name\` required, max ${MAX_NAME_LENGTH} chars`,
+                  `\`name\` required, alphanumeric/underscore/hyphen only, max ${MAX_NAME_LENGTH} chars`,
+                  { httpStatus: 400, code: 'invalid_server_name' },
                 ),
               );
             return;
@@ -5702,6 +5707,18 @@ export class AcpDispatcher {
               );
             return;
           }
+          const targetBridge = (() => {
+            try {
+              this.bridge.getSessionSummary(sessionId);
+              return this.bridge;
+            } catch {
+              const found =
+                this.workspaceRegistry?.resolveLiveSessionOwner(sessionId);
+              return found?.kind === 'found'
+                ? found.runtime.bridge
+                : this.bridge;
+            }
+          })();
           let originatorClientId: string | undefined;
           if (conn.ownsSession(sessionId)) {
             originatorClientId = this.sessionCtx(
@@ -5713,7 +5730,7 @@ export class AcpDispatcher {
             let parentSessionId: string | undefined;
             try {
               parentSessionId =
-                this.bridge.getSessionSummary(sessionId).parentSessionId;
+                targetBridge.getSessionSummary(sessionId).parentSessionId;
             } catch {
               parentSessionId = undefined;
             }
@@ -5753,7 +5770,7 @@ export class AcpDispatcher {
               );
             return;
           }
-          const result = await this.bridge.addSessionRuntimeMcpServer(
+          const result = await targetBridge.addSessionRuntimeMcpServer(
             sessionId,
             name,
             config as Record<string, unknown>,
@@ -5780,6 +5797,7 @@ export class AcpDispatcher {
           if (
             !name ||
             name.length > MAX_NAME_LENGTH ||
+            !/^[A-Za-z0-9_-]+$/.test(name) ||
             name === '__proto__' ||
             name === 'constructor' ||
             name === 'prototype'
@@ -5789,11 +5807,24 @@ export class AcpDispatcher {
                 error(
                   id,
                   RPC.INVALID_PARAMS,
-                  `\`name\` required, max ${MAX_NAME_LENGTH} chars`,
+                  `\`name\` required, alphanumeric/underscore/hyphen only, max ${MAX_NAME_LENGTH} chars`,
+                  { httpStatus: 400, code: 'invalid_server_name' },
                 ),
               );
             return;
           }
+          const targetBridge = (() => {
+            try {
+              this.bridge.getSessionSummary(sessionId);
+              return this.bridge;
+            } catch {
+              const found =
+                this.workspaceRegistry?.resolveLiveSessionOwner(sessionId);
+              return found?.kind === 'found'
+                ? found.runtime.bridge
+                : this.bridge;
+            }
+          })();
           let originatorClientId: string | undefined;
           if (conn.ownsSession(sessionId)) {
             originatorClientId = this.sessionCtx(
@@ -5805,7 +5836,7 @@ export class AcpDispatcher {
             let parentSessionId: string | undefined;
             try {
               parentSessionId =
-                this.bridge.getSessionSummary(sessionId).parentSessionId;
+                targetBridge.getSessionSummary(sessionId).parentSessionId;
             } catch {
               parentSessionId = undefined;
             }
@@ -5845,7 +5876,7 @@ export class AcpDispatcher {
               );
             return;
           }
-          const result = await this.bridge.removeSessionRuntimeMcpServer(
+          const result = await targetBridge.removeSessionRuntimeMcpServer(
             sessionId,
             name,
             originatorClientId,
@@ -5868,18 +5899,6 @@ export class AcpDispatcher {
                   RPC.INVALID_PARAMS,
                   'Connection does not own session.',
                   { httpStatus: 403, code: 'not_session_owner' },
-                ),
-              );
-            return;
-          }
-          if (!this.subSessionPrepare) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.METHOD_NOT_FOUND,
-                  'Sub-session preparation is not enabled on this server.',
-                  { httpStatus: 501 },
                 ),
               );
             return;
@@ -5921,18 +5940,6 @@ export class AcpDispatcher {
                   RPC.INVALID_PARAMS,
                   'Connection does not own session.',
                   { httpStatus: 403, code: 'not_session_owner' },
-                ),
-              );
-            return;
-          }
-          if (!this.subSessionPrepare) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.METHOD_NOT_FOUND,
-                  'Sub-session preparation is not enabled on this server.',
-                  { httpStatus: 501 },
                 ),
               );
             return;
@@ -6004,18 +6011,6 @@ export class AcpDispatcher {
                   RPC.INVALID_PARAMS,
                   '`reason` must be a string when provided',
                   { httpStatus: 400, code: 'invalid_prepare_reason' },
-                ),
-              );
-            return;
-          }
-          if (!this.subSessionPrepare) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.METHOD_NOT_FOUND,
-                  'Sub-session preparation is not enabled on this server.',
-                  { httpStatus: 501 },
                 ),
               );
             return;

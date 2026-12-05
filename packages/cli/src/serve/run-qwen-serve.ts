@@ -9271,6 +9271,7 @@ async function runQwenServeImpl(
           } catch {
             // Continue to bridge teardown.
           }
+          subSessionPrepare.handleWorkspaceClosed(runtimeToDrain.workspaceCwd);
           if (
             reason !== 'daemon_shutdown' &&
             channelWorkerManager &&

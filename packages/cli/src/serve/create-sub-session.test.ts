@@ -5367,6 +5367,8 @@ describe('following up a sub-session', () => {
         boundWorkspace: WS,
         subSessionPrepare: coordinator,
         getStandaloneSessionService: () => ({
+          resume: vi.fn(),
+          continueSession: vi.fn(),
           createChildWithInitialPrompt: vi.fn(
             async (
               request: {

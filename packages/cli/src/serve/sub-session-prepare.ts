@@ -178,6 +178,12 @@ export function createSubSessionPrepareCoordinator(): SubSessionPrepareCoordinat
         return { enabled: false, removed: false };
       }
       registrations.delete(key);
+      rejectSessionPendingForClient(
+        workspaceCwd,
+        parentSessionId,
+        ownerClientId,
+        'Originating client unregistered sub-session preparation.',
+      );
       return { enabled: false, removed: true };
     },
 

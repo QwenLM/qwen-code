@@ -4086,8 +4086,6 @@ export function createServeApp(
     mutate,
     safeBody,
     sendBridgeError,
-    parseAndValidateClientId: (req, res) =>
-      parseAndValidateWorkspaceClientId(req, res, primaryBridge),
     daemonLog,
   });
   const channelWorkerControl =

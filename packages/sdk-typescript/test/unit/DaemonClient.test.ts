@@ -14374,3 +14374,81 @@ describe('message group deletion', () => {
     });
   });
 });
+
+describe('sub-session prepare and session runtime MCP helpers (#19254)', () => {
+  it('routes enable/disable/ack and session runtime MCP add/remove with client identity', async () => {
+    const { fetch, calls } = recordingFetch((req) => {
+      if (req.url.endsWith('/sub-session-prepare')) {
+        return jsonResponse(200, {
+          ok: true,
+          enabled: req.method === 'POST',
+          ...(req.method === 'DELETE' ? { removed: true } : {}),
+        });
+      }
+      if (req.url.includes('/sub-session-prepare/req-1')) {
+        return jsonResponse(200, { ok: true, action: 'ready' });
+      }
+      if (req.url.endsWith('/mcp/servers')) {
+        return jsonResponse(200, {
+          name: 'host-browser',
+          sessionId: 'child-1',
+          transport: 'stdio',
+          replaced: false,
+          shadowedSettings: false,
+          toolCount: 2,
+          originatorClientId: 'client-1',
+        });
+      }
+      return jsonResponse(200, {
+        name: 'host-browser',
+        removed: true,
+        wasShadowingSettings: false,
+        originatorClientId: 'client-1',
+      });
+    });
+
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      fetch,
+    });
+
+    await expect(
+      client.enableSubSessionPrepare('parent-1', { clientId: 'client-1' }),
+    ).resolves.toEqual({ ok: true, enabled: true });
+    await expect(
+      client.addSessionRuntimeMcpServer(
+        'child-1',
+        { name: 'host-browser', config: { command: 'node' } },
+        { clientId: 'client-1' },
+      ),
+    ).resolves.toMatchObject({ name: 'host-browser', toolCount: 2 });
+    await expect(
+      client.acknowledgeSubSessionPrepare(
+        'parent-1',
+        'req-1',
+        { action: 'ready' },
+        { clientId: 'client-1' },
+      ),
+    ).resolves.toEqual({ ok: true, action: 'ready' });
+    await expect(
+      client.removeSessionRuntimeMcpServer('child-1', 'host-browser', {
+        clientId: 'client-1',
+      }),
+    ).resolves.toMatchObject({ name: 'host-browser', removed: true });
+    await expect(
+      client.disableSubSessionPrepare('parent-1', { clientId: 'client-1' }),
+    ).resolves.toEqual({ ok: true, enabled: false, removed: true });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST http://daemon/session/parent-1/sub-session-prepare',
+      'POST http://daemon/session/child-1/mcp/servers',
+      'POST http://daemon/session/parent-1/sub-session-prepare/req-1',
+      'DELETE http://daemon/session/child-1/mcp/servers/host-browser',
+      'DELETE http://daemon/session/parent-1/sub-session-prepare',
+    ]);
+    for (const c of calls) {
+      expect(c.headers['x-qwen-client-id']).toBe('client-1');
+    }
+  });
+});

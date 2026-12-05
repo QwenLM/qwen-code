@@ -3529,10 +3529,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /**
    * Return the authoritative owner `clientId` minted when this live session
-   * was created or first restored, as long as that owner is still registered.
-   * Subsequent observer attachments never overwrite the owner.
+   * was created or first restored (or reclaimed after the prior owner departed),
+   * as long as that owner is still registered. Subsequent observer attachments
+   * never steal ownership from a live owner.
    */
   getSessionOwnerClientId?(sessionId: string): string | undefined;
+
+  /**
+   * Non-mutating membership check: returns true iff `clientId` is currently
+   * registered on the live session `sessionId`.
+   */
+  isKnownClientId?(sessionId: string, clientId: string): boolean;
 
   /**
    * Publish a session-scoped control event if the session is live and has at
