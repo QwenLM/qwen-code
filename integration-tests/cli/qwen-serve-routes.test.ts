@@ -20,10 +20,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
@@ -36,6 +40,7 @@ import {
   DaemonHttpError,
   type DaemonSessionSummary,
 } from '@qwen-code/sdk';
+import { isNonBlockingAccepted } from '@qwen-code/sdk/daemon';
 import { AcpWsTransport } from '@qwen-code/sdk/daemon/transports';
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
@@ -73,6 +78,7 @@ const ACP_INITIALIZE_TIMEOUT_MS = 60_000;
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
 let daemon: ChildProcess;
+let daemonStderr = '';
 let homeDir = '';
 let port = 0;
 let base = '';
@@ -152,6 +158,7 @@ beforeAll(async () => {
             name: 'Startup test',
             baseUrl: 'http://127.0.0.1:9/v1',
             envKey: 'OPENAI_API_KEY',
+            generationConfig: { contextWindowSize: 200_000 },
             capabilities: {
               reasoning: {
                 thinking: true,
@@ -188,6 +195,9 @@ beforeAll(async () => {
       // / IDE-launcher environments.
       '--workspace',
       REPO_ROOT,
+      // This fixture creates fresh children to exercise unrelated route
+      // contracts, whose setup must remain deterministic on loaded CI hosts.
+      '--no-load-admission',
       '--initialize-timeout-ms',
       String(ACP_INITIALIZE_TIMEOUT_MS),
     ],
@@ -223,6 +233,10 @@ beforeAll(async () => {
       },
     },
   );
+  daemonStderr = '';
+  daemon.stderr!.on('data', (chunk: Buffer) => {
+    daemonStderr += chunk.toString();
+  });
   // Read stdout until we see the listening line + parse the port.
   port = await new Promise<number>((resolve, reject) => {
     let buf = '';
@@ -344,7 +358,7 @@ describe('qwen serve — capabilities envelope', () => {
     expect(caps.v).toBe(1);
     expect(caps.mode).toBe('http-bridge');
     // Order must match `SERVE_CAPABILITY_REGISTRY` in
-    // `packages/cli/src/serve/capabilities.ts` and the unit-level
+    // `packages/sdk-typescript/src/daemon/capabilities.ts` and the unit-level
     // baseline features in `packages/cli/src/serve/server.test.ts`.
     //
     // Conditional tags absent under this suite's spawn flags (no
@@ -396,8 +410,11 @@ describe('qwen serve — capabilities envelope', () => {
       'session_info',
       'session_source_metadata',
       'session_side_task',
+      'session_sub_session_send',
       'session_prompt',
+      'session_references',
       'session_turn_status',
+      'session_turn_feedback',
       'session_attachments',
       'session_attachment_chunk_upload',
       'session_attachment_list',
@@ -412,6 +429,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_artifact_library',
       'workspace_artifact_library_stream',
       'session_sources',
+      'generated_ui_state',
       'slow_client_warning',
       'typed_event_schema',
       'session_set_model',
@@ -444,8 +462,10 @@ describe('qwen serve — capabilities envelope', () => {
       'session_tasks',
       'session_agents',
       'session_agent_trace',
+      'scheduled_task_owner_selection',
       'scheduled_task_gate',
       'autofix_pr_watches',
+      'autofix_pr_watches_batch',
       'session_monitor_tool_correlation',
       'session_stats',
       'session_lsp',
@@ -454,6 +474,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_close',
       'session_archive',
       'session_archive_idle_guard',
+      'session_delete_idle_guard',
       'session_storage_conflict_repair',
       'session_metadata',
       'session_organization',
@@ -488,6 +509,7 @@ describe('qwen serve — capabilities envelope', () => {
       'skill_zip_file_source',
       'web_shell_brand',
       'workspace_settings',
+      'workspace_model_preferences',
       'workspace_permissions',
       'workspace_voice',
       'workspace_trust',
@@ -496,12 +518,18 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_init',
       'workspace_github_setup',
       'workspace_github_prs',
+      'workspace_github_pr_files',
+      'workspace_github_pr_resolve',
+      'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
+      'workspace_input_history',
       'workspace_mcp_restart',
       'session_recap',
+      'session_mod_rows',
       'session_generation',
       'workspace_generation',
+      'workspace_generation_options',
       'session_btw',
       'session_btw_stream',
       'mcp_workspace_pool',
@@ -521,6 +549,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_reload',
       'workspace_model_reload',
       'channel_delivery',
+      'scheduled_task_multi_delivery',
       'channel_control',
       'channel_management',
       'channel_delete_config_loss_convergence',
@@ -548,9 +577,14 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_archived_session_export',
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
+      'restart_recovery',
       'workspace_session_metadata',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
+      'session_worktree_restore_v1',
+      'session_worktree_branch_v1',
+      'session_worktree_handoff_v1',
+      'session_move_v1',
       'voice_transcribe',
       'web_terminal',
     ]);
@@ -944,6 +978,77 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
     }
   });
 
+  it('applies saved route preferences to idle and newly created tasks', async () => {
+    const workspace = client.workspaceByCwd(REPO_ROOT);
+    const { models } = await workspace.modelPreferences();
+    const route = models.find((model) => model.name === 'Startup test');
+    expect(route?.contextLimit).toBe(200_000);
+
+    const key = route!.key;
+    const startupConfig = { modelServiceId: 'qwen-startup-test(openai)' };
+    const create = () =>
+      client.createOrAttachSession({
+        workspaceCwd: REPO_ROOT,
+        sessionId: randomUUID(),
+        startupConfig,
+      });
+
+    const first = await create();
+    let secondId: string | undefined;
+    try {
+      await workspace.updateModelPreferences({
+        scope: 'user',
+        changes: [
+          { key, contextWindow: 128_000, reasoning: { effort: 'high' } },
+        ],
+      });
+      const second = await create();
+      secondId = second.sessionId;
+      expect(await client.sessionContextUsage(first.sessionId)).toMatchObject({
+        usage: { contextWindowSize: 128_000 },
+      });
+      expect(await client.sessionContextUsage(second.sessionId)).toMatchObject({
+        usage: { contextWindowSize: 128_000 },
+      });
+      const firstConfig = await client.sessionContext(
+        first.sessionId,
+        first.clientId,
+      );
+      const secondConfig = await client.sessionContext(
+        second.sessionId,
+        second.clientId,
+      );
+      expect(firstConfig.state.configOptions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: 'high',
+          }),
+        ]),
+      );
+      expect(secondConfig.state.configOptions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: 'high',
+          }),
+        ]),
+      );
+      const readback = await workspace.modelPreferences();
+      expect(
+        readback.models.find(({ key: modelKey }) => modelKey === key)?.values
+          .user.reasoning?.effort,
+      ).toBe('high');
+    } finally {
+      await workspace.updateModelPreferences({
+        scope: 'user',
+        changes: [{ key, contextWindow: null, reasoning: { effort: null } }],
+      });
+      await client.closeSession(first.sessionId);
+      if (secondId) await client.closeSession(secondId);
+    }
+  });
+
   it('applies high over shared none and tears down only rejected startup selections', async () => {
     const modelServiceId = 'qwen-startup-test(openai)';
     const session = await client.createOrAttachSession({
@@ -994,6 +1099,138 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
     });
     expect(missing.status).toBe(404);
   });
+
+  it.each([
+    { saved: 'none', first: 'picker' },
+    { saved: undefined, first: 'picker' },
+    { saved: undefined, first: 'command' },
+  ] as const)(
+    'keeps reasoning effort scoped with default $saved and $first first',
+    async ({ saved, first }) => {
+      const settingsPath = path.join(homeDir, '.qwen', 'settings.json');
+      const original = readFileSync(settingsPath, 'utf-8');
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          ...JSON.parse(original),
+          model: { reasoningEffort: saved },
+        }),
+      );
+      const sessions: string[] = [];
+      const create = async () => {
+        const session = await client.createOrAttachSession({
+          workspaceCwd: REPO_ROOT,
+          sessionScope: 'thread',
+          startupConfig: { modelServiceId: 'qwen-startup-test(openai)' },
+        });
+        sessions.push(session.sessionId);
+        return session;
+      };
+      const readOptions = async (session: Awaited<ReturnType<typeof create>>) =>
+        (await client.sessionContext(session.sessionId, session.clientId)).state
+          .configOptions;
+      const option = (value: string) =>
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: value,
+          }),
+        ]);
+      const choose = async (
+        session: Awaited<ReturnType<typeof create>>,
+        entry: 'picker' | 'command',
+        value: 'high' | 'low',
+      ) => {
+        const shouldPersist = saved === undefined && value === 'high';
+        if (entry === 'picker') {
+          const result = await client.setSessionConfigOption(
+            session.sessionId,
+            'reasoning_effort',
+            value,
+            { clientId: session.clientId, persistIfUnset: true },
+          );
+          expect(result).toMatchObject({
+            configOptions: option(value),
+            persisted: shouldPersist,
+          });
+        } else {
+          const signal = AbortSignal.timeout(15_000);
+          const accepted = await client.promptNonBlocking(
+            session.sessionId,
+            { prompt: [{ type: 'text', text: `/effort ${value}` }] },
+            signal,
+            session.clientId,
+          );
+          if (!isNonBlockingAccepted(accepted)) {
+            throw new Error('Expected a non-blocking prompt receipt');
+          }
+          const updates: unknown[] = [];
+          let completion;
+          for await (const event of client.subscribeEvents(session.sessionId, {
+            signal,
+            clientId: session.clientId,
+            lastEventId: accepted.lastEventId,
+            epoch: accepted.eventEpoch,
+          })) {
+            if (event.type === 'session_update') updates.push(event.data);
+            if (event.type === 'turn_complete' || event.type === 'turn_error') {
+              completion = event;
+              break;
+            }
+          }
+          expect(completion).toMatchObject({
+            type: 'turn_complete',
+            data: { promptId: accepted.promptId, stopReason: 'end_turn' },
+          });
+          expect(updates).toContainEqual(
+            expect.objectContaining({
+              update: expect.objectContaining({
+                sessionUpdate: 'config_option_update',
+                configOptions: option(value),
+                ...(shouldPersist
+                  ? {
+                      _meta: expect.objectContaining({
+                        'qwenCode/reasoningSelectionPersisted': true,
+                      }),
+                    }
+                  : {}),
+              }),
+            }),
+          );
+        }
+      };
+
+      try {
+        const firstTask = await create();
+        const secondTask = await create();
+        const beforeFirst = readFileSync(settingsPath, 'utf-8');
+        await choose(firstTask, first, 'high');
+        const afterFirst = readFileSync(settingsPath, 'utf-8');
+        if (saved === undefined) {
+          expect(JSON.parse(afterFirst).model.reasoningEffort).toBe('high');
+        } else {
+          expect(afterFirst).toBe(beforeFirst);
+        }
+
+        await choose(
+          secondTask,
+          first === 'picker' ? 'command' : 'picker',
+          'low',
+        );
+        await expect(readOptions(firstTask)).resolves.toEqual(option('high'));
+        await expect(readOptions(secondTask)).resolves.toEqual(option('low'));
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(afterFirst);
+        await expect(readOptions(await create())).resolves.toEqual(
+          option(saved ?? 'high'),
+        );
+      } finally {
+        writeFileSync(settingsPath, original);
+        for (const sessionId of sessions) {
+          await client.closeSession(sessionId);
+        }
+      }
+    },
+  );
 
   it('rolls back rejected standalone startup so its caller id can be reused', async () => {
     const sessionId = randomUUID();
@@ -1498,5 +1735,166 @@ describe('qwen serve — prompt clientId admission', () => {
     // asynchronously; cancel so nothing lingers past the test.
     await client.cancel(session.sessionId, reattached.clientId).catch(() => {});
     await client.closeSession(session.sessionId);
+  });
+});
+
+describe('qwen serve — archive coordinator over real HTTP', () => {
+  it('preserves original transcript records through real HTTP archive and unarchive', async () => {
+    const sessionIds = [randomUUID(), randomUUID()];
+    // Titles unique per attempt keep unarchive off its retitle-on-collision
+    // path, which legitimately appends a custom_title record to the restored
+    // transcript; a retried attempt would otherwise collide with the previous
+    // attempt's restored sessions.
+    const titles = sessionIds.map((sessionId) => `archive me ${sessionId}`);
+    const activePaths = sessionIds.map((sessionId, index) =>
+      writePersistedTranscript(sessionId, [
+        chatRecord(sessionId, 'u-1', null, titles[index]!),
+        chatRecord(sessionId, 'a-1', 'u-1', 'assistant reply to preserve'),
+        {
+          uuid: 'system-1',
+          parentUuid: 'a-1',
+          sessionId,
+          timestamp: '2026-07-08T00:00:02.000Z',
+          type: 'system',
+          subtype: 'custom_title',
+          cwd: REPO_ROOT,
+          version: '1.0.0',
+          systemPayload: {
+            customTitle: titles[index]!,
+            titleSource: 'auto',
+          },
+        },
+      ]),
+    );
+    const archivedPaths = activePaths.map((activePath) =>
+      path.join(path.dirname(activePath), 'archive', path.basename(activePath)),
+    );
+    const transcriptBytes = activePaths.map((activePath) =>
+      readFileSync(activePath),
+    );
+
+    const archived = await client.archiveSessionsData(sessionIds, {
+      requireIdle: false,
+    });
+    expect(archived.archived).toEqual(sessionIds);
+    expect(archived.errors).toEqual([]);
+    for (const [index, activePath] of activePaths.entries()) {
+      expect(existsSync(activePath)).toBe(false);
+      expect(existsSync(archivedPaths[index]!)).toBe(true);
+      expect(readFileSync(archivedPaths[index]!)).toEqual(
+        transcriptBytes[index],
+      );
+    }
+
+    const unarchived = await client.unarchiveSessionsData(sessionIds);
+    expect(unarchived.unarchived).toEqual(sessionIds);
+    expect(unarchived.errors).toEqual([]);
+    for (const [index, activePath] of activePaths.entries()) {
+      expect(existsSync(activePath)).toBe(true);
+      expect(existsSync(archivedPaths[index]!)).toBe(false);
+      expect(readFileSync(activePath)).toEqual(transcriptBytes[index]);
+    }
+    expect(
+      (await fetch(`${base}/health`)).status,
+      'daemon remains healthy after both batches',
+    ).toBe(200);
+  });
+
+  it('refuses a dangling sidecar symlink over real HTTP and leaves the transcript active', async () => {
+    const sessionId = randomUUID();
+    const activePath = writePersistedTranscript(sessionId, [
+      chatRecord(sessionId, 'u-1', null, 'do not archive'),
+    ]);
+    const sidecarPath = activePath.replace(/\.jsonl$/, '.worktree.json');
+    symlinkSync(path.join(homeDir, 'missing-sidecar-target'), sidecarPath);
+    const archivedPath = path.join(
+      path.dirname(activePath),
+      'archive',
+      path.basename(activePath),
+    );
+
+    const result = await client.archiveSessionsData([sessionId], {
+      requireIdle: false,
+    });
+
+    expect(result.archived).toEqual([]);
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        sessionId,
+        error: expect.stringContaining('unsafe sidecar file type'),
+      }),
+    ]);
+    expect(existsSync(activePath)).toBe(true);
+    expect(existsSync(archivedPath)).toBe(false);
+  });
+
+  it('warns and unlinks a dangling sidecar symlink on real HTTP delete', async () => {
+    // Wait for the boot-time retention sweep to finish before planting the
+    // dangling symlink so the preserve warning below can only come from
+    // POST /sessions/delete, not from the background startup sweep.
+    await expect
+      .poll(() => daemonStderr, { timeout: 10_000 })
+      .toMatch(
+        /retention candidates|worktree retention (?:preserved state|paused)/,
+      );
+
+    const sessionId = randomUUID();
+    const activePath = writePersistedTranscript(sessionId, [
+      chatRecord(sessionId, 'u-1', null, `delete dangling ${sessionId}`),
+    ]);
+    const sidecarPath = activePath.replace(/\.jsonl$/, '.worktree.json');
+    symlinkSync(
+      path.join(homeDir, 'missing-delete-sidecar-target'),
+      sidecarPath,
+    );
+
+    const stderrStart = daemonStderr.length;
+    const result = await client.deleteSessionsData([sessionId]);
+
+    expect(result.removed).toEqual([sessionId]);
+    expect(result.errors).toEqual([]);
+    expect(existsSync(activePath)).toBe(false);
+    expect(lstatSync(sidecarPath, { throwIfNoEntry: false })).toBeUndefined();
+    await expect
+      .poll(() => daemonStderr.slice(stderrStart), { timeout: 5_000 })
+      .toContain(
+        `worktree cleanup preserved checkout action=delete session="${sessionId}" reason="unreadable sidecar (unsafe sidecar file type)"`,
+      );
+  });
+
+  it('logs worktree sidecar unlink failures to daemon stderr on real HTTP delete', async () => {
+    await expect
+      .poll(() => daemonStderr, { timeout: 10_000 })
+      .toMatch(
+        /retention candidates|worktree retention (?:preserved state|paused)/,
+      );
+
+    const sessionId = randomUUID();
+    const activePath = writePersistedTranscript(sessionId, [
+      chatRecord(sessionId, 'u-1', null, `delete eisdir ${sessionId}`),
+    ]);
+    const sidecarPath = activePath.replace(/\.jsonl$/, '.worktree.json');
+    // A directory at the sidecar path makes unlinkSync fail on every platform
+    // (EISDIR / EPERM), even under root or Windows.
+    mkdirSync(sidecarPath);
+
+    try {
+      const stderrStart = daemonStderr.length;
+      const result = await client.deleteSessionsData([sessionId]);
+
+      expect(result.removed).toEqual([sessionId]);
+      expect(result.errors).toEqual([]);
+      expect(existsSync(activePath)).toBe(false);
+      expect(lstatSync(sidecarPath, { throwIfNoEntry: false })).toBeDefined();
+      await expect
+        .poll(() => daemonStderr.slice(stderrStart), { timeout: 5_000 })
+        .toMatch(
+          new RegExp(
+            `qwen serve: worktree sidecar not removed: .*${sessionId}\\.worktree\\.json`,
+          ),
+        );
+    } finally {
+      rmSync(sidecarPath, { recursive: true, force: true });
+    }
   });
 });

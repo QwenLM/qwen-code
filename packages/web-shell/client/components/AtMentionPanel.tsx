@@ -322,7 +322,7 @@ export function AtMentionPanel({
                 <button
                   type="button"
                   className={styles.atTabScrollButton}
-                  aria-label="Previous tab"
+                  aria-label={t('at.previousTab')}
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -362,7 +362,7 @@ export function AtMentionPanel({
                 <button
                   type="button"
                   className={styles.atTabScrollButton}
-                  aria-label="Next tab"
+                  aria-label={t('at.nextTab')}
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();

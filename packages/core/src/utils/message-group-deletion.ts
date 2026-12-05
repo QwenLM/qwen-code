@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { RootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
 import type {
   ChatCompressionRecordPayload,
   CustomTitleRecordPayload,
@@ -13,7 +14,11 @@ import type {
   SlashCommandRecordPayload,
   UiTelemetryRecordPayload,
 } from '../services/chatRecordingService.js';
-import { prepareTranscriptRecords } from './transcript-records.js';
+import {
+  prepareTranscriptRecords,
+  selectActiveGeneratedUiStateRecordUuids,
+  selectActiveSideArtifactRecordUuids,
+} from './transcript-records.js';
 
 import type { SerializedFileHistorySnapshot } from '../services/fileHistoryService.js';
 import { removeFileHistorySnapshots } from './file-history-snapshots.js';
@@ -41,6 +46,72 @@ export interface DeleteMessageGroupsResult {
   removedApiPromptIds: string[];
 }
 
+export const TELEMETRY_DELETION_FIELDS = [
+  'deletedTelemetryPromptIds',
+  'deletedTelemetryAgentLaunchIds',
+] as const;
+
+type TelemetryDeletionField = (typeof TELEMETRY_DELETION_FIELDS)[number];
+export type TelemetryDeletionIds = Partial<
+  Record<TelemetryDeletionField, string[]>
+>;
+
+export function readDeletedTelemetryIds(
+  record: { type: string } & Partial<Record<TelemetryDeletionField, unknown>>,
+  field: TelemetryDeletionField,
+): string[] | undefined {
+  const ids = record[field];
+  if (record.type !== 'system' || !Array.isArray(ids)) {
+    return undefined;
+  }
+  return ids.filter(
+    (id: unknown): id is string => typeof id === 'string' && id.length > 0,
+  );
+}
+
+export function createAgentLaunchCallResolver(records: readonly ChatRecord[]) {
+  let calls: Map<string, Array<{ uuid: string; time: number }>> | undefined;
+  return (callId: string, createdAt: number): string | undefined => {
+    if (!calls) {
+      calls = new Map();
+      for (const record of records) {
+        const time = Date.parse(record.timestamp);
+        if (!Number.isFinite(time)) continue;
+        for (const { functionCall } of record.message?.parts ?? []) {
+          if (!functionCall?.id) continue;
+          const matches = calls.get(functionCall.id) ?? [];
+          matches.push({ uuid: record.uuid, time });
+          calls.set(functionCall.id, matches);
+        }
+      }
+    }
+    let latestTime = -Infinity;
+    let uuid: string | undefined;
+    for (const call of calls.get(callId) ?? []) {
+      if (call.time < latestTime || call.time > createdAt) continue;
+      uuid =
+        call.time === latestTime && call.uuid !== uuid ? undefined : call.uuid;
+      latestTime = call.time;
+    }
+    return uuid;
+  };
+}
+
+function legacyLaunchTime(
+  legacyLaunchId: string | undefined,
+): number | undefined {
+  if (!legacyLaunchId) return undefined;
+  try {
+    const identity: unknown = JSON.parse(legacyLaunchId);
+    if (!Array.isArray(identity) || typeof identity[1] !== 'string')
+      return undefined;
+    const time = Date.parse(identity[1]);
+    return Number.isFinite(time) ? time : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class MessageGroupDeletionError extends Error {
   constructor(
     readonly code:
@@ -60,6 +131,8 @@ export function messageGroupsSnapshot(records: readonly ChatRecord[]): string {
     (record) =>
       record.type !== 'system' ||
       (record.subtype !== 'ui_telemetry' &&
+        // View state saves never belong to a message group.
+        record.subtype !== 'generated_ui_state' &&
         !(
           record.subtype === 'custom_title' &&
           (record.systemPayload as CustomTitleRecordPayload | undefined)
@@ -121,16 +194,74 @@ const GROUP_SYSTEM_SUBTYPES = new Set([
   // earlier turn on replay, restoring content the rewound session never
   // had; the next durable request re-appends the current catalog anyway.
   'memory_catalog_snapshot',
+  'permission_context_snapshot',
 ]);
 
-export function telemetryRecordIdentity(record: ChatRecord): {
+export function rootOwnedTelemetrySubagentId(
+  event: UiTelemetryRecordPayload['uiEvent'],
+): string | undefined {
+  const ownedByAgent =
+    ('permission_classifier' in event &&
+      event.permission_classifier === true) ||
+    'tool_api_overlap_adjustment' in event;
+  return ownedByAgent &&
+    'subagent_id' in event &&
+    typeof event.subagent_id === 'string'
+    ? event.subagent_id
+    : undefined;
+}
+
+export function telemetryRecordIdentity(
+  record: ChatRecord,
+  resolveRootAgentToolOwner?: RootAgentToolOwnerResolver,
+): {
   promptId?: string;
   callId?: string;
+  legacyLaunchId?: string;
+  fallbackToCallId?: true;
 } {
   if (record.subtype !== 'ui_telemetry') return {};
-  const event = (record.systemPayload as UiTelemetryRecordPayload | undefined)
-    ?.uiEvent;
+  const payload = record.systemPayload as UiTelemetryRecordPayload | undefined;
+  const event = payload?.uiEvent;
   if (!event) return {};
+  const subagentId = rootOwnedTelemetrySubagentId(event);
+  if (subagentId) {
+    if (typeof payload.rootAgentPromptId === 'string')
+      return { promptId: payload.rootAgentPromptId };
+    if (typeof payload.rootAgentToolUseId === 'string') {
+      if (typeof payload.rootAgentLegacyLaunchId === 'string')
+        return {
+          callId: payload.rootAgentToolUseId,
+          legacyLaunchId: payload.rootAgentLegacyLaunchId,
+        };
+      const owner = resolveRootAgentToolOwner?.(subagentId);
+      const legacyTime = legacyLaunchTime(owner?.legacyLaunchId);
+      return {
+        callId: payload.rootAgentToolUseId,
+        ...(owner?.callId === payload.rootAgentToolUseId &&
+        legacyTime !== undefined &&
+        legacyTime <= Date.parse(record.timestamp)
+          ? { legacyLaunchId: owner.legacyLaunchId }
+          : {}),
+      };
+    }
+    const rootOwner = resolveRootAgentToolOwner?.(subagentId);
+    if (rootOwner) return rootOwner;
+  }
+  if ('tool_api_overlap_adjustment' in event) {
+    const adjustment = event.tool_api_overlap_adjustment as
+      | { promptId?: unknown; callId?: unknown }
+      | undefined;
+    if (
+      typeof adjustment?.promptId === 'string' &&
+      typeof adjustment.callId === 'string'
+    )
+      return {
+        promptId: adjustment.promptId,
+        callId: adjustment.callId,
+        fallbackToCallId: true,
+      };
+  }
   const promptId =
     'prompt_id' in event
       ? event.prompt_id
@@ -151,6 +282,7 @@ export function telemetryRecordIdentity(record: ChatRecord): {
 
 export function getTranscriptMessageGroups(
   records: ChatRecord[],
+  resolveRootAgentToolOwner?: RootAgentToolOwnerResolver,
 ): MessageGroup[] {
   const active = prepareTranscriptRecords(records).records as ChatRecord[];
   const groups: MessageGroup[] = [];
@@ -253,9 +385,12 @@ export function getTranscriptMessageGroups(
   }
   const byId = new Map(active.map((record) => [record.uuid, record]));
   const byCall = new Map<string, MessageGroup>();
+  const byRecordId = new Map<string, MessageGroup>();
+  const resolveAgentLaunchCall = createAgentLaunchCallResolver(records);
   for (const item of groups) {
     for (const id of item.recordIds) {
       const record = byId.get(id)!;
+      byRecordId.set(id, item);
       if (record.promptId) groupsByPromptId.set(record.promptId, item);
       if (record.daemonPromptId)
         groupsByPromptId.set(record.daemonPromptId, item);
@@ -265,12 +400,22 @@ export function getTranscriptMessageGroups(
     }
   }
   for (const record of telemetry) {
-    const { promptId, callId } = telemetryRecordIdentity(record);
-    const owner = promptId
-      ? groupsByPromptId.get(promptId)
-      : callId
-        ? byCall.get(callId)
+    const { promptId, callId, fallbackToCallId, legacyLaunchId } =
+      telemetryRecordIdentity(record, resolveRootAgentToolOwner);
+    const launchTime = legacyLaunchTime(legacyLaunchId);
+    const launchRecordId =
+      callId && launchTime !== undefined
+        ? resolveAgentLaunchCall(callId, launchTime)
         : undefined;
+    const owner =
+      (promptId ? groupsByPromptId.get(promptId) : undefined) ??
+      ((!promptId || fallbackToCallId) && callId
+        ? launchTime === undefined
+          ? byCall.get(callId)
+          : launchRecordId
+            ? byRecordId.get(launchRecordId)
+            : undefined
+        : undefined);
     owner?.recordIds.push(record.uuid);
   }
   return groups
@@ -354,6 +499,7 @@ function pruneCompression(
     (id) => !known.has(id),
   );
   let removing = false;
+  let currentPromptId: string | undefined;
   const seen = new Set<string>();
   const retained: number[] = [];
   for (let index = 0; index < payload.compressedHistory.length; index++) {
@@ -369,9 +515,15 @@ function pruneCompression(
       );
     }
     if (promptId) {
+      const content = payload.compressedHistory[index]!;
+      const continuation =
+        content.role === 'user' &&
+        content.parts?.some((part) => part.functionResponse);
       if (
-        seen.has(promptId) ||
-        payload.compressedHistory[index]?.role !== 'user'
+        (seen.has(promptId) &&
+          (!continuation || promptId !== currentPromptId)) ||
+        (content.role !== 'user' &&
+          !(index === prefix && content.role === 'model'))
       ) {
         throw new MessageGroupDeletionError(
           'invalid_history',
@@ -379,6 +531,7 @@ function pruneCompression(
         );
       }
       seen.add(promptId);
+      currentPromptId = promptId;
       removing = removedPromptIds.has(promptId);
     } else if (
       payload.compressedHistory[index]?.role === 'user' &&
@@ -394,6 +547,7 @@ function pruneCompression(
       }
       // Unidentified injected input has no durable turn ownership.
       removing = false;
+      currentPromptId = undefined;
     }
     // Unidentified prefix entries hold summaries and injected restore context.
     if (!removing) retained.push(index);
@@ -425,8 +579,13 @@ export function deleteTranscriptMessageGroups(
   records: ChatRecord[],
   groupIds: string[],
   anchor: ChatRecord,
-): { records: ChatRecord[]; result: DeleteMessageGroupsResult } {
-  const groups = getTranscriptMessageGroups(records);
+  resolveRootAgentToolOwner?: RootAgentToolOwnerResolver,
+): {
+  records: ChatRecord[];
+  result: DeleteMessageGroupsResult;
+  deletionAnchor: ChatRecord;
+} {
+  const groups = getTranscriptMessageGroups(records, resolveRootAgentToolOwner);
   const ids = new Set(groupIds);
   const selected = groups.filter((group) => ids.has(group.id));
   if (ids.size === 0 || selected.length !== ids.size) {
@@ -591,25 +750,71 @@ export function deleteTranscriptMessageGroups(
       }
       return { ...rewritten, parentUuid: survivingParent(record.parentUuid) };
     });
+  const deletedPromptIds = [
+    ...new Set(
+      records
+        .filter((record) => removed.has(record.uuid))
+        .map((record) => record.daemonPromptId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  ];
+  const deletedTelemetryPromptIds = [
+    ...new Set([...removedPromptIds, ...deletedPromptIds]),
+  ];
   // Keep the active branch authoritative even when its last/all turns vanish.
-  rewritten.push({
+  // Commit the telemetry tombstones in the same rewrite as the deleted turns.
+  const deletionAnchor: ChatRecord = {
     ...anchor,
     parentUuid: survivingParent(active.at(-1)?.uuid ?? null),
-  });
+    ...(deletedTelemetryPromptIds.length ? { deletedTelemetryPromptIds } : {}),
+  };
+  rewritten.push(deletionAnchor);
+  const activeUuids = active.map((record) => record.uuid);
+  const activeSaves = selectActiveGeneratedUiStateRecordUuids(
+    records,
+    activeUuids,
+  );
+  if (activeSaves.length > 0) {
+    const retained = activeUuids.filter((uuid) => !removed.has(uuid));
+    const activeAfterDeletion = [...retained, anchor.uuid];
+    const retainedSaves = new Set(
+      selectActiveGeneratedUiStateRecordUuids(rewritten, activeAfterDeletion),
+    );
+    const orphanedSaves = new Set(
+      activeSaves.filter((uuid) => !retainedSaves.has(uuid)),
+    );
+    if (orphanedSaves.size > 0) {
+      const retainedArtifacts = new Set(
+        selectActiveSideArtifactRecordUuids(rewritten, activeAfterDeletion),
+      );
+      const root = {
+        ...anchor,
+        uuid: randomUUID(),
+        parentUuid: null,
+        timestamp: records[0]?.timestamp ?? anchor.timestamp,
+        cwd: records[0]?.cwd ?? anchor.cwd,
+        gitBranch: records[0]?.gitBranch,
+      };
+      const firstRetained = retained[0] ?? anchor.uuid;
+      // Preserve the saves before the first retained turn and the artifacts
+      // that previously belonged to the conversation root.
+      for (const record of rewritten) {
+        if (
+          record.uuid === firstRetained ||
+          orphanedSaves.has(record.uuid) ||
+          (record.parentUuid === null && retainedArtifacts.has(record.uuid))
+        )
+          record.parentUuid = root.uuid;
+      }
+      rewritten.unshift(root);
+    }
+  }
   return {
     records: rewritten,
+    deletionAnchor,
     result: {
       deletedGroupIds: selected.map((group) => group.id),
-      deletedPromptIds: [
-        ...new Set(
-          records
-            .filter((record) => removed.has(record.uuid))
-            .map((record) => record.daemonPromptId)
-            .filter(
-              (id): id is string => typeof id === 'string' && id.length > 0,
-            ),
-        ),
-      ],
+      deletedPromptIds,
       removedApiPromptIds: [...removedPromptIds],
     },
   };

@@ -15,7 +15,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
-import { type DOMElement, measureElement } from 'ink';
+import { type DOMElement, useBoxMetrics } from 'ink';
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { App } from './App.js';
 import { AppContext } from './contexts/AppContext.js';
@@ -84,19 +84,19 @@ import {
   GitWorktreeService,
   readWorktreeSessionMarker,
   isSessionRuntimeActive,
+  worktreeBranchForSlug,
   type GoalTurnHost,
 } from '@qwen-code/qwen-code-core';
 import {
   applyCollapsePolicyAndSummary,
   buildResumedHistoryItems,
   computeResumedPromptCountSeed,
+  computeResumedUserTurnCount,
 } from './utils/resumeHistoryUtils.js';
 import { buildWakeRepaint } from './utils/terminal-resize-reflow.js';
 import { loadLowlight } from './utils/lowlightLoader.js';
 import {
   getStickyTodos,
-  getStickyTodoMaxVisibleItemsForMode,
-  getStickyTodosLayoutKey,
   getStickyTodosRenderKey,
 } from './utils/todoSnapshot.js';
 import type { TodoItem } from './components/TodoDisplay.js';
@@ -153,7 +153,6 @@ import { useResumeCommand } from './hooks/useResumeCommand.js';
 import { useDeleteCommand } from './hooks/useDeleteCommand.js';
 import { useSlashCommandProcessor } from './hooks/slashCommandProcessor.js';
 import { getInteractiveModSession } from '../services/interactive-mod-session.js';
-import { useModBand } from './hooks/use-mod-band.js';
 import { modBandInput } from './utils/mod-band-tree.js';
 import { useDoublePress } from './hooks/useDoublePress.js';
 import { rewindSession } from './utils/session-rewind.js';
@@ -166,6 +165,7 @@ import {
 } from './contexts/VimModeContext.js';
 import { ThoughtExpandedProvider } from './contexts/ThoughtExpandedContext.js';
 import { ToolDetailsExpandedProvider } from './contexts/ToolDetailsExpandedContext.js';
+import { toggleInSet } from './utils/toggle-in-set.js';
 import { useTerminalSize } from './hooks/useTerminalSize.js';
 import { calculatePromptWidths } from './components/InputPrompt.js';
 import { useStdin, useStdout } from 'ink';
@@ -253,7 +253,6 @@ import {
   useBackgroundTaskViewState,
   useBackgroundTaskViewActions,
 } from './contexts/BackgroundTaskViewContext.js';
-import { getLiveAgentPanelLayoutKey } from './components/background-view/liveAgentPanelVisibility.js';
 import { t } from '../i18n/index.js';
 import { TUI_CHAT_RECORDING_FAILURE_MESSAGE } from '../nonInteractive/chat-recording-failure.js';
 import { buildPermissionSuggestions } from '../nonInteractive/permission-suggestions.js';
@@ -583,6 +582,9 @@ export function useQueuedSubmissionDrain({
           userAdmission: { turnKey: submission.turnKey },
           displayText: submission.displayText,
           humanInput: submission.humanInput,
+          ...(submission.promptHook
+            ? { promptHook: submission.promptHook }
+            : {}),
           ...(submission.hasUnknownInput ? { hasUnknownInput: true } : {}),
           ...(submission.pasteExpansions?.size
             ? { pasteExpansions: submission.pasteExpansions }
@@ -597,10 +599,7 @@ export function useQueuedSubmissionDrain({
             : { shellMode: submission.shellMode }),
           onAdmissionFailed: () => {
             // Deferred until idle, the same recovery the direct /btw
-            // path uses: admission failed because a turn is active,
-            // and the mid-turn steer drain returns raw text only, which
-            // would steer an undeferred restore into that turn with its
-            // projection lost.
+            // path uses: admission failed because a turn is active.
             restoreMessages(
               [submission.modelText],
               submission.submittedPrompt,
@@ -608,11 +607,13 @@ export function useQueuedSubmissionDrain({
               submission.shellMode,
               ...(submission.displayText !== undefined ||
               submission.humanInput !== undefined ||
+              submission.promptHook !== undefined ||
               submission.pasteExpansions?.size
                 ? ([
                     {
                       displayText: submission.displayText,
                       humanInput: submission.humanInput,
+                      promptHook: submission.promptHook,
                       ...(submission.hasUnknownInput
                         ? { hasUnknownInput: true }
                         : {}),
@@ -1012,27 +1013,14 @@ export const AppContainer = (props: AppContainerProps) => {
     ReadonlySet<number>
   >(() => new Set<number>());
   const toggleThoughtExpanded = useCallback((headId: number) => {
-    setExpandedThoughtHeadIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(headId)) {
-        next.delete(headId);
-      } else {
-        next.add(headId);
-      }
-      return next;
-    });
+    setExpandedThoughtHeadIds((prev) => toggleInSet(prev, headId));
   }, []);
 
   const [expandedToolBatchIds, setExpandedToolBatchIds] = useState<
     ReadonlySet<string>
   >(() => new Set<string>());
-  const expandToolBatch = useCallback((batchId: string) => {
-    setExpandedToolBatchIds((prev) => {
-      if (prev.has(batchId)) return prev;
-      const next = new Set(prev);
-      next.add(batchId);
-      return next;
-    });
+  const toggleToolBatch = useCallback((batchId: string) => {
+    setExpandedToolBatchIds((prev) => toggleInSet(prev, batchId));
   }, []);
 
   // Terminal and layout hooks
@@ -1129,6 +1117,7 @@ export const AppContainer = (props: AppContainerProps) => {
             originalCwd: worktreeSession.originalCwd,
             originalBranch: worktreeSession.originalBranch,
             originalHeadCommit: worktreeSession.originalHeadCommit,
+            worktreeBase: worktreeSession.worktreeBase,
           }
         : null,
     [worktreeSession],
@@ -1271,17 +1260,18 @@ export const AppContainer = (props: AppContainerProps) => {
             resumedSessionData.conversation.messages,
             config.getSessionId(),
           ),
+          computeResumedUserTurnCount(resumedSessionData.conversation.messages),
         );
       }
 
       // Restore the transcript before Mod diagnostics, without making input
-      // or Mod startup wait for asynchronous session recovery. Reply rows are
-      // offered only where the viewport can draw a committed row again; the
-      // terminal scrollback cannot.
+      // or Mod startup wait for asynchronous session recovery. Reply and
+      // thinking rows are offered only where the viewport can draw a committed
+      // row again; the terminal scrollback cannot.
       void getInteractiveModSession(config)
         ?.initialize(
           useTerminalBuffer
-            ? ['AbovePrompt', 'AssistantMessage']
+            ? ['AbovePrompt', 'AssistantMessage', 'Thinking']
             : ['AbovePrompt'],
           { prompts: true, runsPrompts: true },
         )
@@ -1339,6 +1329,7 @@ export const AppContainer = (props: AppContainerProps) => {
                 console.debug('worktree session restore warning:', err);
               },
               config.getSessionId(),
+              config.getWorktreeRoot?.(),
             );
             if (restored.contextMessage) {
               // UI: show the notice in the transcript so the user knows.
@@ -1565,11 +1556,14 @@ export const AppContainer = (props: AppContainerProps) => {
   }, [historyManager.addItem]);
 
   // Derive widths for InputPrompt using shared helper
+  const [inputPrefixWidth, setInputPrefixWidth] = useState(2);
   const { inputWidth, suggestionsWidth } = useMemo(() => {
-    const { inputWidth, suggestionsWidth } =
-      calculatePromptWidths(terminalWidth);
+    const { inputWidth, suggestionsWidth } = calculatePromptWidths(
+      terminalWidth,
+      inputPrefixWidth,
+    );
     return { inputWidth, suggestionsWidth };
-  }, [terminalWidth]);
+  }, [terminalWidth, inputPrefixWidth]);
   // Uniform width for bordered box components: accounts for margins and caps at 100
   const mainAreaWidth = Math.min(terminalWidth - 4, 100);
   const staticAreaMaxItemHeight = Math.max(terminalHeight * 4, 100);
@@ -1931,14 +1925,16 @@ export const AppContainer = (props: AppContainerProps) => {
   const { isSettingsDialogOpen, openSettingsDialog, closeSettingsDialog } =
     useSettingsCommand();
   const [isStatusLineDialogOpen, setStatusLineDialogOpen] = useState(false);
+  const [statusLinePreviewConfig, setStatusLinePreviewConfig] =
+    useState<StatusLinePresetConfig>();
   const openStatusLineDialog = useCallback(
     () => setStatusLineDialogOpen(true),
     [],
   );
-  const closeStatusLineDialog = useCallback(
-    () => setStatusLineDialogOpen(false),
-    [],
-  );
+  const closeStatusLineDialog = useCallback(() => {
+    setStatusLinePreviewConfig(undefined);
+    setStatusLineDialogOpen(false);
+  }, []);
   const [statusLineSettingsVersion, setStatusLineSettingsVersion] = useState(0);
   const [statusLineConfigOverride, setStatusLineConfigOverride] = useState<
     StatusLinePresetConfig | undefined
@@ -2415,7 +2411,9 @@ export const AppContainer = (props: AppContainerProps) => {
           // subdir but the worktree lives at `<repoRoot>/.qwen/worktrees/`,
           // so a service rooted at the subdir would never find it. (PR
           // #4174 review finding 3252368637.)
-          const svc = new GitWorktreeService(activeWorktree.originalCwd);
+          const svc = new GitWorktreeService(activeWorktree.originalCwd, {
+            worktreeRoot: config.getWorktreeRoot?.(),
+          });
           // Ownership guard — read the in-worktree session marker and
           // refuse to remove a worktree owned by a different session
           // (stale sidecar, copied state from another machine, etc.).
@@ -2460,6 +2458,12 @@ export const AppContainer = (props: AppContainerProps) => {
           const result = await svc.removeUserWorktree(activeWorktree.slug, {
             deleteBranch: true,
             forceDeleteBranch: true,
+            branchOwned:
+              activeWorktree.branch !== '' &&
+              activeWorktree.branch ===
+                worktreeBranchForSlug(activeWorktree.slug),
+            baseCommit:
+              activeWorktree.worktreeBase ?? activeWorktree.originalHeadCommit,
           });
           // removeUserWorktree returns {success, error} on failure — it
           // does NOT throw — so the previous try/catch never tripped on
@@ -2609,7 +2613,9 @@ export const AppContainer = (props: AppContainerProps) => {
   const midTurnDrainRef = useRef<UseMessageQueueReturn['drainQueue'] | null>(
     null,
   );
-  const midTurnRestoreRef = useRef<((messages: string[]) => void) | null>(null);
+  const midTurnRestoreRef = useRef<
+    UseMessageQueueReturn['restoreMessages'] | null
+  >(null);
   const goalQueueRef = useRef<
     | (Pick<
         UseMessageQueueReturn,
@@ -2648,7 +2654,6 @@ export const AppContainer = (props: AppContainerProps) => {
     retryLastPrompt,
     handleApprovalModeChange,
     activePtyId,
-    loopDetectionConfirmationRequest,
     pendingToolCalls,
     streamingResponseLengthRef,
     isReceivingContent,
@@ -2733,7 +2738,7 @@ export const AppContainer = (props: AppContainerProps) => {
   useContextualTips({
     streamingState,
     lastPromptTokenCount: sessionStats.lastPromptTokenCount,
-    sessionPromptCount: sessionStats.promptCount,
+    sessionPromptCount: sessionStats.userPromptCount,
     config,
     tipHistory,
     addItem: historyManager.addItem,
@@ -2747,11 +2752,8 @@ export const AppContainer = (props: AppContainerProps) => {
   const [hasTabConsumer, setHasTabConsumer] = useState(false);
 
   const agentViewState = useAgentViewState();
-  const {
-    dialogOpen: bgTasksDialogOpen,
-    entries: bgTaskEntries,
-    livePanelFocused: bgLivePanelFocused,
-  } = useBackgroundTaskViewState();
+  const { dialogOpen: bgTasksDialogOpen, entries: bgTaskEntries } =
+    useBackgroundTaskViewState();
   const { closeDialog: closeBgTasksDialog } = useBackgroundTaskViewActions();
 
   // Prompt suggestion state
@@ -4192,7 +4194,6 @@ export const AppContainer = (props: AppContainerProps) => {
       !pendingLlmHistoryItems.some((item) => item.type === 'error') &&
       !shellConfirmationRequest &&
       !confirmationRequest &&
-      !loopDetectionConfirmationRequest &&
       !isPermissionsDialogOpen &&
       settingInputRequests.length === 0 &&
       config.getApprovalMode() !== ApprovalMode.PLAN
@@ -4281,7 +4282,6 @@ export const AppContainer = (props: AppContainerProps) => {
     followupSuggestionsEnabled,
     shellConfirmationRequest,
     confirmationRequest,
-    loopDetectionConfirmationRequest,
     isPermissionsDialogOpen,
     settingInputRequests,
   ]);
@@ -4388,8 +4388,8 @@ export const AppContainer = (props: AppContainerProps) => {
     isProjectHooksApprovalDialogOpen,
     pendingProjectHooks,
     handleProjectHooksApprovalSelect,
-  } = useProjectHooksApproval(config, settings, (text) =>
-    addHistoryItem({ type: MessageType.INFO, text }, Date.now()),
+  } = useProjectHooksApproval(config, settings, (notice) =>
+    addHistoryItem(notice, Date.now()),
   );
   const {
     needsRestart: ideNeedsRestart,
@@ -4421,7 +4421,6 @@ export const AppContainer = (props: AppContainerProps) => {
     !!providerUpdateRequest ||
     settingInputRequests.length > 0 ||
     pluginChoiceRequests.length > 0 ||
-    !!loopDetectionConfirmationRequest ||
     isThemeDialogOpen ||
     isSettingsDialogOpen ||
     isStatusLineDialogOpen ||
@@ -4455,28 +4454,8 @@ export const AppContainer = (props: AppContainerProps) => {
     !!(settings.corruptedPath && !settings.corruptionDialogDismissed);
   dialogsVisibleRef.current = dialogsVisible;
 
-  const shouldShowStickyTodos =
-    stickyTodos !== null &&
-    !dialogsVisible &&
-    !isFeedbackDialogOpen &&
-    streamingState === StreamingState.Responding;
-  const stickyTodoWidth = Math.min(mainAreaWidth, 64);
-  const stickyTodoMaxVisibleItems = getStickyTodoMaxVisibleItemsForMode(
-    terminalHeight,
-    useTerminalBuffer,
-  );
-  const stickyTodosLayoutKey = shouldShowStickyTodos
-    ? getStickyTodosLayoutKey(
-        stickyTodos,
-        stickyTodoWidth,
-        stickyTodoMaxVisibleItems,
-      )
-    : 'hidden';
-  const [controlsHeight, setControlsHeight] = useState(0);
+  const { height: controlsHeight } = useBoxMetrics(mainControlsRef);
 
-  // The Mods' band above the prompt: its input, and its tree, whose height
-  // the controls measurement below takes in.
-  const modBand = useModBand(config);
   const isModWorking = streamingState !== StreamingState.Idle;
   useEffect(() => {
     getInteractiveModSession(config)?.setRenderInput(
@@ -4495,56 +4474,6 @@ export const AppContainer = (props: AppContainerProps) => {
     useTerminalBuffer,
     isFeedbackDialogOpen,
     isModWorking,
-  ]);
-
-  // Re-measure the footer whenever the LiveAgentPanel's height can change
-  // (agents launching / finishing / focus), so `controlsHeight` — and thus
-  // `availableTerminalHeight` — never goes stale below the composer. See
-  // getLiveAgentPanelLayoutKey for the full rationale (#5798).
-  const liveAgentPanelLayoutKey = getLiveAgentPanelLayoutKey(
-    bgTaskEntries,
-    bgLivePanelFocused,
-  );
-
-  useLayoutEffect(() => {
-    if (!mainControlsRef.current) {
-      setControlsHeight((previousHeight) =>
-        previousHeight === 0 ? previousHeight : 0,
-      );
-      return;
-    }
-
-    const fullFooterMeasurement = measureElement(mainControlsRef.current);
-    setControlsHeight((previousHeight) =>
-      previousHeight === fullFooterMeasurement.height
-        ? previousHeight
-        : fullFooterMeasurement.height,
-    );
-  }, [
-    buffer,
-    terminalWidth,
-    terminalHeight,
-    btwItem,
-    dialogsVisible,
-    stickyTodosLayoutKey,
-    liveAgentPanelLayoutKey,
-    // Composer and update notification height also shift with these; without
-    // them the footer isn't re-measured during a streaming turn and the VP
-    // viewport bottom clips.
-    // (elapsedTime/currentLoadingPhrase excluded: they tick without changing rows.)
-    streamingState,
-    updateInfo,
-    agentViewState.activeView,
-    // The agent tab footer grows with its own status row / queued messages /
-    // input text, none of which the deps above track; AgentComposer syncs
-    // this key to AgentViewContext whenever they change so the footer is
-    // re-measured and the transcript viewport does not stay stale-high
-    // (#9507). Mirrors the LiveAgentPanel layout key (#5798).
-    agentViewState.agentComposerLayoutKey,
-    embeddedShellFocused,
-    messageQueue.length,
-    isInputActive,
-    modBand,
   ]);
 
   // agentViewState is declared earlier (before handleFinalSubmit) so it
@@ -4863,7 +4792,6 @@ export const AppContainer = (props: AppContainerProps) => {
     taskStartStreamingChars,
   } = useLoadingIndicator(
     streamingState,
-    settings.merged.ui?.customWittyPhrases,
     responseCandidateTokens,
     streamingResponseLengthRef.current,
     hasExecutingTool,
@@ -4903,7 +4831,6 @@ export const AppContainer = (props: AppContainerProps) => {
     turnCancelledRef,
     authPending: isAuthDialogOpen || isAuthenticating,
     shellConfirmationPending: !!shellConfirmationRequest,
-    loopDetectionPending: !!loopDetectionConfirmationRequest,
     startupApprovalPending:
       isFolderTrustDialogOpen ||
       isMcpApprovalDialogOpen ||
@@ -5432,6 +5359,7 @@ export const AppContainer = (props: AppContainerProps) => {
       isStatusLineDialogOpen,
       statusLineSettingsVersion,
       statusLineConfigOverride,
+      statusLinePreviewConfig,
       isMemoryDialogOpen,
       isSkillReviewDialogOpen,
       skillReviewPending,
@@ -5465,7 +5393,6 @@ export const AppContainer = (props: AppContainerProps) => {
       providerUpdateRequest,
       settingInputRequests,
       pluginChoiceRequests,
-      loopDetectionConfirmationRequest,
       memoryFileCount,
       streamingState,
       commandCancellationBlocked,
@@ -5585,6 +5512,7 @@ export const AppContainer = (props: AppContainerProps) => {
       isStatusLineDialogOpen,
       statusLineSettingsVersion,
       statusLineConfigOverride,
+      statusLinePreviewConfig,
       isMemoryDialogOpen,
       isSkillReviewDialogOpen,
       skillReviewPending,
@@ -5618,7 +5546,6 @@ export const AppContainer = (props: AppContainerProps) => {
       providerUpdateRequest,
       settingInputRequests,
       pluginChoiceRequests,
-      loopDetectionConfirmationRequest,
       memoryFileCount,
       streamingState,
       commandCancellationBlocked,
@@ -5747,6 +5674,7 @@ export const AppContainer = (props: AppContainerProps) => {
       closeSettingsDialog,
       closeStatusLineDialog,
       notifyStatusLineSettingsChanged,
+      setStatusLinePreviewConfig,
       closeMemoryDialog,
       closeModelDialog,
       openModelDialog,
@@ -5764,6 +5692,7 @@ export const AppContainer = (props: AppContainerProps) => {
       handleProjectHooksApprovalSelect,
       setConstrainHeight,
       onEscapePromptChange: handleEscapePromptChange,
+      setInputPrefixWidth,
       onTabConsumerChange: setHasTabConsumer,
       refreshStatic,
       handleFinalSubmit,
@@ -5842,6 +5771,7 @@ export const AppContainer = (props: AppContainerProps) => {
       closeSettingsDialog,
       closeStatusLineDialog,
       notifyStatusLineSettingsChanged,
+      setStatusLinePreviewConfig,
       closeMemoryDialog,
       closeModelDialog,
       openModelDialog,
@@ -5933,9 +5863,9 @@ export const AppContainer = (props: AppContainerProps) => {
   const toolDetailsExpandedValue = useMemo(
     () => ({
       expandedBatchIds: expandedToolBatchIds,
-      expandBatch: expandToolBatch,
+      toggleBatch: toggleToolBatch,
     }),
-    [expandedToolBatchIds, expandToolBatch],
+    [expandedToolBatchIds, toggleToolBatch],
   );
 
   return (

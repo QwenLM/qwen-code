@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # E2E_CONTAINER_OWNER comes from the e2e job env and RUNNER_ENVIRONMENT from the 'Run E2E tests' step env in e2e.yml; GITHUB_SHA is runner-provided.
 
 set -euo pipefail
 
 # shellcheck source=.github/scripts/apt-mirror-probe.sh
 source "$(dirname "${BASH_SOURCE[0]}")/apt-mirror-probe.sh"
+# shellcheck source=.github/scripts/docker-build-network.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/docker-build-network.sh"
 
 sandbox="${1:?usage: run-e2e-tests.sh <sandbox> <shard>}"
 shard="${2:?usage: run-e2e-tests.sh <sandbox> <shard>}"
@@ -75,6 +78,7 @@ if [ "$sandbox" = 'sandbox:docker' ]; then
     # concurrent shard is testing.
     timeout 20m docker image prune --all --force --filter 'label=org.qwen-code.ci.sandbox=true' --filter 'until=24h' || echo "::warning::old CI sandbox image cleanup failed on ${RUNNER_NAME:-this runner}"
     apply_apt_mirror
+    apply_docker_build_network
     if ! build_image; then
       echo "::warning::sandbox image build failed; retrying once"
       build_image
@@ -125,6 +129,7 @@ bulk_args=(
   --exclude '**/channel-plugin.test.ts'
   --exclude '**/chat-transcript-document.test.ts'
   --exclude '**/qwen-serve-routes.test.ts'
+  --exclude '**/cli/qwen-serve-liveness-grace.test.ts'
   --exclude '**/sdk-typescript/**'
   --poolOptions.forks.maxForks=3
   --shard="$shard"
@@ -132,7 +137,7 @@ bulk_args=(
 
 run_shard() {
   run_vitest "${bulk_args[@]}" &&
-    run_vitest sdk-typescript cli/qwen-serve-routes.test.ts --poolOptions.forks.maxForks=1
+    run_vitest sdk-typescript cli/qwen-serve-routes.test.ts cli/qwen-serve-liveness-grace.test.ts --poolOptions.forks.maxForks=1
 }
 
 if [ "$sandbox" = 'sandbox:docker' ]; then
