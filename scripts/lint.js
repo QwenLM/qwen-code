@@ -298,7 +298,7 @@ export function getLinters() {
         echo "shellcheck: cannot create $shellcheck_out; refusing to pass having linted nothing" >&2
         exit 1
       }
-      printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 sh -c 'shellcheck -x --check-sourced --exclude=SC2002,SC2129,SC2310 --severity=warning --format=gcc --color=never "$2" > "$1/$$"' sh "$shellcheck_out"
+      printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 sh -c 'shellcheck -x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310 --severity=warning --format=gcc --color=never "$2" > "$1/$$"' sh "$shellcheck_out"
       status=$?
       # A child whose redirect fails exits before shellcheck runs and
       # leaves no capture file; the terminal rm -rf then masks xargs' 123.

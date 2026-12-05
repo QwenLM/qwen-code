@@ -451,7 +451,8 @@ describe('linter directories', () => {
 // "fatal: detected dubious ownership", so the git-sourced file list reached
 // the lanes empty — yamllint failed on a zero-file invocation whose only
 // output was its own usage screen, and shellcheck PASSED having linted
-// nothing (its pipeline ends in sed, which swallows every upstream status).
+// nothing (its pipeline then ended in sed, which swallowed every upstream
+// status; the pipe has since been removed so findings fail the lane).
 // Both lanes now stage the list first and refuse to run on an empty one, so
 // the lane fails on git's own error instead of a misleading usage screen or
 // a false green. `xargs -r` alone would only convert the loud failure into
@@ -752,7 +753,7 @@ describe('git-sourced lint lanes', () => {
       // the awk colon-strip (a surviving colon would log 'tool.sh:').
       const args = readFileSync(shellcheckLog, 'utf8');
       expect(args.trim()).toBe(
-        '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
+        '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
           ' --severity=warning --format=gcc --color=never tool.sh',
       );
     } finally {
@@ -769,7 +770,7 @@ describe('git-sourced lint lanes', () => {
       const result = runLane(linters.shellcheck.run, { repo, bin });
       expect(result.status).toBe(0);
       expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-        '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
+        '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
           ' --severity=warning --format=gcc --color=never tool',
       );
     } finally {
@@ -803,7 +804,7 @@ describe('git-sourced lint lanes', () => {
         // Exact argv: pins the lane options and the awk colon-strip, and
         // proves this file (not a root-level namesake) reached shellcheck.
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
+          '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
             ` --severity=warning --format=gcc --color=never ${probePath}`,
         );
       } finally {
@@ -825,7 +826,7 @@ describe('git-sourced lint lanes', () => {
         const result = runLane(linters.shellcheck.run, { repo, bin });
         expect(result.status).toBe(0);
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '-x --check-sourced --exclude=SC2002,SC2129,SC2310' +
+          '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
             ` --severity=warning --format=gcc --color=never ${helperPath}`,
         );
       } finally {
