@@ -272,10 +272,11 @@ export function getLinters() {
         executable: join(TEMP_DIR, 'shellcheck', 'shellcheck'),
       })}
     `,
-        // Stage the list and refuse to pass on an empty one: the final sed
-        // swallows every upstream status, so an empty git ls-files (the
-        // 2026-09-24 dubious-ownership failure, #12647) otherwise passed
-        // the lane having linted nothing.
+        // Stage the list and refuse to pass on an empty one: the lane's last
+        // command (`rm -rf` of the per-child output directory) swallows every
+        // upstream status, so an empty git ls-files (the 2026-09-24
+        // dubious-ownership failure, #12647) otherwise passed the lane having
+        // linted nothing.
         run: `${stageGitFileList('shellcheck')}
       candidates="$(printf '%s\\n' "$files" | grep -v '^integration-tests/terminal-bench/' | grep -E '^([^.]+|.*\\.(sh|zsh|bash))')"${refuseEmptyList(
         'shellcheck',
