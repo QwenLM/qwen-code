@@ -7,39 +7,70 @@
  */
 
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import type { DaemonAutofixPrWatch } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../i18n';
 import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
+import { resetPrAttentionAckForTests } from '../utils/prAttention';
 import {
   AutofixPrContext,
   type AutofixPrContextValue,
 } from './autofixPr/AutofixPrContext';
+import { SidebarHoverSuppressionContext } from './sidebar/sidebar-hover-suppression';
 import { SessionPrBadge, openableSessionPrs } from './SessionPrBadge';
 import badgeStyles from './SessionPrBadge.module.css';
 import styles from './SessionPrStateIcon.module.css';
 
+const openerState = vi.hoisted(() => ({
+  // Default mirrors a non-desktop shell: the hook declines and the browser
+  // handles the anchor natively.
+  handle: false,
+  callOnOpened: false,
+}));
+vi.mock('../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener:
+    () =>
+    (
+      _event: unknown,
+      _url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      if (!openerState.handle) return false;
+      if (openerState.callOnOpened) options?.onOpened?.();
+      return true;
+    },
+}));
+
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const mountedRoots: Root[] = [];
+
+function mountRoot(): { container: HTMLElement; root: Root } {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mountedRoots.push(root);
+  return { container, root };
+}
 
 function renderBadge(
   prs: DaemonSessionPrInfo[],
   compact = false,
   autofixCtx?: AutofixPrContextValue,
+  sessionId?: string,
 ): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
+  const { container, root } = mountRoot();
   act(() => {
     root.render(
       <I18nProvider language="en">
         {autofixCtx ? (
           <AutofixPrContext.Provider value={autofixCtx}>
-            <SessionPrBadge prs={prs} compact={compact} />
+            <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
           </AutofixPrContext.Provider>
         ) : (
-          <SessionPrBadge prs={prs} compact={compact} />
+          <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
         )}
       </I18nProvider>,
     );
@@ -99,7 +130,13 @@ const pr = (
 });
 
 afterEach(() => {
+  act(() => {
+    while (mountedRoots.length > 0) {
+      mountedRoots.pop()?.unmount();
+    }
+  });
   document.body.replaceChildren();
+  resetPrAttentionAckForTests();
 });
 
 describe('SessionPrBadge', () => {
@@ -272,9 +309,395 @@ describe('SessionPrBadge', () => {
       mixedBadge.querySelector('a')?.getAttribute('aria-label'),
     ).not.toContain('Watching');
   });
-});
 
-describe('openableSessionPrs', () => {
+  it('shows conflict, CI failure, review decision, new comment, and remote update signals with matching legend tooltip and acknowledges on click', () => {
+    const { container, root } = mountRoot();
+    const renderWith = (
+      entry: DaemonSessionPrInfo,
+      hoverSuppressed = false,
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SidebarHoverSuppressionContext.Provider value={hoverSuppressed}>
+              <SessionPrBadge prs={[entry]} sessionId="session-1" />
+            </SidebarHoverSuppressionContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    };
+    const openBadgeTooltip = () => {
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+      act(() => {
+        anchor.focus();
+      });
+      return document.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-tooltip]',
+      );
+    };
+    const closeBadgeTooltip = () => {
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      );
+      act(() => {
+        anchor?.blur();
+      });
+    };
+
+    const baseline: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'review_required',
+      },
+    };
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    try {
+      renderWith(baseline);
+      expect(
+        container.querySelector('[data-web-shell-pr-attention]'),
+      ).toBeNull();
+      // Native title is omitted so it never overlaps the rich Radix tooltip.
+      expect(container.querySelector('a')?.getAttribute('title')).toBeNull();
+      const baselineTooltip = openBadgeTooltip();
+      expect(baselineTooltip).not.toBeNull();
+      expect(baselineTooltip?.textContent).toContain('Review required');
+      expect(baselineTooltip?.textContent).toContain('Synced 7 min ago');
+      closeBadgeTooltip();
+
+      const active: DaemonSessionPrInfo = {
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'conflicting',
+          checks: 'failing',
+          failingChecks: ['CI / unit', 'CI / lint'],
+          reviewDecision: 'changes_requested',
+          latestComment: {
+            id: 'PRRC_1',
+            createdAt: '2026-12-01T10:02:00Z',
+            author: 'octocat',
+          },
+        },
+      };
+      renderWith(active);
+      const anchor = container.querySelector('a')!;
+      expect(
+        container.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toBe('2');
+      expect(
+        container.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="remote"]'),
+      ).not.toBeNull();
+
+      // Upgraded icons stay distinct and match the legend tooltip 1:1.
+      const expectedIconClass: Record<string, string> = {
+        conflict: 'lucide-triangle-alert',
+        ci: 'lucide-circle-x',
+        changes_requested: 'lucide-file-diff',
+        comment: 'lucide-message-square-dot',
+        remote: 'lucide-git-commit-horizontal',
+      };
+      const activeTooltip = openBadgeTooltip()!;
+      expect(activeTooltip).not.toBeNull();
+      for (const [signal, iconClass] of Object.entries(expectedIconClass)) {
+        const badgeIcon = container.querySelector(
+          `[data-pr-signal="${signal}"] svg`,
+        );
+        const tooltipIcon = activeTooltip.querySelector(
+          `[data-pr-signal="${signal}"] svg`,
+        );
+        expect(badgeIcon?.classList.contains(iconClass)).toBe(true);
+        expect(tooltipIcon?.classList.contains(iconClass)).toBe(true);
+      }
+      expect(activeTooltip.textContent).toContain('Merge conflict');
+      expect(activeTooltip.textContent).toContain('CI failing (2)');
+      expect(activeTooltip.textContent).toContain('CI / unit, CI / lint');
+      expect(activeTooltip.textContent).toContain('Changes requested');
+      expect(activeTooltip.textContent).toContain(
+        'New comment by @octocat · 5 min ago',
+      );
+      expect(activeTooltip.textContent).toContain('Remote head bbbbbbb');
+      expect(activeTooltip.textContent).toContain('Synced 2 min ago');
+      expect(activeTooltip.textContent).not.toContain('2026-12-01T10:05:00Z');
+      expect(anchor.getAttribute('aria-label')).toContain('Merge conflict');
+      expect(anchor.getAttribute('aria-label')).toContain('CI failing (2)');
+      expect(anchor.getAttribute('aria-label')).toContain('Changes requested');
+      expect(anchor.getAttribute('aria-label')).toContain(
+        'New comment by @octocat · 5 min ago',
+      );
+      expect(anchor.getAttribute('aria-label')).toContain(
+        'Remote head bbbbbbb',
+      );
+
+      // Sidebar hover suppression (e.g. open context menu) closes the tooltip.
+      renderWith(active, true);
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
+      renderWith(active, false);
+      closeBadgeTooltip();
+
+      act(() => {
+        anchor.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+      expect(container.querySelector('[data-pr-signal="remote"]')).toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+
+      renderWith({
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:10:00Z',
+          commentsObservedAt: '2026-12-01T10:10:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'mergeable',
+          checks: 'passing',
+          reviewDecision: 'approved',
+        },
+      });
+      expect(
+        container.querySelector(
+          '[data-pr-signal="approved"] svg.lucide-user-check',
+        ),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-pr-signal="conflict"]')).toBeNull();
+      const approvedTooltip = openBadgeTooltip();
+      expect(approvedTooltip?.textContent).toContain('Approved');
+      expect(
+        approvedTooltip?.querySelector(
+          '[data-pr-signal="approved"] svg.lucide-user-check',
+        ),
+      ).not.toBeNull();
+      closeBadgeTooltip();
+
+      renderWith({
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:07:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'mergeable',
+          checks: 'failing',
+          failingChecks: ['c1', 'c2', 'c3', 'c4', 'c5'],
+          failingChecksTotal: 8,
+        },
+      });
+      expect(
+        container.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toBe('8');
+      const truncatedTooltip = openBadgeTooltip();
+      expect(truncatedTooltip?.textContent).toContain('+3 more');
+      expect(truncatedTooltip?.textContent).toContain('Comments unavailable');
+      closeBadgeTooltip();
+
+      // When commentsObservedAt is older than observedAt, show its last-synced timestamp.
+      renderWith({
+        ...pr(17417, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:15:00Z',
+          commentsObservedAt: '2026-12-01T10:10:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      const staleTooltip = openBadgeTooltip();
+      expect(staleTooltip?.textContent).toContain('Comments synced');
+      closeBadgeTooltip();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['merged', 'closed'] as const)(
+    'suppresses attention signals for %s PRs (R1-10)',
+    (terminalState) => {
+      const badge = renderBadge(
+        [
+          {
+            ...pr(17417, terminalState),
+            activity: {
+              observedAt: '2026-12-01T10:00:00Z',
+              commentsObservedAt: '2026-12-01T10:00:00Z',
+              mergeable: 'conflicting',
+              checks: 'failing',
+              reviewDecision: 'approved',
+            },
+          },
+        ],
+        false,
+        undefined,
+        'session-1',
+      );
+      expect(badge.querySelector('[data-web-shell-pr-attention]')).toBeNull();
+    },
+  );
+  it('acknowledges on middle-click but not on a right-button auxclick', () => {
+    const { container, root } = mountRoot();
+    const base: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const withComment = (id: string): DaemonSessionPrInfo => ({
+      ...base,
+      activity: {
+        ...base.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        latestComment: {
+          id,
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    });
+    const render = (sessionId: string, entry: DaemonSessionPrInfo) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId={sessionId} />
+          </I18nProvider>,
+        );
+      });
+    const aux = (button: number) =>
+      act(() => {
+        container.querySelector('a')!.dispatchEvent(
+          new MouseEvent('auxclick', {
+            bubbles: true,
+            cancelable: true,
+            button,
+          }),
+        );
+      });
+    try {
+      // Middle-click ("open link in new tab") never fires a click event, so it
+      // must acknowledge on its own.
+      render('session-mid', base);
+      render('session-mid', withComment('PRRC_mid'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      aux(1);
+      render('session-mid', withComment('PRRC_mid'));
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+
+      // Contrastive arm: a right-button auxclick acknowledges nothing.
+      render('session-right', base);
+      render('session-right', withComment('PRRC_right'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      aux(2);
+      render('session-right', withComment('PRRC_right'));
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('clears the signal only after the desktop opener actually opened the PR', () => {
+    const { container, root } = mountRoot();
+    const base: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const active: DaemonSessionPrInfo = {
+      ...base,
+      activity: {
+        ...base.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        latestComment: {
+          id: 'PRRC_open',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const renderEntry = (sessionId: string, entry: DaemonSessionPrInfo) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId={sessionId} />
+          </I18nProvider>,
+        );
+      });
+    // Baseline first: a comment already present at first sight is absorbed.
+    const render = (sessionId: string) => renderEntry(sessionId, active);
+    const baseline = (sessionId: string) => renderEntry(sessionId, base);
+    const click = () =>
+      act(() => {
+        container
+          .querySelector('a')!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+    try {
+      // Desktop opener takes over but the open FAILS (no onOpened callback):
+      // the attention signal must survive so the user can retry.
+      openerState.handle = true;
+      openerState.callOnOpened = false;
+      baseline('session-open-fail');
+      render('session-open-fail');
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      click();
+      render('session-open-fail');
+      expect(
+        container.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+
+      // Control arm: the open succeeds, so the signal clears.
+      openerState.callOnOpened = true;
+      baseline('session-open-ok');
+      render('session-open-ok');
+      click();
+      render('session-open-ok');
+      expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      openerState.handle = false;
+      openerState.callOnOpened = false;
+      act(() => root.unmount());
+    }
+  });
+
   it('keeps only openable bindings, in binding order', () => {
     // Bound later but numbered lower, so a sort by number cannot pass.
     const first = pr(9517, 'merged');
@@ -287,5 +710,91 @@ describe('openableSessionPrs', () => {
         latest,
       ]),
     ).toEqual([first, latest]);
+  });
+
+  it('keeps badge tooltips mutually exclusive across sibling badges and stops clicks inside the legend from bubbling to the row', () => {
+    const { container, root } = mountRoot();
+    const rowClick = vi.fn();
+    const rowDoubleClick = vi.fn();
+    const rowPointerDown = vi.fn();
+    const entryA: DaemonSessionPrInfo = {
+      ...pr(101, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting',
+      },
+    };
+    const entryB: DaemonSessionPrInfo = {
+      ...pr(102, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'b'.repeat(40),
+        reviewDecision: 'approved',
+      },
+    };
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <div>
+              <div
+                onClick={rowClick}
+                onDoubleClick={rowDoubleClick}
+                onPointerDown={rowPointerDown}
+              >
+                <SessionPrBadge prs={[entryA]} sessionId="row-a" compact />
+              </div>
+              <div>
+                <SessionPrBadge prs={[entryB]} sessionId="row-b" compact />
+              </div>
+            </div>
+          </I18nProvider>,
+        );
+      });
+
+      const anchors = container.querySelectorAll<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      );
+      expect(anchors).toHaveLength(2);
+
+      // Focus badge A -> legend A opens; interacting inside the legend must
+      // not bubble through the React portal to the surrounding session row.
+      act(() => {
+        anchors[0]!.focus();
+      });
+      const tooltipsAfterA = document.querySelectorAll(
+        '[data-web-shell-pr-badge-tooltip-content]',
+      );
+      expect(tooltipsAfterA).toHaveLength(1);
+      expect(tooltipsAfterA[0]!.textContent).toContain('#101');
+
+      act(() => {
+        tooltipsAfterA[0]!.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, cancelable: true }),
+        );
+        tooltipsAfterA[0]!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+        tooltipsAfterA[0]!.dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(rowPointerDown).not.toHaveBeenCalled();
+      expect(rowClick).not.toHaveBeenCalled();
+      expect(rowDoubleClick).not.toHaveBeenCalled();
+
+      // Opening badge B's legend dismisses badge A's legend so only one stays open.
+      act(() => {
+        anchors[1]!.focus();
+      });
+      const tooltipsAfterB = document.querySelectorAll(
+        '[data-web-shell-pr-badge-tooltip-content]',
+      );
+      expect(tooltipsAfterB).toHaveLength(1);
+      expect(tooltipsAfterB[0]!.textContent).toContain('#102');
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });
