@@ -314,6 +314,10 @@ export function createJavaManagedAgentProvider(
       list: (sessionId, request) =>
         client.getSessionSkills(sessionId, request.signal),
     },
+    hooks: {
+      list: (sessionId, request) =>
+        client.getSessionHooks(sessionId, request.signal),
+    },
     mcp: {
       list: (sessionId, request) =>
         client.getSessionMcp(sessionId, request.signal),
@@ -1231,6 +1235,7 @@ function toSessionSummary(
         : {}),
       ...(session.capabilities?.rename === true ? { canRename: true } : {}),
       ...(session.capabilities?.tasks === true ? { tasks: true } : {}),
+      ...(session.capabilities?.hooks === true ? { hooks: true } : {}),
       ...(session.capabilities?.diagnostics === true
         ? { diagnostics: true }
         : {}),

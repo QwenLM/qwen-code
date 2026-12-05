@@ -49,6 +49,7 @@ export function ManagedSessionActions({
   state,
   onAction,
   onExport,
+  onHooks,
   onConfirm,
   onRename,
 }: {
@@ -62,6 +63,7 @@ export function ManagedSessionActions({
     action: ManagedLifecycleAction,
   ) => void;
   onExport?: (sessionId: string, format: 'html' | 'md') => void;
+  onHooks?: () => void;
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
 }) {
@@ -70,7 +72,8 @@ export function ManagedSessionActions({
   const canManage = Object.entries(session.capabilities).some(
     ([key, value]) => key.startsWith('session') && value === true,
   );
-  if (!actions.length && !onExport && !state && !onRename) return null;
+  if (!actions.length && !onExport && !state && !onRename && !onHooks)
+    return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -98,6 +101,11 @@ export function ManagedSessionActions({
         align="end"
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
       >
+        {onHooks && (
+          <DropdownMenuItem onSelect={onHooks}>
+            {t('workspaceHooks.title')}
+          </DropdownMenuItem>
+        )}
         {onRename && (
           <DropdownMenuItem
             disabled={Boolean(state?.canConfirm || state?.busy)}
