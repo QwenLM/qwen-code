@@ -274,7 +274,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 String prompt = JsonCodec.requiredString(body, "childPromptId", "child dispatch request");
                 String bindingId = JsonCodec.requiredString(body, "expectedBindingId", "child dispatch request");
                 String generation = JsonCodec.requiredString(body, "expectedGeneration", "child dispatch request");
-                if (lifecycleAuthority(exchange) != null) throw new IllegalArgumentException("Invalid child dispatch authority");
+                if (lifecycleAuthority(exchange) != null) {
+                    throw new IllegalArgumentException("Invalid child dispatch authority");
+                }
                 complete(exchange, service.selectedBinding(child, bindingId, Long.parseLong(generation), null), binding -> {
                     if (!HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
                         throw new IllegalArgumentException("Expected a shared child Runtime");
