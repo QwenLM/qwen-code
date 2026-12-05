@@ -66,6 +66,8 @@ interface WorkRequest {
   readonly headers: Readonly<Record<string, string>>;
   /** Base64 request body, or null when the exchange has none. */
   readonly body: string | null;
+  /** Epoch ms after which the control plane refuses replies, when sent. */
+  readonly deadline?: number;
 }
 
 type PollOutcome =
@@ -132,7 +134,8 @@ function isRequest(value: unknown): value is WorkRequest {
     request.headers !== null &&
     !Array.isArray(request.headers) &&
     Object.values(request.headers).every((v) => typeof v === 'string') &&
-    (request.body === null || typeof request.body === 'string')
+    (request.body === null || typeof request.body === 'string') &&
+    (request.deadline === undefined || Number.isSafeInteger(request.deadline))
   );
 }
 
@@ -317,6 +320,19 @@ export function startHostedHarnessWorkPoll(options: {
       });
   };
 
+  const skipExpired = (request: WorkRequest): boolean => {
+    if (
+      request.sessionId === null ||
+      request.deadline === undefined ||
+      request.deadline > Date.now()
+    )
+      return false;
+    writeStderrLineSafe(
+      `qwen serve: skipped expired request ${request.requestId} for Session ${request.sessionId}`,
+    );
+    return true;
+  };
+
   const execute = async (request: WorkRequest): Promise<void> => {
     // A caller woken by the reservation can deliver a channel request while
     // this process's own claim load is still opening the Session; wait for
@@ -329,6 +345,7 @@ export function startHostedHarnessWorkPoll(options: {
     // Session-free work still answers below, so its caller need not wait out
     // the item's deadline.
     if (stopping.signal.aborted && request.sessionId !== null) return;
+    if (skipExpired(request)) return;
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(request.headers))
       if (!LOCAL_HEADERS.has(name.toLowerCase())) headers[name] = value;
@@ -557,6 +574,7 @@ export function startHostedHarnessWorkPoll(options: {
       }
       for (const request of outcome.requests) {
         if (request.sessionId !== null) held.add(request.sessionId);
+        if (skipExpired(request)) continue;
         const answered = execute(request).finally(() => {
           inFlightRequests.delete(answered);
           unanswered.delete(answered);

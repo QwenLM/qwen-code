@@ -139,6 +139,16 @@ public interface TurnExecutionStore {
             String harnessOwner, Duration leaseDuration);
 
     /**
+     * Records the admission whose 202 the dispatcher never recorded, from a push by the Session writer the Turn
+     * was submitted to, and hands that writer the lease. Returns false, writing nothing, unless the Turn is an
+     * accepted, submitted Turn without a recorded epoch or a recovery block, its Session is bound to
+     * {@code writerId}, and no dispatcher holds a live lease.
+     */
+    public boolean adoptIngestAdmission(String tenantId, String sessionId,
+            String turnId, String promptId, String writerId, String eventEpoch,
+            long lastEventId, Duration leaseDuration);
+
+    /**
      * Where the dispatcher would open an event stream for a Session whose work poller is reached only through its
      * poll, hands the running or cancelling Turn's live lease to {@code harnessOwner} at the recorded event epoch.
      */
