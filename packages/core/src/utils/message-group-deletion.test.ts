@@ -8,6 +8,9 @@ import { describe, expect, it } from 'vitest';
 import { computeInitialTurnFromHistory } from '../services/session-turn-state.js';
 import type { Content } from '@google/genai';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { EVENT_API_RESPONSE } from '../telemetry/constants.js';
+import { ApiResponseEvent } from '../telemetry/types.js';
+import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import { SessionFileHistoryAccumulator } from '../services/session-file-history-state.js';
 import { CompressionStatus } from '../core/turn.js';
 import { detectTurnInterruption } from '../core/turn-interruption.js';
@@ -73,6 +76,57 @@ function snapshot(id: string, parent: string | null, text: string): ChatRecord {
 }
 
 describe('message group deletion', () => {
+  it('groups legacy agent metrics by their launch when a later turn reuses the call ID', () => {
+    const oldLaunchTime = '2026-10-15T00:00:01Z';
+    const reusedCall = (uuid: string, parentUuid: string, timestamp: string) =>
+      record(uuid, parentUuid, 'assistant', {
+        timestamp,
+        message: {
+          role: 'model',
+          parts: [
+            { functionCall: { id: 'reused', name: 'tool_call', args: {} } },
+          ],
+        },
+      });
+    const metrics = record('metrics', 'a2', 'system', {
+      timestamp: '2026-10-15T00:00:04Z',
+      subtype: 'ui_telemetry',
+      systemPayload: {
+        rootAgentToolUseId: 'reused',
+        rootAgentLegacyLaunchId: JSON.stringify([
+          'old-agent',
+          oldLaunchTime,
+          'reused',
+        ]),
+        uiEvent: {
+          ...new ApiResponseEvent('old', 'classifier', 100, 'child-prompt'),
+          'event.name': EVENT_API_RESPONSE,
+          permission_classifier: true,
+          subagent_id: 'old-agent',
+        } as UiEvent,
+      },
+    });
+    const records = [
+      user('u1', null),
+      reusedCall('a1', 'u1', '2026-10-15T00:00:00Z'),
+      user('u2', 'a1'),
+      reusedCall('a2', 'u2', '2026-10-15T00:00:03Z'),
+      metrics,
+    ];
+    expect(
+      getTranscriptMessageGroups(records).map(({ recordIds }) => recordIds),
+    ).toEqual([
+      ['u1', 'a1', 'metrics'],
+      ['u2', 'a2'],
+    ]);
+    const deleted = deleteTranscriptMessageGroups(records, ['u1'], anchor);
+    expect(deleted.records.map(({ uuid }) => uuid)).toEqual([
+      'u2',
+      'a2',
+      'anchor',
+    ]);
+  });
+
   it('deletes nonconsecutive complete turns and repairs only removed edges', () => {
     const records = [
       user('u1', null),
@@ -136,7 +190,9 @@ describe('message group deletion', () => {
       ['only'],
       anchor,
     );
-    expect(kept).toEqual([anchor]);
+    expect(kept).toEqual([
+      { ...anchor, deletedTelemetryPromptIds: ['api-only', 'daemon-only'] },
+    ]);
     expect(getTranscriptMessageGroups(kept)).toEqual([]);
   });
 
@@ -407,7 +463,12 @@ describe('message group deletion', () => {
       ['user'],
       anchor,
     );
-    expect(kept).toEqual([anchor]);
+    expect(kept).toEqual([
+      {
+        ...anchor,
+        deletedTelemetryPromptIds: ['api-user', 'daemon-user', 'daemon-retry'],
+      },
+    ]);
     expect(result.deletedPromptIds).toEqual(['daemon-user', 'daemon-retry']);
   });
 

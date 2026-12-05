@@ -27,6 +27,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { globSync } from 'glob';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import {
@@ -1430,17 +1431,19 @@ describeTui(SUITE, () => {
           // Wait for its recorded answer before releasing the helper so the
           // strict transcript comparison has a deterministic causal order.
           return leaderWaiting.promise.then(async () => {
+            // Recorder lock directories can disappear between directory
+            // reads. Select the transcripts without recursing into locks.
             await until(
               () =>
-                files(join(dir, '..', 'runtime'))
-                  .filter(
-                    (file) => file.endsWith('.jsonl') && file.includes('chats'),
-                  )
-                  .some((file) =>
-                    readFileSync(file, 'utf8').includes(
-                      '"text":"Waiting for the helper."',
-                    ),
+                globSync('projects/*/chats/*.jsonl', {
+                  cwd: join(dir, '..', 'runtime'),
+                  absolute: true,
+                  nodir: true,
+                }).some((file) =>
+                  readFileSync(file, 'utf8').includes(
+                    '"text":"Waiting for the helper."',
                   ),
+                ),
               'the leader records its waiting answer',
               HELPER_GATE_BUDGET,
             );
@@ -1558,8 +1561,9 @@ describeTui(SUITE, () => {
         candidate.name === 'a teammate report that starts a teammate turn',
     )!;
     const gateScratch = mkdtempSync(join(tmpdir(), 'qwen-helper-gate-'));
-    const transcript = join(gateScratch, 'runtime', 'chats', 'session.jsonl');
-    mkdirSync(join(gateScratch, 'runtime', 'chats'), { recursive: true });
+    const chats = join(gateScratch, 'runtime', 'projects', 'project', 'chats');
+    const transcript = join(chats, 'session.jsonl');
+    mkdirSync(chats, { recursive: true });
     writeFileSync(transcript, '{}\n');
     const previousWaiting = leaderWaiting;
     leaderWaiting = deferred();

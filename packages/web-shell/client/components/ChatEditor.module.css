@@ -393,6 +393,32 @@
   padding: 6px;
 }
 
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu]) {
+  width: min(
+    var(--radix-popover-trigger-width),
+    var(--radix-popover-content-available-width),
+    calc(100vw - 16px)
+  );
+  max-width: min(
+    var(--radix-popover-trigger-width),
+    var(--radix-popover-content-available-width),
+    calc(100vw - 16px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashItem {
+  min-height: 44px;
+  justify-content: center;
+  padding: 8px 12px;
+}
+
 :global([data-web-shell-slash-detail]) {
   z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
   width: min(320px, calc(100vw - 24px));
@@ -536,7 +562,8 @@
 .slashPanel {
   max-height: min(
     460px,
-    calc(var(--radix-popover-content-available-height) - 20px)
+    calc(var(--radix-popover-content-available-height) - 20px),
+    var(--slash-panel-viewport-max-height, 460px)
   );
   overflow: hidden;
   cursor: default;
@@ -623,7 +650,7 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -645,7 +672,7 @@
   .slashDescription {
   display: none;
   overflow-wrap: anywhere;
-  text-align: left;
+  text-align: start;
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -668,6 +695,54 @@
 :global([data-web-shell-slash-menu][data-web-shell-compact-overlay])
   .slashSectionCount {
   display: none;
+}
+
+/* Mobile density. The visible room above the soft keyboard is only a few
+   rows tall, so spend it on rows instead of chrome: no inter-row gap, no
+   group divider, a one-line group header and a one-line selected description.
+   The 12px reserve mirrors the compact overlay's 6px padding, which the
+   desktop rule's 20px (p-2.5) would over-charge here. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashPanel {
+  max-height: min(
+    460px,
+    calc(var(--radix-popover-content-available-height) - 12px),
+    var(--slash-panel-viewport-max-height, 460px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  gap: 0;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSection {
+  display: none;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashSectionHeader {
+  padding: 2px 8px 0;
+  line-height: 12px;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashDescription {
+  font-size: 11px;
+  line-height: 16px;
+  -webkit-line-clamp: 1;
+}
+
+/* Real catalogs carry long names and argument hints; letting them wrap makes
+   row height unpredictable and spends the scarce keyboard-room on a second
+   line of one row. Ellipsize like desktop so every row stays one 44px target. */
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashCommand {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .slashItem:hover,
@@ -787,7 +862,7 @@
   font-size: 12px;
   font-weight: 400;
   line-height: 20px;
-  text-align: left;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -834,7 +909,7 @@
 .atPanel[data-web-shell-compact-overlay] .atItemSubtitle {
   justify-self: start;
   overflow-wrap: anywhere;
-  text-align: left;
+  text-align: start;
   text-overflow: clip;
   white-space: normal;
 }
@@ -1016,7 +1091,7 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -1101,7 +1176,7 @@
 .atItemSubtitle {
   color: var(--muted-foreground);
   justify-self: end;
-  text-align: right;
+  text-align: end;
 }
 
 @keyframes at-item-icon-spin {
@@ -1218,7 +1293,7 @@
   width: 12px;
   height: 12px;
   flex: 0 0 auto;
-  margin-left: 7px;
+  margin-inline-start: 7px;
   background: currentColor;
   mask: var(--composer-tag-icon-url) center / contain no-repeat;
   -webkit-mask: var(--composer-tag-icon-url) center / contain no-repeat;
@@ -1233,26 +1308,28 @@
 }
 
 .tagLabel {
-  padding: 3px 0 3px 7px;
+  padding-block: 3px;
+  padding-inline: 7px 0;
   color: var(--chat-editor-accent-color);
 }
 
 .tagIcon + .tagLabel {
-  padding-left: 0.5ch;
+  padding-inline-start: 0.5ch;
 }
 
 .tagValue {
   max-width: 32ch;
-  padding: 3px 0 3px 0.5ch;
+  padding-block: 3px;
+  padding-inline: 0.5ch 0;
   color: var(--foreground, #e4e4e4);
   opacity: 1;
 }
 
-/* The label and value carry no right padding of their own; the remove button
-   supplies that edge when it is present. A chip without one ends on the
-   content box, so it needs the inset itself. */
+/* The label and value carry no trailing padding of their own; the remove
+   button supplies that edge when it is present. A chip without one ends on
+   the content box, so it needs the inset itself. */
 .tagContent:last-child {
-  padding-right: 7px;
+  padding-inline-end: 7px;
 }
 
 .tagRemove {
@@ -1363,6 +1440,69 @@
   align-items: center;
   gap: 4px;
   min-height: 44px;
+}
+
+.followupChips {
+  flex-shrink: 0;
+  padding: 8px 0 2px;
+}
+
+.editorShell[data-web-shell-composer-variant='simple'] .followupChips {
+  padding: 4px 6px 6px;
+}
+
+.followupChipList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.followupChip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 4px 12px;
+  border: 1px solid var(--chat-editor-border-color);
+  border-radius: 999px;
+  background: var(--chat-editor-bg-tertiary);
+  color: var(--chat-editor-text-primary);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.followupChip:not(:disabled):hover {
+  background: var(--chat-editor-bg-primary);
+  border-color: var(--chat-editor-text-dimmed, #666);
+}
+
+.followupChip:focus-visible {
+  outline: 2px solid var(--chat-editor-accent-color, #4a9eff);
+  outline-offset: 2px;
+}
+
+.followupChip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+@media (pointer: coarse) {
+  .followupChip {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+}
+
+.followupChipText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* Chip styling so the bar reads as a tappable button on touch (no hover to
@@ -1511,12 +1651,12 @@
 }
 
 .toolbarLeading {
-  margin-left: -5px;
+  margin-inline-start: -5px;
   min-width: 0;
 }
 
 .editorShell[data-web-shell-compact-composer] .toolbarLeading {
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .toolbar[data-mobile-voice-active='true'] .toolbarLeading,
@@ -1525,7 +1665,7 @@
 }
 
 .toolbar[data-mobile-voice-active='true'] .toolbarRight {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .toolbarStart {
@@ -1644,7 +1784,7 @@
   display: none;
   position: absolute;
   top: var(--git-branch-badge-offset, -2px);
-  right: var(--git-branch-badge-offset, -3px);
+  inset-inline-end: var(--git-branch-badge-offset, -3px);
   width: var(--git-branch-badge-size, 7px);
   height: var(--git-branch-badge-size, 7px);
   border-radius: 50%;
@@ -1800,12 +1940,12 @@
 
 .toolbarRight {
   flex-shrink: 0;
-  margin-right: -5px;
+  margin-inline-end: -5px;
 }
 
 .editorShell[data-web-shell-compact-composer] .toolbarRight {
   gap: 0;
-  margin-right: 0;
+  margin-inline-end: 0;
 }
 
 .editorShell[data-web-shell-compact-composer]
@@ -1948,7 +2088,7 @@
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
-  text-align: left;
+  text-align: start;
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
@@ -2137,7 +2277,7 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -2552,7 +2692,7 @@
 
 .contextTooltipStats dd {
   margin: 0;
-  text-align: right;
+  text-align: end;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2657,7 +2797,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  margin-left: 4px;
+  margin-inline-start: 4px;
   transition: all 0.2s ease;
 }
 
@@ -2847,6 +2987,9 @@
 .fileChipRemove {
   width: 16px;
   height: 16px;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2865,7 +3008,7 @@
 .imageRemove {
   position: absolute;
   top: 2px;
-  right: 2px;
+  inset-inline-end: 2px;
 }
 
 .imageRemove svg,
@@ -2927,7 +3070,7 @@
   min-width: 0;
   flex-direction: column;
   gap: 3px;
-  text-align: left;
+  text-align: start;
 }
 
 .fileChipTitle {
@@ -2942,7 +3085,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
-  text-align: left;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3011,7 +3154,8 @@
   box-sizing: border-box;
   width: 272px;
   max-width: 100%;
-  padding: 8px 32px 8px 8px;
+  padding-block: 8px;
+  padding-inline: 8px 32px;
   border: 1px solid var(--chat-editor-border-color);
   border-radius: 16px;
   color: var(--chat-editor-text-primary);
@@ -3047,7 +3191,7 @@
 .fileChipRemove {
   position: absolute;
   top: 8px;
-  right: 8px;
+  inset-inline-end: 8px;
   z-index: 1;
   width: 20px;
   height: 20px;
@@ -3126,7 +3270,7 @@
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.4;
-  text-align: left;
+  text-align: start;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -3223,7 +3367,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-align: left;
+  text-align: start;
 }
 
 .uploadRowPreview:disabled {
@@ -3327,7 +3471,7 @@
 
 .fileTagIcon {
   flex: 0 0 auto;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   color: var(--muted-foreground);
 }
 
@@ -3365,7 +3509,7 @@
 .editorShell[data-web-shell-mobile-composer] .toolbarLeading {
   min-width: 0;
   max-width: 100%;
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .editorShell[data-web-shell-mobile-composer]
@@ -3384,8 +3528,8 @@
   flex-shrink: 1;
   flex-wrap: wrap;
   justify-content: flex-end;
-  margin-left: auto;
-  margin-right: 0;
+  margin-inline-start: auto;
+  margin-inline-end: 0;
 }
 
 .editorShell[data-web-shell-mobile-composer] .toolbarLeft {
@@ -3484,7 +3628,7 @@
   display: block;
 }
 
-/* Keep the 6 editing keys strictly on one row alongside any inline context. */
+/* Keep the 7 editing keys strictly on one row alongside any inline context. */
 .mobileEditingKeys {
   display: flex;
   align-items: center;
@@ -3605,9 +3749,17 @@
     }
   }
 
-  @container (max-width: 260px) {
+  /* The compact tier has to cover every width where seven 34px keys plus
+     their 2px gaps would not fit the row: that runs up to a 280px container
+     (a 320px phone), not just the 260px the six-key row needed.
+
+     Gaps go to zero here so seven 24px keys leave slack instead of filling
+     the row to the last pixel: at 240px the six 1px gaps plus the tail margin
+     put the content 1px over the row, which Chromium rounded away and WebKit
+     turned into a 1.66px spill past the composer box. */
+  @container (max-width: 280px) {
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActions {
-      gap: 1px;
+      gap: 0;
       padding-block: 4px;
       margin-block: -4px;
     }
@@ -3618,18 +3770,18 @@
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingKeys {
-      gap: 1px;
+      gap: 0;
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingTail {
       flex: 2 1 0;
-      gap: 1px;
-      margin-inline-start: 1px;
+      gap: 0;
+      margin-inline-start: 0;
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActionBtn {
       width: auto;
-      min-width: 26px;
+      min-width: 24px;
       flex: 1 1 0;
     }
 
@@ -3652,7 +3804,13 @@
   display: flex;
   width: calc(100% - 16px);
   max-width: 720px;
-  height: 85dvh;
+  /* Cap to the visible room above the software keyboard: on iOS the
+     keyboard overlays the layout viewport and dvh does not shrink for it.
+     With a 0 inset the min() keeps the 85dvh appearance. */
+  height: min(
+    85dvh,
+    calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px)
+  );
   max-height: 100%;
   flex-direction: column;
   padding: 12px;

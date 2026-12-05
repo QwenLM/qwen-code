@@ -489,6 +489,11 @@ describe('ToolRegistry', () => {
       const registered = toolRegistry.getTool(snapshot.name)!;
       const signal = new AbortController().signal;
       expect(registered).not.toBe(snapshot);
+      const declarations = () =>
+        toolRegistry
+          .getFunctionDeclarations({ includeDeferred: true })
+          .map((declaration) => declaration.name);
+      expect(declarations()).toContain(snapshot.name);
       const result = await registered.build({}).execute(signal);
       expect(result.returnDisplay).toMatchObject({
         type: 'mcp_app',
@@ -496,12 +501,18 @@ describe('ToolRegistry', () => {
       });
       const pending = registered.build({});
       enabled = false;
+      expect(declarations()).not.toContain(snapshot.name);
       await expect(pending.execute(signal)).rejects.toThrow(
         'Bundled Generated UI is unavailable',
       );
       expect(client.callTool).toHaveBeenCalledOnce();
       const unchanged = await snapshot.build({}).execute(signal);
       expect(unchanged.returnDisplay).not.toHaveProperty('requiredFeature');
+      toolRegistry.removeMcpToolsByServer('generated-ui');
+      toolRegistry.registerTool(snapshot);
+      expect(declarations()).not.toContain(snapshot.name);
+      enabled = true;
+      expect(declarations()).toContain(snapshot.name);
     });
 
     it('should register a new tool', () => {
@@ -516,6 +527,26 @@ describe('ToolRegistry', () => {
       toolRegistry.unregisterTool('eager');
 
       expect(toolRegistry.getTool('eager')).toBeUndefined();
+    });
+
+    it('unregisters an unwarmed lazy factory and clears deferred state', async () => {
+      toolRegistry.registerPermissionDeferredFactory('lazy_tool', async () =>
+        deferred('lazy_tool'),
+      );
+      toolRegistry.revealDeferredTool('lazy_tool');
+      expect(toolRegistry.getAllToolNames()).toContain('lazy_tool');
+      expect(toolRegistry.isDeferredToolRevealed('lazy_tool')).toBe(true);
+
+      toolRegistry.unregisterTool('lazy_tool');
+
+      expect(toolRegistry.getAllToolNames()).not.toContain('lazy_tool');
+      expect(await toolRegistry.ensureTool('lazy_tool')).toBeUndefined();
+      expect(toolRegistry.isDeferredToolRevealed('lazy_tool')).toBe(false);
+
+      // Re-registering a non-deferred tool under the same name must not inherit
+      // the removed entry's permissionDeferred flag.
+      register(toolRegistry, 'lazy_tool');
+      expect(toolRegistry.isDeferredAndHidden('lazy_tool')).toBe(false);
     });
 
     it('renames an MCP tool whose name shadows a registered lazy factory', async () => {

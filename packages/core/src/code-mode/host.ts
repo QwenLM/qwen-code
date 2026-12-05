@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createBindingInventory } from './binding-names.js';
 import { boundCodeModeOutput } from './output.js';
 
 import variant from '@jitl/quickjs-singlefile-mjs-release-sync';
@@ -22,6 +23,8 @@ import {
   encodeFrame,
   FrameDecoder,
   type CodeModeContentItem,
+  type CompleteMessage,
+  type ErrorMessage,
   type ExecuteMessage,
   type HostMessage,
   type ParentMessage,
@@ -61,9 +64,14 @@ function errorMessage(value: unknown): string {
   return boundCodeModeOutput(message, CODE_MODE_MAX_OUTPUT_CHARS);
 }
 
-function jsonHandle(vm: QuickJSContext, value: unknown): QuickJSHandle {
-  const source = `JSON.parse(${JSON.stringify(JSON.stringify(value))})`;
-  const parsed = vm.evalCode(source, 'host-value.js');
+function jsonHandle(
+  vm: QuickJSContext,
+  parse: QuickJSHandle,
+  value: unknown,
+): QuickJSHandle {
+  const json = vm.newString(JSON.stringify(value));
+  const parsed = vm.callFunction(parse, vm.undefined, json);
+  json.dispose();
   if (parsed.error) {
     const dumped = vm.dump(parsed.error);
     parsed.error.dispose();
@@ -193,6 +201,80 @@ function normalizeGeneratedImage(value: unknown): {
   };
 }
 
+// QuickJS JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_ASYNC. The pinned JS wrapper
+// accepts native flags but does not name the async global-script flag.
+const ASYNC_GLOBAL_SCRIPT = 1 << 7;
+const RESET_NOTICE = '\nThe runtime was reset; session bindings were lost.';
+
+async function createGuest(persistent: boolean) {
+  const quickjs = await newQuickJSWASMModuleFromVariant(variant);
+  const runtime = quickjs.newRuntime();
+  runtime.setMemoryLimit(MEMORY_LIMIT_BYTES);
+  runtime.setMaxStackSize(STACK_LIMIT_BYTES);
+  const vm = runtime.newContext();
+  const bridge = vm.newObject();
+  // Public helpers close over this private table. Saved functions therefore use
+  // the current cell's callbacks and tool allowlist, even after a registry refresh.
+  const install = vm.unwrapResult(
+    vm.evalCode(
+      `(bridge => {
+    const { create, defineProperties, freeze } = Object;
+    const ProxyCtor = Proxy;
+    const ErrorCtor = Error;
+    const parse = JSON.parse;
+    const invoke = (name, ...args) => {
+      if (!bridge.active) throw new ErrorCtor('The exec cell has ended.');
+      return bridge[name](...args);
+    };
+    const surface = {
+      tools: { get: () => bridge.tools },
+      ALL_TOOLS: { get: () => bridge.metadata },
+      exit: { value: () => { throw freeze({ __codeModeExit: true }); } }
+    };
+    for (const name of ['text', 'image', 'audio', 'generatedImage', 'setTimeout', 'clearTimeout']) {
+      surface[name] = { value: (...args) => invoke(name, ...args) };
+    }
+    defineProperties(globalThis, surface);
+    for (const name of ['process','require','module','Buffer','console','fetch','XMLHttpRequest','WebSocket','setInterval','setImmediate','queueMicrotask','Atomics','SharedArrayBuffer','WebAssembly']) {
+      delete globalThis[name];
+    }
+    return (json) => {
+      const metadata = parse(json);
+      const target = create(null);
+      for (let i = 0; i < metadata.length; i++) {
+        const { jsName } = freeze(metadata[i]);
+        target[jsName] = args => invoke('callTool', jsName, args);
+      }
+      bridge.metadata = freeze(metadata);
+      bridge.tools = new ProxyCtor(freeze(target), {
+        get(target, name) {
+          if (typeof name !== 'string' || name in target) return target[name];
+          throw new ErrorCtor('Unknown or unavailable code mode tool: ' + name);
+        }
+      });
+    };
+  })`,
+      'setup.js',
+    ),
+  );
+  const refresh = vm.unwrapResult(
+    vm.callFunction(install, vm.undefined, bridge),
+  );
+  install.dispose();
+  const parse = vm.unwrapResult(vm.evalCode('JSON.parse'));
+  return {
+    vm,
+    bridge,
+    refresh,
+    parse,
+    nextTimerId: 1,
+    inventory: persistent ? createBindingInventory(vm) : undefined,
+  };
+}
+
+type Guest = Awaited<ReturnType<typeof createGuest>>;
+let persistentGuest: Guest | undefined;
+
 async function execute(message: ExecuteMessage): Promise<void> {
   if (message.source.length > CODE_MODE_MAX_SOURCE_CHARS) {
     throw new Error('JavaScript source exceeds the size limit.');
@@ -205,15 +287,19 @@ async function execute(message: ExecuteMessage): Promise<void> {
     Math.max(1, message.maxOutputChars || CODE_MODE_MAX_OUTPUT_CHARS),
     CODE_MODE_MAX_OUTPUT_CHARS,
   );
-  const quickjs = await newQuickJSWASMModuleFromVariant(variant);
-  const runtime = quickjs.newRuntime();
-  runtime.setMemoryLimit(MEMORY_LIMIT_BYTES);
-  runtime.setMaxStackSize(STACK_LIMIT_BYTES);
+  const guest = message.persistent
+    ? (persistentGuest ??= await createGuest(true))
+    : await createGuest(false);
+  const { vm, bridge, refresh } = guest;
+  const runtime = vm.runtime;
   let remainingCpuMs = timeoutMs;
   let cpuDeadline = Date.now() + remainingCpuMs;
   let cpuPaused = false;
-  runtime.setInterruptHandler(() => !cpuPaused && Date.now() >= cpuDeadline);
-  const vm = runtime.newContext();
+  let interrupted = false;
+  runtime.setInterruptHandler(() => {
+    interrupted ||= !cpuPaused && Date.now() >= cpuDeadline;
+    return interrupted;
+  });
   const pending = new Map<string, QuickJSDeferredPromise>();
   const timers = new Map<
     number,
@@ -225,7 +311,6 @@ async function execute(message: ExecuteMessage): Promise<void> {
   let mediaItems = 0;
   const toolNames = message.tools.map((tool) => tool.jsName);
   let nextId = 0;
-  let nextTimerId = 1;
 
   const pauseCpuBudget = (): void => {
     if (cpuPaused) return;
@@ -237,9 +322,9 @@ async function execute(message: ExecuteMessage): Promise<void> {
     cpuDeadline = Date.now() + remainingCpuMs;
     cpuPaused = false;
   };
-  const executePendingJobs = (): void => {
+  const executePendingJobs = (limit?: number): void => {
     resumeCpuBudget();
-    const jobs = runtime.executePendingJobs();
+    const jobs = runtime.executePendingJobs(limit);
     if (pending.size > 0 || timers.size > 0) pauseCpuBudget();
     if (jobs.error) {
       const dumped = jobs.error.context.dump(jobs.error);
@@ -316,7 +401,7 @@ async function execute(message: ExecuteMessage): Promise<void> {
     pending.delete(toolResult.id);
     try {
       if (toolResult.ok && toolResult.result) {
-        const handle = jsonHandle(vm, toolResult.result);
+        const handle = jsonHandle(vm, guest.parse, toolResult.result);
         deferred.resolve(handle);
         handle.dispose();
       } else {
@@ -348,7 +433,10 @@ async function execute(message: ExecuteMessage): Promise<void> {
   };
   process.stdin.on('data', onData);
 
+  let response: CompleteMessage | ErrorMessage;
+  let reachedEnd = false;
   try {
+    vm.setProp(bridge, 'active', vm.true);
     const callTool = vm.newFunction('__callTool', (nameHandle, argsHandle) => {
       const name = vm.getString(nameHandle);
       if (!toolNames.includes(name)) {
@@ -369,13 +457,13 @@ async function execute(message: ExecuteMessage): Promise<void> {
       });
       return deferred.handle;
     });
-    vm.setProp(vm.global, '__callTool', callTool);
+    vm.setProp(bridge, 'callTool', callTool);
     callTool.dispose();
 
     const appendText = vm.newFunction('__appendText', (valueHandle) => {
       output = appendBounded(output, vm.dump(valueHandle), maxOutputChars);
     });
-    vm.setProp(vm.global, '__appendText', appendText);
+    vm.setProp(bridge, 'text', appendText);
     appendText.dispose();
 
     for (const kind of ['image', 'audio'] as const) {
@@ -385,7 +473,7 @@ async function execute(message: ExecuteMessage): Promise<void> {
           appendMedia([normalizeMedia(kind, vm.dump(valueHandle))]);
         },
       );
-      vm.setProp(vm.global, `__append_${kind}`, appendMediaHelper);
+      vm.setProp(bridge, kind, appendMediaHelper);
       appendMediaHelper.dispose();
     }
 
@@ -399,7 +487,7 @@ async function execute(message: ExecuteMessage): Promise<void> {
         }
       },
     );
-    vm.setProp(vm.global, '__appendGeneratedImage', appendGeneratedImage);
+    vm.setProp(bridge, 'generatedImage', appendGeneratedImage);
     appendGeneratedImage.dispose();
 
     const setTimeoutHelper = vm.newFunction(
@@ -418,14 +506,14 @@ async function execute(message: ExecuteMessage): Promise<void> {
           Number.isFinite(delayValue) && delayValue > 0
             ? Math.min(Math.trunc(delayValue), MAX_TIMER_DELAY_MS)
             : 0;
-        const timerId = nextTimerId++;
+        const timerId = guest.nextTimerId++;
         const callback = callbackHandle.dup();
         const handle = setTimeout(() => fireTimer(timerId), delayMs);
         timers.set(timerId, { handle, callback });
         return vm.newNumber(timerId);
       },
     );
-    vm.setProp(vm.global, '__setTimeout', setTimeoutHelper);
+    vm.setProp(bridge, 'setTimeout', setTimeoutHelper);
     setTimeoutHelper.dispose();
 
     const clearTimeoutHelper = vm.newFunction(
@@ -437,83 +525,21 @@ async function execute(message: ExecuteMessage): Promise<void> {
         clearTimer(Math.trunc(timerId));
       },
     );
-    vm.setProp(vm.global, '__clearTimeout', clearTimeoutHelper);
+    vm.setProp(bridge, 'clearTimeout', clearTimeoutHelper);
     clearTimeoutHelper.dispose();
 
-    const toolEntries = toolNames
-      .map(
-        (name) =>
-          `[${JSON.stringify(name)}]: (args) => hostCall(${JSON.stringify(name)}, args)`,
-      )
-      .join(',');
-    const setup = vm.evalCode(
-      `(() => {
-      const hostCall = globalThis.__callTool;
-      const hostText = globalThis.__appendText;
-      const hostImage = globalThis.__append_image;
-      const hostAudio = globalThis.__append_audio;
-      const hostGeneratedImage = globalThis.__appendGeneratedImage;
-      const hostSetTimeout = globalThis.__setTimeout;
-      const hostClearTimeout = globalThis.__clearTimeout;
-      delete globalThis.__callTool;
-      delete globalThis.__appendText;
-      delete globalThis.__append_image;
-      delete globalThis.__append_audio;
-      delete globalThis.__appendGeneratedImage;
-      delete globalThis.__setTimeout;
-      delete globalThis.__clearTimeout;
-      const toolTarget = Object.freeze(Object.assign(Object.create(null), {${toolEntries}}));
-      const tools = Object.freeze(new Proxy(toolTarget, {
-        get(target, property) {
-          if (typeof property !== 'string' || property in target) return target[property];
-          throw new Error('Unknown or unavailable code mode tool: ' + property);
-        },
-      }));
-      const ALL_TOOLS = Object.freeze(${JSON.stringify(message.tools)}.map(Object.freeze));
-      const text = (value) => hostText(value);
-      const image = (value) => hostImage(value);
-      const audio = (value) => hostAudio(value);
-      const generatedImage = (value) => hostGeneratedImage(value);
-      const setTimeout = (callback, delayMs) => hostSetTimeout(callback, delayMs);
-      const clearTimeout = (timeoutId) => hostClearTimeout(timeoutId);
-      const exit = () => { throw Object.freeze({ __codeModeExit: true }); };
-      Object.defineProperties(globalThis, {
-        tools: { value: tools, writable: false, configurable: false },
-        ALL_TOOLS: { value: ALL_TOOLS, writable: false, configurable: false },
-        text: { value: text, writable: false, configurable: false },
-        image: { value: image, writable: false, configurable: false },
-        audio: { value: audio, writable: false, configurable: false },
-        generatedImage: { value: generatedImage, writable: false, configurable: false },
-        setTimeout: { value: setTimeout, writable: false, configurable: false },
-        clearTimeout: { value: clearTimeout, writable: false, configurable: false },
-        exit: { value: exit, writable: false, configurable: false },
-      });
-      for (const name of ['process','require','module','Buffer','console','fetch','XMLHttpRequest','WebSocket','setInterval','setImmediate','queueMicrotask','Atomics','SharedArrayBuffer','WebAssembly']) {
-        try { delete globalThis[name]; } catch {}
-      }
-    })()`,
-      'setup.js',
-    );
-    if (setup.error) {
-      const dumped = vm.dump(setup.error);
-      setup.error.dispose();
-      throw new Error(errorMessage(dumped));
+    const metadata = vm.newString(JSON.stringify(message.tools));
+    try {
+      vm.unwrapResult(
+        vm.callFunction(refresh, vm.undefined, metadata),
+      ).dispose();
+    } finally {
+      metadata.dispose();
     }
-    setup.value.dispose();
 
-    const evaluated = vm.evalCode(
-      `
-      (async () => {
-        try {
-          return await (async () => {${message.source}\n})();
-        } catch (error) {
-          if (error && error.__codeModeExit === true) return undefined;
-          throw error;
-        }
-      })()
-    `,
-      'exec.js',
-    );
+    const evaluated = message.persistent
+      ? vm.evalCode(message.source, 'cell.js', ASYNC_GLOBAL_SCRIPT)
+      : vm.evalCode(`(async () => {${message.source}\n})()`, 'exec.js');
     if (evaluated.error) {
       const dumped = vm.dump(evaluated.error);
       evaluated.error.dispose();
@@ -528,49 +554,115 @@ async function execute(message: ExecuteMessage): Promise<void> {
       hostFailure,
       termination,
     ]);
+    let value: unknown;
     if (settled?.error) {
       const dumped = vm.dump(settled.error);
       settled.error.dispose();
-      throw new Error(errorMessage(dumped));
+      if (!isRecord(dumped) || dumped['__codeModeExit'] !== true) {
+        throw new Error(errorMessage(dumped));
+      }
+    } else if (settled) {
+      reachedEnd = true;
+      if (!message.persistent) value = vm.dump(settled.value);
+      settled.value.dispose();
     }
-    const value = settled ? vm.dump(settled.value) : undefined;
-    settled?.value.dispose();
-    write({
+    response = {
       type: 'complete',
       output,
       ...(value === undefined
         ? {}
         : { value: boundedValue(value, maxOutputChars) }),
       ...(content.length === 0 ? {} : { content }),
-    });
+    };
   } catch (error) {
-    write({
+    // A host callback failure can leave the guest cell suspended. Its
+    // continuation must never resume inside a later cell.
+    const reset = message.persistent && (hostFailed || interrupted);
+    const reason = error instanceof Error ? error.message : errorMessage(error);
+    response = {
       type: 'error',
-      error: error instanceof Error ? error.message : errorMessage(error),
+      ...(reset ? { reset: true } : {}),
+      error: reset ? reason + RESET_NOTICE : reason,
       output,
       ...(content.length === 0 ? {} : { content }),
-    });
+    };
   } finally {
     process.stdin.off('data', onData);
-    for (const timerId of [...timers.keys()]) clearTimer(timerId);
+    for (const timerId of timers.keys()) clearTimer(timerId);
+    vm.setProp(bridge, 'active', vm.false);
+    if (message.persistent && pending.size && !interrupted && !hostFailed) {
+      const reason = vm.newError(
+        'The exec cell finished before this tool call completed.',
+      );
+      for (const deferred of pending.values()) deferred.reject(reason);
+      reason.dispose();
+    }
     for (const deferred of pending.values()) deferred.dispose();
-    vm.dispose();
-    runtime.dispose();
+    pending.clear();
+    if (!message.persistent) {
+      guest.parse.dispose();
+      refresh.dispose();
+      bridge.dispose();
+      vm.dispose();
+      runtime.dispose();
+    }
   }
+
+  // Finish cancellation handlers against the closed bridge before admitting
+  // another cell. A chain of short jobs must also obey the guest CPU budget.
+  if (
+    message.persistent &&
+    runtime.hasPendingJob() &&
+    !hostFailed &&
+    !interrupted
+  ) {
+    try {
+      resumeCpuBudget();
+      while (runtime.hasPendingJob()) {
+        if (Date.now() >= cpuDeadline)
+          throw new Error('Cell cleanup timed out.');
+        executePendingJobs(128);
+      }
+    } catch (error) {
+      response = {
+        type: 'error',
+        reset: true,
+        output,
+        content,
+        error: errorMessage(error) + RESET_NOTICE,
+      };
+    }
+  }
+  if (guest.inventory && !(response.type === 'error' && response.reset)) {
+    try {
+      response.bindingNames = guest.inventory(message.source, reachedEnd);
+    } catch {
+      // Introspection is advisory. Preserve the actual cell result.
+    }
+  }
+  write(response);
 }
 
 const decoder = new FrameDecoder<ParentMessage>();
 let started = false;
+process.stdin.once('end', () => process.exit(0));
 process.stdin.on('data', (chunk: Buffer) => {
   try {
     for (const message of decoder.push(chunk)) {
       if (message.type !== 'execute' || started) continue;
       started = true;
       void execute(message)
-        .catch((error) => write({ type: 'error', error: errorMessage(error) }))
+        .catch((error) =>
+          write({
+            type: 'error',
+            reset: message.persistent,
+            error:
+              errorMessage(error) + (message.persistent ? RESET_NOTICE : ''),
+          }),
+        )
         .finally(() => {
-          process.exitCode = 0;
-          process.stdin.pause();
+          started = false;
+          if (!message.persistent) process.stdin.pause();
         });
     }
   } catch (error) {

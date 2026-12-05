@@ -55,8 +55,30 @@ export const RU_PART4: Record<
   'sidebar.exitSelection': 'Выйти из выбора',
   'sidebar.selectedSessions': (v) =>
     `Выбрано ${v?.count ?? 0} ${ruPlural(v?.count, 'сессия', 'сессии', 'сессий')}`,
+  'sidebar.selectAll': 'Выбрать все',
+  'sidebar.deselectAll': 'Снять выбор',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Выбрать все видимые сессии в ${v?.name ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Снять выбор со всех видимых сессий в ${v?.name ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    `Удалить ${v?.count ?? 0} ${ruPlural(v?.count, 'сессию', 'сессии', 'сессий')}?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 выбранная сессия и её история переписки будут удалены навсегда. Это действие нельзя отменить.'
+      : `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Включает текущий разговор — после удаления он будет закрыт.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть удалена и будет пропущена', 'выбранные сессии выполняются или не могут быть удалены и будут пропущены', 'выбранных сессий выполняются или не могут быть удалены и будут пропущены')}.`,
   'sidebar.unpin': 'Открепить',
   'sidebar.sessionGroup': 'Группа',
+  'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
+  'sidebar.moveToWorkspaceHint':
+    'Разговор продолжится в выбранной рабочей области, и инструменты будут работать там. Сессия покинет группы текущей рабочей области.',
+  'sidebar.moveToWorkspaceFailed': 'Не удалось переместить сессию',
+  'sidebar.moveRunningDisabled':
+    'Дождитесь завершения сессии, чтобы переместить её',
   'sidebar.groupFilter': 'Группа сессий',
   'sidebar.groupAll': 'Все',
   'sidebar.groupPinned': 'Закреплённые',
@@ -177,6 +199,18 @@ export const RU_PART4: Record<
   'background.processing': (v) => `Обработка результатов: ${v?.label ?? ''}`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
+  'background.rounds.shell': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фоновой команды shell', 'цикла фоновых команд shell', 'циклов фоновых команд shell')}`,
+  'background.rounds.monitor': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл монитора', 'цикла монитора', 'циклов монитора')}`,
+  'background.rounds.agent': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фонового агента', 'цикла фоновых агентов', 'циклов фоновых агентов')}`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'цикл фонового рабочего процесса', 'цикла фоновых рабочих процессов', 'циклов фоновых рабочих процессов')}`,
+  'background.rounds.generic': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'фоновый цикл', 'фоновых цикла', 'фоновых циклов')}`,
+  'background.rounds.expand': 'Развернуть фоновые циклы',
+  'background.rounds.collapse': 'Свернуть фоновые циклы',
   'system.taskCompleted': 'Фоновая задача завершена',
   'system.taskFailed': 'Фоновая задача завершилась ошибкой',
   'system.taskCancelled': 'Фоновая задача отменена',
@@ -338,13 +372,17 @@ export const RU_PART4: Record<
   'slash.category.system': 'Системные команды',
   'language.changed': (v) => `Язык UI изменён на ${v?.language ?? ''}`,
   'language.current': (v) => `Текущий язык UI: ${v?.language ?? ''}`,
-  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru',
+  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
+  'language.outputBusy':
+    'Нельзя изменить язык вывода, пока сессия занята. Повторите попытку в режиме ожидания.',
+  'language.outputGoalBlocked':
+    'Нельзя изменить язык вывода, пока сессией владеет цель или загружается её состояние.',
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
-    'Использование: /language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
+    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
   'localCommand.noSession':
     'Пока нет активной сессии. Отправьте первое сообщение, прежде чем использовать эту команду.',
   'localCommand.diffNoWorkspace':
@@ -355,6 +393,24 @@ export const RU_PART4: Record<
     'Пока нет рабочей области, для которой можно показать запросы на слияние.',
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
+  'prCommand.usage': 'Использование: /pr <номер | url>',
+  'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
+  'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
+  'prCommand.invalidRef':
+    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+  'prCommand.resolveFailed': (v) =>
+    `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) недоступен или превысил время ожидания. Укажите полный URL PR для привязки без него.',
+  'prCommand.bound': (v) =>
+    `PR #${v?.number ?? ''} привязан к этой сессии: ${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} уже привязан к этой сессии: ${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `Не удалось привязать PR #${v?.number ?? ''}.`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `Не удалось привязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.readFailed': 'Не удалось прочитать привязки PR этой сессии.',
+  'prCommand.attachmentsUnsupported': 'Уберите вложения перед /pr.',
   'local.agents': 'Управлять субагентами',
   'local.bug': 'Отправить отчёт об ошибке',
   'local.compress': 'Сжать контекст в сводку',
@@ -393,7 +449,6 @@ export const RU_PART4: Record<
     'Превратить размытое намерение в проверяемую цель /goal',
   'skilldesc.loop':
     'Запускать запрос по расписанию или по собственным пробуждениям',
-  'skilldesc.newApp': 'Воркфлоу создания нового приложения с нуля',
   'skilldesc.qcHelper': 'Отвечать на вопросы об использовании Qwen Code',
   'skilldesc.review':
     'Проверять изменённый код на ошибки, безопасность и качество',

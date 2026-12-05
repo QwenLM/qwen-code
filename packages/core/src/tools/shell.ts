@@ -38,7 +38,10 @@ import {
 } from './tools.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import { truncateToolOutput } from './truncation.js';
-import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
+import {
+  getCurrentToolCallSource,
+  shellReceipt,
+} from '../code-mode/tool-call-runtime.js';
 import {
   CommitAttributionService,
   type StagedFileInfo,
@@ -74,6 +77,7 @@ import {
   ShellExecutionService,
 } from '../services/shellExecutionService.js';
 import {
+  statusFileGuidance,
   statusFilePathFor,
   type ShellTaskRegistration,
 } from '../services/backgroundShellRegistry.js';
@@ -145,23 +149,6 @@ function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
     ? config.getTruncateToolOutputThreshold()
     : DEFAULT_SHELL_OUTPUT_THRESHOLD;
-}
-
-/**
- * Model-facing liveness guidance shared verbatim by both background
- * launch paths (`executeBackground` and the foreground→background
- * promote), so the two copies cannot drift (#7626).
- */
-function statusFileGuidance(outputPath: string): string {
-  return (
-    `status file: ${statusFilePathFor(outputPath)}\n` +
-    `To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled|unknown). ` +
-    `unknown means the session that started it ended without recording how the process finished. ` +
-    `A running value can outlive the session that wrote it: if that session ended without shutting down, check whether the recorded pid is still alive (e.g. \`ps -p <pid>\`) before treating the process as running. ` +
-    `Only judge the pid when the status file's pidScope proves it is local: the same hostname, and a bootId (/proc/sys/kernel/random/boot_id) and pidNamespace (the number in \`readlink /proc/self/ns/pid\`) that are both present and equal to this environment's. ` +
-    `If pidScope is missing, differs, or has a null bootId or pidNamespace (as on macOS and Windows), the pid cannot be shown to belong to this machine, boot and container, so do not check it and treat the outcome as unverified. ` +
-    `Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. \`python -u\` or \`stdbuf -oL\`).`
-  );
 }
 
 /**
@@ -2921,12 +2908,17 @@ export class ShellToolInvocation extends BaseToolInvocation<
   private preparedSedEdit: PreparedSedEdit | undefined;
   private confirmedSedNewContent: string | undefined;
   private sedEditPreviewFailed = false;
+  private callId?: string;
 
   constructor(
     private readonly config: Config,
     params: ShellToolParams,
   ) {
     super(params);
+  }
+
+  setCallId(callId: string): void {
+    this.callId = callId;
   }
 
   private getSedEditInfo(): SedEditInfo | null {
@@ -4351,6 +4343,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
     }
 
+    let codeModeOutput = result.capturePreview?.output ?? result.output;
+    let truncationNotice: string | undefined;
     let persistedOutputFiles: string[] | undefined;
     let outputBudgetApplied = false;
 
@@ -4442,6 +4436,20 @@ export class ShellToolInvocation extends BaseToolInvocation<
         },
       );
 
+      if (
+        truncatedResult.content !== originalLlmContent &&
+        getCurrentToolCallSource()?.kind === 'code_mode'
+      ) {
+        const budget = Math.min(4000, bodyBudgetChars);
+        if (codeModeOutput.length > budget) {
+          const head = Math.floor(budget / 5);
+          codeModeOutput =
+            codeModeOutput.slice(0, head) +
+            codeModeOutput.slice(-(budget - head));
+        }
+        if (!truncatedResult.outputFile)
+          truncationNotice = truncatedResult.content;
+      }
       if (truncatedResult.outputFile) {
         persistedOutputFiles = [truncatedResult.outputFile];
         llmContent = truncatedResult.content;
@@ -4548,8 +4556,31 @@ export class ShellToolInvocation extends BaseToolInvocation<
       llmContent += `${APPENDED_METADATA_SEPARATOR}${recordArtifactReminder}`;
     }
 
+    const codeModeNotices = [...modelNotices];
+    if (result.capturePreview)
+      codeModeNotices.push(result.capturePreview.notice);
+    if (truncationNotice) codeModeNotices.push(truncationNotice);
+    if (wasPromoteRefused)
+      codeModeNotices.push(
+        'The command finished before it could move to the background.',
+      );
     return {
       llmContent,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' &&
+        (!result.aborted || wasPromoteRefused) &&
+        !result.error && {
+          projectCodeModeShell: shellReceipt(llmContent, codeModeOutput, {
+            ...(result.exitCode !== null && { exit_code: result.exitCode }),
+            ...(isSignalTermination(result.signal) &&
+              result.signal !== null && { signal: result.signal }),
+            ...(persistedOutputFiles?.[0] && {
+              output_file: persistedOutputFiles[0],
+            }),
+            ...((persistedOutputFiles !== undefined ||
+              result.outputCaptureLimitExceeded) && { truncated: true }),
+            ...(codeModeNotices.length && { notices: codeModeNotices }),
+          }),
+        }),
       rawOutputSize,
       // `rawCapture` alone may still carry the complete output in its bounded
       // preview; only a capture-bound discard means the body was cut.
@@ -5093,6 +5124,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
       // form and would diverge for git-commit invocations that
       // `addCoAuthorToGitCommit()` rewrote (#3894 review).
       command: commandToExecute,
+      ...(this.params.description?.trim()
+        ? { description: this.params.description.trim() }
+        : {}),
+      ...(this.callId ? { toolUseId: this.callId } : {}),
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5382,7 +5417,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const statusLine = postPromoteSettleObserved
       ? `Status: ${postPromoteFinalStatus ?? 'settled'}. PID: ${result.pid ?? '(unknown)'}.`
       : `Status: running. PID: ${result.pid ?? '(unknown)'}.`;
-    const statusFileLine = statusFileGuidance(outputPath);
+    const statusPath = statusFilePathFor(outputPath);
     const inspectLine = `To inspect: \`/tasks\` (text), the Background tasks dialog (↓ + Enter on the footer pill), or \`Read\` the output file directly.`;
     const stopLine = postPromoteSettleObserved
       ? `Process has already exited; no \`task_stop\` needed (the entry is observable in \`/tasks\` for inspection).`
@@ -5393,7 +5428,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         : `Foreground command "${commandToExecute}" promoted to background as ${shellId}.`,
       statusLine,
       `Output snapshot at promote time saved to: ${outputPath}`,
-      statusFileLine,
+      statusFileGuidance(statusPath),
       inspectLine,
       stopLine,
     ].join('\n');
@@ -5404,6 +5439,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     return {
       llmContent,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
+        projectCodeModeShell: shellReceipt(llmContent, '', {
+          task_id: shellId,
+          output_file: outputPath,
+          status_file: statusPath,
+          notices: [llmContent],
+        }),
+      }),
       returnDisplay: `Promoted to background: ${shellId}`,
       ...(promoteReason?.forUserMessage === true && {
         keptWhenCancelled: true,
@@ -5518,6 +5561,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const registration: ShellTaskRegistration = {
       shellId,
       command: processedCommand,
+      ...(this.params.description?.trim()
+        ? { description: this.params.description.trim() }
+        : {}),
+      ...(this.callId ? { toolUseId: this.callId } : {}),
       cwd,
       status: 'running',
       startTime,
@@ -5641,15 +5688,25 @@ export class ShellToolInvocation extends BaseToolInvocation<
       },
     );
 
+    const statusPath = statusFilePathFor(outputPath);
     const pidLine = pid !== undefined ? `pid: ${pid}\n` : '';
+    const llmContent =
+      `Background shell started.\n` +
+      `id: ${shellId}\n` +
+      pidLine +
+      `output file: ${outputPath}\n` +
+      `${statusFileGuidance(statusPath)}\n` +
+      `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
     return {
-      llmContent:
-        `Background shell started.\n` +
-        `id: ${shellId}\n` +
-        pidLine +
-        `output file: ${outputPath}\n` +
-        `${statusFileGuidance(outputPath)}\n` +
-        `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`,
+      llmContent,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
+        projectCodeModeShell: shellReceipt(llmContent, '', {
+          task_id: shellId,
+          output_file: outputPath,
+          status_file: statusPath,
+          notices: [llmContent],
+        }),
+      }),
       returnDisplay: `Background shell ${shellId} started${pid !== undefined ? ` (pid ${pid})` : ''}.`,
     };
   }
@@ -7084,6 +7141,7 @@ export class ShellTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static Name: string = ToolNames.SHELL;
+  override readonly codeModeResultKind = 'shell';
 
   override get maxOutputChars(): number {
     return getShellOutputThreshold(this.config);

@@ -56,6 +56,9 @@
 两个 `null` 相等不能证明范围相同。缺少这些身份时（包括 macOS 和 Windows），跳过自动收尾，
 状态文件保持 `running`。
 
+写入时仍遵守已移出内存的任务详情读取器对命令和描述的大小限制。恢复路径可读取下文所述
+1 MiB 上限以内的较大旧状态文件。
+
 ### B. 收尾函数
 
 `settleOrphanedShellStatusFiles(dir)` 读取会话 `background-shells` 目录中的每个 `*.status`

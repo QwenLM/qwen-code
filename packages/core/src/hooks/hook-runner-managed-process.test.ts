@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import * as childProcess from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -129,6 +129,28 @@ describe('managed command admission', () => {
   });
 });
 describe.skipIf(!hasCgroup)('managed command process receipt', () => {
+  it('resolves a bare executable on the hook PATH', async () => {
+    await symlink(process.execPath, path.join(cwd, 'qwen-test-hook'));
+    await expect(
+      new HookRunner().executeHook(
+        {
+          type: HookType.Command,
+          command: 'qwen-test-hook',
+          args: ['-e', 'process.stdout.write("path-ok")'],
+          env: { PATH: cwd },
+        },
+        HookEventName.PreToolUse,
+        input(),
+        undefined,
+        { waitForProcessTree: true, cgroupRoot },
+      ),
+    ).resolves.toMatchObject({
+      success: true,
+      stdout: 'path-ok',
+      processTreeDrained: true,
+    });
+  });
+
   it('waits for a detached descendant after the original process group exits', async () => {
     await writeFile(
       path.join(cwd, 'child.mjs'),

@@ -7,7 +7,10 @@
 
 import { BaseAttachment } from './base-attachment.js';
 import type { AttachmentData } from '../types.js';
-import type { ModelStreamUserContent, ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
+import type {
+  ModelStreamUserContent,
+  ModelStreamUserMessage,
+} from '../../provider/modelStreamRequest.js';
 import { wrapContentByOrigin } from '../../input/origin-content-wrapping.js';
 import { deriveOrigin } from '../../input/origin-content-wrapping.js';
 
@@ -39,12 +42,24 @@ export class QueuedCommandAttachment extends BaseAttachment {
   }
 
   override toUserMessages(): ModelStreamUserMessage[] {
-    const wrapped = wrapContentByOrigin(this.prompt, deriveOrigin(this), {
+    // 旧宿主也会把目录元数据写入排队消息；仅在请求投影时移除，保留原始附件。
+    const prompt =
+      typeof this.prompt === 'string'
+        ? this.prompt
+        : this.prompt.filter(
+            (block: { type: string }) => block.type !== 'additional_folder',
+          );
+    const wrapped = wrapContentByOrigin(prompt, deriveOrigin(this), {
       midTurn: true,
     });
-    return [{
-      role: 'user',
-      content: typeof wrapped === 'string' ? [{ type: 'text', text: wrapped }] : wrapped,
-    }];
+    return [
+      {
+        role: 'user',
+        content:
+          typeof wrapped === 'string'
+            ? [{ type: 'text', text: wrapped }]
+            : wrapped,
+      },
+    ];
   }
 }

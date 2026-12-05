@@ -76,10 +76,13 @@ final class HostedCleanupReferences {
         }
         requireSameIdentity(previous, resourceId, binding, generation);
         if ("confirmed".equals(payload.path("state").textValue())) {
+            byte[] ownerRef = ManagedSchemaKeys.identity(owner);
             jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
                     + " AND owner_kind = 'HOSTED_CLEANUP' AND owner_ref = ? AND owner_revision = ?"
                     + " AND resource_id = ? AND runtime_binding_id = ?", tenant, session,
-                    ManagedSchemaKeys.identity(owner), generation, resourceId, binding);
+                    ownerRef, generation, resourceId, binding);
+            jdbc.update("DELETE FROM ma_hosted_cleanup_retry WHERE tenant_id = ? AND owner_ref = ?",
+                    tenant, ownerRef);
         } else if (previous.isEmpty()) {
             try {
                 jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision,"

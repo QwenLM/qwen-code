@@ -21,6 +21,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -131,23 +132,16 @@ const runStageStep = (cwd, runnerTemp, prNumber) => {
   // upload step to read; give the extracted run a file for that channel.
   const githubOutput = join(runnerTemp, 'gho');
   writeFileSync(githubOutput, '');
-  return spawnSync(
-    'bash',
-    // The run block spells the staging dir with the runner CONTEXT, so the
-    // extracted script needs the expression bound before bash can run it —
-    // the same value the runner would interpolate from RunnerContext.
-    ['-c', stageStep.run.replaceAll('${{ runner.temp }}', runnerTemp)],
-    {
-      cwd,
-      env: {
-        PATH: process.env.PATH,
-        RUNNER_TEMP: runnerTemp,
-        PR_NUMBER: prNumber,
-        GITHUB_OUTPUT: githubOutput,
-      },
-      encoding: 'utf8',
+  return spawnSync('bash', ['-c', stageStep.run], {
+    cwd,
+    env: {
+      PATH: process.env.PATH,
+      RUNNER_TEMP: runnerTemp,
+      PR_NUMBER: prNumber,
+      GITHUB_OUTPUT: githubOutput,
     },
-  );
+    encoding: 'utf8',
+  });
 };
 
 describe('review artifact upload — naming contract', () => {
@@ -239,7 +233,7 @@ describe('review artifact upload — naming contract', () => {
     // exactly, or the upload either reads a constant again or nothing.
     expect(stageStep.id).toBe('stage');
     expect(stageBlock).toContain(
-      'STAGE="$(mktemp -d "${{ runner.temp }}/qwen-review-upload.XXXXXX")"',
+      'STAGE="$(mktemp -d "${RUNNER_TEMP:?}/qwen-review-upload.XXXXXX")"',
     );
     expect(stageBlock).toContain('echo "dir=${STAGE}" >> "${GITHUB_OUTPUT}"');
     const uploadPath = uploadBlock.match(/path: '([^']+)'/)?.[1] ?? '';
@@ -417,6 +411,118 @@ describe('review artifact upload — the stage step, extracted and run', () => {
       } finally {
         rmSync(runnerTemp, { recursive: true, force: true });
         rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!bashAvailable || !symlinksWork || !newlineNamesWork)(
+    'stages only the draft the publisher reads from an untrusted tree',
+    () => {
+      const runnerTemp = mkdtempSync(join(tmpdir(), 'review-stage-temp-'));
+      const cwd = mkdtempSync(join(tmpdir(), 'review-stage-cwd-'));
+      const scratch = mkdtempSync(join(tmpdir(), 'review-stage-scratch-'));
+      // The local replay supplies only the host-specific Linux utilities.
+      // Both stubs RECORD the call they stand in for, so a stage step that
+      // reads the draft as a plain runner-side `cat` (no bounded read, no
+      // privilege drop) fails here instead of staging silently (R4-14).
+      const stubDir = join(runnerTemp, 'bounded-stubs');
+      mkdirSync(stubDir, { recursive: true });
+      const markerFile = join(runnerTemp, 'stub-calls');
+      writeFileSync(markerFile, '');
+      writeFileSync(
+        join(stubDir, 'timeout'),
+        '#!/bin/bash\nprintf "timeout %s\\n" "$*" >> "$STUB_MARKER"\nshift\nexec "$@"\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(stubDir, 'runuser'),
+        [
+          '#!/bin/bash',
+          'printf "runuser %s\\n" "$*" >> "$STUB_MARKER"',
+          'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done',
+          '[ "$#" -gt 0 ] || exit 1',
+          'shift',
+          'exec "$@"',
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      const pinnedLaunch = 'timeout 5s /usr/sbin/runuser -u review-agent --';
+      expect(stageStep.run).toContain(pinnedLaunch);
+      const replay = stageStep.run.replace(
+        pinnedLaunch,
+        '"$STUB_PATH/timeout" 5s "$STUB_PATH/runuser" -u review-agent --',
+      );
+      const stage = () => {
+        const githubOutput = join(runnerTemp, 'gho');
+        writeFileSync(githubOutput, '');
+        const out = spawnSync('bash', ['-c', replay], {
+          cwd,
+          env: {
+            PATH: process.env.PATH,
+            STUB_PATH: stubDir,
+            STUB_MARKER: markerFile,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_OUTPUT: githubOutput,
+            PR_NUMBER: '42',
+            UNTRUSTED_PR: 'true',
+            REVIEW_SCRATCH: scratch,
+          },
+          encoding: 'utf8',
+        });
+        expect(out.status).toBe(0);
+        expect(out.stdout).not.toMatch(/^(::|##\[)/m);
+        const dir = readFileSync(githubOutput, 'utf8')
+          .split('\n')
+          .filter((line) => line.startsWith('dir='))
+          .at(-1)
+          .slice('dir='.length);
+        expect(dir).toMatch(
+          new RegExp(
+            `^${escapeRe(runnerTemp)}/qwen-review-upload\\.[A-Za-z0-9]+$`,
+          ),
+        );
+        return dir;
+      };
+      try {
+        // The publisher reads exactly qwen-review-pr-<n>-review.json from
+        // this directory (review-publish-comment.mjs). The draft is written
+        // by the unprivileged review-agent, so the step copies it through a
+        // bounded read — and nothing else in the untrusted tree rides along:
+        // a find over the same tree would publish the agent's other files as
+        // this run's record (R3-18).
+        writeFileSync(
+          join(scratch, 'review.json'),
+          JSON.stringify({ commit_id: 'a'.repeat(40), comments: [] }),
+        );
+        writeFileSync(join(scratch, 'qwen-review-pr-42-findings.json'), '{}');
+        writeFileSync(
+          join(scratch, 'qwen-review-pr-42-note\n::error::forged'),
+          '{}',
+        );
+        // The trusted trees are not walked on this lane: a main-checkout
+        // artifact would contradict "record only what the agent wrote".
+        mkdirSync(join(cwd, '.qwen', 'tmp'), { recursive: true });
+        writeFileSync(
+          join(cwd, '.qwen', 'tmp', 'qwen-review-pr-42-composed.json'),
+          '{}',
+        );
+        expect(readdirSync(stage())).toEqual(['qwen-review-pr-42-review.json']);
+        expect(readFileSync(markerFile, 'utf8')).toMatch(
+          /^runuser -u review-agent -- \/usr\/bin\/head -c 8388609 -- .*review\.json$/m,
+        );
+        const cap = 8 * 1024 * 1024 + 1;
+        writeFileSync(join(scratch, 'review.json'), Buffer.alloc(cap + 1));
+        expect(
+          statSync(join(stage(), 'qwen-review-pr-42-review.json')).size,
+        ).toBe(cap);
+        // A draft that vanished before staging leaves an empty directory the
+        // upload publishes as nothing, not a stale copy.
+        rmSync(join(scratch, 'review.json'));
+        expect(readdirSync(stage())).toEqual([]);
+      } finally {
+        rmSync(runnerTemp, { recursive: true, force: true });
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(scratch, { recursive: true, force: true });
       }
     },
   );

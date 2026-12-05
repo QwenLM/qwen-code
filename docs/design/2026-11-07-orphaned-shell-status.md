@@ -64,6 +64,10 @@ fields match the settling process. Matching `null` values do not prove a
 shared scope. Without those identities, including on macOS and Windows,
 automatic settling is skipped and the sidecar stays `running`.
 
+The sidecar writer also keeps the command and description size limits used by
+the evicted-task details reader. Recovery can read older, larger sidecars up
+to the separate 1 MiB limit below.
+
 ### B. Settling function
 
 `settleOrphanedShellStatusFiles(dir)` reads every `*.status` file in a

@@ -67,7 +67,7 @@ describe('useAtCompletion with Agents', () => {
       getFileFilteringDisableFuzzySearch: () => false,
       getFileFilteringEnableFuzzySearch: () => true,
       getAgentsSettings: () => ({}),
-      getMcpClientManager: vi.fn().mockReturnValue({
+      getSessionMcpManager: vi.fn().mockReturnValue({
         getResources: () => [],
       }),
       getAgentRegistry: () => mockAgentRegistry,

@@ -48,11 +48,14 @@ import {
   type AgentLoopSurface,
 } from './agent-loop-rollout.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
+import { getModelPreferenceKey } from '../models/model-preferences.js';
 
 /** The surfaces the kernel is on for when nothing sets it. */
 const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
+  'acp',
   'ink',
+  'agent-core',
 ]);
 
 /** The surfaces the shared loop is on for when nothing sets it. */
@@ -116,6 +119,8 @@ import { logGoalState, logRipgrepFallback } from '../telemetry/loggers.js';
 import { RipgrepFallbackEvent } from '../telemetry/types.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { McpClientManager } from '../tools/mcp-client-manager.js';
+import type { McpTransportPool } from '../tools/mcp-transport-pool.js';
 import {
   applySkillSideEffects,
   collectAvailableSkillEntries,
@@ -150,6 +155,7 @@ import { getTeamMemoryShareabilityWarning } from '../memory/team-memory-git-stat
 import * as runtimeStatus from '../utils/runtimeStatus.js';
 import * as sessionRegistry from '../services/session-registry.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { resolveModelConfig } from '../models/modelConfigResolver.js';
 
 /**
@@ -1279,7 +1285,21 @@ describe('Server Config (config.ts)', () => {
         cliVersion: '0.0.0-test',
         model: 'qwen3.8-max',
         generationConfig: { reasoning: { effort: 'high' } },
-        modelProvidersConfig: { openai: [{ id: 'other-model' }] },
+        modelProvidersConfig: {
+          openai: [{ id: 'other-model' }],
+          'qwen-subscription': [
+            {
+              id: 'qwen3.8-max',
+              baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+              subscriptionChatModel: true,
+            },
+            {
+              id: 'qwen3.8-flash',
+              baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+              subscriptionChatModel: true,
+            },
+          ],
+        },
       });
       await config.refreshAuth(AuthType.QWEN_SUBSCRIPTION);
       return config;
@@ -1288,32 +1308,39 @@ describe('Server Config (config.ts)', () => {
     it.each([
       ['old-project-model', 'qwen3.8-flash', 'qwen3.8-flash'],
       ['qwen3.8-max', 'qwen3.8-flash', 'qwen3.8-max'],
-      ['old-project-model', 'removed-user-model', undefined],
+      ['old-project-model', 'removed-user-model', 'old-project-model'],
     ])(
       'resolves startup model %s with saved user fallback %s',
       async (projectModel, fallback, expectedModel) => {
         const config = makeConfig({
           authType: AuthType.QWEN_SUBSCRIPTION,
           model: projectModel,
+          modelProvidersConfig: {
+            'qwen-subscription': [
+              {
+                id: 'qwen3.8-max',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+              {
+                id: 'qwen3.8-flash',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+            ],
+          },
         });
         const refresh = config.refreshAuth(
           AuthType.QWEN_SUBSCRIPTION,
           true,
           fallback,
         );
-        if (expectedModel) {
-          await refresh;
-          expect(config.getContentGeneratorConfig()?.model).toBe(expectedModel);
-          expect(config.getWarnings()).toEqual([]);
-        } else {
-          await expect(refresh).rejects.toThrow(
-            `The selected model, ${projectModel}, is no longer available. Run /model to choose another model.`,
-          );
-          expect(config.getModel()).toBe(projectModel);
-        }
+        await refresh;
+        expect(config.getContentGeneratorConfig()?.model).toBe(expectedModel);
+        expect(config.getWarnings()).toEqual([]);
         expect(
           QwenSubscriptionSession.prototype.getModels,
-        ).toHaveBeenCalledTimes(1);
+        ).not.toHaveBeenCalled();
       },
     );
 
@@ -1334,6 +1361,20 @@ describe('Server Config (config.ts)', () => {
           model: 'qwen4',
           generationConfig,
           generationConfigSources: sources,
+          modelProvidersConfig: {
+            'qwen-subscription': [
+              {
+                id: 'qwen3.8-max',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+              {
+                id: 'qwen3.8-flash',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+            ],
+          },
         });
 
         await config.refreshAuth(
@@ -1353,8 +1394,62 @@ describe('Server Config (config.ts)', () => {
             .map(({ id }) => id),
         ).toEqual(['qwen3.8-max', 'qwen3.8-flash']);
         expect(config.getWarnings()).toEqual([]);
+        expect(
+          QwenSubscriptionSession.prototype.getModels,
+        ).not.toHaveBeenCalled();
       },
     );
+
+    it('copies the fresh primary directory in memory without changing scene or API routes', async () => {
+      const source = await subscriptionConfig();
+      vi.mocked(
+        QwenSubscriptionSession.prototype.getModels,
+      ).mockResolvedValueOnce({
+        models: ['qwen3.8-max'],
+        modelMetadata: [
+          {
+            id: 'qwen3.8-max',
+            contextWindowSize: 123456,
+            modalities: { image: true },
+            thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+          },
+        ],
+        cached: false,
+      });
+      await source.refreshSubscriptionModels();
+      const target = await subscriptionConfig();
+      const sceneRefresh = vi
+        .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+        .mockResolvedValueOnce({
+          scenes: { image: [{ id: 'image-route' }] },
+          cached: false,
+        });
+      await target.refreshSubscriptionScenes();
+      target.copySubscriptionModelsFrom(source);
+      expect(target.getSubscriptionModelIds()).toEqual(['qwen3.8-max']);
+      expect(target.getSubscriptionModelIds('image')).toEqual(['image-route']);
+      expect(
+        target.getResolvedModelConfig(
+          AuthType.QWEN_SUBSCRIPTION,
+          'qwen3.8-max',
+        ),
+      ).toMatchObject({
+        generationConfig: {
+          contextWindowSize: 123456,
+          modalities: { image: true },
+        },
+        thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+      });
+      expect(
+        target
+          .getAvailableModelsForAuthType(AuthType.USE_OPENAI)
+          .map((model) => model.id),
+      ).toContain('other-model');
+      expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
+        1,
+      );
+      sceneRefresh.mockRestore();
+    });
 
     it('initializes an API model when switching from a signed-out subscription', async () => {
       const config = makeConfig({
@@ -1397,6 +1492,7 @@ describe('Server Config (config.ts)', () => {
         cached: false,
       });
       const config = await subscriptionConfig();
+      await config.refreshSubscriptionModels();
       await config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-flash');
       expect(
         config.getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION),
@@ -1440,65 +1536,117 @@ describe('Server Config (config.ts)', () => {
       });
     });
 
-    it('reloads the catalog after the login identity changes', async () => {
+    it.each(['models', 'scenes'] as const)(
+      'updates live reasoning capabilities when the %s catalog refreshes',
+      async (catalog) => {
+        const config = await subscriptionConfig();
+        const generation = config.getContentGeneratorConfig()!;
+        const originalSnapshot = config.getReasoningSnapshot();
+        expect(
+          config.stageReasoningOverrides({
+            openai: [
+              {
+                id: 'other-model',
+                capabilities: {
+                  reasoning: {
+                    thinking: true,
+                    disableField: 'enable_thinking',
+                    efforts: ['low', 'high'],
+                    defaultEffort: 'high',
+                  },
+                },
+              },
+            ],
+          }),
+        ).toBeUndefined();
+        const thinkingStrength = [
+          { level: 'high' as const, budget_tokens: 12345 },
+          { level: 'low' as const, budget_tokens: 2345 },
+        ];
+        const sceneSpy = vi
+          .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+          .mockResolvedValue({
+            scenes: {
+              fast: [
+                { id: 'qwen3.8-max', thinking_strength: thinkingStrength },
+              ],
+            },
+            cached: false,
+          });
+        vi.mocked(
+          QwenSubscriptionSession.prototype.getModels,
+        ).mockResolvedValue({
+          models: ['qwen3.8-max'],
+          modelMetadata: [{ id: 'qwen3.8-max', thinkingStrength }],
+          cached: false,
+        });
+        try {
+          if (catalog === 'models') await config.refreshSubscriptionModels();
+          else await config.refreshSubscriptionScenes();
+          expect(config.getContentGeneratorConfig()).toBe(generation);
+          expect(
+            generation.reasoningSnapshot?.find(
+              (row) =>
+                row.id === 'qwen3.8-max' &&
+                row.authType === AuthType.QWEN_SUBSCRIPTION,
+            )?.reasoning,
+          ).toMatchObject({
+            efforts: ['high', 'low'],
+            defaultEffort: 'high',
+          });
+          expect(config.getReasoningSnapshot()).toBe(
+            generation.reasoningSnapshot,
+          );
+          expect(
+            config
+              .getReasoningSnapshot()
+              .find((row) => row.id === 'other-model')?.reasoning,
+          ).toBeUndefined();
+          expect(
+            originalSnapshot.find(
+              (row) =>
+                row.id === 'qwen3.8-max' &&
+                row.authType === AuthType.QWEN_SUBSCRIPTION,
+            )?.reasoning,
+          ).toBeUndefined();
+          expect(config.applyReasoningOverrides()).toBe(true);
+          expect(
+            config
+              .getReasoningSnapshot()
+              .find((row) => row.id === 'other-model')?.reasoning,
+          ).toMatchObject({ defaultEffort: 'high' });
+        } finally {
+          sceneSpy.mockRestore();
+        }
+      },
+    );
+
+    it('does not discover models during auth refresh or provider switches', async () => {
       const config = await subscriptionConfig();
-      vi.mocked(QwenSubscriptionSession.prototype.getIdentity).mockReturnValue(
-        'account-b',
-      );
+      await config.refreshAuth(AuthType.QWEN_SUBSCRIPTION);
       await config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-flash');
-      expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
-        2,
-      );
+      await config.switchModel(AuthType.USE_OPENAI, 'other-model');
+      await config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-max');
+      expect(
+        QwenSubscriptionSession.prototype.getModels,
+      ).not.toHaveBeenCalled();
+      expect(config.getContentGeneratorConfig()?.model).toBe('qwen3.8-max');
     });
 
-    it('refuses a model unavailable to the replacement account', async () => {
+    it('refuses an unconfigured selection without discovering models', async () => {
       const config = await subscriptionConfig();
-      vi.mocked(QwenSubscriptionSession.prototype.getIdentity).mockReturnValue(
-        'account-b',
-      );
-      vi.mocked(QwenSubscriptionSession.prototype.getModels).mockResolvedValue({
-        models: ['qwen3.8-max'],
-        cached: false,
-      });
       await expect(
-        config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-flash'),
-      ).rejects.toThrow('no longer available');
-      expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
-        2,
+        config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'unconfigured-model'),
+      ).rejects.toThrow(
+        "Model 'unconfigured-model' not found for authType 'qwen-subscription'",
       );
+      expect(
+        QwenSubscriptionSession.prototype.getModels,
+      ).not.toHaveBeenCalled();
       expect(config.getModel()).toBe('qwen3.8-max');
     });
 
-    it('does not reuse the catalog after logout', async () => {
-      const config = await subscriptionConfig();
-      vi.mocked(QwenSubscriptionSession.prototype.getIdentity).mockReturnValue(
-        undefined,
-      );
-      vi.mocked(QwenSubscriptionSession.prototype.getModels).mockRejectedValue(
-        new Error('session_changed'),
-      );
-      await expect(
-        config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-flash'),
-      ).rejects.toThrow('session_changed');
-      expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
-        2,
-      );
-    });
-
-    it('refreshes explicitly and when switching back from another provider', async () => {
-      const config = await subscriptionConfig();
-      await config.refreshAuth(AuthType.QWEN_SUBSCRIPTION);
-      expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
-        2,
-      );
-      await config.switchModel(AuthType.USE_OPENAI, 'other-model');
-      await config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-flash');
-      expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
-        3,
-      );
-    });
-
-    it('invalidates reuse after a failed explicit catalog refresh', async () => {
+    it('reports an explicit catalog failure without fetching again on model switch', async () => {
       const config = await subscriptionConfig();
       vi.mocked(
         QwenSubscriptionSession.prototype.getModels,
@@ -1508,21 +1656,36 @@ describe('Server Config (config.ts)', () => {
       );
       await config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-flash');
       expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
-        3,
+        1,
       );
     });
 
-    it('does not bind a catalog to a login that changed during refresh', async () => {
+    it('does not bind a catalog to a login that changed during explicit refresh', async () => {
+      const config = await subscriptionConfig();
       vi.mocked(
         QwenSubscriptionSession.prototype.getModels,
       ).mockImplementationOnce(async () => {
         vi.mocked(
           QwenSubscriptionSession.prototype.getIdentity,
         ).mockReturnValue('account-b');
-        return { models: ['qwen3.8-max', 'qwen3.8-flash'], cached: false };
+        return { models: ['qwen3.8-max', 'old-account-only'], cached: false };
       });
-      const config = await subscriptionConfig();
+      await expect(config.refreshSubscriptionModels()).rejects.toMatchObject({
+        code: 'session_changed',
+      });
+      expect(
+        config
+          .getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)
+          .map(({ id }) => id),
+      ).not.toContain('old-account-only');
+      await config.refreshSubscriptionModels();
       await config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'qwen3.8-flash');
+      expect(config.getContentGeneratorConfig()?.model).toBe('qwen3.8-flash');
+      expect(
+        config
+          .getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)
+          .map(({ id }) => id),
+      ).toEqual(['qwen3.8-max', 'qwen3.8-flash']);
       expect(QwenSubscriptionSession.prototype.getModels).toHaveBeenCalledTimes(
         2,
       );
@@ -3523,6 +3686,25 @@ describe('Server Config (config.ts)', () => {
       expect(stopSecond).toHaveBeenCalledOnce();
     });
 
+    it('stops the orphan watcher when session initialization fails after recovery', async () => {
+      const orphan = { statusPath: '/tmp/shell-bg_1.status', pid: 4242 };
+      const stop = vi.fn();
+      const config = makeConfig({ sessionId: 'resumed-session' });
+      vi.mocked(settleOrphanedShellStatusFiles).mockReturnValueOnce({
+        settled: 0,
+        unsettled: [orphan],
+      });
+      vi.mocked(watchOrphanedShellStatusFiles).mockReturnValueOnce(stop);
+      vi.spyOn(internals(config), 'initializeInternal').mockRejectedValueOnce(
+        new Error('initialization failed'),
+      );
+
+      await expect(config.initialize()).rejects.toThrow(
+        'initialization failed',
+      );
+      expect(stop).toHaveBeenCalledOnce();
+    });
+
     it('does not settle for a Config with an execution environment', () => {
       const config = makeConfig({
         sessionId: 'current-session',
@@ -4073,7 +4255,6 @@ describe('Server Config (config.ts)', () => {
         enabled: false,
         reason,
       });
-      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
       expect(
         config.isSkillEnabled({ name: 'generated-ui', level: 'bundled' }),
       ).toBe(false);
@@ -4085,11 +4266,43 @@ describe('Server Config (config.ts)', () => {
       expect(pending.getMcpServers()).not.toHaveProperty('generated-ui');
       const config = await ready({ bundledGeneratedUi: undefined });
       expectUnavailable(config, 'setting-disabled');
+      expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
       config.setMcpServers({ ordinary: { command: 'ordinary' } });
       expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
       expect(
         config.isSkillEnabled({ name: 'generated-ui', level: 'user' }),
       ).toBe(true);
+    });
+
+    it('reads the latest bundled Generated UI setting when startup determines availability', async () => {
+      let enabled = false;
+      const prepare = vi.fn(() => (enabled ? candidate : { enabled: false }));
+      const config = create({ bundledGeneratedUi: prepare });
+      let finishExtensions!: () => void;
+      const extensionsReady = new Promise<void>((resolve) => {
+        finishExtensions = resolve;
+      });
+      const refreshExtensions = vi
+        .spyOn(config.getExtensionManager(), 'refreshCache')
+        .mockReturnValueOnce(extensionsReady);
+      const initialization = config.initialize();
+      try {
+        await vi.waitFor(() =>
+          expect(refreshExtensions).toHaveBeenCalledOnce(),
+        );
+        expect(config.getBundledGeneratedUiStatus().enabled).toBe(false);
+        expect(prepare).not.toHaveBeenCalled();
+        enabled = true;
+      } finally {
+        finishExtensions();
+        await initialization;
+      }
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: true,
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
     });
 
     it('stays inactive for clients that do not render MCP Apps', async () => {
@@ -4098,6 +4311,7 @@ describe('Server Config (config.ts)', () => {
         const config = create({}, false);
         await config.initialize();
         expectUnavailable(config, 'unsupported-client');
+        expect(config.getBundledGeneratedUiSkillsDir()).toBeUndefined();
         expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
         expect(config.getWarnings()).not.toContainEqual(
           expect.stringContaining('Generated UI'),
@@ -4163,6 +4377,241 @@ describe('Server Config (config.ts)', () => {
         await ready({ bundledGeneratedUi: settingsCandidate }),
         'setting-disabled',
       );
+    });
+
+    it('applies a reloaded setting to a session that started with it active', async () => {
+      const config = await ready();
+      const refresh = vi.spyOn(
+        config as unknown as { refreshMcpServers(): Promise<void> },
+        'refreshMcpServers',
+      );
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expectUnavailable(config, 'setting-disabled');
+      expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expect(refresh).toHaveBeenCalledTimes(1);
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: true,
+        restartRequired: false,
+      });
+      expect(config.getBundledGeneratedUiStatus()).toEqual({
+        version: 1,
+        enabled: true,
+      });
+      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('releases the bundled tool connection when disabled during startup discovery', async () => {
+      const config = create();
+      const startup = deferred();
+      const release = vi.fn();
+      const pool = {
+        getBudget: () => undefined,
+        acquire: vi.fn(async (_name: string) => {
+          await startup.promise;
+          return { on: vi.fn(), release };
+        }),
+      };
+      let manager: McpClientManager | undefined;
+      const getManager = vi
+        .spyOn(ToolRegistry.prototype, 'getMcpClientManager')
+        .mockImplementation(function (this: ToolRegistry) {
+          return (manager ??= new McpClientManager(config, this, {
+            pool: pool as unknown as McpTransportPool,
+          }));
+        });
+
+      try {
+        await config.initialize();
+        expect(pool.acquire.mock.calls.map(([name]) => name)).toEqual([
+          'generated-ui',
+        ]);
+
+        const disable = config.applyGeneratedUiSetting(false);
+        startup.resolve();
+        await expect(disable).resolves.toEqual({
+          changed: true,
+          restartRequired: false,
+        });
+        expect(release).toHaveBeenCalledOnce();
+      } finally {
+        startup.resolve();
+        await config.waitForMcpReady();
+        getManager.mockRestore();
+      }
+    });
+
+    it('restores the bundled skill after scanning skill files while disabled', async () => {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'generated-ui-'));
+      try {
+        const bundledSkillsDir = path.join(tempDir, 'bundled');
+        const projectSkillsDir = path.join(tempDir, 'project');
+        const bundledSkill = path.join(bundledSkillsDir, 'generated-ui');
+        const projectSkill = path.join(projectSkillsDir, 'example');
+        await mkdir(bundledSkill, { recursive: true });
+        await mkdir(projectSkill, { recursive: true });
+        await writeFile(
+          path.join(bundledSkill, 'SKILL.md'),
+          '---\nname: generated-ui\ndescription: Show an interactive view\n---\nWrite a card.\n',
+        );
+        const projectSkillFile = path.join(projectSkill, 'SKILL.md');
+        await writeFile(
+          projectSkillFile,
+          '---\nname: example\ndescription: An existing skill\n---\nExample.\n',
+        );
+
+        const { SkillManager: RealSkillManager } = await vi.importActual<
+          typeof import('../skills/skill-manager.js')
+        >('../skills/skill-manager.js');
+        vi.mocked(SkillManager).mockImplementationOnce((config) => {
+          const manager = new RealSkillManager(config);
+          vi.spyOn(manager, 'getSkillsBaseDirs').mockImplementation((level) =>
+            level === 'project' ? [projectSkillsDir] : [],
+          );
+          vi.spyOn(manager, 'startWatching').mockImplementation(() =>
+            manager.refreshCache(),
+          );
+          return manager;
+        });
+
+        const config = await ready({
+          bundledGeneratedUi: { ...candidate, skillsDir: bundledSkillsDir },
+        });
+        const manager = config.getSkillManager()!;
+        const listBundledSkillNames = async () =>
+          (await manager.listSkills({ level: 'bundled' })).map(
+            (skill) => skill.name,
+          );
+        expect(await listBundledSkillNames()).toContain('generated-ui');
+
+        await config.applyGeneratedUiSetting(false);
+        await manager.notifyConfigChanged();
+        await writeFile(
+          projectSkillFile,
+          '---\nname: example\ndescription: An edited skill\n---\nExample.\n',
+        );
+        await manager.refreshCache();
+        expect(await manager.listSkills({ level: 'project' })).toContainEqual(
+          expect.objectContaining({
+            name: 'example',
+            description: 'An edited skill',
+          }),
+        );
+        expect(await listBundledSkillNames()).not.toContain('generated-ui');
+        await expect(
+          manager.loadSkillForRuntime('generated-ui', 'bundled'),
+        ).resolves.toBeNull();
+
+        await config.applyGeneratedUiSetting(true);
+        await manager.notifyConfigChanged();
+        expect(await listBundledSkillNames()).toContain('generated-ui');
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('needs a new session to turn on a feature it started without', async () => {
+      expect(create().needsGeneratedUiRestart()).toBe(false);
+      const off = create({ bundledGeneratedUi: { enabled: false } });
+      expect(off.needsGeneratedUiRestart()).toBe(false);
+      await off.initialize();
+      expect(off.needsGeneratedUiRestart()).toBe(true);
+      await expect(off.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expectUnavailable(off, 'setting-disabled');
+      await expect(off.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      const unsupported = create({}, false);
+      await unsupported.initialize();
+      await expect(unsupported.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expectUnavailable(unsupported, 'unsupported-client');
+      // A new session would not render cards either.
+      const offElsewhere = create(
+        { bundledGeneratedUi: { enabled: false } },
+        false,
+      );
+      await offElsewhere.initialize();
+      await expect(offElsewhere.applyGeneratedUiSetting(true)).resolves.toEqual(
+        {
+          changed: false,
+          restartRequired: false,
+        },
+      );
+    });
+
+    it('requests recreation after removing a policy that blocked Generated UI at startup', async () => {
+      const config = await ready({ disabledTools: ['generated_ui_show'] });
+      expectUnavailable(config, 'policy-disabled');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+
+      config.setDisabledTools(new Set());
+      await expect(config.applyGeneratedUiSetting(false)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expect((await ready()).getBundledGeneratedUiStatus().enabled).toBe(true);
+    });
+
+    it.each([
+      {
+        reason: 'the tool is disabled',
+        overrides: { disabledTools: ['generated_ui_show'] },
+      },
+      {
+        reason: 'a manual provider is configured',
+        overrides: { mcpServers: { 'generated-ui': { command: 'manual' } } },
+      },
+    ])('does not request recreation when $reason', async ({ overrides }) => {
+      const config = await ready({
+        ...overrides,
+        bundledGeneratedUi: { enabled: false },
+      });
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+      expectUnavailable(config, 'setting-disabled');
+    });
+
+    it('requests recreation after removing a same-name MCP server that blocked Generated UI at startup', async () => {
+      const config = await ready({
+        mcpServers: { 'generated-ui': { command: 'manual' } },
+      });
+      expectUnavailable(config, 'provider-conflict');
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: false,
+      });
+
+      await config.reinitializeMcpServers({});
+      await config.applyGeneratedUiSetting(false);
+      await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+        changed: false,
+        restartRequired: true,
+      });
+      expectUnavailable(config, 'provider-conflict');
+      expect((await ready()).getBundledGeneratedUiStatus().enabled).toBe(true);
     });
 
     it.each([
@@ -4904,6 +5353,19 @@ describe('Server Config (config.ts)', () => {
       const fresh = config.getModelAvailabilityService();
       expect(fresh).not.toBe(service);
       expect(fresh.snapshot('fallback-b').available).toBe(true);
+    });
+
+    it('replaces the Code Mode runtime when loading a conversation, including a same-id resume', async () => {
+      const config = await initConfig(
+        { toolMode: 'repl' },
+        LEGACY_SKIP_ALL_INIT,
+      );
+      const original = config.getCodeModeSession()!;
+      const dispose = vi.spyOn(original, 'dispose');
+      config.startNewSession(config.getSessionId());
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(config.getCodeModeSession()).toBeDefined();
+      expect(config.getCodeModeSession()).not.toBe(original);
     });
 
     it('clears the background prompt-id registry at the session boundary (P2)', async () => {
@@ -6190,6 +6652,17 @@ describe('Server Config (config.ts)', () => {
   });
 
   describe('initialize', () => {
+    it('loads extensions once during startup', async () => {
+      const config = makeConfig({ overrideExtensions: undefined });
+      const refreshExtensions = vi
+        .spyOn(config.getExtensionManager(), 'refreshCache')
+        .mockResolvedValue(undefined);
+
+      await config.initialize(SKIP_LLM_INIT);
+
+      expect(refreshExtensions).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       ['the default', { usageStatisticsEnabled: true }, true],
       [
@@ -7332,6 +7805,46 @@ describe('Server Config (config.ts)', () => {
     });
     const dualRole = { supportsImageGeneration: true };
 
+    it('resolves only the explicitly selected subscription image route without envKey', () => {
+      const config = new Config(baseParams);
+      vi.spyOn(config, 'getAllConfiguredModels').mockReturnValue([
+        {
+          id: 'shared-image',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          label: 'Subscription',
+          imageOnly: true,
+          subscriptionScenes: ['image'],
+          subscriptionChatModel: false,
+        },
+        {
+          id: 'shared-image',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: IMAGE_URL,
+          registryBaseUrl: IMAGE_URL,
+          label: 'API Key',
+          imageOnly: true,
+          envKey: IMAGE_KEY,
+        },
+      ]);
+      expect(
+        config.resolveImageGenerationModel('shared-image'),
+      ).toBeUndefined();
+      expect(
+        config.resolveImageGenerationModel('qwen-subscription:shared-image'),
+      ).toEqual({
+        model: 'shared-image',
+        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+      });
+      expect(config.resolveImageGenerationModel(undefined)).toBeUndefined();
+      expect(
+        config.resolveImageGenerationModel(
+          'qwen-subscription:shared-image\0https://other.example/v1',
+        ),
+      ).toBeUndefined();
+    });
+
     it('registers image_gen when a dual-role model is selected', async () => {
       const config = await initConfig({
         authType: AuthType.USE_OPENAI,
@@ -7577,7 +8090,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless and the Ink TUI and off for every other surface', () => {
+      it('defaults to on for headless, ACP, the Ink TUI and AgentCore and off for every other surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface),
@@ -7585,7 +8098,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['headless', 'ink'] as const)(
+      it.each([...KERNEL_BY_DEFAULT])(
         'keeps %s on the procedural path when the setting is false',
         (surface) => {
           expect(
@@ -7596,7 +8109,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['headless', 'ink'] as const)(
+      it.each([...KERNEL_BY_DEFAULT])(
         'keeps %s on the procedural path when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', `${surface}=0`);
@@ -7816,7 +8329,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to the kernel for headless and the Ink TUI, shared for ACP, OpenTUI and AgentCore, and legacy elsewhere', () => {
+      it('defaults to the kernel for headless, ACP, the Ink TUI and AgentCore, shared for OpenTUI, and legacy elsewhere', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().getAgentLoopPath(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface)
@@ -7830,7 +8343,10 @@ describe('Server Config (config.ts)', () => {
 
       it('is shared when unified is on and the kernel is off', () => {
         expect(
-          makeConfig({ unifiedAgentLoopEnabled: true }).getAgentLoopPath('acp'),
+          makeConfig({
+            unifiedAgentLoopEnabled: true,
+            eventBusAgentLoopEnabled: false,
+          }).getAgentLoopPath('acp'),
         ).toBe('shared');
       });
 
@@ -7856,16 +8372,17 @@ describe('Server Config (config.ts)', () => {
       });
 
       it('follows the env overrides that drive the switches', () => {
-        // Name surfaces whose defaults are off, so each env override shows.
+        // Hosted's shared loop is off by default and the setting turns the
+        // kernel off, so each env override shows.
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted');
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'acp');
-        const config = makeConfig();
+        const config = makeConfig({ eventBusAgentLoopEnabled: false });
         expect(config.getAgentLoopPath('acp')).toBe('kernel');
         expect(config.getAgentLoopPath('hosted')).toBe('shared');
         expect(config.getAgentLoopPath('opentui')).toBe('shared');
       });
 
-      it.each(['headless', 'ink'] as const)(
+      it.each([...KERNEL_BY_DEFAULT])(
         'keeps %s on the shared loop when the kernel is turned off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', `${surface}=0`);
@@ -8036,6 +8553,106 @@ describe('Server Config (config.ts)', () => {
         await config.enableReviewWorkflow();
         expect(config.isWorkflowsEnabled()).toBe(false);
         expect(registration).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('bundled autofix-pr tool activation', () => {
+      it('does not register autofix_pr during default initialization', async () => {
+        await initConfig();
+        expect(registeredToolNames()).not.toContain(ToolNames.AUTOFIX_PR);
+      });
+
+      it.each(['registered', 'deferred', 'disabled'] as const)(
+        'uses the existing registry with %s permissions',
+        async (status) => {
+          const config = await initConfig();
+          const registry = config.getToolRegistry();
+          const names = new Set<string>();
+          vi.spyOn(registry, 'getAllToolNames').mockImplementation(() => [
+            ...names,
+          ]);
+          const record = (name: string) => {
+            names.add(name);
+          };
+          const eager = vi
+            .spyOn(registry, 'registerFactory')
+            .mockImplementation(record);
+          const deferredFactory = vi
+            .spyOn(registry, 'registerPermissionDeferredFactory')
+            .mockImplementation(record);
+          const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+          eager.mockClear();
+          deferredFactory.mockClear();
+          refresh.mockClear();
+          vi.spyOn(
+            config.getPermissionManager()!,
+            'getToolRegistrationStatus',
+          ).mockResolvedValue(status);
+          const expectRegistrations = () => {
+            expect(eager).toHaveBeenCalledTimes(
+              status === 'registered' ? 1 : 0,
+            );
+            expect(deferredFactory).toHaveBeenCalledTimes(
+              status === 'deferred' ? 1 : 0,
+            );
+          };
+          await config.enableAutofixPrTool();
+          expect(config.getToolRegistry()).toBe(registry);
+          expectRegistrations();
+          expect(refresh).toHaveBeenCalledTimes(status === 'disabled' ? 0 : 1);
+          await config.enableAutofixPrTool();
+          expectRegistrations();
+        },
+      );
+
+      it('waits for the live chat tool declarations to refresh', async () => {
+        const config = makeConfig();
+        await config.initialize();
+        vi.spyOn(config.getToolRegistry(), 'getAllToolNames').mockReturnValue([
+          ToolNames.AUTOFIX_PR,
+        ]);
+        const refresh = deferred();
+        const setTools = vi
+          .spyOn(config.getLlmClient(), 'setTools')
+          .mockReturnValue(refresh.promise);
+        let completed = false;
+        const activation = config.enableAutofixPrTool().then(() => {
+          completed = true;
+        });
+        await vi.waitFor(() => expect(setTools).toHaveBeenCalledOnce());
+        expect(completed).toBe(false);
+        refresh.resolve();
+        await activation;
+        expect(completed).toBe(true);
+      });
+
+      it.each([
+        { bareMode: true },
+        { provisionalWorkspace: true },
+        { sessionExecutionEngine: 'managed' as const },
+      ])('skips activation in restricted sessions: %j', async (restriction) => {
+        const config = makeConfig({ ...restriction });
+        const registration = vi.spyOn(config, 'getPermissionManager');
+        await config.enableAutofixPrTool();
+        expect(registration).not.toHaveBeenCalled();
+      });
+
+      it('does not activate autofix_pr or refresh the parent chat from a subagent', async () => {
+        const config = makeConfig();
+        const registry = vi.spyOn(config, 'getToolRegistry');
+        const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+        await runWithAgentContext('autofix-child', () =>
+          config.enableAutofixPrTool(),
+        );
+        expect(registry).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+      });
+
+      it('unregisters autofix_pr when transitioning to a new session', async () => {
+        const config = await initConfig();
+        const unregister = vi.spyOn(config.getToolRegistry(), 'unregisterTool');
+        config.startNewSession('replacement-autofix-session');
+        expect(unregister).toHaveBeenCalledWith(ToolNames.AUTOFIX_PR);
       });
     });
 
@@ -8994,6 +9611,97 @@ describe('Server Config (config.ts)', () => {
     expect(proxied.getContentGeneratorConfig().baseUrl).toBe(proxy);
     expect(proxied.getModelPreferenceKey()).not.toBe(firstKey);
     expect(proxied.getReasoningEffort()).toBe('low');
+  });
+
+  it('updates workspace model preferences without taking over command writes', async () => {
+    const authType = AuthType.USE_OPENAI;
+    const model = 'workspace-chat';
+    const baseUrl = 'https://workspace.example.com/v1';
+    const key = getModelPreferenceKey(authType, model, baseUrl);
+    const config = makeConfig({
+      authType,
+      model,
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+      initialModelRegistryBaseUrl: baseUrl,
+      modelProvidersConfig: { openai: [route(model, baseUrl, 'API_KEY_A')] },
+    });
+    vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+      (_config, selectedAuth, generationConfig, sources) => ({
+        config: {
+          ...generationConfig,
+          authType: selectedAuth,
+          model,
+          apiKey: 'test-key',
+          contextWindowSize: 200_000,
+        },
+        sources: { ...sources },
+      }),
+    );
+    stubContentGenerator();
+    await config.refreshAuth(authType);
+    expect(config.getModelPreferenceKey()).toBeUndefined();
+
+    config.setWorkspaceModelPreferences(
+      {
+        [key]: {
+          contextWindow: 128_000,
+          reasoning: { enabled: true, effort: 'high' },
+        },
+      },
+      undefined,
+    );
+    expect(config.getModel()).toBe(model);
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(128_000);
+    expect(config.getReasoningEffort()).toBe('high');
+
+    config.setWorkspaceModelPreferences(
+      { [key]: { reasoning: { enabled: false, effort: 'high' } } },
+      undefined,
+    );
+    expect(config.getContentGeneratorConfig().reasoning).toBe(false);
+    config.setWorkspaceModelPreferences(
+      { [key]: { reasoning: { enabled: true, effort: 'high' } } },
+      undefined,
+    );
+    expect(config.getReasoningEffort()).toBe('high');
+
+    config.setReasoningEffort('low');
+    config.setWorkspaceModelPreferences(
+      { [key]: { contextWindow: 100_000, reasoning: { enabled: false } } },
+      undefined,
+      true,
+    );
+    expect(config.getReasoningEffort()).toBe('low');
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(100_000);
+
+    config.setWorkspaceModelPreferences({}, undefined);
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(200_000);
+  });
+
+  it('uses the model default effort when explicitly enabling default-off GPT thinking', async () => {
+    const authType = AuthType.USE_OPENAI;
+    const model = 'gpt-5.4';
+    const baseUrl = 'https://workspace.example.com/v1';
+    const key = getModelPreferenceKey(authType, model, baseUrl);
+    const config = makeConfig({
+      authType,
+      model,
+      workspaceModelPreferences: true,
+      modelPreferences: { [key]: { reasoning: { enabled: true } } },
+      initialModelRegistryBaseUrl: baseUrl,
+      modelProvidersConfig: { openai: [route(model, baseUrl, 'API_KEY_A')] },
+    });
+    stubContentGenerator();
+
+    await config.refreshAuth(authType);
+
+    expect(config.getContentGeneratorConfig().reasoning).toEqual({
+      effort: 'medium',
+    });
+    config.setWorkspaceModelPreferences({}, undefined);
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
   });
 
   describe('model switching optimization (QWEN_OAUTH)', () => {
@@ -11834,12 +12542,17 @@ describe('Server Config (config.ts)', () => {
         const config = await initConfig({
           authType: AuthType.USE_GEMINI,
           model: 'qwen3.8-max',
+          modelProvidersConfig: {
+            'qwen-subscription': [
+              {
+                id: 'qwen3.8-max',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+            ],
+          },
         });
         expect(registeredToolNames()).not.toContain(ToolNames.WEB_SEARCH);
-        vi.spyOn(config, 'refreshSubscriptionModels').mockResolvedValue({
-          models: ['qwen3.8-max'],
-          cached: false,
-        });
         stubContentGenerator();
         await config.refreshAuth(AuthType.QWEN_SUBSCRIPTION);
         expect(registeredToolNames()).toContain(ToolNames.WEB_SEARCH);

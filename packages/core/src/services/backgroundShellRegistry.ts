@@ -88,8 +88,9 @@ export function readBackgroundShellOutputTail(
   try {
     // O_NOFOLLOW (or the compensating identity check where the flag does
     // not exist, e.g. Windows) refuses a symlink planted over the output
-    // file, so the tail can never be read through it (#8227).
-    fd = openSyncNoFollow(outputFile);
+    // file, so the tail can never be read through it (#8227); nonBlocking
+    // prevents a planted FIFO from blocking the event loop before fstatSync.
+    fd = openSyncNoFollow(outputFile, { nonBlocking: true });
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size <= 0) return undefined;
 
@@ -211,6 +212,8 @@ export interface ShellTask extends TaskBase {
    * window; always equals `outputFile`.
    */
   outputPath: string;
+  /** Tool call ID that launched or promoted this background shell. */
+  toolUseId?: string;
 }
 
 /**
@@ -227,13 +230,14 @@ export type BackgroundShellEntry = ShellTask;
  *     `AgentTaskRegistration` / `MonitorTaskRegistration`, which require
  *     callers to pass `outputFile` directly — this is a one-release
  *     transitional concession until `outputPath` is removed)
- *   - synthesizes `description` from `command` (shells have no separate
- *     human label).
+ *   - falls back `description` to `command` when no human label was supplied.
  */
 export type ShellTaskRegistration = Omit<
   TaskRegistration<ShellTask>,
   'description' | 'outputFile'
->;
+> & {
+  description?: string;
+};
 
 /**
  * Derives the status sidecar path from an entry's output path:
@@ -247,12 +251,210 @@ export function statusFilePathFor(outputFile: string): string {
     : `${outputFile}.status`;
 }
 
+/**
+ * Model-facing liveness guidance shared verbatim by both background
+ * launch paths (`executeBackground` and the foreground→background
+ * promote), so the two copies cannot drift (#7626).
+ */
+export function statusFileGuidance(statusPath: string): string {
+  return (
+    `status file: ${statusPath}\n` +
+    `To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled|unknown). ` +
+    `unknown means the session that started it ended without recording how the process finished. ` +
+    `A running value can outlive the session that wrote it: if that session ended without shutting down, check whether the recorded pid is still alive (e.g. \`ps -p <pid>\`) before treating the process as running. ` +
+    `Only judge the pid when the status file's pidScope proves it is local: the same hostname, and a bootId (/proc/sys/kernel/random/boot_id) and pidNamespace (the number in \`readlink /proc/self/ns/pid\`) that are both present and equal to this environment's. ` +
+    `If pidScope is missing, differs, or has a null bootId or pidNamespace (as on macOS and Windows), the pid cannot be shown to belong to this machine, boot and container, so do not check it and treat the outcome as unverified. ` +
+    `Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. \`python -u\` or \`stdbuf -oL\`).`
+  );
+}
+
+export interface PersistedShellTaskSidecar {
+  id: string;
+  status: Exclude<BackgroundShellStatus, 'running'>;
+  command: string;
+  description: string;
+  cwd: string;
+  startTime: number;
+  endTime?: number;
+  pid?: number;
+  exitCode?: number;
+  error?: string;
+  toolUseId?: string;
+  outputFile: string;
+}
+
+const VALID_SHELL_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
+const MAX_SIDECAR_COMMAND_CHARS = 32 * 1024;
+const MAX_SIDECAR_DESCRIPTION_CHARS = 4 * 1024;
+const SIDECAR_TRUNCATION_SUFFIX = '... [truncated]';
+
+function truncateSidecarField(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text
+    .slice(0, maxChars)
+    .replace(/[\uD800-\uDBFF]$/, '')}${SIDECAR_TRUNCATION_SUFFIX}`;
+}
+
+function serializeBoundedSidecar(payload: Record<string, unknown>): string {
+  let json = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) return json;
+
+  // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
+  // control chars) can exceed 64 KiB even below the UTF-16 char cap. Shrink
+  // large string fields in priority order by binary search so every sidecar
+  // written here stays readable by `readEvictedShellTaskFromDisk`.
+  for (const key of ['command', 'description', 'error'] as const) {
+    const raw = payload[key];
+    if (typeof raw !== 'string' || raw.length === 0) continue;
+    payload[key] = SIDECAR_TRUNCATION_SUFFIX;
+    if (
+      Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') >
+      MAX_STATUS_SIDECAR_BYTES
+    ) {
+      continue;
+    }
+    let lo = 0;
+    let hi = raw.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      payload[key] = truncateSidecarField(raw, mid);
+      if (
+        Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') <=
+        MAX_STATUS_SIDECAR_BYTES
+      ) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    payload[key] = truncateSidecarField(raw, lo);
+    json = JSON.stringify(payload, null, 2);
+    if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES)
+      return json;
+  }
+  return JSON.stringify(payload, null, 2);
+}
+
+function parseSidecarTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Reads a persisted terminal shell status sidecar (`shell-<id>.status`) from
+ * the session's background-shells directory when the entry has been evicted
+ * from the in-memory registry past {@link MAX_RETAINED_TERMINAL_SHELLS}.
+ *
+ * Refuses symlinks, path traversal, oversized files, and non-terminal
+ * (`running`) sidecars so orphaned files from crashed processes cannot expose
+ * live controls or probe reused PIDs.
+ */
+export function readEvictedShellTaskFromDisk(
+  outputDir: string,
+  shellId: string,
+): PersistedShellTaskSidecar | null {
+  if (!VALID_SHELL_ID_PATTERN.test(shellId)) return null;
+  const resolvedDir = path.resolve(outputDir);
+  const outputFile = path.resolve(resolvedDir, `shell-${shellId}.output`);
+  const statusPath = statusFilePathFor(outputFile);
+  if (path.dirname(statusPath) !== resolvedDir) return null;
+
+  let fd: number | undefined;
+  try {
+    // Reject non-regular files (such as a planted FIFO) before opening, and
+    // open with O_NONBLOCK + O_NOFOLLOW so a TOCTOU swap to a FIFO or symlink
+    // cannot hang the serve process or escape the directory before fstatSync.
+    const pre = fs.lstatSync(statusPath);
+    if (!pre.isFile()) return null;
+    fd = openSyncNoFollow(statusPath, { nonBlocking: true });
+    const stat = fs.fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.size <= 0 ||
+      stat.size > MAX_STATUS_SIDECAR_BYTES
+    ) {
+      return null;
+    }
+    const buf = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    const parsed = JSON.parse(
+      buf.subarray(0, offset).toString('utf8'),
+    ) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const status = parsed['status'];
+    if (
+      parsed['id'] !== shellId ||
+      (status !== 'completed' && status !== 'failed' && status !== 'cancelled')
+    ) {
+      return null;
+    }
+    const command = parsed['command'];
+    const cwd = parsed['cwd'];
+    const startTime = parseSidecarTimestamp(parsed['startTime']);
+    if (
+      typeof command !== 'string' ||
+      typeof cwd !== 'string' ||
+      startTime === undefined
+    ) {
+      return null;
+    }
+    const endTime = parseSidecarTimestamp(parsed['endTime']);
+    const rawDescription =
+      typeof parsed['description'] === 'string'
+        ? parsed['description'].trim()
+        : '';
+    return {
+      id: shellId,
+      status,
+      command,
+      description: rawDescription || command,
+      cwd,
+      startTime,
+      ...(endTime !== undefined ? { endTime } : {}),
+      ...(typeof parsed['pid'] === 'number' && Number.isFinite(parsed['pid'])
+        ? { pid: parsed['pid'] }
+        : {}),
+      ...(typeof parsed['exitCode'] === 'number' &&
+      Number.isFinite(parsed['exitCode'])
+        ? { exitCode: parsed['exitCode'] }
+        : {}),
+      ...(typeof parsed['error'] === 'string'
+        ? { error: parsed['error'] }
+        : {}),
+      ...(typeof parsed['toolUseId'] === 'string' && parsed['toolUseId']
+        ? { toolUseId: parsed['toolUseId'] }
+        : {}),
+      outputFile,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors on read-only fd.
+      }
+    }
+  }
+}
+
 /** How often a watched orphan's process is checked. */
 const ORPHANED_SHELL_POLL_MS = 2_000;
 
 /**
- * Largest sidecar worth reading. `writeStatusFile()` writes a few hundred
- * bytes plus the command, so anything larger was not written by it.
+ * Recovery also reads sidecars written before the writer capped large commands.
+ * Keep the legacy read bound separate from the current writer's byte limit.
  */
 const MAX_STATUS_FILE_BYTES = 1024 * 1024;
 
@@ -559,6 +761,7 @@ export interface ShellNotificationMeta {
   exitCode?: number;
   todoWorkChainId?: string;
   sourceTurnId?: string;
+  toolUseId?: string;
 }
 
 export type BackgroundShellNotificationCallback = (
@@ -643,9 +846,8 @@ export class BackgroundShellRegistry {
     const entry = registration as ShellTask;
     entry.id = registration.shellId;
     entry.kind = 'shell';
-    // Shells have no separate description field; the command serves as
-    // the human label rendered in the dialog/pill.
-    entry.description = registration.command;
+    const trimmedDescription = registration.description?.trim();
+    entry.description = trimmedDescription || registration.command;
     entry.outputFile = registration.outputPath;
     entry.outputOffset = 0;
     entry.notified = false;
@@ -782,14 +984,25 @@ export class BackgroundShellRegistry {
    */
   private writeStatusFile(entry: ShellTask): void {
     const statusPath = statusFilePathFor(entry.outputFile);
+    const cappedCommand = truncateSidecarField(
+      entry.command,
+      MAX_SIDECAR_COMMAND_CHARS,
+    );
     const payload: Record<string, unknown> = {
       id: entry.id,
       status: entry.status satisfies ShellStatusFileStatus,
-      command: entry.command,
+      command: cappedCommand,
       cwd: entry.cwd,
       startTime: new Date(entry.startTime).toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    if (entry.description && entry.description !== entry.command) {
+      payload['description'] = truncateSidecarField(
+        entry.description,
+        MAX_SIDECAR_DESCRIPTION_CHARS,
+      );
+    }
+    if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
     if (entry.pid !== undefined) {
       payload['pid'] = entry.pid;
       payload['pidScope'] = currentShellPidScope();
@@ -804,7 +1017,7 @@ export class BackgroundShellRegistry {
       // `command`, so it matches the credential write sites' posture.
       // forceMode heals a looser pre-existing file back to 0o600;
       // noFollow refuses to write through a pre-placed symlink.
-      atomicWriteFileSync(statusPath, JSON.stringify(payload, null, 2), {
+      atomicWriteFileSync(statusPath, serializeBoundedSidecar(payload), {
         flush: false,
         mode: 0o600,
         forceMode: true,
@@ -858,7 +1071,9 @@ export class BackgroundShellRegistry {
         : entry.status === 'failed'
           ? 'failed'
           : 'was cancelled';
-    const commandLabel = truncateNotificationLabel(entry.command);
+    const commandLabel = truncateNotificationLabel(
+      entry.description || entry.command,
+    );
     const commandForModel = truncateCommandForModel(entry.command);
     const displayText = `Background shell "${commandLabel}" ${statusText}.`;
 
@@ -905,6 +1120,7 @@ export class BackgroundShellRegistry {
       exitCode: entry.exitCode,
       todoWorkChainId: entry.todoWorkChainId,
       sourceTurnId: entry.sourceTurnId,
+      toolUseId: entry.toolUseId,
     };
 
     try {

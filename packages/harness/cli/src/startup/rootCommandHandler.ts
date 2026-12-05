@@ -10,18 +10,19 @@ import type { SettingsService } from '@qwen-code/resource';
 import type { StartFramework } from './frameworkFactory.js';
 import {
   type Config,
-  beginStartupStep,
   coreEvents,
   ENV_PROFILE_DIR,
   ENV_PROFILE_LOG_INTERVAL_MS,
   ENV_PROFILING,
   ExitCodes,
+  flushTelemetry,
+  reportCliStartedEvent,
   flushPendingAsyncRewakeHooks,
   getErrorMessage,
   getOrInitRuntimeProfiler,
   getRuntimeProfiler,
+  initializeAbnormalExitTracking,
   initializeRuntimeProfiler,
-  installStartupTraceRecorder,
   isHeadlessMode,
   parseProfileLogIntervalMs,
   registerProfilingSignalHandlers,
@@ -33,12 +34,12 @@ import {
   type SessionResumeData,
   setPkillSelfProtectionEnabled,
   startupProfiler,
-  flushTelemetry,
-  reportCliStartedEvent,
-  type StartupTraceRecorderOptions,
   type StartupWarning,
   TranscriptSessionError,
   WarningPriority,
+  beginStartupStep,
+  installStartupTraceRecorder,
+  type StartupTraceRecorderOptions,
   writeToStderr,
 } from '@qwen-code/core';
 import {
@@ -67,7 +68,10 @@ import type {
   ShellBootstrap,
 } from './startupContext.js';
 import { createSessionBootstrap } from './startupContext.js';
-import { sinceProcessStartMs } from '../utils/processStartClock.js';
+import {
+  endCliStartup,
+  sinceProcessStartMs,
+} from '../utils/processStartClock.js';
 import { StartupCoordinator } from './startupCoordinator.js';
 import {
   preloadInteractiveUI,
@@ -230,12 +234,19 @@ function preloadTerminalCapabilityModuleForInteractive(
     return;
   }
 
-  import('../ui/utils/terminalCapabilityManager.js').catch((error: unknown) => {
-    runLogger.debug(
-      '[terminal] Early capability module preload failed:',
-      error instanceof Error ? error.message : error,
-    );
-  });
+  const preloadHandle = startupProfiler.start(
+    'preload_terminal_capabilities_module',
+  );
+  import('../ui/utils/terminalCapabilityManager.js')
+    .catch((error: unknown) => {
+      runLogger.debug(
+        '[terminal] Early capability module preload failed:',
+        error instanceof Error ? error.message : error,
+      );
+    })
+    .finally(() => {
+      preloadHandle?.end();
+    });
 }
 
 function startTerminalCapabilitiesDetectionForInteractive(
@@ -246,6 +257,7 @@ function startTerminalCapabilitiesDetectionForInteractive(
     return;
   }
 
+  const preloadHandle = startupProfiler.start('preload_terminal_capabilities');
   import('../ui/utils/terminalCapabilityManager.js')
     .then(({ terminalCapabilityManager }) =>
       terminalCapabilityManager.detectCapabilities(),
@@ -255,6 +267,9 @@ function startTerminalCapabilitiesDetectionForInteractive(
         '[terminal] Early capability detection failed:',
         error instanceof Error ? error.message : error,
       );
+    })
+    .finally(() => {
+      preloadHandle?.end();
     });
 }
 
@@ -630,7 +645,9 @@ export async function handleRootCommand(
       usageStatisticsEnabled: config.getUsageStatisticsEnabled(),
     })
   ) {
-    registerCleanup(flushTelemetry);
+    registerCleanup(async () => {
+      await flushTelemetry();
+    });
   }
   const configuredContext: ConfiguredStartupContext = {
     phase: 'configured',
@@ -654,9 +671,10 @@ export async function handleRootCommand(
 
   let activeInteractiveConfig = config;
   registerExitConfig(config);
+  initializeAbnormalExitTracking(config);
 
   // SessionEnd has its own shutdown phase so unrelated cleanup cannot consume
-  // the hook's timeout budget before it runs.
+  // the hook's timeout budget before an upload starts.
   registerSessionEndCleanup(async (reason) => {
     await flushPendingAsyncRewakeHooks();
     await activeInteractiveConfig.getHookSystem()?.fireSessionEndEvent(reason);
@@ -808,10 +826,13 @@ export async function handleRootCommand(
 
   let terminalSetupPromise: Promise<void> | undefined;
   if (config.isInteractive()) {
+    const terminalHandle = startupProfiler.start('setup_terminal');
     const { setupTerminalAndTheme } = await import('../utils/terminalTheme.js');
-    terminalSetupPromise = setupTerminalAndTheme(config, settings).then(
-      () => undefined,
-    );
+    terminalSetupPromise = setupTerminalAndTheme(config, settings)
+      .then(() => undefined)
+      .finally(() => {
+        terminalHandle?.end();
+      });
   }
 
   const themeError = validateTheme(settings);
@@ -1040,6 +1061,7 @@ export async function handleRootCommand(
     }
   }
 
+  endCliStartup();
   const runtimeRouteOptions: RuntimeRouteRunnerOptions = {
     startupCoordinator,
     themeError,
@@ -1053,12 +1075,14 @@ export async function handleRootCommand(
     rebuildProject: async (current, data) => {
       await stopCrossSessionMessaging?.();
       stopCrossSessionMessaging = undefined;
+
       const { rebuildInteractiveProject } = await import(
         '../interactiveProjectRuntime.js'
       );
       const next = await rebuildInteractiveProject(current, data, argv);
       activeInteractiveConfig = next.config;
       registerExitConfig(next.config);
+
       try {
         const { startCrossSessionMessaging } = await import(
           './crossSessionMessaging.js'
