@@ -92,6 +92,42 @@ describe('kittyProtocolDetector', () => {
     expect(writes).toEqual([KITTY_PUSH]);
   });
 
+  it('still enables the protocol when the replies arrive after a remote round trip', async () => {
+    vi.useFakeTimers();
+    try {
+      const { stdin, writes } = installMockStreams();
+      const mod = await import('./kittyProtocolDetector.js');
+      const promise = mod.detectAndEnableKittyProtocol();
+      // 500ms: later than the old 200ms window, e.g. SSH or a browser terminal.
+      await vi.advanceTimersByTimeAsync(500);
+      stdin.emit('data', Buffer.from('\x1b[?1u'));
+      stdin.emit('data', Buffer.from('\x1b[?62;c'));
+
+      await expect(promise).resolves.toBe(true);
+      expect(mod.isKittyProtocolEnabled()).toBe(true);
+      expect(writes).toContain(KITTY_PUSH);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves false when the terminal never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const { stdin } = installMockStreams();
+      const mod = await import('./kittyProtocolDetector.js');
+      const promise = mod.detectAndEnableKittyProtocol();
+      // Detection window plus the drain handler's 100ms.
+      await vi.advanceTimersByTimeAsync(1100);
+
+      await expect(promise).resolves.toBe(false);
+      expect(mod.isKittyProtocolSupported()).toBe(false);
+      expect(stdin.isRaw).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('is a no-op when the protocol is unsupported', async () => {
     const { writes } = installMockStreams();
     const mod = await import('./kittyProtocolDetector.js');
