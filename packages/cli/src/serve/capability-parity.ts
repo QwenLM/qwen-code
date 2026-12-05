@@ -277,6 +277,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   autofix_pr_watches: NO_MANAGED_EQUIVALENT(
     'no /autofix-pr watch in a Managed workspace',
   ),
+  autofix_pr_watches_batch: NO_MANAGED_EQUIVALENT(
+    'no /autofix-pr watch in a Managed workspace',
+  ),
   session_monitor_tool_correlation: {
     standing: 'managed',
     evidence: 'tool:monitor',
@@ -744,6 +747,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PUB_STREAM_SEAL',
   'STORE_APPROVAL_QUERY',
   'STORE_MODEL_CONFIG_QUERY',
+  'STORE_SKILL_GRANTS_QUERY',
   'STORE_MEMORY_QUERY',
   'STORE_USER_MESSAGE_CLAIM',
   'STORE_EVENT_INGEST',

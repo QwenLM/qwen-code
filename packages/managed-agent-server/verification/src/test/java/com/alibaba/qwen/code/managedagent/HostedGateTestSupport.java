@@ -521,10 +521,16 @@ public final class HostedGateTestSupport {
     // Spring holds no attachment to it.
     static HarnessSessionRef attachment(HarnessConnector connector,
             String sessionId) {
+        return attachment(connector, sessionId, null);
+    }
+
+    static HarnessSessionRef attachment(HarnessConnector connector,
+            String sessionId, String requiredBootId) {
         for (Map<?, ?> map : attachmentMapsOf(connector)) {
             for (Object value : map.values()) {
                 if (value instanceof HarnessSessionRef ref
-                        && sessionId.equals(ref.getHarnessSessionId())) {
+                        && sessionId.equals(ref.getHarnessSessionId())
+                        && (requiredBootId == null || requiredBootId.equals(ref.getHarnessBootId()))) {
                     return ref;
                 }
             }
