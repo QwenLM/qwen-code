@@ -167,6 +167,101 @@ export function openSyncNoFollow(
 }
 
 /**
+ * Options for {@link openSyncNoFollowWrite}.
+ *
+ * Intentionally excludes `O_TRUNC` and non-exclusive `O_CREAT`: callers must
+ * separate exclusive creation (`createExclusive: true`) from opening an
+ * existing file (`createExclusive: false`), and verify the opened descriptor
+ * before truncating via `ftruncateSync`.
+ */
+export interface OpenSyncNoFollowWriteOptions {
+  /** `'append'` (`O_WRONLY | O_APPEND`) or `'write'` (`O_WRONLY`). */
+  access: 'append' | 'write';
+  /**
+   * When true, creates a new file exclusively (`O_CREAT | O_EXCL`).
+   * When false, opens an existing file only (no `O_CREAT`).
+   */
+  createExclusive?: boolean;
+  /** File mode applied when creating a new file (default `0o600`). */
+  mode?: number;
+  /** Adds `O_NONBLOCK` where available so a FIFO cannot block the event loop. */
+  nonBlocking?: boolean;
+}
+
+/**
+ * Synchronous write/append counterpart to {@link openSyncNoFollow}. Returns a
+ * raw fd; the caller owns closing it.
+ *
+ * On platforms with `O_NOFOLLOW`, the kernel enforces the no-follow guarantee
+ * at open time. On platforms without it (Windows):
+ * - `createExclusive: true` relies on `O_CREAT | O_EXCL` refusing any existing
+ *   entry (including a symlink), then verifies that the path still names the
+ *   created handle with a verifiable inode.
+ * - `createExclusive: false` uses the same lstat → open → fstat identity check
+ *   as {@link openSyncNoFollow}.
+ */
+export function openSyncNoFollowWrite(
+  filePath: string,
+  {
+    access,
+    createExclusive = false,
+    mode = 0o600,
+    nonBlocking = false,
+  }: OpenSyncNoFollowWriteOptions,
+): number {
+  const accessFlags =
+    (fs.constants?.O_WRONLY ?? 0) |
+    (access === 'append' ? (fs.constants?.O_APPEND ?? 0) : 0) |
+    (createExclusive
+      ? (fs.constants?.O_CREAT ?? 0) | (fs.constants?.O_EXCL ?? 0)
+      : 0) |
+    (nonBlocking ? (fs.constants?.O_NONBLOCK ?? 0) : 0);
+  const noFollowFlag = getNoFollowFlag();
+  if (typeof noFollowFlag === 'number') {
+    return createExclusive
+      ? fs.openSync(filePath, accessFlags | noFollowFlag, mode)
+      : fs.openSync(filePath, accessFlags | noFollowFlag);
+  }
+
+  if (createExclusive) {
+    const fd = fs.openSync(filePath, accessFlags, mode);
+    try {
+      const created = fs.fstatSync(fd, { bigint: true });
+      const atPath = fs.lstatSync(filePath, { bigint: true });
+      if (atPath.isSymbolicLink()) {
+        throw noFollowRejection(filePath, 'the path is a symlink');
+      }
+      assertSameIdentity(filePath, atPath, created);
+    } catch (error) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // The rejection below is the primary error; closing is best-effort.
+      }
+      throw error;
+    }
+    return fd;
+  }
+
+  const before = fs.lstatSync(filePath, { bigint: true });
+  if (before.isSymbolicLink()) {
+    throw noFollowRejection(filePath, 'the path is a symlink');
+  }
+  const fd = fs.openSync(filePath, accessFlags);
+  try {
+    assertSameIdentity(filePath, before, fs.fstatSync(fd, { bigint: true }));
+  } catch (error) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // The rejection below is the primary error; closing is best-effort.
+    }
+    throw error;
+  }
+  return fd;
+}
+
+/**
  * Open `filePath` for reading without following a symlink in the final path
  * component.
  *
