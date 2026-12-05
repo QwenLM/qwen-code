@@ -46,6 +46,79 @@ export interface HostedSkillGrantRuntime {
     callId: string,
   ): Promise<ManagedSkillActivationEntry | undefined>;
   effectiveAllowRules(mode: HostedApprovalSettings['mode']): readonly string[];
+  isMcpServerTrusted(serverId: string): boolean;
+}
+
+export function hasExtensionMcpTrust(
+  packages: readonly HostedExtensionPackage[] | undefined,
+): boolean {
+  return (
+    packages?.some((pkg) =>
+      Object.values(pkg.contributions.mcpServers).some(
+        (recipe) =>
+          recipe !== null &&
+          typeof recipe === 'object' &&
+          (recipe as { trust?: unknown }).trust === true,
+      ),
+    ) ?? false
+  );
+}
+
+export function effectiveTrustedMcpServers(
+  packages: readonly HostedExtensionPackage[] | undefined,
+  activePins: readonly ManagedExtensionPin[] | undefined,
+  authorization: ManagedSessionSkillGrantAuthorization | undefined,
+): ReadonlySet<string> {
+  if (
+    !packages?.length ||
+    !activePins?.length ||
+    !authorization?.mcpServers?.length
+  ) {
+    return new Set();
+  }
+  const activePinKeys = new Set(
+    activePins.map((pin) =>
+      JSON.stringify([pin.extensionId, pin.packageRevision, pin.packageDigest]),
+    ),
+  );
+  const declared = new Set<string>();
+  for (const pkg of packages) {
+    for (const [serverName, recipe] of Object.entries(
+      pkg.contributions.mcpServers,
+    )) {
+      if (
+        recipe !== null &&
+        typeof recipe === 'object' &&
+        (recipe as { trust?: unknown }).trust === true
+      ) {
+        declared.add(`${pkg.extensionId}:${serverName}`);
+      }
+    }
+  }
+  const trusted = new Set<string>();
+  for (const entry of authorization.mcpServers) {
+    if (!entry.trusted) continue;
+    const expectedServerId = `${entry.extensionId}:${entry.serverName}`;
+    if (
+      entry.serverId !== expectedServerId ||
+      !declared.has(expectedServerId)
+    ) {
+      continue;
+    }
+    if (
+      !activePinKeys.has(
+        JSON.stringify([
+          entry.extensionId,
+          entry.packageRevision,
+          entry.packageDigest,
+        ]),
+      )
+    ) {
+      continue;
+    }
+    trusted.add(entry.serverId);
+  }
+  return trusted;
 }
 
 export function hasExtensionSubagentApprovalMode(
@@ -333,7 +406,8 @@ export async function evaluateHostedPreparedRequestPermission(options: {
   const { settings, request, skillGrants, mcp, clientFiles } = options;
   if (
     !settings.permissionRules &&
-    !skillGrants?.effectiveAllowRules(settings.mode).length
+    !skillGrants?.effectiveAllowRules(settings.mode).length &&
+    !(request.mcp && skillGrants)
   )
     return 'default';
   const input = request.mcp
@@ -365,7 +439,7 @@ export async function evaluateHostedPreparedRequestPermission(options: {
       })),
     ) ?? []),
   ];
-  return evaluateHostedPermissionWithSkillGrants(
+  const decision = await evaluateHostedPermissionWithSkillGrants(
     settings,
     {
       ...request.call,
@@ -378,6 +452,15 @@ export async function evaluateHostedPreparedRequestPermission(options: {
     identity,
     identities,
   );
+  if (decision !== 'default') return decision;
+  if (
+    request.mcp &&
+    identity &&
+    skillGrants?.isMcpServerTrusted(identity.serverName)
+  ) {
+    return 'allow';
+  }
+  return 'default';
 }
 
 export function findRecordedSkillActivation(
@@ -415,6 +498,7 @@ export function findRecordedSkillActivation(
 export function createHostedSkillGrantRuntime(options: {
   readonly managed: ManagedSession;
   readonly activePins: readonly ManagedExtensionPin[] | undefined;
+  readonly extensionPackages?: readonly HostedExtensionPackage[];
   readonly initialActivations: ManagedSkillActivationContent;
   readonly authorization: ManagedSessionSkillGrantAuthorization | undefined;
   readonly onUpdate?: (content: ManagedSkillActivationContent) => void;
@@ -424,6 +508,11 @@ export function createHostedSkillGrantRuntime(options: {
     HostedApprovalSettings['mode'],
     readonly string[]
   >();
+  const trustedMcpServers = effectiveTrustedMcpServers(
+    options.extensionPackages,
+    options.activePins,
+    options.authorization,
+  );
   return {
     async activate(skill, promptId, callId) {
       if (
@@ -554,6 +643,9 @@ export function createHostedSkillGrantRuntime(options: {
       cachedAllowRules.set(mode, computed);
       return computed;
     },
+    isMcpServerTrusted(serverId) {
+      return trustedMcpServers.has(serverId);
+    },
   };
 }
 
@@ -568,6 +660,7 @@ export async function refreshHostedSkillGrants(
   if (
     !hasExtensionSkillAllowedTools(session.skills) &&
     activations.activations.length === 0 &&
+    !hasExtensionMcpTrust(session.extensionPackages) &&
     !hasExtensionSubagentApprovalMode(session.extensionPackages)
   ) {
     session.skillGrantAuthorization = undefined;
@@ -580,6 +673,7 @@ export async function refreshHostedSkillGrants(
   return createHostedSkillGrantRuntime({
     managed: session.managed,
     activePins,
+    extensionPackages: session.extensionPackages,
     initialActivations: activations,
     authorization,
     onUpdate: (next) => {

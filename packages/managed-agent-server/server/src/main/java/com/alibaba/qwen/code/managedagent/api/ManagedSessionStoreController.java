@@ -106,13 +106,14 @@ public class ManagedSessionStoreController {
             @NotBlank @Size(max = 512) String writerId,
             @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long writerGeneration,
             List<ManagedExtensionPackages.Pin> pins,
+            Boolean includeMcpTrust,
             Boolean includeSubagents) {
         public SkillGrantsQuery(
                 String workspaceId,
                 String writerId,
                 long writerGeneration,
                 List<ManagedExtensionPackages.Pin> pins) {
-            this(workspaceId, writerId, writerGeneration, pins, null);
+            this(workspaceId, writerId, writerGeneration, pins, null, null);
         }
     }
 
@@ -178,6 +179,7 @@ public class ManagedSessionStoreController {
         }
         return skillGrantAuthorizer.authorizeSession(
                 tenant.tenantId(), request.workspaceId(), sessionId, request.pins(),
+                Boolean.TRUE.equals(request.includeMcpTrust()),
                 Boolean.TRUE.equals(request.includeSubagents()));
     }
 

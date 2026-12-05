@@ -144,7 +144,7 @@ class ManagedSubagentApprovalModeTest {
         when(repo.findPackagePermissions("tenant", "workspace", pin))
                 .thenReturn(Optional.of(new PackagePermissions("operator", null, declarationsJson)));
         assertThat(authorizer.hasDeclaredSubagentApprovalMode("tenant", "workspace", List.of(pin))).isTrue();
-        var authSnapshot = authorizer.authorizeSession("tenant", "workspace", "parent", List.of(pin), true);
+        var authSnapshot = authorizer.authorizeSession("tenant", "workspace", "parent", List.of(pin), false, true);
         assertThat(authSnapshot.subagents()).singleElement().satisfies(entry -> {
             assertThat(entry.agentName()).isEqualTo("sql:reviewer");
             assertThat(entry.maxApprovalMode()).isEqualTo("auto-edit");

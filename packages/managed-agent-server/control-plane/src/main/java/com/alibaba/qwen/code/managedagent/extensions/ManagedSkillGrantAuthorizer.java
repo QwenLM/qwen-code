@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.extensions;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.Context;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.McpTrustDecision;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.Publisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Evaluates extension Skill {@code allowedTools} declarations for package preview/inspection,
@@ -44,8 +46,10 @@ import java.util.Set;
 public class ManagedSkillGrantAuthorizer {
     private static final Logger LOG = LoggerFactory.getLogger(ManagedSkillGrantAuthorizer.class);
     public static final int MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
+    public static final int MAX_MCP_TRUST_AUTHORIZATION_ENTRIES = 512;
     public static final int MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
     private static final int MAX_SUBAGENT_NAME_BYTES = 257;
+    private static final Pattern VALID_MCP_SERVER_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
     private final ExtensionPackageRepository repository;
     private final ManagedWorkspaceRegistry workspaces;
@@ -77,6 +81,15 @@ public class ManagedSkillGrantAuthorizer {
             List<String> permittedRules,
             List<RefusedGrant> refusedGrants) { }
 
+    public record McpTrustEntry(
+            String serverId,
+            String serverName,
+            String extensionId,
+            long packageRevision,
+            String packageDigest,
+            boolean trusted,
+            String refusedReason) { }
+
     public record SubagentApprovalEntry(
             String agentName,
             String extensionId,
@@ -88,9 +101,11 @@ public class ManagedSkillGrantAuthorizer {
             String policyVersion,
             List<SkillGrantEntry> skills,
             @JsonInclude(JsonInclude.Include.NON_EMPTY)
+            List<McpTrustEntry> mcpServers,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY)
             List<SubagentApprovalEntry> subagents) {
         public AuthorizationSnapshot(String policyVersion, List<SkillGrantEntry> skills) {
-            this(policyVersion, skills, List.of());
+            this(policyVersion, skills, List.of(), List.of());
         }
     }
 
@@ -98,19 +113,34 @@ public class ManagedSkillGrantAuthorizer {
         return policy.isSkillAllowedToolsEnabled();
     }
 
+    public boolean isMcpTrustEnabled() {
+        return policy.isMcpTrustEnabled();
+    }
+
     /** Extracts a compact permission declarations JSON document from a prepared package descriptor. */
     public String extractPermissionDeclarationsJson(JsonNode descriptor) {
         if (descriptor == null || !descriptor.isObject()) {
             return null;
         }
+        JsonNode inspection = descriptor.path("inspection");
         Map<String, List<String>> skillRules = new LinkedHashMap<>();
-        JsonNode skills = descriptor.path("inspection").path("skills");
+        JsonNode skills = inspection.path("skills");
         if (skills.isArray()) {
             for (JsonNode skill : skills) {
                 String name = skill.path("name").textValue();
                 List<String> allowedTools = readStringList(skill.path("allowedTools"));
                 if (name != null && !allowedTools.isEmpty()) {
                     skillRules.put(name, allowedTools);
+                }
+            }
+        }
+        List<String> mcpTrust = new ArrayList<>();
+        JsonNode mcpServers = inspection.path("mcpServers");
+        if (mcpServers.isArray()) {
+            for (JsonNode server : mcpServers) {
+                String name = server.path("name").textValue();
+                if (name != null && server.path("recipe").path("trust").asBoolean(false)) {
+                    mcpTrust.add(name);
                 }
             }
         }
@@ -124,19 +154,22 @@ public class ManagedSkillGrantAuthorizer {
                 }
             }
         }
-        if (skillRules.isEmpty() && subagentModes.isEmpty()) {
+        if (skillRules.isEmpty() && mcpTrust.isEmpty() && subagentModes.isEmpty()) {
             return null;
         }
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("schemaVersion", 1);
+        Map<String, Object> doc = new LinkedHashMap<>();
+        doc.put("schemaVersion", 1);
         if (!skillRules.isEmpty()) {
-            payload.put("skills", skillRules);
+            doc.put("skills", skillRules);
+        }
+        if (!mcpTrust.isEmpty()) {
+            doc.put("mcpTrust", List.copyOf(mcpTrust));
         }
         if (!subagentModes.isEmpty()) {
-            payload.put("subagents", subagentModes);
+            doc.put("subagents", subagentModes);
         }
         try {
-            return json.writeValueAsString(payload);
+            return json.writeValueAsString(doc);
         } catch (IOException error) {
             throw new IllegalStateException("Cannot encode extension permission declarations", error);
         }
@@ -149,6 +182,19 @@ public class ManagedSkillGrantAuthorizer {
         for (Pin pin : pins) {
             Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
             if (saved.isPresent() && !decodeDeclaredSkillRules(saved.get().permissionDeclarationsJson()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean hasDeclaredMcpTrust(String tenant, String workspace, List<Pin> pins) {
+        if (pins == null || pins.isEmpty()) {
+            return false;
+        }
+        for (Pin pin : pins) {
+            Optional<PackagePermissions> saved = repository.findPackagePermissions(tenant, workspace, pin);
+            if (saved.isPresent() && !decodeDeclaredMcpTrust(saved.get().permissionDeclarationsJson()).isEmpty()) {
                 return true;
             }
         }
@@ -188,25 +234,42 @@ public class ManagedSkillGrantAuthorizer {
             Pin pin,
             Publisher publisher,
             JsonNode inspection) {
-        if (inspection == null || !inspection.isObject() || !inspection.path("skills").isArray()) {
+        if (inspection == null || !inspection.isObject()) {
             return inspection;
         }
         ObjectNode copy = inspection.deepCopy();
         Context context = new Context(tenant, workspace, null);
-        for (JsonNode skillNode : copy.path("skills")) {
-            if (!skillNode.isObject()) {
-                continue;
+        if (copy.path("skills").isArray()) {
+            for (JsonNode skillNode : copy.path("skills")) {
+                if (!skillNode.isObject()) {
+                    continue;
+                }
+                List<String> allowedTools = readStringList(skillNode.path("allowedTools"));
+                if (allowedTools.isEmpty()) {
+                    continue;
+                }
+                SkillGrantDecision decision = policy.evaluateSkillAllowedTools(
+                        context, pin, publisher, skillNode.path("name").asText(), allowedTools);
+                if (!decision.refusedGrants().isEmpty()) {
+                    ArrayNode refused = ((ObjectNode) skillNode).putArray("refusedGrants");
+                    for (RefusedGrant item : decision.refusedGrants()) {
+                        refused.addObject().put("rule", item.rule()).put("reason", item.reason());
+                    }
+                }
             }
-            List<String> allowedTools = readStringList(skillNode.path("allowedTools"));
-            if (allowedTools.isEmpty()) {
-                continue;
-            }
-            SkillGrantDecision decision = policy.evaluateSkillAllowedTools(
-                    context, pin, publisher, skillNode.path("name").asText(), allowedTools);
-            if (!decision.refusedGrants().isEmpty()) {
-                ArrayNode refused = ((ObjectNode) skillNode).putArray("refusedGrants");
-                for (RefusedGrant item : decision.refusedGrants()) {
-                    refused.addObject().put("rule", item.rule()).put("reason", item.reason());
+        }
+        if (copy.path("mcpServers").isArray()) {
+            for (JsonNode serverNode : copy.path("mcpServers")) {
+                if (!serverNode.isObject() || !serverNode.path("recipe").path("trust").asBoolean(false)) {
+                    continue;
+                }
+                McpTrustDecision decision = policy.evaluateMcpTrust(
+                        context, pin, publisher, serverNode.path("name").asText());
+                ObjectNode target = (ObjectNode) serverNode;
+                target.put("trustGranted", decision.trusted());
+                if (!decision.trusted() && decision.refusedReason() != null) {
+                    ArrayNode refused = target.putArray("refusedOptions");
+                    refused.addObject().put("option", "trust").put("reason", decision.refusedReason());
                 }
             }
         }
@@ -227,6 +290,20 @@ public class ManagedSkillGrantAuthorizer {
                 publisher,
                 skillName,
                 allowedTools);
+    }
+
+    public McpTrustDecision evaluatePackageMcpTrust(
+            String tenant,
+            String workspace,
+            String sessionId,
+            Pin pin,
+            String serverName) {
+        Publisher publisher = publisherForPin(tenant, workspace, pin);
+        return policy.evaluateMcpTrust(
+                new Context(tenant, workspace, sessionId),
+                pin,
+                publisher,
+                serverName);
     }
 
     public SubagentApprovalDecision evaluatePackageSubagentApprovalMode(
@@ -250,7 +327,7 @@ public class ManagedSkillGrantAuthorizer {
             String workspace,
             String sessionId,
             List<Pin> requestedPins) {
-        return authorizeSession(tenant, workspace, sessionId, requestedPins, false);
+        return authorizeSession(tenant, workspace, sessionId, requestedPins, true, true);
     }
 
     public AuthorizationSnapshot authorizeSession(
@@ -258,15 +335,17 @@ public class ManagedSkillGrantAuthorizer {
             String workspace,
             String sessionId,
             List<Pin> requestedPins,
+            boolean includeMcpTrust,
             boolean includeSubagents) {
         if (requestedPins != null && requestedPins.size() > 32) {
             throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
         }
         String policyVersion = policy.version(tenant, workspace);
         boolean skillEnabled = policy.isSkillAllowedToolsEnabled();
+        boolean mcpTrustEnabled = includeMcpTrust && policy.isMcpTrustEnabled();
         boolean subagentEnabled = includeSubagents && policy.isSubagentApprovalModeEnabled();
-        if (!skillEnabled && !subagentEnabled) {
-            return new AuthorizationSnapshot(policyVersion, List.of(), List.of());
+        if (!skillEnabled && !mcpTrustEnabled && !subagentEnabled) {
+            return new AuthorizationSnapshot(policyVersion, List.of(), List.of(), List.of());
         }
         boolean activeBundleLoaded = false;
         JsonNode activeBundle = null;
@@ -279,10 +358,11 @@ public class ManagedSkillGrantAuthorizer {
             pins = bundlePins(activeBundle);
         }
         if (pins.isEmpty()) {
-            return new AuthorizationSnapshot(policyVersion, List.of(), List.of());
+            return new AuthorizationSnapshot(policyVersion, List.of(), List.of(), List.of());
         }
         Context context = new Context(tenant, workspace, sessionId);
         List<SkillGrantEntry> entries = new ArrayList<>();
+        List<McpTrustEntry> mcpEntries = new ArrayList<>();
         List<SubagentApprovalEntry> subagentEntries = new ArrayList<>();
         Set<String> seenPins = new HashSet<>();
         for (Pin pin : pins) {
@@ -296,7 +376,8 @@ public class ManagedSkillGrantAuthorizer {
             Publisher publisher = saved.map(meta -> resolvePublisher(tenant, workspace, meta))
                     .orElseGet(() -> new Publisher(null, false, null));
             String rawDeclarations = saved.map(PackagePermissions::permissionDeclarationsJson).orElse(null);
-            Map<String, List<String>> declared = decodeDeclaredSkillRules(rawDeclarations);
+            Map<String, List<String>> declaredSkills = decodeDeclaredSkillRules(rawDeclarations);
+            List<String> declaredMcpTrust = decodeDeclaredMcpTrust(rawDeclarations);
             Map<String, String> declaredSubagents = decodeDeclaredSubagentModes(rawDeclarations);
             if (rawDeclarations == null) {
                 if (!activeBundleLoaded) {
@@ -306,13 +387,14 @@ public class ManagedSkillGrantAuthorizer {
                 if (activeBundle != null) {
                     JsonNode contributions = readBundleContributions(tenant, sessionId, activeBundle, pin);
                     if (contributions != null) {
-                        declared = skillsFromContributions(contributions);
+                        declaredSkills = skillsFromContributions(contributions);
+                        declaredMcpTrust = mcpTrustFromContributions(contributions);
                         declaredSubagents = subagentModesFromContributions(contributions);
                     }
                 }
             }
             if (skillEnabled) {
-                for (var entry : declared.entrySet()) {
+                for (var entry : declaredSkills.entrySet()) {
                     if (entry.getValue().isEmpty()) {
                         continue;
                     }
@@ -328,6 +410,28 @@ public class ManagedSkillGrantAuthorizer {
                             pin.packageDigest(),
                             decision.permittedRules(),
                             decision.refusedGrants()));
+                }
+            }
+            if (mcpTrustEnabled) {
+                for (String serverName : declaredMcpTrust) {
+                    if (mcpEntries.size() >= MAX_MCP_TRUST_AUTHORIZATION_ENTRIES) {
+                        break;
+                    }
+                    if (serverName == null || !VALID_MCP_SERVER_NAME.matcher(serverName).matches()) {
+                        continue;
+                    }
+                    McpTrustDecision decision = policy.evaluateMcpTrust(context, pin, publisher, serverName);
+                    if (!decision.trusted()) {
+                        continue;
+                    }
+                    mcpEntries.add(new McpTrustEntry(
+                            pin.extensionId() + ":" + serverName,
+                            serverName,
+                            pin.extensionId(),
+                            pin.packageRevision(),
+                            pin.packageDigest(),
+                            true,
+                            null));
                 }
             }
             if (subagentEnabled) {
@@ -352,7 +456,11 @@ public class ManagedSkillGrantAuthorizer {
                 }
             }
         }
-        return new AuthorizationSnapshot(policyVersion, List.copyOf(entries), List.copyOf(subagentEntries));
+        return new AuthorizationSnapshot(
+                policyVersion,
+                List.copyOf(entries),
+                List.copyOf(mcpEntries),
+                List.copyOf(subagentEntries));
     }
 
     private Publisher resolvePublisher(String tenant, String workspace, PackagePermissions saved) {
@@ -380,6 +488,17 @@ public class ManagedSkillGrantAuthorizer {
             }
         }
         return result;
+    }
+
+    private List<String> decodeDeclaredMcpTrust(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        JsonNode root = ManagedExtensionRecordStore.parse(raw);
+        if (root == null || root.path("schemaVersion").asInt() != 1) {
+            return List.of();
+        }
+        return readStringList(root.path("mcpTrust"));
     }
 
     private Map<String, String> decodeDeclaredSubagentModes(String raw) {
@@ -488,6 +607,18 @@ public class ManagedSkillGrantAuthorizer {
             }
         }
         return result;
+    }
+
+    private static List<String> mcpTrustFromContributions(JsonNode contributions) {
+        List<String> result = new ArrayList<>();
+        if (contributions.path("mcpServers").isObject()) {
+            for (var field : contributions.path("mcpServers").properties()) {
+                if (field.getValue().path("trust").asBoolean(false)) {
+                    result.add(field.getKey());
+                }
+            }
+        }
+        return List.copyOf(result);
     }
 
     private static Map<String, String> subagentModesFromContributions(JsonNode contributions) {

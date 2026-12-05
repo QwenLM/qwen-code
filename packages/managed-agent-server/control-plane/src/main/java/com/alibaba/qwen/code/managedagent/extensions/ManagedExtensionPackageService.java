@@ -98,6 +98,13 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     }
 
     @Override
+    public boolean requiresMcpTrustCapability(String tenant, String workspace, List<Pin> pins) {
+        return skillGrantAuthorizer != null
+                && skillGrantAuthorizer.isMcpTrustEnabled()
+                && skillGrantAuthorizer.hasDeclaredMcpTrust(tenant, workspace, pins);
+    }
+
+    @Override
     public boolean requiresSubagentApprovalModeCapability(String tenant, String workspace, List<Pin> pins) {
         return skillGrantAuthorizer != null
                 && skillGrantAuthorizer.hasDeclaredSubagentApprovalMode(tenant, workspace, pins);

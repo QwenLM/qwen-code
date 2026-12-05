@@ -151,6 +151,11 @@ public class ManagedExtensionManagementService {
                         tenant, session.workspace().getWorkspaceId(), pins)) {
             throw unsupported();
         }
+        if (!harness.supportsMcpTrust()
+                && packages.requiresMcpTrustCapability(
+                        tenant, session.workspace().getWorkspaceId(), pins)) {
+            throw unsupported();
+        }
         if (!harness.supportsSubagentApprovalMode()
                 && packages.requiresSubagentApprovalModeCapability(
                         tenant, session.workspace().getWorkspaceId(), pins)) {

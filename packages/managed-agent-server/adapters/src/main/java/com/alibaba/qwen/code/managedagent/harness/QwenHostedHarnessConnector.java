@@ -964,6 +964,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsMcpTrust() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
     public boolean supportsSubagentApprovalMode() {
         return sessionStore.isEnabled() && feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
     }

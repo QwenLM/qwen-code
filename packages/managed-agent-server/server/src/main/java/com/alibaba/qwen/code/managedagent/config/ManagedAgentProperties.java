@@ -912,6 +912,10 @@ public class ManagedAgentProperties
         private List<String> skillGrantAllowedSources = List.of();
         private List<String> skillGrantAllowedRules = List.of();
         private List<String> skillGrantDeniedRules = List.of();
+        private boolean mcpTrustEnabled;
+        private List<String> mcpTrustAllowedActors = List.of();
+        private List<String> mcpTrustAllowedSources = List.of();
+        private List<String> mcpTrustAllowedServers = List.of();
         private boolean subagentApprovalModeEnabled;
         private List<String> subagentApprovalModeAllowedActors = List.of();
         private List<String> subagentApprovalModeAllowedSources = List.of();
@@ -926,6 +930,12 @@ public class ManagedAgentProperties
         public void setSkillGrantAllowedRules(List<String> value) { skillGrantAllowedRules = List.copyOf(value); }
 
         public void setSkillGrantDeniedRules(List<String> value) { skillGrantDeniedRules = List.copyOf(value); }
+
+        public void setMcpTrustAllowedActors(List<String> value) { mcpTrustAllowedActors = List.copyOf(value); }
+
+        public void setMcpTrustAllowedSources(List<String> value) { mcpTrustAllowedSources = List.copyOf(value); }
+
+        public void setMcpTrustAllowedServers(List<String> value) { mcpTrustAllowedServers = List.copyOf(value); }
 
         public void setSubagentApprovalModeAllowedActors(List<String> value) {
             subagentApprovalModeAllowedActors = List.copyOf(value);

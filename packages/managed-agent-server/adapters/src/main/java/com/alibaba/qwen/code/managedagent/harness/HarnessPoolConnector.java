@@ -867,6 +867,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsMcpTrust() {
+        return feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
     public boolean supportsSubagentApprovalMode() {
         return feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
     }
