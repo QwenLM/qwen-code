@@ -16,15 +16,19 @@ import {
   useBackgroundTaskViewState,
 } from './BackgroundTaskViewContext.js';
 
-const workflowEntry = (pendingApprovalIds: string[] = []): WorkflowTask =>
+const workflowEntry = (
+  pendingApprovalIds: string[] = [],
+  runId = 'wf-1',
+  startTime = 100,
+): WorkflowTask =>
   ({
-    id: 'wf-1',
+    id: runId,
     kind: 'workflow',
-    runId: 'wf-1',
+    runId,
     description: 'demo',
     meta: null,
     status: 'running',
-    startTime: 100,
+    startTime,
     pendingApprovals: pendingApprovalIds.map((approvalId) => ({
       approvalId,
       subagentId: 'sub-1',
@@ -52,10 +56,13 @@ const agentTask = () =>
   }) as unknown as Record<string, unknown>;
 
 function makeConfig(workflows: () => WorkflowTask[]) {
+  let statusChangeCb: (() => void) | undefined;
   let approvalRequestCb: (() => void) | undefined;
   let approvalChangeCb: (() => void) | undefined;
   const workflowReg = {
-    setStatusChangeCallback: vi.fn(),
+    setStatusChangeCallback: vi.fn((next: (() => void) | undefined) => {
+      statusChangeCb = next;
+    }),
     setApprovalChangeCallback: vi.fn((next: (() => void) | undefined) => {
       approvalChangeCb = next;
     }),
@@ -86,6 +93,7 @@ function makeConfig(workflows: () => WorkflowTask[]) {
   } as unknown as Config;
   return {
     config,
+    fireStatusChange: () => statusChangeCb?.(),
     fireApprovalRequest: () => approvalRequestCb?.(),
     fireApprovalChange: () => approvalChangeCb?.(),
   };
@@ -210,51 +218,49 @@ describe('BackgroundTaskViewProvider approval surfacing', () => {
     expect(result.current.state.selectedIndex).toBe(2);
   });
 
-  it('latches only the displayable queue head, not approvals parked behind it', () => {
-    // The detail view renders pendingApprovals[0] only. Latching a later
-    // approval marks it surfaced without ever displaying it: once the
-    // head drains unanswered, the "already surfaced" tail never
-    // auto-prompts — the exact hang this surfacing exists to remove.
-    let workflows: WorkflowTask[] = [workflowEntry(['wfap-a'])];
-    const { config, fireApprovalRequest, fireApprovalChange } = makeConfig(
-      () => workflows,
-    );
-    const wrapper = ({ children }: { children: React.ReactNode }) => (
-      <BackgroundTaskViewProvider config={config}>
-        {children}
-      </BackgroundTaskViewProvider>
-    );
-    const { result } = renderHook(
-      () => ({
-        state: useBackgroundTaskViewState(),
-        actions: useBackgroundTaskViewActions(),
-      }),
-      { wrapper },
-    );
+  it.each(['before', 'after'] as const)(
+    'surfaces the successor queued %s list dismissal when it becomes head',
+    (timing) => {
+      // The detail view renders only the head. Latching or dismissing a
+      // later approval would suppress its prompt once the head drains.
+      const queue = workflowEntry(['wfap-a', 'wfap-b']);
+      let workflows = [timing === 'before' ? queue : workflowEntry(['wfap-a'])];
+      const { config, fireApprovalRequest, fireApprovalChange } = makeConfig(
+        () => workflows,
+      );
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <BackgroundTaskViewProvider config={config}>
+          {children}
+        </BackgroundTaskViewProvider>
+      );
+      const { result } = renderHook(
+        () => ({
+          state: useBackgroundTaskViewState(),
+          actions: useBackgroundTaskViewActions(),
+        }),
+        { wrapper },
+      );
 
-    // a parks → auto-open; the user backs out without answering.
-    expect(result.current.state.dialogMode).toBe('list');
-    act(() => result.current.actions.acknowledgeAutoOpen());
-    act(() => result.current.actions.closeDialog());
-    expect(result.current.state.dialogMode).toBe('closed');
+      expect(result.current.state.dialogMode).toBe('list');
+      act(() => result.current.actions.acknowledgeAutoOpen());
+      act(() => result.current.actions.closeDialog());
+      expect(result.current.state.dialogMode).toBe('closed');
 
-    // b parks behind the still-parked head a: nothing new is displayable,
-    // so the dialog must stay closed and b must not be latched.
-    act(() => {
-      workflows = [workflowEntry(['wfap-a', 'wfap-b'])];
-      fireApprovalRequest();
-    });
-    expect(result.current.state.dialogMode).toBe('closed');
+      act(() => {
+        workflows = [queue];
+        fireApprovalRequest();
+      });
+      expect(result.current.state.dialogMode).toBe('closed');
 
-    // a leaves the queue unanswered; b becomes the displayable head and
-    // must get its own auto-prompt.
-    act(() => {
-      workflows = [workflowEntry(['wfap-b'])];
-      fireApprovalChange();
-    });
-    expect(result.current.state.dialogMode).toBe('list');
-    expect(result.current.state.selectedIndex).toBe(1);
-  });
+      act(() => {
+        workflows = [workflowEntry(['wfap-b'])];
+        fireApprovalChange();
+      });
+      expect(result.current.state.dialogMode).toBe('list');
+      expect(result.current.state.selectedIndex).toBe(1);
+      expect(result.current.state.autoOpened).toBe(true);
+    },
+  );
 
   it.each(['insert newer run', 'complete newer run'])(
     'keeps the surfaced workflow selected when registry updates %s',
@@ -505,7 +511,75 @@ describe('BackgroundTaskViewProvider approval surfacing', () => {
     expect(result.current.state.dialogMode).toBe('closed');
   });
 
-  it('leaves an open detail view alone when a new approval parks', () => {
+  it.each(['starts', 'finishes', 'is removed', 'reorders', 'drains'] as const)(
+    'keeps dismissed heads suppressed when another task %s',
+    (change) => {
+      const first = workflowEntry(['wfap-a'], 'wf-a', 300);
+      const second = workflowEntry(['wfap-b'], 'wf-b', 100);
+      const unrelated = workflowEntry([], 'wf-unrelated', 400);
+      let workflows =
+        change === 'finishes' || change === 'is removed'
+          ? [first, second, unrelated]
+          : [first, second];
+      const { config, fireStatusChange, fireApprovalRequest } = makeConfig(
+        () => workflows,
+      );
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <BackgroundTaskViewProvider config={config}>
+          {children}
+        </BackgroundTaskViewProvider>
+      );
+      const { result } = renderHook(
+        () => ({
+          state: useBackgroundTaskViewState(),
+          actions: useBackgroundTaskViewActions(),
+        }),
+        { wrapper },
+      );
+
+      expect(result.current.state.dialogMode).toBe('list');
+      act(() => result.current.actions.acknowledgeAutoOpen());
+      act(() => result.current.actions.closeDialog());
+      expect(result.current.state.dialogMode).toBe('closed');
+
+      act(() => {
+        switch (change) {
+          case 'starts':
+            workflows = [first, second, unrelated];
+            break;
+          case 'finishes':
+            workflows = [first, second, { ...unrelated, status: 'completed' }];
+            break;
+          case 'is removed':
+            workflows = [first, second];
+            break;
+          case 'reorders':
+            workflows = [{ ...first, startTime: 50 }, second];
+            break;
+          case 'drains':
+            workflows = [workflowEntry([], 'wf-a', 300), second];
+            break;
+          default:
+            throw new Error('Unexpected task change');
+        }
+        fireStatusChange();
+      });
+      expect(result.current.state.dialogMode).toBe('closed');
+      expect(result.current.state.autoOpened).toBe(false);
+
+      act(() => {
+        workflows = [...workflows, workflowEntry(['wfap-new'], 'wf-new', 10)];
+        fireApprovalRequest();
+      });
+      expect(result.current.state.dialogMode).toBe('list');
+      expect(result.current.state.autoOpened).toBe(true);
+      expect(
+        result.current.state.entries[result.current.state.selectedIndex],
+      ).toMatchObject({ kind: 'workflow', runId: 'wf-new' });
+    },
+  );
+
+  it('surfaces a new approval after closing the detail view', () => {
     // R2-3: pin the `dialogMode !== 'closed'` guard. Without it, any
     // registry refresh while the user is reading the dialog yanks them
     // back to the list and moves the selection out from under their next
@@ -539,6 +613,14 @@ describe('BackgroundTaskViewProvider approval surfacing', () => {
     });
     expect(result.current.state.dialogMode).toBe('detail');
     expect(result.current.state.selectedIndex).toBe(0);
+
+    act(() => result.current.actions.closeDialog());
+
+    expect(result.current.state.dialogMode).toBe('list');
+    expect(result.current.state.autoOpened).toBe(true);
+    expect(
+      result.current.state.entries[result.current.state.selectedIndex],
+    ).toMatchObject({ kind: 'workflow', runId: 'wf-1' });
   });
 
   it('exposes the state and actions contexts to consumers', () => {
