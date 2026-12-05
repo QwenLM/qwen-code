@@ -10,15 +10,17 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -87,8 +89,8 @@ final class AgentLifecycleOperations {
                                 ? result.getInt("lifecycle_protocol_version") : 0,
                         // NULL on a pre-V56 operation: those operations settle
                         // against the creator-keyed facts alone.
-                        AgentStoreRows.hasColumn(result, "actor_key")
-                                ? result.getBytes("actor_key") : null,
+                        AgentStoreRows.hasColumn(result, "actor_id")
+                                ? actorBytes(result.getString("actor_id")) : null,
                         AgentStoreRows.additiveString(result, "task_id"));
         this.operationTargetMapper = (result, row) -> new OperationTarget(
                         result.getString("tenant_id"),
@@ -99,6 +101,12 @@ final class AgentLifecycleOperations {
     final RowMapper<OperationRecord> operationMapper;
 
     final RowMapper<OperationTarget> operationTargetMapper;
+
+    // The raw actor column reads back as the actor key bytes the Workspace
+    // access table still indexes.
+    private static byte[] actorBytes(String actor) {
+        return actor == null ? null : actor.getBytes(StandardCharsets.UTF_8);
+    }
 
     OperationAdmission beginOperation(String tenantId,
             String sessionId, OperationKind kind, String actorDigest,
@@ -138,7 +146,7 @@ final class AgentLifecycleOperations {
         String namespace = "UNARCHIVE_WORKSPACE_SESSION";
         // Replay first, like every other mutation path: a recorded success
         // must not 404 after a later delete.
-        Optional<CommandRecord> existing = sessionCommands.findCommand(tenantId, namespace, scopedKey, true);
+        Optional<CommandRecord> existing = sessionCommands.findCommand(tenantId, namespace, scopedKey, false);
         if (existing.isPresent()) {
             if (!existing.get().requestDigest().equals(requestDigest) || !existing.get().sessionId().equals(sessionId)) {
                 throw new ManagedAgentException(409, "idempotency_conflict",
@@ -157,7 +165,7 @@ final class AgentLifecycleOperations {
                         || !List.of("CLOSED", "ARCHIVED").contains(session.status()))) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
-        WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, session.workspace().getStorageId());
+        WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         AgentSessionPolicies.requireSessionStatus(session.status(), "ARCHIVED");
         sessionPolicies.requireNoOpenOperation(tenantId, sessionId);
         if (!sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId)) {
@@ -202,7 +210,7 @@ final class AgentLifecycleOperations {
             String tenantId, String sessionId, String operationId) {
         return jdbc
                 .query(
-                        "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE scope_key = ? AND operation_kind IN "
+                        "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
                                 + TURN_COMMAND_KINDS
                                 + " AND operation_id = ?",
                         (result, row) -> {
@@ -213,7 +221,7 @@ final class AgentLifecycleOperations {
                             }
                             return operationMapper.mapRow(result, row);
                         },
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
                         operationId)
                 .stream()
                 .findFirst();
@@ -222,8 +230,8 @@ final class AgentLifecycleOperations {
     Optional<OperationRecord> replayOperation(String tenantId, String sessionId, OperationKind kind, String actorDigest, String idempotencyKey) {
         return jdbc
                 .query(
-                        "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE scope_key = ? AND operation_kind = ? AND"
-                            + " target_key = ? AND actor_digest = ? AND idempotency_digest = ?",
+                        "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind = ? AND"
+                            + " target_id = ? AND actor_digest = ? AND idempotency_digest = ?",
                         (result, row) -> {
                             if (!tenantId.equals(result.getString("tenant_id"))
                                     || !sessionId.equals(result.getString("session_id"))
@@ -234,12 +242,41 @@ final class AgentLifecycleOperations {
                             }
                             return operationMapper.mapRow(result, row);
                         },
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
                         kind.name(),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         actorDigest,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
+                        ManagedSchemaKeys.key(
                                 idempotencyKey))
+                .stream()
+                .findFirst();
+    }
+
+    record LockedOperation(OperationRecord operation, boolean leaseLive) {
+    }
+
+    Optional<LockedOperation> findLockedSessionOperation(String tenantId, String sessionId, String operationId) {
+        return jdbc
+                .query(
+                        "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                                + ", CASE WHEN claim_until > " + ManagedSchemaTime.SQL_NOW
+                                + " THEN 1 ELSE 0 END AS lease_live"
+                                + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                                + " AND operation_kind IN " + AgentStoreRows.SESSION_OPERATION_KINDS
+                                + " AND target_id = ? AND operation_id = ? FOR UPDATE",
+                        (result, row) -> {
+                            if (!tenantId.equals(result.getString("tenant_id"))
+                                    || !sessionId.equals(result.getString("session_id"))) {
+                                throw new IllegalStateException(
+                                        "Session operation identity does not match its index key");
+                            }
+                            return new LockedOperation(
+                                    operationMapper.mapRow(result, row),
+                                    result.getInt("lease_live") == 1);
+                        },
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        operationId)
                 .stream()
                 .findFirst();
     }
@@ -247,9 +284,9 @@ final class AgentLifecycleOperations {
     Optional<OperationRecord> findSessionOperation(String tenantId, String sessionId, String operationId, boolean lock) {
         return jdbc
                 .query(
-                        "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE scope_key = ? AND operation_kind IN "
+                        "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
                                 + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_key = ? AND operation_id = ?"
+                                + " AND target_id = ? AND operation_id = ?"
                                 + (lock ? " FOR UPDATE" : ""),
                         (result, row) -> {
                             if (!tenantId.equals(result.getString("tenant_id"))
@@ -259,8 +296,8 @@ final class AgentLifecycleOperations {
                             }
                             return operationMapper.mapRow(result, row);
                         },
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         operationId)
                 .stream()
                 .findFirst();
@@ -271,11 +308,11 @@ final class AgentLifecycleOperations {
             String digest, boolean supported) {
         WorkspaceMigrationAdmission.lockTenant(jdbc, tenantId);
         storeRows.requireSessionForUpdate(tenantId, parentSessionId);
-        byte[] creator =
+        String creator =
                 jdbc.queryForObject(
                         "SELECT creator_actor_key FROM ma_session WHERE tenant_id = ? AND"
                             + " session_id = ?",
-                        byte[].class,
+                        String.class,
                         tenantId,
                         parentSessionId);
         var lineage =
@@ -288,9 +325,9 @@ final class AgentLifecycleOperations {
         if (lineage.size() != 1
                 || !parentSessionId.equals(lineage.getFirst().get("parent_session_id"))
                 || !childRunId.equals(lineage.getFirst().get("parent_child_run_id"))
-                || !(lineage.getFirst().get("creator_actor_key") instanceof byte[] actor)
-                || actor.length == 0
-                || !java.util.Arrays.equals(actor, creator)) {
+                || !(lineage.getFirst().get("creator_actor_key") instanceof String actor)
+                || actor.isEmpty()
+                || !actor.equals(creator)) {
             throw new ManagedAgentException(
                     404,
                     "session_not_found",
@@ -380,7 +417,7 @@ final class AgentLifecycleOperations {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         if (session.workspace() != null) {
-            WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, session.workspace().getStorageId());
+            WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         }
         if (kind == OperationKind.DELETE && List.of("CLOSED", "ARCHIVED").contains(session.status())) {
             protocolVersion = 0;
@@ -431,18 +468,18 @@ final class AgentLifecycleOperations {
         // Java is the only authority an archive needs, so it completes here.
         boolean archive = kind == OperationKind.ARCHIVE;
         jdbc.update(
-                "INSERT INTO ma_operation (operation_key, scope_key,"
-                    + " target_kind, target_key, target_id, phase, request_json,"
+                "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id,"
+                    + " target_kind, target_id, phase, request_json,"
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, receipt_id, available_at,"
                     + " gmt_create, gmt_modified, completed_at, lifecycle_protocol_version) VALUES"
-                    + " (?, ?, 'SESSION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'JAVA_DURABLE',"
+                    + " (?, 'SESSION', ?, 'SESSION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'JAVA_DURABLE',"
                     + " ?, ?, ?, ?, ?, ?, ?, ?)",
-                AgentStoreRows.sessionOperationKey(tenantId, sessionId, kind, operationId),
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                AgentStoreRows.sessionOperationTarget(sessionId),
-                sessionId,
+                ManagedSchemaKeys.identity(
+                        AgentStoreRows.sessionOperationKey(tenantId, sessionId, kind, operationId)),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                 archive ? "COMPLETED" : "PENDING",
                 storeRows.writeJson(
                         Map.of(
@@ -456,7 +493,7 @@ final class AgentLifecycleOperations {
                                 sessionStatusBefore,
                                 "protocolVersion",
                                 protocolVersion)),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
+                ManagedSchemaKeys.key(
                         idempotencyKey),
                 tenantId,
                 sessionId,
@@ -513,7 +550,7 @@ final class AgentLifecycleOperations {
                         carriedEffects, tenantId, sessionId, operationId);
             }
         } else if (WorkspaceToolProfiles.lifecycleProtocol(protocolVersion)) {
-            jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+            jdbc.execute((ConnectionCallback<Void>) connection -> {
                 RuntimeAdmissionFences.beginHarnessLifecycle(connection, tenantId, sessionId, operationId);
                 return null;
             });
@@ -587,9 +624,9 @@ final class AgentLifecycleOperations {
         long now = storeRows.lifecycleDatabaseTime();
         int updated =
                 jdbc.update(
-                        "UPDATE ma_operation SET phase = 'RUNNING', state = 'RUNNING', delivery_state = 'LEASED', claim_owner = ?, claim_until = (" + ManagedSchemaTime.SQL_NOW + " + ?), claim_generation = claim_generation + 1, gmt_modified = ? WHERE scope_key = ? AND operation_kind IN "
+                        "UPDATE ma_operation SET phase = 'RUNNING', state = 'RUNNING', delivery_state = 'LEASED', claim_owner = ?, claim_until = (" + ManagedSchemaTime.SQL_NOW + " + ?), claim_generation = claim_generation + 1, gmt_modified = ? WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
                                 + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND"
+                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
                                 + " operation_id = ? AND (state IN ('PENDING', 'RUNNING')"
                                 + " OR state = 'RECOVERY_BLOCKED' AND operation_kind IN "
                                 + LIFECYCLE_WAIT_KINDS
@@ -599,8 +636,8 @@ final class AgentLifecycleOperations {
                         owner,
                         leaseDuration.toMillis(),
                         now,
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -628,21 +665,10 @@ final class AgentLifecycleOperations {
         if (WorkspaceToolProfiles.lifecycleProtocol(target.lifecycleProtocolVersion()) && target.kind() == OperationKind.DELETE) {
             ToolPublicationRetentionStore.lockDeletion(jdbc, tenantId, sessionId);
         }
-        OperationRecord operation = findSessionOperation(tenantId, sessionId, operationId, true)
+        LockedOperation locked = findLockedSessionOperation(tenantId, sessionId, operationId)
                 .orElseThrow(() -> new IllegalStateException("Session operation is unavailable"));
-        Boolean leaseLive =
-                jdbc.queryForObject(
-                        "SELECT claim_until > " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE scope_key = ? AND operation_kind IN "
-                                + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND"
-                                + " operation_id = ? FOR UPDATE",
-                        Boolean.class,
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
-                        tenantId,
-                        sessionId,
-                        operationId);
-        if (!Boolean.TRUE.equals(leaseLive)
+        OperationRecord operation = locked.operation();
+        if (!locked.leaseLive()
                 || !"RUNNING".equals(operation.state())
                 || !"LEASED".equals(operation.deliveryState())
                 || !owner.equals(operation.leaseOwner())
@@ -689,16 +715,16 @@ final class AgentLifecycleOperations {
                 "UPDATE ma_operation SET failure_code = NULL, phase = 'COMPLETED', state ="
                     + " 'COMPLETED', admission_stage = ?, delivery_state = 'CONFIRMED', receipt_id"
                     + " = ?, claim_owner = NULL, claim_until = NULL, gmt_modified = ?, completed_at ="
-                    + " ? WHERE scope_key = ? AND operation_kind IN "
+                    + " ? WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
                         + AgentStoreRows.SESSION_OPERATION_KINDS
-                        + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND"
+                        + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
                         + " operation_id = ?",
                 harnessConfirmed ? "HARNESS_CONFIRMED" : "JAVA_DURABLE",
                 AgentStoreRows.publicId("rcpt"),
                 now,
                 now,
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                AgentStoreRows.sessionOperationTarget(sessionId),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                 tenantId,
                 sessionId,
                 operationId);
@@ -728,17 +754,17 @@ final class AgentLifecycleOperations {
                         + " delivery_state = 'CONFIRMED', failure_code = ?,"
                         + " receipt_id = ?, claim_owner = NULL,"
                         + " claim_until = NULL, gmt_modified = ?,"
-                        + " completed_at = ? WHERE scope_key = ? AND"
+                        + " completed_at = ? WHERE scope_kind = 'SESSION' AND scope_id = ? AND"
                         + " operation_kind IN "
                         + AgentStoreRows.SESSION_OPERATION_KINDS
-                        + " AND target_key = ? AND tenant_id = ? AND"
+                        + " AND target_id = ? AND tenant_id = ? AND"
                         + " session_id = ? AND operation_id = ? AND"
                         + " state = 'RUNNING' AND delivery_state = 'LEASED'"
                         + " AND claim_owner = ? AND claim_generation = ?"
                         + " AND claim_until > " + ManagedSchemaTime.SQL_NOW,
                 failureCode, AgentStoreRows.publicId("rcpt"), now, now,
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                AgentStoreRows.sessionOperationTarget(sessionId), tenantId, sessionId,
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), tenantId, sessionId,
                 operationId, owner, claimGeneration);
         if (updated == 1) {
             // The terminal write also releases the lifecycle claim mirror a
@@ -768,13 +794,13 @@ final class AgentLifecycleOperations {
         long now = storeRows.lifecycleDatabaseTime();
         int updated =
                 jdbc.update(
-                        "UPDATE ma_operation SET claim_until = (" + ManagedSchemaTime.SQL_NOW + " + ?), gmt_modified = ? WHERE scope_key = ? AND operation_kind IN "
+                        "UPDATE ma_operation SET claim_until = (" + ManagedSchemaTime.SQL_NOW + " + ?), gmt_modified = ? WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
                                 + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
+                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
                         duration.toMillis(),
                         now,
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -789,12 +815,12 @@ final class AgentLifecycleOperations {
     void syncLifecycleClaim(String tenantId, String sessionId, String operationId) {
         var rows =
                 jdbc.queryForList(
-                        "SELECT lifecycle_protocol_version, claim_generation, FLOOR(claim_until) AS claim_lease_until FROM ma_operation WHERE scope_key = ? AND operation_kind IN "
+                        "SELECT lifecycle_protocol_version, claim_generation, FLOOR(claim_until) AS claim_lease_until FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
                                 + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND"
+                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
                                 + " operation_id = ?",
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId);
@@ -830,15 +856,15 @@ final class AgentLifecycleOperations {
                             + (budgetExempt
                                     ? " budget_exempt_attempt = budget_exempt_attempt + 1,"
                                     : "")
-                            + " attempt_count = attempt_count + 1 WHERE scope_key ="
+                            + " attempt_count = attempt_count + 1 WHERE scope_kind = 'SESSION' AND scope_id ="
                             + " ? AND operation_kind IN "
                                 + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
+                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
                         failureCode,
                         Math.addExact(now, Math.max(0, availableAt - clock.millis())),
                         now,
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -873,13 +899,13 @@ final class AgentLifecycleOperations {
                                     ? " budget_exempt_attempt = budget_exempt_attempt + 1,"
                                     : "")
                             + " attempt_count = attempt_count + 1, available_at"
-                            + " = ?, gmt_modified = ? WHERE scope_key = ? AND operation_kind IN "
+                            + " = ?, gmt_modified = ? WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
                                 + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
+                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
                         availableAt,
                         now,
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                        AgentStoreRows.sessionOperationTarget(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -911,16 +937,16 @@ final class AgentLifecycleOperations {
         // R14-3).
         jdbc.update(
                 "UPDATE ma_operation SET budget_exempt_attempt ="
-                    + " budget_exempt_attempt + 1, gmt_modified = ? WHERE scope_key = ? AND"
+                    + " budget_exempt_attempt + 1, gmt_modified = ? WHERE scope_kind = 'SESSION' AND scope_id = ? AND"
                     + " operation_kind IN "
                         + AgentStoreRows.SESSION_OPERATION_KINDS
-                        + " AND target_key = ? AND tenant_id = ? AND session_id = ? AND"
+                        + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
                         + " operation_id = ? AND state = 'RUNNING' AND delivery_state ="
                         + " 'LEASED' AND claim_owner = ? AND claim_generation = ? AND"
                         + " claim_until > " + ManagedSchemaTime.SQL_NOW,
                 now,
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                AgentStoreRows.sessionOperationTarget(sessionId),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                 tenantId,
                 sessionId,
                 operationId,

@@ -14,7 +14,7 @@ import {
   LocalFilesPanel,
   getLocalFilesDotClass,
   getLocalFilesTooltip,
-} from './LocalFilesControl';
+} from './LocalFilesPanel';
 import { requestToast } from './ToastHost';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
@@ -79,7 +79,7 @@ export function ManagedLocalFilesControl({
             <span
               aria-hidden="true"
               className={cn(
-                'absolute right-1 bottom-1 h-1.5 w-1.5 rounded-full',
+                'absolute end-1 bottom-1 h-1.5 w-1.5 rounded-full',
                 dotClass,
               )}
             />
