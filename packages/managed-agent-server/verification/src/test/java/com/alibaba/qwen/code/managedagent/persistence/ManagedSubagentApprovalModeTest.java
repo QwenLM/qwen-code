@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
@@ -15,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageServ
 import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository.PackagePermissions;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -33,9 +35,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -92,7 +96,7 @@ class ManagedSubagentApprovalModeTest {
     }
 
     @Test
-    void policyFailsClosedAndComputesMonotonicEffectiveModesAndStartupValidation() {
+    void policyFailsClosedAndComputesMonotonicEffectiveModesAndStartupValidation() throws Exception {
         var props = new ManagedAgentProperties();
         var policy = new DefaultManagedExtensionPermissionPolicy(props, new SdkHarnessRules());
         var ctx = new Context("tenant", "workspace", "parent");
@@ -140,8 +144,55 @@ class ManagedSubagentApprovalModeTest {
         when(repo.findPackagePermissions("tenant", "workspace", pin))
                 .thenReturn(Optional.of(new PackagePermissions("operator", null, declarationsJson)));
         assertThat(authorizer.hasDeclaredSubagentApprovalMode("tenant", "workspace", List.of(pin))).isTrue();
-        var authSnapshot = authorizer.authorizeSession("tenant", "workspace", "parent", List.of(pin));
+        var authSnapshot = authorizer.authorizeSession("tenant", "workspace", "parent", List.of(pin), false, true);
         assertThat(authSnapshot.subagents()).singleElement().satisfies(entry -> {
+            assertThat(entry.agentName()).isEqualTo("sql:reviewer");
+            assertThat(entry.maxApprovalMode()).isEqualTo("auto-edit");
+        });
+
+        // Mixed-fleet compatibility: a pre-PR Harness query omitting includeSubagents receives Skill grants
+        // with no subagents key even when subagent-approval-mode-enabled=true, while includeSubagents=true receives both.
+        props.getExtensions().setSkillAllowedToolsEnabled(true);
+        props.getExtensions().setSkillGrantAllowedActors(List.of("operator"));
+        props.getExtensions().setSkillGrantAllowedRules(List.of("Read"));
+        String combinedDeclarations = "{\"schemaVersion\":1,\"skills\":{\"ops:diag\":[\"Read\"]},"
+                + "\"subagents\":{\"sql:reviewer\":\"auto-edit\"}}";
+        when(repo.findPackagePermissions("tenant", "workspace", pin))
+                .thenReturn(Optional.of(new PackagePermissions("operator", null, combinedDeclarations)));
+        var jdbcStore = mock(JdbcManagedSessionStore.class);
+        var controller = new ManagedSessionStoreController(jdbcStore, null, null, null);
+        ReflectionTestUtils.setField(controller, "skillGrantAuthorizer", authorizer);
+        var tenant = new TenantContext("tenant", "operator");
+
+        var legacyQuery = JSON.readValue(
+                JSON.writeValueAsString(Map.of(
+                        "workspaceId", "workspace",
+                        "writerId", "writer-1",
+                        "writerGeneration", 1,
+                        "pins", List.of(pin))),
+                ManagedSessionStoreController.SkillGrantsQuery.class);
+        assertThat(legacyQuery.includeSubagents()).isNull();
+        var legacyResponse = (ManagedSkillGrantAuthorizer.AuthorizationSnapshot)
+                controller.skillGrants(tenant, "parent", "writer-token", legacyQuery);
+        assertThat(legacyResponse.skills()).singleElement()
+                .satisfies(skill -> assertThat(skill.permittedRules()).containsExactly("Read"));
+        assertThat(legacyResponse.subagents()).isEmpty();
+        assertThat(JSON.writeValueAsString(legacyResponse)).doesNotContain("subagents");
+
+        var capableQuery = JSON.readValue(
+                JSON.writeValueAsString(Map.of(
+                        "workspaceId", "workspace",
+                        "writerId", "writer-1",
+                        "writerGeneration", 1,
+                        "pins", List.of(pin),
+                        "includeSubagents", true)),
+                ManagedSessionStoreController.SkillGrantsQuery.class);
+        assertThat(capableQuery.includeSubagents()).isTrue();
+        var capableResponse = (ManagedSkillGrantAuthorizer.AuthorizationSnapshot)
+                controller.skillGrants(tenant, "parent", "writer-token", capableQuery);
+        assertThat(capableResponse.skills()).singleElement()
+                .satisfies(skill -> assertThat(skill.permittedRules()).containsExactly("Read"));
+        assertThat(capableResponse.subagents()).singleElement().satisfies(entry -> {
             assertThat(entry.agentName()).isEqualTo("sql:reviewer");
             assertThat(entry.maxApprovalMode()).isEqualTo("auto-edit");
         });
@@ -226,12 +277,15 @@ class ManagedSubagentApprovalModeTest {
                 + " 1, ?, 0, 0, 1)",
                 configRef.get("resourceId").asText());
 
-        // 1. Subagent declaring approvalMode: default under yolo parent narrows to default even without policy.
+        // 1. Subagent declaring approvalMode: default under yolo parent narrows to default without policy lookup.
+        var unusedPackages = mock(ManagedExtensionPackageService.class);
         ManagedExtensionAgentLaunch.require(jdbc, records, parent,
-                launch("default", "sql:default-reviewer", pin, bundleRef, contribRef), null);
+                launch("default", "sql:default-reviewer", pin, bundleRef, contribRef), unusedPackages);
+        verify(unusedPackages, never()).resolveSubagentMaxApprovalMode(
+                anyString(), anyString(), anyString(), any(), anyString(), anyString());
         // Tampered launch claiming yolo for a default-declared subagent is rejected.
         assertThatThrownBy(() -> ManagedExtensionAgentLaunch.require(jdbc, records, parent,
-                launch("yolo", "sql:default-reviewer", pin, bundleRef, contribRef), null))
+                launch("yolo", "sql:default-reviewer", pin, bundleRef, contribRef), unusedPackages))
                 .isInstanceOf(ManagedAgentException.class);
 
         // 2. Subagent declaring auto-edit under yolo parent is capped to default when policy denies elevation,

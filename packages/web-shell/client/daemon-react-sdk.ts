@@ -339,6 +339,8 @@ export type {
   DaemonGoalList,
   /** One `/autofix-pr` watch of a workspace's clone, as `status` lists it. */
   DaemonAutofixPrWatch,
+  /** Per-workspace outcome returned by `listAutofixPrWatchesBatch`. */
+  DaemonAutofixPrWatchBatchEntry,
   /** The `GET /autofix-pr/watches` payload. */
   DaemonAutofixPrWatchList,
   /** A durable scheduled task (cron) as returned by the daemon. */

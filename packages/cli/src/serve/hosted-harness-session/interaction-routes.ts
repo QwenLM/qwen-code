@@ -233,9 +233,18 @@ export function childAgentsOf(session: HostedSession) {
         if (
           extensionAgent &&
           extensionApprovalMode &&
-          !session.skillGrantAuthorization
+          !session.skillGrantAuthorization &&
+          resolveManagedSubagentApprovalMode(
+            parentMode,
+            extensionApprovalMode,
+            'yolo',
+          ) !== 'default'
         ) {
-          await refreshHostedSkillGrants(session);
+          try {
+            await refreshHostedSkillGrants(session);
+          } catch {
+            // Fail closed to the default ceiling; server admission admits stricter snapshots.
+          }
         }
         const effectiveApprovalMode =
           extensionAgent && extensionApprovalMode

@@ -100,17 +100,17 @@ export interface ManagedSessionSkillGrantAuthorization {
 }
 
 const REASONS = new Set<string>(MANAGED_SKILL_GRANT_REFUSAL_REASONS);
-const CHILD_MODES = new Set<string>(['default', 'auto-edit', 'yolo']);
 const MCP_TRUST_REASONS = new Set<string>(MANAGED_MCP_TRUST_REFUSAL_REASONS);
+const CHILD_MODES = new Set<string>(['default', 'auto-edit', 'yolo']);
 const EXTENSION_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 export const MANAGED_SKILL_MAX_ACTIVATIONS = 256;
 export const MAX_SKILL_AUTHORIZATION_ENTRIES = 1024;
 export const MAX_MCP_TRUST_AUTHORIZATION_ENTRIES = 512;
+export const MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
 const MAX_RULES = 32;
 const MAX_SKILL_NAME_BYTES = 257;
 const MAX_MCP_SERVER_ID_BYTES = 257;
-export const MAX_SUBAGENT_AUTHORIZATION_ENTRIES = 2048;
 const MAX_SUBAGENT_NAME_BYTES = 257;
 const encoder = new TextEncoder();
 

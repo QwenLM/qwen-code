@@ -327,7 +327,7 @@ public class ManagedSkillGrantAuthorizer {
             String workspace,
             String sessionId,
             List<Pin> requestedPins) {
-        return authorizeSession(tenant, workspace, sessionId, requestedPins, true);
+        return authorizeSession(tenant, workspace, sessionId, requestedPins, true, true);
     }
 
     public AuthorizationSnapshot authorizeSession(
@@ -335,14 +335,15 @@ public class ManagedSkillGrantAuthorizer {
             String workspace,
             String sessionId,
             List<Pin> requestedPins,
-            boolean includeMcpTrust) {
+            boolean includeMcpTrust,
+            boolean includeSubagents) {
         if (requestedPins != null && requestedPins.size() > 32) {
             throw new ManagedAgentException(400, "invalid_request", "Too many extension pins in skill grants query.");
         }
         String policyVersion = policy.version(tenant, workspace);
         boolean skillEnabled = policy.isSkillAllowedToolsEnabled();
         boolean mcpTrustEnabled = includeMcpTrust && policy.isMcpTrustEnabled();
-        boolean subagentEnabled = policy.isSubagentApprovalModeEnabled();
+        boolean subagentEnabled = includeSubagents && policy.isSubagentApprovalModeEnabled();
         if (!skillEnabled && !mcpTrustEnabled && !subagentEnabled) {
             return new AuthorizationSnapshot(policyVersion, List.of(), List.of(), List.of());
         }
@@ -455,8 +456,11 @@ public class ManagedSkillGrantAuthorizer {
                 }
             }
         }
-        return new AuthorizationSnapshot(policyVersion, List.copyOf(entries),
-                List.copyOf(mcpEntries), List.copyOf(subagentEntries));
+        return new AuthorizationSnapshot(
+                policyVersion,
+                List.copyOf(entries),
+                List.copyOf(mcpEntries),
+                List.copyOf(subagentEntries));
     }
 
     private Publisher resolvePublisher(String tenant, String workspace, PackagePermissions saved) {

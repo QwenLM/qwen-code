@@ -859,6 +859,9 @@ export function resolveDaemonTelemetryRoute(
   ) {
     return { route: 'GET /workspaces/:workspace/autofix-pr/watches' };
   }
+  if (req.method === 'POST' && /^\/autofix-pr\/watches$/i.test(path)) {
+    return { route: 'POST /autofix-pr/watches' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   if (pluralWorkspacePrefix.test(path)) {
     const suffix = path.replace(pluralWorkspacePrefix, '/workspace');

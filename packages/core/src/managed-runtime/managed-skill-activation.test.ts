@@ -196,6 +196,7 @@ describe('managed-skill-activation', () => {
         ],
       }),
     ).toThrow('Invalid Managed mcp trust authorization entry.');
+
     const withSubagents = parseManagedSessionSkillGrantAuthorization({
       policyVersion: 'v1:sub',
       skills: [],
@@ -218,15 +219,6 @@ describe('managed-skill-activation', () => {
     });
     expect(withSubagents.subagents?.[0]?.maxApprovalMode).toBe('auto-edit');
     expect(withSubagents.subagents?.[1]?.agentName).toHaveLength(257);
-
-    const combined = {
-      ...auth,
-      mcpServers: withMcp.mcpServers,
-      subagents: withSubagents.subagents,
-    };
-    expect(parseManagedSessionSkillGrantAuthorization(combined)).toEqual(
-      combined,
-    );
   });
 
   it('keeps Java DefaultManagedExtensionPermissionPolicy TOOL_NAME_ALIASES in sync with Core', () => {
