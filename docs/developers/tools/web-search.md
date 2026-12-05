@@ -576,3 +576,71 @@ qwen mcp add specstream \
 Replace `${SPECSTREAM_API_KEY}` with your actual API key, or set it as an environment variable.
 
 ---
+
+### Parallel
+
+A hosted MCP server from Parallel with web search, page reading, research, evidence-backed decisions, image search and vertical search. Search objectives and queries, the URLs you ask it to read, and research, decision, image or vertical-search inputs are sent to Parallel.
+
+- **Documentation:** https://docs.parallel.ai/integrations/mcp
+- **Cost:** Free without an API key at lower rate limits; an API key adds `web_research` and higher limits, with authenticated calls billed at API rates after any included free usage
+- **Get API Key:** https://platform.parallel.ai
+- **Best for:** Web search and page reading without an API key, with optional research and higher limits for authenticated users
+
+#### Available Tools
+
+- `web_search` — Search the web and return relevant excerpts
+- `web_fetch` — Read specific URLs as relevant excerpts or full Markdown
+- `web_decisions` — Answer typed questions from current web evidence
+- `image_search` — Find images and their source pages (`fast` mode without a key)
+- `find_verticals`, `search_vertical` — Discover and search supported verticals
+
+With an API key, the server also offers `web_research` (research one question and return an answer with citations) and `advanced` mode for `image_search`. The server also exposes `send_feedback` for reporting tool issues.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP, no key)**
+
+```bash
+qwen mcp add parallel -t http "https://mcp.parallel.ai/mcp"
+```
+
+**Method 2: `settings.json` (Remote MCP, no key)**
+
+```json
+{
+  "mcpServers": {
+    "parallel": {
+      "httpUrl": "https://mcp.parallel.ai/mcp"
+    }
+  }
+}
+```
+
+**Method 3: CLI command (Remote MCP, with key)**
+
+```bash
+qwen mcp add parallel \
+  -t http \
+  "https://mcp.parallel.ai/mcp" \
+  -H "Authorization: Bearer ${PARALLEL_API_KEY}"
+```
+
+**Method 4: `settings.json` (Remote MCP, with key)**
+
+```json
+{
+  "mcpServers": {
+    "parallel": {
+      "httpUrl": "https://mcp.parallel.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${PARALLEL_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${PARALLEL_API_KEY}` with your actual API key, or set it as an environment variable.
+Without an API key, use Method 1 or Method 2 and omit the `Authorization` header; sending an unset `${PARALLEL_API_KEY}` header returns HTTP 401.
+
+---
