@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # GITHUB_OUTPUT is runner-provided (invoked from web-shell-visuals.yml).
 set -eo pipefail
 
 base_touch_actions=0

@@ -19,6 +19,10 @@ import type {
   ManagedExtensionApplyCommand,
   ManagedExtensionEffectiveBundle,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
+import type {
+  ManagedSessionSkillGrantAuthorization,
+  ManagedSkillActivationContent,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -93,6 +97,8 @@ export interface HostedSession {
   sessionSkillsRef?: ManagedSessionDurableRef;
   skills?: HostedSkillCatalog;
   baseSkills?: HostedSkillCatalog;
+  skillActivations?: ManagedSkillActivationContent;
+  skillGrantAuthorization?: ManagedSessionSkillGrantAuthorization;
   extensions?: HostedExtensionSession;
   extensionBundle?: ManagedExtensionEffectiveBundle;
   extensionPackages?: readonly HostedExtensionPackage[];
@@ -296,6 +302,25 @@ export interface HostedSuspensionStats {
 }
 
 export const MAX_HOSTED_ADMISSIONS = 128;
+
+/**
+ * How long a status read or the next prompt waits for a finished Turn's
+ * cleanup; a longer cleanup still reads as busy.
+ */
+const HOSTED_SETTLING_WAIT_MS = 2_000;
+
+export async function awaitHostedSettling(
+  settling: Promise<void>,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    settling,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, HOSTED_SETTLING_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
 
 export function rememberHostedAdmission(
   session: HostedSession,

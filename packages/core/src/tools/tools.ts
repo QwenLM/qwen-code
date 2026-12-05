@@ -326,6 +326,8 @@ export abstract class DeclarativeTool<
     | 'entries'
     | 'matches'
     | 'shell';
+  // Show the first line of the description before the model searches for this tool.
+  declare readonly alwaysListsWhenToUse?: boolean;
 
   constructor(
     readonly name: string,

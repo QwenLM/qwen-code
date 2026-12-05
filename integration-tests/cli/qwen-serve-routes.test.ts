@@ -465,6 +465,7 @@ describe('qwen serve — capabilities envelope', () => {
       'scheduled_task_owner_selection',
       'scheduled_task_gate',
       'autofix_pr_watches',
+      'autofix_pr_watches_batch',
       'session_monitor_tool_correlation',
       'session_stats',
       'session_lsp',
