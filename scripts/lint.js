@@ -272,16 +272,21 @@ export function getLinters() {
         executable: join(TEMP_DIR, 'shellcheck', 'shellcheck'),
       })}
     `,
-        // Stage the list and refuse to pass on an empty one: the final sed
-        // swallows every upstream status, so an empty git ls-files (the
-        // 2026-09-24 dubious-ownership failure, #12647) otherwise passed
-        // the lane having linted nothing.
+        // Stage the list and refuse to pass on an empty one: an empty
+        // candidate or script list makes `xargs -n 1` invoke nothing and
+        // exit 0, so the lane otherwise passed having linted nothing (the
+        // 2026-09-24 dubious-ownership failure, #12647). Fail with the
+        // lane's own message instead of a silent false green.
         run: `${stageGitFileList('shellcheck')}
       # The $ anchor is load-bearing: without it '^([^.]+' matches every
       # tracked path not starting with a dot (~21k files) and the file(1)
       # stage below scans them all (14s locally, 60s under execSync) for the
       # same 95-script result. Verified byte-identical script sets on main.
-      candidates="$(printf '%s\\n' "$files" | grep -v '^integration-tests/terminal-bench/' | grep -E '^([^.]+|.*\\.(sh|zsh|bash))$')"${refuseEmptyList(
+      # packages/mobile-shell/gradlew is the stock Gradle wrapper: a SC2154
+      # directive there is a hand edit Gradle's wrapper task overwrites on
+      # the next version bump, so exclude the vendored file instead of
+      # annotating it (mirrored in lint-scope.js).
+      candidates="$(printf '%s\\n' "$files" | grep -v '^integration-tests/terminal-bench/' | grep -v '^packages/mobile-shell/gradlew$' | grep -E '^([^.]+|.*\\.(sh|zsh|bash))$')"${refuseEmptyList(
         'shellcheck',
         'candidates',
         'git ls-files matched no shell-script candidates',
@@ -295,11 +300,13 @@ export function getLinters() {
       # script into one serial invocation and the jobs flag never engages.
       # No sed rewrite and no pipe: a trailing pipeline stage swallows the
       # exit status under /bin/sh (no pipefail), which kept this lane green
-      # with 134 warning-level findings on main. Notes stay advisory via
-      # --severity=warning; xargs still aggregates child failures under -P.
+      # with 134 warning-level findings on main. --severity is a minimum
+      # reported floor, so at warning no note:/style: diagnostic is printed
+      # at all (they are below the floor, not "advisory") and --enable=all
+      # is inert — the note/style backlog it would surface is a separate
+      # enforcement decision, not this gate.
       printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 shellcheck \\
         --check-sourced \\
-        --enable=all \\
         --exclude=SC2002,SC2129,SC2310 \\
         --severity=warning \\
         --format=gcc \\

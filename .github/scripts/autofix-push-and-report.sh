@@ -36,12 +36,13 @@
 # step outputs unguarded, and adding `-u` would change behaviour rather than
 # preserve it.
 #
-# SHELLCHECK: `scripts/lint.js --shellcheck` adds `--enable=all` on top of
-# `--severity=style`, which every script here trips (26 findings for
-# run-autofix-review-verification.sh, 9 for upsert-deferred-issue.sh, 32 here)
-# and which the lane cannot fail on — its pipeline ends in `sed`. This file is
-# clean at the lane's severity WITHOUT `--enable=all`, which is the bar its
-# siblings meet, and the three codes below are what that bar reports:
+# SHELLCHECK: the lane now runs at `--severity=warning` (no `--enable=all`)
+# and gates on the aggregate xargs exit status, so a finding here really does
+# fail the lane — the old `--severity=style` + `--enable=all` + `sed` downgrade
+# pipe, which let every finding pass, is gone. The file-wide SC2154 disable at
+# the top of this file covers the workflow-injected variables; the three codes
+# below are what the warning floor still reports here and why each is
+# suppressed:
 #   SC1007 — the empty prefix assignments before the clean-child launches
 #            (`VAR= VAR= cmd`) clear those variables for one command. That is
 #            the intent, not a mistyped assignment. Spelled generically here

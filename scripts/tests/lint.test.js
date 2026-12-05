@@ -697,12 +697,37 @@ describe('git-sourced lint lanes', () => {
       expect(result.stdout).toContain(
         'tool.sh:1:1: note: double quote to prevent globbing [SC2086]',
       );
-      // Exact argv: pins --format=gcc, --enable=all, the exclude list and
-      // the awk colon-strip (a surviving colon would log 'tool.sh:').
+      // Exact argv: pins --format=gcc, the exclude list and the awk
+      // colon-strip (a surviving colon would log 'tool.sh:').
       const args = readFileSync(shellcheckLog, 'utf8');
       expect(args.trim()).toBe(
-        '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+        '--check-sourced --exclude=SC2002,SC2129,SC2310' +
           ' --severity=warning --format=gcc --color=never tool.sh',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('selects an extensionless shebang script through the [^.]+ arm', async (ctx) => {
+    const linters = await getLintersOrSkip(ctx);
+    const { root, repo, bin } = setup({ tool: '#!/bin/sh\necho hi\n' });
+    try {
+      const shellcheckLog = path.join(root, 'shellcheck.log');
+      stub(
+        bin,
+        'file',
+        '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do echo "$f: text/x-shellscript"; done',
+      );
+      stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+      const result = runLane(linters.shellcheck.run, { repo, bin });
+      expect(result.status).toBe(0);
+      // The only fixture that reaches the `[^.]+` arm is an extensionless
+      // shebang file; deleting that arm from the candidate regex must drop
+      // `tool` and turn this assertion red.
+      expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
+        '--check-sourced --exclude=SC2002,SC2129,SC2310' +
+          ' --severity=warning --format=gcc --color=never tool',
       );
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -735,7 +760,7 @@ describe('git-sourced lint lanes', () => {
         // Exact argv: pins the lane options and the awk colon-strip, and
         // proves this file (not a root-level namesake) reached shellcheck.
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+          '--check-sourced --exclude=SC2002,SC2129,SC2310' +
             ` --severity=warning --format=gcc --color=never ${probePath}`,
         );
       } finally {
@@ -757,7 +782,7 @@ describe('git-sourced lint lanes', () => {
         const result = runLane(linters.shellcheck.run, { repo, bin });
         expect(result.status).toBe(0);
         expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
-          '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+          '--check-sourced --exclude=SC2002,SC2129,SC2310' +
             ` --severity=warning --format=gcc --color=never ${helperPath}`,
         );
       } finally {

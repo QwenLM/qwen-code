@@ -1,5 +1,4 @@
 #!/bin/sh
-# shellcheck disable=SC2154  # vendored Gradle wrapper: JAVA_OPTS and GRADLE_OPTS are caller-supplied environment variables by design
 
 #
 # Copyright © 2015-2021 the original authors.
