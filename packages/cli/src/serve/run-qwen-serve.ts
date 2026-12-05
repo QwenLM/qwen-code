@@ -6705,11 +6705,14 @@ async function runQwenServeImpl(
     // closure check doesn't trace create-sub-session's transitive deps.
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
+      { createSubSessionPrepareCoordinator },
       scheduledTaskRoutes,
     ] = await Promise.all([
       import('./create-sub-session.js'),
+      import('./sub-session-prepare.js'),
       import('./routes/scheduled-tasks.js'),
     ]);
+    const subSessionPrepare = createSubSessionPrepareCoordinator();
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
@@ -6783,6 +6786,7 @@ async function runQwenServeImpl(
       resolveWorkspace: subSessionWorkspaces.resolve,
       isTrusted: (bridge) =>
         subSessionWorkspaces.isTrusted(boundWorkspace, bridge),
+      subSessionPrepare,
       getWorktreeRoot: () =>
         loadOptionalWorkspaceWorktreeRoot(
           boundWorkspace,
@@ -6822,6 +6826,12 @@ async function runQwenServeImpl(
         clientMcpSender: clientMcpSenderRegistry.lookup,
         onCreateSubSession: subSessionLauncher.launch,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        onClientDetached: (sessionId, clientId) =>
+          subSessionPrepare.handleClientDetached(
+            boundWorkspace,
+            sessionId,
+            clientId,
+          ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             boundWorkspace,
@@ -7456,6 +7466,7 @@ async function runQwenServeImpl(
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) =>
           subSessionWorkspaces.isTrusted(workspaceInput.cwd, bridge),
+        subSessionPrepare,
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(
             workspaceInput.cwd,
@@ -7492,6 +7503,12 @@ async function runQwenServeImpl(
         onCreateSubSession: secondarySubSessionLauncher.launch,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        onClientDetached: (sessionId, clientId) =>
+          subSessionPrepare.handleClientDetached(
+            workspaceInput.cwd,
+            sessionId,
+            clientId,
+          ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             workspaceInput.cwd,
@@ -8533,6 +8550,7 @@ async function runQwenServeImpl(
         ),
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) => subSessionWorkspaces.isTrusted(cwd, bridge),
+        subSessionPrepare,
       });
       let wsBridge: ReturnType<typeof runtime.createAcpSessionBridge>;
       try {
@@ -8560,6 +8578,8 @@ async function runQwenServeImpl(
           clientMcpSender: wsClientMcpRegistry.lookup,
           onCreateSubSession: wsSubSessionLauncher.launch,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          onClientDetached: (sessionId, clientId) =>
+            subSessionPrepare.handleClientDetached(cwd, sessionId, clientId),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
               cwd,
@@ -8934,6 +8954,7 @@ async function runQwenServeImpl(
         if (latest.revision !== snapshot.revision) {
           generationGuard.close();
           wsSubSessionLauncher.stop();
+          subSessionPrepare.handleWorkspaceClosed(cwd);
           await wsBridge
             .shutdown({ reason: 'trust_reconfigured' })
             .catch(() => {
@@ -9250,6 +9271,7 @@ async function runQwenServeImpl(
           } catch {
             // Continue to bridge teardown.
           }
+          subSessionPrepare.handleWorkspaceClosed(runtimeToDrain.workspaceCwd);
           if (
             reason !== 'daemon_shutdown' &&
             channelWorkerManager &&
@@ -9495,6 +9517,7 @@ async function runQwenServeImpl(
       liveDiscoveryStableBaseDir,
       workspaceRegistry,
       subSessionWorkspaces,
+      subSessionPrepare,
       getSessionBridges: () => runtimeBridges,
       createWorkspaceRuntime: createDynamicWorkspaceRuntime,
       ...(workspaceTrustHotReloadAvailable

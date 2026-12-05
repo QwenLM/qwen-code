@@ -38,6 +38,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
+import type { SubSessionPrepareCoordinator } from './sub-session-prepare.js';
 import {
   createDebugLogger,
   SessionService,
@@ -330,6 +331,9 @@ export interface RemoteSubSessionCaller {
    * holds its slot until the turn ends rather than until the tool's wait does.
    */
   link?: { capKey: string };
+  /** Caller workspace bridge & cwd for resolving parent owner during opt-in prepare. */
+  parentBridge?: AcpSessionBridge;
+  parentWorkspaceCwd?: string;
 }
 
 /** The sending session, stamped on the prompt the target receives. */
@@ -428,6 +432,10 @@ export interface CreateSubSessionLauncherOptions {
   isTrusted?: (bridge: AcpSessionBridge) => boolean;
   /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
   getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  /** Optional opt-in pre-dispatch preparation coordinator for freshly spawned sub-sessions. */
+  subSessionPrepare?: SubSessionPrepareCoordinator;
+  /** Optional timeout override (ms) for pre-dispatch sub-session preparation. */
+  subSessionPrepareTimeoutMs?: number;
 }
 
 /**
@@ -1845,6 +1853,44 @@ export function createSubSessionLauncher(
         }
       }
 
+      if (
+        !reusing &&
+        !standalone &&
+        !isScheduledTaskRunSource(info) &&
+        info.callerSessionId &&
+        opts.subSessionPrepare
+      ) {
+        const parentBridge = remote?.parentBridge ?? bridge;
+        const parentWorkspace = remote?.parentWorkspaceCwd ?? boundWorkspace;
+        const ownerClientId = parentBridge.getSessionOwnerClientId?.(
+          info.callerSessionId,
+        );
+        if (
+          ownerClientId !== undefined &&
+          opts.subSessionPrepare.hasRegistration(
+            parentWorkspace,
+            info.callerSessionId,
+            ownerClientId,
+          )
+        ) {
+          const prepSignals: AbortSignal[] = [stopAc.signal];
+          if (dispatchSignal) prepSignals.push(dispatchSignal);
+          await opts.subSessionPrepare.prepare({
+            parentBridge,
+            parentWorkspaceCwd: parentWorkspace,
+            parentSessionId: info.callerSessionId,
+            ownerClientId,
+            childSessionId: sessionId,
+            childWorkspaceCwd: boundWorkspace,
+            timeoutMs: opts.subSessionPrepareTimeoutMs,
+            signal:
+              prepSignals.length === 1
+                ? prepSignals[0]
+                : AbortSignal.any(prepSignals),
+          });
+        }
+      }
+
       if (!standalone) {
         assertLocalCurrent?.();
         assertWorktreeReady?.();
@@ -2608,6 +2654,8 @@ export function createSubSessionLauncher(
       return await target.launcher.launchForRemoteCaller(local, {
         approvalMode: callerApproval.mode,
         ...(byPerson ? { byPerson: true } : {}),
+        parentBridge: bridge,
+        parentWorkspaceCwd: boundWorkspace,
         assertCurrent: assertTargetCurrent,
         deliverCompletion: async (notification) => {
           assertCallerCurrent();

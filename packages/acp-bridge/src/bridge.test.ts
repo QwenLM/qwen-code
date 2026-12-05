@@ -48847,4 +48847,198 @@ describe('message group deletion', () => {
     ).toContain('session_messages_deleted');
     await bridge.shutdown();
   });
+
+  describe('session owner clientId & control event helpers (#19254)', () => {
+    it('tracks initial spawn owner across observer attaches and clears on owner detach', async () => {
+      const detached: Array<{ sessionId: string; clientId: string }> = [];
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        onClientDetached: (sessionId, clientId) => {
+          detached.push({ sessionId, clientId });
+        },
+      });
+      const spawned = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(spawned.clientId).toBeTruthy();
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        spawned.clientId,
+      );
+
+      // A second client attaching must NOT overwrite the authoritative owner.
+      const observer = await bridge.resumeSession({
+        sessionId: spawned.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(observer.clientId).not.toBe(spawned.clientId);
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        spawned.clientId,
+      );
+
+      // Detaching the observer keeps the original owner intact.
+      await bridge.detachClient(spawned.sessionId, observer.clientId);
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        spawned.clientId,
+      );
+
+      // Detaching the owner clears ownership and fires onClientDetached.
+      await bridge.detachClient(spawned.sessionId, spawned.clientId);
+      expect(
+        bridge.getSessionOwnerClientId?.(spawned.sessionId),
+      ).toBeUndefined();
+      expect(detached).toContainEqual({
+        sessionId: spawned.sessionId,
+        clientId: spawned.clientId!,
+      });
+      await bridge.shutdown();
+    });
+
+    it('publishSessionControlEvent delivers only when a live subscriber exists', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const spawned = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      // No subscribers yet → returns 0.
+      expect(
+        bridge.publishSessionControlEvent?.(spawned.sessionId, {
+          type: 'sub_session_prepare',
+          data: { sessionId: spawned.sessionId, requestId: 'req-0' },
+          originatorClientId: spawned.clientId,
+        }),
+      ).toBe(0);
+
+      const abort = new AbortController();
+      const iter = bridge
+        .subscribeEvents(spawned.sessionId, { signal: abort.signal })
+        [Symbol.asyncIterator]();
+
+      const delivered = bridge.publishSessionControlEvent?.(spawned.sessionId, {
+        type: 'sub_session_prepare',
+        data: { sessionId: spawned.sessionId, requestId: 'req-1' },
+        originatorClientId: spawned.clientId,
+      });
+      expect(delivered).toBe(1);
+
+      const next = await iter.next();
+      expect(next.done).toBe(false);
+      expect(next.value?.type).toBe('sub_session_prepare');
+      expect(next.value?.originatorClientId).toBe(spawned.clientId);
+      expect(next.value?.data).toEqual({
+        sessionId: spawned.sessionId,
+        requestId: 'req-1',
+      });
+
+      abort.abort();
+      await bridge.shutdown();
+    });
+
+    it('reclaims vacant owner on reconnect without stealing from a live owner, and notifies detach on shutdown', async () => {
+      const detached: Array<{ sessionId: string; clientId: string }> = [];
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        onClientDetached: (sessionId, clientId) => {
+          detached.push({ sessionId, clientId });
+        },
+      });
+      const spawned = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const observer = await bridge.resumeSession({
+        sessionId: spawned.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        spawned.clientId,
+      );
+      expect(
+        bridge.isKnownClientId?.(spawned.sessionId, spawned.clientId!),
+      ).toBe(true);
+      expect(bridge.isKnownClientId?.(spawned.sessionId, 'unknown-id')).toBe(
+        false,
+      );
+
+      await bridge.detachClient(spawned.sessionId, spawned.clientId);
+      expect(
+        bridge.getSessionOwnerClientId?.(spawned.sessionId),
+      ).toBeUndefined();
+
+      const reclaimed = await bridge.resumeSession({
+        sessionId: spawned.sessionId,
+        workspaceCwd: WS_A,
+        clientId: spawned.clientId,
+      });
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        reclaimed.clientId,
+      );
+
+      detached.length = 0;
+      await bridge.shutdown();
+      expect(detached).toContainEqual({
+        sessionId: spawned.sessionId,
+        clientId: observer.clientId!,
+      });
+      expect(detached).toContainEqual({
+        sessionId: spawned.sessionId,
+        clientId: reclaimed.clientId!,
+      });
+    });
+
+    it('removes tracked session runtime MCP servers before sessionClose on killSession', async () => {
+      const extCalls: Array<{
+        method: string;
+        params: Record<string, unknown>;
+      }> = [];
+      const handle = makeChannel({
+        extMethodImpl: async (method, params) => {
+          extCalls.push({
+            method,
+            params: (params ?? {}) as Record<string, unknown>,
+          });
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd) {
+            return {
+              name: (params as { name: string }).name,
+              sessionId: (params as { sessionId: string }).sessionId,
+              transport: 'stdio',
+              replaced: false,
+              shadowedSettings: false,
+              toolCount: 1,
+              originatorClientId: 'owner-1',
+            };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove) {
+            return {
+              name: (params as { name: string }).name,
+              removed: true,
+              wasShadowingSettings: false,
+              originatorClientId: 'owner-1',
+            };
+          }
+          return {};
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const child = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+        parentSessionId: 'parent-1',
+      });
+      await bridge.addSessionRuntimeMcpServer(
+        child.sessionId,
+        'host-browser',
+        { command: 'node' },
+        'owner-1',
+      );
+      await bridge.killSession(child.sessionId);
+
+      const removeIdx = extCalls.findIndex(
+        (c) =>
+          c.method === SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove &&
+          c.params['name'] === 'host-browser',
+      );
+      const closeIdx = extCalls.findIndex(
+        (c) => c.method === SERVE_CONTROL_EXT_METHODS.sessionClose,
+      );
+      expect(removeIdx).toBeGreaterThanOrEqual(0);
+      expect(closeIdx).toBeGreaterThan(removeIdx);
+      await bridge.shutdown();
+    });
+  });
 });

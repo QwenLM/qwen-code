@@ -353,6 +353,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:MCP_MANAGEMENT',
   },
+  sub_session_prepare: NO_MANAGED_EQUIVALENT(
+    'no Managed pre-dispatch sub-session preparation handshake',
+  ),
   workspace_file_read: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_FILES_READ',

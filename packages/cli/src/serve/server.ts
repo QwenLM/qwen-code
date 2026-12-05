@@ -416,6 +416,11 @@ import {
 } from './routes/workspace-mcp-control.js';
 import { registerWorkspaceMcpConfigRoutes } from './routes/workspace-mcp-config.js';
 import { registerWorkspaceRuntimeMcpRoutes } from './routes/workspace-runtime-mcp.js';
+import { registerSessionMcpPrepareRoutes } from './routes/session-mcp-prepare.js';
+import {
+  createSubSessionPrepareCoordinator,
+  type SubSessionPrepareCoordinator,
+} from './sub-session-prepare.js';
 import { registerWorkspaceChannelControlRoutes } from './routes/workspace-channel-control.js';
 import { registerWorkspaceChannelManagementRoutes } from './routes/workspace-channel-management.js';
 import { registerWorkspaceChannelObservedContactRoutes } from './routes/workspace-channel-observed-contacts.js';
@@ -638,6 +643,8 @@ export interface ServeAppDeps {
   /** Advertise current-session task binding only when every managed daemon
    * runtime installs the private cron-tool callback. */
   currentSessionSchedulingAvailable?: boolean;
+  /** Optional opt-in sub-session preparation coordinator shared with launchers. */
+  subSessionPrepare?: SubSessionPrepareCoordinator;
   /**
    * Directory of the built Web Shell SPA (`index.html` + `assets/`). When
    * set (and `opts.serveWebShell !== false`), `createServeApp` mounts the
@@ -4068,6 +4075,19 @@ export function createServeApp(
     safeBody,
     sendBridgeError,
   });
+  const subSessionPrepare =
+    deps.subSessionPrepare ?? createSubSessionPrepareCoordinator();
+  (
+    app.locals as { subSessionPrepare?: SubSessionPrepareCoordinator }
+  ).subSessionPrepare = subSessionPrepare;
+  registerSessionMcpPrepareRoutes(app, {
+    workspaceRegistry,
+    subSessionPrepare,
+    mutate,
+    safeBody,
+    sendBridgeError,
+    daemonLog,
+  });
   const channelWorkerControl =
     deps.getChannelWorkerControl ??
     (deps.getChannelWorkerSnapshot
@@ -4605,6 +4625,7 @@ export function createServeApp(
     virtualSubagentSessions,
     resolveSubagentSessionRuntime,
     conversationRuntimeActivity,
+    subSessionPrepare,
   });
 
   // Official ACP Streamable HTTP transport (RFD #721) mounted at `/acp`
@@ -4643,6 +4664,7 @@ export function createServeApp(
     hostname: opts.hostname,
     sessionShellCommandEnabled,
     workspaceRememberLane,
+    subSessionPrepare,
     ...(liveConversationWorkspaceForRoutes
       ? {
           liveSessionIsolation: {

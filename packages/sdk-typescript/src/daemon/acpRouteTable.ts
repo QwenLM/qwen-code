@@ -831,6 +831,68 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       }),
     },
   },
+  // POST /session/:id/mcp/servers → _qwen/session/mcp/servers/add
+  {
+    httpMethod: 'POST',
+    pattern: /^\/session\/([^/]+)\/mcp\/servers\/?$/,
+    mapping: {
+      method: '_qwen/session/mcp/servers/add',
+      extractParams: (segs, body) => ({
+        ...bodyRecord(body),
+        sessionId: segs[0],
+      }),
+    },
+  },
+  // DELETE /session/:id/mcp/servers/:name → _qwen/session/mcp/servers/remove
+  {
+    httpMethod: 'DELETE',
+    pattern: /^\/session\/([^/]+)\/mcp\/servers\/([^/]+)\/?$/,
+    mapping: {
+      method: '_qwen/session/mcp/servers/remove',
+      extractParams: (segs, body) => ({
+        ...bodyRecord(body),
+        sessionId: segs[0],
+        name: segs[1],
+      }),
+    },
+  },
+  // POST /session/:id/sub-session-prepare → _qwen/session/sub_session_prepare/enable
+  {
+    httpMethod: 'POST',
+    pattern: /^\/session\/([^/]+)\/sub-session-prepare\/?$/,
+    mapping: {
+      method: '_qwen/session/sub_session_prepare/enable',
+      extractParams: (segs, body) => ({
+        ...bodyRecord(body),
+        sessionId: segs[0],
+      }),
+    },
+  },
+  // DELETE /session/:id/sub-session-prepare → _qwen/session/sub_session_prepare/disable
+  {
+    httpMethod: 'DELETE',
+    pattern: /^\/session\/([^/]+)\/sub-session-prepare\/?$/,
+    mapping: {
+      method: '_qwen/session/sub_session_prepare/disable',
+      extractParams: (segs, body) => ({
+        ...bodyRecord(body),
+        sessionId: segs[0],
+      }),
+    },
+  },
+  // POST /session/:id/sub-session-prepare/:requestId → _qwen/session/sub_session_prepare/ack
+  {
+    httpMethod: 'POST',
+    pattern: /^\/session\/([^/]+)\/sub-session-prepare\/([^/]+)\/?$/,
+    mapping: {
+      method: '_qwen/session/sub_session_prepare/ack',
+      extractParams: (segs, body) => ({
+        ...bodyRecord(body),
+        sessionId: segs[0],
+        requestId: segs[1],
+      }),
+    },
+  },
   // POST /workspace/set-tool-enabled → _qwen/workspace/set_tool_enabled
   {
     httpMethod: 'POST',

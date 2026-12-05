@@ -992,6 +992,16 @@ interface SessionEntry {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
+  /**
+   * Authoritative owner `clientId` minted when this session was spawned or
+   * initially restored. Never overwritten by later observer attachments, and
+   * cleared when that owner detaches.
+   */
+  ownerClientId?: string;
+  /** Remembered when `ownerClientId` detaches so a reconnecting owner can reclaim vacant ownership. */
+  lastDepartedOwnerClientId?: string;
+  /** Session-scoped runtime MCP servers attached via `addSessionRuntimeMcpServer`, keyed by name -> originatorClientId. */
+  sessionRuntimeMcpServers?: Map<string, string | undefined>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -1712,6 +1722,7 @@ const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
   'session_cwd_changed',
   'artifact_changed',
   'sub_session_task_changed',
+  'sub_session_prepare',
   'source_changed',
   'settings_changed',
   'extensions_changed',
@@ -4960,12 +4971,78 @@ export function createSessionControlPlane(
     }
   };
 
+  const notifyClientDetached = (sessionId: string, clientId: string): void => {
+    try {
+      opts.onClientDetached?.(sessionId, clientId);
+    } catch {
+      /* diagnostic-only host hook */
+    }
+  };
+
+  const notifyRemainingClientsDetached = (entry: SessionEntry): void => {
+    const remaining = [...entry.clientIds.keys()];
+    entry.clientIds.clear();
+    delete entry.ownerClientId;
+    delete entry.lastDepartedOwnerClientId;
+    for (const clientId of remaining) {
+      notifyClientDetached(entry.sessionId, clientId);
+    }
+  };
+
+  const reclaimVacantOwner = (
+    entry: SessionEntry,
+    clientId: string,
+    requestedClientId?: string,
+  ): void => {
+    if (
+      entry.ownerClientId !== undefined &&
+      entry.clientIds.has(entry.ownerClientId)
+    ) {
+      return;
+    }
+    if (
+      (requestedClientId !== undefined &&
+        requestedClientId === entry.lastDepartedOwnerClientId) ||
+      entry.clientIds.size === 1
+    ) {
+      entry.ownerClientId = clientId;
+      delete entry.lastDepartedOwnerClientId;
+    }
+  };
+
+  const cleanupSessionRuntimeMcpServers = async (
+    entry: SessionEntry,
+    ci: ChannelInfo | undefined,
+  ): Promise<void> => {
+    const tracked = entry.sessionRuntimeMcpServers;
+    if (!tracked || tracked.size === 0) return;
+    const servers = Array.from(tracked.entries());
+    tracked.clear();
+    if (!ci || ci.harness.isDying) return;
+    await Promise.allSettled(
+      servers.map(([name, originatorClientId]) =>
+        withTimeout(
+          entry.connection.extMethod(
+            SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+            { sessionId: entry.sessionId, name, originatorClientId },
+          ),
+          ACTIVE_WORK_CLOSE_TIMEOUT_MS,
+          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+        ).catch(() => undefined),
+      ),
+    );
+  };
+
   const unregisterClient = (entry: SessionEntry, clientId?: string): void => {
     if (clientId === undefined) return;
     const count = entry.clientIds.get(clientId);
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      if (entry.ownerClientId === clientId) {
+        entry.lastDepartedOwnerClientId = clientId;
+        delete entry.ownerClientId;
+      }
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -4979,6 +5056,7 @@ export function createSessionControlPlane(
       // longer exist — the very leak revocation policy is meant to
       // plug.
       entry.clientLastSeenAt.delete(clientId);
+      notifyClientDetached(entry.sessionId, clientId);
     } else {
       entry.clientIds.set(clientId, count - 1);
       cancelUnavailableWorkflowApprovals(entry, clientId);
@@ -5425,6 +5503,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      notifyRemainingClientsDetached(sessEntry);
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
           `qwen serve: failed to close attachments for closed channel session ${JSON.stringify(sid)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -6092,6 +6171,7 @@ export function createSessionControlPlane(
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
       const clientId = registerClient(entry, requestedClientId);
+      entry.ownerClientId = clientId;
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -9052,6 +9132,7 @@ export function createSessionControlPlane(
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
       const clientId = registerClient(existing, req.clientId);
+      reclaimVacantOwner(existing, clientId, req.clientId);
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
@@ -10008,6 +10089,7 @@ export function createSessionControlPlane(
       }
       assertAttachableSessionEntry(req.sessionId, entry);
       const clientId = registerClient(entry, req.clientId);
+      entry.ownerClientId = clientId;
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -10299,6 +10381,7 @@ export function createSessionControlPlane(
         permissionMediator.forgetSession(sessionId);
         entry.pendingPermissionIds.clear();
         entry.pendingInteractions.clear();
+        await cleanupSessionRuntimeMcpServers(entry, ci);
       }
       agentSessionClosed = await notifyAgentSessionClose(
         entry,
@@ -10408,6 +10491,7 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    notifyRemainingClientsDetached(entry);
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
       type: 'removed',
@@ -17934,21 +18018,61 @@ export function createSessionControlPlane(
       config,
       originatorClientId,
     ) {
-      return requestSessionStatus<RuntimeMcpServerAddResult>(
+      const result = await requestSessionStatus<RuntimeMcpServerAddResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
         { name, config, originatorClientId },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
+      const entry = byId.get(sessionId);
+      if (entry && !entry.closing) {
+        (entry.sessionRuntimeMcpServers ??= new Map()).set(
+          name,
+          originatorClientId,
+        );
+      }
+      return result;
     },
 
     async removeSessionRuntimeMcpServer(sessionId, name, originatorClientId) {
-      return requestSessionStatus<RuntimeMcpServerRemoveResult>(
-        sessionId,
-        SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
-        { name, originatorClientId },
-        MCP_RESTART_SERVER_DEADLINE_MS,
-      );
+      try {
+        return await requestSessionStatus<RuntimeMcpServerRemoveResult>(
+          sessionId,
+          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+          { name, originatorClientId },
+          MCP_RESTART_SERVER_DEADLINE_MS,
+        );
+      } finally {
+        byId.get(sessionId)?.sessionRuntimeMcpServers?.delete(name);
+      }
+    },
+
+    getSessionOwnerClientId(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry || entry.closing) return undefined;
+      const owner = entry.ownerClientId;
+      return owner && entry.clientIds.has(owner) ? owner : undefined;
+    },
+
+    isKnownClientId(sessionId, clientId) {
+      const entry = byId.get(sessionId);
+      if (!entry || entry.closing) return false;
+      return entry.clientIds.has(clientId);
+    },
+
+    publishSessionControlEvent(sessionId, event) {
+      const entry = byId.get(sessionId);
+      if (!entry || entry.closing) return 0;
+      const count = entry.events.subscriberCount;
+      if (count <= 0) return 0;
+      const published = entry.events.publish({
+        type: event.type,
+        data: event.data,
+        ...(event.originatorClientId
+          ? { originatorClientId: event.originatorClientId }
+          : {}),
+      });
+      return published ? count : 0;
     },
 
     async killSession(sessionId, opts) {
@@ -18011,6 +18135,7 @@ export function createSessionControlPlane(
       permissionMediator.forgetSession(sessionId);
       entry.pendingPermissionIds.clear();
       entry.pendingInteractions.clear();
+      await cleanupSessionRuntimeMcpServers(entry, ci);
       try {
         await notifyAgentSessionClose(entry, ci, 'killSession', {
           throwOnFailure: true,
@@ -18056,6 +18181,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      notifyRemainingClientsDetached(entry);
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({
         type: 'removed',
@@ -18208,6 +18334,7 @@ export function createSessionControlPlane(
       defaultEntry = undefined;
       byId.clear();
       for (const entry of entries) {
+        notifyRemainingClientsDetached(entry);
         emitSessionLifecycle({
           type: 'removed',
           sessionId: entry.sessionId,
@@ -18270,6 +18397,7 @@ export function createSessionControlPlane(
         // `byId` (above), so the handler's `byId.get(...)` is undefined
         // and the automatic publish wouldn't fire.
         for (const e of entries) {
+          notifyRemainingClientsDetached(e);
           telemetry.metrics?.sessionLifecycle('die');
           emitSessionLifecycle({
             type: 'removed',

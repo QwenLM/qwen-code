@@ -833,6 +833,59 @@ class FakeBridge {
       originatorClientId,
     };
   }
+  sessionRuntimeMcpAdds: Array<{
+    sessionId: string;
+    name: string;
+    config: Record<string, unknown>;
+    originatorClientId?: string;
+  }> = [];
+  sessionRuntimeMcpRemoves: Array<{
+    sessionId: string;
+    name: string;
+    originatorClientId?: string;
+  }> = [];
+  getSessionOwnerClientId(sessionId: string) {
+    return sessionId === 'sess-1' ? this.spawnClientId : undefined;
+  }
+  async addSessionRuntimeMcpServer(
+    sessionId: string,
+    name: string,
+    config: Record<string, unknown>,
+    originatorClientId?: string,
+  ) {
+    this.sessionRuntimeMcpAdds.push({
+      sessionId,
+      name,
+      config,
+      originatorClientId,
+    });
+    return {
+      name,
+      sessionId,
+      transport: 'stdio' as const,
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: originatorClientId ?? '',
+    };
+  }
+  async removeSessionRuntimeMcpServer(
+    sessionId: string,
+    name: string,
+    originatorClientId?: string,
+  ) {
+    this.sessionRuntimeMcpRemoves.push({
+      sessionId,
+      name,
+      originatorClientId,
+    });
+    return {
+      name,
+      removed: true as const,
+      wasShadowingSettings: false,
+      originatorClientId: originatorClientId ?? '',
+    };
+  }
   async runWorkspaceMemoryRemember(request: Record<string, unknown>) {
     this.workspaceMemoryRememberCalls.push(request);
     return {
@@ -12168,6 +12221,125 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       const frames = await takeFrames(await streamRes, 1);
       expect(frames[0]).toMatchObject({ error: { code: -32602 } });
+    });
+
+    it('_qwen/session/mcp/servers/add and remove validate server name and authorize owned sessions', async () => {
+      const connId = await initialize();
+      const streamRes = openStream(connId);
+      await new Promise((r) => setTimeout(r, 30));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 70,
+        method: 'session/new',
+        params: {},
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      // Invalid server name (whitespace) must be rejected before calling bridge.
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 71,
+        method: '_qwen/session/mcp/servers/add',
+        params: { sessionId: 'sess-1', name: 'a b', config: { command: 'x' } },
+      });
+      // Unowned session must be rejected with 403 forbidden_session_client.
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 72,
+        method: '_qwen/session/mcp/servers/add',
+        params: {
+          sessionId: 'unowned-sess',
+          name: 'host-browser',
+          config: { command: 'node' },
+        },
+      });
+      // Owned session add + remove succeed.
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 73,
+        method: '_qwen/session/mcp/servers/add',
+        params: {
+          sessionId: 'sess-1',
+          name: 'host-browser',
+          config: { command: 'node' },
+        },
+      });
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 74,
+        method: '_qwen/session/mcp/servers/remove',
+        params: { sessionId: 'sess-1', name: 'host-browser' },
+      });
+      const frames = await takeFrames(await streamRes, 5);
+      expect(frames[1]).toMatchObject({
+        id: 71,
+        error: { code: -32602, data: { code: 'invalid_server_name' } },
+      });
+      expect(frames[2]).toMatchObject({
+        id: 72,
+        error: {
+          code: -32602,
+          data: { httpStatus: 403, code: 'forbidden_session_client' },
+        },
+      });
+      expect(frames[3]).toMatchObject({
+        id: 73,
+        result: { name: 'host-browser', sessionId: 'sess-1', toolCount: 1 },
+      });
+      expect(frames[4]).toMatchObject({
+        id: 74,
+        result: { name: 'host-browser', removed: true },
+      });
+      expect(bridge.sessionRuntimeMcpAdds).toHaveLength(1);
+      expect(bridge.sessionRuntimeMcpRemoves).toHaveLength(1);
+    });
+
+    it('_qwen/session/sub_session_prepare enable, ack (unknown 404), and disable work over ACP', async () => {
+      const connId = await initialize();
+      const streamRes = openStream(connId);
+      await new Promise((r) => setTimeout(r, 30));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 75,
+        method: 'session/new',
+        params: {},
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 76,
+        method: '_qwen/session/sub_session_prepare/enable',
+        params: { sessionId: 'sess-1' },
+      });
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 77,
+        method: '_qwen/session/sub_session_prepare/ack',
+        params: {
+          sessionId: 'sess-1',
+          requestId: 'missing-req',
+          action: 'abort',
+          reason: 'host unavailable',
+        },
+      });
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 78,
+        method: '_qwen/session/sub_session_prepare/disable',
+        params: { sessionId: 'sess-1' },
+      });
+      const frames = await takeFrames(await streamRes, 4);
+      expect(frames[1]).toMatchObject({
+        id: 76,
+        result: { ok: true, enabled: true },
+      });
+      expect(frames[2]).toMatchObject({
+        id: 77,
+        error: { data: { httpStatus: 404 } },
+      });
+      expect(frames[3]).toMatchObject({
+        id: 78,
+        result: { ok: true, enabled: false, removed: true },
+      });
     });
 
     it('_qwen/sessions/delete rejects non-array', async () => {
