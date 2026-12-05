@@ -52,6 +52,7 @@ describe('Hosted Harness private contract', () => {
       lifecycleV2Profiles: [
         'hosted-workspace-files/1',
         'hosted-workspace-shell/1',
+        'hosted-workspace-confined-shell/1',
       ],
       titleProtocolVersion: 1,
       features: [
@@ -77,6 +78,8 @@ describe('Hosted Harness private contract', () => {
         'session-mcp-management/1',
         'client-files/1',
         'session-extension-packages/1',
+        'skill-allowed-tools/1',
+        'mcp-trust/1',
         'managed-package-preparation/1',
         'managed-runtime-skill-import/1',
         'recovery-cleanup/1',
@@ -135,7 +138,11 @@ describe('Hosted Harness private contract', () => {
         'work-pull/1',
         'holder-channel/1',
         'first-placement/1',
+        'managed-package-preparation-link/1',
       ]),
+    );
+    expect(features('pod-a', false)).not.toContain(
+      'managed-package-preparation-link/1',
     );
     expect(features('pod-a', false)).not.toContain('work-pull/1');
     expect(features('pod-a', false)).not.toContain('holder-channel/1');

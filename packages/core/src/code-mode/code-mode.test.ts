@@ -17,17 +17,27 @@ import {
   isCodeModeToolCallAllowed,
   planCodeModeBindings,
   type CodeModeBindingPlan,
+  describeCodeModeBinding,
 } from '../tools/code-mode.js';
 import { executeCodeMode } from './host-client.js';
+import { CodeModeSession } from './session.js';
 import {
   CODE_MODE_MAX_CONTROL_FRAME_BYTES,
   CODE_MODE_MAX_FRAME_BYTES,
+  CODE_MODE_MAX_OUTPUT_CHARS,
   encodeFrame,
   FrameDecoder,
   type HostMessage,
   type ParentMessage,
 } from './protocol.js';
-import type { ToolCallRuntimeContext } from './tool-call-runtime.js';
+import {
+  getCodeModeResultProjection,
+  codeModeFields,
+  shellReceipt,
+  runWithCodeModeFields,
+  getCurrentToolCallSource,
+  type ToolCallRuntimeContext,
+} from './tool-call-runtime.js';
 
 function plan(...jsNames: string[]): CodeModeBindingPlan {
   return {
@@ -97,7 +107,6 @@ function registryWith(
 
 describe('CodeModeOnly exposure', () => {
   const directTools = [
-    'tool_search',
     'ask_user_question',
     'agent',
     'enter_plan_mode',
@@ -161,7 +170,7 @@ describe('CodeModeOnly exposure', () => {
   );
 
   it('keeps tool_call hidden and exec non-nestable', () => {
-    for (const name of ['tool_call']) {
+    for (const name of ['tool_call', 'tool_search']) {
       expect(getToolExposure(name)).toBe('hidden');
       expect(isCodeModeToolCallAllowed(name, 'model')).toBe(false);
       expect(isCodeModeToolCallAllowed(name, 'code_mode')).toBe(false);
@@ -203,7 +212,232 @@ describe('CodeModeOnly exposure', () => {
 
     expect(directRegistry.getAllToolNames()).not.toContain('exec');
     expect(codeModeRegistry.getAllToolNames()).toContain('exec');
-    expect(codeModeRegistry.getAllToolNames()).toContain('tool_search');
+    expect(codeModeRegistry.getAllToolNames()).not.toContain('tool_search');
+    expect(directRegistry.getAllToolNames()).toContain('tool_search');
+  });
+
+  it('describes every eager binding, defers the rest to the runtime catalog, and keeps controls at top level', async () => {
+    const registry = await makeFakeConfig({
+      codeModeOnly: true,
+    }).createToolRegistry(undefined, { skipDiscovery: true });
+    await registry.warmAll();
+    registry.registerTool(new MockTool({ name: 'test-dynamic' }));
+    const { bindings } = registry.getCodeModeBindingPlan();
+    const eager = buildExecDescription({ bindings, collisions: [] });
+    const declared = registry.getFunctionDeclarations().map(({ name }) => name);
+    const nativeFields: Record<string, string> = {
+      glob: 'paths: string[]',
+      run_shell_command: 'exit_code?: number',
+      grep_search: 'matches: Array<',
+      list_directory: 'entries: Array<',
+      read_file: 'nextOffset?: number',
+      get_goal: 'active?: boolean',
+    };
+    expect(bindings.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        'test-dynamic',
+        'read_file',
+        'glob',
+        'grep_search',
+        'run_shell_command',
+      ]),
+    );
+    for (const binding of bindings) {
+      const signature = describeCodeModeBinding(binding);
+      // A deferred binding is discoverable inside the runtime through
+      // ALL_TOOLS instead of being described up front, while its signature
+      // keeps the typed result shape either way (#19049).
+      if (binding.deferred) {
+        expect(eager).not.toContain(signature);
+      } else {
+        expect(eager).toContain(signature);
+      }
+      expect(signature).toContain(
+        nativeFields[binding.name] ??
+          binding.codeModeResultSignature ??
+          'Promise<CodeModeToolResult>;',
+      );
+      expect(declared).not.toContain(binding.name);
+    }
+    expect(bindings.some((binding) => binding.deferred)).toBe(true);
+    expect(eager).toContain('ALL_TOOLS');
+    expect(eager).toContain('t.signature');
+    for (const name of declared) {
+      expect(['exec', 'direct-only']).toContain(getToolExposure(name!));
+    }
+    expect(eager).toContain('Pass a glob path directly to read_file');
+    expect(eager).toContain('For run_shell_command');
+
+    for (const name of Object.keys(nativeFields)) {
+      registry.registerTool(new MockTool({ name }));
+    }
+    const overrides = registry.getCodeModeBindingPlan();
+    for (const name of Object.keys(nativeFields)) {
+      const binding = overrides.bindings.find((entry) => entry.name === name)!;
+      expect(describeCodeModeBinding(binding)).toContain(
+        'Promise<CodeModeToolResult>;',
+      );
+    }
+    const description = buildExecDescription(overrides);
+    expect(description).not.toContain('Pass a glob path directly to read_file');
+    expect(description).not.toContain('For run_shell_command');
+  });
+
+  it('declares search fields and resolves local MCP output schema references', () => {
+    const bindings = plan(
+      'glob',
+      'grep_search',
+      'mcp__reports__get',
+      'read_file',
+    );
+    bindings.bindings[0].codeModeResultKind = 'paths';
+    bindings.bindings[1].codeModeResultKind = 'matches';
+    bindings.bindings[2].mcpOutput = {
+      schema: {
+        type: 'object',
+        required: ['rows'],
+        properties: {
+          rows: { type: 'array', items: { $ref: '#/$defs/row' } },
+        },
+        $defs: {
+          row: {
+            type: 'object',
+            required: ['count'],
+            properties: { count: { type: 'integer' } },
+          },
+        },
+      },
+    };
+    const description = buildExecDescription(bindings);
+    expect(description).toMatch(
+      /tools\.glob\(args:.*paths: string\[\]; truncated: boolean/,
+    );
+    expect(description).toMatch(
+      /tools\.grep_search\(args:.*matches: Array<\{ path: string; line: number; text: string/,
+    );
+    expect(description).toMatch(
+      /tools\.mcp__reports__get\(args:.*structuredContent\?: \{ "rows": Array<\{ "count": number \}> \}/,
+    );
+    expect(description).toMatch(
+      /tools\.read_file\(args:.*Promise<CodeModeToolResult>;/,
+    );
+  });
+
+  it('includes sibling properties alongside MCP output schema compositions', () => {
+    const bindings = plan('mcp__reports__get');
+    bindings.bindings[0].mcpOutput = {
+      schema: {
+        properties: { rows: { type: 'array', items: { type: 'string' } } },
+        required: ['rows'],
+        allOf: [
+          {
+            $ref: '#/$defs/base',
+            properties: { active: { type: 'boolean' } },
+            required: ['active'],
+          },
+        ],
+        $defs: {
+          base: {
+            properties: { version: { type: 'integer' } },
+            required: ['version'],
+          },
+        },
+      },
+    };
+    const declaration = buildExecDescription(bindings);
+    for (const field of [
+      '"rows": Array<string>',
+      '"active": boolean',
+      '"version": number',
+    ]) {
+      expect(declaration).toContain(field);
+    }
+  });
+
+  it('withholds the original structured payload after receipt replacement', () => {
+    const data = { paths: ['/original'], truncated: false };
+    const project = getCodeModeResultProjection({
+      llmContent: 'Found /original',
+      returnDisplay: '',
+      codeModeData: data,
+    })!;
+    expect(project('Found /original\nHook advice')).toMatchObject(data);
+    expect(project('Summary')).toEqual({
+      output: 'Summary',
+      paths: [],
+      truncated: true,
+    });
+    const mcp = getCodeModeResultProjection({
+      llmContent: '{"total":2}',
+      returnDisplay: '',
+      codeModeData: { structuredContent: { total: 2 } },
+    })!;
+    expect(mcp('Summary')).toEqual({ output: 'Summary', truncated: true });
+    const background = shellReceipt('Task started with private paths', '', {
+      task_id: 'task1',
+      output_file: '/out',
+      status_file: '/status',
+    });
+    expect(background('Replaced')).toEqual({
+      output: '',
+      truncated: true,
+      notices: ['Replaced'],
+    });
+  });
+
+  it('only attaches producer fields to a complete public text receipt within the shared budget', () => {
+    const build = vi.fn(() => ({ sourceId: 'r1' }));
+    expect(codeModeFields(build)).toEqual({});
+    expect(build).not.toHaveBeenCalled();
+    const data = runWithCodeModeFields(() => {
+      expect(getCurrentToolCallSource()).toBeUndefined();
+      return codeModeFields(build);
+    });
+    const project = getCodeModeResultProjection({
+      llmContent: [
+        { text: 'public' },
+        { inlineData: { mimeType: 'image/png', data: 'YQ==' } },
+        { text: 'receipt' },
+      ],
+      returnDisplay: 'private UI',
+      ...data,
+    })!;
+    expect(project('public\nreceipt\npost-hook notice')).toEqual({
+      sourceId: 'r1',
+      output: 'public\nreceipt\npost-hook notice',
+    });
+    for (const output of [
+      'public',
+      'rewritten',
+      'public\nreceipt' + 'a'.repeat(100_000),
+    ]) {
+      expect(project(output)).toEqual({ output, truncated: true });
+    }
+  });
+
+  it('retains blank receipt fields only for the original text or the scheduler marker', () => {
+    const marker = '(read_file completed with no output)';
+    const fields = { totalLines: 1, totalLinesExact: true, truncated: false };
+    for (const receipt of ['', '  ']) {
+      const project = getCodeModeResultProjection(
+        {
+          llmContent: receipt,
+          returnDisplay: '',
+          codeModeData: { fields },
+        },
+        marker,
+      )!;
+      for (const output of [receipt, marker, marker + '\nnotice']) {
+        expect(project(output)).toEqual({ ...fields, output });
+      }
+      for (const output of [
+        'replacement',
+        '(other completed with no output)',
+        marker + 'changed',
+      ]) {
+        expect(project(output)).toEqual({ output, truncated: true });
+      }
+    }
   });
 
   it('keeps Direct declarations unchanged', () => {
@@ -231,7 +465,6 @@ describe('CodeModeOnly exposure', () => {
       'agent',
       'ask_user_question',
       'exec',
-      'tool_search',
     ]);
     const exec = declarations.find((item) => item.name === 'exec');
     expect(exec?.description).toContain('tools.read_file');
@@ -239,6 +472,31 @@ describe('CodeModeOnly exposure', () => {
     expect(registry.getAllToolNames()).toEqual(
       expect.arrayContaining(['read_file', 'tool_search']),
     );
+  });
+
+  it('describes persistence only for the main session', () => {
+    const registry = registryWith(['exec', 'read_file'], {
+      toolMode: 'repl',
+    });
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'session-persistent',
+    );
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'var result = await load()',
+    );
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'var rows = JSON.parse',
+    );
+    expect(
+      registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
+    ).not.toContain('var result = await load()');
+    expect(
+      registry.getFunctionDeclarationsFiltered(['exec', 'read_file'])[0]
+        ?.description,
+    ).not.toContain('var rows = JSON.parse');
+    expect(
+      registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
+    ).toContain('fresh isolated');
   });
 
   it('narrows nested tools for filtered subagent declarations', () => {
@@ -307,8 +565,8 @@ describe('CodeModeOnly exposure', () => {
     ]);
     for (const fragment of [
       'tools.z_tool(args: { "count": number })',
-      'tools.a_tool(args: { "query": string })',
       'ImageContent',
+      'truncated?: boolean',
       'generatedImage',
       'text(result.value.output)',
       'setTimeout(callback: () => void, delayMs?: number)',
@@ -320,7 +578,7 @@ describe('CodeModeOnly exposure', () => {
     expect(buildExecDescription(first)).not.toContain('text(result.value)');
   });
 
-  it('keeps deferred tool schemas when search is unavailable', () => {
+  it('provides deferred signatures and complete input constraints inside the runtime', async () => {
     const deferredPlan = planCodeModeBindings(
       [
         new MockTool({
@@ -329,7 +587,7 @@ describe('CodeModeOnly exposure', () => {
           params: {
             type: 'object',
             properties: {
-              url: { type: 'string' },
+              url: { type: 'string', minLength: 5 },
               depth: { type: 'integer' },
             },
             required: ['url'],
@@ -340,12 +598,19 @@ describe('CodeModeOnly exposure', () => {
     );
     const description = buildExecDescription(deferredPlan);
 
-    expect(deferredPlan.bindings[0]?.deferred).toBe(true);
-    expect(description).toContain(
-      'tools.mcp__server__fetch(args: { "depth"?: number; "url": string })',
-    );
-    expect(description).not.toContain('mcp__server__fetch(args: Record');
-    expect(description).toContain('"deferred":true');
+    expect(description).not.toContain('mcp__server__fetch');
+    const result = await runWith('text(ALL_TOOLS[0])', deferredPlan, vi.fn());
+    expect(JSON.parse(result.output)).toMatchObject({
+      jsName: 'mcp__server__fetch',
+      deferred: true,
+      signature: expect.stringContaining(
+        'tools.mcp__server__fetch(args: { "depth"?: number; "url": string })',
+      ),
+      parametersJsonSchema: {
+        required: ['url'],
+        properties: { url: { minLength: 5 } },
+      },
+    });
   });
 
   it('omits deferred metadata while retaining callable bindings and stable declarations', () => {
@@ -369,7 +634,7 @@ describe('CodeModeOnly exposure', () => {
     const before = registry.getFunctionDeclarations();
     const description = before.find((d) => d.name === 'exec')!.description!;
     expect(description).toContain('tools.read_file(args:');
-    expect(description).toContain('tool_search');
+    expect(description).toContain('ALL_TOOLS.filter');
     expect(description).not.toContain('remote_lookup');
     expect(description).not.toContain('PRIVATE_DEFERRED_DESCRIPTION');
     expect(
@@ -382,7 +647,7 @@ describe('CodeModeOnly exposure', () => {
     expect(registry.getFunctionDeclarations()).toEqual(before);
     const scoped = registry.getFunctionDeclarationsFiltered(['remote_lookup']);
     expect(scoped.map((d) => d.name)).toEqual(['exec']);
-    expect(scoped[0].description).toContain('tools.remote_lookup(args:');
+    expect(scoped[0].description).not.toContain('tools.remote_lookup(args:');
     expect(scoped[0].description).not.toContain('tools.read_file(args:');
   });
 
@@ -428,6 +693,28 @@ describe('CodeModeOnly exposure', () => {
 });
 
 describe('code mode protocol', () => {
+  it('can inspect a large schema with a literal __proto__ property inside the host', async () => {
+    const toolPlan = plan('lookup');
+    toolPlan.bindings[0]!.parametersJsonSchema = {
+      type: 'object',
+      properties: {
+        ['__proto__']: {
+          type: 'string',
+          description: 'x'.repeat(CODE_MODE_MAX_CONTROL_FRAME_BYTES),
+        },
+      },
+    };
+    const result = await runWith(
+      'const fields = ALL_TOOLS[0].parametersJsonSchema.properties; text([Object.keys(fields), fields.__proto__.description.length]);',
+      toolPlan,
+      vi.fn(),
+    );
+    expect(JSON.parse(result.output)).toEqual([
+      ['__proto__'],
+      CODE_MODE_MAX_CONTROL_FRAME_BYTES,
+    ]);
+  });
+
   it('allows large completion media without widening control messages', () => {
     const data = 'A'.repeat(CODE_MODE_MAX_CONTROL_FRAME_BYTES);
     const complete: HostMessage = {
@@ -547,6 +834,8 @@ describe('isolated code mode host', () => {
           jsName: 'echo',
           description: 'echo description',
           deferred: false,
+          signature: 'tools.echo(args: {  }): Promise<CodeModeToolResult>;',
+          parametersJsonSchema: { type: 'object' },
         },
       ],
     });
@@ -662,10 +951,37 @@ describe('isolated code mode host', () => {
     expect(result.output).toBe('abc');
   });
 
+  it('fits whole search entries and complete MCP values alongside the existing output', async () => {
+    const result = await runWith(
+      `const files = await tools.glob({});
+       const remote = await tools.remote({});
+       text([files.paths, files.truncated, files.output.length, remote.structuredContent, remote.truncated]);`,
+      plan('glob', 'remote'),
+      async (name) =>
+        name === 'glob'
+          ? {
+              ...success('g', name, 'x'.repeat(99_990)),
+              paths: ['/a', '/bbbbbb'],
+              truncated: false,
+            }
+          : {
+              ...success('m', name, 'x'.repeat(99_995)),
+              structuredContent: { count: 2 },
+            },
+    );
+    expect(JSON.parse(result.output)).toEqual([
+      ['/a'],
+      true,
+      99_990,
+      null,
+      true,
+    ]);
+  });
+
   it('bounds return values and oversized nested tool content', async () => {
     const result = await runWith(
       `const nested = await tools.large({});
-      text(typeof nested.content);
+      text([nested.output, typeof nested.content, nested.truncated]);
       try { await tools.fail({}); } catch (error) { text(error.message.length); }
       return 'v'.repeat(1000);`,
       plan('large', 'fail'),
@@ -685,7 +1001,7 @@ describe('isolated code mode host', () => {
       { maxOutputChars: 100 },
     );
 
-    expect(result.output).toBe('undefined\n100000');
+    expect(result.output).toBe('["ok","undefined",true]\n100000');
     expect(result.value).toMatch(/^\[Code mode value truncated\]/);
     expect((result.value as string).length).toBeLessThanOrEqual(100);
   });
@@ -803,6 +1119,24 @@ describe('isolated code mode host', () => {
     }
   });
 
+  it('signals host clipping on a plain tool result only above the text limit', async () => {
+    const limit = CODE_MODE_MAX_OUTPUT_CHARS;
+    const result = await runWith(
+      `for (const length of [${limit - 1}, ${limit}, ${limit + 1}]) {
+        const r = await tools.plain({ length });
+        text([r.output.length, r.truncated]);
+      }`,
+      plan('plain'),
+      async (name, { length }) =>
+        success('id', name, 'x'.repeat(Number(length))),
+    );
+    expect(result.output.split('\n').map((line) => JSON.parse(line))).toEqual([
+      [limit - 1, null],
+      [limit, null],
+      [limit, true],
+    ]);
+  });
+
   it('enforces the memory limit and rejects unavailable or recursive tools', async () => {
     await expect(
       run('return new ArrayBuffer(128 * 1024 * 1024).byteLength', {
@@ -899,6 +1233,267 @@ describe('isolated code mode host', () => {
     expect(result.value).toEqual(Array(6).fill('undefined'));
 
     await expect(run('await import("node:fs")')).rejects.toThrow();
+  });
+
+  it('retains lexical bindings and closures across serialized cells only in their session', async () => {
+    const session = new CodeModeSession();
+    const other = new CodeModeSession();
+    try {
+      const [first, second] = await Promise.all([
+        run(
+          'let x = await Promise.resolve(20); const add = () => ++x; text(add());',
+          { session },
+        ),
+        run('x *= 2; text(add());', { session }),
+      ]);
+      expect(first.output).toBe('21');
+      expect(second.output).toBe('43');
+      await expect(
+        run("throw new Error('bad cell')", { session }),
+      ).rejects.toThrow('bad cell');
+      expect(
+        (await run('text(add()); exit(); text(0)', { session })).output,
+      ).toBe('44');
+      expect((await run('text(typeof x)', { session: other })).output).toBe(
+        'undefined',
+      );
+      await run('.reset', { session });
+      expect((await run('text(typeof add)', { session })).output).toBe(
+        'undefined',
+      );
+    } finally {
+      session.dispose();
+      other.dispose();
+    }
+  });
+
+  it('lists only live top-level names after compaction, including partially initialized cells', async () => {
+    const session = new CodeModeSession();
+    try {
+      await run(
+        `
+        const { a: [kept = 1, ...rest], ...other } = { a: [] };
+        let empty;
+        class Cache {}
+        function helper() { let local = 0; }
+        { const hidden = 0; var shared = 1; }
+        globalThis.temporary = 3;
+        globalThis.default = 5;
+        globalThis['notName\\0tail'] = 6;
+        Array.prototype.toJSON = () => { throw Error('unexpected serialization'); };
+        var getterCalls = 0;
+        Object.defineProperty(globalThis, 'accessor', { get() { getterCalls++; } });
+        Object.defineProperty(Object.prototype, 'neverInitialized', { get() { getterCalls++; } });
+      `,
+        { session },
+      );
+      expect(session.getCompactedBindingNames()).toBe('');
+      session.markCompacted();
+      const names =
+        'Cache, accessor, empty, getterCalls, helper, kept, other, rest, shared, temporary';
+      expect(session.getCompactedBindingNames()).toBe(names);
+      await expect(
+        run(
+          `
+        const before = await Promise.resolve('secret');
+        delete globalThis.temporary;
+        const failed = await Promise.reject(Error('interrupted'));
+        let after, neverInitialized;
+      `,
+          { session },
+        ),
+      ).rejects.toThrow('interrupted');
+      expect(session.getCompactedBindingNames()).toBe(
+        names
+          .replace('accessor,', 'accessor, before,')
+          .replace(', temporary', ''),
+      );
+      await expect(run('let syntax = ;', { session })).rejects.toThrow();
+      expect(session.getCompactedBindingNames()).toContain('before');
+      expect((await run('text(getterCalls)', { session })).output).toBe('0');
+      await run('.reset', { session });
+      expect(session.getCompactedBindingNames()).toBe('');
+      await run('const fresh = 1', { session });
+      expect(session.getCompactedBindingNames()).toBe('');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('limits the number and UTF-8 size of listed names without truncating identifiers', async () => {
+    const session = new CodeModeSession();
+    try {
+      const huge = 'A'.repeat(4100);
+      await run(
+        `var ${huge}; for (let i = 0; i < 220; i++) globalThis['b' + i] = i;`,
+        { session },
+      );
+      session.markCompacted();
+      const short = session.getCompactedBindingNames().split(', ');
+      expect(short).toHaveLength(201);
+      expect(short.at(-1)).toBe('+21 more');
+      expect(short).not.toContain(huge);
+      await run(
+        `for (let i = 0; i < 220; i++) {
+        delete globalThis['b' + i];
+        globalThis['寬'.repeat(50) + i] = 1;
+      }`,
+        { session },
+      );
+      const wide = session.getCompactedBindingNames();
+      const listed = wide.split(', ');
+      expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(4096);
+      expect(listed.length).toBeGreaterThan(1);
+      expect(listed.pop()).toBe(`+${221 - listed.length} more`);
+      expect(listed.every((name) => /^寬{50}\d+$/.test(name))).toBe(true);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('checks saved tool functions against the current plan and sends output to the current cell', async () => {
+    const session = new CodeModeSession();
+    const dispatch = vi.fn(async () => success('id', 'echo', 'ok'));
+    try {
+      await runWith(
+        'const echo = tools.echo; const emit = text;',
+        plan('echo'),
+        dispatch,
+        { session },
+      );
+      expect(
+        (
+          await runWith(
+            'emit((await echo({})).output)',
+            plan('echo'),
+            dispatch,
+            { session },
+          )
+        ).output,
+      ).toBe('ok');
+      expect(
+        (
+          await runWith(
+            'text(ALL_TOOLS.map(({ name, signature }) => [name, signature]))',
+            plan('other'),
+            dispatch,
+            { session },
+          )
+        ).output,
+      ).toContain('tools.other(args:');
+      expect(
+        (await runWith('text(ALL_TOOLS)', plan(), dispatch, { session }))
+          .output,
+      ).toBe('[]');
+      await expect(
+        runWith('await echo({})', plan(), dispatch, { session }),
+      ).rejects.toThrow('not available');
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('discards a suspended cell when an asynchronous host callback fails', async () => {
+    const session = new CodeModeSession();
+    try {
+      await expect(
+        run(
+          "let release; setTimeout(() => { throw Error('timer failed') }, 0); await new Promise(r => { release = r }); text('late output');",
+          { session },
+        ),
+      ).rejects.toThrow('session bindings were lost');
+      expect((await run('text(typeof release)', { session })).output).toBe(
+        'undefined',
+      );
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('ignores late tool replies from a finished cell while another cell awaits a tool', async () => {
+    const session = new CodeModeSession();
+    let finishOld!: () => void;
+    let finishNew!: () => void;
+    const dispatchNew = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof success>>((resolve) => {
+          finishNew = () => resolve(success('new', 'echo', 'current'));
+        }),
+    );
+    try {
+      await runWith(
+        `const abandoned = tools.echo({});
+        const cleanup = abandoned.catch(async () => {
+          try { await tools.echo({}); } catch (error) { return error.message; }
+        });`,
+        plan('echo'),
+        () =>
+          new Promise((resolve) => {
+            finishOld = () => resolve(success('old', 'echo', 'stale'));
+          }),
+        { session },
+      );
+      const next = runWith(
+        `text(await Promise.race([cleanup, new Promise(resolve => setTimeout(() => resolve('still pending'), 100))]));
+         text((await tools.echo({})).output);`,
+        plan('echo'),
+        dispatchNew,
+        { session },
+      );
+      await vi.waitFor(() => expect(dispatchNew).toHaveBeenCalledOnce());
+      finishOld();
+      finishNew();
+      expect((await next).output).toBe('The exec cell has ended.\ncurrent');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('starts a clean session evaluator after a cell exceeds its CPU budget', async () => {
+    const session = new CodeModeSession();
+    try {
+      await run('var earlier = 7;', { session });
+      await expect(
+        run(
+          'let sum = 0; for (let i = 0; i < 1_000_000_000; i++) sum += i; text(sum);',
+          { session, timeoutMs: 50 },
+        ),
+      ).rejects.toThrow('The runtime was reset; session bindings were lost.');
+      expect(
+        (await run('text(typeof earlier); text(2 + 3)', { session })).output,
+      ).toBe('undefined\n5');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('drops the cancelled host, then starts a clean runtime', async () => {
+    const session = new CodeModeSession();
+    const controller = new AbortController();
+    const dispatch = vi.fn(() => new Promise<never>(() => {}));
+    try {
+      const active = executeCodeMode(
+        'let old = 1; await tools.block({})',
+        plan('block'),
+        runtime(dispatch),
+        controller.signal,
+        { session },
+      );
+
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce(), {
+        timeout: 10000,
+      });
+      controller.abort(new Error('cancelled'));
+      await expect(active).rejects.toThrow('cancelled');
+      expect((await run('text(typeof old)', { session })).output).toBe(
+        'undefined',
+      );
+      session.dispose();
+      await expect(run('text(1)', { session })).rejects.toThrow('has ended');
+    } finally {
+      session.dispose();
+    }
   });
 
   it('uses a fresh global context for every call', async () => {

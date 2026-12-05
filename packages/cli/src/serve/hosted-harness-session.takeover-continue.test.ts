@@ -993,15 +993,21 @@ describe('Hosted Harness Runtime turn takeover', () => {
         .set('X-Qwen-Client-Id', clientId)
         .send(body);
     expect((await send({ promptId: PROMPT_ID })).status).toBe(400);
-    expect(
-      (
-        await send({
-          promptId: PROMPT_ID,
-          checkpointId: 'ckpt-other',
-          activationId: 'activation-other',
-        })
-      ).status,
-    ).toBe(409);
+    const release = vi.mocked(HostedWorkspaceBroker.prototype.release);
+    release.mockClear();
+    const refused = await send({
+      promptId: PROMPT_ID,
+      checkpointId: 'ckpt-other',
+      activationId: 'activation-other',
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('hosted_recovery_identity_mismatch');
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce(), {
+      timeout: settleTimeoutMs(),
+    });
+    expect(release.mock.contexts[0]).toMatchObject({
+      runtimeSessionId: hostedRuntimeSessionId(PROMPT_ID),
+    });
     expect(
       (
         await replacementHeaders(
@@ -1474,6 +1480,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         releaseModel = () => resolve({ text: 'done', model: 'test-model' });
       },
     );
+    state.model.mockClear();
     state.model.mockImplementationOnce(() => modelGate);
     const send = () =>
       replacementHeaders(
@@ -1507,6 +1514,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
       },
       { timeout: settleTimeoutMs() },
     );
+    expect(state.model).toHaveBeenCalledOnce();
     await replacementHeaders(
       supertest(server).delete(`/session/${SESSION_ID}`),
     );

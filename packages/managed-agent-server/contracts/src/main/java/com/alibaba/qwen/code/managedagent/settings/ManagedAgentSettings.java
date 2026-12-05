@@ -67,7 +67,6 @@ public interface ManagedAgentSettings {
         public String getLabel();
     }
     public interface Harness {
-        public HarnessPool getPool();
         public Duration getApprovalTimeout();
         public boolean isEnabled();
         public boolean isWorkspaceFilesEnabled();
@@ -82,7 +81,6 @@ public interface ManagedAgentSettings {
         public default boolean isExternalWorkspaceShellEnabled() {
             return false;
         }
-        public String getBaseUrl();
         public String getToken();
         public String getCapabilityDigest();
         public String getCredentialsFile();
@@ -92,19 +90,9 @@ public interface ManagedAgentSettings {
         public Duration getRequestTimeout();
         public Duration getHeartbeatInterval();
         public Duration getTurnDeadline();
-    }
-    public interface HarnessPool {
-        public boolean isEnabled();
-        public String getDiscovery();
-        public List<? extends HarnessInstance> getInstances();
-        public String getKeyStoreFile();
-        public String getKeyStorePasswordFile();
-        public String getTrustStoreFile();
-        public String getTrustStorePasswordFile();
-    }
-    public interface HarnessInstance {
-        public String getInstanceId();
-        public String getBaseUrl();
+        public default Duration getClaimDeadline() {
+            return Duration.ofSeconds(120);
+        }
     }
     public interface SessionStore {
         public boolean isEnabled();
@@ -160,6 +148,15 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public default boolean isSelfServiceEnabled() { return false; }
         public default boolean isRuntimeSkillImportEnabled() { return false; }
+        public default boolean isSkillAllowedToolsEnabled() { return false; }
+        public default List<String> getSkillGrantAllowedActors() { return List.of(); }
+        public default List<String> getSkillGrantAllowedSources() { return List.of(); }
+        public default List<String> getSkillGrantAllowedRules() { return List.of(); }
+        public default List<String> getSkillGrantDeniedRules() { return List.of(); }
+        public default boolean isMcpTrustEnabled() { return false; }
+        public default List<String> getMcpTrustAllowedActors() { return List.of(); }
+        public default List<String> getMcpTrustAllowedSources() { return List.of(); }
+        public default List<String> getMcpTrustAllowedServers() { return List.of(); }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }
@@ -212,6 +209,9 @@ public interface ManagedAgentSettings {
         public String getToken();
         public String getProvisioner();
         public Map<String, String> getProviderOptions();
+        public default String privateRootfs() {
+            return getProviderOptions().get("private-rootfs");
+        }
         public String getWorkspaceId();
         public String getWorkspaceGeneration();
         public String getWorkspaceCwd();
@@ -226,7 +226,6 @@ public interface ManagedAgentSettings {
             return false;
         }
 
-        public boolean isSessionCreateWarm();
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();

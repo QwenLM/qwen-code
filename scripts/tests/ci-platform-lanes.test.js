@@ -82,6 +82,36 @@ describe('complete macOS test groups', () => {
     );
   });
 
+  it('runs the scripts group on a bash 4 for workflow step tests', () => {
+    // macOS system bash is 3.2; the scripts suite executes workflow steps
+    // that rely on bash 4 expansions, so the group needs a newer one on PATH.
+    const job = ci.jobs.test_macos_shards;
+    const bash = job.steps.find(
+      (candidate) =>
+        candidate.name === 'Select a bash 4 for workflow step tests',
+    );
+    expect(bash).toBeDefined();
+    expect(bash.run).toContain('brew install bash');
+    // A prefix that holds no bash still appends cleanly, so the step must
+    // probe the interpreter it selected; without this it exits 0 and the
+    // only bash-4 case reports skipped instead of failed.
+    expect(bash.run).toContain(
+      '"$bash_bin" -c \'test "${BASH_VERSINFO[0]}" -ge 4\'',
+    );
+    expect(bash.run).toContain(
+      'echo "$RUNNER_TEMP/bash4-bin" >> "$GITHUB_PATH"',
+    );
+    // Promoting the whole Homebrew prefix would put its Node 24 ahead of the
+    // 22.x this job pins for every later step.
+    expect(bash.run).not.toContain("echo '/opt/homebrew/bin'");
+    expect(bash.if).toContain("matrix.group == 'scripts'");
+    expect(job.steps.indexOf(bash)).toBeLessThan(
+      job.steps.findIndex(
+        (candidate) => candidate.name === 'Run tests and generate reports',
+      ),
+    );
+  });
+
   it('keeps the original check name and rejects incomplete matrix results', () => {
     const aggregate = ci.jobs.test_macos;
     expect(aggregate.name).toBe('Test (macos-latest, Node 22.x)');
@@ -414,7 +444,7 @@ it('reports the required Linux check only when the build and every shard pass', 
   expect(gate['runs-on']).toBe(
     '${{ fromJSON(needs.classify_pr.outputs.ubuntu_runner || \'["ubuntu-latest"]\') }}',
   );
-  expect(condOf('test_ubuntu')).toBe(condOf('test'));
+  expect(condOf('test_ubuntu')).toBe(condOf('lint_and_static'));
   expect(gate.steps[0].run).toBe(
     'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success',
   );
@@ -908,14 +938,10 @@ describe('post-merge push lane', () => {
     expect(triggers.push).toEqual({ branches: ['main'] });
   });
 
-  it("lint_and_static shares test's exact gate", () => {
-    // The split exists so this job can become a required check on its own;
-    // its gate is therefore as security-relevant as test's. One equality
-    // rides on test's whole-literal pin below: if the two gates ever
-    // diverge — someone widening or narrowing the lint lane independently —
-    // this fails before the divergence ships, and the literal pin still
-    // guards the shared shape.
-    expect(condOf('lint_and_static')).toBe(condOf('test'));
+  it('runs lint and the Linux verdict even when PR shards cannot start', () => {
+    expect(condOf('lint_and_static')).toBe(
+      "${{ !cancelled() && github.event_name != 'schedule' }}",
+    );
   });
 
   it('routes lint_and_static through the classify_pr lint output', () => {
@@ -1780,18 +1806,14 @@ describe('post-merge push lane', () => {
     );
   });
 
-  it('test accepts push while still excluding the nightly', () => {
-    // The allowlist rewrite this guard exists to foreclose — `!cancelled()
-    // && event != 'schedule' && (event == 'pull_request' || event ==
-    // 'merge_group' || event == 'workflow_dispatch')` — contains no
-    // `!= 'push'`, so it passes any exclusion-shaped check; the exclusivity
-    // helper's positive half catches it instead (test is in PUSH_JOBS, so it
-    // must reach push). The literal pin below covers what the evaluator
-    // cannot: `!cancelled()` is substituted to a constant, so a gate that
-    // loses that clause evaluates identically on every event and only the
-    // whole-literal pin catches the change.
+  it('starts Linux shards on a PR only after lint and build pass', () => {
+    expect(ci.jobs.test.needs).toEqual([
+      'classify_pr',
+      'test_build',
+      'lint_and_static',
+    ]);
     expect(condOf('test')).toBe(
-      "${{ !cancelled() && github.event_name != 'schedule' }}",
+      "${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || (needs.test_build.result == 'success' && needs.lint_and_static.result == 'success')) }}",
     );
   });
 

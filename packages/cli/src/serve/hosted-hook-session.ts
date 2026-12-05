@@ -164,6 +164,7 @@ function hookExecutionResult(
 
 const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
 const HOOK_COMMIT_OPERATION = 'commitHookRecord';
+const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
@@ -1853,7 +1854,11 @@ export class HostedHookSession {
       throw new HostedHookRecoveryRequiredError();
   }
 
-  async status(id: string, cancel = false): Promise<HookExecution> {
+  async status(
+    id: string,
+    cancel = false,
+    drainDeadline?: number,
+  ): Promise<HookExecution> {
     const direct = this.session.authority.extensionRecord('hook_execution', id);
     const matches = direct
       ? [parseHookExecution(direct.record)]
@@ -1890,7 +1895,9 @@ export class HostedHookSession {
       const children = this.childrenOf(id);
       if (cancel || record.cancelRequested) {
         const settled = await Promise.all(
-          children.map((child) => this.status(child.hookExecutionId, true)),
+          children.map((child) =>
+            this.status(child.hookExecutionId, true, drainDeadline),
+          ),
         );
         if (
           !terminal &&
@@ -1953,10 +1960,17 @@ export class HostedHookSession {
       }
       return record;
     }
-    const response = await this.lookup(
-      record,
-      cancel || record.cancelRequested,
-    );
+    let response = await this.lookup(record, cancel || record.cancelRequested);
+    // The background poller can be fenced when lifecycle admission closes.
+    // Continue observing a cancellation the original Runtime says is running.
+    while (
+      response.state === 'running' &&
+      drainDeadline !== undefined &&
+      Date.now() < drainDeadline
+    ) {
+      await delay(100);
+      response = await this.lookup(record);
+    }
     if (
       response.state === 'settled' &&
       response.result &&
@@ -2124,8 +2138,13 @@ export class HostedHookSession {
     await Promise.allSettled(
       [...this.occurrences.values()].map((occurrence) => occurrence.result),
     );
+    const drainDeadline = Date.now() + HOOK_DRAIN_POLL_WINDOW_MS;
     for (const record of prior()) {
-      const latest = await this.status(record.hookExecutionId, true);
+      const latest = await this.status(
+        record.hookExecutionId,
+        true,
+        drainDeadline,
+      );
       if (!latest.resultRef && latest.run.execution !== 'not_started_proven')
         throw new HostedHookRecoveryRequiredError();
     }

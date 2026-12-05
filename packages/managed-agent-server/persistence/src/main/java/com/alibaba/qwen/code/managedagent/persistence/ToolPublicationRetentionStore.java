@@ -17,6 +17,7 @@ import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementSetter;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -37,10 +38,13 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
     static final long READ_BUDGET_MILLIS = 120_000;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate putTransactions;
 
     public ToolPublicationRetentionStore(JdbcTemplate jdbc, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.transactions = new TransactionTemplate(manager);
+        this.putTransactions = new TransactionTemplate(manager);
+        this.putTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     static String hash(String value) {
@@ -259,10 +263,6 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
     }
 
     void lockRetainedPublication(String scope, String publication) {
-        lockRetainedPublication(scope, publication, true);
-    }
-
-    private void lockRetainedPublication(String scope, String publication, boolean tenantGuard) {
         var row =
                 jdbc.query(
                                 "SELECT tenant_id, session_id FROM ma_output_capture"
@@ -271,7 +271,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
                                 scope,
                                 publication)
                         .getFirst();
-        lockSessionHead(jdbc, (String) row.get("tenant_id"), (String) row.get("session_id"), tenantGuard);
+        lockSessionHeadWithoutGuard(jdbc, (String) row.get("tenant_id"), (String) row.get("session_id"));
         String state =
                 jdbc.queryForObject(
                         "SELECT retention_state FROM ma_output_capture"
@@ -300,7 +300,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
                     String publication = (String) row.get("publication_id");
                     // Quarantine is Session-local: root, head and publication suffice,
                     // including when a reader already holds the root in this transaction.
-                    lockRetainedPublication(scope, publication, false);
+                    lockRetainedPublication(scope, publication);
                     jdbc.update(
                             "UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", is_quarantined = TRUE WHERE scope_ref = ?"
                                     + " AND publication_id = ?",
@@ -531,11 +531,11 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
         String digest = ToolPublicationContract.sha256(request.getBytes(StandardCharsets.UTF_8));
         String target = objectKey;
         PutAttempt attempt =
-                transactions.execute(
+                putTransactions.execute(
                         status -> {
                             String tenant = key.path("tenantId").asText();
                             String session = key.path("sessionId").asText();
-                            lockGenericSession(jdbc, tenant, session);
+                            lockSessionRoot(jdbc, tenant, session);
                             requireLive(jdbc, tenant, session);
                             var rows =
                                     jdbc.query(
