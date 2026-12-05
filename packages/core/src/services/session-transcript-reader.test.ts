@@ -10615,7 +10615,7 @@ describe('Rust transcript index dual-track parity and fallback', () => {
   });
 
   it.runIf(hasScanner)(
-    'reuses a cached base whose background Worker SHA-256 promise is still pending on an immediate append',
+    'reuses a Worker-hashed cached base incrementally once its background SHA-256 digest has settled',
     async () => {
       const sid = '71111111-2222-4333-8444-555555555555';
       const reader = new SessionTranscriptReader(
@@ -10625,8 +10625,8 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       );
       const filePath = reader.getSessionFilePath(sid);
       await fs.mkdir(path.dirname(filePath), { recursive: true });
-      // >= 600 KiB forces the async Worker path (> 512 KiB) so prefixSha256Promise
-      // is still pending immediately after readTurnIndexPage returns!
+      // >= 600 KiB forces the async Worker path (> 512 KiB), so the base digest
+      // is produced by the background Worker rather than an inline hash.
       const u1 = JSON.stringify({
         uuid: 'pend-u1',
         parentUuid: null,
@@ -10645,8 +10645,7 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       resetSessionTranscriptIndexCacheForTest();
 
       await reader.readTurnIndexPage(sid);
-      // Wait just long enough for the Worker to pass pre-read stat and complete,
-      // then append and verify incremental reuse of the Worker-hashed base.
+      // Record build modes so the append below must prove incremental reuse.
       const buildModes: string[] = [];
       setSessionTranscriptIndexBuildModeHookForTest((e) => {
         buildModes.push(e.mode);

@@ -141,7 +141,7 @@ export function getRustSessionScanMinFiles(): number {
 }
 
 export function hasPruneTranscriptHelper(): boolean {
-  return spawnImpl !== spawn || Boolean(resolveSessionScanner());
+  return Boolean(resolveSessionScanner());
 }
 
 export function getRustTranscriptIndexMinBytes(): number {
