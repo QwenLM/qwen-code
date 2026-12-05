@@ -2,8 +2,8 @@
 set -euo pipefail
 
 output=$1
-fixtures=$(CDPATH= cd -- "$(dirname -- "$0")/fixtures" && pwd)
-script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+fixtures=$(CDPATH='' cd -- "$(dirname -- "$0")/fixtures" && pwd)
+script_directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "${output}"
 archive() {
   tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
