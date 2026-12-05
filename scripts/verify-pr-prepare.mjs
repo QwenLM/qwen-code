@@ -1469,7 +1469,7 @@ function isBenignHuskyV9IgnoreDir(root) {
  * allowing directories ignored by tracked `.gitignore` files (e.g. `node_modules/`,
  * `dist/`, `tmp/`) and Husky v9's exact generated `.husky/_/` shim directory.
  */
-export function untrackedIgnoreSourceError(root) {
+export function untrackedIgnoreSourceError(root, { excludeRel = null } = {}) {
   const ignoredStatus = runGit(
     [
       '-C',
@@ -1480,6 +1480,8 @@ export function untrackedIgnoreSourceError(root) {
       '--untracked-files=normal',
       '--ignore-submodules=dirty',
       '-z',
+      // A launcher reusing this gate must not refuse its own round output.
+      ...(excludeRel ? ['--', `:(exclude)${excludeRel}`] : []),
     ],
     root,
     { encoding: null },

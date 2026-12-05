@@ -3172,6 +3172,49 @@ describe.skipIf(!liveProbe.ok)(
       expect(readFileSync(target4, 'utf8')).toBe('must survive');
     });
 
+    it('R12-2: an ignore source written by an earlier round cannot hide a payload from the launch gate', async () => {
+      const root = makeTempDir('vbw-r122-');
+      const ctxDir = join(root, 'ctx');
+      mkdirSync(ctxDir, { recursive: true });
+      for (const [label, write] of [
+        ['gitignore', (d) => writeFileSync(join(d, '.gitignore'), '*\n')],
+        [
+          'info-exclude',
+          (d) => writeFileSync(join(d, '.git', 'info', 'exclude'), '*\n'),
+        ],
+      ]) {
+        const clone = join(root, `c-${label}`);
+        const head = initGitPrClone(clone);
+        const art = join(root, `art-${label}`);
+        mkdirSync(art, { recursive: true });
+        seedPassingArtifacts(art, head);
+        const ctx = writeHostContext(ctxDir, { headRefOid: head });
+        // An untracked payload plus a hiding rule: status is empty and every
+        // index entry is a plain H, so only the ignore-source gates catch it.
+        writeFileSync(join(clone, 'payload.js'), 'module.exports = 1;\n');
+        write(clone);
+        expect(
+          spawnSync('git', ['-C', clone, 'status', '--porcelain'], {
+            encoding: 'utf8',
+          }).stdout.trim(),
+          label,
+        ).toBe('');
+        const out = await runBwrapRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          artifactDir: art,
+          prCloneDir: clone,
+          launcherDir: join(root, `l-${label}`),
+          command: ['/usr/bin/true'],
+        });
+        // The invariant is the refusal. Measured: with the two ignore-source
+        // gates removed this same fixture returns ok=true and runs the hidden
+        // payload, so this arm is load-bearing; which gate names the refusal
+        // first is not part of the invariant.
+        expect(out.ok, label).toBe(false);
+        expect(out.errors.length, label).toBeGreaterThan(0);
+      }
+    });
     it('R6 fail-closed: a bridge that never signals readiness stops the workload before it starts', () => {
       const root = makeTempDir('vbw-r6-fc-');
       const prClone = join(root, 'pr-clone');

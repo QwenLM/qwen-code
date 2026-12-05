@@ -80,7 +80,9 @@ import {
   GIT_HARDENING,
   GIT_SAFE_ENV_OVERRIDES,
   gitStatusArgs,
+  hasHostileInfoExclude,
   localFilterOverrides,
+  untrackedIgnoreSourceError,
   promisorLazyFetchHardeningError,
 } from './verify-pr-prepare.mjs';
 import { scanIgnoredCredentials } from './verify-pr-credential-scan.mjs';
@@ -1739,6 +1741,17 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
     const shown = opaque.slice(0, 5).join(', ');
     return `prCloneDir tracked entries hide their worktree state at launch (${shown}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
   }
+  // Reuse prepare's ignore-source refusals rather than a subset: the clone is
+  // bound read-write and reused, so an earlier round can write a .gitignore
+  // or .git/info/exclude that hides a payload from both status and ls-files.
+  // The exclusion keeps this round's own artifact output out of the check.
+  if (hasHostileInfoExclude(realPrClone)) {
+    return `prCloneDir .git/info/exclude hides worktree state at launch — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+  }
+  const ignoreErr = untrackedIgnoreSourceError(realPrClone, { excludeRel });
+  if (ignoreErr) {
+    return `prCloneDir ignore source hides worktree state at launch (${ignoreErr}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+  }
   return null;
 }
 
@@ -2507,20 +2520,34 @@ export async function runBwrapRound({
   // Positive evidence the workload was reached: bwrap's own mount-setup failure
   // and a command that never resolved both leave the marker absent, while a
   // command that ran and returned non-zero leaves it present.
-  // hostMarkerPath is built from realArtifact, resolved at plan time, so the
-  // round cannot redirect its intermediate components afterwards; and unlink
-  // does not follow a leaf symlink. A marker symlinked at the leaf therefore
-  // reads as not-a-file and is removed as a link, never as its target.
+  // lstat guards only the leaf. Whether the round can also redirect an
+  // intermediate component depends on the mount layout: with the artifact
+  // directory inside the /work bind it is a plain directory the round can
+  // replace with a symlink, and both the read and the unlink then follow it
+  // to a host path of its choosing. Require the marker to resolve to exactly
+  // the path this round created before touching it. An earlier revision
+  // withdrew this guard after one fixture failed to reproduce the swap; that
+  // was a fixture limitation, not a proof of unreachability, and an
+  // independent A/B showed the withdrawal deletes a host file.
   let workloadStarted = false;
+  let markerResolves = false;
   try {
-    workloadStarted = lstatSync(hostMarkerPath).isFile();
+    markerResolves =
+      realpathSync(hostMarkerPath) === join(realArtifact, ROUND_START_MARKER);
   } catch {
-    workloadStarted = false;
+    markerResolves = false;
   }
-  try {
-    unlinkSync(hostMarkerPath);
-  } catch {
-    // Already absent.
+  if (markerResolves) {
+    try {
+      workloadStarted = lstatSync(hostMarkerPath).isFile();
+    } catch {
+      workloadStarted = false;
+    }
+    try {
+      unlinkSync(hostMarkerPath);
+    } catch {
+      // Already absent.
+    }
   }
 
   let outputStatus = 'complete';
