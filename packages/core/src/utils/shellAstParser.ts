@@ -1533,15 +1533,17 @@ export async function rulesCannotDescribe(command: string): Promise<boolean> {
 }
 
 /**
- * The minimum-scope rules for `subCommands`, deduplicated, or none when no
- * rule can describe `command` (see `rulesCannotDescribe`); the dialog then
- * offers no "always allow".
+ * The minimum-scope rules for `subCommands` (by default `command` itself),
+ * deduplicated: the shell, monitor, cron and SSH dialogs take their rules
+ * from here. `undefined` when no rule can describe `command` (see
+ * `rulesCannotDescribe`): the caller offers none, not even a fallback. An
+ * empty list means the commands yield no rule; a caller may fall back.
  */
 export async function extractPermissionRules(
   command: string,
-  subCommands: readonly string[],
-): Promise<string[]> {
-  if (await rulesCannotDescribe(command)) return [];
+  subCommands: readonly string[] = [command],
+): Promise<string[] | undefined> {
+  if (await rulesCannotDescribe(command)) return undefined;
   const allRules: string[] = [];
   for (const sub of subCommands) {
     allRules.push(...(await extractCommandRules(sub)));

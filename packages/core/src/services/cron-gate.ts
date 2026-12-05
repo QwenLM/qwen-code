@@ -31,7 +31,7 @@ import {
   normalizeMonitorCommand,
   runsOnlyComments,
 } from '../utils/shell-utils.js';
-import { extractCommandRules } from '../utils/shellAstParser.js';
+import { extractPermissionRules } from '../utils/shellAstParser.js';
 import type { CronJob } from './cronScheduler.js';
 
 const debugLogger = createDebugLogger('CRON_GATE');
@@ -46,7 +46,14 @@ export type CronGateResult =
   | { kind: 'quiet'; durationMs: number }
   | { kind: 'output'; stdout: string; truncated: boolean; durationMs: number }
   | { kind: 'failed'; detail: string; stderr: string; durationMs: number }
-  | { kind: 'blocked'; reason: string; rule?: string };
+  | {
+      kind: 'blocked';
+      reason: string;
+      /** The rule that would let the gate run unattended. */
+      rule?: string;
+      /** No rule can describe the gate (see `rulesCannotDescribe`). */
+      undescribable?: true;
+    };
 
 export interface CronGateRunOptions {
   signal: AbortSignal;
@@ -78,7 +85,10 @@ async function unattendedVerdict(
   gate: string,
   cwd: string,
   approvedInProcess: boolean,
-): Promise<{ ok: true } | { ok: false; reason: string; rule?: string }> {
+): Promise<
+  | { ok: true }
+  | { ok: false; reason: string; rule?: string; undescribable?: true }
+> {
   // Deny before the mode shortcut, as an ordinary tool call is denied before
   // yolo/auto mode gets to approve it: a `Monitor(...)`/`Bash(...)` deny rule
   // stops a persisted gate from the moment it is saved.
@@ -99,10 +109,11 @@ async function unattendedVerdict(
   }
   if (decision === 'allow') return { ok: true };
   if (approvedInProcess) return { ok: true };
+  const rule = await suggestedGateRule(gate);
   return {
     ok: false,
     reason: 'it has not been approved to run unattended in this session',
-    rule: await suggestedGateRule(gate),
+    ...(rule ? { rule } : { undescribable: true as const }),
   };
 }
 
@@ -173,12 +184,16 @@ export function gateCommandError(gate: unknown): string | null {
  * The `Monitor(...)` rule(s) that would let the gate run unattended. Derived
  * from the same normalized command the `cron_create` dialog offers and the
  * permission manager matches against, so a rule saved from this hint matches:
- * for `bash -c "./probe.sh"` that is `./probe.sh`, not the wrapper.
+ * for `bash -c "./probe.sh"` that is `./probe.sh`, not the wrapper. None
+ * when no rule can describe the gate (see `rulesCannotDescribe`).
  */
-export async function suggestedGateRule(gate: string): Promise<string> {
+export async function suggestedGateRule(
+  gate: string,
+): Promise<string | undefined> {
   const command = normalizeMonitorCommand(gate).safetyCommand;
   try {
-    const rules = await extractCommandRules(command);
+    const rules = await extractPermissionRules(command);
+    if (rules === undefined) return undefined;
     if (rules.length > 0) {
       return rules.map((rule) => `Monitor(${rule})`).join(', ');
     }
@@ -219,6 +234,7 @@ export function createCronGateRunner(
         kind: 'blocked',
         reason: verdict.reason,
         ...(verdict.rule ? { rule: verdict.rule } : {}),
+        ...(verdict.undescribable ? { undescribable: true as const } : {}),
       };
     }
 
@@ -496,14 +512,25 @@ export function buildGateFailureNotice(
   );
 }
 
+/** What a blocked gate's notice tells the model to do about it, if anything. */
+function gateBlockedRemedy(
+  result: Extract<CronGateResult, { kind: 'blocked' }>,
+): string {
+  if (result.rule) {
+    return ` To let it run unattended, add the permission rule \`${result.rule}\` to the settings, or offer to run the command once as a shell command so the user can approve it — choosing "always allow" there covers the scheduler from then on.`;
+  }
+  if (result.undescribable) {
+    return ' No permission rule can describe this command, as it has a heredoc or words after a redirection; to let it run unattended, put it in a script, make the script the gate, and allow the script.';
+  }
+  return '';
+}
+
 /** Delivered instead of the prompt when the gate may not run unattended. */
 export function buildGateBlockedNotice(
   job: GateJob,
   result: Extract<CronGateResult, { kind: 'blocked' }>,
 ): string {
-  const remedy = result.rule
-    ? ` To let it run unattended, add the permission rule \`${result.rule}\` to the settings, or offer to run the command once as a shell command so the user can approve it — choosing "always allow" there covers the scheduler from then on.`
-    : '';
+  const remedy = gateBlockedRemedy(result);
   return (
     `Scheduled task ${job.id} (${humanReadableCron(job.cronExpr)}): its gate command \`${job.gate}\` was not run because ${result.reason}, so the task prompt did not run.${remedy} ` +
     `This is reported once; further fires blocked for the same reason are counted silently until the gate runs again (see ${ToolNames.CRON_LIST}). ` +

@@ -10,7 +10,7 @@ import {
   getCommandRoots,
   splitCommands,
 } from '../utils/shell-utils.js';
-import { extractCommandRules } from '../utils/shellAstParser.js';
+import { extractPermissionRules } from '../utils/shellAstParser.js';
 import { detectLineEnding } from './fileSystemService.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { createPatchSmart } from '../tools/diffOptions.js';
@@ -393,7 +393,9 @@ export class SshExecutionEnvironment implements ExecutionEnvironment {
       const rules = await Promise.all(
         splitCommands(command).map(async (part) => {
           try {
-            const extracted = await extractCommandRules(part);
+            // None when no rule can describe the whole command.
+            const extracted = await extractPermissionRules(command, [part]);
+            if (!extracted) return [];
             return extracted.length ? extracted : [part];
           } catch {
             return [part];

@@ -3455,7 +3455,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let permissionRules: string[] = [];
     try {
       const rules = await extractPermissionRules(command, effectiveSubCommands);
-      permissionRules = rules.map((rule) => `Bash(${rule})`);
+      permissionRules = (rules ?? []).map((rule) => `Bash(${rule})`);
     } catch (e) {
       debugLogger.warn('Failed to extract command rules:', e);
     }

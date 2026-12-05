@@ -15,6 +15,7 @@ import {
   isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
   extractCommandRules,
+  extractPermissionRules,
   rulesCannotDescribe,
   _resetParser,
   _setParserFailedForTesting,
@@ -1289,5 +1290,35 @@ describe('rulesCannotDescribe', () => {
     expect(await rulesCannotDescribe('git < /dev/null push origin main')).toBe(
       false,
     );
+  });
+});
+
+describe('extractPermissionRules', () => {
+  beforeAll(async () => {
+    await initParser();
+  });
+
+  it.each([
+    'git < /dev/null push origin main',
+    'cat <<EOF > out.txt\nrm -rf build\nEOF',
+  ])(
+    'gives no rule set for %j, which no rule can describe',
+    async (command) => {
+      expect(await extractPermissionRules(command)).toBeUndefined();
+    },
+  );
+
+  it('gives an empty list when the command yields no rule, so the caller can fall back', async () => {
+    expect(await extractPermissionRules('[ -f /tmp/flag ]')).toEqual([]);
+  });
+
+  it('merges the rules of the given sub-commands without repeats', async () => {
+    expect(
+      await extractPermissionRules('git add a && git add b && ls', [
+        'git add a',
+        'git add b',
+        'ls',
+      ]),
+    ).toEqual(['git add *', 'ls']);
   });
 });
