@@ -952,6 +952,64 @@ describe('SessionTranscriptReader', () => {
     },
   );
 
+  it('replays the saved startup prelude in both legacy and projection paths', async () => {
+    const preludeMessage = {
+      role: 'user' as const,
+      parts: [{ text: '<system-reminder>\nprelude\n</system-reminder>' }],
+    };
+    const prelude = {
+      ...record('p1', null, ''),
+      type: 'system' as const,
+      subtype: 'startup_context' as const,
+      message: preludeMessage,
+    };
+    const hello = record('u1', 'p1', 'hello');
+    const reply = record('a1', 'u1', 'hi');
+    await writeRecords([prelude, hello, reply]);
+
+    const service = svc();
+    const loaded = await service.loadSession(sessionId);
+    const legacy = buildApiHistoryFromConversation(loaded!.conversation);
+    const shape = (history: readonly Content[]) =>
+      history.map(({ role, parts }) => ({ role, parts }));
+    expect(shape(legacy)).toEqual(
+      shape([preludeMessage, hello.message!, reply.message!]),
+    );
+
+    for (const options of [NONE, all(false)]) {
+      const projection = await service.readRestoreProjection(
+        sessionId,
+        options,
+      );
+      expect(shape(projection?.runtime.apiHistory ?? [])).toEqual(
+        shape(legacy),
+      );
+      expect(projection?.runtime.hasStartupContext).toBe(true);
+    }
+  });
+
+  it('reports no saved prelude when the first entry is a context reminder', async () => {
+    const reminderMessage = {
+      role: 'user' as const,
+      parts: [
+        { text: '<system-reminder>\nlate MCP tools\n</system-reminder>' },
+      ],
+    };
+    const reminder = {
+      ...record('r1', null, ''),
+      type: 'system' as const,
+      subtype: 'context_reminder' as const,
+      message: reminderMessage,
+    };
+    const hello = record('u1', 'r1', 'hello');
+    await writeRecords([reminder, hello]);
+
+    const projection = await svc().readRestoreProjection(sessionId, NONE);
+
+    expect(projection?.runtime.hasStartupContext).toBe(false);
+    expect(projection?.runtime.apiHistory[0]).toEqual(reminderMessage);
+  });
+
   describe('last user prompt timestamp', () => {
     it('uses the effective main branch and ignores later non-user activity', async () => {
       const [u1, a1, u2, a2] = chain(...TWO_TURNS);

@@ -3881,6 +3881,7 @@ describe('loadCliConfig', () => {
       lastUpdated: '2026-08-13T00:00:00.000Z',
       runtime: {
         apiHistory: [],
+        hasStartupContext: false,
         uiTelemetryEvents: [],
         recording: { lastCompletedUuid: 'leaf', turnParentUuids: [] },
         goalRecords: [],
@@ -3939,6 +3940,7 @@ describe('loadCliConfig', () => {
       lastUpdated: '2026-08-13T00:00:00.000Z',
       runtime: {
         apiHistory: [],
+        hasStartupContext: false,
         uiTelemetryEvents: [],
         recording: { lastCompletedUuid: 'leaf', turnParentUuids: [] },
         goalRecords: [],

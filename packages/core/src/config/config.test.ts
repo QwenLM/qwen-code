@@ -5554,6 +5554,7 @@ describe('Server Config (config.ts)', () => {
         lastUpdated: new Date(0).toISOString(),
         runtime: {
           apiHistory: [],
+          hasStartupContext: false,
           uiTelemetryEvents: [],
           recording: { lastCompletedUuid: record.uuid, turnParentUuids: [] },
           goalRecords: [record],

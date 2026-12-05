@@ -351,6 +351,11 @@ export class SessionApiHistoryAccumulator {
   private compressionCandidate: unknown;
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
+  /**
+   * Latest startup prelude recorded at session start (or rebuilt after
+   * compaction). Replayed as the first API entry, never as a user turn.
+   */
+  private startupContext?: Content;
 
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
@@ -358,6 +363,19 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'startup_context') {
+        if (record.message?.role === 'user') {
+          this.startupContext = record.message;
+        }
+        return;
+      }
+      if (record.subtype === 'context_reminder') {
+        if (record.message?.role === 'user') {
+          this.history.push(copyContentForApiHistory(record.message));
+          this.systemNotificationFlags.push(false);
+        }
+        return;
+      }
       if (record.subtype === 'permission_context_snapshot') {
         const snapshot = record.message?.parts?.[0];
         if (
@@ -522,14 +540,11 @@ export class SessionApiHistoryAccumulator {
     return [...this.completedToolCallIds];
   }
 
-  finish(options: BuildApiHistoryOptions = {}): Content[] {
-    return this.finishSession(options).apiHistory;
-  }
-
   /**
-   * The same projection as {@link finish}, plus how many TRAILING entries of
-   * the returned history came from records the recorder stamped as cold
-   * system-injected background notifications, persisted before any turn ran.
+   * Project the accumulated records into API history, plus how many TRAILING
+   * entries of the returned history came from records the recorder stamped as
+   * cold system-injected background notifications, persisted before any turn
+   * ran.
    *
    * This is the authoritative provenance signal that `Content` cannot carry
    * (its type comes from `@google/genai`). Session recovery uses it to tell a
@@ -546,20 +561,33 @@ export class SessionApiHistoryAccumulator {
    * The count is derived here, alongside the entries, so it survives
    * `stripThoughtsFromHistory` dropping entries: the flags are filtered in
    * lockstep with the history they describe.
+   *
+   * `hasStartupContext` says whether a `startup_context` record prepended the
+   * first entry. A resume must replay that prelude, but the first entry can
+   * also be an ordinary `context_reminder`, so the shape alone cannot answer.
    */
   finishSession(options: BuildApiHistoryOptions = {}): {
     apiHistory: Content[];
     trailingSystemNotifications: number;
+    hasStartupContext: boolean;
   } {
+    const hasStartupContext = this.startupContext !== undefined;
+    const withStartupContext = (history: Content[]): Content[] =>
+      this.startupContext
+        ? [copyContentForApiHistory(this.startupContext), ...history]
+        : history;
     if (
       this.compressionCandidate !== undefined &&
       !Array.isArray(this.compressionCandidate)
     ) {
       return {
-        apiHistory: (this.compressionCandidate as Content[]).map(
-          copyContentForApiHistory,
+        apiHistory: withStartupContext(
+          (this.compressionCandidate as Content[]).map(
+            copyContentForApiHistory,
+          ),
         ),
         trailingSystemNotifications: 0,
+        hasStartupContext,
       };
     }
     let apiHistory = this.history;
@@ -576,11 +604,15 @@ export class SessionApiHistoryAccumulator {
       apiHistory = keptHistory;
       flags = keptFlags;
     }
+    if (this.startupContext) {
+      apiHistory = withStartupContext(apiHistory);
+      flags = [false, ...flags];
+    }
     let trailingSystemNotifications = 0;
     for (let i = flags.length - 1; i >= 0 && flags[i]; i--) {
       trailingSystemNotifications++;
     }
-    return { apiHistory, trailingSystemNotifications };
+    return { apiHistory, trailingSystemNotifications, hasStartupContext };
   }
 }
 
@@ -608,10 +640,11 @@ export function buildSessionHistoryFromConversation(
   apiHistory: Content[];
   completedToolCallIds?: string[];
   trailingSystemNotifications: number;
+  hasStartupContext: boolean;
 } {
   const accumulator = new SessionApiHistoryAccumulator();
   for (const record of conversation.messages) accumulator.add(record);
-  const { apiHistory, trailingSystemNotifications } =
+  const { apiHistory, trailingSystemNotifications, hasStartupContext } =
     accumulator.finishSession(options);
   const completedToolCallIds = accumulator
     .getCompletedToolCallIds()
@@ -625,5 +658,6 @@ export function buildSessionHistoryFromConversation(
     // envelope-shaped real prompt from being trimmed. Omitting it would drop
     // the consumer back to shape-only guessing.
     trailingSystemNotifications,
+    hasStartupContext,
   };
 }
