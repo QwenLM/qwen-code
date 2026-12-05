@@ -642,7 +642,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     public void observeTerminal(String tenant, String session, String boot, String prompt) {
         channels.forEach((owner, channel) -> {
             if (owner.bootId().equals(boot)) {
-                channel.connector().observeTerminal(session, prompt);
+                channel.connector().observeTerminal(tenant, session, boot, prompt);
             }
         });
     }

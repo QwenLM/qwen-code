@@ -594,6 +594,16 @@ class QwenHostedHarnessConnectorTest {
         verify(sessions, never()).isHarnessSettledPrompt("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID);
     }
 
+    @Test
+    void forwardsAnIngestTerminalThroughTheConnectorContract() {
+        var client = mock(HostedHarnessClient.class);
+        HarnessConnector connector = connector(client);
+
+        connector.observeTerminal("tenant-a", SESSION_ID, BOOT_ID, SUBMIT_PROMPT_ID);
+
+        verify(client).observeTerminal(SESSION_ID, SUBMIT_PROMPT_ID);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void keepsRevisionZeroWireIdentityAcrossCapabilityUpgradeAndForwardsPositiveSnapshots(boolean custom) {

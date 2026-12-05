@@ -82,7 +82,7 @@ The rule also covers stream mode, for example a Turn whose stream broke and that
 - `adapters/.../SdkHarnessBoundary.java`, `HarnessPoolConnector.java`, `QwenHostedHarnessConnector.java`: routing and `retireSettledPrompt`.
 - `cli/.../hosted-harness-session/turn.ts`, `observation-routes.ts`, `session-state.ts`: the prompt route's settle wait and the shared helper.
 
-No protocol, schema, configuration or public API change.
+No protocol, schema or configuration change. The published SDK client gains two additive public methods, `observeTerminal` and `activePromptId`; no existing signature changes.
 
 ## 6. Failure and race semantics
 

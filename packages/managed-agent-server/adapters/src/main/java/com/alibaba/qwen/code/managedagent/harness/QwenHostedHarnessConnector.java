@@ -1285,7 +1285,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
-    void observeTerminal(String sessionId, String promptId) {
+    @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
         HostedHarnessClient current = client;
         if (current != null) {
             current.observeTerminal(sessionId, promptId);

@@ -2296,14 +2296,14 @@ public final class HostedHarnessClient implements AutoCloseable {
      * is sent without a status probe.
      */
     public void observeTerminal(String harnessSessionId, String promptId) {
-        requireUuid(harnessSessionId, "harnessSessionId");
-        retireTerminalPrompt(harnessSessionId,
+        retireTerminalPrompt(requireUuid(harnessSessionId, "harnessSessionId"),
                 requireUuid(promptId, "promptId"));
     }
 
     /** The promptId whose admission marker this client holds for the Session, or null. */
     public String activePromptId(String harnessSessionId) {
-        ActivePrompt active = activePrompts.get(harnessSessionId);
+        ActivePrompt active = activePrompts.get(
+                requireUuid(harnessSessionId, "harnessSessionId"));
         return active == null ? null : active.promptId;
     }
 

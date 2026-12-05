@@ -82,7 +82,7 @@ SDK 的 `HostedHarnessClient` 在内存中维护一个准入账本 `activePrompt
 - `adapters/.../SdkHarnessBoundary.java`、`HarnessPoolConnector.java`、`QwenHostedHarnessConnector.java`：路由和 `retireSettledPrompt`。
 - `cli/.../hosted-harness-session/turn.ts`、`observation-routes.ts`、`session-state.ts`：prompt 路由的清理等待和共享辅助函数。
 
-协议、schema、配置和公开 API 均无变化。
+协议、schema 和配置均无变化。已发布的 SDK client 新增两个公开方法 `observeTerminal` 和 `activePromptId`，均为增量添加，现有签名不变。
 
 ## 6. 失败与竞争语义
 

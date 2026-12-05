@@ -1289,12 +1289,14 @@ class HostedHarnessClientTest {
     // without a status probe (#19232 A0).
     @Test
     void anObservedTerminalRetiresTheMarkerWithoutAStatusProbe() {
+        // Hex letters, so the upper-case spelling below differs from it.
+        String firstPrompt = "4a444444-4444-4444-8444-44444444444a";
         createSessionRoute();
         AtomicInteger promptCalls = new AtomicInteger();
         server.createContext("/session/" + SESSION_ID + "/prompt",
                 exchange -> {
                     String responsePrompt = promptCalls.incrementAndGet() == 1
-                            ? PROMPT_ID : SECOND_PROMPT_ID;
+                            ? firstPrompt : SECOND_PROMPT_ID;
                     sendSessionJson(exchange, 202,
                             "{\"promptId\":\"" + responsePrompt
                                     + "\",\"lastEventId\":0,"
@@ -1315,15 +1317,20 @@ class HostedHarnessClientTest {
 
         try (HostedHarnessClient client = newClient()) {
             HarnessSessionRef session = createSession(client);
-            client.submitTurn(requestForSession(block, session));
-            assertEquals(PROMPT_ID, client.activePromptId(SESSION_ID));
+            client.submitTurn(SubmitHarnessTurn.builder()
+                    .session(session)
+                    .promptId(firstPrompt)
+                    .addContent(block)
+                    .payloadDigest(payloadDigest)
+                    .build());
+            assertEquals(firstPrompt, client.activePromptId(SESSION_ID));
 
             client.observeTerminal(SESSION_ID,
-                    "66666666-6666-4666-8666-666666666666");
-            assertEquals(PROMPT_ID, client.activePromptId(SESSION_ID));
+                    "6666666a-6666-4666-8666-666666666666");
+            assertEquals(firstPrompt, client.activePromptId(SESSION_ID));
 
             client.observeTerminal(SESSION_ID,
-                    PROMPT_ID.toUpperCase(java.util.Locale.ROOT));
+                    firstPrompt.toUpperCase(java.util.Locale.ROOT));
             assertNull(client.activePromptId(SESSION_ID));
 
             PromptReceipt second = client.submitTurn(
