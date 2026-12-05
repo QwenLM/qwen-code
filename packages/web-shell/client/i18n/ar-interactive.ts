@@ -2380,8 +2380,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.newSessionFailed': 'فشل إنشاء جلسة جديدة',
   'sidebar.switchFailed': 'فشل تبديل الجلسة',
   'sidebar.currentDeleteDisabled': 'الجلسة الحالية قيد التشغيل ولا يمكن حذفها',
-  'sidebar.currentStandaloneDeleteDisabled':
-    'افتح دردشة أخرى أولًا لحذف الجلسة الحالية التي بلا مساحة عمل',
   'sidebar.deleteConfirmDescription': (v) =>
     `حذف "${v?.['name'] ?? ''}"؟ لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.clients': (v) =>
