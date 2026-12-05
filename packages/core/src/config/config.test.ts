@@ -5281,6 +5281,43 @@ describe('Server Config (config.ts)', () => {
       expect(clearLoadedSkills).toHaveBeenCalledOnce();
     });
 
+    it('refreshes the active TeamManager leadSessionId on /clear rotation, not on resume', async () => {
+      const config = await initConfig({}, LEGACY_SKIP_ALL_INIT);
+      const initialSessionId = config.getSessionId();
+      const updateLeadSessionId = vi.fn().mockResolvedValue(undefined);
+      config.setTeamManager({
+        getTeamFile: () => ({
+          name: 'crew',
+          createdAt: 1,
+          leadAgentId: 'leader@crew',
+          leadSessionId: initialSessionId,
+          members: [],
+        }),
+        updateLeadSessionId,
+      } as never);
+
+      const clearedId = config.startNewSession();
+
+      expect(updateLeadSessionId).toHaveBeenCalledTimes(1);
+      expect(updateLeadSessionId).toHaveBeenCalledWith(clearedId);
+
+      updateLeadSessionId.mockClear();
+      config.setTeamManager({
+        getTeamFile: () => ({
+          name: 'crew',
+          createdAt: 1,
+          leadAgentId: 'leader@crew',
+          leadSessionId: clearedId,
+          members: [],
+        }),
+        updateLeadSessionId,
+      } as never);
+
+      config.startNewSession('resumed-session-id', emptyResume());
+
+      expect(updateLeadSessionId).not.toHaveBeenCalled();
+    });
+
     it.each([
       {
         title: 'clears reviewed deferred declarations at the session boundary',
