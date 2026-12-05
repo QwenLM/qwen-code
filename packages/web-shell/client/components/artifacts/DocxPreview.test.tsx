@@ -123,6 +123,43 @@ describe('DocxPreview', () => {
     );
   });
 
+  it('sends the loaded file to the native download bridge', async () => {
+    const frame = render({ downloadName: 'quarterly.docx' });
+    await settle();
+    expect(frame.style.visibility).toBe('visible');
+    const initialReads = actions.readFileBytes.mock.calls.length;
+    let listener: ((event: MessageEvent) => void) | undefined;
+    const postMessage = vi.fn((message: string) => {
+      const { id } = JSON.parse(message) as { id: string };
+      listener?.(
+        new MessageEvent('message', {
+          data: JSON.stringify({ v: 1, id, state: 'cancelled' }),
+        }),
+      );
+    });
+    vi.stubGlobal('qwenAndroidDownloadV1', {
+      postMessage,
+      addEventListener: (
+        _type: string,
+        handler: (event: MessageEvent) => void,
+      ) => {
+        listener = handler;
+      },
+      removeEventListener: vi.fn(),
+    });
+    const download = container.querySelector<HTMLAnchorElement>('a[download]')!;
+    download.addEventListener('click', (event) => event.preventDefault());
+    await act(async () => download.click());
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(postMessage.mock.calls[0]![0])).toMatchObject({
+      v: 1,
+      op: 'begin',
+      name: 'quarterly.docx',
+      size: bytes.length,
+    });
+    expect(actions.readFileBytes).toHaveBeenCalledTimes(initialReads);
+  });
+
   it('reads literal workspace paths as bytes and reloads for versions and workspace actions', async () => {
     const props = {
       workspacePath: 'reports.xlsx#approved/Q3?final.DOCX',
