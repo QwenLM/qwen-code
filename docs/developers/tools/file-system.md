@@ -135,12 +135,14 @@ notebook_edit(
 
 `glob` finds files matching specific glob patterns (e.g., `src/**/*.ts`, `*.md`), returning absolute paths sorted by modification time (newest first).
 
+Both `glob` and `grep_search` use the calling agent's workspace roots when `path` is omitted. An ordinary main session includes directories from `context.includeDirectories`. The `--bare` and `--safe-mode` flags ignore that setting but still accept directories supplied on the command line. Provisional workspaces and read-only agent-host sessions ignore both sources of additional directories. A subagent scoped to its own working directory searches only that directory, and a worktree-scoped agent searches only its worktree.
+
 - **Tool name:** `glob`
 - **Display name:** Glob
 - **File:** `glob.ts`
 - **Parameters:**
   - `pattern` (string, required): The glob pattern to match against (e.g., `"*.py"`, `"src/**/*.js"`).
-  - `path` (string, optional): The directory to search in. If not specified, the current working directory will be used.
+  - `path` (string, optional): Specify a directory to limit the search to it. The default scope is the calling agent's workspace roots. If Glob reaches its collection limit, later roots may go unsearched.
 - **Behavior:**
   - Searches for files matching the glob pattern within the specified directory.
   - Returns a list of absolute paths, sorted with the most recently modified files first.
@@ -155,10 +157,10 @@ notebook_edit(
 
 - **Tool name:** `grep_search`
 - **Display name:** Grep
-- **File:** `grep.ts` (with `ripGrep.ts` as fallback)
+- **File:** `ripGrep.ts` (with `grep.ts` as fallback)
 - **Parameters:**
   - `pattern` (string, required): The regular expression pattern to search for in file contents (e.g., `"function\\s+myFunction"`, `"log.*Error"`).
-  - `path` (string, optional): File or directory to search in. Defaults to current working directory.
+  - `path` (string, optional): Specify a directory to limit the search to it. The ripgrep implementation also accepts a single file. Omit `path` to search all of the calling agent's workspace roots.
   - `glob` (string, optional): Glob pattern to filter files (e.g. `"*.js"`, `"src/**/*.{ts,tsx}"`).
   - `limit` (integer, optional): Limit output to first N matching lines. Must be a positive integer. Optional - shows all matches if not specified.
 - **Behavior:**
