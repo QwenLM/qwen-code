@@ -35,7 +35,7 @@ import {
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_SCAN');
 
-const MAX_SCANNED_MEMORY_FILES = 200;
+export const MAX_SCANNED_MEMORY_FILES = 200;
 const MAX_MEMORY_KEYWORDS = 8;
 const MAX_MEMORY_KEYWORD_CHARS = 64;
 const MAX_MEMORY_KEYWORDS_TOTAL_CHARS = 512;

@@ -332,7 +332,7 @@ export interface DaemonArtifactChangedData {
 }
 
 /**
- * A `sent` launch the daemon reports back to `sessionId` started or settled.
+ * A launch `sessionId` made that the daemon follows started or settled.
  * A hint: re-read `GET /session/:id/tasks?includeSubSessions=true`. Fanned
  * out to every session in the caller's workspace, so filter by `sessionId`.
  */
@@ -835,11 +835,20 @@ export interface DaemonModLogData {
  * rejected suggestions. `promptId` correlates with the just-completed
  * turn (`<sessionId>########<turn>` shape) so clients can suppress
  * stale events that race a fresh user prompt.
+ *
+ * `suggestions` is an additive, optional ranked list of clickable
+ * follow-up prompts the client may render under the answer. It is only
+ * populated when the session opted in via `ui.followupSuggestionCount > 1`;
+ * when present, `suggestion` may be empty (no ghost-text hint) while the
+ * list still carries chips. Older clients ignore this field.
  */
 export interface DaemonFollowupSuggestionData {
   sessionId: string;
   suggestion: string;
   promptId: string;
+  /** Admitted daemon turn ID for clients that display the ranked list. */
+  daemonPromptId?: string;
+  suggestions?: string[];
   [key: string]: unknown;
 }
 
@@ -855,7 +864,13 @@ export type DaemonChannelDeliveryErrorCode =
 
 type DeliveryResultSource =
   | { source: 'prompt'; promptId: string }
-  | { source: 'scheduled'; taskId: string; firedAt: number };
+  | {
+      source: 'scheduled';
+      taskId: string;
+      firedAt: number;
+      /** Identifies the Channel on per-destination batch results. */
+      channelName?: string;
+    };
 
 export type DaemonChannelDeliveryResultData =
   | ({
@@ -2315,16 +2330,31 @@ export function reduceDaemonSessionEvent(
         mcpRestartRefusedCount: base.mcpRestartRefusedCount + 1,
         lastMcpRestartRefused: mergeOriginator(event.data, event),
       };
-    case 'followup_suggestion':
+    case 'followup_suggestion': {
       // Daemon assist push: latest suggestion replaces any prior one
       // for this session. Best-effort UX hint — non-terminal,
       // doesn't touch `alive` / `pendingPermissions`. Clients
       // self-invalidate on next sendPrompt (no wire round-trip), so
       // we don't emit "cleared" events on prompt boundaries.
+      // Sanitize `suggestions` here so a malformed list on an otherwise valid
+      // single-hint frame never leaks non-string entries into reducer state.
+      const rawSuggestions = (event.data as { suggestions?: unknown })
+        .suggestions;
+      const sanitizedSuggestions = Array.isArray(rawSuggestions)
+        ? rawSuggestions
+            .filter((item): item is string => isNonEmptyString(item))
+            .slice(0, 3)
+        : [];
+      const sanitizedData: DaemonFollowupSuggestionData = {
+        ...event.data,
+        suggestions:
+          sanitizedSuggestions.length > 0 ? sanitizedSuggestions : undefined,
+      };
       return {
         ...base,
-        lastFollowupSuggestion: event.data,
+        lastFollowupSuggestion: sanitizedData,
       };
+    }
     case 'turn_complete':
       return {
         ...base,
@@ -3318,17 +3348,31 @@ export function isModLogData(value: unknown): value is DaemonModLogData {
 function isFollowupSuggestionData(
   value: unknown,
 ): value is DaemonFollowupSuggestionData {
-  // `suggestion` must be a non-empty string — the daemon filters
-  // rejected suggestions server-side and only emits when accepted,
-  // so an empty suggestion on the wire is protocol garbage. Reject
-  // it via the unrecognized counter rather than overwriting view
-  // state with an empty suggestion.
-  return (
-    isRecord(value) &&
-    isNonEmptyString(value['sessionId']) &&
-    isNonEmptyString(value['suggestion']) &&
-    isNonEmptyString(value['promptId'])
-  );
+  // `suggestion` may be empty only when the additive `suggestions` chip list
+  // is non-empty; an event with neither carries no hint and is protocol
+  // garbage. `suggestions`, when present, must be an array of non-empty
+  // strings; it is validated separately so a malformed chip list does not
+  // discard an otherwise valid ghost-text suggestion.
+  if (
+    !isRecord(value) ||
+    !isNonEmptyString(value['sessionId']) ||
+    typeof value['suggestion'] !== 'string' ||
+    !isNonEmptyString(value['promptId']) ||
+    (value['daemonPromptId'] !== undefined &&
+      !isNonEmptyString(value['daemonPromptId']))
+  ) {
+    return false;
+  }
+  // A malformed chip list is treated as absent, not as a bad event: keeping a
+  // valid `suggestion` is what the comment above promises. Without a usable
+  // list the frame must still carry ghost text, which keeps a bare
+  // `{ suggestion: '' }` frame a protocol error.
+  const list = value['suggestions'];
+  const usableList =
+    Array.isArray(list) && list.every((item) => isNonEmptyString(item))
+      ? list
+      : [];
+  return value['suggestion'].length > 0 || usableList.length > 0;
 }
 
 // Independent copy of the canonical set in acp-bridge bridgeOptions.ts;
@@ -3361,6 +3405,7 @@ function isChannelDeliveryResultData(
         'promptId',
         'taskId',
         'firedAt',
+        'channelName',
         'code',
         'error',
       ].includes(key),
@@ -3371,11 +3416,14 @@ function isChannelDeliveryResultData(
   const correlationValid =
     (value['source'] === 'prompt' &&
       isNonEmptyString(value['promptId']) &&
+      value['channelName'] === undefined &&
       value['taskId'] === undefined &&
       value['firedAt'] === undefined) ||
     (value['source'] === 'scheduled' &&
       isNonEmptyString(value['taskId']) &&
       isFiniteNumber(value['firedAt']) &&
+      (value['channelName'] === undefined ||
+        isNonEmptyString(value['channelName'])) &&
       value['promptId'] === undefined);
   if (!correlationValid) return false;
   if (value['status'] === 'failed') {

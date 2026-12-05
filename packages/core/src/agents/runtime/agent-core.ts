@@ -38,12 +38,14 @@ import { runWithInvocationContext } from '../../utils/invocation-context.js';
 import type { Config } from '../../config/config.js';
 import { logAgentLoopEntry } from '../../config/agent-loop-rollout.js';
 import {
+  getAgentLaunchPromptId,
   getCurrentAgentDepth,
   getCurrentAgentId,
   getRuntimeContentGenerator,
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
   runWithAgentDisallowedTools,
+  runWithAgentLaunchPromptId,
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
 } from './agent-context.js';
@@ -338,6 +340,7 @@ interface SharedToolStep {
     | 'keepCancelledResults'
     | 'deferRecording'
     | 'executor'
+    | 'waitForCancelledToolBatch'
   >;
   host: Pick<AgentLoopHost, 'endsOnTerminateTurn' | 'onToolResult'>;
   finish(batch: AgentLoopResult): ToolStepResult;
@@ -720,6 +723,9 @@ export class AgentCore {
         generationConfig,
         startHistory,
       );
+      if (this.promptConfig.renderedSystemPrompt !== undefined) {
+        chat.scopeInheritedSystemInstructionToModel();
+      }
       if (options?.interactive) {
         chat.enableManualPlanExitNotices();
       }
@@ -833,17 +839,6 @@ export class AgentCore {
             !this.isToolDisallowedByAgentConfig(name, toolRegistry) &&
             this.isToolExecutionAllowed(name),
         );
-      if (
-        allowedNames.some(
-          (name) => getToolExposure(name) === 'code-mode-callable',
-        ) &&
-        toolRegistry.getTool(ToolNames.TOOL_SEARCH) &&
-        !allowedNames.includes(ToolNames.TOOL_SEARCH) &&
-        !isExcluded(ToolNames.TOOL_SEARCH) &&
-        this.isToolExecutionAllowed(ToolNames.TOOL_SEARCH)
-      ) {
-        allowedNames.push(ToolNames.TOOL_SEARCH);
-      }
       this.codeModeAllowedToolNames = Object.freeze(
         allowedNames.filter(
           (name) => getToolExposure(name) === 'code-mode-callable',
@@ -2095,6 +2090,8 @@ export class AgentCore {
         keepCancelledResults: true,
         // Results are left unrecorded: they belong to the agent's chat.
         deferRecording: true,
+        waitForCancelledToolBatch:
+          this.runtimeContext.requiresAgentToolSettlement?.(),
         executor: {
           run: async (calls, _signal, hooks) => {
             const settled = new Map<string, AgentLoopSettledCall>();
@@ -2526,30 +2523,17 @@ export class AgentCore {
     if (this.isToolDisallowedByAgentConfig(toolName)) {
       return false;
     }
+    if (this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly) {
+      const exposure = getToolExposure(toolName);
+      if (exposure === 'hidden') return false;
+      if (exposure === 'exec') return true;
+    }
     if (this.executionAllowedTools === undefined) {
-      // Code mode declares exec unconditionally (getCodeModeFunctionDeclarations
-      // keeps exposure 'exec' regardless of the allowed set), and prepareTools
-      // adds tool_search beside it, so a finite configured list that omits
-      // them must not refuse the tools the model was shown — the same
-      // carve-out the executionAllowedTools branch applies below. Both
-      // gateways apply the agent's scoped nested-tool allowlist themselves.
-      if (
-        (toolName === ToolNames.EXEC || toolName === ToolNames.TOOL_SEARCH) &&
-        this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
-      ) {
-        return true;
-      }
       const configuredAllowlist = this.getConfiguredToolExecutionAllowlist();
       return (
         configuredAllowlist === undefined ||
         configuredAllowlist.includes(toolName)
       );
-    }
-    if (
-      (toolName === ToolNames.EXEC || toolName === ToolNames.TOOL_SEARCH) &&
-      this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
-    ) {
-      return true;
     }
     if (
       this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly &&
@@ -2894,9 +2878,10 @@ export class AgentCore {
 
   /**
    * Runs one batch of calls on a new scheduler: their events, approvals and
-   * hooks. It returns when every call settled or the round was aborted;
-   * `onSettled` gets each call's result, including the synthetic one of a
-   * call the abort cut off.
+   * hooks. It returns when every call settled or the round was aborted.
+   * Callers that own the workspace or reuse the agent wait for started work
+   * to finish. `onSettled` gets each call's result, including the synthetic
+   * one of a call the abort cut off.
    */
   private async scheduleToolCalls(params: {
     requests: ToolCallRequestInfo[];
@@ -2916,6 +2901,9 @@ export class AgentCore {
     } = params;
     // Build scheduler
     let resolveBatch: (() => void) | null = null;
+    const pendingToolWork = this.runtimeContext.requiresAgentToolSettlement?.()
+      ? new Set<Promise<unknown>>()
+      : undefined;
     const emittedCallIds = new Set<string>();
     const toolLifecycles = new Map<
       string,
@@ -3068,6 +3056,27 @@ export class AgentCore {
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
       isFinished,
+      ...(pendingToolWork && {
+        trackToolSettlement: (work) => {
+          pendingToolWork.add(work);
+          const remove = () => pendingToolWork.delete(work);
+          void work.then(remove, remove);
+        },
+        onToolTimeoutPending: ({ callId, name }, timeoutMs) => {
+          if (isFinished?.() || emittedCallIds.has(callId)) return;
+          const message =
+            `Tool ${name} timed out after ${timeoutMs} ms. ` +
+            'Waiting for it to stop before the agent can continue.';
+          this.eventEmitter?.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+            subagentId: this.subagentId,
+            round: currentRound,
+            callId,
+            outputChunk: message,
+            pendingTimeout: { toolName: name, message },
+            timestamp: Date.now(),
+          });
+        },
+      }),
       onToolExecutionStarted: (callId, epoch) => {
         if (isFinished?.()) return;
         startedLifecycles.add(callId);
@@ -3267,6 +3276,8 @@ export class AgentCore {
             // restore it. See `runInAgentFrames` for the wiring.
             const inheritedView = getRuntimeContentGenerator();
             const inheritedAgentId = getCurrentAgentId();
+            const sessionId = this.runtimeContext.getSessionId();
+            const launchPromptId = getAgentLaunchPromptId(sessionId);
             // Depth pairs with the id: the continuation must re-enter the
             // frame at this agent's original depth, or the depth guard on a
             // deferred-approved `agent` tool call would see depth 0.
@@ -3318,13 +3329,21 @@ export class AgentCore {
                   // tool body runs. See `runInAgentFrames` for rationale.
                   // Also restore the logical owner agent id when present so
                   // approved tools such as Monitor keep owner routing.
-                  await this.runInAgentFrames(
+                  await runWithAgentLaunchPromptId(
+                    sessionId,
+                    launchPromptId,
                     () =>
-                      waiting.confirmationDetails.onConfirm(outcome, payload),
-                    inheritedView,
-                    inheritedAgentId ?? undefined,
-                    inheritedTeammateIdentity,
-                    inheritedAgentDepth,
+                      this.runInAgentFrames(
+                        () =>
+                          waiting.confirmationDetails.onConfirm(
+                            outcome,
+                            payload,
+                          ),
+                        inheritedView,
+                        inheritedAgentId ?? undefined,
+                        inheritedTeammateIdentity,
+                        inheritedAgentDepth,
+                      ),
                   );
                 },
                 timestamp: Date.now(),
@@ -3461,6 +3480,10 @@ export class AgentCore {
         await scheduler.schedule(requests, abortController.signal);
         await batchDone;
       } finally {
+        // Execution can start batch finalization after the first snapshot.
+        while (pendingToolWork?.size) {
+          await Promise.allSettled(pendingToolWork);
+        }
         // Always remove `onAbort` — otherwise a throw from scheduler.schedule
         // or batchDone would leak it on the round controller, and the round's
         // outer try/finally `.abort()` would later fire spurious cancellation
@@ -3497,7 +3520,7 @@ export class AgentCore {
       ...(toolCallArgumentsWereIncomplete(fc)
         ? { hadIncompleteArguments: true }
         : {}),
-      ...((toolName === ToolNames.EXEC || toolName === ToolNames.TOOL_SEARCH) &&
+      ...(toolName === ToolNames.EXEC &&
       this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
         ? {
             codeModeAllowedToolNames: this.codeModeAllowedToolNames ?? [],

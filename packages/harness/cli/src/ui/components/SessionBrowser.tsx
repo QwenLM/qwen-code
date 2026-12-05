@@ -998,8 +998,7 @@ export const useSessionBrowserInput = (
           previewRequestRef.current++;
           // 确认后由恢复流程持有租约，卸载预览不能再取消它。
           previewOwnerRef.current = null;
-          // 预览租约超过恢复时限会自行失效；此时重新解析，不能把已结束的 attempt
-          // 当作仍可接管的候选交给恢复流程。
+          // 预览读取已结束时，由恢复流程重新解析会话。
           if (resolved.resumeAttempt?.signal.aborted) {
             onResumeSession(session);
           } else {

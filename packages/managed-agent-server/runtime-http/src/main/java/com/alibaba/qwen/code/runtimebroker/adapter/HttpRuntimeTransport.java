@@ -146,6 +146,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private ExtensionPreparation extensionPreparation;
     private String managedExtensionCacheDirectory;
     private String managedExtensionCgroupRoot;
+    private java.util.function.Supplier<Map<String, Object>> privateRoot =
+            () -> { throw WorkspaceExecutionProfile.confinementUnavailable(); };
+
+    public void withPrivateRoot(java.util.function.Supplier<Map<String, Object>> recipe) {
+        privateRoot = Objects.requireNonNull(recipe, "recipe");
+    }
 
     public HttpRuntimeTransport withManagedExtensionCacheDirectory(String directory, String cgroupRoot) {
         if (directory == null || !Path.of(directory).isAbsolute()) {
@@ -161,7 +167,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         return ManagedContextProtocol.boot(request, seed,
                 ManagedExtensionExecutionProfile.admits(digest)
                         ? ManagedExtensionExecutionProfile.configuration(digest,
-                                managedExtensionCacheDirectory, managedExtensionCgroupRoot) : null);
+                                managedExtensionCacheDirectory, managedExtensionCgroupRoot) : null,
+                WorkspaceExecutionProfile.isConfined(digest) ? privateRoot.get() : null);
     }
 
     public void configureExtensionPreparation(ExtensionPreparation preparation) {
@@ -553,7 +560,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
         if (lease == null || seed == null || !seed.matches(lease) || request == null
                 || !"external-workspace".equals(request.getProvisionerKind()) || !request.isManagedContext()
-                || !"session".equals(request.getScope().getIsolationClass())
+                || !("session".equals(request.getScope().getIsolationClass())
+                        || WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                                && "workspace".equals(request.getScope().getIsolationClass())
+                                && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                        .equals(request.getScope().getCapabilityDigest())
+                                && managedExtensionCacheDirectory != null)
                 || !WorkspaceExecutionProfile.admitsExternalWorkspaceDigest(request.getScope().getCapabilityDigest())
                 || registrationRevision <= 0 || registrationRevision > 9_007_199_254_740_991L
                 || client.followRedirects() != HttpClient.Redirect.NEVER
@@ -600,11 +612,21 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, HttpRequest exchangeRequest,
             int responseLimit, Function<byte[], T> parse) {
         // Pin the attestation too: a resolver must not switch origins between the two requests.
-        var attestation = new HttpRuntimeTransport(client, requestTimeout).attest(lease, request, seed, true)
+        var pinned = new HttpRuntimeTransport(client, requestTimeout);
+        if (managedExtensionCacheDirectory != null) {
+            pinned.withManagedExtensionCacheDirectory(managedExtensionCacheDirectory, managedExtensionCgroupRoot);
+        }
+        var attestation = pinned.attest(lease, request, seed, true)
                 .toCompletableFuture();
         var active = new AtomicReference<CompletableFuture<?>>(attestation);
         CompletableFuture<T> result = new CompletableFuture<>();
-        result.orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        // Keep the overall deadline in the same retryable error contract as the HTTP deadline.
+        var deadline = new CompletableFuture<Void>();
+        deadline.orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS).exceptionally(error -> {
+            result.completeExceptionally(unavailable(unwrap(error)));
+            return null;
+        });
+        result.whenComplete((ignored, error) -> deadline.complete(null));
         result.whenCompleteAsync((ignored, error) -> {
             if (error != null || result.isCancelled()) {
                 active.get().cancel(true);
@@ -676,9 +698,6 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private static void validateExternalDrain(byte[] bytes) {
         Map<String, Object> response = parseExternalPublication(bytes);
-        if (!Long.valueOf(2).equals(BrokerValues.exactLong(response.get("protocolVersion")))) {
-            throw protocol("External Workspace drain was not confirmed.");
-        }
         if ("unknown".equals(response.get("state"))
                 && response.keySet().equals(Set.of("protocolVersion", "state"))) {
             throw unavailable(null);
@@ -1551,6 +1570,14 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 .PUT(body).build();
         var exchange = client.sendAsync(request, info -> new BoundedBodySubscriber(BODY_LIMIT_BYTES));
         var result = exchange.orTimeout(5, TimeUnit.MINUTES).thenApply(response -> {
+            if (response.statusCode() == 413) {
+                throw error(413, "managed_extension_upload_too_large",
+                        "Managed Runtime refused the extension package archive as too large.", false);
+            }
+            if (response.statusCode() >= 500) {
+                throw error(response.statusCode(), "managed_runtime_unavailable",
+                        "Managed Runtime extension package upload is unavailable.", true);
+            }
             if (response.statusCode() != 200 || response.body().overflow()
                     || !"no-store".equals(response.headers().firstValue("Cache-Control").orElse(""))
                     || !jsonContentType(response.headers().firstValue("Content-Type").orElse(""))
@@ -2119,6 +2146,20 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     "Managed Runtime does not support Tool v3.", false);
         }
         if (response.statusCode() == 409 && !body.overflow()
+                && ManagedContextProtocol.ATTEST_PATH.equals(path)
+                && "no-store".equals(response.headers().firstValue("Cache-Control").orElse(""))
+                && jsonContentType(response.headers().firstValue("Content-Type").orElse(""))
+                && response.headers().firstValue("Content-Encoding").isEmpty()) {
+            try {
+                if (ManagedContextProtocol.parse(body.bytes()).equals(
+                        Map.of("code", WorkspaceExecutionProfile.CONFINEMENT_UNAVAILABLE))) {
+                    return WorkspaceExecutionProfile.confinementUnavailable();
+                }
+            } catch (RuntimeBrokerException ignored) {
+                // Unknown responses are handled by the generic transport error.
+            }
+        }
+        if (response.statusCode() == 409 && !body.overflow()
                 && !path.endsWith("/attest")
                 && "no-store".equals(response.headers()
                         .firstValue("Cache-Control").orElse(""))
@@ -2127,6 +2168,13 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             try {
                 Map<String, Object> fields = ManagedContextProtocol.parse(body.bytes());
                 Object code = fields.get("code");
+                if (ManagedExtensionProtocol.PATH.equals(path)
+                        && fields.keySet().equals(Set.of("code"))
+                        && "managed_extension_configuration_unavailable".equals(code)
+                        && response.headers().firstValue("Content-Encoding").isEmpty()) {
+                    return error(409, (String) code,
+                            "Managed Runtime extension configuration failed.", false);
+                }
                 if (ManagedExtensionProtocol.PATH.equals(path) && fields.keySet().equals(Set.of("code"))
                         && code instanceof String skillCode
                         && Set.of("source_changed", "skill_source_unavailable", "skill_source_busy",

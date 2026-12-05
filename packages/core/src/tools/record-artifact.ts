@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -151,6 +152,11 @@ class RecordArtifactInvocation extends BaseToolInvocation<
         llmContent: formatWorkspaceSuccess(artifact.title, locator),
         returnDisplay: formatWorkspaceSuccess(artifact.title, locator),
         artifacts: [artifact],
+        ...codeModeFields(() => ({
+          title: artifact.title,
+          workspacePath: locator.workspacePath,
+          resolvedPath: locator.resolvedPath,
+        })),
       };
     }
 
@@ -168,6 +174,7 @@ class RecordArtifactInvocation extends BaseToolInvocation<
 
     return {
       llmContent: `Recorded artifact "${artifact.title}".`,
+      ...codeModeFields(() => ({ title: artifact.title })),
       returnDisplay: `Recorded artifact **${artifact.title}**.`,
       artifacts: [artifact],
     };
@@ -176,7 +183,8 @@ class RecordArtifactInvocation extends BaseToolInvocation<
   private async expandDirectoryLocator(
     locator: WorkspaceLocatorSuccess,
   ): Promise<ToolResult> {
-    if (pathHasSkippedDirectoryComponent(locator.workspacePath)) {
+    const worktreeRoot = this.config.getWorktreeRoot?.();
+    if (pathHasSkippedDirectoryComponent(locator.workspacePath, worktreeRoot)) {
       const message = [
         `Failed to record artifact: "${locator.workspacePath}" is a skipped directory and cannot be recorded.`,
         WORKSPACE_PATH_HINT,
@@ -279,6 +287,18 @@ class RecordArtifactInvocation extends BaseToolInvocation<
     return {
       llmContent: message,
       returnDisplay: message,
+      ...codeModeFields(() => ({
+        workspacePath: locator.workspacePath,
+        resolvedPath: locator.resolvedPath,
+        files: collected.files,
+        truncated:
+          collected.truncated ||
+          Boolean(
+            collected.depthLimited ||
+              collected.unreadable ||
+              collected.skippedUnrecordable,
+          ),
+      })),
       artifacts,
     };
   }
@@ -288,6 +308,8 @@ export class RecordArtifactTool extends BaseDeclarativeTool<
   RecordArtifactParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'title?: string; workspacePath?: string; resolvedPath?: string; files?: string[]';
   static readonly Name: string = ToolNames.RECORD_ARTIFACT;
 
   constructor(private readonly config: Config) {
@@ -449,6 +471,7 @@ export class RecordArtifactTool extends BaseDeclarativeTool<
       const workspacePathError = validateWorkspacePath(
         params.workspacePath,
         this.config.getTargetDir(),
+        this.config.getWorktreeRoot?.(),
       );
       if (workspacePathError) {
         return workspacePathError;
@@ -597,7 +620,11 @@ export function hasUnsafeDisplayPayload(value: string): boolean {
   );
 }
 
-function validateWorkspacePath(value: string, cwd: string): string | null {
+function validateWorkspacePath(
+  value: string,
+  cwd: string,
+  worktreeRoot?: string,
+): string | null {
   const trimmed = value.trim();
   if (!trimmed) {
     return 'Missing or empty "workspacePath"';
@@ -616,6 +643,7 @@ function validateWorkspacePath(value: string, cwd: string): string | null {
     }
     const root = resolveBoundWorkspaceRoot(
       tryResolveForContainment(path.resolve(cwd)) ?? path.resolve(cwd),
+      worktreeRoot,
     );
     const comparable = tryResolveForContainment(path.resolve(trimmed));
     if (comparable && !isWithinRoot(comparable, root)) {
@@ -923,8 +951,11 @@ async function resolveWorkspaceArtifactLocator(
   rawPath: string,
   config: Config,
 ): Promise<WorkspaceLocatorResult> {
+  const worktreeRoot = config.getWorktreeRoot?.();
   const cwd = await resolveExistingDir(config.getTargetDir());
-  const root = await resolveExistingDir(resolveBoundWorkspaceRoot(cwd));
+  const root = await resolveExistingDir(
+    resolveBoundWorkspaceRoot(cwd, worktreeRoot),
+  );
   const first = workspacePathCandidate(rawPath, cwd, root, true);
   if (!first.ok) {
     return first;
@@ -934,6 +965,7 @@ async function resolveWorkspaceArtifactLocator(
     rawPath,
     cwd,
     root,
+    worktreeRoot,
   );
   if (
     inspected.ok ||
@@ -947,7 +979,13 @@ async function resolveWorkspaceArtifactLocator(
   if (!fallback.ok || fallback.path === first.path) {
     return inspected;
   }
-  return inspectWorkspaceCandidate(fallback.path, rawPath, cwd, root);
+  return inspectWorkspaceCandidate(
+    fallback.path,
+    rawPath,
+    cwd,
+    root,
+    worktreeRoot,
+  );
 }
 
 function workspacePathCandidate(
@@ -986,6 +1024,7 @@ async function inspectWorkspaceCandidate(
   rawPath: string,
   cwd: string,
   root: string,
+  worktreeRoot?: string,
 ): Promise<WorkspaceLocatorResult> {
   if (pathHasRedirectorHop(candidate)) {
     return locatorFailure(
@@ -1049,7 +1088,11 @@ async function inspectWorkspaceCandidate(
     );
   }
 
-  const workspacePath = toCanonicalWorkspaceArtifactPath(resolved, cwd);
+  const workspacePath = toCanonicalWorkspaceArtifactPath(
+    resolved,
+    cwd,
+    worktreeRoot,
+  );
   if (!workspacePath) {
     if (st.isDirectory()) {
       return locatorFailure(

@@ -76,6 +76,7 @@ import {
   waitForHostedQuestion,
 } from '../hosted-question-wait.js';
 import { HostedRecoveryQuiescingError } from '../hosted-runtime-recovery.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   endHostedAction,
@@ -113,6 +114,7 @@ import {
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
 import { extensionAgentsOf } from './configuration-routes.js';
+import { startHostedEventIngest } from './event-ingest.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
 import { compressionBusy, noteSessionActivity } from './lifecycle-routes.js';
 import {
@@ -132,7 +134,12 @@ import {
   object,
   record,
 } from './session-http.js';
-import type { HostedSession, HostedSuspensionStats } from './session-state.js';
+import {
+  awaitHostedSettling,
+  rememberHostedAdmission,
+  type HostedSession,
+  type HostedSuspensionStats,
+} from './session-state.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -833,6 +840,7 @@ export async function executeHostedTurn(
                   clientFiles: session.clientFiles,
                   hooks: session.hooks,
                   skills: session.skills,
+                  skillGrants: await refreshHostedSkillGrants(session),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -1229,6 +1237,7 @@ export function registerHostedPromptRoute({
     req: Request,
     res: Response,
     reconciled = false,
+    cleanupWaited = false,
   ): Promise<void> => {
     const session = identity(req, sessions);
     if (!session) return error(res, 404, 'hosted_session_not_found');
@@ -1351,6 +1360,36 @@ export function registerHostedPromptRoute({
     ) {
       return error(res, 400, 'invalid_hosted_prompt');
     }
+    // The dispatcher asks for ingest on a fresh submission it hands to this
+    // Harness; the pusher then delivers the Turn's events in its place.
+    const eventDelivery =
+      body?.['eventDelivery'] === undefined
+        ? undefined
+        : object(body['eventDelivery']);
+    const ingestTurnId = eventDelivery?.['turnId'];
+    if (
+      body?.['eventDelivery'] !== undefined &&
+      (eventDelivery?.['mode'] !== 'ingest' ||
+        typeof ingestTurnId !== 'string' ||
+        ingestTurnId.length === 0 ||
+        ingestTurnId.length > 64)
+    )
+      return error(res, 400, 'invalid_hosted_event_delivery');
+    if (eventDelivery && !session.stores)
+      return error(res, 409, 'hosted_event_ingest_unavailable');
+    // A replayed admission asks again: the dispatcher hands the Turn off on
+    // any 202, so the replay must push from the watermark it answers.
+    const pushEvents = (afterSequence: number): void => {
+      if (typeof ingestTurnId === 'string')
+        startHostedEventIngest({
+          session,
+          sessionId: req.params['id'],
+          epoch,
+          promptId,
+          turnId: ingestTurnId,
+          afterSequence,
+        });
+    };
     // #13803: a workflow child Session's first Turn carries one
     // `workflow_launch` block instead of text; the journal's user record
     // keeps the one-line summary while the full payload rides the input.
@@ -1396,6 +1435,7 @@ export function registerHostedPromptRoute({
         lastEventId: existing.lastEventId,
         eventEpoch: epoch,
       });
+      pushEvents(existing.lastEventId);
       return;
     }
     if (
@@ -1403,6 +1443,14 @@ export function registerHostedPromptRoute({
       acceptedInputSequence(session, promptId) === undefined
     )
       return error(res, 409, 'hosted_harness_quiescing');
+    // A control plane that learned the Turn ended from its pushed terminal
+    // event sends the next prompt without a status read, so the prompt
+    // waits out the Turn's cleanup the way that read would have.
+    const cleanup = cleanupWaited ? undefined : session.active?.settling;
+    if (cleanup) {
+      await awaitHostedSettling(cleanup);
+      return admitPrompt(req, res, reconciled, true);
+    }
     if (session.active) return error(res, 409, 'hosted_turn_active');
     // A Hook recovery fence is not terminal: reconcile the pending records
     // once — a non-cancelling poll, so no fenced occurrence re-dispatches —
@@ -1525,6 +1573,7 @@ export function registerHostedPromptRoute({
             lastEventId: acceptedSequence,
             eventEpoch: epoch,
           });
+          pushEvents(acceptedSequence);
           return;
         }
         if (admissionRef !== undefined) {
@@ -1559,12 +1608,14 @@ export function registerHostedPromptRoute({
                 if (!res.headersSent) error(res, 409, 'hosted_prompt_conflict');
                 return;
               }
-              if (!res.headersSent)
+              if (!res.headersSent) {
                 res.status(202).json({
                   promptId,
                   lastEventId: acceptedSequence,
                   eventEpoch: epoch,
                 });
+                pushEvents(acceptedSequence);
+              }
             } catch {
               if (!res.headersSent)
                 error(res, 409, 'hosted_prompt_recovery_required');
@@ -1654,7 +1705,16 @@ export function registerHostedPromptRoute({
           );
     timer?.unref();
     session.deadlineTimer = timer;
-    session.active = { promptId, digest, abort };
+    let endSettling = (): void => {};
+    const settling = new Promise<void>((resolve) => {
+      endSettling = resolve;
+    });
+    const active: NonNullable<HostedSession['active']> = {
+      promptId,
+      digest,
+      abort,
+    };
+    session.active = active;
     void (async () => {
       // A settled Turn's owed file-history retirement runs at admission,
       // while the busy flag still holds the gate — a retirement deferred
@@ -1733,8 +1793,9 @@ export function registerHostedPromptRoute({
         );
         admitted = true;
         const lastEventId = authority.committedSequence;
-        session.admissions.set(promptId, { digest, lastEventId });
+        rememberHostedAdmission(session, promptId, { digest, lastEventId });
         res.status(202).json({ promptId, lastEventId, eventEpoch: epoch });
+        pushEvents(lastEventId);
         turnResult = await executeHostedTurn(
           session,
           req.params['id'],
@@ -1746,6 +1807,8 @@ export function registerHostedPromptRoute({
           undefined,
           (result) => {
             turnResult = result;
+            // Only cleanup is left now, which a status read may wait out.
+            active.settling = settling;
           },
           undefined,
           undefined,
@@ -1832,6 +1895,7 @@ export function registerHostedPromptRoute({
           }
         }
         session.active = undefined;
+        endSettling();
         noteSessionActivity(session);
         // A settled prompt Turn is a natural retry pacing — but only for a
         // lease a terminal route already owes the Broker. A lease a passive

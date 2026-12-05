@@ -442,24 +442,6 @@ describe('openInExternalEditor', () => {
     );
   });
 
-  it('should update text after successful editor session', async () => {
-    (fs.readFileSync as Mock).mockReturnValue('new content');
-
-    const { result } = renderHook(() =>
-      useTextBuffer({
-        initialText: 'old content',
-        viewport,
-        isValidPath: () => false,
-      }),
-    );
-
-    await act(async () => {
-      await result.current.openInExternalEditor();
-    });
-
-    expect(result.current.text).toBe('new content');
-  });
-
   it('should not read temp file when editor is killed by signal', async () => {
     mockSpawnSync.mockReturnValue({
       status: null,

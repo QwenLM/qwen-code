@@ -11,6 +11,7 @@ import {
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
+  createManagedSessionEventInterner,
   managedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarker,
@@ -29,6 +30,20 @@ export class ManagedSessionCommitRejectedError extends ManagedSessionRecordError
     super(cause.message);
     this.cause = cause;
     this.name = 'ManagedSessionCommitRejectedError';
+  }
+}
+
+/**
+ * Store refused a commit because `(operation, commandId)` already exists in
+ * the durable command index with a different envelope (e.g., when retrying a
+ * command whose receipt was evicted from memory). The attempt was rolled back
+ * without mutating the journal, so the authority can resolve replay vs conflict
+ * via `lookupTransaction`.
+ */
+export class ManagedSessionIdempotencyConflictError extends ManagedSessionCommitRejectedError {
+  constructor(cause: Error) {
+    super(cause);
+    this.name = 'ManagedSessionIdempotencyConflictError';
   }
 }
 
@@ -138,6 +153,24 @@ export interface ManagedSessionWakeStamp {
 export interface ManagedSessionJournalHandle
   extends ManagedSessionJournalReader {
   appendTransaction(records: readonly unknown[]): Promise<void>;
+  /**
+   * Reads committed events after `afterSequence` (up to `limit`) directly from
+   * the durable store. Present when the store can serve evicted events (such as
+   * settled `message.delta` records) on demand.
+   */
+  readCommittedEvents?(options: {
+    readonly afterSequence?: number;
+    readonly limit?: number;
+  }): Promise<readonly ManagedSessionEvent[]>;
+  /**
+   * Looks up one previously committed transaction by `(operation, commandId)`
+   * from the durable store's canonical command index. Present when the
+   * authority may bound ordinary in-memory transaction receipts.
+   */
+  lookupTransaction?(
+    operation: string,
+    commandId: string,
+  ): Promise<ManagedSessionCommittedTransaction | undefined>;
   /** Undefined means the store requires event-based activation renewal. */
   renewActivation?(request: {
     readonly activationId: string;
@@ -202,6 +235,9 @@ export interface ManagedSessionResourceStore {
     resourceId?: string,
   ): Promise<ManagedSessionDurableRef>;
   read(ref: ManagedSessionDurableRef): Promise<Buffer>;
+  readMessageBodies?(
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]>;
 }
 
 export function managedSessionCommandKey(
@@ -263,6 +299,7 @@ export function scanManagedSessionJournal(
   lines.pop();
 
   let header: ManagedSessionHeader | undefined;
+  const intern = createManagedSessionEventInterner(sessionKey);
   const events: ManagedSessionEvent[] = [];
   const transactions = new Map<string, ManagedSessionCommittedTransaction>();
   let committed = 0;
@@ -349,7 +386,7 @@ export function scanManagedSessionJournal(
       );
     }
     if (subtype === MANAGED_SESSION_EVENT_SUBTYPE) {
-      const event = parseManagedSessionEvent(body);
+      const event = parseManagedSessionEvent(body, intern);
       if (!managedSessionKeysEqual(event.sessionKey, sessionKey)) {
         throw new ManagedSessionRecordError(
           `session log line ${index + 1} belongs to a different session.`,

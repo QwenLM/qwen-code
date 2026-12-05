@@ -16,6 +16,7 @@ import {
   createHostedExtensionsManager,
   registerHostedConfigurationRoutes,
 } from './hosted-harness-session/configuration-routes.js';
+import { registerHostedEventPushRoute } from './hosted-harness-session/event-ingest.js';
 import { registerHostedInteractionRoutes } from './hosted-harness-session/interaction-routes.js';
 import {
   registerHostedCloseRoutes,
@@ -64,6 +65,11 @@ export function registerHostedHarnessSessionRoutes(
 ): {
   owns: (id: string) => boolean;
   accepting: () => boolean;
+  beginDrain: () => void;
+  instanceState: () => 'ACCEPTING' | 'QUIESCING' | 'DRAINED';
+  isDrained: () => boolean;
+  freeClaimSlots: () => number;
+  stopWriterRenewal: (id: string) => void;
   beginOperation?: () => () => void;
   suspensionStats: () => HostedSuspensionStats;
 } {
@@ -263,7 +269,7 @@ export function registerHostedHarnessSessionRoutes(
     void pass();
   }
 
-  registerHostedSessionOpenRoutes({
+  const { freeColdOpenSlots } = registerHostedSessionOpenRoutes({
     app,
     sessions,
     openings,
@@ -320,6 +326,7 @@ export function registerHostedHarnessSessionRoutes(
     options,
     cleanupOriginalRecovery,
   });
+  registerHostedEventPushRoute(app, sessions, epoch);
   registerHostedCancellationRoutes(app, sessions);
   registerHostedFileAndTitleRoutes({ app, sessions, brokerOptions });
   registerHostedAutomationRoutes(app, sessions);
@@ -334,6 +341,32 @@ export function registerHostedHarnessSessionRoutes(
 
   return {
     accepting: acceptingWork,
+    beginDrain: () => {
+      instance?.beginDrain();
+    },
+    instanceState: () => instance?.state() ?? 'ACCEPTING',
+    isDrained: () =>
+      instance ? instance.snapshot().state === 'DRAINED' : sessions.size === 0,
+    freeClaimSlots: () => {
+      if (!acceptingWork()) return 0;
+      const max = options?.maxSessions;
+      if (max === undefined) return freeColdOpenSlots();
+      // Counts only claims: a push create past the limit is still served.
+      // A reopening resident appears in both collections until its open finishes.
+      const held = new Set([...sessions.keys(), ...openings.inFlight]).size;
+      return Math.max(0, Math.min(freeColdOpenSlots(), max - held));
+    },
+    stopWriterRenewal: (id) => {
+      const session =
+        sessions.get(id) ??
+        [...sessions.entries()].find(
+          ([candidate]) => candidate.toLowerCase() === id.toLowerCase(),
+        )?.[1];
+      if (!session) return;
+      // Activation renewal calls /writers:renew too, which extends both leases.
+      session.stores?.stopWriterRenewal();
+      void session.managed.stopRenewal().catch(() => undefined);
+    },
     beginOperation: instance?.beginOperation,
     owns: (id) =>
       [...sessions.keys(), ...openings.inFlight].some(

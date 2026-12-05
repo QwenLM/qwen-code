@@ -69,7 +69,7 @@ export interface InboundUserMessage {
   custom_context?: Record<string, string>;
   /** Additional headers for this input's first main-model request and its retries. */
   extra_headers?: Record<string, string>;
-  /** SDK metadata; timestamps use Unix milliseconds. */
+  /** SDK telemetry metadata; timestamps use Unix milliseconds. */
   extra?: Record<string, unknown>;
   /** The client has resolved slash commands, so a leading slash is literal input. */
   client_composed?: boolean;
