@@ -739,6 +739,12 @@ export interface WorktreeCleanupExecution {
   removed: boolean;
   snapshot?: WorktreeSnapshotPaths;
   removal?: Awaited<ReturnType<GitWorktreeService['removeUserWorktree']>>;
+  /**
+   * Set when an operation errored (capture or guard exception) rather than a
+   * guard legitimately preserving the checkout; the retention sweep backs off
+   * retrying such candidates instead of re-capturing on every tick.
+   */
+  failed?: boolean;
 }
 
 export async function executeWorktreeCleanup(
@@ -749,10 +755,12 @@ export async function executeWorktreeCleanup(
   let snapshot: WorktreeSnapshotPaths | undefined;
   const preserved = (
     removal?: WorktreeCleanupExecution['removal'],
+    failed = false,
   ): WorktreeCleanupExecution => ({
     removed: false,
     ...(snapshot ? { snapshot } : {}),
     ...(removal ? { removal } : {}),
+    ...(failed ? { failed } : {}),
   });
   const marker = await readWorktreeSessionMarkerStrict(plan.lockKey);
   if (marker.state !== 'valid' || marker.sessionId !== sessionId) {
@@ -837,7 +845,7 @@ export async function executeWorktreeCleanup(
         sessionId,
         `snapshot failed: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return preserved();
+      return preserved(undefined, true);
     }
   }
   const checkoutRemovalGuardsPass = async (): Promise<boolean> => {
@@ -946,7 +954,7 @@ export async function executeWorktreeCleanup(
         error instanceof Error ? error.message : String(error)
       }`,
     );
-    return preserved();
+    return preserved(undefined, true);
   }
   if (!checkoutMatchesCapture) {
     logWorktreeCleanupPreserve(sessionId, 'checkout changed during capture');
@@ -972,7 +980,7 @@ export async function executeWorktreeCleanup(
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      return preserved();
+      return preserved(undefined, true);
     }
   }
   // originalCwd is the root the creating worktree service used; the

@@ -66,6 +66,7 @@ import * as worktreeOwnership from './worktree-ownership-op.js';
 import {
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
+  type RetentionFailureBackoff,
 } from './worktree-retention.js';
 import {
   configureRetention,
@@ -83,6 +84,7 @@ const captureGate = vi.hoisted(() => ({
   barrier: undefined as
     | { captured: () => void; release: Promise<void> }
     | undefined,
+  fails: false,
 }));
 const appearingDirectory = vi.hoisted(() => ({
   worktreePath: undefined as string | undefined,
@@ -142,6 +144,9 @@ vi.mock(
         async (
           options: Parameters<typeof actual.captureWorktreeSnapshot>[0],
         ) => {
+          if (captureGate.fails) {
+            throw new Error('injected capture failure');
+          }
           const result = await capture(options);
           if (captureGate.barrier) {
             captureGate.barrier.captured();
@@ -211,6 +216,7 @@ let coordinator: SessionArchiveCoordinator;
 
 beforeEach(() => {
   captureGate.barrier = undefined;
+  captureGate.fails = false;
   appearingDirectory.worktreePath = undefined;
   captureInit.worktreePath = undefined;
   captureInit.home = undefined;
@@ -243,9 +249,16 @@ function snapshotFiles(directory: string, sessionId: string): string[] {
 async function sweep(
   runtime: RetentionTestRuntime,
   registry = createWorkspaceRegistry([runtime.runtime]),
+  failureBackoff?: Map<string, RetentionFailureBackoff>,
 ) {
   return runWithWorkspaceRuntimeStorage(runtime.runtime, () =>
-    sweepWorktreeRetentionOnce(runtime.runtime, registry, coordinator),
+    sweepWorktreeRetentionOnce(
+      runtime.runtime,
+      registry,
+      coordinator,
+      () => true,
+      failureBackoff,
+    ),
   );
 }
 
@@ -618,6 +631,47 @@ describe('worktree retention with real repositories', () => {
       await expectRetainedSnapshot(target, session);
     }
     expect(fs.existsSync(newest.worktreePath)).toBe(true);
+  });
+
+  it('backs off a candidate whose capture fails instead of retrying every sweep', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'failing-capture',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'failing-capture-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    const first = await sweep(target, undefined, backoff);
+    expect(first.removed).toEqual([]);
+    expect(first.skipped).toEqual([failing.id]);
+    expect(fs.existsSync(failing.worktreePath)).toBe(true);
+    const record = backoff.get(failing.id);
+    expect(record?.failures).toBe(1);
+    expect(record?.retryAt).toBeGreaterThan(Date.now());
+
+    // The next sweep inside the backoff window skips the candidate without
+    // re-attempting the capture.
+    const second = await sweep(target, undefined, backoff);
+    expect(second.removed).toEqual([]);
+    expect(second.skipped).toEqual([]);
+    expect(second.issues).toEqual([]);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+
+    // Once the window expires the candidate is retried, and a successful
+    // removal clears the failure record.
+    vi.spyOn(Date, 'now').mockReturnValue(record!.retryAt);
+    captureGate.fails = false;
+    const third = await sweep(target, undefined, backoff);
+    expect(third.removed).toEqual([failing.id]);
+    expect(backoff.has(failing.id)).toBe(false);
+    await expectRetainedSnapshot(target, failing);
   });
 
   it.each(['another-session', 'missing'] as const)(
