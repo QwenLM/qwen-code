@@ -34,6 +34,13 @@ function fakeProc({ procs, root }) {
   const proc = join(root, 'proc');
   mkdirSync(proc, { recursive: true });
   for (const p of procs) {
+    // Enforce the collision-free invariant where the PID is consumed, so a
+    // fixture written with a bare literal PID reddens the suite instead of
+    // silently re-introducing the ancestor-chain flake.
+    assert.ok(
+      p.real || p.pid > 2 ** 22,
+      `fixture pid ${p.pid} can collide with a real ancestor`,
+    );
     const dir = join(proc, String(p.pid));
     mkdirSync(dir, { recursive: true });
     // state is field 1 and ppid field 2 after the parenthesised comm, which is
@@ -134,9 +141,13 @@ describe('reap-isolated-home selection', () => {
       fixturePid(101) > 2 ** 22,
       'fixture pid must exceed the kernel pid range',
     );
+    // Probe an offset the previous base (Number.MAX_SAFE_INTEGER - 1_000 +
+    // offset) cannot satisfy: at offset 1001 it rounds to 2**53, so this
+    // assertion pins the 2**52 base instead of a sample point inside the old
+    // window that any base would pass.
     assert.ok(
-      Number.isSafeInteger(fixturePid(801)),
-      'fixture pid must stay a safe integer',
+      Number.isSafeInteger(fixturePid(1001)),
+      'fixture pid must stay a safe integer across the helper window',
     );
   });
 
@@ -238,7 +249,12 @@ describe('reap-isolated-home selection', () => {
           root,
           home: HOME,
           procs: [
-            ...chain.map((pid) => ({ pid, ppid: 1, env: { HOME } })),
+            ...chain.map((pid) => ({
+              pid,
+              ppid: 1,
+              env: { HOME },
+              real: true,
+            })),
             // THE regression this pins: a detached daemon is reparented to
             // pid 1, which is on the ancestor chain. Excluding by parent
             // instead of by marker made the reaper select nothing on hz3.
@@ -414,7 +430,15 @@ describe('reap-isolated-home against a real process', () => {
         const r = run({
           root,
           home: HOME,
-          procs: [{ pid: sleeper.pid, ppid: 2, state: 'Z', env: { HOME } }],
+          procs: [
+            {
+              pid: sleeper.pid,
+              ppid: 2,
+              state: 'Z',
+              env: { HOME },
+              real: true,
+            },
+          ],
           env: { REAP_DRY_RUN: '' },
         });
         assert.equal(r.status, 0, r.stderr);
