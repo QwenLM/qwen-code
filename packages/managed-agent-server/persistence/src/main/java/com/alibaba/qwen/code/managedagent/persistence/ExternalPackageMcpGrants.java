@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Binds a delegated MCP operation to the catalog the parent's own runtime member published. */
 final class ExternalPackageMcpGrants {
@@ -125,8 +126,10 @@ final class ExternalPackageMcpGrants {
     // cover a grant minted under the raw selector and vice versa. `*` stays
     // literal so deny-all (`mcp__*`, `mcp__*__*`) and trailing-`*` prefixes
     // keep their meaning.
+    private static final Pattern NORMALIZE_MCP_SPELLING = Pattern.compile("[^A-Za-z0-9_*-]");
+
     private static String normalizeMcpSpelling(String spelling) {
-        return spelling.replaceAll("[^A-Za-z0-9_*-]", "_");
+        return NORMALIZE_MCP_SPELLING.matcher(spelling).replaceAll("_");
     }
 
     private static ManagedAgentException invalid() {

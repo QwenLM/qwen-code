@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -29,10 +30,13 @@ import static com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionSt
  * the store enforced inline.
  */
 public final class WorkspaceAttachmentAuthorizer {
-    // The configuration owner's member can outlive its Turn. Its immutable identity still
-    // pins the package to the original parent, binding generation and canonical directory.
-    static final String SHARED_PACKAGE_OWNER = "b.provisioner_kind='external-workspace'"
-            + " AND b.isolation_class='workspace' AND b.isolation_key IS NULL AND b.capability_digest=?"
+    // The binding's immutable identity pins the package to its parent, binding
+    // generation and canonical directory. A retention prune removes the installer
+    // member once released, so the cleanup proof must not re-require it.
+    private static final String SHARED_PACKAGE_BINDING = "b.provisioner_kind='external-workspace'"
+            + " AND b.isolation_class='workspace' AND b.isolation_key IS NULL AND b.capability_digest=?";
+    // The strict proof additionally pins the installer member, which can outlive its Turn.
+    static final String SHARED_PACKAGE_OWNER = SHARED_PACKAGE_BINDING
             + " AND EXISTS (SELECT 1 FROM ma_runtime_session m WHERE m.scope_id=b.scope_id"
             + " AND m.binding_id=b.binding_id AND m.runtime_generation=b.runtime_generation"
             + " AND m.tenant_id=b.tenant_id AND m.workspace_id=b.workspace_id"
@@ -256,7 +260,7 @@ public final class WorkspaceAttachmentAuthorizer {
         var rows = jdbc.query("SELECT parent_session_id, COALESCE(owner_actor_key, creator_actor_key) FROM ma_session"
                 + " WHERE tenant_id=? AND session_id=?", (row, index) -> new String[] {row.getString(1), row.getString(2)},
                 binding.getTenantId(), sessionId);
-        if (rows.size() != 1 || !cleanup && rows.getFirst()[1] == null) {
+        if (rows.size() != 1 || rows.getFirst()[1] == null) {
             throw unavailable();
         }
         if (rows.getFirst()[0] != null && !packageChildOwner(jdbc, binding, sessionId, null, cleanup)) {
@@ -342,15 +346,21 @@ public final class WorkspaceAttachmentAuthorizer {
                 // A release clears the slot's active binding and a retention
                 // prune removes the installer member; a CLOSING/DELETING child
                 // must still tear down without re-proving the binding is the
-                // slot's current active generation.
+                // slot's current active generation or that the installer member
+                // still exists.
+                var args = new ArrayList<Object>(List.of(id, generation, tenant, context.getWorkspaceId(),
+                        context.getStorageId(), Long.toString(context.getWorkspaceGeneration()),
+                        ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST));
+                if (!cleanup) {
+                    args.add(parent);
+                    args.add(owner.path("runtimeSessionId").textValue());
+                }
                 boolean current = !jdbc.queryForList("SELECT b.binding_id FROM ma_runtime_binding b"
                         + (cleanup ? "" : " JOIN ma_runtime_slot s ON s.request_id=b.request_id AND s.active_binding_id=b.binding_id AND s.last_generation=b.runtime_generation")
                         + " WHERE b.binding_id=? AND b.runtime_generation=? AND b.tenant_id=? AND b.workspace_id=? AND b.storage_id=?"
-                        + " AND b.workspace_generation=? AND " + SHARED_PACKAGE_OWNER
+                        + " AND b.workspace_generation=? AND " + (cleanup ? SHARED_PACKAGE_BINDING : SHARED_PACKAGE_OWNER)
                         + (cleanup ? "" : " AND b.binding_state='READY' AND b.is_drain_requested=FALSE"), String.class,
-                        id, generation, tenant, context.getWorkspaceId(), context.getStorageId(), Long.toString(context.getWorkspaceGeneration()),
-                        ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
-                        parent, owner.path("runtimeSessionId").textValue()).isEmpty();
+                        args.toArray()).isEmpty();
                 return current ? new PackageChildProof(parent, runId, receipt.turnId(), run, launch) : null;
             }
             if (config.path("previousRecordRef").isNull()) {

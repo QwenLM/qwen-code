@@ -511,6 +511,17 @@ class ExternalWorkspaceOwnershipTest {
         ownership.authorizeCancellation(childSession);
     }
 
+    @org.junit.jupiter.api.Tag("shared-external-workspace")
+    @Test
+    void packageChildOwnerKeepsItsProofAfterTheInstallerMemberIsPruned() throws Exception {
+        preparePackageChild();
+        // A release clears the slot's active binding and a retention prune removes
+        // the installer member; the cleanup proof must still admit the child.
+        jdbc.update("UPDATE ma_runtime_slot SET active_binding_id = NULL");
+        jdbc.update("DELETE FROM ma_runtime_session WHERE harness_session_id = 'harness'");
+        assertThat(WorkspaceAttachmentAuthorizer.packageChildOwner(jdbc, context, "child", null, true)).isTrue();
+    }
+
     private ObjectNode parentResource(String kind, ObjectNode body) throws java.io.IOException {
         var json = new ObjectMapper();
         byte[] bytes = json.writeValueAsBytes(body);
