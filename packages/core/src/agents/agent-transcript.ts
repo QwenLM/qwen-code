@@ -520,6 +520,36 @@ function writeAllSync(fd: number, content: string): void {
   }
 }
 
+/**
+ * Best-effort removal of an entry this call just created but could not verify
+ * (e.g. the filesystem reports inode 0, so the post-create identity check
+ * refuses it). Only unlinks when the path still names the regular,
+ * owner-owned, single-link entry that was just created; a path swapped in the
+ * open→verify window is left alone.
+ */
+function unlinkOwnCreatedEntry(
+  filePath: string,
+  createdStats: BigIntStats,
+): void {
+  try {
+    const atPath = fs.lstatSync(filePath, { bigint: true });
+    if (!atPath.isFile() || atPath.nlink !== 1n) return;
+    if (atPath.dev !== createdStats.dev) return;
+    if (
+      hasVerifiableInode(atPath.ino) &&
+      hasVerifiableInode(createdStats.ino) &&
+      atPath.ino !== createdStats.ino
+    ) {
+      return;
+    }
+    const expectedUid = getCurrentProcessUid();
+    if (expectedUid !== undefined && atPath.uid !== expectedUid) return;
+    fs.unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup after the write failed.
+  }
+}
+
 function openHardenedTranscriptSync(
   filePath: string,
   access: 'append' | 'write',
@@ -586,16 +616,20 @@ function openHardenedTranscriptSync(
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
       throw error;
     }
+    let createdStats: BigIntStats | undefined;
     try {
-      const opened = fs.fstatSync(fd, { bigint: true });
-      assertSafeTranscriptStats(filePath, opened);
-      assertPathStillNamesHandle(filePath, opened);
+      createdStats = fs.fstatSync(fd, { bigint: true });
+      assertSafeTranscriptStats(filePath, createdStats);
+      assertPathStillNamesHandle(filePath, createdStats);
       return { fd, created: true };
     } catch (error) {
       try {
         fs.closeSync(fd);
       } catch {
         // Best-effort cleanup; the rejection below is the primary error.
+      }
+      if (createdStats !== undefined) {
+        unlinkOwnCreatedEntry(filePath, createdStats);
       }
       throw error;
     }
@@ -1115,9 +1149,9 @@ export function attachJsonlTranscriptWriter(
       }
       writeAllSync(streamFd, text);
     } catch (error) {
-      if (streamFd === null) {
-        streamOpenFailed = true;
-      }
+      // Unlike the attach-time refusal, a failed open here may be transient
+      // (EMFILE/ENOSPC); keep retrying on the next flush instead of disabling
+      // streaming for the rest of the run.
       debugLogger.warn(
         `Failed to append streaming transcript ${streamPath}:`,
         error,

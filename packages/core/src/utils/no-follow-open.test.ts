@@ -502,17 +502,25 @@ describe('openSyncNoFollowWrite', () => {
   it.skipIf(process.platform === 'win32')(
     'creates a new file exclusively with 0600 permissions',
     () => {
-      const filePath = join(makeTempDir(), 'created.jsonl');
-      const fd = openSyncNoFollowWrite(filePath, {
-        access: 'append',
-        createExclusive: true,
-        mode: 0o600,
-        nonBlocking: true,
-      });
+      // Pin the umask the exposure was reproduced under so a stricter ambient
+      // umask still discriminates explicit 0600 from the default 0666 masked
+      // down to 0600.
+      const originalUmask = process.umask(0o022);
       try {
-        expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+        const filePath = join(makeTempDir(), 'created.jsonl');
+        const fd = openSyncNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: true,
+          mode: 0o600,
+          nonBlocking: true,
+        });
+        try {
+          expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+        } finally {
+          closeSync(fd);
+        }
       } finally {
-        closeSync(fd);
+        process.umask(originalUmask);
       }
     },
   );
