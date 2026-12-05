@@ -7,7 +7,7 @@
 
 import * as messageDeletion from '../utils/message-deletion';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, forwardRef, useImperativeHandle } from 'react';
+import { act, forwardRef, useContext, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
@@ -53,6 +53,7 @@ let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let sessionHasActivePromptValue: boolean;
+let activeWorkStateValue: 'idle' | 'active';
 let queuedPromptDispatchError:
   | ((text: string) => string | undefined)
   | undefined;
@@ -241,7 +242,10 @@ vi.mock(
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
-  useDaemonActivePromptBridge: () => sessionHasActivePromptValue,
+  useDaemonSessionActivityBridge: () => ({
+    hasActivePrompt: sessionHasActivePromptValue,
+    activeWorkState: activeWorkStateValue,
+  }),
 }));
 
 vi.mock('../hooks/useQueuedPrompts', () => ({
@@ -304,87 +308,103 @@ vi.mock('../monitorDetailsContext', async () => {
 
 let latestTranscriptViewportProps: Record<string, any> = {};
 let latestDaemonStatusCards: DaemonStatusCardRenderers | undefined;
-vi.mock('./TranscriptViewport', () => ({
-  TranscriptViewport: forwardRef(function MockTranscriptViewport(
-    props: any,
-    ref: any,
-  ) {
-    latestTranscriptViewportProps = props;
-    latestDaemonStatusCards = useDaemonStatusCards();
-    useImperativeHandle(ref, () => ({
-      scrollToBottom: transcriptScrollToBottom,
-    }));
-    return (
-      <div
-        data-testid="pane-messages"
-        data-approval={props.pendingApproval ? 'yes' : 'no'}
-        data-responding={String(Boolean(props.isResponding))}
-        data-session-viewport={String(Boolean(props.sessionViewportEnabled))}
-        data-file-changes={JSON.stringify(
-          [...(props.turnFileChanges?.values() ?? [])].flat(),
-        )}
-      >
-        {props.messages.length}
-        {props.failedPromptMessageId ? (
+vi.mock('./TranscriptViewport', async () => {
+  const { TodoDetailContext, TodoTimelineContext } = await import(
+    '../WebShellContexts'
+  );
+  return {
+    TranscriptViewport: forwardRef(function MockTranscriptViewport(
+      props: any,
+      ref: any,
+    ) {
+      latestTranscriptViewportProps = props;
+      latestDaemonStatusCards = useDaemonStatusCards();
+      // Expose the todo contexts the transcript subtree receives so tests can
+      // assert the pane feeds its own messages into them.
+      const todoTimeline = useContext(TodoTimelineContext);
+      const todoDetails = useContext(TodoDetailContext);
+      useImperativeHandle(ref, () => ({
+        scrollToBottom: transcriptScrollToBottom,
+      }));
+      return (
+        <div
+          data-testid="pane-messages"
+          data-approval={props.pendingApproval ? 'yes' : 'no'}
+          data-responding={String(Boolean(props.isResponding))}
+          data-session-viewport={String(Boolean(props.sessionViewportEnabled))}
+          data-file-changes={JSON.stringify(
+            [...(props.turnFileChanges?.values() ?? [])].flat(),
+          )}
+          data-todo-timeline={JSON.stringify(
+            [...todoTimeline.entries()].map(([key, diff]) => [
+              key,
+              diff.events.map((event) => [event.kind, event.id]),
+            ]),
+          )}
+          data-todo-details={String(todoDetails.size)}
+        >
+          {props.messages.length}
+          {props.failedPromptMessageId ? (
+            <button
+              data-testid="pane-failed-prompt-retry"
+              data-failed-status={props.failedPromptStatus}
+              type="button"
+              onClick={props.onRetryFailedPrompt}
+            >
+              {props.failedPromptMessageId}
+            </button>
+          ) : null}
           <button
-            data-testid="pane-failed-prompt-retry"
-            data-failed-status={props.failedPromptStatus}
+            data-testid="pane-open-turn-output"
             type="button"
-            onClick={props.onRetryFailedPrompt}
-          >
-            {props.failedPromptMessageId}
-          </button>
-        ) : null}
-        <button
-          data-testid="pane-open-turn-output"
-          type="button"
-          onClick={() =>
-            props.onTurnOutputOpen?.({
-              id: 'artifact:turn-artifact',
-              kind: 'artifact',
-              title: 'Turn artifact',
-              turnId: 'turn-1',
-              artifactId: 'turn-artifact',
-              artifact: { id: 'turn-artifact', title: 'Turn artifact' },
-              workspaceCwd: '/w',
-            })
-          }
-        />
-        <button
-          data-testid="pane-open-attachment"
-          type="button"
-          onClick={() =>
-            props.onAttachmentPreview?.({
-              name: 'data.json',
-              attachmentId: 'attachment-1',
-            })
-          }
-        />
-        <button
-          data-testid="pane-open-review"
-          type="button"
-          onClick={() =>
-            props.onTurnOutputOpen?.({
-              id: 'review',
-              kind: 'review',
-              title: 'Turn review',
-              turnId: 'turn-1',
-              changes: [
-                {
-                  path: '/w/source.ts',
-                  status: 'modified',
-                  toolCallId: 'write-0',
-                  isArtifact: false,
-                  diffs: [],
-                },
-              ],
-            })
-          }
-        />
-      </div>
-    );
-  }),
-}));
+            onClick={() =>
+              props.onTurnOutputOpen?.({
+                id: 'artifact:turn-artifact',
+                kind: 'artifact',
+                title: 'Turn artifact',
+                turnId: 'turn-1',
+                artifactId: 'turn-artifact',
+                artifact: { id: 'turn-artifact', title: 'Turn artifact' },
+                workspaceCwd: '/w',
+              })
+            }
+          />
+          <button
+            data-testid="pane-open-attachment"
+            type="button"
+            onClick={() =>
+              props.onAttachmentPreview?.({
+                name: 'data.json',
+                attachmentId: 'attachment-1',
+              })
+            }
+          />
+          <button
+            data-testid="pane-open-review"
+            type="button"
+            onClick={() =>
+              props.onTurnOutputOpen?.({
+                id: 'review',
+                kind: 'review',
+                title: 'Turn review',
+                turnId: 'turn-1',
+                changes: [
+                  {
+                    path: '/w/source.ts',
+                    status: 'modified',
+                    toolCallId: 'write-0',
+                    isArtifact: false,
+                    diffs: [],
+                  },
+                ],
+              })
+            }
+          />
+        </div>
+      );
+    }),
+  };
+});
 vi.mock('./StreamingStatus', () => ({
   StreamingStatus: (props: any) => {
     if (streamingStateValue === 'idle' && !sessionHasActivePromptValue) {
@@ -653,6 +673,7 @@ beforeEach(() => {
   renderRealAskUserQuestion = false;
   transcriptScrollToBottom.mockClear();
   sessionHasActivePromptValue = false;
+  activeWorkStateValue = 'idle';
   queuedPromptStreamingState = undefined;
   queuedPromptSessionHasActivePrompt = undefined;
   latestComposerCoreOptions.current = null;
@@ -4873,6 +4894,162 @@ describe('pane approval mode allowlist', () => {
     expect(workspaceByCwd).toHaveBeenCalledOnce();
     // A failed scoped read fails closed rather than offering every mode.
     expect(latestChatEditorProps.availableModes).toEqual([]);
+  });
+});
+
+describe('pane floating todo panel (#13353)', () => {
+  const todoGroupMessage = (
+    todos: Array<{ id: string; content: string; status: string }>,
+  ) =>
+    [
+      { id: 'm1', role: 'user', content: 'hi' },
+      {
+        id: 'm2',
+        timestamp: 1,
+        role: 'tool_group',
+        tools: [
+          {
+            id: 'tool-1',
+            callId: 'tool-1',
+            toolName: 'todo_write',
+            kind: 'think',
+            status: 'completed',
+            args: { todos },
+          },
+        ],
+      },
+    ] as never[];
+
+  it("shows the pane's own session todos as a floating chip", () => {
+    messagesState = todoGroupMessage([
+      { id: 'a', content: 'First step', status: 'in_progress' },
+      { id: 'b', content: 'Second step', status: 'pending' },
+    ]);
+    render();
+
+    expect(container!.textContent).toContain('Step 1 / 2');
+    // The hover detail carries the full list for the pane's session.
+    expect(container!.textContent).toContain('First step');
+    expect(container!.textContent).toContain('Second step');
+    // The chip overlays the transcript, so the pane root must publish the
+    // inset var that MessageList consumes as bottom clearance.
+    expect(
+      testid('chat-pane')!.style.getPropertyValue(
+        '--web-shell-bottom-panel-inset',
+      ),
+    ).toBe('40px');
+  });
+
+  it('spins the in-progress row only while an activity source is live', () => {
+    messagesState = todoGroupMessage([
+      { id: 'a', content: 'First step', status: 'in_progress' },
+      { id: 'b', content: 'Second step', status: 'pending' },
+    ]);
+    // No streaming, no daemon prompt — only the session work-state bridge
+    // reports activity.
+    activeWorkStateValue = 'active';
+    render();
+
+    expect(
+      container!.querySelectorAll('[class*="loadingIcon"]').length,
+    ).toBeGreaterThan(0);
+    expect(container!.textContent).not.toContain('◐');
+  });
+
+  it('shows static status icons when no activity source is live', () => {
+    messagesState = todoGroupMessage([
+      { id: 'a', content: 'First step', status: 'in_progress' },
+      { id: 'b', content: 'Second step', status: 'pending' },
+    ]);
+    render();
+
+    expect(container!.querySelectorAll('[class*="loadingIcon"]')).toHaveLength(
+      0,
+    );
+    expect(container!.textContent).toContain('◐');
+  });
+
+  it('feeds the pane transcript the todo contexts of its own messages', () => {
+    messagesState = [
+      ...todoGroupMessage([
+        { id: 'a', content: 'First step', status: 'in_progress' },
+        { id: 'b', content: 'Second step', status: 'pending' },
+      ]),
+      {
+        id: 'm3',
+        timestamp: 2,
+        role: 'tool_group',
+        tools: [
+          {
+            id: 'tool-2',
+            callId: 'tool-2',
+            toolName: 'todo_write',
+            kind: 'think',
+            status: 'completed',
+            args: {
+              todos: [
+                { id: 'a', content: 'First step', status: 'completed' },
+                { id: 'b', content: 'Second step', status: 'completed' },
+              ],
+            },
+          },
+        ],
+      },
+    ] as never[];
+    render();
+
+    // Two witnessed snapshots, keyed by tool callId, with the witnessed
+    // started/completed transitions — computed from the pane's messages.
+    expect(
+      JSON.parse(testid('pane-messages')!.getAttribute('data-todo-timeline')!),
+    ).toEqual([
+      ['tool-1', [['started', 'a']]],
+      [
+        'tool-2',
+        [
+          ['completed', 'a'],
+          ['completed', 'b'],
+        ],
+      ],
+    ]);
+    expect(testid('pane-messages')!.getAttribute('data-todo-details')).not.toBe(
+      '0',
+    );
+  });
+
+  it('stays hidden while the pane transcript catches up', () => {
+    messagesState = todoGroupMessage([
+      { id: 'a', content: 'First step', status: 'in_progress' },
+      { id: 'b', content: 'Second step', status: 'pending' },
+    ]);
+    connectionState = { ...connectionState, catchingUp: true };
+    render();
+
+    expect(container!.textContent).not.toContain('Step 1 / 2');
+  });
+
+  it('hides once every todo of the pane session is completed', () => {
+    messagesState = todoGroupMessage([
+      { id: 'a', content: 'First step', status: 'completed' },
+      { id: 'b', content: 'Second step', status: 'completed' },
+    ]);
+    render();
+
+    // The panel is unmounted entirely, not merely emptied of its counter.
+    expect(container!.textContent).not.toContain('Step ');
+    expect(container!.textContent).not.toContain('First step');
+    expect(container!.textContent).not.toContain('Second step');
+  });
+
+  it('stays hidden when the pane session has no todos', () => {
+    render();
+
+    expect(container!.textContent).not.toContain('Step ');
+    expect(
+      testid('chat-pane')!.style.getPropertyValue(
+        '--web-shell-bottom-panel-inset',
+      ),
+    ).toBe('');
   });
 });
 
