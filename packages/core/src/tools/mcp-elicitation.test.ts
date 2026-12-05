@@ -4,13 +4,52 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   JSONRPCMessage,
   JSONRPCRequest,
 } from '@modelcontextprotocol/sdk/types.js';
+import type * as ClientLib from '@modelcontextprotocol/client';
+import type { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { Transport } from '@modelcontextprotocol/client';
-import { createMcpClient, registerMcpClientHandlers } from './mcp-client.js';
+import {
+  createMcpClient,
+  registerMcpClientHandlers,
+  McpClient,
+} from './mcp-client.js';
+import type { ToolRegistry } from './tool-registry.js';
+import type { PromptRegistry } from '../prompts/prompt-registry.js';
+import type { WorkspaceContext } from '../utils/workspaceContext.js';
+
+/**
+ * When set, `new Client()` in the module under test returns this stub
+ * instead of a real SDK client. Cleared by every test that needs the real
+ * client (the scripted-transport cases).
+ */
+let clientStub: ClientLib.Client | undefined;
+let stdioStub: StdioClientTransport | undefined;
+
+vi.mock('@modelcontextprotocol/client', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@modelcontextprotocol/client')>();
+  return {
+    ...actual,
+    get Client() {
+      return clientStub ?? actual.Client;
+    },
+  };
+});
+
+vi.mock('@modelcontextprotocol/client/stdio', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@modelcontextprotocol/client/stdio')>();
+  return {
+    ...actual,
+    get StdioClientTransport() {
+      return stdioStub ?? actual.StdioClientTransport;
+    },
+  };
+});
 
 /**
  * Scripted server-side transport: answers the initialize handshake, records
@@ -129,6 +168,53 @@ describe('MCP elicitation (#17316)', () => {
       expect(reply?.result?.action).toBe('decline');
     } finally {
       await client.close();
+    }
+  });
+
+  it('connect() registers the decline handler, so the declared capability is never unbacked (#17316)', async () => {
+    // The capability declaration is only safe when the connect path
+    // installs the handler. Driving the real McpClient.connect() with the
+    // SDK client and stdio transport stubbed and spying on the registration
+    // proves that link: removing the call inside connect() now fails here
+    // instead of leaving the client advertising elicitation with no handler.
+    const setRequestHandler = vi.fn();
+    stdioStub = function () {
+      return { start: vi.fn(), close: vi.fn() };
+    } as unknown as StdioClientTransport;
+    clientStub = function () {
+      return {
+        connect: vi.fn(),
+        registerCapabilities: vi.fn(),
+        setRequestHandler,
+        getInstructions: vi.fn(() => undefined),
+        close: vi.fn(),
+      } as unknown as ClientLib.Client;
+    } as unknown as ClientLib.Client;
+    const client = new McpClient(
+      'elicitation-connect-test',
+      { command: 'true' },
+      {} as ToolRegistry,
+      {} as PromptRegistry,
+      {} as WorkspaceContext,
+      false,
+    );
+    try {
+      await client.connect();
+      // McpClient.connect() is the only caller of the registration in the
+      // module, so these two calls prove the link end to end: the connect
+      // path installed the decline handler (alongside roots/list) on the
+      // same client whose handshake declares the capability.
+      expect(setRequestHandler).toHaveBeenCalledWith(
+        'roots/list',
+        expect.any(Function),
+      );
+      expect(setRequestHandler).toHaveBeenCalledWith(
+        'elicitation/create',
+        expect.any(Function),
+      );
+    } finally {
+      stdioStub = undefined;
+      clientStub = undefined;
     }
   });
 });

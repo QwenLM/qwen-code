@@ -515,10 +515,14 @@ export function registerMcpClientHandlers(
   serverName: string,
 ): void {
   client.setRequestHandler('elicitation/create', async (request) => {
+    // The message is server-controlled; JSON.stringify keeps it on one log
+    // line (a server cannot forge a record boundary with \n) and cannot
+    // plant terminal escape sequences (#17316 reviewer round).
     debugLogger.debug(
       `MCP ELICITATION (${serverName}): declining ` +
-        `"${request.params.message}" — interactive elicitation is ` +
-        `not yet wired to the confirmation flow (#17316 follow-up).`,
+        `${JSON.stringify(request.params.message)} — interactive ` +
+        `elicitation is not yet wired to the confirmation flow ` +
+        `(#17316 follow-up).`,
     );
     return { action: 'decline' };
   });
