@@ -1475,19 +1475,13 @@ export class AnthropicContentConverter {
             volatileTailBlockCount = 0;
             continue;
           }
+          // A turn that ends with an image or document is cacheable too.
           const lastContent = content[anchorIndex];
-          if (typeof lastContent === 'object' && 'type' in lastContent) {
-            const type = lastContent.type;
-            // Empty text blocks cannot be cached (per Anthropic docs).
-            const isEmptyText =
-              type === 'text' &&
-              (!('text' in lastContent) || !lastContent.text);
-            if ((type === 'text' || type === 'tool_result') && !isEmptyText) {
-              lastContent.cache_control = {
-                type: 'ephemeral',
-                ...(cacheRetention === '1h' ? { ttl: '1h' as const } : {}),
-              };
-            }
+          if (isCacheableMessageBlock(lastContent)) {
+            (lastContent as { cache_control?: unknown }).cache_control = {
+              type: 'ephemeral',
+              ...(cacheRetention === '1h' ? { ttl: '1h' as const } : {}),
+            };
           }
           msg.content = content;
         }
@@ -1495,6 +1489,23 @@ export class AnthropicContentConverter {
       }
     }
   }
+}
+
+/**
+ * Message content blocks that may carry `cache_control`. Anthropic lists
+ * text, tool_result, image and document blocks in `messages.content` as
+ * cacheable; empty text blocks cannot be cached.
+ */
+function isCacheableMessageBlock(block: unknown): boolean {
+  if (typeof block !== 'object' || block === null || !('type' in block)) {
+    return false;
+  }
+  const type = (block as { type: string }).type;
+  if (type === 'text') {
+    const text = (block as { text?: unknown }).text;
+    return typeof text === 'string' && text.length > 0;
+  }
+  return type === 'tool_result' || type === 'image' || type === 'document';
 }
 
 /**
