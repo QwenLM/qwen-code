@@ -18,6 +18,7 @@ import {
 import { estimateContentTokens } from '../services/tokenEstimation.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import { defaultOutputCeiling, tokenLimit } from '../core/tokenLimits.js';
+import { configuredOutputBudget } from '../core/openaiContentGenerator/output-budget-key.js';
 import { projectManagedModelRecords } from './managed-session-message-projection.js';
 import type { ManagedSessionEvent } from './managed-session-records.js';
 import type { ManagedSessionResourceStore } from './managed-session-storage.js';
@@ -179,7 +180,8 @@ export async function prepareManagedSideQuery(
   };
   const maxOutputTokens = recap
     ? 300
-    : (model.samplingParams?.max_tokens ?? defaultOutputCeiling(model.model));
+    : (configuredOutputBudget(model.samplingParams) ??
+      defaultOutputCeiling(model.model));
   const window = model.contextWindowSize ?? tokenLimit(model.model);
   const assemble = (): Content[] => [
     ...main.flat(),
