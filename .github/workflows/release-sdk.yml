@@ -349,12 +349,25 @@ jobs:
         run: |
           export SANDBOX_FLAGS="${SANDBOX_FLAGS:-} --label org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}"
           trap 'docker ps -aq --filter "label=org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}" | xargs -r docker rm -f' EXIT
-          npm run test:integration:sdk:sandbox:none
+          # A dispatched or tagged ref can predate the credential-free suite.
+          has_release_suite="$(node -p "typeof require('./package.json').scripts?.['test:integration:sdk:release'] === 'string'")"
+          if [[ "$has_release_suite" == true ]]; then
+            unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_MODEL
+            QWEN_SANDBOX=false npm run test:integration:sdk:release
+          else
+            echo "::notice::This ref predates the credential-free SDK release suite. Running its live integration tests."
+            npm run test:integration:sdk:sandbox:none
+          fi
+
           sandbox_image="qwen-sdk-release:${RELEASE_CONTAINER_OWNER}"
           QWEN_SANDBOX=docker npm run build:sandbox -- --no-prune -i "$sandbox_image"
           export QWEN_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' "$sandbox_image")"
           [[ "$QWEN_SANDBOX_IMAGE" == sha256:* ]]
-          QWEN_SANDBOX=docker npx vitest run --root ./integration-tests --poolOptions.forks.maxForks 2 sdk-typescript
+          if [[ "$has_release_suite" == true ]]; then
+            QWEN_SANDBOX=docker npm run test:integration:sdk:release
+          else
+            QWEN_SANDBOX=docker npx vitest run --root ./integration-tests --poolOptions.forks.maxForks 2 sdk-typescript
+          fi
         env:
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
           RELEASE_CONTAINER_OWNER: '${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}'
