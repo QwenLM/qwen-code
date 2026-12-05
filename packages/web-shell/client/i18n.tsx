@@ -578,7 +578,7 @@ const EN: Messages = {
     'Discard ALL uncommitted changes (including untracked files)? This cannot be undone.',
   'branchPicker.pullDiscardGo': 'Discard and Update',
   'branchPicker.pullStashConflict': (v) =>
-    `Updated, but restoring your stashed changes failed. They are kept in stash entry ${String(v?.sha ?? '').slice(0, 12) || '(see git stash list)'} — resolve any conflict markers, then restore it manually.`,
+    `Updated, but restoring your stashed changes failed. They are kept in stash entry ${String(v?.sha ?? '').slice(0, 12) || '(see git stash list)'} — restore it manually and resolve any conflicts that appear.`,
   'branchPicker.checkoutBlocked': 'Switch blocked by uncommitted changes',
   'branchPicker.checkoutStash': 'Stash Changes and Switch',
   'branchPicker.checkoutDiscard': 'Discard Changes and Switch…',

@@ -81,8 +81,7 @@ per-request nonce — so a concurrent request's entry can never be adopted
 even when this request's own push was a no-op, and multiple candidates
 fail closed (a terminal push landing in between sits above it and is left
 alone; if that re-listing fails, the refusal points at the entry by its
-labelled subject); the restore is `git stash
-apply <sha>`; the drop names the slot resolved right before it and then
+labelled subject). After a successful restore, the drop names the slot resolved right before it and then
 checks the SHA git reports as dropped — git has no identity-addressed
 drop — and if the slots shifted under it, the other entry is `git stash
 store`d back and ours is reported as kept; should even that store fail,
@@ -92,6 +91,16 @@ entry lands on top of the stack rather than in its old slot — position is
 not part of any identity here, and the output says what happened — so a
 terminal relying on `git stash pop` order should read `git stash list`
 first.
+
+The restore runs `git -c apply.whitespace=nowarn stash apply --index <sha>`
+to restore staged and unstaged content separately. The command-local override
+preserves the staged bytes even when the repository sets `apply.whitespace=fix`.
+If upstream changes a nearby line in the staged patch’s context, Git can
+refuse to replay the index before writing any conflict markers. After a
+successful pull, this returns `stashRestoreConflict: true` and `stashSha`.
+The entry stays in the stash list for manual recovery. There is no automatic
+retry without `--index`, since it would lose the staged/unstaged distinction.
+Use `git show '<sha>^2:<path>'` to read a file as originally staged.
 
 A plain pull — no option — runs the exact git invocation it always has;
 its `output` is now path-redacted like every other response. The shared
@@ -113,7 +122,7 @@ rather than silently dropping one of them.
 These are the boundaries of the feature; each is a decision, not an
 omission:
 
-- **Ambient git configuration is honored, not overridden.** The pull is
+- **The pull honors ambient git configuration.** The pull is
   the same `git pull` the terminal runs, so `pull.rebase`, `pull.ff`,
   `merge.ff`, autostash and signing settings apply exactly as they do
   there. A host whose policy makes a diverged plain pull fatal gets the

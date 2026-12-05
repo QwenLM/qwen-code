@@ -2743,6 +2743,35 @@ describe('gitPull with a dirty working tree', () => {
     expect(stashList(dir)).toEqual([]);
   });
 
+  it('stash pull restores staged and unstaged versions of the same file', async () => {
+    const { dir } = upstreamAhead();
+    write(dir, { 'a.txt': 'staged\n' });
+    git(dir, 'add', 'a.txt');
+    write(dir, { 'a.txt': 'working copy\n' });
+
+    const result = await pullOk(dir, { stash: true });
+
+    expect(result.stashRestoreConflict).toBeUndefined();
+    expect(git(dir, 'show', ':a.txt')).toBe('staged\n');
+    expect(read(dir, 'a.txt')).toBe('working copy\n');
+    expect(stashList(dir)).toEqual([]);
+  });
+
+  it('stash pull preserves the staged blob when apply.whitespace is fix', async () => {
+    const { dir } = upstreamAhead();
+    git(dir, 'config', 'apply.whitespace', 'fix');
+    write(dir, { 'a.txt': 'staged   \n' });
+    git(dir, 'add', 'a.txt');
+    const stagedBlob = git(dir, 'rev-parse', ':a.txt');
+
+    const result = await pullOk(dir, { stash: true });
+
+    expect(result.stashRestoreConflict).toBeUndefined();
+    expect(git(dir, 'rev-parse', ':a.txt')).toBe(stagedBlob);
+    expect(git(dir, 'config', 'apply.whitespace').trim()).toBe('fix');
+    expect(stashList(dir)).toEqual([]);
+  });
+
   it('stash pull with nothing to stash is a plain pull', async () => {
     const { dir } = upstreamAhead();
 

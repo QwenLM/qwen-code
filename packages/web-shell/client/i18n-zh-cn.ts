@@ -559,7 +559,7 @@ export const ZH: Messages = {
     '将放弃所有未提交的修改（包括未跟踪文件），此操作无法撤销。',
   'branchPicker.pullDiscardGo': '放弃并更新',
   'branchPicker.pullStashConflict': (v) =>
-    `更新成功，但恢复 Stash 中的修改失败。修改仍保留在 Stash 条目 ${String(v?.sha ?? '').slice(0, 12) || '（见 git stash list）'} 中 —— 请先解决冲突标记，再手动恢复。`,
+    `更新成功，但恢复 Stash 中的修改失败。修改仍保留在 Stash 条目 ${String(v?.sha ?? '').slice(0, 12) || '（见 git stash list）'} 中。请手动恢复修改。如有冲突标记，请先解决冲突。`,
   'branchPicker.checkoutBlocked': '存在未提交的修改，无法切换分支',
   'branchPicker.checkoutStash': 'Stash 修改并切换',
   'branchPicker.checkoutDiscard': '放弃修改并切换…',
