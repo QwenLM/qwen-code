@@ -519,6 +519,9 @@ describe.skipIf(process.platform === 'win32')(
       put('.oxlintrc.json', '{}\n');
       baseSha = commit();
       put('changed.ts');
+      // A non-JS sibling keeps the oxlint target assertion load-bearing:
+      // oxlint must stay on the eslint scope, not the wider prettier scope.
+      put('README.md', '# change\n');
       commit();
       const result = run(['eslint']);
       expect(result.status, result.stderr).toBe(0);
