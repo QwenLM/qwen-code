@@ -19,6 +19,7 @@ import {
   STALE_WORKTREE_CUTOFF_MS,
   __test__,
 } from './worktreeCleanup.js';
+import * as gitBranches from '../utils/git-branches.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 const { isEphemeralSlug } = __test__;
@@ -194,6 +195,62 @@ describe('cleanupStaleAgentWorktrees', () => {
       fs.access(path.join(wtPath, 'sentinel.txt')),
     ).resolves.toBeUndefined();
   });
+
+  it('logs the ignored report that blocks agent completion cleanup', async () => {
+    await addIgnoreRule('reports/r.csv');
+    const wtPath = await createAgentWorktree('agent-aabbccd');
+    await fs.mkdir(path.join(wtPath, 'reports'));
+    await fs.writeFile(path.join(wtPath, 'reports/r.csv'), 'count\n7\n');
+    worktreeServiceLogger.debug.mockClear();
+
+    await expect(worktreeHasWork(wtPath, 'agent-completion')).resolves.toBe(
+      true,
+    );
+    expect(worktreeServiceLogger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('"!! reports/r.csv" blocks cleanup'),
+    );
+  });
+
+  it('uses the larger status buffer for file-level completion output', async () => {
+    const wtPath = await createAgentWorktree('agent-aabbccd');
+    const capture = vi.spyOn(gitBranches, 'runGitCapture');
+    try {
+      await expect(worktreeHasWork(wtPath, 'agent-completion')).resolves.toBe(
+        false,
+      );
+      expect(capture).toHaveBeenCalledWith(
+        wtPath,
+        expect.arrayContaining([
+          'status',
+          '--untracked-files=all',
+          '--ignored=matching',
+          '-z',
+        ]),
+        undefined,
+        64 * 1024 * 1024,
+      );
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
+  it.each(['cache-\uFFFD', 'cache/nested-\uFFFD'])(
+    'preserves an ignored link with a potentially lossy name at %s',
+    async (relativePath) => {
+      await addIgnoreRule('cache*');
+      const wtPath = await createAgentWorktree('agent-aabbccd');
+      const link = path.join(wtPath, relativePath);
+      await fs.mkdir(path.dirname(link), { recursive: true });
+      await fs.symlink(
+        repoParent,
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      await expect(worktreeHasWork(wtPath, 'agent-completion')).resolves.toBe(
+        true,
+      );
+    },
+  );
 
   it('logs a debug breadcrumb naming the entry it deliberately kept', async () => {
     const wtPath = await createAgentWorktree('agent-aabbccd');

@@ -2681,6 +2681,122 @@ describe('AgentTool', () => {
     });
 
     itInRepo(
+      'preserves the isolated worktree when the only output is a gitignored report',
+      async (repo) => {
+        vi.mocked(mockAgent.execute).mockImplementation(async () => {
+          const reports = path.join(childConfig().getWorkingDir(), 'reports');
+          fs.mkdirSync(reports);
+          fs.writeFileSync(path.join(reports, 'result.csv'), 'count\n7\n');
+        });
+
+        const result = await run(fg({ isolation: 'worktree' }));
+        const worktree = childConfig().getWorkingDir();
+        expect(result.error).toBeUndefined();
+        expect(worktree).not.toBe(repo);
+        expect(textOf(result)).toContain(
+          `[worktree preserved: ${worktree} (branch `,
+        );
+        expect(
+          fs.readFileSync(path.join(worktree, 'reports/result.csv'), 'utf8'),
+        ).toBe('count\n7\n');
+      },
+      { '.gitignore': 'reports/\n' },
+    );
+
+    for (const [title, initialize, writeReport] of [
+      [
+        'preserves an ignored report inside an initialized submodule',
+        true,
+        true,
+      ],
+      ['preserves a report inside an uninitialized submodule', false, true],
+      [
+        'removes a worktree with an empty uninitialized submodule',
+        false,
+        false,
+      ],
+    ] as const) {
+      itInRepo(title, async (repo) => {
+        await withTempDir('qwen-report-submodule-', async (source) => {
+          gitInit(source, { '.gitignore': 'result.csv\n' });
+          const git = (cwd: string, ...args: string[]) =>
+            execFileSync('git', ['-c', 'protocol.file.allow=always', ...args], {
+              cwd,
+              encoding: 'utf8',
+            }).trim();
+          git(repo, 'submodule', 'add', '-q', source, 'lib');
+          git(repo, 'commit', '-qm', 'add submodule');
+          vi.mocked(mockAgent.execute).mockImplementation(async () => {
+            const worktree = childConfig().getWorkingDir();
+            if (initialize)
+              git(worktree, 'submodule', 'update', '--init', '-q');
+            expect(fs.existsSync(path.join(worktree, 'lib/.git'))).toBe(
+              initialize,
+            );
+            if (writeReport) {
+              fs.writeFileSync(
+                path.join(worktree, 'lib/result.csv'),
+                'count\n7\n',
+              );
+            }
+          });
+          const result = await run(fg({ isolation: 'worktree' }));
+          const worktree = childConfig().getWorkingDir();
+          const branch = `worktree-${path.basename(worktree)}`;
+          expect(result.error).toBeUndefined();
+          expect(fs.existsSync(worktree)).toBe(writeReport);
+          expect(
+            git(repo, 'branch', '--format=%(refname:short)', '--list', branch),
+          ).toBe(writeReport ? branch : '');
+          if (writeReport) {
+            expect(textOf(result)).toContain(
+              `[worktree preserved: ${worktree} (branch ${branch})]`,
+            );
+            expect(
+              fs.readFileSync(path.join(worktree, 'lib/result.csv'), 'utf8'),
+            ).toBe('count\n7\n');
+          }
+        });
+      });
+    }
+
+    itInRepo(
+      'cleans up an isolated worktree containing only a nested ignored directory link',
+      async (repo) => {
+        const linked = '.cache/tooling/engines';
+        fs.mkdirSync(path.join(repo, linked), { recursive: true });
+        vi.mocked(config.getWorktreeSymlinkDirectories).mockReturnValue([
+          linked,
+        ]);
+        vi.mocked(mockAgent.execute).mockImplementation(async () => {
+          const target = path.join(childConfig().getWorkingDir(), linked);
+          expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+        });
+        const { GitWorktreeService } = await import(
+          '../../services/gitWorktreeService.js'
+        );
+        const remove = vi.spyOn(
+          GitWorktreeService.prototype,
+          'removeUserWorktree',
+        );
+        try {
+          const result = await run(fg({ isolation: 'worktree' }));
+          const checkout = childConfig().getWorkingDir();
+          expect(result.error).toBeUndefined();
+          expect(remove).toHaveBeenCalledWith(
+            path.basename(checkout),
+            expect.objectContaining({ requireCleanWorktree: true }),
+          );
+          expect(fs.existsSync(checkout)).toBe(false);
+          expect(fs.existsSync(path.join(repo, linked))).toBe(true);
+        } finally {
+          remove.mockRestore();
+        }
+      },
+      { '.gitignore': '.cache/\n' },
+    );
+
+    itInRepo(
       'passes custom ignore files into worktree isolation file service',
       async (repo) => {
         vi.mocked(config.getFileFilteringOptions).mockReturnValue({

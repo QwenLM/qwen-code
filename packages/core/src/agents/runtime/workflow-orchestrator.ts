@@ -91,6 +91,7 @@ import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.
 import {
   GitWorktreeService,
   generateAgentWorktreeSlug,
+  worktreeHasWork,
   writeWorktreeSessionMarker,
 } from '../../services/gitWorktreeService.js';
 import { SyntheticOutputTool } from '../../tools/syntheticOutput.js';
@@ -1905,9 +1906,9 @@ async function provisionWorkflowWorktree(
 /**
  * Decide whether the isolation worktree carries work worth preserving:
  * uncommitted edits OR commits that the parent's history does not yet
- * cover. If either check fails-closed, preserve — the cost of preserving
- * spuriously is a stale worktree on disk that the next session-startup
- * sweep cleans up; the cost of removing spuriously is the user's work.
+ * cover. Preserve on probe failure to avoid deleting the user's work.
+ * The startup sweep also preserves the checkout while ignored,
+ * non-disposable work remains.
  *
  * Both checks run concurrently because they have no data dependency and
  * each spawns its own `git` invocation. Mirrors AgentTool's
@@ -1920,12 +1921,7 @@ async function cleanupWorkflowWorktree(
     worktreeRoot: isolation.worktreeRoot,
   });
   const [hasChanges, hasUnmerged] = await Promise.all([
-    wtService.hasWorktreeChanges(isolation.path).catch((error) => {
-      debugLogger.warn(
-        `[Workflow] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
-      );
-      return true;
-    }),
+    worktreeHasWork(isolation.path, 'agent-completion'),
     wtService.hasUnmergedWorktreeCommits(isolation.slug).catch((error) => {
       debugLogger.warn(
         `[Workflow] hasUnmergedWorktreeCommits failed for ${isolation.slug}: ${error}`,
@@ -1943,6 +1939,7 @@ async function cleanupWorkflowWorktree(
   try {
     const result = await wtService.removeUserWorktree(isolation.slug, {
       deleteBranch: true,
+      requireCleanWorktree: true,
       // Isolation worktrees are created named, so the slug ref is theirs
       // even if the agent switched branches.
       branchOwned: true,

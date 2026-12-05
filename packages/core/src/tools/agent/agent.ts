@@ -76,6 +76,7 @@ import {
 import {
   generateAgentWorktreeSlug,
   GitWorktreeService,
+  worktreeHasWork,
   writeWorktreeSessionMarker,
 } from '../../services/gitWorktreeService.js';
 import { resolveExternalWorktreeDir } from '../../agents/worktree-pin.js';
@@ -2964,7 +2965,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // parallel with the outer catch on a thrown rejection) sees no
       // isolation and bails. Without this, the second caller would
       // operate on a worktree directory the first caller has already
-      // removed and `hasWorktreeChanges()` would fail-closed and
+      // removed and `worktreeHasWork()` would fail-closed and
       // produce a bogus `[worktree preserved: <missing path>]` suffix.
       worktreeIsolation = null;
       // A caller-owned worktree (supplied via `working_dir`) is never
@@ -2981,13 +2982,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // cleanup wall-clock on the common case is the slower of the two
       // instead of their sum.
       const [hasChanges, hasUnmerged] = await Promise.all([
-        wtService.hasWorktreeChanges(isolation.path).catch((error) => {
-          debugLogger.warn(
-            `[Agent] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
-          );
-          // Fail-closed: assume changes exist so we preserve.
-          return true;
-        }),
+        worktreeHasWork(isolation.path, 'agent-completion'),
         wtService.hasUnmergedWorktreeCommits(isolation.slug).catch((error) => {
           debugLogger.warn(
             `[Agent] hasUnmergedWorktreeCommits failed for ${isolation.slug}: ${error}`,
@@ -3009,6 +3004,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       try {
         const result = await wtService.removeUserWorktree(isolation.slug, {
           deleteBranch: true,
+          requireCleanWorktree: true,
           // Isolation worktrees are created named, so the slug ref is
           // provably theirs even if the agent switched branches.
           branchOwned: true,

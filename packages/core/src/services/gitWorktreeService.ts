@@ -670,8 +670,8 @@ export async function worktreeHasPendingGitOperation(
 }
 
 /**
- * Whether the worktree holds an initialized submodule's state: a populated
- * gitlink in the index, or a persisting submodule object store. A submodule
+ * Whether an indexed submodule directory contains any files (even before
+ * initialization), or a submodule object store remains. A submodule
  * has its own object database, which can hold unpushed commits that live
  * nowhere else; removing the checkout (or archiving only its working files)
  * would discard them, and `submodule.<name>.ignore=dirty` can hide the dirt
@@ -761,22 +761,22 @@ export async function worktreeHasPopulatedGitlink(
 }
 
 /**
- * The one "is there work here?" predicate for every path that destroys a
- * worktree checkout: the CLI startup sweep (`cleanupStaleAgentWorktrees`)
- * and the daemon's orphan reaper both gate `removeUserWorktree` on this,
- * so the two reapers cannot drift into disagreeing policies again
- * (#12758).
+ * Checks for work before automatic cleanup at Agent or Workflow completion,
+ * during the CLI startup sweep, and in the daemon's orphan reaper.
  *
- * Runs `git status --porcelain --untracked-files=normal
- * --ignored=matching`: tracked, untracked and ignored entries all count
- * as work, except disposable build output ({@link DISPOSABLE_IGNORED_ROOTS}),
- * symlinks (removing the checkout only unlinks them; the target lives
- * elsewhere — this is what keeps `worktree.symlinkDirectories` checkouts
- * reapable, nested values included, which git reports as a collapsed parent
- * holding nothing but links), and the session marker
- * ({@link WORKTREE_SESSION_FILE}) when git lists it as ignored (its exclude
- * rule) or untracked (a fixture without one). A marker the repository tracks
- * counts as work like any other tracked change: an edit to a tracked path is
+ * All status probes include `--ignored=matching`. A reaper normally uses
+ * `--untracked-files=normal`. With a recorded carried overlay it uses
+ * `--untracked-files=all -z` to compare each path with its carried state.
+ * Agent and Workflow completion also use `--untracked-files=all -z`.
+ *
+ * For ignored entries (`!!`), both policies can waive disposable output
+ * ({@link DISPOSABLE_IGNORED_ROOTS}), the session marker
+ * ({@link WORKTREE_SESSION_FILE}) and symlink-only paths. Completion preserves
+ * every untracked entry (`??`) and checks ignored directories recursively for
+ * links. Reapers may also waive untracked markers and symlink-only paths.
+ * For those directory checks, reapers inspect only immediate children.
+ *
+ * A tracked marker counts as work like any other tracked change: an edit is
  * indistinguishable from user work, and since `writeWorktreeSessionMarker`
  * overwrites a tracked marker unconditionally the daemon can be the author of
  * that edit, so such a preserve is permanent rather than transient. The argv
@@ -799,7 +799,7 @@ export async function worktreeHasPopulatedGitlink(
  */
 export async function worktreeHasWork(
   worktreePath: string,
-  carriedEntries?: readonly CarriedEntry[],
+  context?: readonly CarriedEntry[] | 'agent-completion',
 ): Promise<boolean> {
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
   // worktree changes from `git status`, so a session edit under such a bit
@@ -820,22 +820,29 @@ export async function worktreeHasWork(
   // current state still matches the carry-time identity, so a checkout
   // whose only content is the pristine carried copy reads clean (R9-6).
   // Absent/empty keeps the status probe below unchanged.
-  if (carriedEntries && carriedEntries.length > 0) {
+  const completion = context === 'agent-completion';
+  if (!completion && context?.length) {
     return hasNonCarriedWork(
       worktreePath,
-      new Map(carriedEntries.map((e) => [e.path, e])),
+      new Map(context.map((e) => [e.path, e])),
     );
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await runGitCapture(worktreePath, [
-      ...NO_EXEC_CONFIG,
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '--untracked-files=normal',
-      '--ignored=matching',
-    ]);
+    const { stdout, stderr } = await runGitCapture(
+      worktreePath,
+      [
+        ...NO_EXEC_CONFIG,
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        completion ? '--untracked-files=all' : '--untracked-files=normal',
+        '--ignored=matching',
+        ...(completion ? ['-z'] : []),
+      ],
+      undefined,
+      completion ? 64 * 1024 * 1024 : undefined,
+    );
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
     // preserve it — the one read error that arrives without rejecting.
@@ -846,26 +853,22 @@ export async function worktreeHasWork(
       );
       return true;
     }
-    for (const line of stdout.split('\n')) {
+    for (const line of stdout.split(completion ? '\0' : '\n')) {
       if (line.trim().length === 0) continue;
       const entry = line.slice(3);
       const status = line.slice(0, 2);
-      let waived: string | null = null;
-      if (
-        (status === '!!' || status === '??') &&
-        (entry === WORKTREE_SESSION_FILE ||
-          WORKTREE_SESSION_TMP_PATTERN.test(entry))
-      ) {
-        waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
-        waived = 'disposable-output';
-      } else if (
-        (status === '!!' || status === '??') &&
-        (await isSymlinkEntry(worktreePath, entry))
-      ) {
-        waived = 'symlink';
+      const waived = await worktreeEntryWaiver(
+        worktreePath,
+        status,
+        entry,
+        completion ? 'agent-completion' : 'reaper',
+      );
+      if (waived === null) {
+        debugLogger.debug(
+          `worktreeHasWork: ${JSON.stringify(line)} blocks cleanup at ${worktreePath}`,
+        );
+        return true;
       }
-      if (waived === null) return true;
       // A waiver authorizes `git worktree remove --force` plus a branch
       // delete, and it destroys the very state that authorized it — so name
       // the entry while it can still be read. Stays at `debug` for the
@@ -1005,19 +1008,13 @@ async function hasNonCarriedWork(
           return true;
         }
         waived = 'carried-overlay';
-      } else if (
-        (status === '!!' || status === '??') &&
-        (entry === WORKTREE_SESSION_FILE ||
-          WORKTREE_SESSION_TMP_PATTERN.test(entry))
-      ) {
-        waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
-        waived = 'disposable-output';
-      } else if (
-        (status === '!!' || status === '??') &&
-        (await isSymlinkEntry(worktreePath, entry))
-      ) {
-        waived = 'symlink';
+      } else {
+        waived = await worktreeEntryWaiver(
+          worktreePath,
+          status,
+          entry,
+          'reaper',
+        );
       }
       if (waived === null) return true;
       debugLogger.debug(
@@ -1055,6 +1052,34 @@ export function isDisposableIgnoredEntry(entry: string): boolean {
   );
 }
 
+async function worktreeEntryWaiver(
+  worktreePath: string,
+  status: string,
+  entry: string,
+  cleanup: 'reaper' | 'agent-completion',
+): Promise<string | null> {
+  // A replacement character may stand for bytes that were lost in decoding.
+  if (entry.includes('\uFFFD')) return null;
+  // A newly finished agent must surface every ordinary untracked entry.
+  const reapUntracked = cleanup === 'reaper' && status === '??';
+  if (status !== '!!' && !reapUntracked) return null;
+  if (
+    entry === WORKTREE_SESSION_FILE ||
+    WORKTREE_SESSION_TMP_PATTERN.test(entry)
+  ) {
+    return 'session-marker';
+  }
+  if (status === '!!' && isDisposableIgnoredEntry(entry)) {
+    return 'disposable-output';
+  }
+  if (
+    await isSymlinkEntry(worktreePath, entry, cleanup === 'agent-completion')
+  ) {
+    return 'symlink';
+  }
+  return null;
+}
+
 /**
  * A symlink holds no data in this checkout: `worktree.symlinkDirectories`
  * links e.g. `node_modules` from the main repo, and git lists such a link as
@@ -1072,27 +1097,29 @@ export function isDisposableIgnoredEntry(entry: string): boolean {
  * directory beside the links is work, and any read error fails closed exactly
  * like the status probe does.
  *
- * Quoted (special-character) paths are not resolved and count as work.
+ * At agent completion Git returns raw NUL-delimited names. A configured link
+ * can have several ignored parent directories; check each for sibling work.
  */
 async function isSymlinkEntry(
   worktreePath: string,
   entry: string,
+  includeNestedDirectories: boolean,
 ): Promise<boolean> {
-  if (entry.startsWith('"')) return false;
+  if (!includeNestedDirectories && entry.startsWith('"')) return false;
   const absolute = path.join(worktreePath, entry.replace(/\/$/, ''));
   try {
     const stats = await fs.lstat(absolute);
     if (stats.isSymbolicLink()) return true;
     if (!stats.isDirectory()) return false;
-    // Dirents from `readdir` do not follow links, so a real subdirectory —
-    // which may hold work one level down — fails this check. An *empty*
-    // directory would satisfy "every child is a link" vacuously, and git does
-    // list empty ignored directories (`!! build/`), so require at least one
-    // link: waiving such an entry as `symlink` would authorize a removal with
-    // a breadcrumb naming an exemption the checkout has nothing to do with.
+    // Git also lists empty ignored directories; only waive a directory if a
+    // link accounts for every entry in it.
     let sawLink = false;
     for (const child of await fs.readdir(absolute, { withFileTypes: true })) {
-      if (!child.isSymbolicLink()) return false;
+      if (child.name.includes('\uFFFD')) return false;
+      if (!child.isSymbolicLink()) {
+        if (!includeNestedDirectories || !child.isDirectory()) return false;
+        if (!(await isSymlinkEntry(absolute, child.name, true))) return false;
+      }
       sawLink = true;
     }
     return sawLink;
@@ -3041,6 +3068,7 @@ export class GitWorktreeService {
   async removeWorktree(
     worktreePath: string,
     signal?: AbortSignal,
+    requireCleanWorktree = false,
   ): Promise<{ success: boolean; error?: string }> {
     let git: SimpleGit;
     try {
@@ -3057,9 +3085,36 @@ export class GitWorktreeService {
     signal?.throwIfAborted();
     try {
       // Remove the worktree from git
-      await git.raw(['worktree', 'remove', worktreePath, '--force']);
+      await git.raw([
+        'worktree',
+        'remove',
+        worktreePath,
+        ...(requireCleanWorktree ? [] : ['--force']),
+      ]);
       return { success: true };
     } catch (error) {
+      // Git can still refuse removal (e.g. a new tracked edit since the
+      // completion check). A filesystem fallback would bypass that refusal.
+      if (requireCleanWorktree) {
+        try {
+          await fs.lstat(worktreePath);
+          return { success: false, error: String(error) };
+        } catch (statError) {
+          if (!isNodeError(statError) || statError.code !== 'ENOENT') {
+            return {
+              success: false,
+              error: `${error}; cannot inspect ${worktreePath}: ${statError}`,
+            };
+          }
+        }
+        // Git can unlink the checkout before failing to remove its admin
+        // directory. Continue with branch cleanup and leave stale registrations
+        // to Git maintenance: pruning here would also affect other worktrees.
+        debugLogger.warn(
+          `Git reported an error after removing ${worktreePath}: ${error}`,
+        );
+        return { success: true };
+      }
       // Try to remove the directory manually if git worktree remove fails
       try {
         await fs.rm(worktreePath, { recursive: true, force: true });
@@ -5357,6 +5412,8 @@ export class GitWorktreeService {
     options: {
       deleteBranch?: boolean;
       forceDeleteBranch?: boolean;
+      /** Let Git refuse removal of dirty checkouts or initialized submodules. */
+      requireCleanWorktree?: boolean;
       /** Cancel before Git removal starts. Once started, finish cleanup. */
       signal?: AbortSignal;
       /** The slug-derived branch was created by this worktree's named
@@ -5466,7 +5523,11 @@ export class GitWorktreeService {
       };
     }
 
-    const removed = await this.removeWorktree(worktreePath, signal);
+    const removed = await this.removeWorktree(
+      worktreePath,
+      signal,
+      options.requireCleanWorktree,
+    );
     if (!removed.success) {
       return removed;
     }
