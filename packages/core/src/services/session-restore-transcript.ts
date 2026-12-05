@@ -4,11 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createDebugLogger } from '../utils/debugLogger.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { ChatRecord } from './chatRecordingService.js';
-
-const debugLogger = createDebugLogger('SESSION');
 
 export interface SessionLoadOptions {
   /** Propagate transcript read errors other than ENOENT. */
@@ -21,19 +18,11 @@ export async function readSessionRestoreTranscript(
   { throwOnNonEnoentError }: SessionLoadOptions,
 ): Promise<{ records: ChatRecord[]; sourceReadComplete: boolean }> {
   let sourceReadComplete = true;
-  try {
-    const records = await jsonl.read<ChatRecord>(filePath, {
-      throwOnNonEnoentError,
-      onIncompleteRead: () => {
-        sourceReadComplete = false;
-      },
-    });
-    return { records, sourceReadComplete };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      if (throwOnNonEnoentError) throw error;
-      debugLogger.error('Error reading session file:', error);
-    }
-    return { records: [], sourceReadComplete };
-  }
+  const records = await jsonl.read<ChatRecord>(filePath, {
+    throwOnNonEnoentError,
+    onIncompleteRead: () => {
+      sourceReadComplete = false;
+    },
+  });
+  return { records, sourceReadComplete };
 }

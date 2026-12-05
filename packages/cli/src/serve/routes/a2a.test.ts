@@ -416,8 +416,8 @@ it.each(['replaced', 'untrusted', 'disabled'] as const)(
 );
 
 describe('the default session port factory', () => {
-  it.each(['active', 'archived'] as const)(
-    'recovers the same task after an EIO reading its %s transcript',
+  it.each(['active', 'archived', 'active with an archived copy'] as const)(
+    'recovers the same task after a transcript EIO (%s)',
     async (location) => {
       const callerId = headers['x-qwen-caller-id'];
       const agentId = headers['x-qwen-agent-id'];
@@ -461,7 +461,12 @@ describe('the default session port factory', () => {
         runtimeBaseDir: sessionRuntimeBaseDir,
       });
       const active = service.getSessionTranscriptPath(sessionId);
-      const record = `${JSON.stringify({
+      const archived = path.join(
+        path.dirname(active),
+        'archive',
+        path.basename(active),
+      );
+      const record = {
         uuid: randomUUID(),
         parentUuid: null,
         sessionId,
@@ -475,9 +480,9 @@ describe('the default session port factory', () => {
           status: 'completed',
           displayText: answer,
         },
-      })}\n`;
+      };
       await fs.mkdir(path.dirname(active), { recursive: true });
-      await fs.writeFile(active, record);
+      await fs.writeFile(active, `${JSON.stringify(record)}\n`);
       const app = express();
       registerA2ATransportRoutes(
         app,
@@ -503,15 +508,27 @@ describe('the default session port factory', () => {
         expect((await service.archiveSessions([sessionId])).archived).toEqual([
           sessionId,
         ]);
-        transcript = path.join(
-          path.dirname(active),
-          'archive',
-          path.basename(active),
-        );
+        transcript = archived;
         await fs.truncate(transcript, 64 * 1024 * 1024 + 1);
         expect((await getTask()).body.error).toMatchObject({ code: -32603 });
         expect(await keptResult()).toBeUndefined();
-        await fs.writeFile(transcript, record);
+        await fs.writeFile(transcript, `${JSON.stringify(record)}\n`);
+      } else if (location === 'active with an archived copy') {
+        const olderReply = 'The cache is cold.';
+        await fs.mkdir(path.dirname(archived), { recursive: true });
+        await fs.writeFile(
+          archived,
+          `${JSON.stringify({
+            ...record,
+            systemPayload: { ...record.systemPayload, displayText: olderReply },
+          })}\n`,
+        );
+        const archive = await service.loadArchivedSession(sessionId, {
+          maxBytes: 64 * 1024 * 1024,
+        });
+        expect(archive?.conversation.messages).toMatchObject([
+          { systemPayload: { displayText: olderReply } },
+        ]);
       }
 
       let readError: NodeJS.ErrnoException = Object.assign(
@@ -551,6 +568,7 @@ describe('the default session port factory', () => {
             code: -32012,
             message: 'Agents are not available in this workspace right now.',
           });
+          expect(response.body.result).toBeUndefined();
           expect(JSON.stringify(response.body.error)).not.toContain(transcript);
           expect(await keptResult()).toBeUndefined();
         }
