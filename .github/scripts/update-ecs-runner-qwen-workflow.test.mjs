@@ -258,15 +258,15 @@ describe('ECS runner qwen update workflow', () => {
       'one leg per host of the hz7-hz14 and hz16 fleet',
     );
     // Static single-label runs-on: actionlint can still check every matrix
-    // label it sees, and the hz14-hz16 verify pool runners do not carry the
+    // label it sees, and the hz14/hz16 verify pool runners do not carry the
     // default self-hosted/Linux/X64 labels — requiring `self-hosted` or
-    // `linux` here would leave those three legs queued forever.
+    // `linux` here would leave those two legs queued forever.
     assert.ok(workflow.includes("    runs-on: ['${{ matrix.runner }}']"));
     assert.ok(
       !workflow.includes(
         "    runs-on: ['self-hosted', 'linux', '${{ matrix.runner }}']",
       ),
-      'hz14-hz16 runners do not carry self-hosted/linux default labels',
+      'hz14/hz16 runners do not carry self-hosted/linux default labels',
     );
     // Every matrix label must be declared for actionlint, and no declaration
     // may outlive its leg. Both directions read the file with comments gone:
@@ -1010,10 +1010,12 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
       assert.ok(!reported.body.includes(healthy));
     }
     assert.ok(reported.body.includes('Target version: `0.22.3`'));
-    // Clarify host-CLI scope so an hz14-hz16 failure does not mislead an
+    // Clarify host-CLI scope so an hz14/hz16 failure does not mislead an
     // on-call operator into thinking containerized `/verify` reports are stale.
     assert.ok(
-      reported.body.includes('Containerized `/verify` runs on `hz14`–`hz16`'),
+      reported.body.includes(
+        'Containerized `/verify` runs on `hz14` and `hz16`',
+      ),
     );
     assert.ok(reported.calls.includes('gh issue create'));
     assert.ok(!reported.calls.includes('gh issue comment'));

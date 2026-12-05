@@ -90,7 +90,7 @@ body_file="${RUNNER_TEMP}/ecs-fleet-update-failure.md"
   printf -- '- Target version: `%s`\n' "${VERSION:-unresolved}"
   printf -- '- Pools left stale: %s\n' "${pools}"
   printf -- '- Run: %s\n\n' "${RUN_URL}"
-  printf 'Nothing else surfaces this. Host-level review and triage workflows install `qwen` only when `command -v qwen` finds nothing, which on a self-hosted runner is never, so a stale review/triage host keeps using the old CLI until someone reads a version string. Containerized `/verify` runs on `hz14`–`hz16` install `@qwen-code/qwen-code@latest` per run inside `node:22-bookworm` and are not affected by a stale host CLI.\n\n'
+  printf 'Nothing else surfaces this. Host-level review and triage workflows install `qwen` only when `command -v qwen` finds nothing, which on a self-hosted runner is never, so a stale review/triage host keeps using the old CLI until someone reads a version string. Containerized `/verify` runs on `hz14` and `hz16` install `@qwen-code/qwen-code@latest` per run inside `node:22-bookworm` and are not affected by a stale host CLI.\n\n'
   printf 'To repair: %s\n' "${repair}"
 } > "${body_file}"
 

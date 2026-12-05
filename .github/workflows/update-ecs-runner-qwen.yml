@@ -114,9 +114,9 @@ jobs:
           - 'ecs-update-hz-16'
       fail-fast: false
     # Single-label routing: the dedicated per-host label already pins the
-    # exact machine, and the hz14-hz16 verify pool runners were registered
+    # exact machine, and the hz14/hz16 verify pool runners were registered
     # without the default self-hosted/Linux/X64 labels (so requiring
-    # `self-hosted` or `linux` here would leave hz14-hz16 legs queued forever).
+    # `self-hosted` or `linux` here would leave hz14/hz16 legs queued forever).
     runs-on: ['${{ matrix.runner }}']
     concurrency:
       group: 'update-ecs-runner-qwen-${{ matrix.runner }}'
