@@ -66,6 +66,8 @@ interface WorkRequest {
   readonly headers: Readonly<Record<string, string>>;
   /** Base64 request body, or null when the exchange has none. */
   readonly body: string | null;
+  /** Epoch ms after which the control plane refuses replies, when sent. */
+  readonly deadline?: number;
 }
 
 type PollOutcome =
@@ -132,7 +134,8 @@ function isRequest(value: unknown): value is WorkRequest {
     request.headers !== null &&
     !Array.isArray(request.headers) &&
     Object.values(request.headers).every((v) => typeof v === 'string') &&
-    (request.body === null || typeof request.body === 'string')
+    (request.body === null || typeof request.body === 'string') &&
+    (request.deadline === undefined || Number.isSafeInteger(request.deadline))
   );
 }
 
@@ -194,8 +197,10 @@ export function startHostedHarnessWorkPoll(options: {
   // claim is therefore new only when the last such reply did not carry it; a
   // load that failed is never retried, and lapses unless it is abandoned. An
   // empty reply may be a deadline that passed while a reservation was being
-  // committed, so it proves nothing about the reservations still live.
-  let offered = new Set<string>();
+  // committed, so it proves nothing about the reservations still live. Each
+  // one here with a load had its load started, so polls list those claims
+  // and the control plane does not answer at once for them.
+  let offered = new Map<string, WorkClaim>();
   const loading = new Map<
     string,
     { readonly sessionId: string; readonly local: Promise<boolean> }
@@ -315,6 +320,19 @@ export function startHostedHarnessWorkPoll(options: {
       });
   };
 
+  const skipExpired = (request: WorkRequest): boolean => {
+    if (
+      request.sessionId === null ||
+      request.deadline === undefined ||
+      request.deadline > Date.now()
+    )
+      return false;
+    writeStderrLineSafe(
+      `qwen serve: skipped expired request ${request.requestId} for Session ${request.sessionId}`,
+    );
+    return true;
+  };
+
   const execute = async (request: WorkRequest): Promise<void> => {
     // A caller woken by the reservation can deliver a channel request while
     // this process's own claim load is still opening the Session; wait for
@@ -327,6 +345,7 @@ export function startHostedHarnessWorkPoll(options: {
     // Session-free work still answers below, so its caller need not wait out
     // the item's deadline.
     if (stopping.signal.aborted && request.sessionId !== null) return;
+    if (skipExpired(request)) return;
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(request.headers))
       if (!LOCAL_HEADERS.has(name.toLowerCase())) headers[name] = value;
@@ -461,6 +480,13 @@ export function startHostedHarnessWorkPoll(options: {
           preparationSlots,
           waitMillis: WAIT_MILLIS,
           capabilities: document,
+          startedClaims: [...offered.values()]
+            .filter((claim) => claim.load !== null)
+            .map(({ tenantId, sessionId, placementEpoch }) => ({
+              tenantId,
+              sessionId,
+              placementEpoch,
+            })),
         }),
         signal: AbortSignal.any([
           stopping.signal,
@@ -536,11 +562,11 @@ export function startHostedHarnessWorkPoll(options: {
       stalled = false;
       retryMs = pauseMs;
       options.health?.record('ok', { polled: true });
-      const keys = new Set<string>();
+      const keys = new Map<string, WorkClaim>();
       let fresh = 0;
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
-        keys.add(key);
+        keys.set(key, claim);
         if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
@@ -548,6 +574,7 @@ export function startHostedHarnessWorkPoll(options: {
       }
       for (const request of outcome.requests) {
         if (request.sessionId !== null) held.add(request.sessionId);
+        if (skipExpired(request)) continue;
         const answered = execute(request).finally(() => {
           inFlightRequests.delete(answered);
           unanswered.delete(answered);
@@ -559,10 +586,16 @@ export function startHostedHarnessWorkPoll(options: {
       awaitingCreate = outcome.claims.some((claim) => claim.load === null);
       // Re-offers seen without a slot stay unloaded, so they stay new.
       if (freeSlots > 0) offered = keys;
-      // A pending reservation with a load is answered at once on every poll,
-      // so pace the polls instead of spinning on it until its load acquires
-      // the writer. A placement-only one does not end a poll by itself.
-      if (fresh === 0 && outcome.claims.some((claim) => claim.load !== null))
+      // A reply with nothing but re-offers was answered at once for them: a
+      // control plane that predates startedClaims does so until the load
+      // acquires the writer, and any does for a claim seen without a slot.
+      // Pace the polls instead of spinning on them. A placement-only re-offer
+      // does not end a poll by itself.
+      if (
+        fresh === 0 &&
+        outcome.requests.length === 0 &&
+        outcome.claims.some((claim) => claim.load !== null)
+      )
         await pause(pauseMs);
     }
   };

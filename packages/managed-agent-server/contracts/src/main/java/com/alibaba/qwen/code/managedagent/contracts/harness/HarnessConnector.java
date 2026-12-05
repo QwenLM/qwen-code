@@ -117,6 +117,13 @@ public interface HarnessConnector extends AutoCloseable {
     }
 
     /**
+     * Runs after this Java instance records the terminal event that the Harness with this boot pushed for the
+     * prompt, so this instance's client for that boot no longer treats the prompt as running.
+     */
+    public default void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+    }
+
+    /**
      * The boot of the live work poller that holds the Session, which is reached only through that poller's own
      * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
      * is unreachable either way, and its Session waits for a claim.
@@ -212,6 +219,8 @@ public interface HarnessConnector extends AutoCloseable {
     public default boolean supportsSkillAllowedTools() { return false; }
 
     public default boolean supportsMcpTrust() { return false; }
+
+    public default boolean supportsSubagentApprovalMode() { return false; }
 
     public default boolean supportsPackagePreparation() { return false; }
 
