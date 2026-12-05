@@ -567,6 +567,22 @@ describe.skipIf(process.platform === 'win32')(
       expect(result.stdout).toContain('warning: diagnostic');
     });
 
+    it('spreads the shell lane across one shellcheck invocation per script', () => {
+      put('a.sh', '#!/bin/sh\necho a\n');
+      put('b.sh', '#!/bin/sh\necho b\n');
+      put('c.sh', '#!/bin/sh\necho c\n');
+      commit();
+      const result = run(['shellcheck']);
+      expect(result.status, result.stderr).toBe(0);
+      // `-n 1` gives `xargs -P` work to parallelize: each script is its own
+      // invocation, so the calls arrive in nondeterministic order.
+      const targets = result.calls
+        .filter(({ name }) => name === 'shellcheck')
+        .map(({ args }) => args.at(-1))
+        .sort();
+      expect(targets).toEqual(['a.sh', 'b.sh', 'c.sh']);
+    });
+
     it('skips every lane and installer for deletion-only or unsupported-file changes', () => {
       git('rm', 'unchanged.ts');
       put('image.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));

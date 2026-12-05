@@ -16,7 +16,7 @@ import {
   readFileSync,
   rmSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getLintScope } from './lint-scope.js';
@@ -24,6 +24,10 @@ import { getLintScope } from './lint-scope.js';
 const ACTIONLINT_VERSION = '1.7.12';
 const SHELLCHECK_VERSION = '0.11.0';
 const YAMLLINT_VERSION = '1.35.1';
+// shellcheck spends ~0.45s of serial startup+parse per script; 95 of them
+// made the lane the Lint & Static tail (#19159). Bound the fan-out so a
+// high-core runner cannot flood the host with processes.
+const SHELLCHECK_JOBS = Math.min(availableParallelism(), 8);
 const ACTIONLINT_SHA256 = {
   linux_amd64:
     '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8',
@@ -283,7 +287,9 @@ export function getLinters() {
         'scripts',
         'file --mime-type detected no shell scripts',
       )}
-      printf '%s\\n' "$scripts" | xargs shellcheck \\
+      # -n 1 is what makes -P effective: without it xargs batches every
+      # script into one serial invocation and the jobs flag never engages.
+      printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 shellcheck \\
         --check-sourced \\
         --enable=all \\
         --exclude=SC2002,SC2129,SC2310 \\
