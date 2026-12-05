@@ -50,6 +50,10 @@ public interface ManagedExtensionRecordStore {
 
     public Optional<JsonNode> diagnosticConfigRef(String tenantId, String sessionId);
 
+    public default Optional<JsonNode> diagnosticSkillActivationRef(String tenantId, String sessionId) {
+        return Optional.empty();
+    }
+
     public List<JsonNode> diagnosticMcpRecordRefs(String tenantId, String sessionId, int limit);
 
     public JsonNode readExtensionContributions(String tenantId, String sessionId, JsonNode ref);

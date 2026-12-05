@@ -20,6 +20,12 @@ on:
       - '.github/actions/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - '!**/*.md'
+      - '!packages/**/*.test.*'
+      - '!packages/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
+      - '!packages/cli/src/ui/**'
   push:
     branches: ['main']
   schedule:

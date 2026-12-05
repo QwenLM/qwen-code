@@ -9,13 +9,13 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
@@ -314,8 +314,6 @@ public class JdbcHarnessPlacementStore
         UPDATE
     }
 
-    private volatile Boolean supportsForShare;
-
     @Override
     public SharedContract findContract(String capabilityDigest) {
         requireCapabilityDigest(capabilityDigest);
@@ -382,7 +380,7 @@ public class JdbcHarnessPlacementStore
         String suffix = switch (lock) {
             case NONE -> "";
             case UPDATE -> " FOR UPDATE";
-            case SHARE -> supportsForShare() ? " FOR SHARE" : "";
+            case SHARE -> JdbcLockClauses.isH2(jdbc) ? "" : " FOR SHARE";
         };
         var rows = jdbc.query("SELECT contract_hash, contract_json, generation, lease_until, "
                 + ManagedSchemaTime.SQL_NOW + " FROM ma_harness_contract WHERE capability_digest = ?" + suffix,
@@ -390,18 +388,6 @@ public class JdbcHarnessPlacementStore
                         rs.getLong(4), rs.getLong(5)),
                 capabilityDigest);
         return rows.isEmpty() ? null : rows.getFirst();
-    }
-
-    private boolean supportsForShare() {
-        Boolean cached = supportsForShare;
-        if (cached != null) {
-            return cached;
-        }
-        String product = jdbc.execute((ConnectionCallback<String>) connection ->
-                connection.getMetaData().getDatabaseProductName());
-        boolean supported = !"H2".equals(product);
-        supportsForShare = supported;
-        return supported;
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */
@@ -425,18 +411,19 @@ public class JdbcHarnessPlacementStore
             requireUnambiguous(session);
         }
         var heads = jdbc.query("SELECT state, writer_lease_until, activation_phase, activation_expires_at,"
-                + " activation_head_revision, journal_revision, activation_epoch"
+                + " activation_head_revision, journal_revision, activation_epoch, writer_id, phase"
                 + " FROM ma_session_head WHERE tenant_id = ? AND"
                 + " harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
                 (row, index) -> new Object[] {row.getString(1), row.getObject(2, Long.class),
                         row.getString(3), row.getObject(4, Long.class), row.getObject(5, Long.class),
-                        row.getLong(6), row.getLong(7)},
+                        row.getLong(6), row.getLong(7), row.getString(8), row.getString(9)},
                 tenant, session);
         long now = now(jdbc);
         Long reservedUntil = locked.reservedUntil();
         if ("ACTIVE".equals(current.state()) && reservedUntil != null && reservedUntil > now) {
             throw blocked("harness_owner_still_live");
         }
+        boolean resumeResident = false;
         if (!heads.isEmpty()) {
             Object[] head = heads.getFirst();
             boolean released = "RELEASED".equals(current.state()) && "SEALED".equals(head[0])
@@ -454,13 +441,21 @@ public class JdbcHarnessPlacementStore
                         + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'",
                         now, tenant, session);
             }
+            // A current v2 resource claim can authorize the original resident to renew an expired
+            // writer. Its token binds the placement epoch, so preserve that epoch for the same process.
+            resumeResident = lifecycle != null && lifecycle.protocolVersion() == 2
+                    && ("CLOSE".equals(lifecycle.kind()) || "DELETE".equals(lifecycle.kind()))
+                    && "ACTIVE".equals(current.state()) && "ACTIVE".equals(head[0]) && "DRAINING".equals(head[8])
+                    && instance.equals(current.instanceId()) && boot.equals(current.bootId()) && boot.equals(head[7]);
         }
-        if (current.epoch() >= ManagedSessionStoreModels.MAX_SAFE_COUNTER) {
+        if (!resumeResident && current.epoch() >= ManagedSessionStoreModels.MAX_SAFE_COUNTER) {
             throw blocked("harness_placement_epoch_exhausted");
         }
-        long epoch = current.epoch() + 1;
+        long epoch = resumeResident ? current.epoch() : current.epoch() + 1;
         long until = now + CLAIM_RESERVATION_MILLIS;
-        JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch - 1);
+        if (!resumeResident) {
+            JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch - 1);
+        }
         // A claim keeps the demand until its writer acquires; every placement is pull-held.
         jdbc.update("UPDATE ma_session SET harness_instance_id = ?, harness_owner_boot_id = ?,"
                 + " harness_placement_epoch = ?, harness_placement_state = 'ACTIVE', harness_claim_reserved_until = ?,"
@@ -529,8 +524,12 @@ public class JdbcHarnessPlacementStore
 
     private LockedSession lockEligible(String tenant, String session, LifecycleClaim lifecycle) {
         if (lifecycle != null) {
-            JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenant);
-            ToolPublicationRetentionStore.lockTenant(jdbc, tenant);
+            // Claims run on the work poll's few shared threads; a held guard names its failure so the poll skips
+            // the candidate instead of waiting out the database's lock timeout.
+            JournalFencing.lockBounded(() -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenant,
+                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+            JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc, tenant,
+                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         }
         var rows = jdbc.query("SELECT " + COLUMNS
                         + ", status, session_kind, harness_claim_reserved_until FROM ma_session"

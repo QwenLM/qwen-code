@@ -2,7 +2,7 @@
 
 [English](daemon-overload-sidebar-indicator.md) | [简体中文](daemon-overload-sidebar-indicator.zh-CN.md)
 
-Status: implemented (PR #18054, merged as `f13dc794b430`; clickable overload diagnostics, slow-route hotspots, and non-blocking autofix watch scans added in PR #18917)
+Status: implemented (PR #18054, merged as `f13dc794b430`; clickable overload diagnostics, slow-route hotspots, and non-blocking autofix watch scans added in PR #18917, merged as `437116a42327`). The non-blocking review deferrals that remain open are tracked in #19110.
 
 ## Problem
 
