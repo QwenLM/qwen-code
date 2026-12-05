@@ -536,6 +536,7 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
 } from '../runtime/agent-session-source.js';
 import {
+  ACTIVE_WORK_ABORT_TRANSIENT_PARAM,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -5211,6 +5212,12 @@ class QwenAgent implements Agent {
        */
       onlyIfUnheld?: boolean;
       /**
+       * Companion to `onlyIfUnheld` for unattached spawned sub-sessions: abort
+       * transient `shell` / `monitor` work once active turns settle instead of
+       * refusing close forever.
+       */
+      abortTransientWork?: boolean;
+      /**
        * Skip the #13004 memory flush — process teardown, where the design
        * record already counts skipped turns as lost. The generation aborts
        * below make the gate and drain return at once, so the flush would
@@ -5265,11 +5272,20 @@ class QwenAgent implements Agent {
     // prevents new turns, but a turn that was already running can still settle
     // into a new hold while the drain below is in progress, so this early read
     // is an optimization rather than the final authorization.
+    const blockingHolds = (holds: ActiveWorkHoldV1[]): ActiveWorkHoldV1[] =>
+      opts?.abortTransientWork &&
+      !session.hasNonAbortedShellOrTurnWorkForClose?.()
+        ? holds.filter((hold) => hold.category !== 'shell')
+        : holds;
+    const abortTransientSessionWork = (): void => {
+      session.getConfig().getBackgroundShellRegistry?.()?.abortAll?.();
+      session.getConfig().getMonitorRegistry?.()?.abortAll?.({ notify: false });
+    };
     if (opts?.onlyIfUnheld) {
       const holds = session.collectActiveWorkHolds({
         includeScheduledTasks: true,
       });
-      if (holds.length > 0) {
+      if (blockingHolds(holds).length > 0) {
         cancelClose();
         return { closed: false, holds };
       }
@@ -5288,8 +5304,11 @@ class QwenAgent implements Agent {
         const holds = session.collectActiveWorkHolds({
           includeScheduledTasks: true,
         });
-        if (holds.length > 0) {
+        if (blockingHolds(holds).length > 0) {
           return { closed: false, holds };
+        }
+        if (opts.abortTransientWork) {
+          abortTransientSessionWork();
         }
       }
 
@@ -5379,8 +5398,11 @@ class QwenAgent implements Agent {
             const holds = session.collectActiveWorkHolds({
               includeScheduledTasks: true,
             });
-            if (holds.length > 0) {
+            if (blockingHolds(holds).length > 0) {
               return { closed: false, holds };
+            }
+            if (opts.abortTransientWork) {
+              abortTransientSessionWork();
             }
           }
 
@@ -13760,6 +13782,7 @@ class QwenAgent implements Agent {
             operationId.length !== 36 ||
             params['requireFlush'] !== true ||
             params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] !== true ||
+            params[ACTIVE_WORK_ABORT_TRANSIENT_PARAM] === true ||
             cancelReason !== undefined)
         )
           throw RequestError.invalidParams(
@@ -13771,6 +13794,9 @@ class QwenAgent implements Agent {
           ...(cancelReason === 'user' ? { cancelReason } : {}),
           requireFlush: params['requireFlush'] === true,
           onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+          ...(params[ACTIVE_WORK_ABORT_TRANSIENT_PARAM] === true
+            ? { abortTransientWork: true }
+            : {}),
           ...(typeof rawDrainTimeoutMs === 'number'
             ? { drainTimeoutMs: rawDrainTimeoutMs }
             : {}),

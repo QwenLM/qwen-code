@@ -167,6 +167,7 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
 import {
+  ACTIVE_WORK_ABORT_TRANSIENT_PARAM,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
@@ -758,6 +759,7 @@ interface SessionEntry {
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
   parentSessionId?: string;
+  ephemeralSubSession?: boolean;
   /** Immutable creator attribution, persisted in the transcript when present. */
   sourceType?: string;
   sourceId?: string;
@@ -3121,6 +3123,25 @@ export function createSessionControlPlane(
     return entry.childHolds !== null && entry.childHolds.size > 0;
   }
 
+  function isEphemeralUnattachedSubSession(entry: SessionEntry): boolean {
+    return (
+      entry.ephemeralSubSession === true &&
+      entry.attachCount === 0 &&
+      !entry.promptActive &&
+      entry.pendingPromptList.length === 0 &&
+      !entry.goalTurnActive &&
+      entry.backgroundTurn === undefined
+    );
+  }
+
+  function childReportsNonTransientHeldWork(entry: SessionEntry): boolean {
+    if (!childReportsHeldWork(entry) || entry.childHolds === null) return false;
+    for (const category of entry.childHolds.values()) {
+      if (category !== 'shell') return true;
+    }
+    return false;
+  }
+
   /**
    * Whether the child's side of this Session's state is currently unknown:
    * the channel negotiated reporting, but no snapshot recent enough to grade
@@ -3286,7 +3307,9 @@ export function createSessionControlPlane(
     ) {
       return false;
     }
-    return !childReportsHeldWork(entry);
+    return isEphemeralUnattachedSubSession(entry)
+      ? !childReportsNonTransientHeldWork(entry)
+      : !childReportsHeldWork(entry);
   }
 
   /**
@@ -3549,6 +3572,9 @@ export function createSessionControlPlane(
         entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: entry.sessionId,
           [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+          ...(isEphemeralUnattachedSubSession(entry)
+            ? { [ACTIVE_WORK_ABORT_TRANSIENT_PARAM]: true }
+            : {}),
           drainTimeoutMs: sessionCloseDrainBudgetMs(
             ACTIVE_WORK_CLOSE_TIMEOUT_MS,
           ),
@@ -3715,6 +3741,12 @@ export function createSessionControlPlane(
         // was earned against a different state of the world.
         entry.activeWorkCloseFailures = 0;
         entry.activeWorkCloseRetryAt = null;
+        if (
+          isEphemeralUnattachedSubSession(entry) &&
+          !childReportsNonTransientHeldWork(entry)
+        ) {
+          void maybeCloseIdleSession(entry, 'child_transient_only');
+        }
       }
     }
     // Background tasks and held work finish only in these reports.
@@ -5773,6 +5805,7 @@ export function createSessionControlPlane(
     selection?: BridgeExecutionSelection,
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
+    ephemeralSubSession?: boolean,
   ): Promise<BridgeSession> {
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
@@ -6080,6 +6113,9 @@ export function createSessionControlPlane(
         undefined,
         {
           parentSessionId,
+          ...(ephemeralSubSession === true
+            ? { ephemeralSubSession: true }
+            : {}),
           sourceType,
           sourceId,
           worktree,
@@ -7772,6 +7808,7 @@ export function createSessionControlPlane(
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
       parentSessionId?: string;
+      ephemeralSubSession?: boolean;
       sourceType?: string;
       sourceId?: string;
       worktree?: {
@@ -7794,6 +7831,9 @@ export function createSessionControlPlane(
       createdAt: new Date().toISOString(),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
+        : {}),
+      ...(options.ephemeralSubSession === true
+        ? { ephemeralSubSession: true }
         : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.sourceId !== undefined ? { sourceId: options.sourceId } : {}),
@@ -10216,6 +10256,9 @@ export function createSessionControlPlane(
       assertRuntimeNotStopping();
     const entry = byId.get(sessionId);
     if (!entry) throw new SessionNotFoundError(sessionId);
+    if (closeOpts?.requireZeroAttaches === true && entry.attachCount > 0) {
+      return;
+    }
     const forDeletion = closeOpts?.forDeletion === true;
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(
@@ -11798,6 +11841,7 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
+        req.ephemeralSubSession === true,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel

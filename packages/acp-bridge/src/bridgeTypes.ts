@@ -392,6 +392,13 @@ export interface BridgeSpawnRequest {
    * top-level session that no other session spawned.
    */
   parentSessionId?: string;
+  /**
+   * Marks a freshly spawned, non-standalone, non-reused model sub-session
+   * whose transient background shell/monitor work may be aborted during
+   * conditional close once active turns settle and zero clients are attached.
+   * Never set on restore/resume or person-initiated spawns.
+   */
+  ephemeralSubSession?: boolean;
   /** Immutable attribution supplied by the creator of a fresh session. */
   sourceType?: string;
   /** Optional source-specific identifier. Valid only with `sourceType`. */
@@ -653,6 +660,14 @@ export const ACTIVE_WORK_STALE_INTERVALS = 3;
 export const ACTIVE_WORK_NOTIFICATION_METHOD =
   'qwen/notify/channel/active-work';
 export const ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM = 'onlyIfUnheld';
+
+/**
+ * Optional companion to {@link ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM} used when
+ * closing an unattached spawned sub-session: tells the child that transient
+ * `shell` / `monitor` work may be aborted once active turns settle rather than
+ * blocking teardown forever.
+ */
+export const ACTIVE_WORK_ABORT_TRANSIENT_PARAM = 'abortTransientWork';
 /** Bound on the conditional-close round trip. Its own constant rather than the
  *  handshake timeout: this runs on the automatic-cleanup path, where waiting
  *  longer buys nothing — an unanswered request is simply left for the next
@@ -1503,6 +1518,11 @@ export interface CloseSessionOpts {
    * leaves the session live.
    */
   closeIfUnheld?: boolean;
+  /**
+   * Skip the close if any client is currently attached to the session. Checked
+   * synchronously before teardown begins so a concurrent attach cannot race.
+   */
+  requireZeroAttaches?: boolean;
   /** Refuse the close unless the owning runtime confirms the session is idle. */
   requireIdle?: boolean;
   /** Override the default `'client_close'` reason in the `session_closed` event. */
