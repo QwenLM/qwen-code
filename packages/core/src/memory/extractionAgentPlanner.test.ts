@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { LoopType } from '../telemetry/types.js';
 import type { Config } from '../config/config.js';
 import { runAutoMemoryExtractionByAgent } from './extractionAgentPlanner.js';
 import { scanAutoMemoryTopicDocuments } from './structured-scan.js';
@@ -884,16 +885,23 @@ describe('runAutoMemoryExtractionByAgent', () => {
       message: 'Agent stopped: maximum turns reached.',
     },
     {
+      status: 'failed' as const,
+      terminateReason: 'LOOP_DETECTED',
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      message: 'Agent stopped: loop detected (turn_tool_call_cap).',
+    },
+    {
       status: 'cancelled' as const,
       terminateReason: 'CANCELLED',
       message: 'Extraction agent did not complete successfully',
     },
   ])(
     'returns successful body writes when the fork is $status',
-    async ({ status, terminateReason, message }) => {
+    async ({ status, terminateReason, loopType, message }) => {
       vi.mocked(runForkedAgent).mockResolvedValue({
         status,
         terminateReason,
+        loopType,
         filesTouched: [
           '/tmp/auto-memory/project/arch.md',
           '/tmp/user-memory/feedback/prefs.md',
