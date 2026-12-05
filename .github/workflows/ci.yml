@@ -2067,7 +2067,8 @@ jobs:
           node scripts/lint.js --setup
           node scripts/lint.js --actionlint
           node scripts/lint.js --yamllint
-          node --test --test-concurrency=1 ${{ env.HELPER_TESTS_DEP_FREE }}
+          # Bounded concurrency (4): parallel test files, not a dependency.
+          node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}
 
       - name: 'Install dependencies'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
@@ -2194,9 +2195,38 @@ jobs:
       # prelude widens to this same gate to provide that Prettier. The
       # dependency-free helper step still gives github_ci_only
       # actionlint/yamllint feedback ahead of this lane.
+      - name: 'Restore Prettier cache'
+        id: 'prettier_cache'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: 'node_modules/.cache/prettier-cli-cache.json'
+          key: "prettier-v1-${{ hashFiles('**/.prettierrc*', '**/prettier.config.*', '**/.prettierignore', '.editorconfig', '.gitignore', 'pnpm-lock.yaml') }}"
+          restore-keys: "prettier-v1-${{ hashFiles('**/.prettierrc*', '**/prettier.config.*', '**/.prettierignore', '.editorconfig', '.gitignore', 'pnpm-lock.yaml') }}-"
+
       - name: 'Run Prettier'
+        id: 'run_prettier'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
         run: 'node scripts/lint.js --prettier'
+
+      - name: 'Save Prettier cache'
+        if: "${{ steps.run_prettier.outcome == 'success' && github.event_name == 'push' && hashFiles('node_modules/.cache/prettier-cli-cache.json') != '' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: 'node_modules/.cache/prettier-cli-cache.json'
+          key: "prettier-v1-${{ hashFiles('**/.prettierrc*', '**/prettier.config.*', '**/.prettierignore', '.editorconfig', '.gitignore', 'pnpm-lock.yaml') }}-${{ github.run_id }}"
+
+      # Both cache steps are continue-on-error and a restore miss reports the
+      # same success as a hit, so a permanently cold cache would stay green.
+      # Surface the one real signal (the save key ends in run_id, so an exact
+      # `cache-hit` is impossible by construction) into the step summary.
+      - name: 'Report Prettier cache'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        run: 'echo "Prettier cache matched=${{ steps.prettier_cache.outputs.cache-matched-key }}" >> "$GITHUB_STEP_SUMMARY"'
 
       - name: 'Run sensitive keyword linter'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -2256,7 +2286,10 @@ jobs:
             export TMPDIR
             trap 'rm -rf "$HELPER_TMPDIR"' EXIT
           fi
-          node --test --test-concurrency=1 ${{ env.HELPER_TESTS }} 2>&1 | tee "${RUNNER_TEMP}/helper-attempt1.log" || {
+          # Attempt 1: bounded concurrency (4); retry: serial (1).
+          # Every child and the retry share the one private TMPDIR exported
+          # above; a suite needing isolation must mkdtemp inside it.
+          node --test --test-concurrency=4 ${{ env.HELPER_TESTS }} 2>&1 | tee "${RUNNER_TEMP}/helper-attempt1.log" || {
             node --test --test-concurrency=1 ${{ env.HELPER_TESTS }} &&
               echo "::warning::helper tests failed once and the retry absorbed it; attempt-1 failures: $(grep -E '^not ok' "${RUNNER_TEMP}/helper-attempt1.log" | head -5 | paste -sd ';' -) — count this toward the #12772 helper-battery recurrence threshold"
           }
