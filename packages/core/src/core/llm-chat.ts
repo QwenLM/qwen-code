@@ -6605,12 +6605,12 @@ export class LlmChat {
 
         const status = getErrorStatus(error);
         if (status === 400) {
-          // A provider-body-less 400 wrapping a low-level network failure
-          // ("network error for request ...") classifies as transport and is
-          // transient; genuine client 400s stay kind 'http' and fail fast.
+          // A provider-body-less 400 ("network error for request ..." or
+          // "400 status code (no body)") classifies as retryable; genuine
+          // client 400s stay fail-fast.
           return (
             classifyRetryError(error, { authType, extraRetryErrorCodes })
-              .kind === 'transport'
+              .diagnosis === 'retryable'
           );
         }
         if (status === 429) return true;
