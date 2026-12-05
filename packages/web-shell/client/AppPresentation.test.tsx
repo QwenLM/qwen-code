@@ -4551,6 +4551,26 @@ describe('overload pause guards in App', () => {
     expect(toasts[0]?.[1]).toBe(
       'System overloaded (cpu_load: load ratio 3.00)',
     );
+
+    // #19110 D2: a refusal must reach the dialog as the 'refusal' source, not
+    // the poll source. Asserted at the App level, which owns that wiring.
+    const inspect = container.querySelector<HTMLButtonElement>(
+      '[data-testid="inspect-overload"]',
+    );
+    expect(inspect).not.toBeNull();
+    await act(async () => {
+      inspect!.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const dialog = container.querySelector(
+      '[data-testid="daemon-status-dialog"]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute('data-overload-hint-source')).toBe('refusal');
+    expect(dialog!.getAttribute('data-overload-hint')).toBe(
+      'System overloaded (cpu_load: load ratio 3.00)',
+    );
   });
 
   it.each([
