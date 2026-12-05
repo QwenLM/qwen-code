@@ -27,7 +27,10 @@ const SUSTAIN_UNITS: Record<
   en: { samples: 'ticks', seconds: 's' },
   'zh-CN': { samples: '次采样', seconds: '秒' },
   'zh-TW': { samples: '次採樣', seconds: '秒' },
-  ru: { samples: 'замера', seconds: 'с' },
+  // Stem, not an inflected form: Russian samples nouns inflect by count
+  // (замера for 2-4, замеров for 5-20), so pinning one form would certify the
+  // wrong inflection and red a correct plural-aware rendering.
+  ru: { samples: 'замер', seconds: 'с' },
   ar: { samples: 'قياسات', seconds: 'ث' },
 };
 
