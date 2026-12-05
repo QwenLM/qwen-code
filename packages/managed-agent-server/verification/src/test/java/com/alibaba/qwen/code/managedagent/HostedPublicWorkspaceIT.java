@@ -3540,14 +3540,17 @@ class HostedPublicWorkspaceIT {
         assertThat(modelRequests).hasSize(1);
 
         int brokerPort = port;
-        HarnessPlacementStore placements = pullQuestion ? spring.getBean(HarnessPlacementStore.class) : null;
+        HarnessPlacementStore placementStore = spring.getBean(HarnessPlacementStore.class);
+        HarnessPlacementStore placements = pullQuestion ? placementStore : null;
         HarnessPlacementStore.Placement original = placements == null ? null : placements.get(tenant, session);
         long oldLease = 0;
+        // The park marker is committed before the Harness releases its placement.
+        // Killing it in that window forces lease expiry instead of a clean parked handoff.
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(placementStore.get(tenant, session).state()).isEqualTo("RELEASED"));
         if (placements != null) {
             assertThat(original).isNotNull();
             assertThat(original.instanceId()).isEqualTo("pool-a");
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED"));
             oldLease = jdbc.queryForObject("""
                     SELECT writer_lease_until FROM ma_session_head
                     WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'
