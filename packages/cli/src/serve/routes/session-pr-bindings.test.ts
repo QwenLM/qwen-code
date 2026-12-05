@@ -23,7 +23,10 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
-import { registerSessionPrBindingsRoutes } from './session-pr-bindings.js';
+import {
+  hydrateSessionPrsForStatus,
+  registerSessionPrBindingsRoutes,
+} from './session-pr-bindings.js';
 
 const watchMocks = vi.hoisted(() => ({
   collectActivePrWatches: vi.fn(),
@@ -1237,6 +1240,11 @@ describe('GET /sessions/pr-bindings', () => {
     );
     // The durable marker is sidecar bookkeeping, never a published field.
     expect(JSON.stringify(first.body)).not.toContain('issuesDropped');
+
+    // The status surface reads the same file, so it must share the dedupe
+    // identity with the scan rather than warn a second time for it.
+    await hydrateSessionPrsForStatus(prPath, SESSION_A, {}, daemonLog as never);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
 
     const entryOf = (extra: Record<string, unknown>) =>
       JSON.stringify({

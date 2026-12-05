@@ -94,11 +94,13 @@ export function warnDroppedSessionPrSnapshots(
   sessionId: string,
   droppedSnapshots: readonly DroppedSessionPrSnapshot[] | undefined,
   /**
-   * Dedupe identity of the file that was read. A session owns two sidecars
-   * (active and archived) and the sweep reads both, so keying on the session
-   * alone lets a clean half re-arm the corrupt half every sweep.
+   * Dedupe identity of the file that was read, `${archiveState}:${sessionId}`.
+   * A session owns two sidecars and the sweep reads both, so keying on the
+   * session alone lets a clean half re-arm the corrupt half every sweep; every
+   * reader of the same file must pass the same identity or each surface warns
+   * once for it.
    */
-  dedupeKey: string = sessionId,
+  dedupeKey: string = `active:${sessionId}`,
 ): void {
   if (!daemonLog) return;
   if (!droppedSnapshots?.length) {
@@ -306,6 +308,7 @@ export async function scanWorkspaceBindings(
         daemonLog,
         sessionId,
         sidecar.droppedSnapshots,
+        `active:${sessionId}`,
       );
       if (sidecar.prs.length === 0) {
         // Tombstone: "scanned, no bindings" (an observed unbind) must stay
@@ -457,6 +460,7 @@ export async function hydrateSessionPrsForStatus(
         daemonLog,
         sessionId,
         sidecar.droppedSnapshots,
+        `active:${sessionId}`,
       );
       return false;
     }
