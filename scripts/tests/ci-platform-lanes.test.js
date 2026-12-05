@@ -1681,6 +1681,8 @@ describe('post-merge push lane', () => {
     expect(restorePrettier?.with?.path).toBe(
       'node_modules/.cache/prettier-cli-cache.json',
     );
+    expect(restorePrettier?.with?.key).not.toContain('github.sha');
+    expect(restorePrettier?.with?.['restore-keys']).toBeUndefined();
     expect(stepNames.indexOf('Restore Prettier cache')).toBe(
       stepNames.indexOf('Run Prettier') - 1,
     );
@@ -1689,6 +1691,7 @@ describe('post-merge push lane', () => {
     expect(savePrettier?.with?.path).toBe(
       'node_modules/.cache/prettier-cli-cache.json',
     );
+    expect(savePrettier?.with?.key).toBe(restorePrettier?.with?.key);
     expect(String(savePrettier?.if)).toContain(
       "steps.run_prettier.outcome == 'success'",
     );
