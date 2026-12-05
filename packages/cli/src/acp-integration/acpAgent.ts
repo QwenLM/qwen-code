@@ -58,6 +58,7 @@ import {
   SESSION_WRITER_RPC_CODES,
   SessionWriterUnavailableError,
   SESSION_TITLE_MAX_LENGTH,
+  sessionTitleLength,
   Storage,
   readAgentTrace,
   tokenLimit,
@@ -13338,7 +13339,7 @@ class QwenAgent implements Agent {
             'Invalid or missing displayName',
           );
         }
-        if (displayName.length > SESSION_TITLE_MAX_LENGTH) {
+        if (sessionTitleLength(displayName) > SESSION_TITLE_MAX_LENGTH) {
           throw RequestError.invalidParams(
             undefined,
             `Title too long (max ${SESSION_TITLE_MAX_LENGTH} chars)`,
@@ -15794,7 +15795,7 @@ class QwenAgent implements Agent {
             'Invalid or missing title',
           );
         }
-        if (title.length > SESSION_TITLE_MAX_LENGTH) {
+        if (sessionTitleLength(title) > SESSION_TITLE_MAX_LENGTH) {
           throw RequestError.invalidParams(
             undefined,
             `Title too long (max ${SESSION_TITLE_MAX_LENGTH} chars)`,

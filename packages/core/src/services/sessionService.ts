@@ -620,6 +620,15 @@ const SESSION_LIST_CANCEL_YIELD_INTERVAL = 128;
 export const SESSION_TITLE_MAX_LENGTH = 200;
 
 /**
+ * Measures a session title in Unicode code points, so a character outside
+ * the Basic Multilingual Plane (which takes two UTF-16 code units in
+ * `String.prototype.length`) still counts as one character.
+ */
+export function sessionTitleLength(title: string): number {
+  return [...title].length;
+}
+
+/**
  * Pattern for validating session file names.
  * Session files are named as `${sessionId}.jsonl` where sessionId is a UUID-like identifier
  * (32-36 hex characters, optionally with hyphens).
