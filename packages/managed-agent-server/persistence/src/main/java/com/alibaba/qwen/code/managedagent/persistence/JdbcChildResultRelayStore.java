@@ -598,7 +598,9 @@ public class JdbcChildResultRelayStore
             }
             var original = dispatchRuntime(tenant, child, promptId);
             if (original != null) {
-                if (!original.equals(runtime)) throw new IllegalStateException("Child dispatch Runtime changed");
+                if (!original.equals(runtime)) {
+                    throw new IllegalStateException("Child dispatch Runtime changed");
+                }
                 return;
             }
             if (!turns.getFirst().submitted() || turns.getFirst().completedAt() != null) {
@@ -615,7 +617,9 @@ public class JdbcChildResultRelayStore
     @Override
     public DispatchRuntime dispatchRuntime(String tenant, String child, String promptId) {
         var receipt = ManagedReceipts.command(jdbc, tenant, CHILD_DISPATCH, ManagedSchemaKeys.key(child, promptId), false);
-        if (receipt == null) return null;
+        if (receipt == null) {
+            return null;
+        }
         if (!child.equals(receipt.sessionId()) || !"COMPLETED".equals(receipt.state())) {
             throw new IllegalStateException("Invalid child dispatch receipt");
         }

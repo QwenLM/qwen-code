@@ -553,7 +553,9 @@ public class ManagedActionService {
             }
             String text;
             if (command) {
-                if (mcp) return null;
+                if (mcp) {
+                    return null;
+                }
                 text = wrapper.toString();
             } else {
                 if (wrapper.size() != 3
@@ -573,7 +575,9 @@ public class ManagedActionService {
                 }
                 if (mcp) {
                     JsonNode preview = mcpInputPreview(tenant, session, tool, payload.get("input"));
-                    if (preview == null) return null;
+                    if (preview == null) {
+                        return null;
+                    }
                     text = preview.toString();
                 }
             }
@@ -616,11 +620,15 @@ public class ManagedActionService {
         for (String field : List.of("serverRevision", "catalogRevision", "connectionGeneration")) {
             JsonNode revision = input.path(field);
             if (!revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 1
-                    || revision.longValue() > 9_007_199_254_740_991L) return null;
+                    || revision.longValue() > 9_007_199_254_740_991L) {
+                return null;
+            }
             identity.add(revision.longValue());
         }
         identity.add(operation);
-        if (!alias.equals("mcp_" + DigestUtils.sha256Hex(identity.toString()).substring(0, 32))) return null;
+        if (!alias.equals("mcp_" + DigestUtils.sha256Hex(identity.toString()).substring(0, 32))) {
+            return null;
+        }
         ObjectNode result = json.createObjectNode().put("toolName", "managed_mcp_call");
         result.putObject("input").put("serverId", server).put("operation", operation).set("arguments", request.get("arguments"));
         return result;

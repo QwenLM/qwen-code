@@ -1332,5 +1332,4 @@ public class SessionLifecycleCoordinator {
             harness.runChildOperation(parent.tenantId(), parent.sessionId(), childBody);
         }
     }
-
 }
