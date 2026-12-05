@@ -12,6 +12,7 @@ import {
   HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
   HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
 } from './hosted-workspace-profiles.js';
+import { CONFINED_SHELL_PROFILE } from './managed-private-root.js';
 
 export const HOSTED_HARNESS_CAPABILITY_DIGEST_ENV =
   'QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST';
@@ -19,6 +20,7 @@ export const HOSTED_LIFECYCLE_V2_PROFILES_ENV =
   'QWEN_HOSTED_LIFECYCLE_V2_PROFILES';
 export const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
 const LIFECYCLE_V2_PROFILES = [
+  CONFINED_SHELL_PROFILE,
   'hosted-workspace-files/1',
   'hosted-workspace-shell/1',
   'hosted-workspace-shell/3',
@@ -45,7 +47,7 @@ export function createHostedHarnessContract(
   bootId: string = randomUUID(),
   lifecycleV2Profiles: readonly string[] = (
     process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??
-    'hosted-workspace-files/1,hosted-workspace-shell/1'
+    'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'
   )
     .split(',')
     .filter(Boolean),
@@ -93,8 +95,21 @@ export function createHostedHarnessContract(
             'harness-pool-owner/1',
             'harness-instance-lifecycle/1',
             // Advertised only where the work poll runs: the control plane
-            // stops placing released Sessions by push once a pool has it.
-            ...(workPull ? ['work-pull/1'] : []),
+            // stops placing released Sessions by push once a pool has it,
+            // and reaches the Sessions a poller claimed through its poll,
+            // asking it to push their Turns' events (events/push). With
+            // first placement it also takes claims of Sessions never created,
+            // whose create then arrives through its poll. It also prepares
+            // packages any poller may take, moving their bytes through
+            // signed object storage links.
+            ...(workPull
+              ? [
+                  'work-pull/1',
+                  'holder-channel/1',
+                  'first-placement/1',
+                  'managed-package-preparation-link/1',
+                ]
+              : []),
           ]),
       'hosted_approval_resume_v1',
       'hosted_model_round_recovery_v1',
@@ -118,6 +133,9 @@ export function createHostedHarnessContract(
       'session-mcp-management/1',
       'client-files/1',
       'session-extension-packages/1',
+      'skill-allowed-tools/1',
+      'mcp-trust/1',
+      'subagent-approval-mode/1',
       'managed-package-preparation/1',
       'managed-runtime-skill-import/1',
       'recovery-cleanup/1',

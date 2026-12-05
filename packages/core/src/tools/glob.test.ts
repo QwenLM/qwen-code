@@ -13,6 +13,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
@@ -146,6 +147,7 @@ describe('GlobTool', () => {
       const result = await run({ pattern: '*.txt' });
       expectFound(result, 2, 'fileA.txt', 'FileB.TXT');
       expect(result.returnDisplay).toBe('Found 2 matching file(s)');
+      expect(result.codeModeData).toBeUndefined();
       expect(result.resultFilePaths).toHaveLength(2);
       for (const name of ['fileA.txt', 'FileB.TXT']) {
         expect(result.resultFilePaths).toContain(path.join(tempRootDir, name));
@@ -171,7 +173,10 @@ describe('GlobTool', () => {
     });
 
     it('should return "No files found" message when pattern matches nothing', async () => {
-      const result = await run({ pattern: '*.nonexistent' });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: '*.nonexistent' }),
+      );
+      expect(result.codeModeData).toEqual({ paths: [], truncated: false });
       expect(result.llmContent).toContain(
         'No files found matching pattern "*.nonexistent"',
       );
@@ -688,7 +693,9 @@ describe('GlobTool', () => {
     it('should truncate results when more than 100 files are found', async () => {
       mockTruncationGlobResults('file', 150);
 
-      const result = await run({ pattern: '*.trunctest' });
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: '*.trunctest' }),
+      );
       const llmContent = partListUnionToString(result.llmContent);
 
       // Reports all 150 files found, with a truncation notice
@@ -699,6 +706,10 @@ describe('GlobTool', () => {
       const fileMatches = llmContent.match(/file\d+\.trunctest/g);
       expect(fileMatches).toBeDefined();
       expect(fileMatches?.length).toBe(100);
+      expect(result.codeModeData).toEqual({
+        paths: llmContent.split('\n---\n')[1].split('\n'),
+        truncated: true,
+      });
 
       expect(result.returnDisplay).toBe(
         'Found 150 matching file(s) (truncated)',

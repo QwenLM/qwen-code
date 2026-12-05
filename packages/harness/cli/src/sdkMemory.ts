@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs/promises';
+import fs, { constants } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -356,10 +356,13 @@ export async function prepareSdkMemoryRoots(
       .map((root) => fs.mkdir(root.path, { recursive: true })),
   );
   return Promise.all(
-    roots.map(async (root) => ({
-      ...root,
-      path: await fs.realpath(root.path),
-    })),
+    roots.map(async (root) => {
+      const canonicalPath = await fs.realpath(root.path);
+      const readMode = constants.R_OK | constants.X_OK;
+      const mode = root.access === 'read-write' ? readMode | constants.W_OK : readMode;
+      await fs.access(canonicalPath, mode);
+      return { ...root, path: canonicalPath };
+    }),
   );
 }
 

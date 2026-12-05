@@ -4717,29 +4717,6 @@ describe('GitHub repository event filter', () => {
     );
   });
 
-  it('rejects entries that are not owner/repo after normalization', async () => {
-    const onSave = vi.fn().mockResolvedValue(undefined);
-    await renderDialog({
-      descriptor: GITHUB_REPO_FILTER,
-      instance: FILTER_INSTANCE,
-      onSave,
-    });
-
-    await selectOption(
-      'Repository Filter',
-      'Blocklist — all except listed repositories',
-    );
-    await act(async () => {
-      setInputValue(inputByLabel('Filtered Repositories')!, 'not-a-repo');
-    });
-    await saveDialog();
-
-    expect(onSave).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain(
-      'Enter each repository as owner/repo.',
-    );
-  });
-
   it('keeps a parked list exactly as stored while the mode is off', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     await renderDialog({

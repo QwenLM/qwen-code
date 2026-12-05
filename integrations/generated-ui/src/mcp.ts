@@ -28,6 +28,10 @@ export function createGeneratedUiServer(
     appUri === APP_URI
       ? 'With this manually installed provider, Web Shell performs neither ui.copy nor ui.download.'
       : 'In a click handler, ui.copy(text) and ui.download(filename, mimeType, text) ask the host to copy or download the current result.';
+  const revisionDescription =
+    appUri === APP_URI
+      ? 'Every call creates a separate card; with this manually installed provider, Web Shell ignores revises.'
+      : 'Every call creates a new card. To change or extend a card shown earlier, call again with the complete document and pass the cardId from its result as revises; the host then shows the earlier card as replaced by this one.';
   const server = new McpServer(
     { name: 'generated-ui', version: '1.0.0' },
     { maxToolInputElements: 100_000 },
@@ -35,7 +39,7 @@ export function createGeneratedUiServer(
   server.registerTool(
     'generated_ui_show',
     {
-      description: `Show one complete local interactive view in the conversation for parameter simulation, option comparison or a small list the user keeps editing. Use it when the user wants to adjust values and see results in the chat; write files instead only when the user asks for a file, page or project code. Supply title, readable summary, HTML body, CSS and JavaScript using the documented ui.on/input/text/html/value API. ${stateDescription} ${effectDescription} JavaScript runs in an isolated bounded interpreter, without browser DOM, network, imports, timers, Intl, files or MCP tools/messages. Before display, the initial calculation is checked once in the same interpreter against the initial input values in the markup; a VIEW_ERROR result names the problem so you can correct the document. Every call creates a separate immutable card; it does not update an earlier card. Field limits: title 120, summary 2000, HTML 12000, CSS 6000, JavaScript 12000 characters; complete result must fit 24000 characters and UTF-8 bytes. Use the generated-ui skill for the API and examples.`,
+      description: `Show one complete local interactive view in the conversation for parameter simulation, option comparison or a small list the user keeps editing. Use it when the user wants to adjust values and see results in the chat; write files instead only when the user asks for a file, page or project code. Supply title, readable summary, HTML body, CSS and JavaScript using the documented ui.on/input/text/html/value API. ${stateDescription} ${effectDescription} JavaScript runs in an isolated bounded interpreter, without browser DOM, network, imports, timers, Intl, files or MCP tools/messages. Before display, the initial calculation is checked once in the same interpreter against the initial input values in the markup; a VIEW_ERROR result names the problem so you can correct the document. ${revisionDescription} Field limits: title 120, summary 2000, HTML 12000, CSS 6000, JavaScript 12000 characters; complete result must fit 24000 characters and UTF-8 bytes. Use the generated-ui skill for the API and examples.`,
       inputSchema: z.strictObject(showInputSchema.shape, {
         error: (issue) =>
           issue.code === 'unrecognized_keys'
@@ -62,12 +66,15 @@ export function createGeneratedUiServer(
       }
       const problem = await checkDocument(input);
       if (problem) {
+        const revisionRetry = input.revises
+          ? ` Keep revises set to "${input.revises}".`
+          : '';
         return {
           isError: true,
           content: [
             {
               type: 'text',
-              text: `VIEW_ERROR: ${problem} Nothing was displayed. Correct the document and call generated_ui_show again with all five fields.`,
+              text: `VIEW_ERROR: ${problem} Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields.${revisionRetry}`,
             },
           ],
         };

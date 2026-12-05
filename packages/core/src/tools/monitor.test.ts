@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
+import { assert } from 'vitest';
+import { TaskStopTool } from './task-stop.js';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -750,9 +753,11 @@ describe('MonitorTool', () => {
     };
 
     it('spawns a process and returns monitor ID', async () => {
-      const result = await run('tail -f /var/log/app.log', {
-        description: 'watch app logs',
-      });
+      const result = await runWithCodeModeFields(() =>
+        run('tail -f /var/log/app.log', {
+          description: 'watch app logs',
+        }),
+      );
 
       expect(mockSpawn).toHaveBeenCalledOnce();
       expect(mockSpawn).toHaveBeenCalledWith(
@@ -767,6 +772,31 @@ describe('MonitorTool', () => {
       expect(result.llmContent).toContain('mon_');
       expect(result.returnDisplay).toContain('watch app logs');
       expect(result.error).toBeUndefined();
+      const data = result.codeModeData;
+      assert(
+        data && 'fields' in data && typeof data.fields['task_id'] === 'string',
+      );
+      const id = data.fields['task_id'];
+      expect(monitorRegistry.get(id)?.status).toBe('running');
+      const config = Object.assign(mockConfig, {
+        getBackgroundTaskRegistry: () => new Map(),
+        getBackgroundShellRegistry: () => new Map(),
+      });
+      await withSpies(
+        monitorRegistry.register.bind(monitorRegistry),
+        async () => {
+          const stopped = await runWithCodeModeFields(() =>
+            new TaskStopTool(config)
+              .build({ task_id: id })
+              .execute(new AbortController().signal),
+          );
+          expect(stopped.codeModeData).toEqual({
+            fields: { task_id: id, kind: 'monitor', task_status: 'cancelled' },
+          });
+          settle(0);
+        },
+      );
+      expect(monitorRegistry.get(id)?.status).toBe('cancelled');
     });
 
     it('rejects a full registry without spawning or registering another monitor', async () => {

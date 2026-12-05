@@ -355,7 +355,11 @@ listing 在同一 tick 稍后才跑）。drain 的扫描继续独立，沿用其
 ## 验收标准
 
 1. 无设置且无别名时，daemon 不跑 view、不写 watch 文件、不声明所有权；适配器的状态
-   检测已去除。
+   检测已去除。**已被
+   [Web Shell 会话 PR 关注信号](2026-12-01-web-shell-pr-attention-signals.zh-CN.md)
+   §1 取代：** 无订阅事件时 daemon 仍会在按工作区隔离的 `pr-watch-ui/<hash>` 目录中
+   运行 UI 观察（跑 view、写 watch 文件、声明所有权）以支撑会话列表徽章，仅提示词
+   投递保持关闭。
 2. 设了 `events` 时，绑定会话对每个订阅的跃迁恰收一次，未订阅的类型由**两个**生产者
    都不记录、不投递。
 3. `actions` 产生角色化投递；`wakeDormant: false` 把休眠接收者的条目保留到其下一次

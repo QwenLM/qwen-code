@@ -356,6 +356,13 @@ export const RU_PART3: Record<
   'scheduledTasks.group.nameRequired': 'Введите название новой группы.',
   'scheduledTasks.routing.loading': 'Загрузка моделей и групп…',
   'scheduledTasks.delivery.channel': 'Канал доставки',
+  'scheduledTasks.delivery.addChannel': 'Добавить канал доставки',
+  'scheduledTasks.delivery.chooseChannel': 'Выберите канал',
+  'scheduledTasks.delivery.removeChannel': (v) => `Удалить ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Отправляет итоговый ответ успешно завершённой задачи всем выбранным адресатам.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `Можно выбрать не более ${v?.count ?? 0} каналов.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Сообщения отправляются в группу, заданную для этого канала.',
   'scheduledTasks.delivery.configuredEndpointHint':
@@ -496,7 +503,8 @@ export const RU_PART3: Record<
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
   'autofixPr.error.workspaceUnavailable':
     'Выбранная рабочая область недоступна или не является доверенной.',
-  'autofixPr.menu.start': (v) => `Автоисправить PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) =>
+    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.menu.resume': (v) =>
     `Возобновить наблюдение PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
