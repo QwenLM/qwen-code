@@ -141,13 +141,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Optional<StoreModels.ExternalChildModelGrant> findExternalChildModelGrant(SessionPrincipal principal,
-            SessionRecord root, String rootTurnId, String childSessionId) {
-        return sessionQueries.findExternalChildModelGrant(principal, root, rootTurnId, childSessionId);
-    }
-
-    @Override
     @Transactional
     public Admission insertSessionCommand(String tenantId, String actorId,
             String operation, String idempotencyKey, String requestDigest,

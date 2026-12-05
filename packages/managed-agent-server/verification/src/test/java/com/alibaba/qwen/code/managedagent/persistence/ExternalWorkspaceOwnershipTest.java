@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.ExternalChildModelGrant;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -437,38 +436,6 @@ class ExternalWorkspaceOwnershipTest {
                 .isInstanceOf(ManagedAgentException.class);
         jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE session_id='harness'");
         assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, pins)).isInstanceOf(ManagedAgentException.class);
-    }
-
-    @Test
-    void modelGrantRequiresThePinnedParentPromptAndLiveOriginalBootstrapDispatch() throws Exception {
-        preparePackageChild();
-        var store = packageAdmissionStore();
-        var root = store.requireSession("tenant", "harness");
-        var principal = SessionPrincipal.ofUser("tenant", "actor");
-        String insertTurn = "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
-                + " status, is_submission_attempted, dispatch_owner, dispatch_lease_until, model_id, model_revision, gmt_create, gmt_modified)"
-                + " VALUES ('tenant',?,?,?,'[]','digest','RUNNING',TRUE,?,?,?,?,0,0)";
-        long lease = System.currentTimeMillis() + 60000;
-        jdbc.update(insertTurn, "harness", "root-turn", "parent-prompt", "root-worker", lease, null, null);
-        jdbc.update(insertTurn, "child", "original-turn", "child-prompt", "child-worker", lease, "model-a", 1);
-        var grant = store.findExternalChildModelGrant(principal, root, "root-turn", "child").orElseThrow();
-        assertThat(grant).isEqualTo(new ExternalChildModelGrant(
-                "original-turn", "child-prompt", "run-1", "model-a", "openai", "a".repeat(64), "b".repeat(64)));
-        assertThat(store.findExternalChildModelGrant(SessionPrincipal.ofUser("tenant", "other-actor"),
-                root, "root-turn", "child")).isEmpty();
-        jdbc.update("UPDATE ma_turn SET model_id='unrelated-model' WHERE turn_id='original-turn'");
-        assertThat(store.findExternalChildModelGrant(principal, root, "root-turn", "child")).isEmpty();
-        jdbc.update("UPDATE ma_turn SET model_id='model-a' WHERE turn_id='original-turn'");
-
-        jdbc.update("UPDATE ma_turn SET prompt_id='replacement-prompt' WHERE turn_id='root-turn'");
-        assertThat(store.findExternalChildModelGrant(principal, root, "root-turn", "child")).isEmpty();
-        jdbc.update("UPDATE ma_turn SET prompt_id='parent-prompt' WHERE turn_id='root-turn'");
-        jdbc.update("UPDATE ma_turn SET dispatch_lease_until=0 WHERE turn_id='original-turn'");
-        jdbc.update(insertTurn, "child", "replacement-turn", "other-child-prompt", "new-worker", lease, "model-a", 1);
-        assertThat(store.findExternalChildModelGrant(principal, root, "root-turn", "child")).isEmpty();
-        jdbc.update("UPDATE ma_turn SET dispatch_lease_until=? WHERE turn_id='original-turn'", lease);
-        jdbc.update("UPDATE ma_turn SET status='CANCELLED', completed_at=1 WHERE turn_id='root-turn'");
-        assertThat(store.findExternalChildModelGrant(principal, root, "root-turn", "child")).isEmpty();
     }
 
     private ManagedAgentStore packageAdmissionStore() {

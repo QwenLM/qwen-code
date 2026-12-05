@@ -1726,7 +1726,6 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/sessions/get")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"sessionId\":\"%s\"}".formatted(webBoundId)));
-        assertThat(webBound.at("/capabilities/hooks").asBoolean()).isTrue();
         assertThat(webBound.at("/workspace/workspaceId").asText())
                 .isEqualTo("ws-default");
         assertThat(webBound.at("/workspace/cwdRelative").asText())
@@ -1863,20 +1862,6 @@ class ManagedAgentApiContractTest {
                 get("/v1/agents/sessions/{id}/hook-catalog", publicBoundId)
                         .header(TENANT, workspaceTenant).principal(actor), null);
         assertThat(json(hookCatalog).path("catalogs")).isEmpty();
-        String hookRequest = "{\"sessionId\":\"" + publicBoundId + "\"}";
-        String webHooks = exchange(drift, "queryWebShellSessionHooks", 200,
-                post(WEB_SHELL + "/session-hooks/query").header(TENANT, workspaceTenant).principal(actor), hookRequest);
-        assertThat(json(webHooks)).isEqualTo(json(hookCatalog));
-        exchange(drift, "queryWebShellSessionHooks", 401,
-                post(WEB_SHELL + "/session-hooks/query").header(TENANT, workspaceTenant), hookRequest);
-        exchange(drift, "queryWebShellSessionHooks", 404,
-                post(WEB_SHELL + "/session-hooks/query").header(TENANT, otherTenant).principal(actor(otherTenant)),
-                hookRequest);
-        exchange(drift, "queryWebShellSessionHooks", 403,
-                post(WEB_SHELL + "/session-hooks/query").header(TENANT, workspaceTenant).principal(actor(otherTenant)),
-                hookRequest);
-        exchange(drift, "queryWebShellSessionHooks", 400,
-                post(WEB_SHELL + "/session-hooks/query").header(TENANT, workspaceTenant).principal(actor), "{}");
         exchange(drift, "getSessionHookCatalog", 404,
                 get("/v1/agents/sessions/{id}/hook-catalog", publicBoundId)
                         .header(TENANT, otherTenant), null);

@@ -10,13 +10,11 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.ExternalChildModelGrant;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -61,59 +59,6 @@ final class AgentSessionQueries {
 
     boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
         return ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, sessionId);
-    }
-
-    Optional<ExternalChildModelGrant> findExternalChildModelGrant(SessionPrincipal principal, SessionRecord root,
-            String rootTurnId, String childSessionId) {
-        if (!principal.tenantId().equals(root.tenantId()) || root.workspace() == null) {
-            return Optional.empty();
-        }
-        var proof = WorkspaceAttachmentAuthorizer.packageChildProof(jdbc, root.workspace(), childSessionId, null, false);
-        if (proof == null || !root.sessionId().equals(proof.parentSessionId())
-                || !proof.run().path("stopRequested").isBoolean() || proof.run().path("stopRequested").booleanValue()
-                || !Set.of("admitted", "running", "waiting").contains(proof.run().path("run").path("state").asText())) {
-            return Optional.empty();
-        }
-        var launch = proof.launch();
-        var route = launch.path("modelRoute");
-        String model = launch.path("modelId").asText("");
-        String authType = route.path("authType").asText("");
-        String endpoint = route.path("endpointDigest").asText("");
-        String provider = route.path("providerPin").asText("");
-        var revision = launch.path("modelRevision");
-        if (!launch.path("modelId").isTextual() || model.isBlank() || model.length() > 128
-                || !revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 0
-                || !route.isObject() || route.size() != 3 || !route.path("authType").isTextual()
-                || !authType.matches("[a-z][a-z0-9_-]{0,63}") || !route.path("endpointDigest").isTextual()
-                || !endpoint.matches("[a-f0-9]{64}") || !route.path("providerPin").isTextual() || !provider.matches("[a-f0-9]{64}")) {
-            return Optional.empty();
-        }
-        var prompts = jdbc.queryForList("SELECT ct.prompt_id FROM ma_session p"
-                + " JOIN ma_session c ON c.tenant_id=p.tenant_id AND c.parent_session_id=p.session_id"
-                + " JOIN ma_turn pt ON pt.tenant_id=p.tenant_id AND pt.session_id=p.session_id"
-                + " JOIN ma_turn ct ON ct.tenant_id=c.tenant_id AND ct.session_id=c.session_id"
-                + " JOIN ma_workspace w ON w.tenant_id=p.tenant_id AND w.workspace_id=p.workspace_id"
-                + " AND w.workspace_generation=p.workspace_generation AND w.storage_id=p.workspace_storage_id"
-                + " AND w.config_ref=p.workspace_config_ref AND w.policy_ref=p.workspace_policy_ref"
-                + " JOIN ma_storage s ON s.tenant_id=w.tenant_id AND s.storage_id=w.storage_id"
-                + " JOIN ma_workspace_access a ON a.tenant_id=w.tenant_id AND a.workspace_id=w.workspace_id"
-                + " WHERE p.tenant_id=? AND p.session_id=? AND c.session_id=? AND p.creator_actor_key=? AND a.actor_id=?"
-                + " AND a.role IN ('OWNER','OPERATOR') AND w.state='ACTIVE' AND w.workspace_kind='ROOT'"
-                + " AND s.storage_kind='EXTERNAL' AND s.registration_state='REGISTERED'"
-                + " AND p.status='ACTIVE' AND c.status='ACTIVE' AND p.deleted_at IS NULL AND c.deleted_at IS NULL"
-                + " AND pt.turn_id=? AND pt.prompt_id=? AND ct.turn_id=?"
-                + " AND (pt.model_id IS NULL OR pt.model_id=?) AND COALESCE(pt.model_revision,0)=?"
-                + " AND ct.model_id=? AND ct.model_revision=1"
-                + " AND pt.status IN ('ACCEPTED','RUNNING') AND ct.status IN ('ACCEPTED','RUNNING')"
-                + " AND pt.completed_at IS NULL AND ct.completed_at IS NULL"
-                + " AND pt.is_submission_attempted=TRUE AND ct.is_submission_attempted=TRUE"
-                + " AND TRIM(pt.dispatch_owner)<>'' AND TRIM(ct.dispatch_owner)<>''"
-                + " AND pt.dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
-                + " AND ct.dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW, String.class,
-                root.tenantId(), root.sessionId(), childSessionId, principal.userId(), principal.userId(), rootTurnId,
-                launch.path("sourcePromptId").textValue(), proof.bootstrapTurnId(), model, revision.longValue(), model);
-        return prompts.size() == 1 ? Optional.of(new ExternalChildModelGrant(proof.bootstrapTurnId(), prompts.getFirst(),
-                proof.runId(), model, authType, endpoint, provider)) : Optional.empty();
     }
 
     JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {

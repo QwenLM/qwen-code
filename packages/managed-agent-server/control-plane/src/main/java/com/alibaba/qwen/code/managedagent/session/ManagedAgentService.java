@@ -3047,22 +3047,6 @@ public class ManagedAgentService implements UserMessagePolicy {
                 sessionId);
     }
 
-    /** Read the pinned model route for the original, currently executing package child. */
-    public StoreModels.ExternalChildModelGrant authorizeExternalChildModel(SessionPrincipal principal,
-            String rootSessionId, String rootTurnId, String childSessionId) {
-        if (principal != null) {
-            SessionRecord root = requireReadableSession(principal, rootSessionId);
-            if (root.workspace() != null && workspaces.isExternalPackageWorkspace(root.workspace())) {
-                var grant = store.findExternalChildModelGrant(principal, root, rootTurnId, childSessionId);
-                if (grant.isPresent()) {
-                    return grant.get();
-                }
-            }
-        }
-        throw new ManagedAgentException(409, "child_model_grant_unavailable",
-                "The external package child model grant is unavailable.");
-    }
-
     /**
      * The tenant stays an explicit argument: an actorless legacy caller has a
      * null principal but still reads inside its own tenant, so re-deriving the

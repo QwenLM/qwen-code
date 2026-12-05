@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.contracts.session;
 
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.ExternalChildModelGrant;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
@@ -31,11 +30,6 @@ public interface SessionQueryStore {
     default Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
             List<Map<String, Object>> packages) {
         throw new UnsupportedOperationException("The external child package launch is unavailable");
-    }
-
-    default Optional<ExternalChildModelGrant> findExternalChildModelGrant(SessionPrincipal principal,
-            SessionRecord root, String rootTurnId, String childSessionId) {
-        return Optional.empty();
     }
 
     default Optional<SessionRecord> findSession(String tenantId, String sessionId) {

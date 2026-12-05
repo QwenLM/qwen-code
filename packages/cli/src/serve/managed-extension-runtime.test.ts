@@ -161,6 +161,15 @@ describe('ManagedExtensionRuntime', () => {
       content: 'authoritative',
     });
     expect((await runtime.getToolContext('a', 2, pin)).assetRoot).toBe(root);
+    expect(deps.compile).toHaveBeenNthCalledWith(
+      2,
+      root,
+      pin,
+      {},
+      'a',
+      undefined,
+      undefined,
+    );
     await fs.writeFile(path.join(root, 'asset.txt'), 'drift');
     await expect(runtime.getToolContext('a', 2, pin)).rejects.toThrow(
       'drifted',
