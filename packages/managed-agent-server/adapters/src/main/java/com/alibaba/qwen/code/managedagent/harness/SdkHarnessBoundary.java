@@ -191,6 +191,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        delegate.observeTerminal(tenantId, sessionId, bootId, promptId);
+    }
+
+    @Override
     public String pullHolderBoot(String tenantId, String sessionId) {
         return call(() -> delegate.pullHolderBoot(tenantId, sessionId));
     }

@@ -246,4 +246,8 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
     public long databaseNow() {
         return turnExecution.databaseNow();
     }
+
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
+    }
 }
