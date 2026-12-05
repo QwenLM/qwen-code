@@ -117,6 +117,10 @@ import {
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
 import {
+  readSessionRestoreTranscript,
+  type SessionLoadOptions,
+} from './session-restore-transcript.js';
+import {
   moveSessionPrSidecar,
   readSessionPrsDetailed,
 } from './session-pr-service.js';
@@ -3985,23 +3989,6 @@ export class SessionService {
   }
 
   /**
-   * Reads all records from a session file.
-   */
-  private async readAllRecords(
-    filePath: string,
-    onIncompleteRead?: () => void,
-  ): Promise<ChatRecord[]> {
-    try {
-      return await jsonl.read<ChatRecord>(filePath, { onIncompleteRead });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        debugLogger.error('Error reading session file:', error);
-      }
-      return [];
-    }
-  }
-
-  /**
    * Reconstructs a linear conversation from tree-structured records.
    *
    * Delegates validation, parentUuid walking, and fragment aggregation to the
@@ -4037,8 +4024,9 @@ export class SessionService {
    */
   async loadSession(
     sessionId: string,
+    options: SessionLoadOptions = {},
   ): Promise<ResumedSessionData | undefined> {
-    return this.loadSessionFromState(sessionId, 'active');
+    return this.loadSessionFromState(sessionId, 'active', options);
   }
 
   private async readArtifactLibraryState(sessionId: string, forMove = false) {
@@ -4689,7 +4677,7 @@ export class SessionService {
    */
   async loadArchivedSession(
     sessionId: string,
-    options: { maxBytes: number },
+    options: SessionLoadOptions & { maxBytes: number },
   ): Promise<ResumedSessionData | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
@@ -4714,23 +4702,26 @@ export class SessionService {
       }
       return undefined;
     }
-    return this.loadSessionFromState(sessionId, 'archived', stats);
+    return this.loadSessionFromState(sessionId, 'archived', options, stats);
   }
 
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
+    { throwOnNonEnoentError }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
     const archiveReadIdentity =
-      state === 'active' ? readSessionArchiveReadIdentity(filePath) : undefined;
+      state === 'active'
+        ? readSessionArchiveReadIdentity(filePath, throwOnNonEnoentError)
+        : undefined;
     if (state === 'active' && !archiveReadIdentity) return undefined;
 
-    let sourceReadComplete = true;
-    const records = await this.readAllRecords(filePath, () => {
-      sourceReadComplete = false;
-    });
+    const { records, sourceReadComplete } = await readSessionRestoreTranscript(
+      filePath,
+      { throwOnNonEnoentError },
+    );
     if (records.length === 0) {
       return;
     }
@@ -4745,7 +4736,11 @@ export class SessionService {
       return;
     }
     if (archiveReadIdentity) {
-      assertSessionArchiveReadIdentity(filePath, archiveReadIdentity);
+      assertSessionArchiveReadIdentity(
+        filePath,
+        archiveReadIdentity,
+        throwOnNonEnoentError,
+      );
     }
 
     // Reconstruct linear history
