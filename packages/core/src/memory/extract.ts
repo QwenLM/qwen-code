@@ -28,8 +28,17 @@ import {
   withProjectMemoryCommit,
   writeProjectMemoryCursorLocked,
 } from './project-commit.js';
-import { type AutoMemoryExtractCursor, type AutoMemoryType } from './types.js';
+import {
+  type AutoMemoryExtractCursor,
+  type AutoMemoryExtractWindowCursor,
+  type AutoMemoryType,
+} from './types.js';
 import { UnreadableProjectMemoryTopicError } from './structured-scan.js';
+import {
+  isStableExtractionWindowEnabled,
+  resolveExtractWindow,
+  type ResolvedExtractWindow,
+} from './extract-window.js';
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_EXTRACT');
 
@@ -74,6 +83,48 @@ function getSessionMismatchResult(
   };
 }
 
+/** How many per-session window pins a cursor keeps; the rest age out. */
+const EXTRACT_WINDOW_CURSOR_LIMIT = 16;
+
+/**
+ * Merge this run's window pin into the cursor's per-session map. The project
+ * cursor is shared by every live session, so a run may only replace its own
+ * entry, and entries age out by `updatedAt` rather than by write order.
+ */
+function mergeExtractWindow(
+  previous: Record<string, AutoMemoryExtractWindowCursor> | undefined,
+  cursor: AutoMemoryExtractCursor,
+): Record<string, AutoMemoryExtractWindowCursor> | undefined {
+  const sessionId = cursor.sessionId;
+  const { epoch, windowStartCurated, coveredCurated, windowHeadHash } = cursor;
+  if (
+    sessionId === undefined ||
+    epoch === undefined ||
+    windowStartCurated === undefined ||
+    coveredCurated === undefined ||
+    windowHeadHash === undefined
+  ) {
+    return previous;
+  }
+  const merged = new Map(Object.entries(previous ?? {}));
+  merged.set(sessionId, {
+    epoch,
+    windowStartCurated,
+    coveredCurated,
+    windowHeadHash,
+    ...(cursor.windowEpochId !== undefined && {
+      windowEpochId: cursor.windowEpochId,
+    }),
+    updatedAt: cursor.updatedAt,
+  });
+  const kept = [...merged.entries()]
+    .sort(([, left], [, right]) =>
+      right.updatedAt.localeCompare(left.updatedAt),
+    )
+    .slice(0, EXTRACT_WINDOW_CURSOR_LIMIT);
+  return Object.fromEntries(kept);
+}
+
 async function writeExtractCursor(
   root: string,
   cursor: AutoMemoryExtractCursor,
@@ -106,14 +157,111 @@ async function writeExtractCursor(
         processedOffset: cursor.processedOffset,
         updatedAt: cursor.updatedAt,
       });
+      const windows = mergeExtractWindow(latest.windows, cursor);
       await writeProjectMemoryCursorLocked(root, {
         ...cursor,
+        ...(windows !== undefined && { windows }),
         sessions: Object.fromEntries([...sessions].slice(-64)),
         projectIndexRebuildPending: latest.projectIndexRebuildPending,
       });
     },
     owner,
   );
+}
+
+/**
+ * The window pin persisted for one session. A cursor written before the
+ * per-session map kept its pin at the top level for whichever session ran last,
+ * so that pin only belongs to this session when the top-level id matches.
+ */
+function windowStateForSession(
+  cursor: AutoMemoryExtractCursor,
+  sessionId: string,
+): AutoMemoryExtractWindowCursor | undefined {
+  const perSession = cursor.windows?.[sessionId];
+  if (perSession) return perSession;
+  if (cursor.sessionId !== sessionId) return undefined;
+  const { epoch, windowStartCurated, coveredCurated, windowHeadHash } = cursor;
+  if (
+    epoch === undefined ||
+    windowStartCurated === undefined ||
+    coveredCurated === undefined ||
+    windowHeadHash === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    epoch,
+    windowStartCurated,
+    coveredCurated,
+    windowHeadHash,
+    ...(cursor.windowEpochId !== undefined && {
+      windowEpochId: cursor.windowEpochId,
+    }),
+    updatedAt: cursor.updatedAt,
+  };
+}
+
+/**
+ * Cursor fields of the opt-in stable extraction window (#15493). They stay
+ * absent before the experiment's first run, so a flag-OFF run writes exactly
+ * the cursor main writes today and a pre-experiment cursor stays readable.
+ */
+function windowCursorFields(
+  cursor: AutoMemoryExtractCursor,
+  sessionId: string,
+): {
+  epoch?: number;
+  windowStartCurated?: number;
+  coveredCurated?: number;
+  windowHeadHash?: string;
+  windowEpochId?: string;
+} {
+  const window = windowStateForSession(cursor, sessionId);
+  return {
+    epoch: window?.epoch,
+    windowStartCurated: window?.windowStartCurated,
+    coveredCurated: window?.coveredCurated,
+    windowHeadHash: window?.windowHeadHash,
+    windowEpochId: window?.windowEpochId,
+  };
+}
+
+interface StableExtractWindow {
+  curatedHistory: Content[];
+  resolved: ResolvedExtractWindow;
+}
+
+/**
+ * Resolve the opt-in stable window for this run, or `undefined` to keep the
+ * legacy last-40 capture path. The curated snapshot is materialized here, at
+ * extraction execution time and only when the flag is on.
+ */
+function resolveStableExtractWindow(
+  params: ExtractParameters,
+  currentCursor: AutoMemoryExtractCursor,
+): StableExtractWindow | undefined {
+  if (!isStableExtractionWindowEnabled()) return undefined;
+  const getCuratedHistory = params.getCuratedHistory;
+  if (!getCuratedHistory) return undefined;
+  let curatedHistory: Content[];
+  try {
+    curatedHistory = getCuratedHistory();
+  } catch (error) {
+    debugLogger.warn(
+      `Stable extraction window unavailable; falling back to the captured tail: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return undefined;
+  }
+  return {
+    curatedHistory,
+    resolved: resolveExtractWindow({
+      curatedHistory,
+      sessionId: params.sessionId,
+      previous: currentCursor,
+      epochId: params.extractWindowEpochId,
+    }),
+  };
 }
 
 async function bumpMetadata(
@@ -159,6 +307,20 @@ interface ExtractParameters {
   // snapshot's history can be shorter than the cursor a later run already
   // persisted, so this run's write must not move that cursor backwards.
   flushReplay?: boolean;
+  /**
+   * Opt-in stable extraction window (#15493): returns the parent's CURATED
+   * history. Stored as a closure and called once here, at extraction execution
+   * time, only while the experiment flag is on — the per-turn schedule path
+   * never materializes it.
+   */
+  getCuratedHistory?: () => Content[];
+  /**
+   * Opt-in stable extraction window (#15493): process + history-generation
+   * identity for the window epoch. Supplied by the manager, so a restarted
+   * process or a boundary that rewrote the curated history in place rebases
+   * instead of reusing a prefix the live history no longer has.
+   */
+  extractWindowEpochId?: string;
 }
 
 export async function runAutoMemoryExtract(
@@ -251,6 +413,10 @@ export async function runAutoMemoryExtract(
       sessionId: params.sessionId,
       processedOffset: params.history.length,
       updatedAt: now.toISOString(),
+      // A no-fork run leaves this session's pinned window untouched; dropping
+      // it would slide the next run's start for no reason.
+      ...(isStableExtractionWindowEnabled() &&
+        windowCursorFields(currentCursor, params.sessionId)),
     };
     await writeExtractCursor(memoryRoot, cursor, params.flushReplay, owner);
     return { touchedTopics: [], cursor };
@@ -259,13 +425,51 @@ export async function runAutoMemoryExtract(
   const lateMismatch = getSessionMismatchResult(params.sessionId, config, now);
   if (lateMismatch) return lateMismatch;
 
-  const agentResult = await runAutoMemoryExtractionByAgent(
-    config,
-    params.projectRoot,
-    params.skippedHistory,
-    params.abortSignal,
-    owner,
-  );
+  const stableWindow = resolveStableExtractWindow(params, currentCursor);
+  if (stableWindow) {
+    // Persist the pinned start before the fork. A failed or aborted run must
+    // not slide the window on the next attempt, and the covered index only
+    // advances after a completed run.
+    await writeExtractCursor(
+      memoryRoot,
+      {
+        sessionId: params.sessionId,
+        processedOffset:
+          currentCursor.sessions?.[params.sessionId]?.processedOffset ??
+          (currentCursor.sessionId === params.sessionId
+            ? currentCursor.processedOffset
+            : undefined),
+        updatedAt: now.toISOString(),
+        epoch: stableWindow.resolved.epoch,
+        windowStartCurated: stableWindow.resolved.windowStartCurated,
+        coveredCurated: stableWindow.resolved.coveredCurated,
+        windowHeadHash: stableWindow.resolved.windowHeadHash,
+        windowEpochId: params.extractWindowEpochId,
+      },
+      params.flushReplay,
+      owner,
+    );
+  }
+
+  const agentResult = stableWindow
+    ? await runAutoMemoryExtractionByAgent(
+        config,
+        params.projectRoot,
+        params.skippedHistory,
+        params.abortSignal,
+        owner,
+        {
+          curatedHistory: stableWindow.curatedHistory,
+          windowStart: stableWindow.resolved.windowStartCurated,
+        },
+      )
+    : await runAutoMemoryExtractionByAgent(
+        config,
+        params.projectRoot,
+        params.skippedHistory,
+        params.abortSignal,
+        owner,
+      );
 
   const { failure, touchedTopics, touchedProjectScope, touchedUserScope } =
     agentResult;
@@ -328,6 +532,21 @@ export async function runAutoMemoryExtract(
       madeGenuineProgress ? params.history.length : startOffset,
     ),
     updatedAt: now.toISOString(),
+    ...(stableWindow
+      ? {
+          epoch: stableWindow.resolved.epoch,
+          windowStartCurated: stableWindow.resolved.windowStartCurated,
+          // Only a run that actually covered its input may move this forward;
+          // a no-op or failed extraction leaves the previous coverage intact
+          // and the window is re-sent next time (at-least-once).
+          coveredCurated: madeGenuineProgress
+            ? stableWindow.curatedHistory.length
+            : stableWindow.resolved.coveredCurated,
+          windowHeadHash: stableWindow.resolved.windowHeadHash,
+          windowEpochId: params.extractWindowEpochId,
+        }
+      : isStableExtractionWindowEnabled() &&
+        windowCursorFields(currentCursor, params.sessionId)),
   };
   await writeExtractCursor(memoryRoot, cursor, params.flushReplay, owner);
 

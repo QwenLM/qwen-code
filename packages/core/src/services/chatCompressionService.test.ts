@@ -377,7 +377,10 @@ describe('ChatCompressionService', () => {
   it('#13004: drops a parked memory-extraction snapshot when the shrink is decided', async () => {
     const invalidatePendingExtract = vi.fn();
     Object.assign(mockConfig, {
-      getMemoryManager: () => ({ invalidatePendingExtract }),
+      getMemoryManager: () => ({
+        invalidatePendingExtract,
+        invalidateExtractWindow: vi.fn(),
+      }),
       getSessionId: () => 'sess-compact',
     });
     arrangeAuto();
@@ -394,7 +397,10 @@ describe('ChatCompressionService', () => {
   it('#13004: keeps the parked snapshot when a forked chat compacts', async () => {
     const invalidatePendingExtract = vi.fn();
     Object.assign(mockConfig, {
-      getMemoryManager: () => ({ invalidatePendingExtract }),
+      getMemoryManager: () => ({
+        invalidatePendingExtract,
+        invalidateExtractWindow: vi.fn(),
+      }),
       getSessionId: () => 'sess-compact',
     });
     mockChat.isForkedChat = true;
@@ -406,7 +412,10 @@ describe('ChatCompressionService', () => {
   it('#13004: keeps the parked memory-extraction snapshot when nothing shrinks', async () => {
     const invalidatePendingExtract = vi.fn();
     Object.assign(mockConfig, {
-      getMemoryManager: () => ({ invalidatePendingExtract }),
+      getMemoryManager: () => ({
+        invalidatePendingExtract,
+        invalidateExtractWindow: vi.fn(),
+      }),
       getSessionId: () => 'sess-compact',
     });
     arrange(turns('hi'), 600);
