@@ -5972,7 +5972,6 @@ export class Config {
     if (
       this.initialized &&
       this.toolRegistry &&
-      !this.shellExecutionSandbox &&
       this.sessionExecutionEngine !== 'managed'
     ) {
       await this.syncWebSearchToolRegistration(this.toolRegistry);
@@ -8671,6 +8670,8 @@ export class Config {
         ToolNames.EXEC,
         ToolNames.GLOB,
         ToolNames.LS,
+        ToolNames.WEB_FETCH,
+        ToolNames.WEB_SEARCH,
         ToolNames.ASK_USER_QUESTION,
         ToolNames.STRUCTURED_OUTPUT,
       ];
@@ -14212,6 +14213,19 @@ export class Config {
         const { LSTool } = await import('../tools/ls.js');
         return new LSTool(this);
       });
+      // Host-side API tools, mirroring the non-sandbox path: web_fetch is
+      // skipped in bare mode (the normal path registers host session tools
+      // only outside bare mode), and web_search goes through its own gate,
+      // which also excludes bare/safe modes. Both run in the host process
+      // like the model transport; sandbox.md documents the egress and
+      // host-state implications.
+      if (!this.getBareMode()) {
+        await registerLazy(ToolNames.WEB_FETCH, async () => {
+          const { WebFetchTool } = await import('../tools/web-fetch.js');
+          return new WebFetchTool(this);
+        });
+      }
+      await this.syncWebSearchToolRegistration(registry, options?.forSubAgent);
       await interaction.registerTools(this, registry, registerLazy, options);
       await registerExecIfEnabled();
       await registerStructuredOutputIfRequested();
