@@ -190,6 +190,10 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
         return eventJournal.findEvents(tenantId, sessionId, afterSequence, limit);
     }
 
+    public Long findSourceEventTime(String tenantId, String sessionId, String sourceKey) {
+        return eventJournal.findSourceEventTime(tenantId, sessionId, sourceKey);
+    }
+
     public Map<SessionKey, Long> findEventTails(Collection<SessionKey> sessions) {
         return eventJournal.findEventTails(sessions);
     }
