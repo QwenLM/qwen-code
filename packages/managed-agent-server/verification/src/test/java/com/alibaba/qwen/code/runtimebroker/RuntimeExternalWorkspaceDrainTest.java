@@ -45,6 +45,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -224,13 +226,14 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
-    void createDeadlineBeforeHandlePersistenceResumesTheOriginalBinding() {
+    void createDeadlineBeforeHandlePersistenceResumesTheOriginalBinding() throws Exception {
         try (var fixture = new Fixture()) {
             fixture.service.close();
             fixture.service = fixture.newService(Duration.ofMillis(250));
             fixture.pendingEnsure = new CompletableFuture<>();
-            var failure = assertThrows(CompletionException.class, () -> fixture.service
-                    .acquire("harness", "runtime", "bootstrap").toCompletableFuture().join());
+            var failure = assertThrows(ExecutionException.class, () -> fixture.service
+                    .acquire("harness", "runtime", "bootstrap").toCompletableFuture()
+                    .get(2, TimeUnit.SECONDS));
             assertEquals("runtime_broker_provision_timeout", ((RuntimeBrokerException) failure.getCause()).getCode());
             var original = fixture.bindings.findActive(fixture.request());
             assertTrue(fixture.events.contains("ensure"));
@@ -242,7 +245,8 @@ class RuntimeExternalWorkspaceDrainTest {
             fixture.service.close();
             fixture.pendingEnsure = null;
             fixture.service = fixture.newService();
-            fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture()
+                    .get(2, TimeUnit.SECONDS);
             var ready = fixture.bindings.findActive(fixture.request());
             assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
             assertEquals(original.getBindingId(), ready.getBindingId());
