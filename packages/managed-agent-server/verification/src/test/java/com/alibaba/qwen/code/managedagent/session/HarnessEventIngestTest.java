@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestReceipt;
@@ -36,6 +37,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class HarnessEventIngestTest {
@@ -46,6 +49,7 @@ class HarnessEventIngestTest {
     private final AtomicLong committed = new AtomicLong();
     private ManagedAgentStore store;
     private JdbcTemplate jdbc;
+    private final HarnessConnector harness = mock(HarnessConnector.class);
     private HarnessEventIngest ingest;
     private String sessionId;
     private TurnRecord turn;
@@ -83,7 +87,7 @@ class HarnessEventIngestTest {
         ManagedSessionStore sessions = mock(ManagedSessionStore.class);
         when(sessions.authenticateEventIngest(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyBoolean())).thenAnswer(ignored -> committed.get());
-        ingest = new HarnessEventIngest(store, sessions, new HarnessEventProjector(), properties);
+        ingest = new HarnessEventIngest(store, sessions, new HarnessEventProjector(), harness, properties);
     }
 
     @Test
@@ -92,8 +96,13 @@ class HarnessEventIngestTest {
         assertThat(first.cursor()).isEqualTo(3);
         assertThat(first.leaseRenewAfterMillis()).isEqualTo(20_000);
         assertThat(first.terminal()).isFalse();
+        verifyNoInteractions(harness);
+        assertThat(store.isHarnessSettledPrompt(TENANT, sessionId, turn.promptId())).isFalse();
 
         assertThat(ingest(3, 4, null, complete(4)).terminal()).isTrue();
+        verify(harness).observeTerminal(TENANT, sessionId, WRITER, turn.promptId());
+        assertThat(store.isHarnessSettledPrompt(TENANT, sessionId, turn.promptId())).isTrue();
+        assertThat(store.isHarnessSettledPrompt("other-tenant", sessionId, turn.promptId())).isFalse();
 
         TurnRecord settled = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
         assertThat(settled.status()).isEqualTo("COMPLETED");
@@ -101,6 +110,16 @@ class HarnessEventIngestTest {
         assertThat(settled.harnessLastEventId()).isEqualTo(4);
         assertThat(deltaTexts()).containsExactly("Hel", "lo");
         assertThat(sourceKeys()).allMatch(key -> key.startsWith(WRITER + ":" + EPOCH + ":"));
+    }
+
+    @Test
+    void aTurnJavaFailedItselfIsNotProvedSettledByTheHarness() {
+        ingest(0, 1, null, text(1, "a"));
+        store.failTurn(TENANT, sessionId, turn.turnId(), OWNER, "hosted_harness_unavailable_after_admission",
+                "The Hosted Harness was unavailable after admission.");
+
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status()).isEqualTo("FAILED");
+        assertThat(store.isHarnessSettledPrompt(TENANT, sessionId, turn.promptId())).isFalse();
     }
 
     @Test

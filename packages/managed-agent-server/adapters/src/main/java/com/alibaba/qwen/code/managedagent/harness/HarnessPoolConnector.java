@@ -638,6 +638,15 @@ public class HarnessPoolConnector implements HarnessConnector {
         waits.answered(tenant, requestId);
     }
 
+    @Override
+    public void observeTerminal(String tenant, String session, String boot, String prompt) {
+        channels.forEach((owner, channel) -> {
+            if (owner.bootId().equals(boot)) {
+                channel.connector().observeTerminal(session, prompt);
+            }
+        });
+    }
+
     private static ManagedAgentException unavailable() {
         return new ManagedAgentException(503, "harness_pool_unavailable", "No compatible Harness owner is available");
     }

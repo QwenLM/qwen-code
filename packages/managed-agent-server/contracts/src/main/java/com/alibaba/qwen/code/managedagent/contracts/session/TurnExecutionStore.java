@@ -185,6 +185,14 @@ public interface TurnExecutionStore {
             String turnId, String owner, String eventEpoch,
             List<HarnessEvent> events);
 
+    /**
+     * Whether the Turn of this prompt ended on a terminal event from the
+     * Harness journal, which proves the Harness finished it. A Turn that
+     * Java failed or cancelled itself answers false.
+     */
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId,
+            String promptId);
+
     public void cancelBeforeAdmission(String tenantId, String sessionId,
             String turnId, String owner);
 

@@ -1284,6 +1284,63 @@ class HostedHarnessClientTest {
         assertEquals(2, promptCalls.get());
     }
 
+    // An event-ingest Turn never opens a stream: the terminal event the
+    // control plane recorded retires the marker, so the next prompt is sent
+    // without a status probe (#19232 A0).
+    @Test
+    void anObservedTerminalRetiresTheMarkerWithoutAStatusProbe() {
+        createSessionRoute();
+        AtomicInteger promptCalls = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/prompt",
+                exchange -> {
+                    String responsePrompt = promptCalls.incrementAndGet() == 1
+                            ? PROMPT_ID : SECOND_PROMPT_ID;
+                    sendSessionJson(exchange, 202,
+                            "{\"promptId\":\"" + responsePrompt
+                                    + "\",\"lastEventId\":0,"
+                                    + "\"eventEpoch\":\""
+                                    + EVENT_EPOCH + "\"}");
+                });
+        AtomicInteger statusCalls = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/status",
+                exchange -> {
+                    statusCalls.incrementAndGet();
+                    sendSessionJson(exchange, 200,
+                            "{\"sessionId\":\"" + SESSION_ID
+                                    + "\",\"hasActivePrompt\":true}");
+                });
+        Map<String, Object> block = Map.of("type", "text", "text", "hello");
+        String payloadDigest = SubmitHarnessTurn.computePayloadDigest(
+                List.of(block));
+
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            client.submitTurn(requestForSession(block, session));
+            assertEquals(PROMPT_ID, client.activePromptId(SESSION_ID));
+
+            client.observeTerminal(SESSION_ID,
+                    "66666666-6666-4666-8666-666666666666");
+            assertEquals(PROMPT_ID, client.activePromptId(SESSION_ID));
+
+            client.observeTerminal(SESSION_ID,
+                    PROMPT_ID.toUpperCase(java.util.Locale.ROOT));
+            assertNull(client.activePromptId(SESSION_ID));
+
+            PromptReceipt second = client.submitTurn(
+                    SubmitHarnessTurn.builder()
+                            .session(session)
+                            .promptId(SECOND_PROMPT_ID)
+                            .addContent(block)
+                            .payloadDigest(payloadDigest)
+                            .build());
+            assertEquals(SECOND_PROMPT_ID, second.getPromptId());
+            assertEquals(SECOND_PROMPT_ID,
+                    client.activePromptId(SESSION_ID));
+        }
+        assertEquals(2, promptCalls.get());
+        assertEquals(0, statusCalls.get());
+    }
+
     @Test
     void permitsAnOutcomeUnknownPromptRetryOnlyWithTheSameIdentity() {
         createSessionRoute();

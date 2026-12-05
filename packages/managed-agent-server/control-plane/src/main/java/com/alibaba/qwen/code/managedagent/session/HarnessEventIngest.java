@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
@@ -31,16 +32,18 @@ public class HarnessEventIngest {
     private final AgentStateStore store;
     private final ManagedSessionStore sessionStore;
     private final HarnessEventProjector projector;
+    private final HarnessConnector harness;
     private final Duration leaseDuration;
     private final Duration renewInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
 
     public HarnessEventIngest(AgentStateStore store, ManagedSessionStore sessionStore,
-            HarnessEventProjector projector, ManagedAgentSettings properties) {
+            HarnessEventProjector projector, HarnessConnector harness, ManagedAgentSettings properties) {
         this.store = store;
         this.sessionStore = sessionStore;
         this.projector = projector;
+        this.harness = harness;
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch().getLeaseRenewInterval();
         this.batchMaxEvents = properties.getEvents().getBatchMaxEvents();
@@ -63,6 +66,7 @@ public class HarnessEventIngest {
         if (request.throughSequence() > cursor) {
             try {
                 if (record(turn, owner, request, events, cursor)) {
+                    harness.observeTerminal(tenantId, sessionId, request.writerId(), turn.promptId());
                     return receipt(tenantId, sessionId, request, true);
                 }
             } catch (IllegalStateException lost) {

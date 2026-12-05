@@ -464,6 +464,10 @@ class HarnessPoolConnectorTest {
             assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
             pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
             verify(channelLeaf).pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            pool.observeTerminal("tenant", "session", "former-boot", "prompt");
+            verify(channelLeaf, never()).observeTerminal(anyString(), anyString());
+            pool.observeTerminal("tenant", "session", boot, "prompt");
+            verify(channelLeaf).observeTerminal("session", "prompt");
 
             // A holder that no longer owns anything gives its channel client back on cleanup.
             pool.cleanup();
