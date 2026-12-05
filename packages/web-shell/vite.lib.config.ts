@@ -321,6 +321,10 @@ const TRANSCRIPT_STUBS = new Map(
     ],
     ['./client/live/messages.ts', './client/live/messages.transcript-stub.ts'],
     [
+      './client/components/channels/channel-events-messages.ts',
+      './client/components/channels/channel-events-messages.transcript-stub.ts',
+    ],
+    [
       './client/browser-notifications/messages.ts',
       './client/browser-notifications/messages.transcript-stub.ts',
     ],
@@ -395,6 +399,10 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/workspace-artifact-library-messages.ts',
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/sidebar/activity-messages.ts',
+      './client/components/sidebar/activity-messages.transcript-stub.ts',
     ],
     [
       './client/components/sidebar/archived-sessions-messages.ts',
