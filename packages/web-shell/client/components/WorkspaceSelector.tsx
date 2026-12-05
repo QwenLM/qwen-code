@@ -102,12 +102,13 @@ function findComposerFocusTarget(scope: ParentNode): HTMLElement | null {
  * Shell, would focus the wrong instance, or a hidden one).
  *
  * The focus is taken in 150 ms steps instead of once: while the menu
- * closes its trapped focus scope still claims focus, and a selection from
- * the active session can remount the owning pane (SplitView keys panes by
- * session and workspace) AFTER the synchronous attempt has landed,
- * detaching the shell and the focused node. Each step re-resolves the
- * target from the still-connected shell; a step that finds the shell
- * disconnected stops instead.
+ * closes, its trapped focus scope still claims focus and can reclaim it
+ * even after a landed attempt, so each step re-resolves the target from
+ * the still-connected shell and re-asserts it. A step that finds the
+ * shell disconnected stops instead: if the selection remounts the owning
+ * pane (SplitView keys panes by session and workspace), the shell
+ * detaches, the watch stops with it, and refocusing the replacement
+ * composer belongs to the mount site, not to this watch.
  *
  * The watch stops when the user takes over: a `focusin` into their own
  * field (registered for the watch only, so the closing menu's own focus
@@ -199,8 +200,9 @@ function scheduleComposerFocus(trigger: HTMLElement | null): () => void {
     } catch {
       // focus() can throw in exotic hosts; keep retrying.
     }
-    // Still watch once more: the selection may remount the owning shell
-    // after this lands, detaching the focused node.
+    // Still watch once more: the closing trap can reclaim focus after a
+    // landing, and the user-takeover handlers are the only thing that
+    // stops the watch once the user moves.
     if (attemptsLeft > 0) {
       attemptsLeft -= 1;
       timer = window.setTimeout(attempt, 150);
@@ -271,7 +273,6 @@ export function WorkspaceSelector({
   menuOpenRef.current = menuOpen;
   const suppressTooltipRef = useRef(false);
   const pointerDismissedRef = useRef(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
   // A radio selection was dispatched for the in-flight close; the composer
   // takes focus, so Radix must not restore it to the trigger.
   const selectedRef = useRef(false);
@@ -412,9 +413,10 @@ export function WorkspaceSelector({
             value={selectedStandalone ? STANDALONE_OPTION_ID : selected?.id}
             onValueChange={(id) => {
               // Every accepted selection ends with the prompt composer in
-              // focus; the trigger is captured before dispatch so the
-              // lookup still identifies the right composer if the
-              // selection remounts it.
+              // focus. triggerRef.current is read after dispatch returns:
+              // if the selection remounted the shell, the selector is
+              // unmounted with it and the unmount cleanup has stopped the
+              // watch, so no lookup can outlive the remount.
               const focusComposerAfterSelect = (): void => {
                 // Programmatic focus on a coarse pointer claims the active
                 // element without opening the keyboard, and later taps may
