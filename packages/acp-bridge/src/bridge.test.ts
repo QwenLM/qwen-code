@@ -48848,3 +48848,74 @@ describe('message group deletion', () => {
     await bridge.shutdown();
   });
 });
+
+describe('unattached sub-session cleanup (#19252)', () => {
+  it('requireZeroAttaches skips close when a client is attached and closes when unattached', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const session = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+    });
+    const attached = await bridge.resumeSession({
+      sessionId: session.sessionId,
+      workspaceCwd: WS_A,
+    });
+
+    await bridge.closeSession(session.sessionId, undefined, {
+      reason: 'sub_session_settled',
+      requireZeroAttaches: true,
+    });
+    expect(bridge.getSessionSummary(session.sessionId).sessionId).toBe(
+      session.sessionId,
+    );
+
+    await bridge.detachClient(session.sessionId, attached.clientId);
+    await bridge.closeSession(session.sessionId, undefined, {
+      reason: 'sub_session_settled',
+      requireZeroAttaches: true,
+    });
+    expect(() => bridge.getSessionSummary(session.sessionId)).toThrow(
+      SessionNotFoundError,
+    );
+    await bridge.shutdown();
+  });
+
+  it('forwards abortTransientWork on conditional close of an unattached sub-session', async () => {
+    const closeParams: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeParams.push((params ?? {}) as Record<string, unknown>);
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const session = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+    });
+
+    await bridge.closeSession(session.sessionId, undefined, {
+      reason: 'sub_session_settled',
+      closeIfUnheld: true,
+      requireZeroAttaches: true,
+    });
+    expect(closeParams).toContainEqual(
+      expect.objectContaining({
+        sessionId: session.sessionId,
+        onlyIfUnheld: true,
+        abortTransientWork: true,
+      }),
+    );
+    expect(() => bridge.getSessionSummary(session.sessionId)).toThrow(
+      SessionNotFoundError,
+    );
+    await bridge.shutdown();
+  });
+});
