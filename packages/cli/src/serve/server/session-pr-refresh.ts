@@ -40,6 +40,10 @@ import {
 } from './session-archive.js';
 import { invalidateWorkspaceSessionListCache } from './session-list.js';
 import { pullRequestKey, samePullRequest } from './session-pr-url.js';
+import {
+  fetchRemoteWebUrl,
+  repoKeyFromWebUrl,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnershipSync,
@@ -727,6 +731,20 @@ export async function refreshWorkspaceSessionPrStates(
           );
         }
       }
+    }
+    // An all-merged workspace skips the list query, leaving `repoKey` unknown:
+    // a foreign binding would read as local, and a same-repo one could never be
+    // attested for retirement. Resolve it from the remote instead — a local git
+    // call, no API budget — so both directions keep working without a listing.
+    if (
+      repoKey === undefined &&
+      pendingNumbers.some((target) => target.issueEntries.length > 0)
+    ) {
+      const remoteUrl = await fetchRemoteWebUrl(
+        runtime.workspaceCwd,
+        runtime.env.effectiveEnv,
+      );
+      if (remoteUrl !== undefined) repoKey = repoKeyFromWebUrl(remoteUrl);
     }
     const issueNumbers = [
       ...new Set(

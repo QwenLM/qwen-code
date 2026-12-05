@@ -5,6 +5,7 @@
  */
 
 import { execSync, spawn } from 'node:child_process';
+import { hydrateSessionPrsForStatus } from '../routes/session-pr-bindings.js';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -1622,6 +1623,152 @@ describe('refreshWorkspaceSessionPrStates', () => {
       prs: Array<{ issues?: unknown }>;
     };
     expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a same-repo marked merged binding in an all-merged workspace via the remote', async () => {
+    // No listing runs here either, but the remote resolves the workspace repo,
+    // so an authoritative NOT_FOUND can retire a deleted/transferred PR instead
+    // of re-querying it every sweep forever.
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:o/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from({ length: 11 }, (_, i) => closingIssue(i + 1)),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('excludes a foreign marked binding from the lookup once the remote resolves the repo', async () => {
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:o/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from({ length: 11 }, (_, i) =>
+      closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('reports an archived-only malformed sidecar, and shares one warning with the status surface', async () => {
+    await seedSession(SESSION_A);
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    const malformed = JSON.stringify({
+      prs: [
+        {
+          number: 44,
+          url: 'https://github.com/o/r/pull/44',
+          createdAt: '2026-08-20T00:00:00.000Z',
+          state: 'open',
+          issues: [19110],
+        },
+      ],
+    });
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(archivedPath, malformed, 'utf-8');
+    await fsp.copyFile(
+      sessionService
+        .getPrSessionPathForArchiveState(SESSION_A, 'active')
+        .replace(/\.pr\.json$/, '.jsonl'),
+      archivedPath.replace(/\.pr\.json$/, '.jsonl'),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[44, []]]));
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // The archived half must be reported at all.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+    );
+
+    // A status poll reads the ACTIVE half. Give it the same malformed content
+    // and the same logger: the two surfaces must not each emit a line for the
+    // same file.
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    const afterSweep = daemonLog.warn.mock.calls.length;
+    // The sweep heals the file, so restore the malformed content before the
+    // status read: otherwise it reads a clean sidecar and never warns, which
+    // would make this assertion hold for any identity at all.
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await hydrateSessionPrsForStatus(
+      activePath,
+      SESSION_A,
+      {},
+      daemonLog as never,
+    );
+    expect(daemonLog.warn.mock.calls.length).toBe(afterSweep);
   });
 
   it('keeps one warning per sidecar when a session has a clean archived half', async () => {
