@@ -48899,6 +48899,7 @@ describe('unattached sub-session cleanup (#19252)', () => {
       workspaceCwd: WS_A,
       sessionScope: 'thread',
       parentSessionId: 'parent-1',
+      ephemeralSubSession: true,
     });
 
     await bridge.closeSession(session.sessionId, undefined, {
@@ -48916,6 +48917,106 @@ describe('unattached sub-session cleanup (#19252)', () => {
     expect(() => bridge.getSessionSummary(session.sessionId)).toThrow(
       SessionNotFoundError,
     );
+    await bridge.shutdown();
+  });
+
+  it('auto-closes only ephemeral unattached sub-sessions with shell holds on fresh snapshot, retaining parentless and non-ephemeral parented sessions', async () => {
+    const closeParams: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeParams.push((params ?? {}) as Record<string, unknown>);
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+
+    const ephemeral = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+      ephemeralSubSession: true,
+    });
+    const parentless = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const nonEphemeralParented = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+    });
+    const attached = await bridge.resumeSession({
+      sessionId: nonEphemeralParented.sessionId,
+      workspaceCwd: WS_A,
+    });
+    // First report shell holds so detaching the synthetic spawn clientIds
+    // leaves all three sessions retained with clientIds.size === 0 and
+    // attachCount === 0, then verify only the ephemeral sub-session auto-closes.
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: ephemeral.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+      },
+      {
+        sessionId: parentless.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+      },
+      {
+        sessionId: nonEphemeralParented.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+      },
+    ]);
+    await bridge.detachClient(ephemeral.sessionId, ephemeral.clientId);
+    await bridge.detachClient(parentless.sessionId, parentless.clientId);
+    await bridge.detachClient(
+      nonEphemeralParented.sessionId,
+      nonEphemeralParented.clientId,
+    );
+    await bridge.detachClient(
+      nonEphemeralParented.sessionId,
+      attached.clientId,
+    );
+
+    await sendActiveWorkSnapshot(handle, 2, [
+      {
+        sessionId: ephemeral.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+      },
+      {
+        sessionId: parentless.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+      },
+      {
+        sessionId: nonEphemeralParented.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+      },
+    ]);
+
+    await vi.waitFor(() => {
+      expect(() => bridge.getSessionSummary(ephemeral.sessionId)).toThrow(
+        SessionNotFoundError,
+      );
+    });
+    expect(closeParams.filter((p) => p['onlyIfUnheld'] === true)).toEqual([
+      expect.objectContaining({
+        sessionId: ephemeral.sessionId,
+        onlyIfUnheld: true,
+        abortTransientWork: true,
+      }),
+    ]);
+    expect(
+      closeParams.every((p) => p['sessionId'] === ephemeral.sessionId),
+    ).toBe(true);
+    expect(bridge.getSessionSummary(parentless.sessionId).sessionId).toBe(
+      parentless.sessionId,
+    );
+    expect(
+      bridge.getSessionSummary(nonEphemeralParented.sessionId).sessionId,
+    ).toBe(nonEphemeralParented.sessionId);
     await bridge.shutdown();
   });
 });

@@ -5273,9 +5273,14 @@ class QwenAgent implements Agent {
     // into a new hold while the drain below is in progress, so this early read
     // is an optimization rather than the final authorization.
     const blockingHolds = (holds: ActiveWorkHoldV1[]): ActiveWorkHoldV1[] =>
-      opts?.abortTransientWork
+      opts?.abortTransientWork &&
+      !session.hasNonAbortedShellOrTurnWorkForClose?.()
         ? holds.filter((hold) => hold.category !== 'shell')
         : holds;
+    const abortTransientSessionWork = (): void => {
+      session.getConfig().getBackgroundShellRegistry?.()?.abortAll?.();
+      session.getConfig().getMonitorRegistry?.()?.abortAll?.({ notify: false });
+    };
     if (opts?.onlyIfUnheld) {
       const holds = session.collectActiveWorkHolds({
         includeScheduledTasks: true,
@@ -5303,11 +5308,7 @@ class QwenAgent implements Agent {
           return { closed: false, holds };
         }
         if (opts.abortTransientWork) {
-          session.getConfig().getBackgroundShellRegistry?.()?.abortAll?.();
-          session
-            .getConfig()
-            .getMonitorRegistry?.()
-            ?.abortAll?.({ notify: false });
+          abortTransientSessionWork();
         }
       }
 
@@ -5401,11 +5402,7 @@ class QwenAgent implements Agent {
               return { closed: false, holds };
             }
             if (opts.abortTransientWork) {
-              session.getConfig().getBackgroundShellRegistry?.()?.abortAll?.();
-              session
-                .getConfig()
-                .getMonitorRegistry?.()
-                ?.abortAll?.({ notify: false });
+              abortTransientSessionWork();
             }
           }
 

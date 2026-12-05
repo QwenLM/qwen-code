@@ -549,7 +549,12 @@ describe('sub-session launcher', () => {
     expect(res).toEqual({ sessionId: 'sub-1' });
     // The caller's session id is threaded through as the sub-session's parent.
     expect(fake.spawns).toEqual([
-      { workspaceCwd: WS, sessionScope: 'thread', parentSessionId: 'caller-1' },
+      {
+        workspaceCwd: WS,
+        sessionScope: 'thread',
+        parentSessionId: 'caller-1',
+        ephemeralSubSession: true,
+      },
     ]);
     expect(fake.prompts[0]!.text).toBe('do the thing');
     // A tool-made session is titled like any other: no thread glyph.
@@ -1328,6 +1333,7 @@ describe('sub-session launcher', () => {
       sessionScope: 'thread',
       modelServiceId: 'model-x',
       parentSessionId: 'caller-1',
+      ephemeralSubSession: true,
     });
     // One for the tool's wait, one for the caller's list.
     expect(fake.subscribeCalls()).toBe(2);
@@ -5353,16 +5359,55 @@ describe('unattached sub-session post-turn cleanup (#19252)', () => {
       callerSessionId: 'caller',
     });
     expect(res.result).toBe('done');
-    expect(closeCalls).toEqual([
-      {
-        sessionId: 'sub-1',
-        opts: expect.objectContaining({
-          reason: 'sub_session_settled',
-          closeIfUnheld: true,
-          requireZeroAttaches: true,
-        }),
-      },
-    ]);
+    await vi.waitFor(() =>
+      expect(closeCalls).toEqual([
+        {
+          sessionId: 'sub-1',
+          opts: expect.objectContaining({
+            reason: 'sub_session_settled',
+            closeIfUnheld: true,
+            requireZeroAttaches: true,
+          }),
+        },
+      ]),
+    );
+  });
+
+  it('does not block launch settlement or hold the concurrency slot when post-turn closeSession hangs', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const origGetSummary = fake.bridge.getSessionSummary.bind(fake.bridge);
+    fake.bridge.getSessionSummary = (id: string) => ({
+      ...origGetSummary(id),
+      ...(id.startsWith('sub-') ? { activeWorkState: 'active' as const } : {}),
+    });
+    const closeStarted: string[] = [];
+    fake.bridge.closeSession = (async (sessionId: string) => {
+      closeStarted.push(sessionId);
+      await new Promise<void>(() => {});
+    }) as AcpSessionBridge['closeSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      maxConcurrentPerCaller: 1,
+    });
+    const first = await launcher.launch({
+      prompt: 'run helper 1',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(first.result).toBe('done');
+    await vi.waitFor(() => expect(closeStarted).toEqual(['sub-1']));
+
+    const second = await launcher.launch({
+      prompt: 'run helper 2',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(second.result).toBe('done');
+    await vi.waitFor(() => expect(closeStarted).toEqual(['sub-1', 'sub-2']));
   });
 
   it('force-closes an unattached spawned sub-session on first-turn and sent drain timeout', async () => {
@@ -5392,6 +5437,7 @@ describe('unattached sub-session post-turn cleanup (#19252)', () => {
       callerSessionId: 'caller',
     });
     expect(first.stopReason).toBe('timeout');
+    await vi.waitFor(() => expect(closeCalls).toHaveLength(1));
     expect(closeCalls[0]).toEqual({
       sessionId: 'sub-1',
       opts: expect.objectContaining({
@@ -5434,11 +5480,7 @@ describe('unattached sub-session post-turn cleanup (#19252)', () => {
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
       firstTurnTimeoutMs: 20,
-      getArchiveCoordinator: () => ({
-        runSharedMany: async <T>(_ids: string[], fn: () => Promise<T>) => fn(),
-        runExclusiveMany: async <T>(_ids: string[], fn: () => Promise<T>) =>
-          fn(),
-      }),
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
     });
 
     const res = await launcher.launch({

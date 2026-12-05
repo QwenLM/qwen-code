@@ -392,6 +392,13 @@ export interface BridgeSpawnRequest {
    * top-level session that no other session spawned.
    */
   parentSessionId?: string;
+  /**
+   * Marks a freshly spawned, non-standalone, non-reused model sub-session
+   * whose transient background shell/monitor work may be aborted during
+   * conditional close once active turns settle and zero clients are attached.
+   * Never set on restore/resume or person-initiated spawns.
+   */
+  ephemeralSubSession?: boolean;
   /** Immutable attribution supplied by the creator of a fresh session. */
   sourceType?: string;
   /** Optional source-specific identifier. Valid only with `sourceType`. */

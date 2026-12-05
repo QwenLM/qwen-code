@@ -3842,18 +3842,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       },
     });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-    const sessionConfig = lastSessionMock?.getConfig() as {
-      getBackgroundShellRegistry?: () => { abortAll: () => void };
-      getMonitorRegistry?: () => {
-        abortAll: (opts?: { notify?: boolean }) => void;
-      };
-    };
-    sessionConfig.getBackgroundShellRegistry = vi
-      .fn()
-      .mockReturnValue({ abortAll: abortShells });
-    sessionConfig.getMonitorRegistry = vi
-      .fn()
-      .mockReturnValue({ abortAll: abortMonitors });
     lastSessionMock?.collectActiveWorkHolds.mockReturnValue([
       { category: 'shell', id: 'background-shells' },
     ]);
@@ -3912,12 +3900,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }) as AgentLike;
     await agent.initialize({ clientCapabilities: {} });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-    const sessionConfig = lastSessionMock?.getConfig() as {
-      getBackgroundShellRegistry?: () => { abortAll: () => void };
-      getMonitorRegistry?: () => {
-        abortAll: (opts?: { notify?: boolean }) => void;
-      };
-    };
+    const sessionConfig = (
+      lastSessionMock as unknown as {
+        getConfig: () => {
+          getBackgroundShellRegistry?: () => { abortAll: () => void };
+          getMonitorRegistry?: () => {
+            abortAll: (opts?: { notify?: boolean }) => void;
+          };
+        };
+      }
+    ).getConfig();
     sessionConfig.getBackgroundShellRegistry = vi
       .fn()
       .mockReturnValue({ abortAll: abortShells });
@@ -3965,9 +3957,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }) as AgentLike;
     await agent.initialize({ clientCapabilities: {} });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-    const sessionConfig = lastSessionMock?.getConfig() as {
-      getBackgroundShellRegistry?: () => { abortAll: () => void };
-    };
+    const sessionConfig = (
+      lastSessionMock as unknown as {
+        getConfig: () => {
+          getBackgroundShellRegistry?: () => { abortAll: () => void };
+        };
+      }
+    ).getConfig();
     sessionConfig.getBackgroundShellRegistry = vi
       .fn()
       .mockReturnValue({ abortAll: abortShells });
@@ -3989,6 +3985,62 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         { category: 'shell', id: 'background-shells' },
         { category: 'agent', id: 'bg-agent-1' },
       ],
+    });
+    expect(abortShells).not.toHaveBeenCalled();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('refuses conditional close with abortTransientWork when shell notifications or active turn work remain', async () => {
+    await setupSessionMocks('sub-session-shell-notify-pending');
+    const abortShells = vi.fn();
+    mockConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    await agent.initialize({ clientCapabilities: {} });
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const sessionConfig = (
+      lastSessionMock as unknown as {
+        getConfig: () => {
+          getBackgroundShellRegistry?: () => { abortAll: () => void };
+        };
+      }
+    ).getConfig();
+    sessionConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+    (
+      lastSessionMock as unknown as {
+        hasNonAbortedShellOrTurnWorkForClose?: () => boolean;
+      }
+    ).hasNonAbortedShellOrTurnWorkForClose = vi.fn().mockReturnValue(true);
+    lastSessionMock?.collectActiveWorkHolds.mockReturnValue([
+      { category: 'shell', id: 'background-shells' },
+    ]);
+
+    await expect(
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: 'sub-session-shell-notify-pending',
+        onlyIfUnheld: true,
+        abortTransientWork: true,
+      }),
+    ).resolves.toEqual({
+      sessionId: 'sub-session-shell-notify-pending',
+      closed: false,
+      holds: [{ category: 'shell', id: 'background-shells' }],
     });
     expect(abortShells).not.toHaveBeenCalled();
 
