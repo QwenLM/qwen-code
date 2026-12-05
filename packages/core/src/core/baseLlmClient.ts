@@ -21,9 +21,16 @@ import type {
   ContentGeneratorConfig,
   PromptCacheSharingParameters,
 } from './contentGenerator.js';
-import { AuthType, createContentGenerator } from './contentGenerator.js';
+import {
+  AuthType,
+  createContentGenerator,
+  type ContentGeneratorConfigSources,
+} from './contentGenerator.js';
 import type { ResolvedModelConfig } from '../models/types.js';
-import { buildAgentContentGeneratorConfig } from '../models/content-generator-config.js';
+import {
+  buildAgentContentGeneratorConfig,
+  resolveAgentModalitiesSource,
+} from '../models/content-generator-config.js';
 import { QWEN_OAUTH_TOKEN_PLACEHOLDER } from '../qwen/oauth-config.js';
 import {
   buildModelIdContext,
@@ -334,6 +341,11 @@ export interface ResolvedGeneratorForModel {
    * On fallback to the session generator, callers read the session config.
    */
   contextWindowSize?: number;
+  /**
+   * Where this generator's own config values came from. Absent on the fallback
+   * route, whose generator *is* the session's and therefore shares its sources.
+   */
+  configSources?: ContentGeneratorConfigSources;
 }
 
 /**
@@ -901,7 +913,7 @@ export class BaseLlmClient {
       }
     }
 
-    const { contentGenerator, contentGeneratorConfig } =
+    const { contentGenerator, contentGeneratorConfig, configSources } =
       await this.createRuntimeViewForModel(
         requested.model,
         selector,
@@ -933,6 +945,7 @@ export class BaseLlmClient {
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
           knownTokenLimit(targetModel, 'input')),
+      ...(configSources ? { configSources } : {}),
     };
   }
 
@@ -1093,6 +1106,19 @@ export class BaseLlmClient {
             ? await createContentGenerator(targetConfig, this.config, true)
             : await createContentGenerator(targetConfig, this.config),
           contentGeneratorConfig: targetConfig,
+          // A frame around this view must not read the session's sources: they
+          // describe the primary model, and this generator serves another one.
+          configSources: {
+            modalities: resolveAgentModalitiesSource(
+              this.config,
+              {
+                authType: resolvedModel.authType,
+                baseUrl: resolvedModel.baseUrl,
+              },
+              targetConfig.model,
+              resolvedModel,
+            ),
+          },
         };
       })
       .catch((err: unknown) => {
