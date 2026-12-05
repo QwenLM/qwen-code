@@ -169,6 +169,15 @@ class ExternalPackageMcpGrantsTest {
     }
 
     @Test
+    void flattenedAndDottedServerSpellingsDenyConsistently() {
+        Set<String> qualified = Set.of("mcp__suite:files__read", "mcp__suite:files__list");
+        grants.add(grant("list"));
+        expectRefused(qualified, Set.of("mcp__suite_files__*"));
+        expectRefused(qualified, Set.of("mcp__suite.files__*"));
+        expectRefused(qualified, Set.of("mcp__suite_files__read"));
+    }
+
+    @Test
     void denyAllMcpSpellingsRefuseEveryGrant() {
         expectRefused(OPERATIONS, Set.of("mcp__*__*"));
         expectRefused(OPERATIONS, Set.of("mcp__*"));

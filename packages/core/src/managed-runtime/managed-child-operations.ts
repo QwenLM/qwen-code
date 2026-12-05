@@ -151,6 +151,14 @@ export interface PublicChildMcpGrant {
   readonly catalogRef: ManagedSessionDurableRef;
 }
 
+// The canonical MCP matcher treats `.`, `:` and `_` as one spelling inside a
+// server or tool segment; a deny rule written in the flattened form must cover
+// a grant minted under the raw selector and vice versa. `*` stays literal so
+// deny-all (`mcp__*`, `mcp__*__*`) and trailing-`*` prefixes keep their meaning.
+function normalizeMcpSelectorSpelling(spelling: string): string {
+  return spelling.replace(/[^A-Za-z0-9_*-]/g, '_');
+}
+
 export function admitsPublicChildMcpTool(
   serverName: string,
   operationName: string,
@@ -162,15 +170,21 @@ export function admitsPublicChildMcpTool(
     ? [`mcp__${extensionId}:${serverName}`, `mcp__${serverName}`]
     : [`mcp__${serverName}`];
   const names = servers.map((server) => `${server}__${operationName}`);
-  const isDenied = (server: string, name: string): boolean =>
-    !!disallowed?.some(
-      (rule) =>
-        rule === name ||
-        rule === server ||
-        rule === 'mcp__*' ||
-        rule === 'mcp__*__*' ||
-        (rule.endsWith('*') && name.startsWith(rule.slice(0, -1))),
-    );
+  const isDenied = (server: string, name: string): boolean => {
+    const normalizedName = normalizeMcpSelectorSpelling(name);
+    const normalizedServer = normalizeMcpSelectorSpelling(server);
+    return !!disallowed?.some((rule) => {
+      const normalizedRule = normalizeMcpSelectorSpelling(rule);
+      return (
+        normalizedRule === normalizedName ||
+        normalizedRule === normalizedServer ||
+        normalizedRule === 'mcp__*' ||
+        normalizedRule === 'mcp__*__*' ||
+        (normalizedRule.endsWith('*') &&
+          normalizedName.startsWith(normalizedRule.slice(0, -1)))
+      );
+    });
+  };
   return (
     names.some((name) => tools?.includes(name)) &&
     !servers.some((server, index) => isDenied(server, names[index]!))

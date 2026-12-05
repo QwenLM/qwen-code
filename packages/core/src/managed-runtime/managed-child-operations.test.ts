@@ -1038,6 +1038,27 @@ describe('managed workflow child operations (#13803)', () => {
       ).toBe(false);
     });
 
+    it('treats flattened and dotted server spellings as one deny form', () => {
+      expect(
+        admitsPublicChildMcpTool(
+          'files',
+          'read',
+          ['mcp__suite:files__read'],
+          ['mcp__suite_files__*'],
+          'suite',
+        ),
+      ).toBe(false);
+      expect(
+        admitsPublicChildMcpTool(
+          'files',
+          'read',
+          ['mcp__suite:files__read'],
+          ['mcp__suite.files__*'],
+          'suite',
+        ),
+      ).toBe(false);
+    });
+
     it('denies every MCP tool for the mcp__* and mcp__*__* spellings', () => {
       expect(
         admitsPublicChildMcpTool(

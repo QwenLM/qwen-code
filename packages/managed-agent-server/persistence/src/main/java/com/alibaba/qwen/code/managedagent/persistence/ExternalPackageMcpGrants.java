@@ -107,16 +107,26 @@ final class ExternalPackageMcpGrants {
     }
 
     private static boolean isDenied(Set<String> denied, String server, String operation) {
-        String prefix = "mcp__" + server;
-        String selector = prefix + "__" + operation;
+        String selector = normalizeMcpSpelling("mcp__" + server + "__" + operation);
+        String prefix = normalizeMcpSpelling("mcp__" + server);
         for (String rule : denied) {
-            if (rule.equals(selector) || rule.equals(prefix)
-                    || rule.equals("mcp__*") || rule.equals("mcp__*__*")
-                    || (rule.endsWith("*") && selector.startsWith(rule.substring(0, rule.length() - 1)))) {
+            String normalized = normalizeMcpSpelling(rule);
+            if (normalized.equals(selector) || normalized.equals(prefix)
+                    || normalized.equals("mcp__*") || normalized.equals("mcp__*__*")
+                    || (normalized.endsWith("*") && selector.startsWith(normalized.substring(0, normalized.length() - 1)))) {
                 return true;
             }
         }
         return false;
+    }
+
+    // The canonical MCP matcher treats `.`, `:` and `_` as one spelling inside a
+    // server or tool segment; a deny rule written in the flattened form must
+    // cover a grant minted under the raw selector and vice versa. `*` stays
+    // literal so deny-all (`mcp__*`, `mcp__*__*`) and trailing-`*` prefixes
+    // keep their meaning.
+    private static String normalizeMcpSpelling(String spelling) {
+        return spelling.replaceAll("[^A-Za-z0-9_*-]", "_");
     }
 
     private static ManagedAgentException invalid() {
