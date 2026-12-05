@@ -9,10 +9,6 @@ import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { isInteractiveInvocation } from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
-import {
-  isLoopProtectionMode,
-  type LoopProtectionMode,
-} from '@qwen-code/qwen-code-core/services/loop-protection.js';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import {
   type ModelProposedGoalsMode,
@@ -77,7 +73,7 @@ import {
 import { resolveAcpChannelFallback } from './acp-channel-fallback.js';
 import { normalizeDisabledToolList } from './normalizeDisabledTools.js';
 import type { LoadedSettings, Settings } from './settings.js';
-import { loadSettings, SettingScope } from './settings.js';
+import { loadSettings, resolveToolMode, SettingScope } from './settings.js';
 import { getSettingsSchema } from './settingsSchema.js';
 import { resolveHookSettingsForConfig } from './hook-settings.js';
 import { createBundledMem0Server } from './mem0-settings.js';
@@ -1660,25 +1656,6 @@ function warnAboutOutputStyle(warning: string): void {
   console.error(`WARNING: ${warning}`);
 }
 
-// Reported once per value for the same reason as the output-style warnings.
-const loopProtectionWarningsShown = new Set<string>();
-
-/**
- * Resolves `model.loopProtection`. An invalid value (a typo or the wrong
- * case) falls back to the default with a warning, so a user who asked for
- * `stop` learns that the turn will not stop.
- */
-function resolveLoopProtection(value: unknown): LoopProtectionMode | undefined {
-  if (value === undefined || isLoopProtectionMode(value)) return value;
-  const warning = `Invalid model.loopProtection value ${JSON.stringify(value)}: expected "warn", "stop" or "off"; using the default "warn".`;
-  if (loopProtectionWarningsShown.has(warning)) return undefined;
-  loopProtectionWarningsShown.add(warning);
-  debugLogger.warn(warning);
-  // eslint-disable-next-line no-console
-  console.error(`WARNING: ${warning}`);
-  return undefined;
-}
-
 export async function loadCliConfig(
   settings: Settings,
   argv: CliArgs,
@@ -1742,6 +1719,9 @@ export async function loadCliConfig(
    */
   hostPolicy?: {
     modelConfiguration?: ContentGeneratorConfig & { authType: AuthType };
+    modelPreferences?: ConfigParameters['modelPreferences'];
+    workspaceModelPreferences?: boolean;
+    readGeneratedUiStartupSetting?: (workspaceTrusted: boolean) => unknown;
     toolInvocationGuard?: ToolInvocationGuard;
     workflowAncestorTrustProvider?: ConfigParameters['workflowAncestorTrustProvider'];
     shellExecutionSandbox?: ConfigParameters['shellExecutionSandbox'];
@@ -1779,6 +1759,8 @@ export async function loadCliConfig(
    * approval stays accurate for them.
    */
   projectHooksApprovalProvider?: () => ProjectHooksApproval | undefined,
+  /** The path already loaded by the caller, before startup may change cwd. */
+  userSettingsPath?: string,
 ): Promise<Config> {
   const modelConfiguration = hostPolicy?.modelConfiguration;
   if (modelConfiguration) {
@@ -1803,6 +1785,10 @@ export async function loadCliConfig(
     process.env['QWEN_DEBUG_LOG_FILE'] = '1';
   }
   const bareMode = isBareMode(argv.bare);
+  const modelPreferences =
+    !bareMode && !sshWorkspace && !modelConfiguration
+      ? hostPolicy?.modelPreferences
+      : undefined;
   const executionSandboxSettings = agentHostReadOnly
     ? undefined
     : validateExecutionSandboxSelection(settings, argv);
@@ -2343,6 +2329,9 @@ export async function loadCliConfig(
           },
           settings,
           selectedAuthType,
+          deferReasoningEffort:
+            modelPreferences !== undefined &&
+            !hostPolicy?.workspaceModelPreferences,
           env: process.env as Record<string, string | undefined>,
         });
 
@@ -2386,7 +2375,11 @@ export async function loadCliConfig(
   let deferProjectionUntilWriterLease = false;
 
   if (argv.continue || argv.resume) {
-    const sessionService = new SessionService(cwd);
+    const worktreeRoot = settings.worktree?.root;
+    const sessionService =
+      worktreeRoot !== undefined
+        ? new SessionService(cwd, { worktreeRoot })
+        : new SessionService(cwd);
     if (argv.continue) {
       sessionData = await sessionService.loadLastSession({
         excludeSourceTypes: [
@@ -2486,7 +2479,11 @@ export async function loadCliConfig(
     // Daemon-generated fresh UUIDs and Hosted-store IDs with local recording
     // disabled (`sessionIdGenerated`) skip this local occupancy check.
     if (!argv.sessionIdGenerated) {
-      const sessionService = new SessionService(cwd);
+      const worktreeRoot = settings.worktree?.root;
+      const sessionService =
+        worktreeRoot !== undefined
+          ? new SessionService(cwd, { worktreeRoot })
+          : new SessionService(cwd);
       let occupied: boolean;
       try {
         occupied =
@@ -2657,8 +2654,27 @@ export async function loadCliConfig(
     !(argv.inputFile ?? settings.dualOutput?.inputFile) &&
     inputFormat !== InputFormat.STREAM_JSON;
 
+  const supportsBundledGeneratedUi =
+    !bareMode &&
+    !safeMode &&
+    !sshWorkspace &&
+    !agentHostReadOnly &&
+    !provisionalWorkspace &&
+    !sandboxEnabled &&
+    !sandboxConfig &&
+    hostPolicy?.executionEngine !== 'managed';
+  const readGeneratedUiStartupSetting =
+    hostPolicy?.readGeneratedUiStartupSetting;
   const configParams: ConfigParameters = {
     sessionId,
+    userSettingsPath,
+    modelPreferences,
+    workspaceModelPreferences:
+      modelPreferences !== undefined && hostPolicy?.workspaceModelPreferences,
+    modelPreferenceDefaultEffort:
+      modelPreferences === undefined
+        ? undefined
+        : settings.model?.reasoningEffort,
     sessionData,
     sessionRestoreProjection,
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
@@ -2741,8 +2757,7 @@ export async function loadCliConfig(
     disabledTools: disabledTools.length > 0 ? disabledTools : undefined,
     visibleTools: visibleTools.length > 0 ? visibleTools : undefined,
     eagerTools,
-    codeModeOnly:
-      !bareMode && !safeMode && settings.tools?.codeModeOnly === true,
+    toolMode: resolveToolMode(settings.tools),
     freeform: settings.tools?.freeform === true,
     toolSearchThreshold:
       bareMode || safeMode ? 0 : settings.tools?.toolSearch?.threshold,
@@ -2757,17 +2772,23 @@ export async function loadCliConfig(
     toolInvocationGuard: hostPolicy?.toolInvocationGuard,
     shellExecutionSandbox,
     // Permission rule persistence callback (writes to settings files).
-    onPersistPermissionRule: async (scope, ruleType, rule) => {
-      const currentSettings = loadSettings(cwd);
+    onPersistPermissionRule: async (scope, ruleType, rule, workspaceDir) => {
+      const currentSettings = loadSettings(workspaceDir, {
+        skipLoadEnvironment: true,
+        skipWorkspaceSettings: scope === 'user',
+      });
       const settingScope =
         scope === 'project' ? SettingScope.Workspace : SettingScope.User;
-      const key = `permissions.${ruleType}`;
-      const currentRules: string[] =
-        currentSettings.forScope(settingScope).settings.permissions?.[
-          ruleType
-        ] ?? [];
-      if (!currentRules.includes(rule)) {
-        currentSettings.setValue(settingScope, key, [...currentRules, rule]);
+      const file = currentSettings.forScope(settingScope);
+      const rawRules = file.originalSettings.permissions?.[ruleType] ?? [];
+      if (
+        !rawRules.includes(rule) &&
+        !file.settings.permissions?.[ruleType]?.includes(rule)
+      ) {
+        currentSettings.setValue(settingScope, `permissions.${ruleType}`, [
+          ...rawRules,
+          rule,
+        ]);
       }
     },
     toolDiscoveryCommand:
@@ -2779,17 +2800,17 @@ export async function loadCliConfig(
     mcpToolIdleTimeoutMs: settings.mcp?.toolIdleTimeoutMs,
     mcpServers,
     topTierMcpServers,
-    bundledGeneratedUi: prepareBundledGeneratedUi(
-      settings.experimental?.generatedUi,
-      !bareMode &&
-        !safeMode &&
-        !sshWorkspace &&
-        !agentHostReadOnly &&
-        !provisionalWorkspace &&
-        !sandboxEnabled &&
-        !sandboxConfig &&
-        hostPolicy?.executionEngine !== 'managed',
-    ),
+    bundledGeneratedUi:
+      supportsBundledGeneratedUi && readGeneratedUiStartupSetting
+        ? (workspaceTrusted) =>
+            prepareBundledGeneratedUi(
+              readGeneratedUiStartupSetting(workspaceTrusted),
+              true,
+            )
+        : prepareBundledGeneratedUi(
+            settings.experimental?.generatedUi,
+            supportsBundledGeneratedUi,
+          ),
     pendingMcpServers,
     projectHooksPendingApproval,
     projectHooksRejected: projectHooksState === 'rejected',
@@ -2987,8 +3008,6 @@ export async function loadCliConfig(
     preventSystemSleep: settings.general?.preventSystemSleep ?? true,
     skipNextSpeakerCheck: settings.model?.skipNextSpeakerCheck,
     skipWorkflowUsageWarning: settings.model?.skipWorkflowUsageWarning ?? false,
-    skipLoopDetection: settings.model?.skipLoopDetection ?? true,
-    loopProtection: resolveLoopProtection(settings.model?.loopProtection),
     maxToolCallsPerTurn: settings.model?.maxToolCallsPerTurn,
     skipStartupContext: settings.model?.skipStartupContext ?? false,
     truncateToolOutputThreshold: settings.tools?.truncateToolOutputThreshold,
@@ -3103,6 +3122,7 @@ export async function loadCliConfig(
       : undefined,
     worktree: settings.worktree
       ? {
+          root: settings.worktree.root,
           symlinkDirectories: settings.worktree.symlinkDirectories,
         }
       : undefined,
@@ -3136,7 +3156,7 @@ export async function loadCliConfig(
         customIgnoreFiles: configParams.fileFiltering?.customIgnoreFiles,
       },
     );
-    configParams.codeModeOnly = false;
+    configParams.toolMode = 'direct';
     configParams.disableAllHooks = true;
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];

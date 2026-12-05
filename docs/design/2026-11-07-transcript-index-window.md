@@ -2,18 +2,17 @@
 
 [English](2026-11-07-transcript-index-window.md) | [简体中文](2026-11-07-transcript-index-window.zh-CN.md)
 
-- Status: proposed (needs maintainer approval of the contract change)
+- Status: in review ([maintainer guidance](https://github.com/QwenLM/qwen-code/issues/13113#issuecomment-7431036806))
 - Date: 2026-11-07
 - Issue: #13113
 - Scope: `packages/core/src/services/session-transcript-reader.ts`, the
-  `HistoryGap` and `TranscriptReplayGapInput` types, the CLI history-gap notice
+  its index scanner, the gap types, the CLI history-gap notice
   and its translations
 
 ## Problem statement
 
 `SessionTranscriptReader` refuses any transcript larger than
-`SESSION_TRANSCRIPT_MAX_INDEX_BYTES` (256 MiB). The check is the first
-statement of `buildIndex`, so `readPage`, `readTurnIndexPage` and
+`SESSION_TRANSCRIPT_MAX_INDEX_BYTES` (1 GiB). The check in `buildIndex` means that `readPage`, `readTurnIndexPage` and
 `readRestoreProjection` all fail with `SessionTranscriptTooLargeError`, and the
 daemon answers `413 transcript_too_large`. A session that crosses the cap can no
 longer be opened in Web Shell or restored by the daemon.
@@ -22,14 +21,14 @@ Long-lived sessions reach the cap through ordinary growth. A reported
 scheduled-task controller wrote about 14 MB a day for 20 days and reached
 280 MB; most of it was tool results, compression records, telemetry and
 assistant messages. Such a session never needs its first days to keep running,
-but today it becomes permanently unavailable, and the only recovery is editing
-the JSONL by hand.
+and raising the original 256 MiB cap to 1 GiB resolved that transcript. The
+same failure remains for larger files.
 
 ## Current state
 
 - [Selective session restore](2026-08-08-selective-session-restore.md) made the
-  cap an intentional limit: a cold daemon restore over 256 MiB fails with 413
-  and never falls back to the full-materialization loader.
+  cap an intentional limit. The current cap is 1 GiB after #18111, and #18480
+  adds bounded scans, heap safeguards, cancellation and incremental indexing.
 - The index already models a missing parent as a `HistoryGap`. `readPage` and
   restore replay pages return gaps, and the terminal `/resume` and ACP replay
   render a divider for them. The divider text says the history was lost to a
@@ -41,7 +40,7 @@ the JSONL by hand.
 
 ## Goals
 
-- Serve an over-cap transcript from its last `SESSION_TRANSCRIPT_MAX_INDEX_BYTES`
+- Serve an over-cap transcript from its last 256 MiB
   instead of refusing it, bounding both the window and additional prefix state.
 - Report where the indexed history starts, distinguishable from lost history.
 - Restore the session-level state a resumed session needs even when it was
@@ -60,18 +59,16 @@ the JSONL by hand.
 
 ### A. Windowed index
 
-When the snapshot is larger than the cap, `buildIndex` starts at the first line
-that begins within the last `SESSION_TRANSCRIPT_MAX_INDEX_BYTES`
-(`findWindowStart`). It indexes those lines exactly as it indexes a whole file
-today, with absolute byte offsets, so page reads, cursors and the index cache
-work unchanged. The window never exceeds the cap. Additional prefix state has
-its own budget of the same size, so indexing stays bounded independently of the
-whole transcript's size.
+When the snapshot is larger than 1 GiB, `buildIndex` starts at the first line
+that begins within the last 256 MiB (`findWindowStart`). It indexes those lines
+with absolute byte offsets and uses the existing per-line, index and heap
+limits. Frozen cursors and turn snapshots keep their original byte boundary.
+Incremental indexing is available up to the snapshot cap. After the cap, an
+append can shift the window, so the reader builds that snapshot's window afresh.
 
-The index still refuses with `SessionTranscriptTooLargeError` when no line
-starts within the window, when the window holds no conversation record, when a
-line before the window is longer than the cap, a reassembled logical record or
-the retained prefix exceeds its budget, or when the log is Managed.
+The index still returns `SessionTranscriptTooLargeError` if the window has no
+conversation, a physical line exceeds the streaming limit, a reassembled
+record or the retained prefix exceeds its budget, or the log is Managed.
 
 ### B. Prefix scan
 
@@ -105,17 +102,12 @@ exists before the window, preserving the distinction between a window gap and
 lost history.
 
 The fragments of one logical record, including those inside the window, must
-fit within the cap together. Prefix segment references and retained prefix
-records also share an additional source-byte budget equal to the cap. Replaced
-settings release their retained bytes. These checks happen before retaining
-each fragment; exceeding either budget refuses the transcript with
-`SessionTranscriptTooLargeError` instead of silently shortening a record or
-materializing an unbounded prefix. Source bytes are counted conservatively when
-a line is both retained state and a referenced fragment.
-
-A prefix line is never read past the cap: the scan stops as soon as a line
-exceeds it and the index refuses, so no line larger than the cap is parsed, as
-before this change.
+fit within the window budget together. Prefix segment references and retained
+prefix records share a source-byte budget capped by the window size and the
+remaining index estimate budget. Replaced settings release their retained
+bytes. The scan checks this budget before retaining each fragment and counts
+a source line conservatively when it is both a setting and a referenced
+fragment. The same bounded, cancellable line scanner reads both ranges.
 
 ### C. Gap reason
 
@@ -127,7 +119,6 @@ window cut and carries the reason; otherwise it stays a storage gap.
 ### D. Readers
 
 - `readPage` and restore replay pages already return gaps.
-- `readTurnIndexPage` returns `gaps` when there are any.
 - `readRestoreProjection` falls back to the prefix for each setting the window
   does not record again. Prefix records are read before the window's, so a
   setting the window changes is still dispatched last and wins.
@@ -138,8 +129,8 @@ window cut and carries the reason; otherwise it stays a storage gap.
 
 `formatHistoryGapNotice` returns a separate message for a window cut: the
 earlier conversation was not loaded because the session is too large to restore
-in full. The English, Simplified Chinese, Traditional Chinese and Catalan
-catalogs, which translate the existing notice, translate the new one too.
+in full. The English, Simplified Chinese, Traditional Chinese, Catalan and Russian
+catalogs include this notice.
 
 ## Key design decisions
 
@@ -157,23 +148,16 @@ catalogs, which translate the existing notice, translate the new one too.
   those the last record in file order is the active one. The last assistant
   model and the attribution snapshot are not re-appended and can come from a
   branch abandoned before the window.
-- **Fork is unchanged.** `SessionService.forkSession` does not use the index: it
-  reads the whole source file and copies its active branch, so it keeps working
-  for over-cap sessions. An earlier sketch proposed refusing fork from a
-  windowed session; reading the fork path showed that is unnecessary.
+- **Fork.** `SessionService.forkSession` reads the full source file using its
+  own path. The window applies to paged reads and restore.
 - **Rewind.** Turns before the window are not in the restored turn list or file
   history, so they cannot be selected as rewind targets.
 
 ## Contract changes
 
-- A cold daemon restore over 256 MiB no longer fails with
-  `413 transcript_too_large`. It restores the recent window and reports a
-  `transcript_window` gap. This revises the corresponding goal of
-  [selective session restore](2026-08-08-selective-session-restore.md), which
-  required maintainer approval when it was introduced, and needs the same here.
-- `HistoryGap.reason`, `TranscriptReplayGapInput.reason` and
-  `SessionTranscriptTurnIndexPage.gaps` are optional additions. Clients that
-  ignore them see the same shapes as before.
+- A cold daemon restore over 1 GiB can restore the recent window and identify
+  a cut in its active chain with a `transcript_window` gap.
+- `HistoryGap.reason` and `TranscriptReplayGapInput.reason` are optional fields.
 - `transcript_too_large` still exists for the refusal cases listed in A.
 
 ## Constraints and risks
@@ -185,7 +169,7 @@ catalogs, which translate the existing notice, translate the new one too.
   restored, and the window gap marks the session as partial.
 - The model history starts at the window, or at the last compression inside it.
 - Memory while scanning the prefix is bounded by the single-line cap and the
-  separate retained-prefix budget. An individual logical record larger than
+  available retained-prefix budget. An individual logical record larger than
   the cap remains unsupported even if each of its physical lines is smaller.
 
 ## Validation plan
@@ -199,9 +183,10 @@ catalogs, which translate the existing notice, translate the new one too.
 - Mutation checks that turn those tests red: window start off by one byte, the
   reason never or always set, no prefix fallback, prefix records read after the
   window, and the first record not taken from the prefix.
-- On Ubuntu 24.04 with Node 22: the reader APIs on a 280 MiB transcript, and a
-  daemon `POST /session/:id/load` before and after the change, including the
-  turn index and the transcript page at the window start.
+- With Node 22, test a valid legacy transcript larger than 1 GiB through the
+  reader and daemon, including the turn index and recent transcript page.
+  Use a smaller transcript as a control and verify that appending to an
+  over-cap file preserves frozen turn snapshots.
 
 ## Acceptance criteria
 
@@ -212,11 +197,3 @@ catalogs, which translate the existing notice, translate the new one too.
 - A gap whose parent is missing from the whole file is still reported as a
   storage gap.
 - Transcripts under the cap behave as before.
-
-## Open questions
-
-- Should windowing replace the 413 by default, or sit behind a setting?
-- The operator who reported the 280 MB session asked for a configurable cap as
-  a stopgap. Is it still wanted once the window exists?
-- Retention of telemetry records in long-lived transcripts is left for a
-  separate decision.

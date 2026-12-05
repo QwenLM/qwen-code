@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
@@ -40,16 +41,14 @@ final class AgentActionParking {
         Number sealRevision = (Number) head.get("wake_seal_revision");
         Number parkedUntil = (Number) head.get("wake_seal_parked_until");
         Number approvalRevision = (Number) head.get("wake_seal_parked_approval_revision");
-        if (!owner.equals(turn.dispatchOwner())
-                || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < now
-                || !"RUNNING".equals(turn.status())
+        if (!"RUNNING".equals(turn.status())
                 || !"SEALED".equals(head.get("state"))
                 || !"released".equals(head.get("activation_phase"))
                 || journalRevision == null || sealRevision == null
                 || journalRevision.longValue() != sealRevision.longValue()
                 || parkedUntil == null
-                || !turn.promptId().equals(head.get("wake_seal_parked_prompt_id"))) {
+                || !turn.promptId().equals(head.get("wake_seal_parked_prompt_id"))
+                || !storeRows.holdsTurnLease(turn, owner)) {
             return false;
         }
         if (approvalRevision != null) {
@@ -76,10 +75,10 @@ final class AgentActionParking {
                         + " dispatch_owner = NULL, dispatch_lease_until = NULL,"
                         + " gmt_modified = ?, version = version + 1"
                         + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?"
-                        + " AND dispatch_owner = ? AND dispatch_lease_until >= ?"
+                        + " AND dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
                         + " AND status = 'RUNNING' AND prompt_id = ?",
                 AgentStateStore.HARNESS_ACTION_PARKED, parkedUntil.longValue(), now,
-                tenantId, sessionId, turnId, owner, now, turn.promptId()) == 1;
+                tenantId, sessionId, turnId, owner, turn.promptId()) == 1;
     }
 
     static void unparkActionTurns(JdbcTemplate jdbc, String tenantId,
@@ -90,18 +89,31 @@ final class AgentActionParking {
                 now, tenantId, sessionId, AgentStateStore.HARNESS_ACTION_PARKED);
     }
 
+    static void unparkForApprovalChange(JdbcTemplate jdbc, String tenantId,
+            String sessionId, long now) {
+        unparkActionTurns(jdbc, tenantId, sessionId, now);
+        // A wake-started Turn has no Turn row to unpark. Make its head due
+        // now so the wake-recovery scan can claim it on the next pass.
+        jdbc.update("UPDATE ma_session_head SET wake_retry_at = ?, gmt_modified = ?"
+                        + " WHERE tenant_id = ? AND harness_session_id = ?"
+                        + " AND head_kind = 'MANAGED_SESSION' AND wake_seal_parked_owner = 'wake'"
+                        + " AND (wake_retry_at IS NULL OR wake_retry_at > ?)",
+                now, now, tenantId, sessionId, now);
+    }
+
     /**
      * Whether the head carries an intact Action park certificate and the
-     * parked Turn is the Session's only live work: the sole active Turn is
-     * the parked one, and no other prompt holds a requested Action. Only
-     * such a certificate may exempt an approval change from the busy gates.
+     * parked Turn is the Session's only live work: no other prompt holds a
+     * requested Action, and the sole active Turn row is the parked one, or,
+     * for a wake-started Turn, which has no row, there is none. Only such a
+     * certificate may exempt an approval change from the busy gates.
      */
     static boolean certificateMatches(JdbcTemplate jdbc, String tenantId,
             String sessionId) {
         List<Map<String, Object>> heads = jdbc.queryForList(
                 "SELECT state, activation_phase, journal_revision, wake_seal_revision,"
                         + " wake_seal_parked_prompt_id, wake_seal_parked_until,"
-                        + " wake_seal_parked_approval_revision FROM ma_session_head"
+                        + " wake_seal_parked_approval_revision, wake_seal_parked_owner FROM ma_session_head"
                         + " WHERE tenant_id = ? AND harness_session_id = ?"
                         + " AND head_kind = 'MANAGED_SESSION'",
                 tenantId, sessionId);
@@ -134,18 +146,23 @@ final class AgentActionParking {
                 "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                         + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')",
                 Integer.class, tenantId, sessionId);
+        Integer foreignRequested = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
+                        + " AND record_kind = 'ACTION' AND state = 'requested' AND prompt_id <> ?",
+                Integer.class, tenantId, sessionId, parkedPromptId);
+        if (foreignRequested == null || foreignRequested != 0) {
+            return false;
+        }
+        if ("wake".equals(head.get("wake_seal_parked_owner"))) {
+            return activeTurns != null && activeTurns == 0;
+        }
         Integer parkedTurns = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                         + " AND status = 'RUNNING' AND error_code = ? AND prompt_id = ?"
                         + " AND dispatch_owner IS NULL",
                 Integer.class, tenantId, sessionId,
                 AgentStateStore.HARNESS_ACTION_PARKED, parkedPromptId);
-        Integer foreignRequested = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
-                        + " AND record_kind = 'ACTION' AND state = 'requested' AND prompt_id <> ?",
-                Integer.class, tenantId, sessionId, parkedPromptId);
         return activeTurns != null && activeTurns == 1
-                && parkedTurns != null && parkedTurns == 1
-                && foreignRequested != null && foreignRequested == 0;
+                && parkedTurns != null && parkedTurns == 1;
     }
 }
