@@ -123,7 +123,9 @@ test('pins the prompt of the turn being read when the rail is hidden @smoke', as
   page,
   baseURL,
 }) => {
-  await page.setViewportSize({ width: 1100, height: 900 });
+  // 900px is narrow enough for the rail to hide; at 1100px its gutters are
+  // still 56px+ and the rail stays visible.
+  await page.setViewportSize({ width: 900, height: 900 });
   await openSession(page, baseURL);
   await expect(page.locator('[data-global-turn-navigation]')).toBeHidden();
 
@@ -132,6 +134,17 @@ test('pins the prompt of the turn being read when the rail is hidden @smoke', as
   // line, so the label is the user message text, not the turn index label.
   await expect(pinned(page)).toHaveText('QUESTION 5');
   await expect(pinned(page)).toHaveAttribute('data-pinned-turn-prompt', '5');
+
+  // The overlay is as wide as the transcript column it labels.
+  const wrapBox = (await pinned(page).locator('..').boundingBox())!;
+  const rowBox = (await list(page)
+    .locator('[data-web-shell-message-row]')
+    .first()
+    .boundingBox())!;
+  expect(Math.abs(wrapBox.width - rowBox.width)).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(wrapBox.x + wrapBox.width - (rowBox.x + rowBox.width)),
+  ).toBeLessThanOrEqual(2);
 
   // The overlay sits at the viewport edge and stays there during a scroll.
   const box = (await pinned(page).boundingBox())!;

@@ -9,6 +9,8 @@ const observed = vi.hoisted(() => ({
   navigation: undefined as unknown,
   railVisible: false,
   railFollow: undefined as { current: number } | undefined,
+  loading: undefined as boolean | undefined,
+  observers: [] as unknown[],
   rows: [] as Array<{
     id: string;
     key?: string;
@@ -46,7 +48,7 @@ vi.mock('../hooks/useTranscriptViewport', () => ({
     navigation: observed.navigation,
     messages,
     historical: false,
-    loading: false,
+    loading: observed.loading ?? false,
     viewKey: 'live',
     toolSources: new Map(),
     pin: vi.fn(),
@@ -68,7 +70,7 @@ vi.mock('./MessageList', () => ({
       <div data-web-shell-message-list data-top="0" data-bottom="300">
         {observed.rows.map((row) => (
           <div
-            key={row.id}
+            key={row.key ?? `msg:${row.id}`}
             data-source-block-ids={row.id}
             data-message-row-key={row.key ?? `msg:${row.id}`}
             data-top={row.top}
@@ -81,6 +83,7 @@ vi.mock('./MessageList', () => ({
 }));
 
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
+import styles from './TranscriptViewport.module.css';
 import { TranscriptViewport } from './TranscriptViewport';
 
 const message = (id: string): Message =>
@@ -130,16 +133,47 @@ function navigation(overrides: Record<string, unknown> = {}) {
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
+let settleFrames: () => void;
 
 beforeEach(() => {
   observed.navigation = navigation();
   observed.railVisible = false;
   observed.railFollow = undefined;
+  observed.loading = undefined;
+  observed.observers = [];
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // Frames run on the next settle, after the handle was stored by the
+  // caller. A synchronous stub would run the callback inside
+  // requestAnimationFrame, before `followFrame.current = ...` stored the
+  // handle, so the callback cleared it and the assignment re-locked the
+  // guard against every later scheduleFollow.
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 1;
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    callback(0);
-    return 1;
+    const id = nextFrame++;
+    frames.set(id, callback);
+    return id;
   });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => void frames.delete(id));
+  settleFrames = () =>
+    act(() => {
+      for (let round = 0; frames.size > 0 && round < 20; round += 1) {
+        const pending = [...frames.entries()];
+        frames.clear();
+        pending.forEach(([, callback]) => callback(round));
+      }
+    });
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor() {
+        observed.observers.push(this);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     function (this: HTMLElement) {
       return {
@@ -172,6 +206,7 @@ function renderViewport(props: Partial<MessageListProps> = {}, pinned = true) {
       />,
     ),
   );
+  settleFrames();
 }
 const pinnedText = () =>
   container!.querySelector('[data-pinned-turn-prompt]')?.textContent ??
@@ -185,6 +220,11 @@ describe('TranscriptViewport pinned prompt', () => {
     ];
     renderViewport();
     expect(pinnedText()).toBe('prompt-1 text');
+    expect(
+      container!
+        .querySelector('[data-pinned-turn-prompt]')!
+        .parentElement!.classList.contains(styles.pinnedPromptLowered),
+    ).toBe(false);
     expect(
       container!.querySelector('[data-pinned-turn-prompt]')?.closest('header'),
     ).toBeNull();
@@ -211,7 +251,38 @@ describe('TranscriptViewport pinned prompt', () => {
     expect(pinnedText()).toBeUndefined();
   });
 
+  it('recomputes when the prompt row scrolls into view', () => {
+    observed.rows = [
+      { id: 'prompt-1', top: -50, bottom: -10 },
+      { id: 'output-1a', top: -10, bottom: 300 },
+    ];
+    renderViewport();
+    expect(pinnedText()).toBe('prompt-1 text');
+    observed.rows = [
+      { id: 'prompt-1', top: 10, bottom: 50 },
+      { id: 'output-1a', top: 50, bottom: 300 },
+    ];
+    act(() =>
+      root!.render(
+        <TranscriptViewport
+          messages={messages}
+          pendingApproval={null}
+          sessionViewportComponent={DaemonTranscriptViewport}
+          pinnedPrompt
+        />,
+      ),
+    );
+    act(() => {
+      container!
+        .querySelector('[data-web-shell-message-list]')!
+        .dispatchEvent(new Event('scroll'));
+    });
+    settleFrames();
+    expect(pinnedText()).toBeUndefined();
+  });
+
   it('does not take the collapse row of a turn for its prompt row', () => {
+    const error = vi.spyOn(console, 'error');
     observed.rows = [
       { id: 'prompt-1', top: -50, bottom: -10 },
       { id: 'prompt-1', key: 'tc:prompt-1', top: -10, bottom: 30 },
@@ -219,6 +290,72 @@ describe('TranscriptViewport pinned prompt', () => {
     ];
     renderViewport();
     expect(pinnedText()).toBe('prompt-1 text');
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('falls back to the turn label when the prompt row carries no text', () => {
+    const promptless = messages.map((message) =>
+      message.id === 'prompt-1' ? { ...message, content: '' } : message,
+    );
+    observed.rows = [
+      { id: 'prompt-0', top: -90, bottom: -60 },
+      { id: 'prompt-1', top: -50, bottom: -10 },
+      { id: 'output-1a', top: -10, bottom: 300 },
+    ];
+    renderViewport({ messages: promptless });
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('does not label the current turn from a user row of the previous turn', () => {
+    observed.rows = [
+      { id: 'prompt-0', top: -60, bottom: -30 },
+      { id: 'output-1a', top: 30, bottom: 300 },
+    ];
+    renderViewport();
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('labels a shell prompt from its command', () => {
+    const shell = messages.map((message) =>
+      message.id === 'prompt-1'
+        ? ({
+            id: 'prompt-1',
+            role: 'user_shell',
+            command: '!ls -la',
+            output: '',
+            timestamp: 1,
+            sourceBlockIds: ['prompt-1'],
+          } as Message)
+        : message,
+    );
+    observed.rows = [
+      { id: 'prompt-0', top: -90, bottom: -60 },
+      { id: 'prompt-1', top: -50, bottom: -10 },
+      { id: 'output-1a', top: -10, bottom: 300 },
+    ];
+    renderViewport({ messages: shell });
+    expect(pinnedText()).toBe('!ls -la');
+  });
+
+  it('reads the label anchor from a third of the viewport, not its top edge', () => {
+    // The mid-turn row starts inside the top third: the third-down line
+    // counts it (in view, so the pill hides), the top edge would not.
+    observed.rows = [
+      { id: 'prompt-1', top: -60, bottom: -30 },
+      { id: 'mid-1', top: 50, bottom: 90 },
+    ];
+    renderViewport();
+    expect(pinnedText()).toBeUndefined();
+  });
+
+  it('counts a user row that starts exactly on the reading line', () => {
+    observed.rows = [
+      { id: 'prompt-1', top: -60, bottom: -30 },
+      { id: 'mid-1', top: 100, bottom: 140 },
+    ];
+    renderViewport();
+    expect(pinnedText()).toBeUndefined();
   });
 
   it('labels the pill with the last user message above the reading line, not the turn prompt', () => {
@@ -304,6 +441,42 @@ describe('TranscriptViewport pinned prompt', () => {
     observed.rows = [{ id: 'output-0a', top: -10, bottom: 300 }];
     renderViewport();
     expect(pinnedText()).toBeUndefined();
+  });
+
+  it('sits below the loading banner instead of under it', () => {
+    observed.loading = true;
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport();
+    expect(container!.querySelector('[role="status"]')).not.toBeNull();
+    expect(pinnedText()).toBe('Second prompt');
+    expect(
+      container!
+        .querySelector('[data-pinned-turn-prompt]')!
+        .parentElement!.classList.contains(styles.pinnedPromptLowered),
+    ).toBe(true);
+  });
+
+  it('keeps the scroller resize observer across a streamed tail', () => {
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBe('Second prompt');
+    const observers = observed.observers.length;
+    const last = messages[messages.length - 1];
+    act(() =>
+      root!.render(
+        <TranscriptViewport
+          messages={[
+            ...messages.slice(0, -1),
+            { ...last, content: `${last.content} more` },
+          ]}
+          pendingApproval={null}
+          sessionViewportComponent={DaemonTranscriptViewport}
+          pinnedPrompt
+        />,
+      ),
+    );
+    expect(observed.observers.length).toBe(observers);
+    expect(pinnedText()).toBe('Second prompt');
   });
 
   it('renders nothing without turn navigation or in panes that do not opt in', () => {

@@ -21,6 +21,8 @@ import { GlobalTurnNavigation } from './GlobalTurnNavigation';
 import styles from './TranscriptViewport.module.css';
 import { useTranscriptViewport } from '../hooks/useTranscriptViewport';
 import { useOptionalDaemonHistoryNavigationStore } from '../daemon/session/DaemonSessionProvider';
+import { turnLabel } from '../daemon/session/turn-navigation-store';
+import type { Message } from '../adapters/types';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
 import { useI18n } from '../i18n';
 import { TurnCallsProvider, useOpenTurnCalls } from '../turnCallsContext';
@@ -29,6 +31,7 @@ import { ModRowsProvider } from './messages/ModAssistantMessage';
 import {
   followRangeFromRows,
   LiveTranscriptViewport,
+  readingLine,
   type TranscriptViewportProps,
   type TurnFollowRange,
 } from './TranscriptViewport';
@@ -38,6 +41,66 @@ interface ReadingAnchor {
   rowKey?: string;
   offset: number;
   callId?: string;
+}
+
+// The prompt text of a user row by the shapes the transcript adapter emits:
+// a plain prompt (attachment-only prompts keep an empty string) and a `!cmd`
+// shell prompt, whose text lives in `command`.
+const userText = (message: Message): string | undefined =>
+  message.role === 'user'
+    ? message.content
+    : message.role === 'user_shell'
+      ? message.command
+      : undefined;
+
+const sameSourceBlockIds = (previous: Message, next: Message): boolean => {
+  const before = previous.sourceBlockIds;
+  const after = next.sourceBlockIds;
+  if (before === after) return true;
+  if (!before || !after || before.length !== after.length) return false;
+  return before.every((id, index) => after[index] === id);
+};
+
+interface BlockMapCache<V> {
+  key: unknown;
+  source: Message[];
+  map: Map<string, V>;
+}
+
+// The streamed fast path hands a new array for the transcript on every chunk,
+// replacing only its tail message. Reusing the previous map when the shared
+// prefix is unchanged keeps the Map (and every consumer keyed on its
+// identity) stable across streamed renders, so follow scheduling and the
+// scroller's ResizeObserver are not rewired on every chunk.
+function useStableBlockMap<V>(
+  enabled: boolean,
+  key: unknown,
+  messages: Message[],
+  rebuild: (source: Message[]) => Map<string, V>,
+  tailRebuilds: (previous: Message, next: Message) => boolean,
+): Map<string, V> | undefined {
+  const cache = useRef<BlockMapCache<V> | undefined>(undefined);
+  return useMemo(() => {
+    if (!enabled) {
+      cache.current = undefined;
+      return undefined;
+    }
+    const previous = cache.current;
+    const tail = messages.length - 1;
+    const reusable =
+      previous !== undefined &&
+      previous.key === key &&
+      previous.source.length === messages.length &&
+      tail >= 0 &&
+      messages.every(
+        (message, index) =>
+          index === tail || previous.source[index] === message,
+      ) &&
+      !tailRebuilds(previous.source[tail], messages[tail]);
+    const map = reusable ? previous.map : rebuild(messages);
+    cache.current = reusable ? previous : { key, source: messages, map };
+    return map;
+  }, [enabled, key, messages, rebuild, tailRebuilds]);
 }
 
 export const DaemonTranscriptViewport = forwardRef<
@@ -204,30 +267,48 @@ const DaemonSessionTranscriptViewport = forwardRef<
   }, [globalNavigation, pinnedPrompt, turnNavigation, viewport.navigation]);
   // The prompt row of a long turn can leave the virtualizer's overscan, so the
   // mounted rows alone cannot say which turn they belong to.
-  const turnOrdinal = useMemo(() => {
-    if (!blockOrdinal) return undefined;
-    const map = new Map<string, number>();
-    let ordinal: number | undefined;
-    for (const message of messages) {
-      const ids = message.sourceBlockIds ?? [];
-      for (const id of ids) ordinal = blockOrdinal.get(id) ?? ordinal;
-      if (ordinal !== undefined) for (const id of ids) map.set(id, ordinal);
-    }
-    return map;
-  }, [blockOrdinal, messages]);
+  const rebuildTurnOrdinal = useCallback(
+    (source: Message[]) => {
+      const map = new Map<string, number>();
+      let ordinal: number | undefined;
+      for (const message of source) {
+        const ids = message.sourceBlockIds ?? [];
+        for (const id of ids) ordinal = blockOrdinal?.get(id) ?? ordinal;
+        if (ordinal !== undefined) for (const id of ids) map.set(id, ordinal);
+      }
+      return map;
+    },
+    [blockOrdinal],
+  );
+  const turnOrdinal = useStableBlockMap(
+    blockOrdinal !== undefined,
+    blockOrdinal,
+    messages,
+    rebuildTurnOrdinal,
+    (previous, next) => !sameSourceBlockIds(previous, next),
+  );
   // The pill's label source: each user message's text (mid-turn insertions
   // included) by its source block id. A turn's later user message supersedes
   // its opening prompt as the label.
-  const userTextByBlock = useMemo(() => {
-    if (!(pinnedPrompt && turnNavigation)) return undefined;
+  const rebuildUserText = useCallback((source: Message[]) => {
     const map = new Map<string, string>();
-    for (const message of messages) {
-      if (message.role === 'user' && message.content)
-        for (const id of message.sourceBlockIds ?? [])
-          map.set(id, message.content);
+    for (const message of source) {
+      const text = userText(message);
+      if (text !== undefined)
+        for (const id of message.sourceBlockIds ?? []) map.set(id, text);
     }
     return map;
-  }, [pinnedPrompt, turnNavigation, messages]);
+  }, []);
+  const userTextByBlock = useStableBlockMap(
+    Boolean(pinnedPrompt && turnNavigation),
+    pinnedPrompt,
+    messages,
+    rebuildUserText,
+    (previous, next) => {
+      const text = userText(next);
+      return text !== undefined && userText(previous) !== text;
+    },
+  );
   const [follow, setFollow] = useState<
     | (TurnFollowRange & {
         promptInView: boolean;
@@ -275,9 +356,11 @@ const DaemonSessionTranscriptViewport = forwardRef<
     });
     const range = followRangeFromRows(measured, rect.top, rect.bottom);
     // The label is the last user message (mid-turn insertions included) whose
-    // row starts at or above the reading line — the same anchor a third down
-    // the viewport that followRangeFromRows uses for the current turn.
-    const line = rect.top + (rect.bottom - rect.top) / 3;
+    // row starts at or above the reading line — the same anchor the current
+    // turn is measured at. Only the current turn's own user row may supply
+    // the text, or a skipped prompt shape would print the previous turn's
+    // prompt under this turn's number.
+    const line = readingLine(rect.top, rect.bottom);
     const lastUser = measured
       .filter((row) => row.userText !== undefined && row.top <= line)
       .pop();
@@ -293,7 +376,10 @@ const DaemonSessionTranscriptViewport = forwardRef<
         (lastUser
           ? lastUser.bottom > rect.top && lastUser.top < rect.bottom
           : false),
-      lastUserText: lastUser?.userText,
+      lastUserText:
+        lastUser && lastUser.ordinal === range.current
+          ? lastUser.userText || undefined
+          : undefined,
     };
     setFollow((previous) =>
       previous &&
@@ -451,13 +537,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
 
   const pinnedLabel =
     pinnedPrompt && follow && !follow.promptInView
-      ? (follow.lastUserText ??
-        [...viewport.navigation.indexPages.values()]
-          .flatMap((page) => page.turns)
-          .find((entry) => entry.ordinal === follow.current)?.label ??
-        viewport.navigation.provisionalTurns[
-          follow.current - viewport.navigation.totalTurns
-        ]?.label)
+      ? (follow.lastUserText ?? turnLabel(viewport.navigation, follow.current))
       : undefined;
 
   const load = (direction: 'older' | 'newer') => {
@@ -677,7 +757,12 @@ const DaemonSessionTranscriptViewport = forwardRef<
             </ModRowsProvider>
           </TurnCallsProvider>
           {pinnedLabel && (
-            <div className={styles.pinnedPrompt} aria-hidden="true">
+            <div
+              className={`${styles.pinnedPrompt} ${
+                loading || viewport.error ? styles.pinnedPromptLowered : ''
+              }`}
+              aria-hidden="true"
+            >
               <div
                 className={styles.pinnedPromptText}
                 data-pinned-turn-prompt={follow?.current}
