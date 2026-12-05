@@ -23,6 +23,7 @@ import type {
   DaemonGoal,
   DaemonInputHistoryKind,
   DaemonScheduledTask,
+  DaemonLoopWakeup,
   DaemonWorkspaceActions,
   DaemonWorkspaceDirectoryPickerResult,
   DaemonWorkspacePathSuggestions,
@@ -916,7 +917,10 @@ export function createDaemonWorkspaceActions({
     async listScheduledTasks(workspaceId) {
       requireClient(getClient, 'List scheduled tasks failed');
       const path = scheduledTasksPath(workspaceId);
-      const url = createDaemonRequestUrl(baseUrl, path);
+      // `?view=tasks` keeps the dialog open from paying for the per-session
+      // ACP round-trip the wakeup poll owns. Older daemons ignore the param
+      // and answer the legacy both-halves shape.
+      const url = createDaemonRequestUrl(baseUrl, `${path}?view=tasks`);
       const res = await withActionTimeout(
         requestRest(url, {
           headers: createDaemonHeaders(token),
@@ -928,6 +932,28 @@ export function createDaemonWorkspaceActions({
       }
       const data = (await res.json()) as { tasks?: DaemonScheduledTask[] };
       return Array.isArray(data.tasks) ? data.tasks : [];
+    },
+
+    async fetchScheduledTaskWakeups(workspaceId) {
+      requireClient(getClient, 'Fetch loop wakeups failed');
+      const path = scheduledTasksPath(workspaceId);
+      // `?view=wakeups` keeps the 30 s poll from touching the cron file — a
+      // corrupt tasks file must not erase the wakeup list. Older daemons
+      // ignore the param and answer the legacy both-halves shape.
+      const url = createDaemonRequestUrl(baseUrl, `${path}?view=wakeups`);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          headers: createDaemonHeaders(token),
+        }),
+        'Fetch loop wakeups timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `GET ${path}`));
+      }
+      // An older daemon has no `wakeups` field: the wakeups feature is absent,
+      // not broken.
+      const data = (await res.json()) as { wakeups?: DaemonLoopWakeup[] };
+      return Array.isArray(data.wakeups) ? data.wakeups : [];
     },
 
     async createScheduledTask(req, workspaceId) {

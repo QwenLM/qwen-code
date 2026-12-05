@@ -199,6 +199,7 @@ import type {
   ServeSessionStatsStatus,
   ServeSessionSupportedCommandsStatus,
   ServeSessionTasksStatus,
+  ServeSessionWakeupStatus,
   ServeWorkspaceEnvStatus,
   ServeWorkspaceExtensionsStatus,
   ServeWorkspaceHooksStatus,
@@ -1396,6 +1397,7 @@ interface FakeBridgeOpts {
     sessionId: string,
     opts?: { detail?: boolean },
   ) => Promise<ServeSessionContextUsageStatus>;
+  sessionWakeupImpl?: (sessionId: string) => Promise<ServeSessionWakeupStatus>;
   sessionSupportedCommandsImpl?: (
     sessionId: string,
   ) => Promise<ServeSessionSupportedCommandsStatus>;
@@ -1740,6 +1742,7 @@ interface FakeBridge extends AcpSessionBridge {
   }>;
   sessionContextCalls: string[];
   sessionContextUsageCalls: string[];
+  sessionWakeupCalls: string[];
   sessionSupportedCommandsCalls: string[];
   sessionStatsCalls: string[];
   sessionTasksCalls: string[];
@@ -2285,6 +2288,14 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       formattedText: 'Context usage: 1000/200000 tokens',
     }));
   const sessionContextUsageCalls: string[] = [];
+  const sessionWakeupImpl =
+    opts.sessionWakeupImpl ??
+    (async (sessionId) => ({
+      v: 1 as const,
+      sessionId,
+      pendingWakeup: null,
+    }));
+  const sessionWakeupCalls: string[] = [];
   const sessionSupportedCommandsImpl =
     opts.sessionSupportedCommandsImpl ??
     (async (sessionId) => ({
@@ -2699,6 +2710,7 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     extensionEvents,
     sessionContextCalls,
     sessionContextUsageCalls,
+    sessionWakeupCalls,
     sessionSupportedCommandsCalls,
     sessionStatsCalls,
     sessionTasksCalls,
@@ -3024,6 +3036,10 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     async getSessionContextUsageStatus(sessionId, opts) {
       sessionContextUsageCalls.push(sessionId);
       return sessionContextUsageImpl(sessionId, opts);
+    },
+    async getSessionWakeupStatus(sessionId) {
+      sessionWakeupCalls.push(sessionId);
+      return sessionWakeupImpl(sessionId);
     },
     async getSessionSupportedCommandsStatus(sessionId) {
       sessionSupportedCommandsCalls.push(sessionId);
@@ -5906,6 +5922,62 @@ describe('createServeApp', () => {
         if (previous === undefined) delete process.env['BRAND_PROBE'];
         else process.env['BRAND_PROBE'] = previous;
       }
+    });
+  });
+
+  describe('GET /scheduled-tasks', () => {
+    it('asks the bridge for a wakeup status once per live session', async () => {
+      const bridge = fakeBridge({
+        listImpl: () => [
+          {
+            sessionId: 'loop-a',
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          },
+          {
+            sessionId: 'loop-b',
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          },
+        ],
+        sessionWakeupImpl: async (sessionId) =>
+          sessionId === 'loop-a'
+            ? {
+                v: 1 as const,
+                sessionId,
+                pendingWakeup: {
+                  id: 'lw-1',
+                  fireAtMs: 1_700_000_060_000,
+                  createdAt: 1_700_000_000_000,
+                  prompt: 'check the docker slot',
+                },
+              }
+            : { v: 1 as const, sessionId, pendingWakeup: null },
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+      const res = await request(app)
+        .get('/scheduled-tasks')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(res.status).toBe(200);
+      // The daemon asks each live session for its pending wakeup exactly once.
+      expect(bridge.sessionWakeupCalls).toEqual(['loop-a', 'loop-b']);
+      // Only sessions with a pending wakeup appear in the response.
+      expect(res.body.wakeups).toEqual([
+        {
+          sessionId: 'loop-a',
+          fireAtMs: 1_700_000_060_000,
+          createdAt: 1_700_000_000_000,
+          prompt: 'check the docker slot',
+        },
+      ]);
     });
   });
 

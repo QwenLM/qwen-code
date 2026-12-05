@@ -18,6 +18,7 @@ import {
   flush,
   clickSubmit,
   deferred,
+  experimentalCronSetting,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act, createRef } from 'react';
@@ -8692,5 +8693,33 @@ describe('task activity key', () => {
       container.querySelector('button[title="watch old session"]'),
     ).toBeNull();
     expect(testState.latestBackgroundTasksRefreshTrigger).toBe(0);
+  });
+
+  it('polls loop wakeups while experimental.cron is not explicitly off', async () => {
+    mockWorkspaceActions.fetchScheduledTaskWakeups.mockClear();
+    renderApp();
+    await flush();
+
+    expect(
+      mockWorkspaceActions.fetchScheduledTaskWakeups,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      mockWorkspaceActions.fetchScheduledTaskWakeups.mock.calls[0][0],
+    ).toBeUndefined();
+  });
+
+  it('issues no loop-wakeup reads when experimental.cron is explicitly off', async () => {
+    testState.settings = [experimentalCronSetting(false)];
+    try {
+      mockWorkspaceActions.fetchScheduledTaskWakeups.mockClear();
+      renderApp();
+      await flush();
+
+      expect(
+        mockWorkspaceActions.fetchScheduledTaskWakeups,
+      ).not.toHaveBeenCalled();
+    } finally {
+      testState.settings = [];
+    }
   });
 });

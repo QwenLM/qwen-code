@@ -2151,6 +2151,8 @@ export const ZH: Messages = {
   'scheduledTasks.sessionScopedSnapshot':
     '这是一个会话内定时任务，下面显示的是创建时的快照。',
   'scheduledTasks.empty': '还没有定时任务，创建一个开始吧。',
+  'scheduledTasks.loopWakeups': '待处理的循环唤醒（仅存活会话）',
+  'scheduledTasks.loopWakeupNextTick': (v) => `下次触发 ${v?.time ?? ''}`,
   'scheduledTasks.create': '创建',
   'scheduledTasks.creating': '创建中…',
   'scheduledTasks.cancel': '取消',
@@ -2792,6 +2794,7 @@ export const ZH: Messages = {
 
   'sidebar.daemonStatus': 'Daemon 状态',
   'sidebar.scheduledTasks': '定时任务',
+  'sidebar.loopWakeup': (v) => `循环：下次触发 ${v?.time ?? ''}`,
   'sidebar.workflows': '工作流',
   'sidebar.goals': '目标',
   'sidebar.prWatches': 'PR 监视',
@@ -4350,6 +4353,7 @@ export const ZH: Messages = {
   'chatHeader.openScheduledTasks': (v) => `定时任务（${v?.count ?? 0}）`,
   'chatHeader.scheduledTasksPaused': (v) =>
     `定时任务（${v?.count ?? 0}，已暂停）`,
+  'chatHeader.loopNextTick': (v) => `循环 · 下次触发 ${v?.time ?? ''}`,
   'environment.scheduledTasks': '定时任务',
   'environment.scheduledTasks.scopeDurable': '持久化',
   'environment.scheduledTasks.scopeSession': '仅当前会话',

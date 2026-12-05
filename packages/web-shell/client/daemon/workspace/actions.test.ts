@@ -112,6 +112,14 @@ describe('workspace actions', () => {
       '/workspaces/ws-b/scheduled-tasks/task-1',
       '/workspaces/ws-b/scheduled-tasks/task-1',
     ]);
+    // Only the tasks read asks for its half; the writes carry no view.
+    expect(fetch.mock.calls.map(([url]) => new URL(url).search)).toEqual([
+      '?view=tasks',
+      '',
+      '',
+      '',
+      '',
+    ]);
     expect(
       fetch.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body)),
     ).toEqual([
@@ -120,6 +128,77 @@ describe('workspace actions', () => {
       { name: 'Renamed' },
       { delivery: null },
     ]);
+    client.dispose();
+  });
+
+  it('reads loop wakeups from the scheduled-tasks payload', async () => {
+    const wakeup = {
+      sessionId: 'sess-1',
+      fireAtMs: 1_700_000_060_000,
+      createdAt: 1_700_000_000_000,
+      prompt: 'check the slot',
+    };
+    const fetch = vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ v: 1, wakeups: [wakeup] }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => client,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: 'http://daemon',
+    });
+    expect(await actions.fetchScheduledTaskWakeups()).toEqual([wakeup]);
+    expect(await actions.fetchScheduledTaskWakeups('ws-b')).toEqual([wakeup]);
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/scheduled-tasks',
+      '/workspaces/ws-b/scheduled-tasks',
+    ]);
+    // The poll asks for its half only, so a corrupt tasks file never erases it.
+    expect(fetch.mock.calls.map(([url]) => new URL(url).search)).toEqual([
+      '?view=wakeups',
+      '?view=wakeups',
+    ]);
+    client.dispose();
+  });
+
+  it('treats an older daemon without the wakeups field as having none', async () => {
+    const fetch = vi
+      .fn()
+      .mockImplementation(async () => Response.json({ v: 1, tasks: [] }));
+    vi.stubGlobal('fetch', fetch);
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => client,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: 'http://daemon',
+    });
+    await expect(actions.fetchScheduledTaskWakeups()).resolves.toEqual([]);
+    client.dispose();
+  });
+
+  it('surfaces a failed wakeups read like the sibling scheduled-task actions', async () => {
+    const fetch = vi.fn().mockImplementation(async () =>
+      Response.json(
+        {
+          error:
+            'Failed to read scheduled tasks (the tasks file may be corrupt)',
+        },
+        { status: 500 },
+      ),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => client,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: 'http://daemon',
+    });
+    await expect(actions.fetchScheduledTaskWakeups()).rejects.toThrow(
+      'Failed to read scheduled tasks',
+    );
     client.dispose();
   });
 
