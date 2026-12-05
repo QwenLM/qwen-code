@@ -1697,6 +1697,7 @@ export const ZH: Messages = {
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '查看明细',
+  'contextUsage.compactionSettings': '压缩设置',
   'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'daemon.title': 'Daemon 状态',
   'daemon.connection.title': '远程连接',

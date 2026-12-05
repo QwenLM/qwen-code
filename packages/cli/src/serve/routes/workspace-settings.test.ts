@@ -2081,6 +2081,72 @@ describe('Web Shell worktree retention setting', () => {
   );
 });
 
+describe('Web Shell auto-compaction threshold setting', () => {
+  it('is served with the documented 85% default when unset', async () => {
+    expect(getAllowedKeys().has('context.autoCompactThreshold')).toBe(true);
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    expect(response.body.settings).toContainEqual(
+      expect.objectContaining({
+        key: 'context.autoCompactThreshold',
+        type: 'number',
+        category: 'Context',
+        default: 0.85,
+        values: { effective: 0.85 },
+      }),
+    );
+  });
+
+  it('serves user/workspace overrides with workspace precedence', async () => {
+    const { app } = makeApp({
+      userSettings: { context: { autoCompactThreshold: 0.65 } },
+      workspaceSettings: { context: { autoCompactThreshold: 0.5 } },
+    });
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    expect(response.body.settings).toContainEqual(
+      expect.objectContaining({
+        key: 'context.autoCompactThreshold',
+        values: { effective: 0.5, user: 0.65, workspace: 0.5 },
+      }),
+    );
+  });
+
+  it.each(['user', 'workspace'] as const)(
+    'accepts a %s fraction override',
+    async (scope) => {
+      const { app, persistSetting } = makeApp();
+      const response = await request(app).post('/workspace/settings').send({
+        scope,
+        key: 'context.autoCompactThreshold',
+        value: 0.65,
+      });
+      expect(response.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
+        'context.autoCompactThreshold',
+        0.65,
+      );
+    },
+  );
+
+  it.each([0, -0.5, 1.01, 1.5, '0.65', null])(
+    'rejects out-of-range or non-number threshold %s without persisting it',
+    async (value) => {
+      const { app, persistSetting } = makeApp();
+      const response = await request(app).post('/workspace/settings').send({
+        scope: 'user',
+        key: 'context.autoCompactThreshold',
+        value,
+      });
+      expect(response.status).toBe(400);
+      expect(persistSetting).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('worktree.root setting', () => {
   it('exposes worktree.root in GET /workspace/settings with default .qwen/worktrees', async () => {
     const { app } = makeApp();

@@ -2608,6 +2608,9 @@ const SETTINGS_SCHEMA = {
         category: 'Context',
         requiresRestart: false,
         default: undefined as number | undefined,
+        // Match the published JSON schema when validating settings writes.
+        minimum: 0.01,
+        maximum: 1,
         description:
           'Target fraction of the context window at which auto-compaction triggers (greater than 0, up to 1). Acts as a ceiling on the trigger: on large windows this is the effective trigger (~85%); on smaller windows compaction may fire earlier to leave room to summarize. Default is 0.85 (85%).',
         showInDialog: false,

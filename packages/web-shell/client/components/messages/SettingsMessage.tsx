@@ -705,6 +705,85 @@ function SettingInput({
   );
 }
 
+const AUTO_COMPACT_THRESHOLD_KEY = 'context.autoCompactThreshold';
+
+function PercentThresholdInput({
+  name,
+  label,
+  value,
+  defaultValue,
+  disabled,
+  onCommit,
+  onInvalid,
+}: {
+  name: string;
+  label: string;
+  value: unknown;
+  defaultValue: number;
+  disabled: boolean;
+  onCommit: (value: number) => unknown;
+  onInvalid: () => void;
+}) {
+  const { t } = useI18n();
+  const fraction =
+    typeof value === 'number' && Number.isFinite(value) ? value : defaultValue;
+  const currentPercent = String(Number((fraction * 100).toFixed(2)));
+  const [draft, setDraft] = useState(currentPercent);
+
+  useEffect(() => setDraft(currentPercent), [currentPercent]);
+
+  const commit = () => {
+    const trimmed = draft.trim().replace(/%\s*$/, '');
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed) || parsed < 1 || parsed > 100) {
+      setDraft(currentPercent);
+      onInvalid();
+      return;
+    }
+    const next = Number((parsed / 100).toFixed(4));
+    if (next !== fraction) {
+      applyCommitResult(onCommit(next), () => setDraft(currentPercent));
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        type="text"
+        inputMode="decimal"
+        name={name}
+        autoComplete="off"
+        aria-label={label}
+        value={draft}
+        disabled={disabled}
+        placeholder={String(Number((defaultValue * 100).toFixed(2)))}
+        className="w-[min(80px,50vw)] max-md:w-full"
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            setDraft(currentPercent);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+      <span aria-hidden="true" className="text-muted-foreground">
+        %
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={disabled || fraction === defaultValue}
+        onClick={() => onCommit(defaultValue)}
+      >
+        {t('settings.autoCompactThreshold.reset')}
+      </Button>
+    </div>
+  );
+}
+
 export type FlatRow =
   | { type: 'header'; category: string }
   | { type: 'setting'; setting: DaemonSettingDescriptor }
@@ -1158,6 +1237,25 @@ export function SettingsMessage({
         })),
         formatSettingLabel(setting, t),
         disabled,
+      );
+    }
+
+    if (
+      setting.key === AUTO_COMPACT_THRESHOLD_KEY &&
+      typeof setting.default === 'number'
+    ) {
+      return (
+        <PercentThresholdInput
+          name={setting.key}
+          label={formatSettingLabel(setting, t)}
+          value={value}
+          defaultValue={setting.default}
+          disabled={disabled}
+          onCommit={(next) => handleSetValue(setting.key, next)}
+          onInvalid={() =>
+            setMessage(t('settings.autoCompactThreshold.invalid'))
+          }
+        />
       );
     }
 

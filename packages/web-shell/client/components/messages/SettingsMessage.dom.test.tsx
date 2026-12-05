@@ -332,6 +332,124 @@ async function chooseLightTheme(container: HTMLElement): Promise<void> {
   await act(async () => option.click());
 }
 
+function thresholdSetting(
+  effective: number | undefined,
+): DaemonSettingDescriptor {
+  return {
+    key: 'context.autoCompactThreshold',
+    type: 'number',
+    label: 'Auto-Compact Threshold',
+    category: 'Context',
+    requiresRestart: false,
+    default: 0.85,
+    values: { effective },
+  };
+}
+
+describe('SettingsMessage auto-compaction threshold', () => {
+  function okSetValue() {
+    return vi.fn((scope: 'workspace' | 'user', key: string, value: unknown) =>
+      Promise.resolve({
+        key,
+        scope,
+        value,
+        requiresRestart: false,
+      } as DaemonSettingUpdateResult),
+    );
+  }
+
+  function thresholdInput(container: HTMLElement): HTMLInputElement {
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="context.autoCompactThreshold"]',
+    );
+    if (!input) throw new Error('threshold input not found');
+    return input;
+  }
+
+  function typePercent(container: HTMLElement, text: string): void {
+    const input = thresholdInput(container);
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  async function blurThreshold(container: HTMLElement): Promise<void> {
+    await act(async () => {
+      thresholdInput(container).dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true }),
+      );
+    });
+  }
+
+  it('shows the unset default as 85 and commits a typed percent as a fraction', async () => {
+    const setValue = okSetValue();
+    const container = renderPanel(
+      makeState([thresholdSetting(undefined)], setValue),
+    );
+    expect(thresholdInput(container).value).toBe('85');
+
+    typePercent(container, '65%');
+    await blurThreshold(container);
+
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'context.autoCompactThreshold',
+      0.65,
+    );
+  });
+
+  it.each(['0', '101', 'abc'])(
+    'rejects %s without saving and restores the current percent',
+    async (text) => {
+      const setValue = okSetValue();
+      const container = renderPanel(
+        makeState([thresholdSetting(0.65)], setValue),
+      );
+      expect(thresholdInput(container).value).toBe('65');
+
+      typePercent(container, text);
+      await blurThreshold(container);
+
+      expect(setValue).not.toHaveBeenCalled();
+      expect(thresholdInput(container).value).toBe('65');
+    },
+  );
+
+  it('resets a custom threshold to the 85% default', async () => {
+    const setValue = okSetValue();
+    const container = renderPanel(
+      makeState([thresholdSetting(0.65)], setValue),
+    );
+    const reset = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Reset');
+    expect(reset).toBeDefined();
+    expect(reset!.disabled).toBe(false);
+
+    await act(async () => reset!.click());
+
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'context.autoCompactThreshold',
+      0.85,
+    );
+  });
+
+  it('disables reset while the threshold already equals the default', () => {
+    const container = renderPanel(
+      makeState([thresholdSetting(undefined)], okSetValue()),
+    );
+    const reset = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Reset');
+    expect(reset?.disabled).toBe(true);
+  });
+});
+
 describe('SettingsMessage initialCategory', () => {
   function daemonSetting(): DaemonSettingDescriptor {
     return {
