@@ -140,6 +140,10 @@ export function getRustSessionScanMinFiles(): number {
     : RUST_SESSION_SCAN_DEFAULT_MIN_FILES;
 }
 
+export function hasPruneTranscriptHelper(): boolean {
+  return spawnImpl !== spawn || Boolean(resolveSessionScanner());
+}
+
 export function getRustTranscriptIndexMinBytes(): number {
   const raw = process.env['QWEN_TRANSCRIPT_INDEX_MIN_BYTES']?.trim();
   if (!raw) return RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES;

@@ -12,6 +12,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   forEachPrunedTranscriptLine,
   getRustTranscriptIndexMinBytes,
+  hasPruneTranscriptHelper,
   isRustTranscriptIndexDisabled,
 } from './session-scanner.js';
 
@@ -584,7 +585,8 @@ export async function tryRunRustTranscriptIndexPass(params: {
   if (
     expectedDeltaBytes <= 0 ||
     expectedDeltaBytes < getRustTranscriptIndexMinBytes() ||
-    isRustTranscriptIndexDisabled()
+    isRustTranscriptIndexDisabled() ||
+    !hasPruneTranscriptHelper()
   ) {
     return undefined;
   }

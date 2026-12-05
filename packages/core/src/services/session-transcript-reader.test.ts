@@ -10659,9 +10659,9 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         cwd: workspaceCwd,
         message: { role: 'user', parts: [{ text: 'second' }] },
       });
-      // Give the worker enough time to finish pre-read before appending so
-      // post-read allowAppend succeeds and findExtendableBaseIndex uses prefixSha256Promise.
-      await new Promise((r) => setTimeout(r, 40));
+      // Deterministically wait for the background SHA-256 Worker to finish and
+      // populate state.prefixSha256 before appending so machine load never races.
+      await waitForBackgroundPrefixSha256ForTest();
       await fs.appendFile(filePath, `${u2}\n`, 'utf8');
       const turns2 = await reader.readTurnIndexPage(sid);
       setSessionTranscriptIndexBuildModeHookForTest(undefined);
@@ -10792,48 +10792,53 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       });
       const seeded = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
       expect(seeded.prefixSha256).toHaveLength(64);
+      const origStat = await fs.stat(filePath);
 
-      // 2) Append a new line, build on Rust track while immediately appending
-      // BEFORE the background Worker opens the file so its pre-read check fails closed to ''.
-      const u2 = JSON.stringify({
-        uuid: 'u-sc-2',
-        parentUuid: 'u-sc-1',
-        sessionId: sid,
-        timestamp: '2026-12-04T01:02:00.000Z',
-        type: 'user',
-        provenance: 'real_user',
-        cwd: workspaceCwd,
-        toolCallResult: { stdout: pad },
-        message: { role: 'user', parts: [{ text: 'second' }] },
-      });
-      await fs.appendFile(filePath, `${u2}\n`, 'utf8');
+      // 2) Rewrite the on-disk sidecar with a stale snapshotSize (keeping its
+      // valid 64-hex prefixSha256) so resolvePromptTimeFromSidecar misses and
+      // falls into resolvePromptTimeCold's index_cache branch.
+      await fs.writeFile(
+        sidecarPath,
+        JSON.stringify({ ...seeded, snapshotSize: seeded.snapshotSize - 1 }),
+        'utf8',
+      );
 
+      // 3) Build the cached index on the Rust track while deterministically
+      // forcing the background SHA-256 Worker to fail closed to '' via a
+      // temporary +1s mtime shift, then restore the exact original mtime so
+      // getLastUserPromptAt hits index_cache with prefixSha256 === ''.
       vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
       resetSessionTranscriptIndexCacheForTest();
-
-      // Grow file synchronously right as readTurnIndexPage resolves while Worker is still
-      // booting (~25 ms), ensuring background pre-read fails closed to '' and R1-5 guard
-      // skips sidecar overwrite rather than erasing seeded.prefixSha256.
-      const appendRace = JSON.stringify({
-        uuid: 'u-sc-3',
-        parentUuid: 'u-sc-2',
-        sessionId: sid,
-        timestamp: '2026-12-04T01:03:00.000Z',
-        type: 'assistant',
-        cwd: workspaceCwd,
-        message: { role: 'model', parts: [{ text: 'raced' }] },
-      });
       await reader.readTurnIndexPage(sid);
-      await fs.appendFile(filePath, `${appendRace}\n`, 'utf8');
+      await fs.utimes(
+        filePath,
+        origStat.atime,
+        new Date(origStat.mtimeMs + 1000),
+      );
+      await waitForBackgroundPrefixSha256ForTest();
+      // Restore via float seconds, not origStat.mtime: Stats.mtime is a Date
+      // rounded to whole ms, so when the original sub-ms fraction is >= 0.5 it
+      // restores one ms later and changes the lastUpdated ISO string that keys
+      // the index cache, dropping the read to lightweight_scan instead of
+      // index_cache. mtimeMs / 1000 preserves the exact millisecond.
+      await fs.utimes(filePath, origStat.atime, origStat.mtimeMs / 1000);
+
+      const scanModes: string[] = [];
+      setSessionTranscriptPromptTimeScanModeHookForTest((e) => {
+        scanModes.push(e.mode);
+      });
       await reader.getLastUserPromptAt(sid, 'active', {
         allowSidecarWrite: true,
       });
+      setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
 
+      // Must have taken the index_cache branch and refused to overwrite the
+      // existing digest-bearing sidecar with a digest-less one.
+      expect(scanModes).toEqual(['index_cache']);
       const after = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
-      // Sidecar must never lose its 64-hex prefixSha256 (either preserved seeded or valid 64-hex).
-      expect(after.prefixSha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(after.prefixSha256).toBeTruthy();
+      expect(after.prefixSha256).toBe(seeded.prefixSha256);
+      expect(after.snapshotSize).toBe(seeded.snapshotSize - 1);
     },
   );
 

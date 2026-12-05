@@ -13,13 +13,16 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+#[cfg(unix)]
+use std::sync::mpsc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LITE_READ_BUF_SIZE: usize = 64 * 1024;
 const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
 const PRUNE_CHUNK_FLUSH_BYTES: usize = 128 * 1024;
+#[cfg(unix)]
 const PRUNE_CHANNEL_BOUND: usize = 4;
 const DEFAULT_MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
@@ -1990,13 +1993,27 @@ fn p_parse_object_members<'a>(
             None
         };
     }
+    let mut seen: Option<HashSet<&'a [u8]>> = None;
     loop {
         let (ke, has_esc) = p_scan_str_strict(obj, i)?;
         if has_esc {
             return None;
         }
         let key = &obj[i + 1..ke - 1];
-        if members.iter().any(|(k, _)| *k == key) {
+        if let Some(ref mut set) = seen {
+            if !set.insert(key) {
+                return None;
+            }
+        } else if members.len() >= 16 {
+            let mut set = HashSet::with_capacity(members.len() * 2);
+            for (k, _) in members.iter() {
+                set.insert(*k);
+            }
+            if !set.insert(key) {
+                return None;
+            }
+            seen = Some(set);
+        } else if members.iter().any(|(k, _)| *k == key) {
             return None;
         }
         let c = p_skip_ws(obj, ke);

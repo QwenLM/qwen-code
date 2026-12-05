@@ -2677,11 +2677,7 @@ function findExtendableBaseIndex(
       continue;
     }
     const state = incrementalIndexStates.get(candidate);
-    if (
-      !state ||
-      !state.endsWithNewline ||
-      (!state.prefixSha256 && !state.prefixSha256Promise)
-    ) {
+    if (!state || !state.endsWithNewline || !state.prefixSha256) {
       continue;
     }
     if (!best || candidate.snapshotSize > best.index.snapshotSize) {

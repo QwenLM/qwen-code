@@ -172,7 +172,9 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
           env: { ...process.env, QWEN_SESSION_SCAN_BIN: stub },
         },
       );
-      expect(res.status).not.toBe(0);
+      expect(res.signal).toBeNull();
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('Rust helper probe must read full file');
     },
   );
 
@@ -442,4 +444,93 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     );
     expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
   }, 180_000);
+
+  it('exercises the synthetic --size-mb workload and verifies non-empty turn parity (R3-8)', async () => {
+    const res = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--size-mb', '4', '--rounds', '2'],
+      { encoding: 'utf8', timeout: 60_000 },
+    );
+    expect(res.stdout).toContain('| 100% |');
+  }, 60_000);
+
+  it('trims an in-progress Managed --file session to its last committed prefix before incremental verification and honors --runtime-dir', async () => {
+    const coreDistSrc = path.join(repoRoot, 'packages/core/dist/src');
+    const managedWs = path.join(tempDir, 'managed-tail-ws');
+    const managedRt = path.join(tempDir, 'managed-tail-rt');
+    const sid = '67676767-6767-4676-8676-676767676767';
+
+    const createScript = path.join(tempDir, 'create-managed-tail.mjs');
+    fs.writeFileSync(
+      createScript,
+      [
+        "import { createHash } from 'node:crypto';",
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import { pathToFileURL } from 'node:url';",
+        `const coreDistSrc = ${JSON.stringify(coreDistSrc)};`,
+        `const managedWs = ${JSON.stringify(managedWs)};`,
+        `const managedRt = ${JSON.stringify(managedRt)};`,
+        `const sid = ${JSON.stringify(sid)};`,
+        'const [readerMod, storageUtilsMod, journalStoreMod, authorityMod, resourcesMod, projectionMod] = await Promise.all([',
+        "  import(pathToFileURL(path.join(coreDistSrc, 'services/session-transcript-reader.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'utils/sessionStorageUtils.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/local-jsonl-managed-session-journal-store.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/managed-session-authority.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/managed-session-resources.js')).href),",
+        "  import(pathToFileURL(path.join(coreDistSrc, 'managed-runtime/managed-session-message-projection.js')).href),",
+        ']);',
+        'fs.mkdirSync(managedWs, { recursive: true });',
+        'fs.mkdirSync(managedRt, { recursive: true });',
+        'const reader = new readerMod.SessionTranscriptReader(managedWs, undefined, managedRt);',
+        'const managedFile = reader.getSessionFilePath(sid);',
+        'fs.mkdirSync(path.dirname(managedFile), { recursive: true });',
+        "fs.writeFileSync(managedFile, '', 'utf8');",
+        'const sessionKey = storageUtilsMod.localManagedSessionKey(managedWs, sid);',
+        'const store = resourcesMod.LocalManagedSessionResourceStore.create({ runtimeBaseDir: managedRt, sessionKey });',
+        'const lease = await authorityMod.LocalManagedSessionAuthority.acquireWriter({ runtimeBaseDir: managedRt, sessionId: sid, transcriptPath: managedFile });',
+        'try {',
+        "  const ref = { resourceId: 'def-ref', kind: 'test', schemaVersion: 1, byteLength: 4, digest: 'e'.repeat(64) };",
+        '  const authority = await authorityMod.LocalManagedSessionAuthority.open({',
+        '    journal: journalStoreMod.LocalJsonlManagedSessionJournalStore.fromLease(lease, sessionKey),',
+        "    sessionKey, cwd: managedWs, version: 'test', resources: store,",
+        "    create: { definitionRef: ref, rootSnapshotRef: ref, createdBy: 'daemon' },",
+        '  });',
+        '  const projection = new projectionMod.ManagedSessionMessageProjection(authority, store);',
+        '  const commitMsg = async (uuid, parentUuid, text) => {',
+        "    const rec = { uuid, parentUuid, sessionId: sid, timestamp: '2026-12-04T00:00:00.000Z', type: 'user', provenance: 'real_user', cwd: managedWs, version: 'test', message: { role: 'user', parts: [{ text }] } };",
+        "    await projection.commit({ operation: 'commitMessage', commandId: uuid, sessionKey, contentDigest: createHash('sha256').update(JSON.stringify(rec)).digest('hex') }, { record: rec }, { class: 'trusted_entry' });",
+        '  };',
+        "  await commitMsg('m-u1', null, 'first committed');",
+        "  await commitMsg('m-u2', 'm-u1', 'second committed');",
+        '} finally { await lease.release(); }',
+        "// Snapshot the log right before the 2nd transaction's final commit marker (simulating a live mid-write copy).",
+        "const rawLines = fs.readFileSync(managedFile, 'utf8').trimEnd().split('\\n');",
+        'const midWritePath = path.join(path.dirname(managedRt), `${sid}.jsonl`);',
+        "fs.writeFileSync(midWritePath, `${rawLines.slice(0, -1).join('\\n')}\\n`, 'utf8');",
+        'process.stdout.write(midWritePath);',
+      ].join('\n'),
+      'utf8',
+    );
+    const { stdout: midWriteFile } = await execFileAsync(
+      process.execPath,
+      [createScript],
+      { encoding: 'utf8', timeout: 30_000 },
+    );
+
+    const res = await execFileAsync(
+      process.execPath,
+      [
+        scriptPath,
+        '--file',
+        midWriteFile.trim(),
+        '--runtime-dir',
+        managedRt,
+        '--rounds',
+        '2',
+      ],
+      { encoding: 'utf8', timeout: 60_000 },
+    );
+    expect(res.stdout).toContain('| 100% |');
+  }, 60_000);
 });

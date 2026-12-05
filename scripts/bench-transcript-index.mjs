@@ -253,6 +253,31 @@ async function loadManagedMods() {
   return managedModsPromise;
 }
 
+async function resolveManagedCommittedPrefixBytes({
+  runtimeBaseDir,
+  workspaceCwd,
+  sessionId,
+  transcriptPath,
+}) {
+  const [storageUtilsMod, , authorityMod] = await loadManagedMods();
+  const sessionKey = storageUtilsMod.localManagedSessionKey(
+    workspaceCwd,
+    sessionId,
+  );
+  const scan = await authorityMod.readManagedSessionLog({
+    transcriptPath,
+    runtimeBaseDir,
+    sessionKey,
+  });
+  if (scan.uncommitted === 0) return undefined;
+  const retain = Math.max(scan.committedBytes, scan.headerBytes);
+  assert.ok(
+    retain > 0,
+    'Managed session with uncommitted tail must have a committed prefix to retain',
+  );
+  return retain;
+}
+
 async function appendManagedUserTurn({
   runtimeBaseDir,
   workspaceCwd,
@@ -578,10 +603,17 @@ async function runArm(
             ),
           })
         : tailPage;
-    assert.ok(
-      !tailPage.hasMore || earlierPage !== tailPage,
-      'earlier page must be a distinct page from tailPage',
-    );
+    if (tailPage.hasMore) {
+      assert.ok(
+        earlierPage.records.length > 0,
+        'earlier page must return records when tailPage.hasMore is true',
+      );
+      assert.notDeepStrictEqual(
+        earlierPage.records.map((r) => r.uuid),
+        tailPage.records.map((r) => r.uuid),
+        'earlier page must return distinct records from tailPage',
+      );
+    }
     const headPage = await reader.readPage(sessionId, {
       direction: 'forward',
       limit: 20,
@@ -766,6 +798,12 @@ try {
   const warmJs = await runArm(reader, sessionId, workspaceCwd, true, true);
   const warmRust = await runArm(reader, sessionId, workspaceCwd, false, true);
   assert.deepStrictEqual(warmRust.allTurns, warmJs.allTurns);
+  if (!opts.file) {
+    assert.ok(
+      warmJs.allTurns.totalTurns > 0,
+      'synthetic --size-mb workload must produce at least one turn',
+    );
+  }
   assert.deepStrictEqual(warmRust.tailRecords, warmJs.tailRecords);
   assert.deepStrictEqual(warmRust.earlierRecords, warmJs.earlierRecords);
   assert.deepStrictEqual(warmRust.headRecords, warmJs.headRecords);
@@ -807,11 +845,27 @@ try {
 
   // Incremental-extend parity on a newline-terminated base snapshot, chaining
   // onto the existing leaf so all prior turns stay on the active branch.
+  // For Managed sessions copied mid-write (containing an uncommitted tail),
+  // trim the temporary base copy to the last committed boundary first so the
+  // Managed writer can validly append on both arms.
   const origSnapshot = fs.readFileSync(filePath);
+  let committedSnapshot = origSnapshot;
+  if (isManaged) {
+    const retainBytes = await resolveManagedCommittedPrefixBytes({
+      runtimeBaseDir: rt,
+      workspaceCwd,
+      sessionId,
+      transcriptPath: filePath,
+    });
+    if (retainBytes !== undefined && retainBytes < origSnapshot.length) {
+      committedSnapshot = origSnapshot.subarray(0, retainBytes);
+    }
+  }
   const baseSnapshot =
-    origSnapshot.length > 0 && origSnapshot[origSnapshot.length - 1] !== 0x0a
-      ? Buffer.concat([origSnapshot, Buffer.from('\n')])
-      : origSnapshot;
+    committedSnapshot.length > 0 &&
+    committedSnapshot[committedSnapshot.length - 1] !== 0x0a
+      ? Buffer.concat([committedSnapshot, Buffer.from('\n')])
+      : committedSnapshot;
   const leafParentUuid = warmJs.tailRecords.at(-1)?.uuid ?? null;
   const incrRecord = {
     uuid: 'bench-incr-append-u1',

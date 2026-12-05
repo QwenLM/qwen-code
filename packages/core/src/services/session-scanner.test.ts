@@ -2427,5 +2427,140 @@ describe.runIf(hasLocalScanner)(
       expect(ms8).toBeLessThan(150);
       expect(ms8).toBeLessThan(Math.max(80, ms1 * 20));
     });
+
+    it('enforces maxTimeoutMs independently while stdout keeps resetting idleTimeoutMs (R3-4)', async () => {
+      let maxKilled = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        let dripTimer: ReturnType<typeof setInterval> | undefined;
+        proc.kill = () => {
+          maxKilled = true;
+          if (dripTimer) clearInterval(dripTimer);
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 1000, endsWithNewline: true })}\n`,
+          );
+          let seq = 0;
+          // Emit a line every 25 ms so idleTimeoutMs (5,000 ms) never expires,
+          // ensuring maxTimeoutMs (160 ms) is the sole timer that terminates the child.
+          dripTimer = setInterval(() => {
+            seq += 1;
+            if (!proc.stdout.destroyed) {
+              proc.stdout.write(`${seq * 15}\t14\t{"uuid":"u${seq}"}\n`);
+            }
+          }, 25);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      let linesSeen = 0;
+      const t0 = Date.now();
+      const meta = await forEachPrunedTranscriptLine(
+        '/tmp/max-timeout-only.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 1000,
+          maxLineBytes: 1024,
+          idleTimeoutMs: 5_000,
+          maxTimeoutMs: 160,
+        },
+        () => {
+          linesSeen += 1;
+        },
+      );
+      const elapsed = Date.now() - t0;
+      setSessionScannerSpawnForTesting(undefined);
+
+      expect(maxKilled).toBe(true);
+      expect(meta).toBeUndefined();
+      expect(linesSeen).toBeGreaterThanOrEqual(1);
+      expect(elapsed).toBeLessThan(1_500);
+    });
+
+    it('prunes a 100k-member wide uiEvent object in O(m) time and still emits wide duplicate-key objects verbatim (R3-1)', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-wide-prune-'));
+      try {
+        const widePath = path.join(tmpDir, 'wide-100k.jsonl');
+        const fields = ['"event.name":"wide_evt"', '"prompt_id":"p-wide"'];
+        for (let i = 0; i < 100_000; i += 1) {
+          fields.push(`"k${i}":1`);
+        }
+        const wideLine = `{"uuid":"w1","parentUuid":null,"sessionId":"s1","timestamp":"2026-12-04T00:00:00.000Z","type":"system","subtype":"ui_telemetry","systemPayload":{"uiEvent":{${fields.join(',')}}}}\n`;
+        fs.writeFileSync(widePath, wideLine, 'utf8');
+        const wideSize = fs.statSync(widePath).size;
+
+        const outWide: string[] = [];
+        const t0 = performance.now();
+        const wideMeta = await forEachPrunedTranscriptLine(
+          widePath,
+          {
+            startOffset: 0,
+            endOffset: wideSize,
+            maxLineBytes: 32 * 1024 * 1024,
+          },
+          (text) => {
+            outWide.push(text);
+          },
+        );
+        const elapsedMs = performance.now() - t0;
+        expect(wideMeta).toEqual({
+          bytesRead: wideSize,
+          endsWithNewline: true,
+        });
+        expect(outWide).toHaveLength(1);
+        expect(JSON.parse(outWide[0]!)).toEqual({
+          uuid: 'w1',
+          parentUuid: null,
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'wide_evt',
+              prompt_id: 'p-wide',
+            },
+          },
+        });
+        // O(m) HashSet pruning completes in ~20-80 ms; O(m^2) linear scan takes >11,000 ms.
+        expect(elapsedMs).toBeLessThan(3_000);
+
+        const dupPath = path.join(tmpDir, 'dup-wide.jsonl');
+        const dupFields: string[] = [];
+        for (let i = 0; i < 32; i += 1) dupFields.push(`"d${i}":1`);
+        dupFields.push('"d5":2');
+        const dupLine = `{"uuid":"w2","parentUuid":null,"sessionId":"s1","timestamp":"2026-12-04T00:00:00.000Z","type":"system","subtype":"ui_telemetry","systemPayload":{"uiEvent":{${dupFields.join(',')}}}}`;
+        fs.writeFileSync(dupPath, `${dupLine}\n`, 'utf8');
+        const dupSize = fs.statSync(dupPath).size;
+        const outDup: string[] = [];
+        await forEachPrunedTranscriptLine(
+          dupPath,
+          {
+            startOffset: 0,
+            endOffset: dupSize,
+            maxLineBytes: 1024 * 1024,
+          },
+          (text) => {
+            outDup.push(text);
+          },
+        );
+        expect(outDup).toEqual([dupLine]);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
   },
 );
