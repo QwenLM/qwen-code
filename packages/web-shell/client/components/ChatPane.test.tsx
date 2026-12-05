@@ -137,6 +137,7 @@ const daemonActions = {
   bindSessionPr,
 };
 const enqueuePrompt = vi.fn(() => true);
+const paneScrollToBottom = vi.hoisted(() => vi.fn());
 const removeQueuedPrompt = vi.fn();
 const editQueuedPrompt = vi.fn();
 const sendQueuedPromptNow = vi.fn();
@@ -312,7 +313,10 @@ vi.mock('./TranscriptViewport', () => ({
     latestTranscriptViewportProps = props;
     latestDaemonStatusCards = useDaemonStatusCards();
     useImperativeHandle(ref, () => ({
-      scrollToBottom: transcriptScrollToBottom,
+      scrollToBottom: (behavior?: ScrollBehavior) => {
+        transcriptScrollToBottom(behavior);
+        paneScrollToBottom(behavior);
+      },
     }));
     return (
       <div
@@ -703,6 +707,7 @@ beforeEach(() => {
   clearQueuedPrompts.mockClear();
   transcriptDispatch.mockClear();
   appendLocalUserMessage.mockClear();
+  paneScrollToBottom.mockClear();
   catalogController.invalidateWorkspace.mockClear();
   catalogController.promptAdmitted.mockClear();
   catalogController.promptAdmissionUncertain.mockClear();
@@ -5804,5 +5809,39 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         expect(enqueuePrompt).toHaveBeenCalled();
       }
     });
+  });
+});
+
+describe('ChatPane scroll-to-bottom button (#16569)', () => {
+  it('floats while the pane scroll is detached from the bottom and jumps back on click', async () => {
+    render();
+    expect(testid('pane-scroll-to-bottom')).toBeNull();
+    const report = latestTranscriptViewportProps?.onCanScrollToBottomChange;
+    expect(typeof report).toBe('function');
+    await act(async () => {
+      report(true);
+    });
+    const button = testid('pane-scroll-to-bottom');
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute('aria-label')).toBe('Scroll to bottom');
+    await act(async () => {
+      button!.click();
+    });
+    expect(paneScrollToBottom).toHaveBeenCalledTimes(1);
+    expect(paneScrollToBottom).toHaveBeenCalledWith('smooth');
+    await act(async () => {
+      report(false);
+    });
+    expect(testid('pane-scroll-to-bottom')).toBeNull();
+  });
+
+  it('keeps the viewport labeled return-to-latest control in readOnly panes (R2-1)', () => {
+    render({ readOnly: true });
+    // No floating affordance, and no scroll callback that would suppress
+    // the viewport's own labeled "Return to latest" control.
+    expect(testid('pane-scroll-to-bottom')).toBeNull();
+    expect(
+      latestTranscriptViewportProps?.onCanScrollToBottomChange,
+    ).toBeUndefined();
   });
 });
