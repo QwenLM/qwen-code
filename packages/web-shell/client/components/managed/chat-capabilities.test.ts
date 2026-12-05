@@ -37,6 +37,7 @@ describe('managed chat capability map', () => {
       sessionUnarchive: true,
       sessionDelete: true,
       actions: true,
+      hooks: true,
       childAgents: true,
       tasks: true,
       diagnostics: true,

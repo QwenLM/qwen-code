@@ -577,6 +577,14 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getSessionHooks(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['PublicHookCatalog']>(
+      '/session-hooks/query',
+      { sessionId },
+      signal,
+    );
+  }
+
   getSessionMcp(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['PublicMcpCatalog']>(
       '/session-mcp/query',
