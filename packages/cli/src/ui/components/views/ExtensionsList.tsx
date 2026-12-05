@@ -9,7 +9,7 @@ import { useUIState } from '../../contexts/UIStateContext.js';
 import { ExtensionUpdateState } from '../../state/extensions.js';
 import { getExtensionDisplayName } from '@qwen-code/qwen-code-core/extension/i18n.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { getCurrentLanguage } from '../../../i18n/index.js';
+import { getCurrentLanguage, t } from '../../../i18n/index.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS_LIST');
 
@@ -32,7 +32,10 @@ export const ExtensionsList = () => {
           const activeColor = isActive ? 'green' : 'grey';
 
           let stateColor = 'gray';
-          const stateText = state || 'unknown state';
+          const stateText =
+            state === 'git_credentials_required'
+              ? t('Check your Git credentials and retry the update.')
+              : state || 'unknown state';
 
           switch (state) {
             case ExtensionUpdateState.CHECKING_FOR_UPDATES:
@@ -44,6 +47,7 @@ export const ExtensionsList = () => {
             case ExtensionUpdateState.UPDATED_WITH_WARNINGS:
               stateColor = 'yellow';
               break;
+            case 'git_credentials_required':
             case ExtensionUpdateState.ERROR:
               stateColor = 'red';
               break;

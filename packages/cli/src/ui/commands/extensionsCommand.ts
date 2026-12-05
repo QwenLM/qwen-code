@@ -189,6 +189,12 @@ async function listTextAction(context: CommandContext, _args: string) {
     }
     const capsStr = caps.length > 0 ? ` [${caps.join(', ')}]` : '';
     output += `- [${status}] **${displayLabel}**${capsStr}\n`;
+    if (
+      context.ui.extensionsUpdateState.get(ext.name)?.reason ===
+      'git_credentials_required'
+    ) {
+      output += `  ${t('Check your Git credentials and retry the update.')}\n`;
+    }
     if (description) {
       const maxLen = 80;
       const truncated =

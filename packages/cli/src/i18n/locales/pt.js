@@ -1963,6 +1963,9 @@ export default {
   'up to date': 'atualizada',
   'update available': 'atualização disponível',
   'checking...': 'verificando...',
+  'update needs Git credentials': 'atualização requer credenciais do Git',
+  'Check your Git credentials and retry the update.':
+    'Verifique suas credenciais do Git e tente atualizar novamente.',
   'not updatable': 'não atualizável',
   'Ask a quick side question without affecting the main conversation':
     'Fazer uma pergunta rápida paralela sem afetar a conversa principal',

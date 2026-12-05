@@ -517,6 +517,9 @@ export default {
   'up to date': 'à jour',
   'update available': 'mise à jour disponible',
   'checking...': 'vérification...',
+  'update needs Git credentials': 'identifiants Git requis pour la mise à jour',
+  'Check your Git credentials and retry the update.':
+    'Vérifiez vos identifiants Git et réessayez la mise à jour.',
   'not updatable': 'non mise à jour possible',
   error: 'erreur',
 

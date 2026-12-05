@@ -29,6 +29,7 @@ import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core';
 import {
   ExtensionUpdateState,
   type ExtensionUpdateAction,
+  type ExtensionUpdateDisplayState,
 } from '../../state/extensions.js';
 
 // The Installed tab reads real user/workspace settings from disk when MCP
@@ -112,7 +113,7 @@ const createConfig = (
   }) as unknown as Config;
 
 const createUIState = (
-  extensionsUpdateState = new Map<string, ExtensionUpdateState>(),
+  extensionsUpdateState = new Map<string, ExtensionUpdateDisplayState>(),
   dispatchExtensionStateUpdate: (
     action: ExtensionUpdateAction,
   ) => void = vi.fn(),
@@ -228,6 +229,22 @@ const renderWide = (config: Config, columns: number) => {
 describe('ExtensionsManagerDialog (tabbed)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('shows Git credential failures in the installed list and selected extension', async () => {
+    const manager = createManager({ extensions: [mockExtension('alpha')] });
+    const { lastFrame, stdin } = renderDialog(createConfig(manager), {
+      uiState: createUIState(new Map([['alpha', 'git_credentials_required']])),
+    });
+    await waitFor(() =>
+      expect(lastFrame()).toContain('update needs Git credentials'),
+    );
+    stdin.write('\r');
+    await waitFor(() =>
+      expect(lastFrame()).toContain(
+        'Check your Git credentials and retry the update.',
+      ),
+    );
   });
 
   it('renders the tab bar with all three tabs', () => {
