@@ -5321,3 +5321,87 @@ describe('following up a sub-session', () => {
     expect(b.modeChanges).toEqual([]);
   });
 });
+
+describe('unattached sub-session permission bound (#19253)', () => {
+  const WS = '/tmp/ws-sub-session-perm';
+
+  it('(d) first-turn and sent both settle cleanly once a pending permission resolves as denied', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [
+        {
+          id: 1,
+          type: 'permission_request',
+          promptId: pid,
+          data: { requestId: `req-${pid}` },
+        },
+        {
+          id: 2,
+          type: 'permission_resolved',
+          promptId: pid,
+          data: { requestId: `req-${pid}` },
+        },
+        chunk('permission denied, stopping cleanly'),
+        turnComplete(pid),
+      ],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      notifySentCompletion: true,
+    });
+
+    const first = await launcher.launch({
+      prompt: 'write a file',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(first.stopReason).toBe('end_turn');
+    expect(first.result).toContain('permission denied');
+
+    await launcher.launch({
+      prompt: 'write a file in background',
+      completion: 'sent',
+      callerSessionId: 'caller',
+    });
+    await vi.waitFor(() =>
+      expect(
+        fake.notifications.some((n) =>
+          n.notification.modelText.includes('permission denied'),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it('cancels an unattached spawned sub-session turn on timeout', async () => {
+    const fake = makeFakeBridge({
+      events: () => [chunk('waiting...')],
+      blockAfterEvents: true,
+    });
+    const cancelled: string[] = [];
+    fake.bridge.cancelSession = (async (sessionId: string) => {
+      cancelled.push(sessionId);
+    }) as AcpSessionBridge['cancelSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 25,
+      sentModeDrainTimeoutMs: 25,
+    });
+
+    const first = await launcher.launch({
+      prompt: 'hang first-turn',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(first.stopReason).toBe('timeout');
+    expect(cancelled).toEqual(['sub-1']);
+
+    await launcher.launch({
+      prompt: 'hang sent',
+      completion: 'sent',
+      callerSessionId: 'caller',
+    });
+    await vi.waitFor(() => expect(cancelled).toEqual(['sub-1', 'sub-2']));
+  });
+});

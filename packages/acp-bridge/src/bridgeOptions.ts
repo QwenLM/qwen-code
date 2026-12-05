@@ -437,6 +437,13 @@ export interface BridgeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
+   * Wall-clock ms before an interactive permission request inside an
+   * unattached spawned sub-session (`parentSessionId` set, `attachCount === 0`)
+   * automatically resolves as denied when no client attaches to answer it.
+   * Defaults to 5000ms. `0` / `Infinity` / non-finite disable the bound.
+   */
+  unattachedPermissionTimeoutMs?: number;
+  /**
    * When true, load/resume re-hangs a trailing unanswered ask_user_question
    * via a tracked restore prompt. Default false. Must match the ACP child
    * `--restore-ask-user-question` extraArg.
