@@ -645,6 +645,11 @@ The following events are logged:
 - `qwen-code.tool_output_truncated`: Tool output exceeded size threshold.
   - **Attributes**: `tool_name` (string), `original_content_length` (int), `truncated_content_length` (int), `threshold` (int), `lines` (int), `prompt_id` (string)
 
+- `qwen-code.tool_result_size`: Reports tool result size at a pre-injection processing layer. `qwen-code.tool_result_injected` reports size at injection.
+  - **Attributes**: `function_name`, `tool_type`, `layer`, `injected_content_length`, `injected_estimated_tokens`. When available, the event also includes `raw_content_length`, `raw_estimated_tokens`, `truncated`, `applied_budget`, `budget_source`, `call_id`, and `prompt_id`.
+
+- `qwen-code.tool_result_persisted`: A tool result was persisted to disk. The exported attributes include `tool_name`, `bytes_written`, and `prompt_id`. The output path stays local.
+
 #### API Events
 
 - `qwen-code.api_request`: Outgoing request to the LLM API.
@@ -798,6 +803,9 @@ Metrics are numerical measurements of behavior over time. Metric names use the `
 
 - `qwen-code.tool.call.latency` (Histogram, ms): Measures tool call latency.
   - **Attributes**: `function_name` (string)
+
+- `qwen-code.tool.result.chars` and `qwen-code.tool.result.tokens` (Histograms): Measure text length in characters and estimated token count at injection. Each instrument records the injected size and, when available, the raw size. With default SDK aggregation, character buckets distinguish the 25,000-character default tool limit, the 200,000-character batch budget and the 500,000-character MCP limit. Token buckets extend to 262,144 tokens.
+  - **Attributes**: `function_name`, `tool_type`, `phase` (`raw` or `injected`), and optional `truncated`.
 
 - `qwen-code.api.request.count` (Counter, Int): Counts all API requests.
   - **Attributes**: `model`, `status_code`, `error_type` (optional)
