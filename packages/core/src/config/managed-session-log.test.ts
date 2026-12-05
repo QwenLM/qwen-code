@@ -5,6 +5,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import type { Stats } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -13,13 +15,19 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from './approval-mode.js';
-import { Config, deriveConfig, type ConfigParameters } from './config.js';
+import {
+  Config,
+  deriveConfig,
+  isEmptyRegularTranscriptFile,
+  type ConfigParameters,
+} from './config.js';
 import { Storage } from './storage.js';
 import { MCPServerConfig } from './mcp-server-config.js';
 import { DiscoveredTool, ToolRegistry } from '../tools/tool-registry.js';
@@ -1017,6 +1025,410 @@ describe('Managed Session log recording', () => {
     const restored = await start(restoringConfig());
     expect(await activeChatTexts(restored)).toEqual(['first prompt']);
     await restored.closeSessionWriter();
+  });
+
+  it('releases the lease when unverifiable ownership appears during acquisition', async () => {
+    const transcriptPath =
+      sessionService().getSessionTranscriptPath(SESSION_ID);
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    await writeFile(transcriptPath, '');
+    await expect(
+      stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    const legacy = `${JSON.stringify({
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: new Date().toISOString(),
+      type: 'system',
+      subtype: 'session_execution_engine',
+      cwd: projectDir,
+      version: 'test',
+      systemPayload: { version: 2, engine: 'legacy' },
+    })}\n${JSON.stringify({
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: new Date().toISOString(),
+      type: 'user',
+      cwd: projectDir,
+      version: 'test',
+      message: { role: 'user', parts: [{ text: 'existing' }] },
+    })}\n`;
+
+    const config = managedConfig();
+    vi.spyOn(
+      config as unknown as { initializeInternal(): Promise<void> },
+      'initializeInternal',
+    ).mockResolvedValue(undefined);
+    const ownership = vi.spyOn(
+      config as unknown as { existingTranscriptOwnership(): string },
+      'existingTranscriptOwnership',
+    );
+    const acquire = SessionWriterLease.acquire;
+    const acquiring = vi
+      .spyOn(SessionWriterLease, 'acquire')
+      .mockImplementation(async (options) => {
+        expect(ownership).toHaveReturnedWith('absent');
+        expect(await readFile(transcriptPath, 'utf8')).toBe('');
+        await writeFile(transcriptPath, legacy);
+        return acquire(options);
+      });
+
+    const failure = await config.initialize().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const acquisitionCalls = acquiring.mock.calls.length;
+    acquiring.mockRestore();
+    const after = await readFile(transcriptPath, 'utf8');
+    const lock = await lockRecord().catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    let subsequentFailure: unknown;
+    try {
+      const lease = await SessionWriterLease.acquire({
+        runtimeBaseDir: runtimeDir,
+        sessionId: SESSION_ID,
+        transcriptPath,
+        processKind: 'acp',
+        qwenVersion: 'test',
+      });
+      await lease.release();
+    } catch (error) {
+      subsequentFailure = error;
+    }
+
+    expect.soft(failure).toBeInstanceOf(SessionExecutionEngineError);
+    expect
+      .soft(failure)
+      .toHaveProperty(
+        'message',
+        expect.stringMatching(
+          /managed restore requires a restore projection|ownership could not be verified/,
+        ),
+      );
+    expect.soft(acquisitionCalls).toBe(1);
+    expect.soft(after).toBe(legacy);
+    expect.soft(lock).toBeUndefined();
+    expect.soft(subsequentFailure).toBeUndefined();
+    expect.soft(await readFile(transcriptPath, 'utf8')).toBe(legacy);
+  });
+
+  it.each([1, 2])(
+    'releases the lease when a recoverable v%s owner shares its line with a user record',
+    async (ownerVersion) => {
+      const transcriptPath =
+        sessionService().getSessionTranscriptPath(SESSION_ID);
+      await mkdir(path.dirname(transcriptPath), { recursive: true });
+      await writeFile(transcriptPath, '');
+      // The tolerant parser recovers both records and reports the line
+      // complete, so it carries no positive Managed evidence: the lease of a
+      // failed activation must be released, not stranded.
+      const glued = `${JSON.stringify({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        timestamp: new Date().toISOString(),
+        type: 'system',
+        subtype: 'session_execution_engine',
+        cwd: projectDir,
+        version: 'test',
+        systemPayload: { version: ownerVersion, engine: 'legacy' },
+      })}${JSON.stringify({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        timestamp: new Date().toISOString(),
+        type: 'user',
+        cwd: projectDir,
+        version: 'test',
+        message: { role: 'user', parts: [{ text: 'existing' }] },
+      })}\n`;
+
+      const config = managedConfig();
+      vi.spyOn(
+        config as unknown as { initializeInternal(): Promise<void> },
+        'initializeInternal',
+      ).mockResolvedValue(undefined);
+      const acquire = SessionWriterLease.acquire;
+      const acquiring = vi
+        .spyOn(SessionWriterLease, 'acquire')
+        .mockImplementation(async (options) => {
+          await writeFile(transcriptPath, glued);
+          return acquire(options);
+        });
+
+      const failure = await config.initialize().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      acquiring.mockRestore();
+      const after = await readFile(transcriptPath, 'utf8');
+      const lock = await lockRecord().catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      let subsequentFailure: unknown;
+      try {
+        const lease = await SessionWriterLease.acquire({
+          runtimeBaseDir: runtimeDir,
+          sessionId: SESSION_ID,
+          transcriptPath,
+          processKind: 'acp',
+          qwenVersion: 'test',
+        });
+        await lease.release();
+      } catch (error) {
+        subsequentFailure = error;
+      }
+
+      expect(failure).toBeInstanceOf(SessionExecutionEngineError);
+      expect(after).toBe(glued);
+      expect(lock).toBeUndefined();
+      expect(subsequentFailure).toBeUndefined();
+    },
+  );
+
+  it('preserves a schema 2 seal installed after the ownership precheck', async () => {
+    const transcriptPath =
+      sessionService().getSessionTranscriptPath(SESSION_ID);
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    await writeFile(transcriptPath, '');
+    const v2 = `${JSON.stringify({
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: new Date().toISOString(),
+      type: 'system',
+      subtype: 'session_execution_engine',
+      cwd: projectDir,
+      version: 'test',
+      systemPayload: { version: 2, engine: 'legacy' },
+    })}\n`;
+    const config = managedConfig();
+    vi.spyOn(
+      config as unknown as { initializeInternal(): Promise<void> },
+      'initializeInternal',
+    ).mockResolvedValue(undefined);
+    const ownership = vi.spyOn(
+      config as unknown as { existingTranscriptOwnership(): string },
+      'existingTranscriptOwnership',
+    );
+    const acquire = SessionWriterLease.acquire;
+    let sealed: Record<string, unknown> | undefined;
+    const acquiring = vi
+      .spyOn(SessionWriterLease, 'acquire')
+      .mockImplementation(async (options) => {
+        expect(ownership).toHaveReturnedWith('absent');
+        await writeFile(transcriptPath, v2);
+        const legacyLease = await acquire({
+          runtimeBaseDir: runtimeDir,
+          sessionId: SESSION_ID,
+          transcriptPath,
+          processKind: 'acp',
+          qwenVersion: 'test',
+        });
+        await legacyLease.sealForHandoff();
+        sealed = await lockRecord();
+        return acquire(options);
+      });
+
+    await expect(config.initialize()).rejects.toBeInstanceOf(
+      SessionWriterUnavailableError,
+    );
+    acquiring.mockRestore();
+    expect(sealed).toMatchObject({ state: 'sealed', schema_version: 2 });
+    expect(await lockRecord()).toEqual(sealed);
+    expect(await readFile(transcriptPath, 'utf8')).toBe(v2);
+    const successor = await acquire({
+      runtimeBaseDir: runtimeDir,
+      sessionId: SESSION_ID,
+      transcriptPath,
+      processKind: 'acp',
+      takeoverPolicy: 'certified',
+    });
+    await successor.assertOwnedAndUnchanged();
+    await successor.release();
+  });
+
+  it('refuses a v2 owner without positive Managed evidence before taking the lease', async () => {
+    const transcriptPath =
+      sessionService().getSessionTranscriptPath(SESSION_ID);
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    const before = `${JSON.stringify({
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: new Date().toISOString(),
+      type: 'system',
+      subtype: 'session_execution_engine',
+      cwd: projectDir,
+      version: 'test',
+      systemPayload: { version: 2, engine: 'legacy' },
+    })}\n${JSON.stringify({
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: new Date().toISOString(),
+      type: 'user',
+      cwd: projectDir,
+      version: 'test',
+      message: { role: 'user', parts: [{ text: 'existing' }] },
+    })}\n`;
+    await writeFile(transcriptPath, before);
+
+    const config = managedConfig();
+    vi.spyOn(
+      config as unknown as { initializeInternal(): Promise<void> },
+      'initializeInternal',
+    ).mockResolvedValue(undefined);
+    await expect(config.initialize()).rejects.toThrow(
+      'belongs to legacy, cannot execute with managed',
+    );
+    expect(await readFile(transcriptPath, 'utf8')).toBe(before);
+
+    // The failed activation must not leave the lease held: a later writer can
+    // still take it.
+    const lease = await SessionWriterLease.acquire({
+      runtimeBaseDir: runtimeDir,
+      sessionId: SESSION_ID,
+      transcriptPath,
+      processKind: 'acp',
+      qwenVersion: 'test',
+    });
+    await lease.release();
+  });
+
+  it('refuses a torn ownership line at startup before taking the writer lease', async () => {
+    // An owner record followed by a torn fragment recovers the owner but
+    // leaves the line incomplete: ownership is unverifiable, and a Managed
+    // activation must refuse before acquiring the lease rather than holding
+    // a newly acquired lease on an undecided transcript.
+    const transcriptPath =
+      sessionService().getSessionTranscriptPath(SESSION_ID);
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    const before = `${JSON.stringify({
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: new Date().toISOString(),
+      type: 'system',
+      subtype: 'session_execution_engine',
+      cwd: projectDir,
+      version: 'test',
+      systemPayload: { version: 1, engine: 'legacy' },
+    })}${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'torn' }] },
+    }).slice(0, -12)}`;
+    await writeFile(transcriptPath, before);
+
+    const config = managedConfig();
+    vi.spyOn(
+      config as unknown as { initializeInternal(): Promise<void> },
+      'initializeInternal',
+    ).mockResolvedValue(undefined);
+    await expect(config.initialize()).rejects.toThrow(
+      'ownership could not be verified',
+    );
+    expect(await readFile(transcriptPath, 'utf8')).toBe(before);
+    // No lock file was left behind: the refusal happened before any writer
+    // lease was taken. (The lease protocol additionally refuses to acquire a
+    // transcript whose last line is not newline-terminated, so no follow-up
+    // acquisition is attempted here.)
+    await expect(
+      stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'treats an unstated transcript as unverifiable, not a new session',
+    async () => {
+      // A transcript that exists but cannot be stated (EACCES from an
+      // unreadable chats directory) must reach the `unknown` refusal, not the
+      // `absent` path that would let Managed activation strand its lease on a
+      // failed start.
+      const transcriptPath =
+        sessionService().getSessionTranscriptPath(SESSION_ID);
+      const chatsDir = path.dirname(transcriptPath);
+      await mkdir(chatsDir, { recursive: true });
+      await writeFile(transcriptPath, `${JSON.stringify({ seeded: true })}\n`);
+      const config = managedConfig();
+      vi.spyOn(
+        config as unknown as { initializeInternal(): Promise<void> },
+        'initializeInternal',
+      ).mockResolvedValue(undefined);
+      await chmod(chatsDir, 0o000);
+      try {
+        await expect(config.initialize()).rejects.toThrow(
+          'ownership could not be verified',
+        );
+        await expect(
+          stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+        ).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await chmod(chatsDir, 0o755);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'treats a FIFO at the transcript path as unverifiable before taking the lease',
+    async () => {
+      const transcriptPath =
+        sessionService().getSessionTranscriptPath(SESSION_ID);
+      await mkdir(path.dirname(transcriptPath), { recursive: true });
+      execFileSync('mkfifo', [transcriptPath]);
+      const config = managedConfig();
+      vi.spyOn(
+        config as unknown as { initializeInternal(): Promise<void> },
+        'initializeInternal',
+      ).mockResolvedValue(undefined);
+
+      await expect(config.initialize()).rejects.toThrow(
+        'ownership could not be verified',
+      );
+      await expect(
+        stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'treats a symlink to an empty file as unverifiable before taking the lease',
+    async () => {
+      const transcriptPath =
+        sessionService().getSessionTranscriptPath(SESSION_ID);
+      await mkdir(path.dirname(transcriptPath), { recursive: true });
+      const target = path.join(projectDir, 'empty-target');
+      await writeFile(target, '');
+      await symlink(target, transcriptPath);
+      const config = managedConfig();
+      vi.spyOn(
+        config as unknown as { initializeInternal(): Promise<void> },
+        'initializeInternal',
+      ).mockResolvedValue(undefined);
+
+      await expect(config.initialize()).rejects.toThrow(
+        'ownership could not be verified',
+      );
+      await expect(
+        stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it('does not treat a zero-length inode-0 transcript as absent', () => {
+    const stats = {
+      size: 0,
+      ino: 0,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+    } as Stats;
+    expect(isEmptyRegularTranscriptFile(stats)).toBe(false);
+    expect(isEmptyRegularTranscriptFile({ ...stats, ino: 1 })).toBe(true);
   });
 
   it('derives navigation turns from the Managed log with the physical builder semantics', async () => {

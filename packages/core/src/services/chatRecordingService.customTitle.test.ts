@@ -19,6 +19,8 @@ import {
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { SessionWriterLease } from './session-writer-lease.js';
 
+const mockLegacyTranscriptAppend = vi.hoisted(() => vi.fn());
+
 vi.mock('node:path');
 vi.mock('node:child_process');
 vi.mock('node:crypto', () => ({
@@ -30,6 +32,13 @@ vi.mock('node:crypto', () => ({
   })),
 }));
 vi.mock('../utils/jsonl-utils.js');
+vi.mock('./legacy-session-transcript-writer.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('./legacy-session-transcript-writer.js')
+  >()),
+  appendLegacySessionTranscriptLine: (...args: unknown[]) =>
+    mockLegacyTranscriptAppend(...args),
+}));
 // The transcript and its synthetic path are already mocked here; real archive
 // exclusion is covered by session-archive-write-fence.test.ts.
 vi.mock('./session-archive-write-fence.js', () => ({
@@ -282,10 +291,43 @@ describe('ChatRecordingService - recordCustomTitle', () => {
 
     await expect(service.recordCustomTitle('retry-title')).resolves.toBe(false);
     await expect(service.flush()).resolves.toBeUndefined();
-    expect(jsonl.writeLine).not.toHaveBeenCalled();
+    expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
 
     await expect(service.recordCustomTitle('retry-title')).resolves.toBe(true);
-    expect(jsonl.writeLine).toHaveBeenCalledOnce();
+    expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
+    expect(jsonl.writeLine).not.toHaveBeenCalled();
+    expect(service.getCurrentCustomTitle()).toBe('retry-title');
+  });
+
+  it('refuses an oversized Legacy custom title without queueing a write', async () => {
+    const service = new ChatRecordingService(mockConfig, undefined, false);
+    mockLegacyTranscriptAppend.mockClear();
+
+    await expect(
+      service.recordCustomTitle('x'.repeat(32 * 1024 * 1024)),
+    ).resolves.toBe(false);
+    expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+    expect(service.getCurrentCustomTitle()).toBeUndefined();
+  });
+
+  it('retries a Legacy title after initial directory setup fails without latching', async () => {
+    const service = new ChatRecordingService(mockConfig, undefined, false);
+    const mkdirSpy = vi.mocked(fs.mkdirSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    });
+    vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error('missing directory'), { code: 'ENOENT' });
+    });
+    mockLegacyTranscriptAppend.mockClear();
+
+    await expect(service.recordCustomTitle('retry-title')).resolves.toBe(false);
+    expect(mkdirSpy).toHaveBeenCalledTimes(1);
+    expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+    expect(service.getCurrentCustomTitle()).toBeUndefined();
+
+    await expect(service.recordCustomTitle('retry-title')).resolves.toBe(true);
+    expect(mkdirSpy).toHaveBeenCalledTimes(2);
+    expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
     expect(service.getCurrentCustomTitle()).toBe('retry-title');
   });
 

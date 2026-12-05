@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,8 @@ import {
   extractLastJsonStringField,
   extractLastJsonStringFields,
   LITE_READ_BUF_SIZE,
+  readManagedExecutionEvidenceStrictSync,
+  readManagedExecutionEvidenceSync,
   extractJsonStringFieldFromLastMatchingLine,
   readLastMatchingLineFieldSync,
   readLastJsonStringFieldSync,
@@ -71,6 +74,311 @@ function appendOnFirstRead(p: string, line: string) {
     return originalReadSync(...args);
   }) as typeof fs.readSync);
 }
+
+describe('readManagedExecutionEvidenceSync', () => {
+  const file = useTmpFiles('managed-evidence-');
+  const owner = (engine: string, version: number) =>
+    JSON.stringify({
+      type: 'system',
+      subtype: 'session_execution_engine',
+      systemPayload: { version, engine },
+    });
+
+  it('reports no positive evidence for a parsed v2 owner, not proof of Legacy', () => {
+    expect(
+      readManagedExecutionEvidenceSync(file('v2', `${owner('legacy', 2)}\n`)),
+    ).toBe(false);
+    expect(
+      readManagedExecutionEvidenceSync(
+        file('future', `${owner('future', 2)}\n`),
+      ),
+    ).toBe(false);
+  });
+
+  it('maps a read-bound violation to no positive evidence, not unreadable', () => {
+    // The historical reader maps a bound violation to `false`; strict callers
+    // can opt into fail-closed semantics.
+    const oversize = `${'x'.repeat(32 * 1024 * 1024 + 128)}\n${owner('legacy', 1)}\n`;
+    expect(readManagedExecutionEvidenceSync(file('bound', oversize))).toBe(
+      false,
+    );
+    expect(
+      readManagedExecutionEvidenceStrictSync(file('bound-strict', oversize)),
+    ).toBeUndefined();
+  });
+
+  it('finds a Managed owner after more than 1 MiB of padding in the first line', () => {
+    const paddedOwner = `{"padding":"${'x'.repeat(2 * 1024 * 1024)}","type":"system","subtype":"session_execution_engine","systemPayload":{"version":1,"engine":"managed"}}`;
+    expect(
+      readManagedExecutionEvidenceSync(file('padded-owner', paddedOwner)),
+    ).toBe(true);
+  });
+
+  it('defers a partial large first line to the bounded reader', () => {
+    const record = JSON.stringify({
+      type: 'user',
+      message: 'session_execution_engine',
+      padding: 'x'.repeat(70 * 1024),
+    });
+    expect(readManagedExecutionEvidenceSync(file('large-first', record))).toBe(
+      false,
+    );
+  });
+
+  it('preserves positive owner evidence visible in a partial oversized first line', () => {
+    const ownerRecord = JSON.stringify({
+      type: 'system',
+      subtype: 'session_execution_engine',
+      systemPayload: { version: 1, engine: 'managed' },
+    });
+    const oversized = `${ownerRecord}${' '.repeat(32 * 1024 * 1024)}`;
+    expect(
+      readManagedExecutionEvidenceSync(file('partial-owner', oversized)),
+    ).toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'reports unverifiable, without blocking, for a FIFO swapped in after lstat',
+    () => {
+      const p = file('fifo');
+      try {
+        execFileSync('mkfifo', [p]);
+      } catch {
+        return; // mkfifo unavailable on this runner
+      }
+      const regular = file('fifo-regular', '');
+      const regularStats = fs.lstatSync(regular, { bigint: true });
+      const realLstatSync = fs.lstatSync.bind(fs);
+      // The lstat gate sees a regular file; the path is then a FIFO at open.
+      // This is the race O_NONBLOCK defends.
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((...args: unknown[]) => {
+        if (args[0] === p) return regularStats;
+        return realLstatSync(...(args as Parameters<typeof fs.lstatSync>));
+      }) as typeof fs.lstatSync);
+      const realOpenSync = fs.openSync.bind(fs);
+      const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((
+        ...args: Parameters<typeof fs.openSync>
+      ) => {
+        const flags = args[1] as number;
+        if ((flags & (fs.constants.O_NONBLOCK ?? 0)) === 0) {
+          throw new Error('openSync reached the FIFO without O_NONBLOCK');
+        }
+        return realOpenSync(...args);
+      }) as typeof fs.openSync);
+
+      expect(readManagedExecutionEvidenceSync(p)).toBeUndefined();
+      expect(openSpy).toHaveBeenCalledOnce();
+      const flags = openSpy.mock.calls[0][1] as number;
+      expect(flags & (fs.constants.O_NONBLOCK ?? 0)).not.toBe(0);
+    },
+  );
+
+  it.each(['dev', 'ino'] as const)(
+    'reports unverifiable when the opened fd changes only %s',
+    (field) => {
+      const p = file(`swapped-${field}`);
+      fs.writeFileSync(p, `${owner('legacy', 1)}\n`);
+      const realFstatSync = fs.fstatSync.bind(fs);
+      vi.spyOn(fs, 'fstatSync').mockImplementation(((...args: unknown[]) => {
+        const stats = realFstatSync(
+          ...(args as Parameters<typeof fs.fstatSync>),
+        );
+        const mismatched = Object.create(stats) as fs.BigIntStats;
+        mismatched[field] = BigInt(stats[field]) + 1n;
+        return mismatched;
+      }) as typeof fs.fstatSync);
+
+      expect(readManagedExecutionEvidenceSync(p)).toBeUndefined();
+    },
+  );
+
+  it('reports unverifiable when the filesystem cannot prove inode identity', () => {
+    const p = file('inode-zero');
+    fs.writeFileSync(p, `${owner('legacy', 1)}\n`);
+    const stats = fs.lstatSync(p, { bigint: true });
+    const zeroInode = Object.create(stats) as fs.BigIntStats;
+    zeroInode.ino = 0n;
+    vi.spyOn(fs, 'lstatSync').mockReturnValue(zeroInode);
+    vi.spyOn(fs, 'fstatSync').mockReturnValue(zeroInode);
+
+    expect(readManagedExecutionEvidenceSync(p)).toBeUndefined();
+  });
+
+  it('reports unverifiable when the first line is torn inside an owner record', () => {
+    const torn = owner('managed', 1).slice(0, -2);
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-owner', torn)),
+    ).toBeUndefined();
+  });
+
+  it('reports no positive evidence for a torn user record mentioning the owner', () => {
+    const torn = JSON.stringify({
+      type: 'user',
+      message: 'session_execution_engine',
+    }).slice(0, -1);
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-user-marker', torn)),
+    ).toBe(false);
+  });
+
+  it('keeps a torn user line non-owner evidence after the writer adds a newline', () => {
+    const torn = JSON.stringify({
+      type: 'user',
+      message: 'session_execution_engine',
+    }).slice(0, -1);
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-user-newline', `${torn}\n`)),
+    ).toBe(false);
+    expect(
+      readManagedExecutionEvidenceSync(
+        file('torn-user-then-managed', `${torn}\n${owner('managed', 1)}\n`),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'an ordinary record glued to a torn owner',
+      () =>
+        `${JSON.stringify({ type: 'user', message: 'ok' })}${owner('managed', 1).slice(0, -2)}`,
+    ],
+    [
+      'a torn owner on a later line',
+      () =>
+        `${JSON.stringify({ type: 'user', message: 'ok' })}\n${owner('managed', 1).slice(0, -2)}`,
+    ],
+  ])('reports unverifiable for %s', (_name, content) => {
+    expect(
+      readManagedExecutionEvidenceSync(file('torn-owner-shape', content())),
+    ).toBeUndefined();
+  });
+
+  it('finds positive managed evidence anywhere in the head and in a long first record', () => {
+    const header = JSON.stringify({
+      type: 'system',
+      subtype: 'managed_session_header_v1',
+    });
+    expect(
+      readManagedExecutionEvidenceSync(
+        file('head', `${owner('legacy', 2)}\n${header}\n`),
+      ),
+    ).toBe(true);
+    const longOwner = JSON.stringify({
+      padding: 'x'.repeat(LITE_READ_BUF_SIZE),
+      type: 'system',
+      subtype: 'session_execution_engine',
+      systemPayload: { version: 2, engine: 'managed' },
+    });
+    expect(
+      readManagedExecutionEvidenceSync(file('long', `${longOwner}\n`)),
+    ).toBe(true);
+  });
+
+  it.each([1, 2])(
+    'reports no positive evidence when a v%s owner shares its physical line with other records',
+    (version) => {
+      const user = JSON.stringify({
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      });
+      const header = JSON.stringify({
+        type: 'system',
+        subtype: 'managed_session_header_v1',
+      });
+      // A line that fully parses carries no positive Managed evidence,
+      // whatever else shares the line — `false` releases the lease instead of
+      // stranding it. Positive Managed evidence on the line still wins.
+      expect(
+        readManagedExecutionEvidenceSync(
+          file(`glued-${version}`, `${owner('legacy', version)}${user}\n`),
+        ),
+      ).toBe(false);
+      expect(
+        readManagedExecutionEvidenceSync(
+          file(
+            `glued-${version}-many`,
+            `${owner('legacy', version)}${user}${user}\n`,
+          ),
+        ),
+      ).toBe(false);
+      expect(
+        readManagedExecutionEvidenceSync(
+          file(
+            `glued-${version}-first`,
+            `${user}${owner('legacy', version)}\n`,
+          ),
+        ),
+      ).toBe(false);
+      expect(
+        readManagedExecutionEvidenceSync(
+          file(
+            `glued-${version}-managed`,
+            `${owner('legacy', version)}${header}\n`,
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        readManagedExecutionEvidenceSync(
+          file(
+            `glued-${version}-managed-owner`,
+            `${user}${owner('managed', version)}\n`,
+          ),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it('reports no positive evidence for a healthy transcript of any first record', () => {
+    const user = JSON.stringify({
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'hi' }] },
+    });
+    const escaped = JSON.stringify({
+      type: 'system',
+      subtype: 'session_execution_engine',
+      systemPayload: { version: 2, engine: 'legacy' },
+    }).replace(
+      '"session_execution_engine"',
+      '"session\\u005fexecution\\u005fengine"',
+    );
+    expect(
+      readManagedExecutionEvidenceSync(file('user-first', `${user}\n`)),
+    ).toBe(false);
+    expect(
+      readManagedExecutionEvidenceSync(file('escaped-v2', `${escaped}\n`)),
+    ).toBe(false);
+  });
+
+  it('keeps ownership unavailable when a line only partly parses', () => {
+    const user = JSON.stringify({
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'hi' }] },
+    });
+    // A torn owner plus a trailing fragment recovers the owner but reports
+    // the line incomplete: ownership cannot be decided from torn bytes.
+    expect(
+      readManagedExecutionEvidenceSync(
+        file('torn-glued', `${owner('legacy', 2)}${user.slice(0, -12)}`),
+      ),
+    ).toBe(undefined);
+  });
+
+  it('distinguishes missing or empty files from unreadable entries and reads', () => {
+    expect(readManagedExecutionEvidenceSync(file('missing'))).toBe(false);
+    expect(readManagedExecutionEvidenceSync(file('empty', ''))).toBe(false);
+    const target = file('target', owner('legacy', 2));
+    const link = file('link');
+    fs.symlinkSync(target, link);
+    expect(readManagedExecutionEvidenceSync(link)).toBeUndefined();
+    expect(
+      readManagedExecutionEvidenceSync(path.dirname(target)),
+    ).toBeUndefined();
+    vi.spyOn(fs, 'readSync').mockImplementation(() => {
+      throw Object.assign(new Error('read failed'), { code: 'EIO' });
+    });
+    expect(readManagedExecutionEvidenceSync(target)).toBeUndefined();
+  });
+});
 
 describe('sessionStorageUtils', () => {
   const GOAL = '"subtype":"goal_state"';

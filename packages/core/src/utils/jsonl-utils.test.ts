@@ -37,12 +37,17 @@ import {
 } from './jsonl-utils.js';
 
 let tmpRoot: string;
+let originalUmask: number;
 
 beforeAll(() => {
+  // Pin the fixture environment: the owner-only creation assertions must not
+  // become vacuous on a hardened runner whose ambient umask is already 077.
+  originalUmask = process.umask(0o022);
   tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jsonl-utils-test-'));
 });
 
 afterAll(() => {
+  process.umask(originalUmask);
   fs.rmSync(tmpRoot, {
     recursive: true,
     force: true,
@@ -602,6 +607,24 @@ describe('reader resource cleanup', () => {
 // (chatRecordingService, sessionService) mock these entirely, so flush:true or
 // atomicWriteFileSync wiring regressions would otherwise go undetected.
 describe('writeLine / writeLineSync / write', () => {
+  it.each([
+    { name: 'writeLine', append: writeLine },
+    { name: 'writeLineSync', append: writeLineSync },
+  ])('$name creates a missing transcript owner-only', async ({ append }) => {
+    const file = tmpFile('');
+    fs.rmSync(file, { force: true });
+
+    await Promise.resolve(append(file, { first: true }));
+
+    // The four creation points pass 0600 explicitly: the recovery path of
+    // a transcript deleted mid-session must not fall back to umask. Windows
+    // synthesizes writable permission bits, so only POSIX can observe 0600.
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"first":true}\n');
+  });
+
   describe.each([
     { name: 'writeLine', append: writeLine },
     { name: 'writeLineSync', append: writeLineSync },
