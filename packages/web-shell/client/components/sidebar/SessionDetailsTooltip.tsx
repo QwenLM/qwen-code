@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -35,11 +36,26 @@ import {
   sessionIssueStateLabel,
   sessionPrStateLabel,
 } from '../SessionPrStateIcon';
-import { openableSessionPrs } from '../SessionPrBadge';
+import {
+  acknowledgePrAttention,
+  derivePrAttention,
+  ensurePrAttentionBaseline,
+  getPrAttentionAckVersion,
+  subscribePrAttentionAck,
+} from '../../utils/prAttention';
+import {
+  PrAttentionDetailList,
+  describePrAttention,
+  openableSessionPrs,
+} from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
-import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
+import {
+  SidebarHoverSuppressionContext,
+  dismissPrBadgeTooltips,
+  subscribeSessionDetailsHoverDismiss,
+} from './sidebar-hover-suppression';
 
 export interface SessionDetailsContentProps {
   session: DaemonSessionSummary;
@@ -99,6 +115,16 @@ export function SessionDetailsContent({
   const branch =
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
   const prs = openableSessionPrs([...(session.prs ?? [])].reverse());
+  useSyncExternalStore(
+    subscribePrAttentionAck,
+    getPrAttentionAckVersion,
+    getPrAttentionAckVersion,
+  );
+  useEffect(() => {
+    for (const pr of openableSessionPrs(session.prs ?? [])) {
+      ensurePrAttentionBaseline(session.sessionId, pr);
+    }
+  }, [session.sessionId, session.prs]);
   // Stacked PRs can close the same issue; list it once, under its newest PR.
   const seenIssueUrls = new Set<string>();
   const issues = prs
@@ -148,10 +174,11 @@ export function SessionDetailsContent({
 
   return (
     <div
+      data-web-shell-session-details-scroll={isSheet ? undefined : ''}
       className={
         isSheet
           ? 'flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground'
-          : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain'
+          : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
       }
     >
       {!isSheet && (
@@ -189,42 +216,67 @@ export function SessionDetailsContent({
       )}
       {prs.map((pr, index) => {
         const stateLabel = sessionPrStateLabel(t, pr.state);
+        const attention = derivePrAttention(session.sessionId, pr);
+        const described = describePrAttention(attention, t);
+        const srSuffix = [stateLabel, ...described.ariaLabels]
+          .filter(Boolean)
+          .join(' · ');
         return (
           // Index composite: a hand-edited sidecar can carry duplicate
           // numbers (the reader validates shape, not uniqueness), and a
           // duplicate key would reconcile rows against each other. The
           // list is a stable per-snapshot order, so index keys are safe.
           <div
-            className={styles.sessionDetailsRow}
+            className={styles.sessionDetailsPrGroup}
             key={`${index}-${pr.number}`}
+            data-web-shell-session-pr-group={pr.number}
           >
-            <SessionPrStateIcon state={pr.state} />
-            <a
-              href={pr.url}
-              target="_blank"
-              rel="noreferrer"
-              title={pr.url}
-              onClick={(event) => {
-                event.stopPropagation();
-                openExternalLink(event, pr.url);
-              }}
-            >
-              {t('sidebar.sessionPr', { number: pr.number })}
-              {stateLabel ? (
-                <span className="sr-only">{` · ${stateLabel}`}</span>
-              ) : null}
-            </a>
-            {!readOnly && (
-              <AutofixPrActionButton
-                prNumber={pr.number}
-                prUrl={pr.url}
-                prState={pr.state}
-                workspaceCwd={session.workspaceCwd}
-                compact
-                tabIndex={actionTabIndex}
-                onTriggered={onActionTriggered}
-              />
-            )}
+            <div className={styles.sessionDetailsRow}>
+              <SessionPrStateIcon state={pr.state} />
+              <a
+                className="inline-flex items-center gap-1"
+                href={pr.url}
+                target="_blank"
+                rel="noreferrer"
+                title={pr.url}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  // Same rule as the badge: acknowledge only once the PR really
+                  // opened, so a failed desktop open keeps the signal.
+                  const openedByShell = openExternalLink(event, pr.url, {
+                    onOpened: () =>
+                      acknowledgePrAttention(session.sessionId, pr),
+                  });
+                  if (!openedByShell)
+                    acknowledgePrAttention(session.sessionId, pr);
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.stopPropagation();
+                  acknowledgePrAttention(session.sessionId, pr);
+                }}
+              >
+                {t('sidebar.sessionPr', { number: pr.number })}
+                {srSuffix ? (
+                  <span className="sr-only">{` · ${srSuffix}`}</span>
+                ) : null}
+              </a>
+              {!readOnly && (
+                <AutofixPrActionButton
+                  prNumber={pr.number}
+                  prUrl={pr.url}
+                  prState={pr.state}
+                  workspaceCwd={session.workspaceCwd}
+                  compact
+                  tabIndex={actionTabIndex}
+                  onTriggered={onActionTriggered}
+                />
+              )}
+            </div>
+            <PrAttentionDetailList
+              described={described}
+              className={styles.sessionDetailsPrAttention}
+            />
           </div>
         );
       })}
@@ -398,12 +450,22 @@ export function SessionDetailsTooltip({
       : resolveSessionDetailsCollisionBoundary(anchorRef.current)
     : null;
 
+  const cancelOpenTimer = useCallback(() => {
+    window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = undefined;
+  }, []);
+
+  const cancelClose = useCallback(() => {
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = undefined;
+  }, []);
+
   useEffect(() => {
     return () => {
-      window.clearTimeout(openTimerRef.current);
-      window.clearTimeout(closeTimerRef.current);
+      cancelOpenTimer();
+      cancelClose();
     };
-  }, []);
+  }, [cancelOpenTimer, cancelClose]);
 
   // A click-pinned popover unmounts together with its anchor row (e.g. live
   // state re-sorts the row off the page). Layout cleanups run before the
@@ -427,20 +489,17 @@ export function SessionDetailsTooltip({
 
   useEffect(() => {
     if (!open) {
-      window.clearTimeout(openTimerRef.current);
-      window.clearTimeout(closeTimerRef.current);
+      cancelOpenTimer();
+      cancelClose();
     }
-  }, [session.sessionId, open]);
+  }, [session.sessionId, open, cancelOpenTimer, cancelClose]);
 
-  const cancelClose = useCallback(
-    () => window.clearTimeout(closeTimerRef.current),
-    [],
-  );
   const openAfterDelay = () => {
     cancelClose();
     if (hoverSuppressedRef.current || open) return;
-    window.clearTimeout(openTimerRef.current);
+    cancelOpenTimer();
     openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
       const anchor = anchorRef.current;
       let activeElement = anchor?.ownerDocument.activeElement;
@@ -455,38 +514,52 @@ export function SessionDetailsTooltip({
       ) {
         anchor?.focus({ preventScroll: true });
       }
+      dismissPrBadgeTooltips();
       setOpen(true);
     }, 300);
   };
   const close = useCallback(() => {
-    window.clearTimeout(openTimerRef.current);
+    cancelOpenTimer();
     cancelClose();
     restoreFocusRef.current = true;
     setOpen(false);
-  }, [cancelClose, setOpen]);
+  }, [cancelOpenTimer, cancelClose, setOpen]);
   const dismissForNavigation = useCallback(() => {
-    window.clearTimeout(openTimerRef.current);
+    cancelOpenTimer();
     cancelClose();
     restoreFocusRef.current = false;
     setOpen(false);
-  }, [cancelClose, setOpen]);
+  }, [cancelOpenTimer, cancelClose, setOpen]);
+
+  useEffect(() => {
+    if (openOnClick) return undefined;
+    return subscribeSessionDetailsHoverDismiss(dismissForNavigation);
+  }, [openOnClick, dismissForNavigation]);
 
   useEffect(() => {
     if (hoverSuppressionActive) {
-      window.clearTimeout(openTimerRef.current);
+      cancelOpenTimer();
     }
     if (!hoverSuppressionActive || openOnClick || !open) return;
     close();
-  }, [close, hoverSuppressionActive, open, openOnClick]);
+  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
 
   const closeAfterDelay = () => {
-    window.clearTimeout(openTimerRef.current);
+    cancelOpenTimer();
     cancelClose();
     closeTimerRef.current = window.setTimeout(close, 100);
   };
+  const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        '[data-web-shell-pr-badge], [data-web-shell-pr-badge-tooltip-content]',
+      ),
+    );
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       restoreFocusRef.current = false;
+      dismissPrBadgeTooltips();
       setOpen(true);
     } else close();
   };
@@ -510,7 +583,28 @@ export function SessionDetailsTooltip({
           asChild
           onPointerEnter={(event) => {
             if (event.pointerType === 'touch') return;
+            if (isInsidePrBadgeOrTooltip(event.target)) return;
             if (event.currentTarget.contains(event.target as Node)) {
+              openAfterDelay();
+            }
+          }}
+          // Invariant: cancel/close whenever the pointer enters the PR badge or
+          // its portaled tooltip, and only re-arm hover when sliding off either
+          // back onto the row (never between ordinary children after dismissal).
+          onPointerOver={(event) => {
+            if (event.pointerType === 'touch') return;
+            if (isInsidePrBadgeOrTooltip(event.target)) {
+              cancelOpenTimer();
+              if (open) dismissForNavigation();
+              return;
+            }
+            if (
+              isInsidePrBadgeOrTooltip(event.relatedTarget) &&
+              !open &&
+              openTimerRef.current === undefined &&
+              !hoverSuppressedRef.current &&
+              event.currentTarget.contains(event.target as Node)
+            ) {
               openAfterDelay();
             }
           }}

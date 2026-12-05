@@ -433,17 +433,48 @@ describe('ECS runner qwen update workflow', () => {
 const replayable =
   process.platform !== 'win32' && spawnSync('jq', ['--version']).status === 0;
 
-// Runs the 'Resolve version' step body against a stubbed `npm` that 404s for
-// its first `failures` invocations and then reports `version`.
-function runResolve({ failures = 0, version = '0.22.3', env = {} } = {}) {
+// Runs the 'Resolve version' step body against stubbed `npm` and `curl`.
+// `npm` 404s its first `failures` `version` queries before resolving, and the
+// packument's `dist.tarball` becomes available together with the version; the
+// stubbed `curl` 404s its first `tarballFailures` tarball fetches.
+function runResolve({
+  failures = 0,
+  version = '0.22.3',
+  tarballFailures = 0,
+  env = {},
+  // The version the `latest` dist-tag names when the tarball is queried. It
+  // defaults to the resolved version; setting it differently models the tag
+  // moving between the version and tarball reads.
+  latestTarballVersion = version,
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ecs-update-'));
   try {
     const counter = join(dir, 'attempts');
+    const curlCalls = join(dir, 'curl-calls');
+    const curlUrls = join(dir, 'curl-urls');
     const npmStub = join(dir, 'npm');
     writeFileSync(
       npmStub,
       [
         '#!/usr/bin/env bash',
+        // Key the tarball on the requested specifier ($2), not a side-effect
+        // marker: real npm resolves an empty version as `latest`, and the
+        // dist-tag can move between the version and tarball reads, so both
+        // shapes have to be observable rather than assumed away.
+        'if [[ " $* " == *" dist.tarball "* ]]; then',
+        '  spec="$2"',
+        "  [[ \"$spec\" == '@qwen-code/qwen-code@' ]] && spec='@qwen-code/qwen-code@latest'",
+        `  if [[ "$spec" == "@qwen-code/qwen-code@${version}" ]]; then`,
+        `    echo 'https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-${version}.tgz'`,
+        '    exit 0',
+        '  fi',
+        `  if [[ "$spec" == '@qwen-code/qwen-code@latest' ]]; then`,
+        `    echo 'https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-${latestTarballVersion}.tgz'`,
+        '    exit 0',
+        '  fi',
+        '  echo "npm error code E404" >&2',
+        '  exit 1',
+        'fi',
         `attempt=$(( $(cat ${counter} 2>/dev/null || echo 0) + 1 ))`,
         `echo "$attempt" > ${counter}`,
         `if (( attempt <= ${failures} )); then`,
@@ -456,6 +487,39 @@ function runResolve({ failures = 0, version = '0.22.3', env = {} } = {}) {
       { mode: 0o755 },
     );
     chmodSync(npmStub, 0o755);
+
+    const curlStub = join(dir, 'curl');
+    writeFileSync(
+      curlStub,
+      [
+        '#!/usr/bin/env bash',
+        // The resolve gate is only correct when curl fails on HTTP errors
+        // (-f) and follows redirects (-L); a future edit that drops either
+        // must fail this replay instead of silently weakening the gate. Match
+        // across the whole argv so the equivalent `-f -sS -L` spelling is
+        // accepted too.
+        'flags=""',
+        'for arg in "$@"; do',
+        '  if [[ "$arg" == -* && "$arg" != --* ]]; then',
+        '    flags+="${arg#-}"',
+        '  fi',
+        'done',
+        '[[ "${flags}" == *f* && "${flags}" == *L* ]] || {',
+        '  echo "curl: -f and -L flags are required" >&2',
+        '  exit 1',
+        '}',
+        `n=$(( $(cat ${curlCalls} 2>/dev/null || echo 0) + 1 ))`,
+        `echo "$n" > ${curlCalls}`,
+        `echo "\${@: -1}" >> ${curlUrls}`,
+        `if (( n <= ${tarballFailures} )); then`,
+        '  echo "curl: (22) The requested URL returned error: 404" >&2',
+        '  exit 22',
+        'fi',
+        'exit 0',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    chmodSync(curlStub, 0o755);
 
     const script = join(dir, 'resolve.sh');
     writeFileSync(script, stepBody('Resolve version'));
@@ -480,6 +544,10 @@ function runResolve({ failures = 0, version = '0.22.3', env = {} } = {}) {
       stderr: result.stderr ?? '',
       output: readFileSync(ghOutput, 'utf8'),
       attempts: Number(readFileSync(counter, 'utf8').trim()),
+      curlAttempts: existsSync(curlCalls)
+        ? Number(readFileSync(curlCalls, 'utf8').trim())
+        : 0,
+      curlUrls: existsSync(curlUrls) ? readFileSync(curlUrls, 'utf8') : '',
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -868,9 +936,20 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
     assert.equal(resolved.status, 0);
     assert.equal(resolved.attempts, 4);
     assert.equal(resolved.output.trim(), 'version=0.22.3');
-    assert.ok(resolved.stdout.includes('is not on the registry yet'));
+    assert.ok(resolved.stdout.includes('is not downloadable yet'));
     // The per-attempt 404 noise stays out of the log on the happy path.
     assert.ok(!resolved.stderr.includes('E404'));
+  });
+
+  it('waits for the tarball, not just the version string', () => {
+    // The packument can list the version while the .tgz is still in flight;
+    // an install leg starting then 404s on the tarball. The resolve gate must
+    // hold until the tarball fetch succeeds.
+    const resolved = runResolve({ tarballFailures: 2 });
+    assert.equal(resolved.status, 0);
+    assert.equal(resolved.output.trim(), 'version=0.22.3');
+    assert.equal(resolved.curlAttempts, 3);
+    assert.ok(resolved.stdout.includes('is not downloadable yet'));
   });
 
   it('fails with the registry error once the wait budget is spent', () => {
@@ -880,12 +959,17 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
     });
     assert.equal(resolved.status, 1);
     assert.equal(resolved.output.trim(), '');
-    // The suppressed stderr is replayed, so the log still says *why*.
+    // The suppressed stderr is replayed, so the log still says *why*. The
+    // specific 404 is the npm reason: an unguarded tarball lookup would treat
+    // the empty version as `latest`, succeed, and truncate it away.
     assert.ok(resolved.stderr.includes('npm error code E404'));
+    assert.ok(
+      resolved.stderr.includes('npm error 404 No match found for version'),
+    );
     // The annotation stays on stdout, where Actions parses workflow commands.
     assert.ok(
       resolved.stdout.includes(
-        "::error::No published qwen version matches '0.22.3' after 0s.",
+        "::error::No downloadable qwen package matches '0.22.3' after 0s.",
       ),
     );
   });
@@ -894,6 +978,20 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
     const resolved = runResolve({ env: { INPUT_VERSION: '' } });
     assert.equal(resolved.status, 0);
     assert.equal(resolved.output.trim(), 'version=0.22.3');
+  });
+
+  it('certifies the tarball of the resolved version, not a moved latest tag', () => {
+    // `latest` names 0.22.4 by the time the tarball is queried (the tag moved
+    // between the two reads). The gate must fetch 0.22.3's tarball — the
+    // version it emits — not 0.22.4's.
+    const resolved = runResolve({
+      latestTarballVersion: '0.22.4',
+      env: { INPUT_VERSION: '' },
+    });
+    assert.equal(resolved.status, 0);
+    assert.equal(resolved.output.trim(), 'version=0.22.3');
+    assert.ok(resolved.curlUrls.includes('qwen-code-0.22.3.tgz'));
+    assert.ok(!resolved.curlUrls.includes('qwen-code-0.22.4.tgz'));
   });
 
   it('files an issue naming the pools left on the old CLI', () => {

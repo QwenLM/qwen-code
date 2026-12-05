@@ -6,9 +6,10 @@ name: 'PR Asset Branch Cleanup'
 # need to drain. Runs in the base context (pull_request_target) and only deletes
 # refs by name; it never checks out or runs PR code.
 on:
-  pull_request_target:
-    types:
-      - 'closed'
+  workflow_call:
+    secrets:
+      CI_BOT_PAT:
+        required: false
 
 permissions:
   contents: 'read'

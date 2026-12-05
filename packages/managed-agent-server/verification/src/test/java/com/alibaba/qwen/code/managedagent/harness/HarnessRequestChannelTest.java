@@ -72,7 +72,11 @@ class HarnessRequestChannelTest {
             jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                     + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, session);
         }
-        owner = tx.execute(status -> placements.assign(TENANT, SESSION, "pod-a", "boot-a"));
+        placements.recordDemand(TENANT, SESSION);
+        owner = tx.execute(status -> placements.claim(TENANT, SESSION,
+                new Placement(TENANT, SESSION, null, null, null, 0, "ACTIVE"), "pod-a", "boot-a").placement());
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = NULL WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
         waits = new HolderWaits(placements, () -> requests);
         channel = new HarnessRequestChannel("pod-a", "boot-a", placements, requests, waits, queued::incrementAndGet,
                 polled::get);
@@ -225,7 +229,9 @@ class HarnessRequestChannelTest {
         assertThatThrownBy(() -> channel.send(stream, HttpResponse.BodyHandlers.ofString()))
                 .isInstanceOf(IOException.class);
 
-        tx.executeWithoutResult(status -> placements.assign(TENANT, "other", "pod-b", "boot-b"));
+        placements.recordDemand(TENANT, "other");
+        tx.executeWithoutResult(status -> placements.claim(TENANT, "other",
+                new Placement(TENANT, "other", null, null, null, 0, "ACTIVE"), "pod-b", "boot-b"));
         var foreign = HttpRequest.newBuilder(BASE.resolve("/session/other/status")).GET().build();
         assertThatThrownBy(() -> channel.send(foreign, HttpResponse.BodyHandlers.ofString()))
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_changed");
@@ -244,12 +250,30 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void aRetryCannotQueueAnEventPushAfterTheOriginalDeadline() {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events/push"))
+                .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        channel.beforeDeadline(deadlineNanos, () -> {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThatThrownBy(() -> channel.sendAsync(request, HttpResponse.BodyHandlers.discarding()).join())
+                        .hasCauseInstanceOf(HttpTimeoutException.class);
+            }
+            return null;
+        });
+        assertThat(queued).hasValue(1);
+        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+    }
+
+    @Test
     void aTakeoverAnswersPlacementChangedBeforeDeliveryAndAnUnknownOutcomeAfterIt() throws Exception {
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/actions/a/resolve"))
                 .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         var undelivered = channel.sendAsync(request, HttpResponse.BodyHandlers.ofString());
         awaitItems(1);
-        var successor = tx.execute(status -> placements.takeover(TENANT, SESSION, owner, "pod-b", "boot-b"));
+        var successor = tx.execute(status -> placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b").placement());
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = NULL WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
         assertThatThrownBy(() -> undelivered.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
                 .cause().isInstanceOf(ManagedAgentException.class).extracting("code")
                 .isEqualTo("harness_placement_changed");
@@ -266,7 +290,7 @@ class HarnessRequestChannelTest {
             while (delivered.isEmpty()) {
                 Thread.sleep(20);
             }
-            tx.executeWithoutResult(status -> placements.takeover(TENANT, SESSION, successor, "pod-a", "boot-c"));
+            tx.executeWithoutResult(status -> placements.claim(TENANT, SESSION, successor, "pod-a", "boot-c"));
             assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
                     .cause().isInstanceOf(HttpTimeoutException.class);
         } finally {

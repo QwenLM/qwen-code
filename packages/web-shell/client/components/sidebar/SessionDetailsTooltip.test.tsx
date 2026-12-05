@@ -12,6 +12,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import { SessionPrBadge } from '../SessionPrBadge';
+import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { Button } from '../ui/button';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
@@ -21,6 +23,21 @@ import {
 } from '../autofixPr/AutofixPrContext';
 import styles from '../SessionPrStateIcon.module.css';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
+
+const openerState = vi.hoisted(() => ({ handle: false, callOnOpened: false }));
+vi.mock('../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener:
+    () =>
+    (
+      _event: unknown,
+      _url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      if (!openerState.handle) return false;
+      if (openerState.callOnOpened) options?.onOpened?.();
+      return true;
+    },
+}));
 
 const popoverContentProps = vi.hoisted(() => vi.fn());
 vi.mock('../ui/popover', async (importOriginal) => {
@@ -335,6 +352,581 @@ describe('SessionDetailsTooltip', () => {
       }
     },
   );
+
+  it('renders shared PR attention signals in session details rows (R1-8)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:05:00Z',
+                      commentsObservedAt: '2026-12-01T10:05:00Z',
+                      headSha: 'a'.repeat(40),
+                      mergeable: 'conflicting',
+                      checks: 'failing',
+                      failingChecks: ['CI / unit'],
+                      failingChecksTotal: 6,
+                      reviewDecision: 'changes_requested',
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]')!;
+      expect(
+        details.querySelector('[data-pr-signal="conflict"]')?.textContent,
+      ).toContain('Merge conflict');
+      expect(
+        details.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toContain('CI failing (6)');
+      expect(
+        details.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toContain('CI / unit (+5 more)');
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]')
+          ?.textContent,
+      ).toContain('Changes requested');
+      expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
+        'Synced 2 min ago',
+      );
+      const link = details.querySelector(
+        'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+      );
+      expect(link?.getAttribute('title')).toBe(
+        'https://github.com/QwenLM/qwen-code/pull/17417',
+      );
+
+      // Re-render with newer headSha and latestComment, then click the details anchor to acknowledge (R2-8).
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:00Z',
+                      commentsObservedAt: '2026-12-01T10:06:00Z',
+                      headSha: 'b'.repeat(40),
+                      mergeable: 'conflicting',
+                      checks: 'failing',
+                      failingChecks: ['CI / unit'],
+                      failingChecksTotal: 6,
+                      reviewDecision: 'changes_requested',
+                      latestComment: {
+                        id: 'IC_details_new',
+                        createdAt: '2026-12-01T10:05:30Z',
+                        author: 'octocat',
+                      },
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        details.querySelector('[data-pr-signal="comment"]')?.textContent,
+      ).toContain('New comment by @octocat');
+      expect(
+        details.querySelector('[data-pr-signal="remote"]')?.textContent,
+      ).toContain('Remote head bbbbbbb');
+
+      act(() => {
+        link?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(details.querySelector('[data-pr-signal="comment"]')).toBeNull();
+      expect(details.querySelector('[data-pr-signal="remote"]')).toBeNull();
+      expect(
+        details.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the details signal when the desktop opener fails, clears it once opened (F3)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const base = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const active = {
+      ...base,
+      activity: {
+        ...base.activity,
+        observedAt: '2026-12-01T10:06:00Z',
+        commentsObservedAt: '2026-12-01T10:06:00Z',
+        latestComment: {
+          id: 'IC_f3',
+          createdAt: '2026-12-01T10:05:30Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const render = (sessionId: string, pr: typeof base) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{ sessionId, workspaceCwd: '/workspace', prs: [pr] }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+    try {
+      openerState.handle = true;
+      openerState.callOnOpened = false;
+      render('f3-fail', base);
+      await openDetails(container);
+      let details = document.querySelector('[role="dialog"]')!;
+      render('f3-fail', active);
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+      act(() => {
+        details
+          .querySelector(
+            'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+          )!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+      // The opener took over but never opened: the signal must survive.
+      expect(
+        details.querySelector('[data-pr-signal="comment"]'),
+      ).not.toBeNull();
+
+      // Control arm: the open succeeds, so the signal clears.
+      openerState.callOnOpened = true;
+      render('f3-ok', base);
+      await openDetails(container);
+      details = document.querySelector('[role="dialog"]')!;
+      render('f3-ok', active);
+      act(() => {
+        details
+          .querySelector(
+            'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+          )!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+      });
+      expect(details.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      openerState.handle = false;
+      openerState.callOnOpened = false;
+      act(() => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it('baselines non-latest PRs on badge render so a comment before first tooltip open still alerts (R3-14)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const prA = {
+      number: 101,
+      url: 'https://github.com/QwenLM/qwen-code/pull/101',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const prB = {
+      number: 102,
+      url: 'https://github.com/QwenLM/qwen-code/pull/102',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    try {
+      // Initial sidebar render displays SessionPrBadge without opening the tooltip.
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge sessionId="r3-14-session" prs={[prA, prB]} />
+          </I18nProvider>,
+        ),
+      );
+
+      // PR A (non-latest) receives a new comment before the user ever opens the tooltip.
+      const prAWithComment = {
+        ...prA,
+        activity: {
+          ...prA.activity,
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          latestComment: {
+            id: 'IC_prA_new',
+            createdAt: '2026-12-01T10:04:00Z',
+            author: 'reviewer',
+          },
+        },
+      };
+
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'r3-14-session',
+                workspaceCwd: '/workspace',
+                prs: [prAWithComment, prB],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]')!;
+      const prAGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="101"]',
+      );
+      const prBGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="102"]',
+      );
+      expect(prAGroup).not.toBeNull();
+      expect(
+        prAGroup!.querySelector('[data-pr-signal="comment"]')?.textContent,
+      ).toContain('New comment by @reviewer');
+      expect(prBGroup?.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers to the PR badge tooltip when hovering over a PR badge inside the row', async () => {
+    vi.useFakeTimers();
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const sessionPr = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-badge-avoid-overlap',
+                workspaceCwd: '/workspace',
+                prs: [sessionPr],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <div data-test-row="">
+                <span data-test-title="">Session title</span>
+                <SessionPrBadge
+                  sessionId="pr-badge-avoid-overlap"
+                  prs={[sessionPr]}
+                  compact
+                />
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      const title = container.querySelector('[data-test-title]')!;
+      const badge = container.querySelector('a[data-web-shell-pr-badge]')!;
+
+      // Hovering directly over the PR badge must not open the outer details popover.
+      act(() => {
+        badge.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // Sliding off the PR badge back onto the session title opens the outer details popover.
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: badge,
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+      // Sliding back onto the PR badge immediately closes the outer details popover.
+      act(() => {
+        badge.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: title,
+          }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // Moving between ordinary row children after dismissal must not re-open the popover.
+      const row = container.querySelector('[data-test-row]')!;
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: row,
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps keyboard-focused PR badge legend and session details popover mutually exclusive', async () => {
+    vi.useFakeTimers();
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const sessionPr = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <div>
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'row-a',
+                  workspaceCwd: '/workspace',
+                  prs: [sessionPr],
+                }}
+                label="Row A"
+                time=""
+                completedUnread={false}
+              >
+                <div data-test-row="a">
+                  <span data-test-title="a">Row A</span>
+                  <SessionPrBadge sessionId="row-a" prs={[sessionPr]} compact />
+                </div>
+              </SessionDetailsTooltip>
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'row-b',
+                  workspaceCwd: '/workspace',
+                  prs: [],
+                }}
+                label="Row B"
+                time=""
+                completedUnread={false}
+              >
+                <div data-test-row="b">
+                  <span data-test-title="b">Row B</span>
+                </div>
+              </SessionDetailsTooltip>
+            </div>
+          </I18nProvider>,
+        ),
+      );
+
+      const titleA = container.querySelector('[data-test-title="a"]')!;
+      const titleB = container.querySelector('[data-test-title="b"]')!;
+      const badgeA = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+
+      // 1. Focus the badge (opening its legend), then hover the same row's
+      // title: once the 300ms hover delay fires, the legend closes so only the
+      // session details popover stays open.
+      act(() => {
+        badgeA.focus();
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        titleA.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
+
+      // 2. Reverse sequence: focusing the badge while the details popover is
+      // open closes the details popover and opens the badge legend.
+      act(() => {
+        badgeA.blur();
+        badgeA.focus();
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // 3. Cross-row sequence: hovering another row's title while row A's
+      // badge legend is focused closes row A's legend before opening row B.
+      act(() => {
+        titleB.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
+
+      // 4. Queued hover timer is cancelled if a badge legend opens before 300ms.
+      act(() => {
+        titleB.dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        titleA.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      act(() => {
+        badgeA.blur();
+        badgeA.focus();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
 
   it('names the background-only arm exactly once', async () => {
     vi.useFakeTimers();

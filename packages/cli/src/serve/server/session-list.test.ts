@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,10 @@ import {
   setSessionTranscriptCooperativeReadBudgetForTest,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  sessionArtifactSummarySidecarPath,
+  writeSessionArtifactSummarySidecar,
+} from '@qwen-code/qwen-code-core/services/session-artifact-summary-sidecar.js';
 import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
@@ -28,6 +33,7 @@ import type {
 } from '../acp-session-bridge.js';
 import {
   InvalidCursorError,
+  clearPersistedSessionListCacheForTest,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
 } from './session-list.js';
@@ -78,10 +84,11 @@ describe('merged session catalog pagination', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     resetSessionTranscriptIndexCacheForTest();
+    clearPersistedSessionListCacheForTest();
     abortHarness.controller = undefined;
     abortHarness.beforeRead = undefined;
     await fs.rm(directory, { recursive: true, force: true });
-  });
+  }, 30_000);
 
   function summary(index: number): BridgeSessionSummary {
     return {
@@ -140,6 +147,12 @@ describe('merged session catalog pagination', () => {
   it.each([undefined, 'organized'] as const)(
     'reads sidecars only for the selected page (%s)',
     async (view) => {
+      // This case requires a settled catalog across pages. Watch invalidation
+      // is exercised by the real filesystem watcher test below.
+      vi.spyOn(fsSync, 'watch').mockReturnValue({
+        on: vi.fn(),
+        close: vi.fn(),
+      } as unknown as fsSync.FSWatcher);
       const first = summary(2);
       const second = summary(1);
       const live = summary(0);
@@ -1008,6 +1021,73 @@ describe('merged session catalog pagination', () => {
         expect(result.sessions[0]?.prs).toBeUndefined();
       },
     );
+
+    it('lets persisted sidecar activity win over a live entry carrying stale PR activity (R3-8)', async () => {
+      const live = summary(0);
+      await persist(live);
+      await writePrSidecar(
+        live,
+        JSON.stringify({
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              createdAt: live.createdAt,
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-01T10:05:00Z',
+                headSha: 'b'.repeat(40),
+                mergeable: 'conflicting',
+                checks: 'failing',
+                failingChecks: ['CI / unit'],
+                failingChecksTotal: 3,
+                reviewDecision: 'changes_requested',
+              },
+            },
+          ],
+        }),
+      );
+      const { bridge } = bridgeFor([
+        {
+          ...live,
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-01T10:00:00Z',
+                headSha: 'a'.repeat(40),
+                checks: 'passing',
+              },
+            },
+          ],
+        },
+      ]);
+
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+
+      expect(result.sessions[0]?.prs).toEqual([
+        expect.objectContaining({
+          number: 42,
+          state: 'open',
+          activity: expect.objectContaining({
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'b'.repeat(40),
+            mergeable: 'conflicting',
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            failingChecksTotal: 3,
+            reviewDecision: 'changes_requested',
+          }),
+        }),
+      ]);
+    });
   });
 
   describe('artifact summary sidecar enrichment', () => {
@@ -1854,8 +1934,9 @@ describe('worktree sidecar enrichment (R3-1)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    clearPersistedSessionListCacheForTest();
     await fs.rm(directory, { recursive: true, force: true });
-  });
+  }, 30_000);
 
   it('reads worktree.baseCommit from worktreeBase, not originalHeadCommit, for restart survivors', async () => {
     // enrichWorktreeSidecars is the sole producer of worktree meta for sessions
@@ -1975,4 +2056,234 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       baseBranch: 'main',
     });
   });
+
+  it('wires the 30s watched catalog cache and invalidates via real fs.watch on external writes', async () => {
+    const firstId = '00000000-0000-4000-8000-000000000101';
+    const secondId = '00000000-0000-4000-8000-000000000102';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const writeTranscript = async (sessionId: string, text: string) => {
+      await fs.writeFile(
+        path.join(chats, `${sessionId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${sessionId}-user`,
+          parentUuid: null,
+          sessionId,
+          timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+          type: 'user',
+          message: { role: 'user', parts: [{ text }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+    };
+    await writeTranscript(firstId, 'initial cached session');
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const origWatch = fsSync.watch.bind(fsSync);
+    let watchCalls = 0;
+    let closeCalls = 0;
+    const watchSpy = vi.spyOn(fsSync, 'watch').mockImplementation(((
+      ...args: Parameters<typeof fsSync.watch>
+    ) => {
+      watchCalls += 1;
+      const watcher = origWatch(...args);
+      const origClose = watcher.close.bind(watcher);
+      watcher.close = () => {
+        closeCalls += 1;
+        return origClose();
+      };
+      return watcher;
+    }) as typeof fsSync.watch);
+
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([firstId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(watchCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+
+      // Wait past the unwatched 2s TTL: with watchDir wired, the second fetch
+      // must still hit the 30s watched cache and avoid rescanning disk.
+      await new Promise((resolve) => setTimeout(resolve, 2_200));
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions.map((s) => s.sessionId)).toEqual([firstId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(watchCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+
+      // An external transcript write in chats/ detected synchronously on the
+      // lookup path (before fs.watch delivers an event, as under macOS FSEvents)
+      // must invalidate the snapshot and return both sessions while reusing the
+      // watcher (zero synchronous FSWatcher.close() calls).
+      fsSync.writeFileSync(
+        path.join(chats, `${secondId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${secondId}-user`,
+          parentUuid: null,
+          sessionId: secondId,
+          timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+          type: 'user',
+          message: {
+            role: 'user',
+            parts: [{ text: 'externally added session' }],
+          },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      const refreshStart = performance.now();
+      let maxEventLoopTickMs = 0;
+      let lastTick = performance.now();
+      const tickTimer = setInterval(() => {
+        const now = performance.now();
+        maxEventLoopTickMs = Math.max(maxEventLoopTickMs, now - lastTick);
+        lastTick = now;
+      }, 20);
+      try {
+        const refreshed = await listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { view: 'organized' },
+          { runtimeBaseDir },
+        );
+        expect(refreshed.sessions.map((s) => s.sessionId)).toContain(secondId);
+
+        // Also exercise the async fs.watch event-first path on the same dir.
+        const secondAsyncId = '00000000-0000-4000-8000-000000000104';
+        await writeTranscript(secondAsyncId, 'async externally added session');
+        await vi.waitFor(
+          async () => {
+            const afterAsync = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized' },
+              { runtimeBaseDir },
+            );
+            expect(afterAsync.sessions.map((s) => s.sessionId)).toContain(
+              secondAsyncId,
+            );
+          },
+          { timeout: 3_000 },
+        );
+      } finally {
+        clearInterval(tickTimer);
+      }
+      expect(performance.now() - refreshStart).toBeLessThan(3_000);
+      expect(maxEventLoopTickMs).toBeLessThan(1_000);
+      expect(watchCalls).toBe(1);
+      expect(closeCalls).toBe(0);
+      expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+      // Replacing chats/ itself (new directory inode) must close the orphaned
+      // watcher and rebind to the new directory so new transcripts stay visible.
+      const thirdId = '00000000-0000-4000-8000-000000000103';
+      const movedChats = `${chats}-replaced`;
+      await fs.rename(chats, movedChats);
+      await fs.mkdir(chats, { recursive: true });
+      try {
+        await writeTranscript(thirdId, 'after directory replace');
+        await vi.waitFor(
+          async () => {
+            const afterReplace = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized' },
+              { runtimeBaseDir },
+            );
+            expect(afterReplace.sessions.map((s) => s.sessionId)).toEqual([
+              thirdId,
+            ]);
+          },
+          { timeout: 3_000 },
+        );
+        expect(closeCalls).toBe(1);
+        expect(watchCalls).toBe(2);
+      } finally {
+        await fs.rm(movedChats, { recursive: true, force: true });
+      }
+    } finally {
+      watchSpy.mockRestore();
+      listSpy.mockRestore();
+    }
+  }, 15_000);
+
+  it('refreshes row sidecar metadata (.artifacts.json) after 2s without rescanning cached transcripts even on atomic writes', async () => {
+    const sessionId = '00000000-0000-4000-8000-000000000201';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${sessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${sessionId}-user`,
+        parentUuid: null,
+        sessionId,
+        timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'artifact sidecar test' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    const artifactSidecar = sessionArtifactSummarySidecarPath(chats, sessionId);
+    expect(writeSessionArtifactSummarySidecar(artifactSidecar, 2)).toBe(true);
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions[0]?.artifactCount).toBe(2);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Atomically overwrite .artifacts.json via the production writer 170ms
+      // later: must NOT trigger a transcript rescan.
+      await new Promise((resolve) => setTimeout(resolve, 170));
+      expect(writeSessionArtifactSummarySidecar(artifactSidecar, 7)).toBe(true);
+      await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Wait past the 2s sidecar TTL (still inside the 30s catalog watched TTL):
+      // row sidecars refresh to 7 while catalog transcripts are STILL not rescanned.
+      await new Promise((resolve) => setTimeout(resolve, 2_050));
+      const refreshed = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized' },
+        { runtimeBaseDir },
+      );
+      expect(refreshed.sessions[0]?.artifactCount).toBe(7);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+    }
+  }, 15_000);
 });

@@ -25,12 +25,14 @@ enum HarnessFeature {
     MCP_MANAGEMENT("session-mcp-management/1", null),
     CLIENT_FILES("client-files/1", null),
     SESSION_EXTENSIONS("session-extension-packages/1", null),
+    SKILL_ALLOWED_TOOLS("skill-allowed-tools/1", SESSION_EXTENSIONS),
+    MCP_TRUST("mcp-trust/1", SESSION_EXTENSIONS),
+    SUBAGENT_APPROVAL_MODE("subagent-approval-mode/1", SESSION_EXTENSIONS),
     PACKAGE_PREPARATION("managed-package-preparation/1", null),
     PACKAGE_PREPARATION_LINK("managed-package-preparation-link/1", PACKAGE_PREPARATION),
     RUNTIME_SKILL_IMPORT("managed-runtime-skill-import/1", null),
     SIDE_QUERY("side-query/1", null),
-    EVENT_INGEST("event-ingest/1", null),
-    WORK_PULL("work-pull/1", null);
+    EVENT_INGEST("event-ingest/1", null);
 
     private final String token;
     private final HarnessFeature requires;

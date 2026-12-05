@@ -58,7 +58,12 @@ const heapCap = (value) => value?.match(/--max-old-space-size=(\d+)/)?.[1];
  * a packer pick the tree up, and optionally
  * `vendor/landlock-run/<platform>/qwen-landlock-run` binaries.
  */
-function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
+function writeVendoredBinaryFixture(
+  directory,
+  platforms,
+  landlock = {},
+  sessionScan = {},
+) {
   writeFileSync(
     path.join(directory, 'package.json'),
     JSON.stringify({
@@ -77,6 +82,12 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
   for (const [platform, mode] of Object.entries(landlock)) {
     binaries.push([`vendor/landlock-run/${platform}/qwen-landlock-run`, mode]);
   }
+  for (const [platform, mode] of Object.entries(sessionScan)) {
+    binaries.push([
+      `vendor/session-scan/${platform}/${platform.endsWith('-win32') ? 'qwen-session-scan.exe' : 'qwen-session-scan'}`,
+      mode,
+    ]);
+  }
   for (const [relative, mode] of binaries) {
     const binary = path.join(directory, relative);
     mkdirSync(path.dirname(binary), { recursive: true });
@@ -89,6 +100,43 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
 const releaseStepScript = readWorkflow('.github/scripts/run-release-step.sh');
 
 describe('package scripts', () => {
+  it('runs Oxlint in every package-local lint script that delegates to ESLint', () => {
+    // The root flat config hands the rules in `.oxlintrc.json` to Oxlint and
+    // disables them in ESLint, so an ESLint-only package script reports a clean
+    // run without enforcing them. Packages that ship their own flat config
+    // never load that block and stay ESLint-only.
+    const manifests = new Set();
+    for (const pattern of readPackageJson().workspaces ?? []) {
+      if (pattern.startsWith('!')) continue;
+      if (!pattern.endsWith('/*')) {
+        manifests.add(path.join(root, pattern, 'package.json'));
+        continue;
+      }
+      const parent = path.join(root, pattern.slice(0, -2));
+      if (!existsSync(parent)) continue;
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          manifests.add(path.join(parent, entry.name, 'package.json'));
+        }
+      }
+    }
+
+    const offenders = [];
+    for (const manifest of [...manifests].filter(existsSync)) {
+      const directory = path.dirname(manifest);
+      if (readdirSync(directory).some((n) => /^eslint\.config\./.test(n))) {
+        continue;
+      }
+      const { scripts = {} } = JSON.parse(readFileSync(manifest, 'utf8'));
+      for (const name of ['lint', 'lint:fix']) {
+        const script = scripts[name];
+        if (!script || !/\beslint\b/.test(script)) continue;
+        if (!/\boxlint\b/.test(script)) offenders.push(`${manifest}:${name}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('keeps documented CI variable defaults in sync with workflows', () => {
     const guide = readWorkflow('docs/developers/development/ci-variables.md');
     const docRows = new Map(
@@ -1114,6 +1162,29 @@ describe('package scripts', () => {
     expect(created).toContain('new file mode');
   });
 
+  it('keeps the chokidar preflight needle on an added line of every handler', () => {
+    const buildScript = readFileSync(
+      path.join(root, 'scripts/build.js'),
+      'utf8',
+    );
+    const needle = buildScript.match(
+      /const chokidarPatchNeedle =\n?\s*'([^']+)'/,
+    )?.[1];
+    expect(needle).toBeDefined();
+
+    // Unlike the ink sentinel, the chokidar patch edits an existing file, so
+    // the needle only proves the patch is applied while it is an added line.
+    // Deriving it from the patch would not help: the preflight must not read
+    // patches/, which CI build caches and fixture repositories lack.
+    const addedLines = readFileSync(
+      path.join(root, 'patches/chokidar+4.0.3.patch'),
+      'utf8',
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('+'));
+    expect(addedLines.filter((line) => line.includes(needle))).toHaveLength(2);
+  });
+
   it('keeps the root build above the heap ceiling that broke the CLI compile', () => {
     const { build } = readPackageJson().scripts;
     const cap = heapCap(build);
@@ -1139,6 +1210,35 @@ describe('package scripts', () => {
     // and install-time paths. A raise on the root entry point intended for
     // that compile must be mirrored here.
     expect(Number(pnpmCap)).toBeGreaterThanOrEqual(Number(buildCap));
+  });
+
+  it('routes hoisted tsc CLI calls to TypeScript 7 while keeping TypeScript 5.x JS API available', () => {
+    const pkg = readPackageJson();
+    expect(pkg.devDependencies?.['typescript-7']).toMatch(
+      /^npm:typescript@7\./,
+    );
+    expect(pkg.devDependencies?.typescript).toBeUndefined();
+    expect(pkg.dependencies?.typescript).toBeUndefined();
+
+    const isWindows = process.platform === 'win32';
+    const tscBin = isWindows
+      ? '.\\node_modules\\.bin\\tsc.cmd'
+      : path.join(root, 'node_modules', '.bin', 'tsc');
+    const result = spawnSync(tscBin, ['--version'], {
+      cwd: root,
+      encoding: 'utf8',
+      shell: isWindows,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toMatch(/^Version 7\./);
+
+    const jsApiPkg = JSON.parse(
+      readFileSync(
+        path.join(root, 'node_modules', 'typescript', 'package.json'),
+        'utf8',
+      ),
+    );
+    expect(jsApiPkg.version).toMatch(/^5\./);
   });
 
   it('keeps the web-shell build heap cap wrapping the whole build chain', () => {
@@ -3106,12 +3206,21 @@ describe('package scripts', () => {
             'x64-win32': 0o644,
           },
           { 'x64-linux': 0o755 },
+          {
+            'x64-linux': 0o755,
+            'arm64-linux': 0o755,
+            'arm64-darwin': 0o755,
+            'x64-win32': 0o644,
+          },
         );
         const { entries } = checkReleaseTarballExecBits(fixture);
         expect(entries.map(([name]) => name)).toEqual([
           'package/vendor/landlock-run/x64-linux/qwen-landlock-run',
           'package/vendor/ripgrep/arm64-darwin/rg',
           'package/vendor/ripgrep/x64-linux/rg',
+          'package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+          'package/vendor/session-scan/arm64-linux/qwen-session-scan',
+          'package/vendor/session-scan/x64-linux/qwen-session-scan',
         ]);
         for (const [name, mode] of entries) {
           expect(mode & 0o111, name).toBe(0o111);
@@ -3131,6 +3240,7 @@ describe('package scripts', () => {
           fixture,
           { 'x64-linux': 0o755 },
           { 'x64-linux': 0o644 },
+          { 'x64-linux': 0o755 },
         );
         expect(() => checkReleaseTarballExecBits(fixture)).toThrow(
           /package\/vendor\/landlock-run\/x64-linux\/qwen-landlock-run: 0644 lacks an exec bit/,
@@ -3143,6 +3253,7 @@ describe('package scripts', () => {
           writeVendoredBinaryFixture(
             shrunk,
             { 'arm64-linux': 0o755 },
+            { 'x64-linux': 0o755 },
             { 'x64-linux': 0o755 },
           );
           mkdirSync(path.join(shrunk, 'vendor', 'ripgrep', 'x64-linux'), {
@@ -3163,6 +3274,9 @@ describe('package scripts', () => {
             recursive: true,
           });
           mkdirSync(path.join(empty, 'vendor', 'landlock-run'), {
+            recursive: true,
+          });
+          mkdirSync(path.join(empty, 'vendor', 'session-scan'), {
             recursive: true,
           });
           expect(() => checkReleaseTarballExecBits(empty)).toThrow(

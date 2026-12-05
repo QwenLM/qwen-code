@@ -147,6 +147,54 @@ export interface DaemonMetricsRingOptions {
 // past the cap.
 const MAX_SAMPLES_PER_WINDOW = 4096;
 
+/** Host sampler cadence the recent-route retention policy is sized against. */
+const RECENT_ROUTE_SAMPLE_MS = 5_000;
+
+/** Recent bucket count aggregated for slow-route diagnostics (~60 s at 5 s). */
+const RECENT_ROUTE_WINDOW_BUCKETS = 12;
+
+/**
+ * Wall-clock horizon for the same window. Bucket count alone is not a time
+ * bound: when the host sampler stalls (machine sleep, event-loop stall) no
+ * buckets are sealed, so pre-gap traffic would still be reported as a "last
+ * ~60 s" hotspot minutes later and mis-attribute an observation-gap warning.
+ */
+const RECENT_ROUTE_WINDOW_MS =
+  RECENT_ROUTE_WINDOW_BUCKETS * RECENT_ROUTE_SAMPLE_MS;
+
+/** Cap on distinct route templates tracked per 5 s window (above daemon route cardinality). */
+export const MAX_ROUTES_PER_WINDOW = 256;
+
+/** Default threshold (ms) for flagging a route as slow in diagnostics. */
+export const DEFAULT_SLOW_ROUTE_MIN_MS = 250;
+
+/** Default maximum number of slow routes returned in a snapshot. */
+export const DEFAULT_SLOW_ROUTE_LIMIT = 5;
+
+/** One aggregated hotspot row for Daemon Status overload diagnostics. */
+export interface DaemonSlowRouteSummary {
+  /** Normalized low-cardinality HTTP route template. */
+  route: string;
+  /** Completed requests for this route in the recent window. */
+  count: number;
+  /** Slowest single request duration in the recent window (ms). */
+  maxMs: number;
+  /** Mean request duration in the recent window (ms). */
+  avgMs: number;
+  /** Completed requests at or above the slow threshold (250 ms) in the recent window. */
+  slowCount: number;
+  /** Epoch ms when this route last completed a request in the recent window. */
+  lastSeenAtMs: number;
+}
+
+interface RouteWindowAccumulator {
+  count: number;
+  totalMs: number;
+  maxMs: number;
+  slowCount: number;
+  lastSeenAtMs: number;
+}
+
 /**
  * Fixed-size ring of {@link DaemonMetricsBucket}. Accumulates event-driven
  * activity (requests, prompt/LLM latencies, tokens, pipe bytes) into an open
@@ -159,9 +207,13 @@ const MAX_SAMPLES_PER_WINDOW = 4096;
 export class DaemonMetricsRing {
   private readonly capacity: number;
   private readonly buckets: DaemonMetricsBucket[] = [];
+  private readonly recentRouteWindows: Array<
+    Map<string, RouteWindowAccumulator>
+  > = [];
   private curRequests = 0;
   private curErrors = 0;
   private readonly curDurations: number[] = [];
+  private curRoutes = new Map<string, RouteWindowAccumulator>();
   private curPromptsCompleted = 0;
   private readonly curQueueWaits: number[] = [];
   private readonly curPromptDurations: number[] = [];
@@ -178,10 +230,75 @@ export class DaemonMetricsRing {
   }
 
   /** Fold one completed HTTP request into the open window. */
-  recordRequest(durationMs: number, statusCode: number): void {
+  recordRequest(
+    durationMs: number,
+    statusCode: number,
+    route?: string,
+    nowMs = Date.now(),
+  ): void {
     this.curRequests += 1;
     if (statusCode >= 400) this.curErrors += 1;
     pushCapped(this.curDurations, durationMs);
+    if (route && Number.isFinite(durationMs) && durationMs >= 0) {
+      const isSlow = durationMs >= DEFAULT_SLOW_ROUTE_MIN_MS;
+      let acc = this.curRoutes.get(route);
+      // A sampler stall leaves the open window spanning the gap. Drop the
+      // stale entry before folding, or the pre-gap peak would be merged into
+      // post-gap traffic and still surface as a recent hotspot.
+      if (acc && nowMs - acc.lastSeenAtMs > RECENT_ROUTE_WINDOW_MS) {
+        this.curRoutes.delete(route);
+        acc = undefined;
+      }
+      if (!acc) {
+        if (this.curRoutes.size >= MAX_ROUTES_PER_WINDOW && isSlow) {
+          // Pathological backstop (cap 256 sits above the daemon's ~155 route
+          // templates): evict the fastest fast-only entry first; if all slots
+          // are already slow, evict the smallest-peak entry only when the
+          // incoming completion is slower (retaining the highest peaks; a
+          // completion slower than no resident peak is dropped).
+          let fastEvictKey: string | undefined;
+          let fastEvictMaxMs = Infinity;
+          let slowEvictKey: string | undefined;
+          let slowEvictMaxMs = Infinity;
+          for (const [k, stats] of this.curRoutes) {
+            if (stats.slowCount === 0) {
+              if (stats.maxMs < fastEvictMaxMs) {
+                fastEvictKey = k;
+                fastEvictMaxMs = stats.maxMs;
+              }
+            } else if (stats.maxMs < slowEvictMaxMs) {
+              slowEvictKey = k;
+              slowEvictMaxMs = stats.maxMs;
+            }
+          }
+          if (fastEvictKey !== undefined) {
+            this.curRoutes.delete(fastEvictKey);
+          } else if (
+            slowEvictKey !== undefined &&
+            durationMs > slowEvictMaxMs
+          ) {
+            this.curRoutes.delete(slowEvictKey);
+          }
+        }
+        if (this.curRoutes.size < MAX_ROUTES_PER_WINDOW) {
+          acc = {
+            count: 0,
+            totalMs: 0,
+            maxMs: 0,
+            slowCount: 0,
+            lastSeenAtMs: 0,
+          };
+          this.curRoutes.set(route, acc);
+        }
+      }
+      if (acc) {
+        acc.count += 1;
+        acc.totalMs += durationMs;
+        if (durationMs > acc.maxMs) acc.maxMs = durationMs;
+        if (isSlow) acc.slowCount += 1;
+        if (nowMs > acc.lastSeenAtMs) acc.lastSeenAtMs = nowMs;
+      }
+    }
   }
 
   /** Fold one prompt's queue wait (dispatched from the per-session FIFO). */
@@ -277,9 +394,14 @@ export class DaemonMetricsRing {
     if (this.buckets.length > this.capacity) {
       this.buckets.splice(0, this.buckets.length - this.capacity);
     }
+    this.recentRouteWindows.push(this.curRoutes);
+    if (this.recentRouteWindows.length > RECENT_ROUTE_WINDOW_BUCKETS) {
+      this.recentRouteWindows.shift();
+    }
     this.curRequests = 0;
     this.curErrors = 0;
     this.curDurations.length = 0;
+    this.curRoutes = new Map();
     this.curPromptsCompleted = 0;
     this.curQueueWaits.length = 0;
     this.curPromptDurations.length = 0;
@@ -295,6 +417,67 @@ export class DaemonMetricsRing {
   /** Oldest→newest copy of the retained buckets (safe to serialize). */
   snapshot(): DaemonMetricsBucket[] {
     return this.buckets.slice();
+  }
+
+  /**
+   * Top slow normalized routes observed over the recent rolling window (~60 s)
+   * plus the current open window. Only routes whose peak request latency meets
+   * `minMaxMs` (default 250 ms) are included, sorted slowest first. Retention is
+   * bounded by both bucket count and elapsed wall-clock time against `nowMs`.
+   */
+  slowRoutesSnapshot(options?: {
+    minMaxMs?: number;
+    limit?: number;
+    nowMs?: number;
+  }): DaemonSlowRouteSummary[] {
+    const minMaxMs = options?.minMaxMs ?? DEFAULT_SLOW_ROUTE_MIN_MS;
+    const limit = Math.max(1, options?.limit ?? DEFAULT_SLOW_ROUTE_LIMIT);
+    const nowMs = options?.nowMs ?? Date.now();
+    const merged = new Map<string, RouteWindowAccumulator>();
+    const addWindow = (win: Map<string, RouteWindowAccumulator>) => {
+      for (const [route, stats] of win) {
+        // Applies to the open window too, so a request recorded before a long
+        // gap expires even if no seal has happened since.
+        if (nowMs - stats.lastSeenAtMs > RECENT_ROUTE_WINDOW_MS) continue;
+        const cur = merged.get(route);
+        if (!cur) {
+          merged.set(route, { ...stats });
+        } else {
+          cur.count += stats.count;
+          cur.totalMs += stats.totalMs;
+          if (stats.maxMs > cur.maxMs) cur.maxMs = stats.maxMs;
+          cur.slowCount += stats.slowCount;
+          if (stats.lastSeenAtMs > cur.lastSeenAtMs) {
+            cur.lastSeenAtMs = stats.lastSeenAtMs;
+          }
+        }
+      }
+    };
+    for (const win of this.recentRouteWindows) {
+      addWindow(win);
+    }
+    addWindow(this.curRoutes);
+
+    const rows: DaemonSlowRouteSummary[] = [];
+    for (const [route, stats] of merged) {
+      if (stats.maxMs < minMaxMs) continue;
+      rows.push({
+        route,
+        count: stats.count,
+        maxMs: Math.round(stats.maxMs),
+        avgMs: stats.count > 0 ? Math.round(stats.totalMs / stats.count) : 0,
+        slowCount: stats.slowCount,
+        lastSeenAtMs: stats.lastSeenAtMs,
+      });
+    }
+    rows.sort(
+      (a, b) =>
+        b.maxMs - a.maxMs ||
+        b.slowCount - a.slowCount ||
+        b.count - a.count ||
+        a.route.localeCompare(b.route),
+    );
+    return rows.slice(0, limit);
   }
 }
 

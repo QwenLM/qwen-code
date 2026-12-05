@@ -1794,6 +1794,11 @@ describe('Hosted Harness no-tool session', () => {
     await headers(supertest(server).post(`/session/${SESSION_ID}/detach`))
       .set('X-Qwen-Client-Id', clientId)
       .expect(204);
+    const broker = HostedWorkspaceBroker.prototype;
+    vi.mocked(broker.warm).mockClear();
+    vi.mocked(broker.acquire).mockClear();
+    vi.mocked(broker.execute).mockClear();
+    vi.mocked(broker.fileHistory).mockClear();
     const log = vi
       .spyOn(stdio, 'writeStderrLineSafe')
       .mockImplementation(() => {});
@@ -1806,6 +1811,10 @@ describe('Hosted Harness no-tool session', () => {
     expect(loaded.status).toBe(409);
     expect(loaded.body.code).toBe('hosted_turn_recovery_required');
     expect(loaded.body.reason).toBe('file_history_unsettled');
+    expect(broker.warm).not.toHaveBeenCalled();
+    expect(broker.acquire).not.toHaveBeenCalled();
+    expect(broker.execute).not.toHaveBeenCalled();
+    expect(broker.fileHistory).not.toHaveBeenCalled();
     // The pending turn parked at await_runtime, so the refusal names its
     // blocking conjunct under the published gate tag, not only the gate.
     expect(log.mock.calls.map(([line]) => line)).toContain(
@@ -1908,7 +1917,9 @@ describe('Hosted Harness no-tool session', () => {
       .set('X-Qwen-Client-Id', created.body.clientId as string)
       .send({ prompt, promptId: PROMPT_ID, payloadDigest });
     expect(admitted.status).toBe(202);
-    await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(1), {
+      timeout: settleTimeoutMs(),
+    });
     const reattached = await headers(
       supertest(server).post(`/session/${SESSION_ID}/load`),
     ).send({

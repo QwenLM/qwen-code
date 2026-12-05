@@ -5,6 +5,13 @@
  */
 
 import {
+  getRustSessionScanMinFiles,
+  scanCatalogWithRust,
+  scanProjectIdsWithRust,
+  type RustCatalogEntry,
+} from './session-scanner.js';
+import { searchSessionContentInDir } from './session-search-scanner.js';
+import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
@@ -41,7 +48,6 @@ import {
   prepareTranscriptRecords,
   selectActiveGeneratedUiStateRecordUuids,
 } from '../utils/transcript-records.js';
-import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js';
 import type {
   ChatRecord,
   CustomTitleRecordPayload,
@@ -637,97 +643,6 @@ export interface SessionContentSearchHit {
   snippet: string;
 }
 
-/** Characters of context kept before/after the match in a search snippet. */
-const SEARCH_SNIPPET_CONTEXT = 40;
-
-const HAS_LONE_SURROGATE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-/**
- * Unicode case folding maps Σ/σ/ς to σ, but only whole-string lowercasing
- * applies the context-sensitive word-final Σ → ς mapping — a per-code-point
- * fold produces σ instead, so the two forms disagree on Greek text ending
- * in sigma. Unify ς → σ on both sides before matching; it is
- * length-preserving, so the UTF-16 index mapping below stays valid.
- */
-function normalizeSigma(text: string): string {
-  return text.replace(/ς/g, 'σ');
-}
-
-/**
- * Case-insensitive indexOf returning the match position in the ORIGINAL
- * string's UTF-16 index space. Lowercasing can change string length (e.g.
- * U+0130 folds to two code units), so an index found in the lowercased
- * string cannot be used to slice the original directly. The per-code-point
- * fold keeps supplementary-plane case pairs (Deseret, Adlam, ...) matching.
- * A native whole-string pre-filter keeps the common no-match path off the
- * JS-level fold; the lone-surrogate skip is required because a per-unit /
- * whole-string fold disagree on those inputs.
- */
-function indexOfCaseInsensitive(text: string, lowerQuery: string): number {
-  if (
-    !HAS_LONE_SURROGATE.test(lowerQuery) &&
-    !normalizeSigma(text.toLowerCase()).includes(lowerQuery)
-  ) {
-    return -1;
-  }
-  let folded = '';
-  const indexMap: number[] = [];
-  for (let i = 0; i < text.length; ) {
-    const char = String.fromCodePoint(text.codePointAt(i)!);
-    const foldedChar = normalizeSigma(char.toLowerCase());
-    folded += foldedChar;
-    for (let j = 0; j < foldedChar.length; j++) indexMap.push(i);
-    i += char.length;
-  }
-  const index = folded.indexOf(lowerQuery);
-  return index === -1 ? -1 : (indexMap[index] ?? -1);
-}
-
-/**
- * Builds a single-line excerpt around the first occurrence of `lowerQuery`.
- * `collapsed` must already be whitespace-collapsed; `matchIndex` must come
- * from {@link indexOfCaseInsensitive}. Window boundaries are clamped off
- * surrogate-pair splits so no lone surrogate lands at a snippet edge.
- */
-function buildSearchSnippet(
-  collapsed: string,
-  lowerQuery: string,
-  matchIndex: number,
-): string {
-  let start = Math.max(0, matchIndex - SEARCH_SNIPPET_CONTEXT);
-  let end = Math.min(
-    collapsed.length,
-    matchIndex + lowerQuery.length + SEARCH_SNIPPET_CONTEXT * 2,
-  );
-  if (start > 0) {
-    const code = collapsed.charCodeAt(start);
-    if (code >= 0xdc00 && code <= 0xdfff) start -= 1;
-  }
-  if (end > start && end < collapsed.length) {
-    const code = collapsed.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  }
-  let snippet = collapsed.slice(start, end);
-  if (start > 0) snippet = `...${snippet}`;
-  if (end < collapsed.length) snippet = `${snippet}...`;
-  return snippet;
-}
-function joinTextParts(parts: readonly unknown[]): string {
-  const texts: string[] = [];
-  for (const part of parts) {
-    if (
-      typeof part === 'object' &&
-      part !== null &&
-      'text' in part &&
-      typeof (part as { text: unknown }).text === 'string'
-    ) {
-      texts.push((part as { text: string }).text);
-    }
-  }
-  return texts.join('\n');
-}
-
 /**
  * Maximum bytes to read from head/tail of a session file.
  * Used by readLastRecordUuid which still does its own tail read.
@@ -1186,6 +1101,10 @@ export class SessionService {
     return state === 'archived'
       ? this.getArchiveChatsDir()
       : this.getChatsDir();
+  }
+
+  getChatsDirForArchiveState(state: SessionArchiveState): string {
+    return this.getChatsDirForState(state);
   }
 
   private getSessionFilePath(
@@ -2983,142 +2902,13 @@ export class SessionService {
     query: string,
     options: SessionContentSearchOptions = {},
   ): Promise<SessionContentSearchHit[]> {
-    const { maxFiles = 200, maxResults = 20, signal } = options;
-    // Normalize whitespace the same way snippets collapse it, so matching
-    // and excerpting see the same text (`a  b` matches "a b" and the query
-    // `a  b` matches both). normalizeSigma keeps the query's fold aligned
-    // with the per-code-point text fold (Greek final sigma).
-    const lowerQuery = normalizeSigma(
-      query.trim().replace(/\s+/g, ' ').toLowerCase(),
-    );
-    if (!lowerQuery) return [];
-    signal?.throwIfAborted();
-
-    const chatsDir = this.getChatsDirForState('active');
-    let files: Array<{ name: string; mtime: number }> = [];
-    try {
-      const fileNames = fs.readdirSync(chatsDir);
-      for (const [index, name] of fileNames.entries()) {
-        if (SESSION_FILE_PATTERN.test(name)) {
-          try {
-            files.push({
-              name,
-              mtime: fs.statSync(path.join(chatsDir, name)).mtimeMs,
-            });
-          } catch {
-            // Skip files we can't stat
-          }
-        }
-        // Mirror listSessions: the chats dir can hold thousands of sessions
-        // shared across projects, so yield and honor aborts mid-loop.
-        if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-          signal.throwIfAborted();
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          signal.throwIfAborted();
-        }
-      }
-    } catch (error) {
-      signal?.throwIfAborted();
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
-    files.sort((a, b) => b.mtime - a.mtime);
-    files = files.slice(0, Math.max(1, maxFiles));
-    signal?.throwIfAborted();
-
-    const hits: SessionContentSearchHit[] = [];
-    for (const [index, file] of files.entries()) {
-      signal?.throwIfAborted();
-      if (hits.length >= maxResults) break;
-      if ((index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        signal?.throwIfAborted();
-      }
-      const hit = await this.searchSessionFileForQuery(
-        path.join(chatsDir, file.name),
-        lowerQuery,
-        signal,
-      );
-      if (hit) hits.push(hit);
-    }
-    return hits;
-  }
-
-  private async searchSessionFileForQuery(
-    filePath: string,
-    lowerQuery: string,
-    signal?: AbortSignal,
-  ): Promise<SessionContentSearchHit | undefined> {
-    let fileStream: fs.ReadStream | undefined;
-    let rl: readline.Interface | undefined;
-    try {
-      fileStream = fs.createReadStream(filePath);
-      rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity,
-      });
-      let checkedProject = false;
-      let lineCount = 0;
-      for await (const line of rl) {
-        if ((++lineCount & 1023) === 0) signal?.throwIfAborted();
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        for (const record of jsonl.parseLineTolerant<ChatRecord>(
-          trimmed,
-          filePath,
-        )) {
-          if (!checkedProject) {
-            checkedProject = true;
-            if (
-              !(await this.sessionBelongsToCurrentProject(
-                record.sessionId,
-                record.cwd,
-                signal,
-              ))
-            ) {
-              return undefined;
-            }
-          }
-          const collapsed = this.extractRecordSearchText(record)
-            .replace(/\s+/g, ' ')
-            .trim();
-          const matchIndex = collapsed
-            ? indexOfCaseInsensitive(collapsed, lowerQuery)
-            : -1;
-          if (matchIndex === -1) continue;
-          return {
-            sessionId: record.sessionId,
-            snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
-          };
-        }
-      }
-      return undefined;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      return undefined;
-    } finally {
-      rl?.close();
-      fileStream?.destroy();
-    }
-  }
-
-  /**
-   * Text a session-content search matches against for one record, mirroring
-   * the user-visible display projection: the authoritative prompt display
-   * text when present (an empty string is meaningful), otherwise the text
-   * parts with any trailing hook-submit-context part stripped. Subtype
-   * records (slash commands, telemetry, ...) are skipped like they are for
-   * first-prompt extraction.
-   */
-  private extractRecordSearchText(record: ChatRecord): string {
-    if (record.type !== 'user' && record.type !== 'assistant') return '';
-    if (record.subtype !== undefined) return '';
-    if (record.type === 'user') {
-      const projection = projectUserTranscriptForDisplay(record);
-      if (projection.displayText !== undefined) return projection.displayText;
-      return joinTextParts(projection.parts);
-    }
-    return joinTextParts(record.message?.parts ?? []);
+    return searchSessionContentInDir({
+      chatsDir: this.getChatsDirForState('active'),
+      query,
+      searchOptions: options,
+      belongsToProject: (sessionId, cwd, signal) =>
+        this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+    });
   }
 
   private async countSessionMessagesFromPath(
@@ -3151,6 +2941,14 @@ export class SessionService {
     }
   }
 
+  private hasSufficientCatalogHead(records: ChatRecord[]): boolean {
+    if (records.length === 0) return false;
+    if (!this.extractFirstPromptFromRecords(records)) return false;
+    return (
+      this.extractCreationMetadataFromRecords(records).sourceType !== undefined
+    );
+  }
+
   private async readCatalogTranscript(
     filePath: string,
     buffer: Buffer,
@@ -3162,8 +2960,7 @@ export class SessionService {
       handle = await openNoFollow(filePath, { nonBlocking: true });
       signal?.throwIfAborted();
       const initial = await handle.stat();
-      if (!initial.isFile()) return null;
-      if (initial.size === 0) return undefined;
+      if (!initial.isFile() || initial.size === 0) return null;
 
       const fits = initial.size <= LITE_READ_BUF_SIZE * 2;
       const headLength = fits ? initial.size : LITE_READ_BUF_SIZE;
@@ -3198,7 +2995,11 @@ export class SessionService {
         records.push(parsed.records[0]);
         if (records.length === MAX_PROMPT_SCAN_LINES) break;
       }
-      if (!headComplete && records.length < MAX_PROMPT_SCAN_LINES) {
+      if (
+        !headComplete &&
+        records.length < MAX_PROMPT_SCAN_LINES &&
+        !this.hasSufficientCatalogHead(records)
+      ) {
         return undefined;
       }
       if (records.length === 0) return null;
@@ -3369,26 +3170,9 @@ export class SessionService {
     signal?.throwIfAborted();
 
     // Get all valid session files (matching UUID pattern) with their stats
-    let files: Array<{ name: string; mtime: number }> = [];
+    let fileNames: string[];
     try {
-      const fileNames = fs.readdirSync(chatsDir);
-      signal?.throwIfAborted();
-      for (const [index, name] of fileNames.entries()) {
-        if (SESSION_FILE_PATTERN.test(name)) {
-          const filePath = path.join(chatsDir, name);
-          try {
-            const stats = fs.statSync(filePath);
-            files.push({ name, mtime: stats.mtimeMs });
-          } catch {
-            // Skip files we can't stat
-          }
-        }
-        if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-          signal.throwIfAborted();
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          signal.throwIfAborted();
-        }
-      }
+      fileNames = fs.readdirSync(chatsDir);
     } catch (error) {
       signal?.throwIfAborted();
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -3399,6 +3183,45 @@ export class SessionService {
         };
       }
       throw error;
+    }
+    signal?.throwIfAborted();
+
+    if (forCatalog) {
+      let sessionFileCount = 0;
+      for (const name of fileNames) {
+        if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
+      }
+      if (sessionFileCount >= getRustSessionScanMinFiles()) {
+        const rustResult = await this.listSessionsWithRustCatalog({
+          chatsDir,
+          isArchived,
+          cursor,
+          size,
+          excludeSourceTypes,
+          signal,
+        });
+        if (rustResult !== undefined) {
+          return rustResult;
+        }
+      }
+    }
+
+    let files: Array<{ name: string; mtime: number }> = [];
+    for (const [index, name] of fileNames.entries()) {
+      if (SESSION_FILE_PATTERN.test(name)) {
+        const filePath = path.join(chatsDir, name);
+        try {
+          const stats = fs.statSync(filePath);
+          files.push({ name, mtime: stats.mtimeMs });
+        } catch {
+          // Skip files we can't stat
+        }
+      }
+      if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
+        signal.throwIfAborted();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        signal.throwIfAborted();
+      }
     }
     signal?.throwIfAborted();
 
@@ -3603,6 +3426,254 @@ export class SessionService {
       nextCursor,
       hasMore: hasMoreFiles,
       ...(forCatalog ? { catalogReadFallbacks } : {}),
+    };
+  }
+
+  private async listSessionsWithRustCatalog(options: {
+    chatsDir: string;
+    isArchived: boolean;
+    cursor: number | string | undefined;
+    size: number;
+    excludeSourceTypes: readonly string[] | undefined;
+    signal: AbortSignal | undefined;
+  }): Promise<ListSessionsResult | undefined> {
+    const { chatsDir, isArchived, cursor, size, excludeSourceTypes, signal } =
+      options;
+    const bound = cursor !== undefined ? parseSessionCursor(cursor) : undefined;
+    // Request one extra entry beyond MAX_FILES_TO_PROCESS so we can inspect
+    // whether Rust's byte-order truncation split an equal-mtime tie group.
+    const rustResult = await scanCatalogWithRust(chatsDir, {
+      maxFiles: MAX_FILES_TO_PROCESS + 1,
+      ...(bound !== undefined
+        ? {
+            cursorMtime: bound.mtime,
+            cursorInclusive: bound.name !== undefined,
+          }
+        : {}),
+      signal,
+    });
+    if (rustResult === undefined) return undefined;
+    signal?.throwIfAborted();
+
+    let entries: RustCatalogEntry[] = rustResult.entries;
+    let truncatedBeyondCap = rustResult.truncated;
+    if (entries.length > MAX_FILES_TO_PROCESS) {
+      if (bound?.name !== undefined) {
+        // Composite-cursor boundary groups span pre-cursor entries that consume
+        // Rust's cap budget; delegate >10,000-file composite pages to JS so
+        // page size and localeCompare ordering match identically.
+        return undefined;
+      }
+      entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      if (
+        entries[MAX_FILES_TO_PROCESS - 1]!.mtimeMs ===
+        entries[MAX_FILES_TO_PROCESS]!.mtimeMs
+      ) {
+        // The cap cut falls inside an equal-mtime tie group where Rust's byte
+        // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
+        // and cause cursor pagination to skip entries. Delegate this page to
+        // the authoritative JS path.
+        return undefined;
+      }
+      entries = entries.slice(0, MAX_FILES_TO_PROCESS);
+      truncatedBeyondCap = true;
+    } else if (rustResult.truncated) {
+      // Defensive fail-closed if the helper truncated without returning the
+      // boundary peek entry.
+      return undefined;
+    }
+
+    entries.sort(
+      (a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name),
+    );
+    if (bound !== undefined) {
+      entries = entries.filter((entry) => {
+        if (bound.name === undefined) return entry.mtimeMs < bound.mtime;
+        return entry.mtimeMs !== bound.mtime
+          ? entry.mtimeMs < bound.mtime
+          : entry.name.localeCompare(bound.name) > 0;
+      });
+      if (truncatedBeyondCap && entries.length === 0) {
+        return undefined;
+      }
+    }
+
+    const items: SessionListItem[] = [];
+    let filesProcessed = 0;
+    let lastProcessedMtime: number | undefined;
+    let lastProcessedName: string | undefined;
+    let hasMoreFiles = false;
+    let catalogReadFallbacks = 0;
+    let tailBuffer: Buffer | undefined;
+
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      if (filesProcessed >= MAX_FILES_TO_PROCESS) {
+        hasMoreFiles = true;
+        break;
+      }
+      if (items.length >= size) {
+        hasMoreFiles = true;
+        break;
+      }
+
+      filesProcessed++;
+      lastProcessedMtime = entry.mtimeMs;
+      lastProcessedName = entry.name;
+
+      if (entry.status === 'skip') continue;
+
+      const filePath = path.join(chatsDir, entry.name);
+      if (entry.status === 'ok') {
+        if (
+          !(await this.sessionBelongsToCurrentProject(
+            entry.sessionId,
+            entry.cwd,
+            signal,
+          ))
+        ) {
+          continue;
+        }
+        if (
+          excludeSourceTypes !== undefined &&
+          entry.sourceType !== undefined &&
+          excludeSourceTypes.includes(entry.sourceType)
+        ) {
+          continue;
+        }
+        const prompt = entry.promptText
+          ? this.truncatePromptForDisplay(entry.promptText)
+          : '';
+        const sidecar =
+          prompt && entry.customTitle ? undefined : entry.titleSidecar;
+        const fallbackPrompt =
+          prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+        const fallbackTitle =
+          entry.customTitle ||
+          (sidecar && sidecar.source !== 'prompt'
+            ? sidecar.displayName
+            : undefined);
+        const fallbackTitleSource =
+          entry.titleSource ??
+          (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
+        items.push({
+          sessionId: entry.sessionId,
+          cwd: entry.cwd,
+          startTime: entry.startTime,
+          mtime: entry.mtimeMs,
+          prompt: fallbackPrompt,
+          gitBranch: entry.gitBranch,
+          filePath,
+          customTitle: fallbackTitle,
+          goalObjective: undefined,
+          titleSource: fallbackTitleSource,
+          ...(entry.parentSessionId
+            ? { parentSessionId: entry.parentSessionId }
+            : {}),
+          ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
+          ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
+          isArchived,
+        });
+        continue;
+      }
+
+      catalogReadFallbacks++;
+      tailBuffer ??= Buffer.alloc(LITE_READ_BUF_SIZE);
+      const fallback = await this.readCatalogTranscriptFallback(
+        filePath,
+        tailBuffer,
+        signal,
+      );
+      if (fallback === undefined) continue;
+      const records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
+      signal?.throwIfAborted();
+      if (records.length === 0) continue;
+      const firstRecord = records[0];
+      if (
+        !(await this.sessionBelongsToCurrentProject(
+          firstRecord.sessionId,
+          firstRecord.cwd,
+          signal,
+        ))
+      ) {
+        continue;
+      }
+      const knownManaged = isManagedFirstRecord(firstRecord);
+      const source = this.extractCreationMetadataFromFile(
+        filePath,
+        records,
+        tailBuffer,
+        knownManaged,
+        fallback.tailSource,
+      );
+      if (
+        excludeSourceTypes !== undefined &&
+        source.sourceType !== undefined &&
+        excludeSourceTypes.includes(source.sourceType)
+      ) {
+        continue;
+      }
+      const prompt = this.extractFirstPromptFromRecords(records);
+      signal?.throwIfAborted();
+      const titleInfo = this.readSessionTitleInfoFromFile(
+        filePath,
+        tailBuffer,
+        knownManaged,
+      );
+      signal?.throwIfAborted();
+      const sidecar =
+        prompt && titleInfo.title
+          ? undefined
+          : this.readSessionTitleSidecarForSession(
+              firstRecord.sessionId,
+              isArchived ? 'archived' : 'active',
+            );
+      const fallbackPrompt =
+        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+      const fallbackTitle =
+        titleInfo.title ||
+        (sidecar && sidecar.source !== 'prompt'
+          ? sidecar.displayName
+          : undefined);
+      const fallbackTitleSource =
+        titleInfo.source ??
+        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
+      items.push({
+        sessionId: firstRecord.sessionId,
+        cwd: firstRecord.cwd,
+        startTime: firstRecord.timestamp,
+        mtime: entry.mtimeMs,
+        prompt: fallbackPrompt,
+        gitBranch: firstRecord.gitBranch,
+        filePath,
+        customTitle: fallbackTitle,
+        goalObjective: undefined,
+        titleSource: fallbackTitleSource,
+        ...(source.parentSessionId
+          ? { parentSessionId: source.parentSessionId }
+          : {}),
+        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
+        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
+        isArchived,
+      });
+    }
+    signal?.throwIfAborted();
+    if (truncatedBeyondCap) {
+      hasMoreFiles = true;
+    }
+
+    const nextCursor =
+      hasMoreFiles &&
+      lastProcessedMtime !== undefined &&
+      lastProcessedName !== undefined
+        ? formatSessionCursor(lastProcessedMtime, lastProcessedName)
+        : undefined;
+
+    return {
+      items,
+      nextCursor,
+      hasMore: hasMoreFiles,
+      catalogReadFallbacks,
     };
   }
 
@@ -3839,6 +3910,52 @@ export class SessionService {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
     }
+
+    let sessionFileCount = 0;
+    for (const name of fileNames) {
+      if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
+    }
+    if (sessionFileCount >= getRustSessionScanMinFiles()) {
+      const rustEntries = await scanProjectIdsWithRust(chatsDir, {
+        maxFiles: MAX_FILES_TO_PROCESS,
+      });
+      if (rustEntries !== undefined) {
+        const sessionIds: string[] = [];
+        for (const entry of rustEntries) {
+          if (entry.status === 'skip') continue;
+          if (entry.status === 'ok') {
+            if (
+              await this.sessionBelongsToCurrentProject(
+                entry.sessionId,
+                entry.cwd,
+              )
+            ) {
+              sessionIds.push(entry.sessionId);
+            }
+            continue;
+          }
+          const filePath = path.join(chatsDir, entry.name);
+          try {
+            const records = await jsonl.readLines<ChatRecord>(filePath, 1);
+            if (records.length === 0) continue;
+            const firstRecord = records[0]!;
+            if (
+              !(await this.sessionBelongsToCurrentProject(
+                firstRecord.sessionId,
+                firstRecord.cwd,
+              ))
+            ) {
+              continue;
+            }
+            sessionIds.push(firstRecord.sessionId);
+          } catch {
+            continue;
+          }
+        }
+        return sessionIds;
+      }
+    }
+
     fileNames.sort();
     const sessionIds: string[] = [];
     let filesProcessed = 0;

@@ -1852,14 +1852,12 @@ List each one the round did not run under _Not covered_, with its workflow
 and job. Instance: the verify lane provisions a JDK only for diffs under
 `packages/sdk-java/` and `packages/managed-agent-server/`, while
 `.github/scripts/managed-agent-gate-scope.mjs` also gives
-`packages/cli/src/serve/` and `packages/core/src/managed-runtime/` the
-`daemon` coverage that runs the `Real daemon E2E / Java 11` job in
-`sdk-java.yml`, so a round with no JDK lists that job under _Not covered_
-for a diff under those paths even when no Java changed. That script splits
-its input on NUL: the gate pipes it the output of
-`git diff --name-only --no-renames -z`. Measured example: a real commit
-touching `packages/cli/src/serve/` and design docs classified as `daemon`
-that way, and as `none` from a newline-separated list.
+`scripts/check-failsafe-reports.js` the `java` coverage that runs the Linux
+Java 21 SDK job in `sdk-java.yml`. A round with no JDK lists that job under
+_Not covered_ for a diff to that script. The scope script splits its input on
+NUL: the gate pipes it the output of `git diff --name-only --no-renames -z`. A
+mixed diff to `scripts/check-failsafe-reports.js` and design docs classifies
+as `java` that way, and as `none` from a newline-separated list.
 
 **Module instructions bind the round, its budget included.** A nested
 `AGENTS.md` may cap local verification time, sometimes naming invoked skills.
@@ -3117,14 +3115,24 @@ workflow globs). It must contain:
   fails, say so under _Not covered_ in one line and ship the text-only report;
   do not reconstruct the pipeline by hand.
 
-  The publish job hosts what you produce on Aliyun OSS and appends it below the
-  report, capped at **8 images, 2 MB each**; anything
-  beyond stays in the run artifacts. Name each file as a kebab-case caption
-  that binds image to claim (`01-bundle-ab-base-vs-head.png`,
-  `02-repaint-after-sigcont.png`) — the filename becomes the published
-  caption — and reference it from report.md prose by that name. Before/after
-  pairs beat single "after" shots; a screenshot that does not name what to
-  look at proves nothing.
+  The publish job hosts what you produce in the external assets repo, inlines
+  each image right after its first body reference in `report.md`, and appends
+  any unreferenced ones below the report, capped at **8 images, 2 MB each**;
+  anything beyond stays in the run artifacts. **Reference a capture by its
+  round-relative path** — `evidence/01-ab.png`, or `evidence/after/login.png`
+  for a nested one — either as a mention in English body prose outside
+  `<details>` and code blocks, or as an explicit relative Markdown image embed
+  targeting that path. A bare `01-ab.png` also works, but only for a capture
+  sitting directly under `evidence/` whose basename no other capture in the
+  round shares; nested or colliding captures fall to the bottom gallery, and
+  the full artifact path the capture command prints
+  (`verify-results/<round>/evidence/…`) does not inline at all. Mentions inside
+  the `中文摘要` fold or code blocks never inline either. Name each file as a
+  kebab-case caption that binds image to claim
+  (`01-bundle-ab-base-vs-head.png`, `02-repaint-after-sigcont.png`) — the
+  filename becomes the published caption. Before/after pairs beat single
+  "after" shots; a screenshot that does not name what to look at proves
+  nothing.
 
 `verdict.txt` meanings: `merge-ready` = every executed assertion passed, no
 new blocking finding, and no known open blocking review thread left
@@ -3190,11 +3198,14 @@ the report what the count holds.
 2. **中文摘要** in a collapsed `<details>` block, **immediately after the
    verdict**: verdict, A/B 结论, findings, 未覆盖范围. Collapsed, so it costs a
    reader who does not want it exactly one line; placed here rather than at
-   the end, because the whole report is already inside a `<details>` on the
-   PR — burying the Chinese summary under it made a Chinese reader expand a
-   fold and scroll the entire report to reach the one section written for
-   them. Cite the tables below by name instead of restating their numbers in
-   prose: a number written twice is a number that can disagree with itself.
+   the end so a Chinese reader sees it right under the verdict without
+   scrolling the entire English report (when `report.md` renders unfolded and
+   the CI publisher agrees with the agent verdict, the publisher omits its
+   outer Chinese fold so this is the single Chinese summary in both CI and
+   local `--publish` comments; CI-side overrides, distrusted verdicts, and
+   degraded fallbacks still keep a CI-authored Chinese fold above). Cite the
+   tables below by name instead of restating their numbers in prose: a number
+   written twice is a number that can disagree with itself.
 3. **Central claim + A/B table** (cells, oracles, the runtime each cell ran
    on, head vs control counts).
    Reference the capture of those cells here by its filename — a table with
