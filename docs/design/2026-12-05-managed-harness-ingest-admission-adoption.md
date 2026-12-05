@@ -140,12 +140,12 @@ Within the module's local budget, then the full profiles in CI:
   - The happy path: one adoption, then status `RUNNING`, the recorded epoch and cursor, a Harness owner, one `turn.started`, the batch recorded, and a terminal event settling the Turn once.
   - One refusal test per numbered precondition in §4 that the upstream `not_owner` checks do not already cover, and one for a push with an `end` marker. Each is answered `not_ready` with no write. A prompt mismatch and an inactive Turn keep today's `not_owner` tests.
   - A Turn with a recorded epoch is unchanged.
-- **Coordinator interplay** (`HarnessCoordinatorEventIngestTest`):
+- **Coordinator interplay** (`HarnessEventIngestTest`, with the real store and `HarnessCoordinator`):
   - An expired submission followed by a push leads to adoption, and the next sweep claims nothing.
   - A re-dispatch that claims first gets the normal hand-off after the replayed 202.
-- **MySQL 8.4** (`HarnessEventIngestMySqlIT`):
+- **MySQL 8.4** (`HarnessEventIngestMySqlIT`, which runs every case above):
   - Concurrent adoption and `claimTurn` have one winner and no deadlock.
-  - The adoption transaction keeps the Session-then-Turn lock order.
+- **Lock order** (`AgentLockContractTest`, and `AgentLockContractMySqlIT` on MySQL): whether or not it adopts, the adoption transaction takes the Session row before the Turn row, in one transaction.
 - **Real process**, with one pull Harness and Java on MySQL. Run Java with `qwen.managed-agent.dispatch.retry-initial-delay` at 1 min. With the default 1 s backoff, a re-dispatch claims the Turn about 1 s after the exchange deadline and queues a second submission before `SIGCONT`, so the test would exercise the re-dispatch lane instead of adoption.
   1. While the Harness's work poll is open and idle, send `SIGSTOP` to the Harness, then submit a prompt. Java delivers the request into the open poll and marks its row `DELIVERED`, but the stopped Harness cannot answer.
   2. Wait until the exchange deadline has passed. Keep the stop shorter than the 60 s writer lease, which bounds how long the stopped Harness stays the Session's live writer.

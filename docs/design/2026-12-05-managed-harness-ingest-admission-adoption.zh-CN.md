@@ -140,12 +140,12 @@ Harness 在三个地方为 `(promptId, turnId)` 启动 pusher：
   - 正常路径：认领一次后，状态为 `RUNNING`，epoch 和游标已记录，owner 为 Harness，只有一个 `turn.started`，批次已记录，终态事件让 Turn 恰好 settle 一次。
   - §4 中每个未被上游 `not_owner` 检查覆盖的编号前置条件各一个拒绝用例，再加一个带 `end` 标记的推送用例，都返回 `not_ready` 且不发生写入。prompt 不匹配和 Turn 不活跃的情况保留今天的 `not_owner` 用例。
   - 已有 epoch 的 Turn 行为不变。
-- **与 coordinator 的交互**（`HarnessCoordinatorEventIngestTest`）：
+- **与 coordinator 的交互**（`HarnessEventIngestTest`，使用真实 store 和 `HarnessCoordinator`）：
   - 提交超时之后来一次推送，触发认领；下一次扫描什么也 claim 不到。
   - 重新派发先 claim 的情况下，在重放的 202 之后走正常交接。
-- **MySQL 8.4**（`HarnessEventIngestMySqlIT`）：
+- **MySQL 8.4**（`HarnessEventIngestMySqlIT`，运行上面所有用例）：
   - 认领与 `claimTurn` 并发时只有一方胜出，且不发生死锁。
-  - 认领事务保持先 Session、后 Turn 的加锁顺序。
+- **加锁顺序**（`AgentLockContractTest`，MySQL 上为 `AgentLockContractMySqlIT`）：无论是否认领成功，认领都在同一个事务里先锁 Session 行、再锁 Turn 行。
 - **真实进程**，一个 pull Harness 加 Java，使用 MySQL。运行 Java 时把 `qwen.managed-agent.dispatch.retry-initial-delay` 设为 1min。按默认的 1s 退避，重新派发会在 exchange 截止约 1s 后 claim 这个 Turn，并在 `SIGCONT` 之前排入第二次提交，测试验证的就成了重新派发通道而不是认领。
   1. 在 Harness 的 work poll 处于打开且空闲状态时，对 Harness 发 `SIGSTOP`，然后提交一个 prompt。Java 会把请求投递进这个打开的 poll 并把请求行标记为 `DELIVERED`，但被暂停的 Harness 无法应答。
   2. 等到 exchange 截止时间过去。暂停时长要短于 60s 的 writer lease，它限定了被暂停的 Harness 能保持 Session 有效 writer 身份的时长。
