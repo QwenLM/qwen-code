@@ -953,6 +953,7 @@ export class UiTelemetryService extends EventEmitter {
     this.#sessionLiveMetrics.delete(sessionId);
     this.#sessionRunStartTimes.delete(sessionId);
     this.#closedSessions.delete(sessionId);
+    this.#lastCachedContentTokenCount = 0;
   }
 
   removeSession(sessionId: string): void {
