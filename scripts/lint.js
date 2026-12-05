@@ -27,7 +27,9 @@ const YAMLLINT_VERSION = '1.35.1';
 // shellcheck spends ~0.45s of serial startup+parse per script; 95 of them
 // made the lane the Lint & Static tail (#19159). Bound the fan-out so a
 // high-core runner cannot flood the host with processes.
-const SHELLCHECK_JOBS = Math.min(availableParallelism(), 8);
+export const shellcheckJobs = (cpus = availableParallelism()) =>
+  Math.min(cpus, 8);
+const SHELLCHECK_JOBS = shellcheckJobs();
 const ACTIONLINT_SHA256 = {
   linux_amd64:
     '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8',
@@ -294,7 +296,10 @@ export function getLinters() {
       # invocation sees a single file; a per-child output file keeps parallel
       # children from tearing a diagnostic mid-line into the shared pipe.
       shellcheck_out="${TEMP_DIR}/shellcheck-out-$$"
-      mkdir -p "$shellcheck_out"
+      mkdir -p "$shellcheck_out" || {
+        echo "shellcheck: cannot create $shellcheck_out; refusing to pass having linted nothing" >&2
+        exit 1
+      }
       printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 sh -c 'shellcheck -x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310 --severity=style --format=gcc --color=never "$2" > "$1/$$"' sh "$shellcheck_out"
       cat "$shellcheck_out"/* | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
       rm -rf "$shellcheck_out"

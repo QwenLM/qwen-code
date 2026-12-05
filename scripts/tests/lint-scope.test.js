@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getLintScope } from '../lint-scope.js';
-import { getLinters } from '../lint.js';
+import { getLinters, shellcheckJobs } from '../lint.js';
 
 const lintScript = fileURLToPath(new URL('../lint.js', import.meta.url));
 let root;
@@ -583,6 +583,9 @@ describe.skipIf(process.platform === 'win32')(
         .map(({ args }) => args.at(-1))
         .sort();
       expect(targets).toEqual(['a.sh', 'b.sh', 'c.sh']);
+      // Every child's diagnostic must survive the per-child capture and the
+      // cat: a folded capture keeps this case green while losing N-1 of them.
+      expect(result.stdout.match(/warning: diagnostic/g) ?? []).toHaveLength(3);
     });
 
     it('pins the parallel xargs flag in the shellcheck lane', () => {
@@ -593,6 +596,14 @@ describe.skipIf(process.platform === 'win32')(
       expect(getLinters().shellcheck.run).toMatch(
         /xargs -P \d+ -n 1 sh -c 'shellcheck/,
       );
+    });
+
+    it('clamps the shellcheck fan-out to eight jobs', () => {
+      // The lane's own comment promises the 8-job bound prevents a high-core
+      // runner from flooding the host; `\d+` matches `-P 1` and `-P 96`
+      // equally, so the clamp must be asserted off the computed value.
+      expect(shellcheckJobs(64)).toBe(8);
+      expect(shellcheckJobs(1)).toBe(1);
     });
 
     it('skips every lane and installer for deletion-only or unsupported-file changes', () => {

@@ -665,6 +665,30 @@ describe('git-sourced lint lanes', () => {
     }
   });
 
+  it('shellcheck refuses to pass when the per-child capture directory cannot be created', async (ctx) => {
+    const linters = await getLintersOrSkip(ctx);
+    const { root, repo, bin } = setup({ 'tool.sh': '#!/bin/sh\necho hi\n' });
+    try {
+      const shellcheckLog = path.join(root, 'shellcheck.log');
+      stub(
+        bin,
+        'file',
+        '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
+      );
+      stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+      // `mkdir` failing leaves the capture dir uncreated, so every child's
+      // redirect fails and no shellcheck runs; without the guard the lane's
+      // terminal `rm -rf` still exits 0 and the step reports green.
+      stub(bin, 'mkdir', 'exit 1');
+      const result = runLane(linters.shellcheck.run, { repo, bin });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('cannot create');
+      expect(existsSync(shellcheckLog)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('shellcheck lints exactly the files file(1) detects as shell scripts', async (ctx) => {
     const linters = await getLintersOrSkip(ctx);
     const { root, repo, bin } = setup({
