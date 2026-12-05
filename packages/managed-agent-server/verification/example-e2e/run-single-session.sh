@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-MODULE_DIR=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
-ROOT_DIR=$(CDPATH= cd -- "${MODULE_DIR}/../.." && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+MODULE_DIR=$(CDPATH='' cd -- "${SCRIPT_DIR}/../.." && pwd)
+ROOT_DIR=$(CDPATH='' cd -- "${MODULE_DIR}/../.." && pwd)
 PROJECT="qwen-ma-example-$RANDOM-$$"
 REPORT_DIR="${EXAMPLE_E2E_REPORT_DIR:-${ROOT_DIR}/.qwen/e2e-tests/managed-agent-example/${PROJECT}}"
 export REPO_ROOT="${ROOT_DIR}"

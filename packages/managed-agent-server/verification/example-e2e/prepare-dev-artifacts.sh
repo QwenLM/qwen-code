@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-MODULE_DIR=$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)
-ROOT_DIR=$(CDPATH= cd -- "${MODULE_DIR}/../.." && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+MODULE_DIR=$(CDPATH='' cd -- "${SCRIPT_DIR}/../.." && pwd)
+ROOT_DIR=$(CDPATH='' cd -- "${MODULE_DIR}/../.." && pwd)
 MAVEN_REPOSITORY="${MAVEN_REPO_LOCAL:-${ROOT_DIR}/.qwen/managed-agent-dev/maven}"
 NODE_MODULES_DIRECTORY="${ROOT_DIR}/.qwen/managed-agent-dev/node_modules"
 PNPM_STORE_DIRECTORY="${ROOT_DIR}/.qwen/managed-agent-dev/pnpm-store"
