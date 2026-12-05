@@ -1325,6 +1325,35 @@ describe('recoverHostedRuntimeTurn', () => {
     }
   });
 
+  it('keeps the lost refusal when a parked execution is still executing', async () => {
+    await parkAtAwaitRuntime();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockRejectedValue(
+      new HostedWorkspaceBrokerRejection(503, 'runtime_broker_runtime_lost'),
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue({
+      state: 'executing',
+    });
+    const replacement = await open('boot-2', false);
+    try {
+      await expect(
+        recoverHostedRuntimeTurn({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          brokerOptions,
+          passive: true,
+        }),
+      ).rejects.toMatchObject({
+        status: 503,
+        code: 'runtime_broker_runtime_lost',
+      });
+    } finally {
+      await replacement.close();
+    }
+  });
+
   it('keeps the lost refusal when an unknown sibling accompanies an abandoned execution', async () => {
     // The abandoned fence proves nothing about the sibling whose outcome is
     // still unknown, so the whole load keeps the lost refusal rather than
