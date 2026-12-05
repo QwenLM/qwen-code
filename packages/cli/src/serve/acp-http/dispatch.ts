@@ -74,6 +74,8 @@ import {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY } from '../channel-worker-prompt-authorization.js';
 import { resolveWorkspaceWorktreeRootSetting } from '../server/worktree-root.js';
+import type { SubSessionPrepareCoordinator } from '../sub-session-prepare.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
@@ -449,6 +451,11 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   `${QWEN_METHOD_NS}workspace/mcp/resources`,
   `${QWEN_METHOD_NS}workspace/mcp/servers/add`,
   `${QWEN_METHOD_NS}workspace/mcp/servers/remove`,
+  `${QWEN_METHOD_NS}session/mcp/servers/add`,
+  `${QWEN_METHOD_NS}session/mcp/servers/remove`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/enable`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/disable`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/ack`,
   `${QWEN_METHOD_NS}sessions/delete`,
   `${QWEN_METHOD_NS}sessions/archive`,
   `${QWEN_METHOD_NS}sessions/unarchive`,
@@ -489,6 +496,11 @@ const TRUSTED_WORKSPACE_METHODS = new Set<string>([
   `${QWEN_METHOD_NS}workspace/mcp/resources`,
   `${QWEN_METHOD_NS}workspace/mcp/servers/add`,
   `${QWEN_METHOD_NS}workspace/mcp/servers/remove`,
+  `${QWEN_METHOD_NS}session/mcp/servers/add`,
+  `${QWEN_METHOD_NS}session/mcp/servers/remove`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/enable`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/disable`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/ack`,
   `${QWEN_METHOD_NS}sessions/delete`,
   `${QWEN_METHOD_NS}sessions/archive`,
   `${QWEN_METHOD_NS}sessions/unarchive`,
@@ -524,6 +536,11 @@ const WORKSPACE_GENERATION_MUTATION_METHODS = new Set<string>([
   `${QWEN_METHOD_NS}file/edit`,
   `${QWEN_METHOD_NS}workspace/mcp/servers/add`,
   `${QWEN_METHOD_NS}workspace/mcp/servers/remove`,
+  `${QWEN_METHOD_NS}session/mcp/servers/add`,
+  `${QWEN_METHOD_NS}session/mcp/servers/remove`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/enable`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/disable`,
+  `${QWEN_METHOD_NS}session/sub_session_prepare/ack`,
   `${QWEN_METHOD_NS}sessions/delete`,
   `${QWEN_METHOD_NS}sessions/archive`,
   `${QWEN_METHOD_NS}sessions/unarchive`,
@@ -1389,6 +1406,8 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
+    private readonly subSessionPrepare?: SubSessionPrepareCoordinator,
+    private readonly workspaceRegistry?: WorkspaceRegistry,
   ) {
     this.agentManager = createDaemonSubagentManager(boundWorkspace);
   }
@@ -5638,6 +5657,390 @@ export class AcpDispatcher {
           );
           assertGenerationOpen?.();
           this.replyConn(conn, id, result as unknown);
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/mcp/servers/add`: {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId'].trim()
+              : '';
+          if (!sessionId) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(id, RPC.INVALID_PARAMS, '`sessionId` required'),
+              );
+            return;
+          }
+          const name = String(params['name'] ?? '');
+          if (
+            !name ||
+            name.length > MAX_NAME_LENGTH ||
+            name === '__proto__' ||
+            name === 'constructor' ||
+            name === 'prototype'
+          ) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  `\`name\` required, max ${MAX_NAME_LENGTH} chars`,
+                ),
+              );
+            return;
+          }
+          const config = params['config'];
+          if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  '`config` required, must be object',
+                ),
+              );
+            return;
+          }
+          let originatorClientId: string | undefined;
+          if (conn.ownsSession(sessionId)) {
+            originatorClientId = this.sessionCtx(
+              conn,
+              sessionId,
+              loopback,
+            ).clientId;
+          } else {
+            let parentSessionId: string | undefined;
+            try {
+              parentSessionId =
+                this.bridge.getSessionSummary(sessionId).parentSessionId;
+            } catch {
+              parentSessionId = undefined;
+            }
+            if (parentSessionId && conn.ownsSession(parentSessionId)) {
+              const parentClientId = this.sessionCtx(
+                conn,
+                parentSessionId,
+                loopback,
+              ).clientId;
+              const ownerId =
+                this.bridge.getSessionOwnerClientId?.(parentSessionId) ??
+                (() => {
+                  const found =
+                    this.workspaceRegistry?.resolveLiveSessionOwner(
+                      parentSessionId,
+                    );
+                  return found?.kind === 'found'
+                    ? found.runtime.bridge.getSessionOwnerClientId?.(
+                        parentSessionId,
+                      )
+                    : undefined;
+                })();
+              if (ownerId === parentClientId) {
+                originatorClientId = parentClientId;
+              }
+            }
+          }
+          if (!originatorClientId) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  'Connection is not authorized to mutate runtime MCP servers for this session.',
+                  { httpStatus: 403, code: 'forbidden_session_client' },
+                ),
+              );
+            return;
+          }
+          const result = await this.bridge.addSessionRuntimeMcpServer(
+            sessionId,
+            name,
+            config as Record<string, unknown>,
+            originatorClientId,
+          );
+          assertGenerationOpen?.();
+          this.replyConn(conn, id, result as unknown);
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/mcp/servers/remove`: {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId'].trim()
+              : '';
+          if (!sessionId) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(id, RPC.INVALID_PARAMS, '`sessionId` required'),
+              );
+            return;
+          }
+          const name = String(params['name'] ?? '');
+          if (
+            !name ||
+            name.length > MAX_NAME_LENGTH ||
+            name === '__proto__' ||
+            name === 'constructor' ||
+            name === 'prototype'
+          ) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  `\`name\` required, max ${MAX_NAME_LENGTH} chars`,
+                ),
+              );
+            return;
+          }
+          let originatorClientId: string | undefined;
+          if (conn.ownsSession(sessionId)) {
+            originatorClientId = this.sessionCtx(
+              conn,
+              sessionId,
+              loopback,
+            ).clientId;
+          } else {
+            let parentSessionId: string | undefined;
+            try {
+              parentSessionId =
+                this.bridge.getSessionSummary(sessionId).parentSessionId;
+            } catch {
+              parentSessionId = undefined;
+            }
+            if (parentSessionId && conn.ownsSession(parentSessionId)) {
+              const parentClientId = this.sessionCtx(
+                conn,
+                parentSessionId,
+                loopback,
+              ).clientId;
+              const ownerId =
+                this.bridge.getSessionOwnerClientId?.(parentSessionId) ??
+                (() => {
+                  const found =
+                    this.workspaceRegistry?.resolveLiveSessionOwner(
+                      parentSessionId,
+                    );
+                  return found?.kind === 'found'
+                    ? found.runtime.bridge.getSessionOwnerClientId?.(
+                        parentSessionId,
+                      )
+                    : undefined;
+                })();
+              if (ownerId === parentClientId) {
+                originatorClientId = parentClientId;
+              }
+            }
+          }
+          if (!originatorClientId) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  'Connection is not authorized to mutate runtime MCP servers for this session.',
+                  { httpStatus: 403, code: 'forbidden_session_client' },
+                ),
+              );
+            return;
+          }
+          const result = await this.bridge.removeSessionRuntimeMcpServer(
+            sessionId,
+            name,
+            originatorClientId,
+          );
+          assertGenerationOpen?.();
+          this.replyConn(conn, id, result as unknown);
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/sub_session_prepare/enable`: {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId'].trim()
+              : '';
+          if (!sessionId || !conn.ownsSession(sessionId)) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  'Connection does not own session.',
+                  { httpStatus: 403, code: 'not_session_owner' },
+                ),
+              );
+            return;
+          }
+          if (!this.subSessionPrepare) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.METHOD_NOT_FOUND,
+                  'Sub-session preparation is not enabled on this server.',
+                  { httpStatus: 501 },
+                ),
+              );
+            return;
+          }
+          const clientId = this.sessionCtx(conn, sessionId, loopback).clientId;
+          this.bridge.getSessionSummary(sessionId);
+          if (this.bridge.getSessionOwnerClientId?.(sessionId) !== clientId) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  'Only the authoritative session owner may register sub-session preparation.',
+                  { httpStatus: 403, code: 'not_session_owner' },
+                ),
+              );
+            return;
+          }
+          const result = this.subSessionPrepare.register(
+            this.boundWorkspace,
+            sessionId,
+            clientId,
+          );
+          assertGenerationOpen?.();
+          this.replyConn(conn, id, { ok: true, ...result });
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/sub_session_prepare/disable`: {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId'].trim()
+              : '';
+          if (!sessionId || !conn.ownsSession(sessionId)) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  'Connection does not own session.',
+                  { httpStatus: 403, code: 'not_session_owner' },
+                ),
+              );
+            return;
+          }
+          if (!this.subSessionPrepare) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.METHOD_NOT_FOUND,
+                  'Sub-session preparation is not enabled on this server.',
+                  { httpStatus: 501 },
+                ),
+              );
+            return;
+          }
+          const clientId = this.sessionCtx(conn, sessionId, loopback).clientId;
+          this.bridge.getSessionSummary(sessionId);
+          if (this.bridge.getSessionOwnerClientId?.(sessionId) !== clientId) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  'Only the authoritative session owner may unregister sub-session preparation.',
+                  { httpStatus: 403, code: 'not_session_owner' },
+                ),
+              );
+            return;
+          }
+          const result = this.subSessionPrepare.unregister(
+            this.boundWorkspace,
+            sessionId,
+            clientId,
+          );
+          assertGenerationOpen?.();
+          this.replyConn(conn, id, { ok: true, ...result });
+          return;
+        }
+
+        case `${QWEN_METHOD_NS}session/sub_session_prepare/ack`: {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId'].trim()
+              : '';
+          const requestId =
+            typeof params['requestId'] === 'string'
+              ? params['requestId'].trim()
+              : '';
+          const action = params['action'];
+          const reason = params['reason'];
+          if (!sessionId || !requestId || !conn.ownsSession(sessionId)) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  'Valid owned `sessionId` and `requestId` are required.',
+                  { httpStatus: 400 },
+                ),
+              );
+            return;
+          }
+          if (action !== 'ready' && action !== 'abort') {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  '`action` must be "ready" or "abort"',
+                  { httpStatus: 400, code: 'invalid_prepare_action' },
+                ),
+              );
+            return;
+          }
+          if (reason !== undefined && typeof reason !== 'string') {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  '`reason` must be a string when provided',
+                  { httpStatus: 400, code: 'invalid_prepare_reason' },
+                ),
+              );
+            return;
+          }
+          if (!this.subSessionPrepare) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.METHOD_NOT_FOUND,
+                  'Sub-session preparation is not enabled on this server.',
+                  { httpStatus: 501 },
+                ),
+              );
+            return;
+          }
+          const clientId = this.sessionCtx(conn, sessionId, loopback).clientId;
+          const result = this.subSessionPrepare.acknowledge({
+            workspaceCwd: this.boundWorkspace,
+            parentSessionId: sessionId,
+            requestId,
+            clientId,
+            action,
+            ...(reason !== undefined ? { reason } : {}),
+          });
+          if (!result.ok) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(id, RPC.INVALID_PARAMS, result.error, {
+                  httpStatus: result.status,
+                  code: result.code,
+                }),
+              );
+            return;
+          }
+          assertGenerationOpen?.();
+          this.replyConn(conn, id, result);
           return;
         }
 

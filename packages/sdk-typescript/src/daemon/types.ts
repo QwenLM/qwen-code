@@ -6202,6 +6202,30 @@ export type DaemonRuntimeMcpRemoveResult =
       readonly reason: 'not_present';
     };
 
+export type DaemonSubSessionPrepareAckAction = 'ready' | 'abort';
+
+export interface DaemonSubSessionPrepareAckRequest {
+  readonly action: DaemonSubSessionPrepareAckAction;
+  readonly reason?: string;
+}
+
+export interface DaemonSubSessionPrepareEnableResult {
+  readonly ok: true;
+  readonly enabled: true;
+}
+
+export interface DaemonSubSessionPrepareDisableResult {
+  readonly ok: true;
+  readonly enabled: false;
+  readonly removed: boolean;
+}
+
+export interface DaemonSubSessionPrepareAckResult {
+  readonly ok: true;
+  readonly acknowledged: true;
+  readonly action: DaemonSubSessionPrepareAckAction;
+}
+
 /**
  * Returned from `POST /session/:id/heartbeat`. `lastSeenAt` is the
  * server-side `Date.now()` epoch (ms) the daemon stored for this

@@ -263,6 +263,10 @@ import type {
   DaemonRuntimeMcpAddRequest,
   DaemonRuntimeMcpAddResult,
   DaemonRuntimeMcpRemoveResult,
+  DaemonSubSessionPrepareAckRequest,
+  DaemonSubSessionPrepareAckResult,
+  DaemonSubSessionPrepareDisableResult,
+  DaemonSubSessionPrepareEnableResult,
   DaemonToolToggleResult,
   DaemonSkillBatchToggleResult,
   DaemonUserSkillActivation,
@@ -7385,6 +7389,123 @@ export class DaemonClient {
         return (await res.json()) as DaemonRuntimeMcpRemoveResult;
       },
       opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Add (or replace) a session-scoped runtime MCP server on a single live
+   * session (or a spawned child session owned by the caller's parent session).
+   */
+  async addSessionRuntimeMcpServer(
+    sessionId: string,
+    request: DaemonRuntimeMcpAddRequest,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonRuntimeMcpAddResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/mcp/servers`,
+      {
+        method: 'POST',
+        headers: this.headers(
+          { 'Content-Type': 'application/json' },
+          opts?.clientId,
+        ),
+        body: JSON.stringify(request),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/mcp/servers');
+        }
+        return (await res.json()) as DaemonRuntimeMcpAddResult;
+      },
+      opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Remove a session-scoped runtime MCP server by name from a single live
+   * session.
+   */
+  async removeSessionRuntimeMcpServer(
+    sessionId: string,
+    name: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonRuntimeMcpRemoveResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/mcp/servers/${urlEncode(name)}`,
+      {
+        method: 'DELETE',
+        headers: this.headers({}, opts?.clientId),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'DELETE /session/:id/mcp/servers/:name',
+          );
+        }
+        return (await res.json()) as DaemonRuntimeMcpRemoveResult;
+      },
+      opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Opt in to pre-dispatch sub-session preparation for `sessionId` (caller must
+   * be the authoritative owner client of `sessionId`).
+   */
+  async enableSubSessionPrepare(
+    sessionId: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareEnableResult> {
+    return await this.jsonRequest<DaemonSubSessionPrepareEnableResult>(
+      `/session/${urlEncode(sessionId)}/sub-session-prepare`,
+      'POST /session/:id/sub-session-prepare',
+      {
+        method: 'POST',
+        body: {},
+        clientId: opts?.clientId,
+        timeoutMs: opts?.timeoutMs,
+      },
+    );
+  }
+
+  /**
+   * Disable pre-dispatch sub-session preparation for `sessionId`.
+   */
+  async disableSubSessionPrepare(
+    sessionId: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareDisableResult> {
+    return await this.jsonRequest<DaemonSubSessionPrepareDisableResult>(
+      `/session/${urlEncode(sessionId)}/sub-session-prepare`,
+      'DELETE /session/:id/sub-session-prepare',
+      {
+        method: 'DELETE',
+        clientId: opts?.clientId,
+        timeoutMs: opts?.timeoutMs,
+      },
+    );
+  }
+
+  /**
+   * Acknowledge a `sub_session_prepare` event for `sessionId` with `ready` or
+   * `abort`.
+   */
+  async acknowledgeSubSessionPrepare(
+    sessionId: string,
+    requestId: string,
+    response: DaemonSubSessionPrepareAckRequest,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareAckResult> {
+    return await this.jsonRequest<DaemonSubSessionPrepareAckResult>(
+      `/session/${urlEncode(sessionId)}/sub-session-prepare/${urlEncode(requestId)}`,
+      'POST /session/:id/sub-session-prepare/:requestId',
+      {
+        method: 'POST',
+        body: response,
+        clientId: opts?.clientId,
+        timeoutMs: opts?.timeoutMs,
+      },
     );
   }
 

@@ -226,6 +226,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `DELETE /workspace/mcp/servers/:name` (remove). SDK clients
   // pre-flight this tag before calling those routes.
   mcp_server_runtime_mutation: { since: 'v1' },
+  // Always-on. Daemon supports opt-in pre-dispatch sub-session preparation
+  // (`POST/DELETE /session/:id/sub-session-prepare`,
+  // `POST /session/:id/sub-session-prepare/:requestId`, `sub_session_prepare`
+  // control event) and session-scoped runtime MCP mutation
+  // (`POST/DELETE /session/:id/mcp/servers`).
+  sub_session_prepare: { since: 'v1' },
   // Daemon supports the read-only workspace file surface:
   // `GET /file`, `GET /list`, `GET /glob`, `GET /stat`. The four
   // routes are gated as a single feature because they share the same

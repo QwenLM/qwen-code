@@ -346,6 +346,12 @@ export interface BridgeOptions {
    */
   sessionLifecycle?: BridgeSessionLifecycle;
   /**
+   * Optional host callback fired when a registered `clientId` loses its last
+   * reference on a session (explicit detach, teardown, or channel exit).
+   * Callback failures are swallowed so cleanup never throws.
+   */
+  onClientDetached?: (sessionId: string, clientId: string) => void;
+  /**
    * Per-session SSE replay ring depth. Sets `ringSize` on every
    * `new EventBus(...)` the bridge constructs (both fresh sessions
    * and restored sessions). Defaults to `DEFAULT_RING_SIZE` (8000,

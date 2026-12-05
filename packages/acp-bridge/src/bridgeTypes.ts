@@ -3527,6 +3527,27 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     originatorClientId?: string,
   ): Promise<RuntimeMcpServerRemoveResult>;
 
+  /**
+   * Return the authoritative owner `clientId` minted when this live session
+   * was created or first restored, as long as that owner is still registered.
+   * Subsequent observer attachments never overwrite the owner.
+   */
+  getSessionOwnerClientId?(sessionId: string): string | undefined;
+
+  /**
+   * Publish a session-scoped control event if the session is live and has at
+   * least one active event subscriber. Returns the subscriber count delivered
+   * to (`0` when no subscriber is listening).
+   */
+  publishSessionControlEvent?(
+    sessionId: string,
+    event: {
+      type: string;
+      data: unknown;
+      originatorClientId?: string;
+    },
+  ): number;
+
   manageMcpServer(
     serverName: string,
     action: 'approve' | 'enable' | 'disable' | 'authenticate' | 'clear-auth',

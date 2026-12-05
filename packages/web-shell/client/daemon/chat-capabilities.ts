@@ -115,6 +115,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   mcp_guardrail_events: [],
   external_tool_guard: [],
   mcp_server_runtime_mutation: [],
+  sub_session_prepare: [],
   workspace_file_read: [],
   workspace_file_bytes: [],
   workspace_file_read_cursor: [],

@@ -963,6 +963,34 @@ describe('mcp_server_removed event drift insurance', () => {
   });
 });
 
+describe('sub_session_prepare event drift insurance (#19254)', () => {
+  it('is exported in DAEMON_KNOWN_EVENT_TYPE_VALUES', () => {
+    expect(DAEMON_KNOWN_EVENT_TYPE_VALUES).toContain('sub_session_prepare');
+  });
+
+  it('asKnownDaemonEvent returns the right discriminator', () => {
+    const evt: DaemonEvent = {
+      v: 1,
+      type: 'sub_session_prepare',
+      data: {
+        sessionId: 'parent-1',
+        requestId: 'req-99',
+        parentSessionId: 'parent-1',
+        childSessionId: 'child-1',
+        workspaceCwd: '/ws/child',
+        parentWorkspaceCwd: '/ws/parent',
+      },
+    };
+    const known = asKnownDaemonEvent(evt);
+    expect(known?.type).toBe('sub_session_prepare');
+    if (known?.type === 'sub_session_prepare') {
+      expect(known.data.requestId).toBe('req-99');
+      expect(known.data.parentSessionId).toBe('parent-1');
+      expect(known.data.childSessionId).toBe('child-1');
+    }
+  });
+});
+
 describe('runtime MCP add/remove SDK types', () => {
   it('request type compiles', () => {
     const req: DaemonRuntimeMcpAddRequest = {

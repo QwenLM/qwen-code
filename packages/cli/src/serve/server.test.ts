@@ -936,6 +936,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // T2.8 (#4514). Always-on. Daemon supports runtime MCP server
   // mutation (add / remove) via POST/DELETE /workspace/mcp/servers.
   'mcp_server_runtime_mutation',
+  'sub_session_prepare',
   // Issue #4175 PR 19. Always-on. Daemon exposes the read-only file
   // surface: `GET /file`, `GET /list`, `GET /glob`, `GET /stat`.
   'workspace_file_read',

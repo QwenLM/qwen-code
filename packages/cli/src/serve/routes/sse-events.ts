@@ -38,6 +38,7 @@ import { parseEventEpochHeader } from '../sse-last-event-id.js';
 import { omitSkillDetailsForSdkSurface } from '../skill-details-redaction.js';
 import { redactWorkflowsFromAvailableCommandsEvent } from '../workflow-session-gate.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { SubSessionPrepareCoordinator } from '../sub-session-prepare.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { ResolveSubagentSessionRuntime } from './session.js';
 import { requireSessionRuntime } from './session-runtime.js';
@@ -202,6 +203,7 @@ interface RegisterSseEventsRoutesDeps {
   virtualSubagentSessions?: VirtualSubagentSessions;
   resolveSubagentSessionRuntime: ResolveSubagentSessionRuntime;
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+  subSessionPrepare?: SubSessionPrepareCoordinator;
 }
 
 type OmitId<T> = Omit<T, 'id'>;
@@ -465,6 +467,9 @@ export function registerSseEventsRoutes(
     let iter: AsyncIterator<BridgeEvent> | undefined;
     let busEpoch: string | undefined;
     let workspaceTrusted = false;
+    let trackedPrepareStream:
+      | { workspaceCwd: string; sessionId: string; clientId: string }
+      | undefined;
     const abort = new AbortController();
     try {
       const virtualKey = parseVirtualSubagentSessionId(sessionId);
@@ -533,6 +538,18 @@ export function registerSseEventsRoutes(
         return;
       }
       iter = opened.iter;
+      if (!virtualKey && clientId && deps.subSessionPrepare) {
+        deps.subSessionPrepare.activeStreamConnect(
+          runtime.workspaceCwd,
+          sessionId,
+          clientId,
+        );
+        trackedPrepareStream = {
+          workspaceCwd: runtime.workspaceCwd,
+          sessionId,
+          clientId,
+        };
+      }
       // Captured while the session entry is known to exist so the header
       // block below can advertise the current epoch without a throwing
       // lookup after the stream is already committed. Virtual subagent
@@ -593,6 +610,14 @@ export function registerSseEventsRoutes(
     const finalize = () => {
       if (finalized) return;
       finalized = true;
+      if (trackedPrepareStream) {
+        deps.subSessionPrepare?.activeStreamDisconnect(
+          trackedPrepareStream.workspaceCwd,
+          trackedPrepareStream.sessionId,
+          trackedPrepareStream.clientId,
+        );
+        trackedPrepareStream = undefined;
+      }
       if (activeDrainStartedAt !== undefined) {
         maxDrainWaitMs = Math.max(
           maxDrainWaitMs,

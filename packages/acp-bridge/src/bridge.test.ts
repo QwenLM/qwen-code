@@ -48847,4 +48847,88 @@ describe('message group deletion', () => {
     ).toContain('session_messages_deleted');
     await bridge.shutdown();
   });
+
+  describe('session owner clientId & control event helpers (#19254)', () => {
+    it('tracks initial spawn owner across observer attaches and clears on owner detach', async () => {
+      const detached: Array<{ sessionId: string; clientId: string }> = [];
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        onClientDetached: (sessionId, clientId) => {
+          detached.push({ sessionId, clientId });
+        },
+      });
+      const spawned = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(spawned.clientId).toBeTruthy();
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        spawned.clientId,
+      );
+
+      // A second client attaching must NOT overwrite the authoritative owner.
+      const observer = await bridge.resumeSession({
+        sessionId: spawned.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(observer.clientId).not.toBe(spawned.clientId);
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        spawned.clientId,
+      );
+
+      // Detaching the observer keeps the original owner intact.
+      await bridge.detachClient(spawned.sessionId, observer.clientId);
+      expect(bridge.getSessionOwnerClientId?.(spawned.sessionId)).toBe(
+        spawned.clientId,
+      );
+
+      // Detaching the owner clears ownership and fires onClientDetached.
+      await bridge.detachClient(spawned.sessionId, spawned.clientId);
+      expect(
+        bridge.getSessionOwnerClientId?.(spawned.sessionId),
+      ).toBeUndefined();
+      expect(detached).toContainEqual({
+        sessionId: spawned.sessionId,
+        clientId: spawned.clientId!,
+      });
+      await bridge.shutdown();
+    });
+
+    it('publishSessionControlEvent delivers only when a live subscriber exists', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const spawned = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      // No subscribers yet → returns 0.
+      expect(
+        bridge.publishSessionControlEvent?.(spawned.sessionId, {
+          type: 'sub_session_prepare',
+          data: { sessionId: spawned.sessionId, requestId: 'req-0' },
+          originatorClientId: spawned.clientId,
+        }),
+      ).toBe(0);
+
+      const abort = new AbortController();
+      const iter = bridge
+        .subscribeEvents(spawned.sessionId, { signal: abort.signal })
+        [Symbol.asyncIterator]();
+
+      const delivered = bridge.publishSessionControlEvent?.(spawned.sessionId, {
+        type: 'sub_session_prepare',
+        data: { sessionId: spawned.sessionId, requestId: 'req-1' },
+        originatorClientId: spawned.clientId,
+      });
+      expect(delivered).toBe(1);
+
+      const next = await iter.next();
+      expect(next.done).toBe(false);
+      expect(next.value?.type).toBe('sub_session_prepare');
+      expect(next.value?.originatorClientId).toBe(spawned.clientId);
+      expect(next.value?.data).toEqual({
+        sessionId: spawned.sessionId,
+        requestId: 'req-1',
+      });
+
+      abort.abort();
+      await bridge.shutdown();
+    });
+  });
 });
