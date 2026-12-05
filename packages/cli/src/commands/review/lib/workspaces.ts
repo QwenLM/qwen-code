@@ -36,6 +36,7 @@ import {
   statSync,
 } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
+import { Minimatch } from 'minimatch';
 import { heapFlagMb } from './heap.js';
 import { stripComments } from './js-source.js';
 
@@ -171,9 +172,9 @@ export function isNegationExcluded(
 export function hasUnmodeledWorkspaceGlob(globs: string[]): boolean {
   return globs.some((glob) => {
     const g = glob.replace(/^!/, '').replace(/^\.\//, '');
-    if (!g.includes('*')) return false; // a literal path — fully modeled
-    // The one modeled star shape: a single trailing `/*` and no other star.
-    return !/^[^*]+\/\*$/.test(g);
+    // Remove the one supported wildcard, then check the rest of the pattern.
+    const base = /^[^*]+\/\*$/.test(g) ? g.slice(0, -2) : g;
+    return new Minimatch(base, { magicalBraces: true }).hasMagic();
   });
 }
 
