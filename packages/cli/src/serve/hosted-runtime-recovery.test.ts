@@ -1183,10 +1183,120 @@ describe('recoverHostedRuntimeTurn', () => {
     }
   });
 
-  it('keeps the lost refusal when a parked execution is not provably abandoned', async () => {
-    // Safety counterpart: writer-stop is unproven, so an execution the
-    // Broker cannot prove terminally abandoned must keep the load failing
-    // retriably — never settle over a writer that may still be live.
+  it('preserves settled and abandoned outcomes from the same lost generation', async () => {
+    await parkAtAwaitRuntime('write_file', false, false, true, 'exec-2');
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockRejectedValue(
+      new HostedWorkspaceBrokerRejection(503, 'runtime_broker_runtime_lost'),
+    );
+    const status = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'status')
+      .mockImplementation(async (id, options) =>
+        id === EXECUTION_ID
+          ? {
+              state: 'settled',
+              ...(options?.includeResult
+                ? {
+                    executionStatus: 'success',
+                    settled: {
+                      executionStatus: 'success',
+                      responseParts: [{ text: 'written before loss' }],
+                    },
+                  }
+                : {}),
+            }
+          : { state: 'abandoned' },
+      );
+    const replacement = await open('boot-2', false);
+    try {
+      const result = mustRecover(
+        await recoverHostedRuntimeTurn({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          brokerOptions,
+          passive: true,
+        }),
+      );
+      expect(status.mock.calls).toEqual([[EXECUTION_ID], ['exec-2']]);
+      expect(
+        result.report.executions.map((execution) => execution.status),
+      ).toEqual([{ state: 'settled' }, { state: 'abandoned' }]);
+      expect(result.acquiredRuntime).toBe(false);
+      expect(result.drivable).toBe(true);
+
+      const stopped = await stopParkedRuntimeExecutions({
+        session: replacement,
+        promptId: PROMPT_ID,
+        brokerOptions,
+      });
+      expect([...stopped.settledResults.keys()]).toEqual([EXECUTION_ID]);
+      expect([...stopped.unobserved]).toEqual(['exec-2']);
+      expect(
+        await settleParkedTurnCancelled({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          ...stopped,
+        }),
+      ).toBe('settled');
+      const journaled = (await replacement.sink.project()).filter(
+        (entry) =>
+          entry.daemonPromptId === PROMPT_ID && entry.type === 'tool_result',
+      );
+      expect(journaled).toHaveLength(2);
+      const responses = journaled.flatMap(
+        (entry) =>
+          entry.message?.parts
+            ?.map((part) => part.functionResponse?.response)
+            .filter(Boolean) ?? [],
+      );
+      expect(responses).toEqual([
+        expect.objectContaining({ output: 'written before loss' }),
+        expect.objectContaining({ executionStatus: 'unknown' }),
+      ]);
+      const after = await replacement.authority.harnessRunAuthorization();
+      expect(after.status).toBe('runnable');
+      if (after.status === 'runnable') {
+        expect(after.checkpoint.continuation.phase).toBe('results_ready');
+      }
+    } finally {
+      await replacement.close();
+    }
+  });
+
+  it('settles a lost batch whose pending executions all read settled', async () => {
+    await parkAtAwaitRuntime('write_file', false, false, true, 'exec-2');
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockRejectedValue(
+      new HostedWorkspaceBrokerRejection(503, 'runtime_broker_runtime_lost'),
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue({
+      state: 'settled',
+    });
+    const replacement = await open('boot-2', false);
+    try {
+      const result = mustRecover(
+        await recoverHostedRuntimeTurn({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          brokerOptions,
+          passive: true,
+        }),
+      );
+      expect(
+        result.report.executions.map((execution) => execution.status),
+      ).toEqual([{ state: 'settled' }, { state: 'settled' }]);
+      expect(result.drivable).toBe(true);
+      expect(result.acquiredRuntime).toBe(false);
+    } finally {
+      await replacement.close();
+    }
+  });
+
+  it('keeps the lost refusal when a parked execution has an unknown outcome', async () => {
     await parkAtAwaitRuntime();
     vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockRejectedValue(
       new HostedWorkspaceBrokerRejection(503, 'runtime_broker_runtime_lost'),
@@ -1215,10 +1325,39 @@ describe('recoverHostedRuntimeTurn', () => {
     }
   });
 
-  it('keeps the lost refusal when only some parked executions are abandoned', async () => {
-    // A mixed park must not settle: the abandoned fence proves nothing about
-    // the sibling whose outcome is still unknown, so the whole load keeps the
-    // lost refusal rather than cancelling over a possibly-live writer.
+  it('keeps the lost refusal when a parked execution is still executing', async () => {
+    await parkAtAwaitRuntime();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockRejectedValue(
+      new HostedWorkspaceBrokerRejection(503, 'runtime_broker_runtime_lost'),
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockResolvedValue({
+      state: 'executing',
+    });
+    const replacement = await open('boot-2', false);
+    try {
+      await expect(
+        recoverHostedRuntimeTurn({
+          session: replacement,
+          sessionId: SESSION_ID,
+          cwd: root,
+          promptId: PROMPT_ID,
+          brokerOptions,
+          passive: true,
+        }),
+      ).rejects.toMatchObject({
+        status: 503,
+        code: 'runtime_broker_runtime_lost',
+      });
+    } finally {
+      await replacement.close();
+    }
+  });
+
+  it('keeps the lost refusal when an unknown sibling accompanies an abandoned execution', async () => {
+    // The abandoned fence proves nothing about the sibling whose outcome is
+    // still unknown, so the whole load keeps the lost refusal rather than
+    // cancelling over a possibly-live writer.
     await parkAtAwaitRuntime('write_file', false, false, true, 'exec-2');
     vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockRejectedValue(
       new HostedWorkspaceBrokerRejection(503, 'runtime_broker_runtime_lost'),
@@ -1282,9 +1421,9 @@ describe('recoverHostedRuntimeTurn', () => {
   });
 
   it('keeps the lost refusal when no execution is pending', async () => {
-    // The lost tolerance reads an all-abandoned pending park; an all-settled
-    // park has no abandoned fence to prove, so the refusal stands and the load
-    // parks as before rather than settling over the lost generation.
+    // With no pending execution there is no Broker record to read, so the
+    // refusal stands before any per-execution check and the load parks rather
+    // than settling over the lost generation.
     await parkAtAwaitRuntime('write_file', false, true);
     vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockRejectedValue(
       new HostedWorkspaceBrokerRejection(503, 'runtime_broker_runtime_lost'),
