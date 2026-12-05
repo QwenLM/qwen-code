@@ -46,7 +46,11 @@ import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/config.js';
 import type { Config, SandboxConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getCachedGitBranch } from '../utils/gitUtils.js';
-import { _recoverObjectsFromLine } from '../utils/jsonl-utils.js';
+import {
+  collectTranscriptKnownUuids,
+  filterTranscriptSalvageRecords,
+  parseLineTolerantWithIntegrity,
+} from '../utils/jsonl-utils.js';
 import type { Content } from '@google/genai';
 import type { SubagentExecutorSpec } from '../subagents/types.js';
 import type {
@@ -638,14 +642,25 @@ export function readLastTranscriptRecordUuidSync(
     for (let i = lines.length - 1; i >= 0; i--) {
       const trimmed = lines[i]?.trim();
       if (!trimmed) continue;
-      try {
-        const parsed = JSON.parse(trimmed) as ChatRecord;
-        return parsed.uuid ?? null;
-      } catch {
-        const recovered = _recoverObjectsFromLine<ChatRecord>(trimmed);
-        const lastRecovered = recovered[recovered.length - 1];
-        if (lastRecovered?.uuid) {
-          return lastRecovered.uuid;
+      const parsed = parseLineTolerantWithIntegrity<ChatRecord>(
+        trimmed,
+        jsonlPath,
+      );
+      let records = parsed.records;
+      if ((parsed.salvagedCount ?? 0) > 0) {
+        const { knownUuids, hasPriorRecords, lastRetainedUuidRef } =
+          collectTranscriptKnownUuids(lines, i, jsonlPath);
+        records = filterTranscriptSalvageRecords(
+          parsed,
+          knownUuids,
+          hasPriorRecords,
+          lastRetainedUuidRef,
+        );
+      }
+      for (let j = records.length - 1; j >= 0; j--) {
+        const record = records[j];
+        if (record?.uuid) {
+          return record.uuid;
         }
       }
     }

@@ -9,9 +9,11 @@ import { hostname } from 'node:os';
 import { createReadStream } from 'node:fs';
 import readline from 'node:readline';
 import {
+  filterTranscriptSalvageRecords,
   getSubagentSessionDir,
   isProcessRunning,
   parseLineTolerant,
+  parseLineTolerantWithIntegrity,
   read as readJsonl,
   readAgentMeta,
   Storage,
@@ -106,10 +108,28 @@ async function readFirstUserText(
     crlfDelay: Infinity,
   });
   try {
+    const knownUuids = new Set<string>();
+    const lastRetainedUuidRef: { current: string | undefined } = {
+      current: undefined,
+    };
+    let hasPriorRecords = false;
     for await (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      for (const record of parseLineTolerant<ChatRecord>(trimmed, filePath)) {
+      const parsed = parseLineTolerantWithIntegrity<ChatRecord>(
+        trimmed,
+        filePath,
+      );
+      const records = filterTranscriptSalvageRecords(
+        parsed,
+        knownUuids,
+        hasPriorRecords,
+        lastRetainedUuidRef,
+      );
+      if (records.length > 0) {
+        hasPriorRecords = true;
+      }
+      for (const record of records) {
         if (record.type !== 'user') continue;
         return record.message?.parts?.find(
           (part) => typeof part.text === 'string',
@@ -308,6 +328,11 @@ class VirtualSubagentTarget {
   private readonly completedStreamRounds = new Set<string>();
   private readonly streamedRounds = new Set<string>();
   private readonly streamRunIds = new Set<string>();
+  private readonly knownTranscriptUuids = new Set<string>();
+  private readonly lastTranscriptUuidRef: { current: string | undefined } = {
+    current: undefined,
+  };
+  private hasTranscriptRecords = false;
   private legacyStreamedSinceCanonical = false;
   private replayState: unknown;
   private initialized = false;
@@ -348,6 +373,9 @@ class VirtualSubagentTarget {
     this.completedStreamRounds.clear();
     this.streamRunIds.clear();
     this.streamedRounds.clear();
+    this.knownTranscriptUuids.clear();
+    this.lastTranscriptUuidRef.current = undefined;
+    this.hasTranscriptRecords = false;
     this.legacyStreamedSinceCanonical = false;
   }
 
@@ -356,6 +384,9 @@ class VirtualSubagentTarget {
     this.completedStreamRounds.clear();
     this.streamRunIds.clear();
     this.streamedRounds.clear();
+    this.knownTranscriptUuids.clear();
+    this.lastTranscriptUuidRef.current = undefined;
+    this.hasTranscriptRecords = false;
     this.legacyStreamedSinceCanonical = false;
   }
 
@@ -392,9 +423,21 @@ class VirtualSubagentTarget {
         .split('\n')
         .flatMap((line) => {
           const trimmed = line.trim();
-          return trimmed
-            ? parseLineTolerant<ChatRecord>(trimmed, this.task.outputFile)
-            : [];
+          if (!trimmed) return [];
+          const parsed = parseLineTolerantWithIntegrity<ChatRecord>(
+            trimmed,
+            this.task.outputFile,
+          );
+          const records = filterTranscriptSalvageRecords(
+            parsed,
+            this.knownTranscriptUuids,
+            this.hasTranscriptRecords,
+            this.lastTranscriptUuidRef,
+          );
+          if (records.length > 0) {
+            this.hasTranscriptRecords = true;
+          }
+          return records;
         });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {

@@ -3222,6 +3222,8 @@ async function buildIndex(params: {
       ? SessionExecutionEngineAccumulator.fromSnapshot(
           sessionId,
           usedBase.state.executionEngine,
+          usedBase.index.byUuid.keys(),
+          usedBase.index.leafUuid ?? undefined,
         )
       : new SessionExecutionEngineAccumulator(sessionId);
 

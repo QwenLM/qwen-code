@@ -311,6 +311,19 @@ describe('SessionService.readLastRecordUuid (corruption recovery)', () => {
 
     expect(svc.readLastRecordUuid(file)).toBe('boundary-final');
   });
+
+  it('skips salvaged orphan suffix record whose torn parentUuid is not a prior record', () => {
+    const u1 = JSON.stringify(recordFor('u1', 'user', null));
+    const a1 = JSON.stringify(recordFor('a1', 'assistant', 'u1'));
+    const a2 = JSON.stringify(recordFor('a2', 'assistant', 'u2'));
+    const tornLine = `{"uuid":"u2","content":"torn mid-str${a2}`;
+    const file = writeJsonl(
+      'salvaged-orphan-tail.jsonl',
+      `${u1}\n${a1}\n${tornLine}\n`,
+    );
+
+    expect(svc.readLastRecordUuid(file)).toBe('a1');
+  });
 });
 
 describe('SessionService lifecycle maintenance', () => {

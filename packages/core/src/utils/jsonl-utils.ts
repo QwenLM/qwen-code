@@ -47,9 +47,10 @@ type JsonlReadLinesOptions = {
   stream?: fs.ReadStream;
 };
 
-interface ParsedJsonlLine<T> {
+export interface ParsedJsonlLine<T> {
   records: T[];
   complete: boolean;
+  salvagedCount?: number;
 }
 
 /**
@@ -72,13 +73,67 @@ function getFileLock(filePath: string): Mutex {
 }
 
 /**
+ * Determines whether a given character offset `recordStart` in a physical line
+ * can be the starting `{` of a recovered suffix JSON object.
+ *
+ * Scans lexical state from 0 to `recordStart` to verify:
+ * 1. String boundaries and escape sequences.
+ * 2. When outside a string (`!inString`), structural punctuation delimiters
+ *    (`[`, `,`, `:`) immediately preceding `recordStart` reject the candidate
+ *    (preventing candidate extraction from within arrays, comma-delimited
+ *    elements, or property values). Inside a string (`inString`), punctuation
+ *    rejection does not apply because commas and colons inside string literals
+ *    are character content, not syntax delimiters.
+ * 3. Inside a string (`inString`) or at top-level depth (`depth === 0`),
+ *    candidate suffix recovery is permitted.
+ */
+export function canStartRecoveredSuffix(
+  line: string,
+  recordStart: number,
+): boolean {
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < recordStart; i++) {
+    const char = line[i];
+    if (escape) {
+      escape = false;
+    } else if (inString) {
+      if (char === '\\') escape = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === '{' || char === '[') {
+      depth++;
+    } else if (char === '}' || char === ']') {
+      depth = Math.max(0, depth - 1);
+    }
+  }
+
+  if (!inString) {
+    const previous = line.slice(0, recordStart).trimEnd().at(-1);
+    if (previous === '[' || previous === ',' || previous === ':') return false;
+  }
+
+  // In JSON, an object's first token must be a string key or close brace;
+  // a '{' followed by anything else can never start a valid object.
+  let next = recordStart + 1;
+  while (next < line.length && /\s/.test(line[next]!)) next++;
+  if (next >= line.length || (line[next] !== '"' && line[next] !== '}')) {
+    return false;
+  }
+
+  return inString || depth === 0;
+}
+
+/**
  * Recovers parsed objects from a single physical line that may contain one
  * or more concatenated top-level JSON objects (i.e. a missing newline
- * separator left two records glued together as `}{`). Walks the line with a
- * brace-depth counter that respects string boundaries and `\` escapes, then
- * tries `JSON.parse` on each balanced top-level fragment. Fragments that
- * still fail to parse are skipped silently — the caller decides whether to
- * warn.
+ * separator left two records glued together as `}{`), or an unclosed/torn
+ * prefix followed by a complete suffix record (`inString || depth === 0`).
+ * Walks the line with a brace-depth counter that respects string boundaries
+ * and `\` escapes, then tries `JSON.parse` on each balanced top-level fragment.
+ * Fragments that still fail to parse are skipped silently.
  *
  * **Limitation**: only top-level `{...}` records are recovered. A glued line
  * whose records are top-level arrays (`[...][...]`) will not split. All
@@ -97,15 +152,39 @@ function recoverObjectsFromLine<T = unknown>(
   let escape = false;
   let start = -1;
   let complete = true;
+  let lastNonWs = '';
+  const headCandidates: number[] = [];
+  const tailCandidates: number[] = [];
+
+  const recordCandidate = (offset: number) => {
+    if (headCandidates.length < 16) {
+      headCandidates.push(offset);
+      return;
+    }
+    if (tailCandidates.length >= 512) {
+      tailCandidates.shift();
+    }
+    tailCandidates.push(offset);
+  };
+
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (escape) {
       escape = false;
+      if (c === '{' && i > 0) {
+        recordCandidate(i);
+      }
       continue;
     }
     if (inString) {
-      if (c === '\\') escape = true;
-      else if (c === '"') inString = false;
+      if (c === '\\') {
+        escape = true;
+      } else if (c === '"') {
+        inString = false;
+        lastNonWs = '"';
+      } else if (c === '{' && i > 0) {
+        recordCandidate(i);
+      }
       continue;
     }
     if (c === '"') {
@@ -114,8 +193,18 @@ function recoverObjectsFromLine<T = unknown>(
       continue;
     }
     if (c === '{') {
+      if (
+        i > 0 &&
+        depth === 0 &&
+        lastNonWs !== '[' &&
+        lastNonWs !== ',' &&
+        lastNonWs !== ':'
+      ) {
+        recordCandidate(i);
+      }
       if (depth === 0) start = i;
       depth++;
+      lastNonWs = '{';
     } else if (c === '}') {
       depth--;
       if (depth === 0 && start >= 0) {
@@ -135,10 +224,81 @@ function recoverObjectsFromLine<T = unknown>(
         depth = 0;
         start = -1;
       }
-    } else if (depth === 0 && !/\s/.test(c)) {
-      complete = false;
+      lastNonWs = '}';
+    } else if (!/\s/.test(c)) {
+      if (depth === 0) complete = false;
+      lastNonWs = c;
     }
   }
+
+  // If normal forward scanning found records and consumed the line cleanly, return them.
+  if (out.length > 0 && depth === 0 && !inString && start === -1) {
+    return {
+      records: out,
+      complete,
+    };
+  }
+
+  // If a torn prefix or unparseable fragment prevented clean consumption,
+  // try up to 16 head candidates first (so deeply nested trailing records
+  // aren't starved by their own inner braces), then up to 48 tail candidates
+  // (so brace-dense torn prefixes don't starve the trailing record).
+  if (line.trimEnd().endsWith('}')) {
+    const MAX_HEAD_ATTEMPTS = 16;
+    const MAX_TAIL_ATTEMPTS = 48;
+    const tryCandidate = (
+      candidate: number,
+    ): ParsedJsonlLine<T> | undefined => {
+      try {
+        const parsed = JSON.parse(line.slice(candidate));
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          Object.keys(parsed).length > 0
+        ) {
+          onRecordLocation?.(candidate, line.length);
+          return {
+            records: [...out, parsed as T],
+            complete: false,
+            salvagedCount: 1,
+          };
+        }
+      } catch {
+        // Suffix was not valid JSON; try next candidate brace.
+      }
+      return undefined;
+    };
+
+    let headAttempts = 0;
+    for (
+      let headIdx = 0;
+      headIdx < headCandidates.length && headAttempts < MAX_HEAD_ATTEMPTS;
+      headIdx++
+    ) {
+      const candidate = headCandidates[headIdx];
+      if (canStartRecoveredSuffix(line, candidate)) {
+        headAttempts++;
+        const recovered = tryCandidate(candidate);
+        if (recovered) return recovered;
+      }
+    }
+
+    let tailAttempts = 0;
+    for (
+      let tailIdx = tailCandidates.length - 1;
+      tailIdx >= 0 && tailAttempts < MAX_TAIL_ATTEMPTS;
+      tailIdx--
+    ) {
+      const candidate = tailCandidates[tailIdx];
+      if (canStartRecoveredSuffix(line, candidate)) {
+        tailAttempts++;
+        const recovered = tryCandidate(candidate);
+        if (recovered) return recovered;
+      }
+    }
+  }
+
   return {
     records: out,
     complete:
@@ -198,6 +358,116 @@ export function parseLineTolerant<T>(line: string, filePath: string): T[] {
   return parseLineTolerantWithIntegrity<T>(line, filePath).records;
 }
 
+export function isOrphanTranscriptSalvage(
+  obj: unknown,
+  knownUuids: Set<string>,
+  hasPriorRecords: boolean,
+  lastRetainedUuid?: string,
+): boolean {
+  if (
+    typeof obj === 'object' &&
+    obj !== null &&
+    'uuid' in obj &&
+    typeof (obj as { uuid: unknown }).uuid === 'string'
+  ) {
+    const uuid = (obj as { uuid: string }).uuid;
+    if (knownUuids.has(uuid)) {
+      return true;
+    }
+    const parentUuid = (obj as { parentUuid?: unknown }).parentUuid;
+    if (typeof parentUuid === 'string') {
+      if (!knownUuids.has(parentUuid)) {
+        return true;
+      }
+      if (lastRetainedUuid !== undefined && parentUuid !== lastRetainedUuid) {
+        return true;
+      }
+      return false;
+    }
+    if (hasPriorRecords && (parentUuid === null || parentUuid === undefined)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Drops trailing salvaged records whose parentUuid is missing from knownUuids
+ * (or breaks continuity with lastRetainedUuidRef, or duplicates a known uuid).
+ * Preserves clean forward-scanned records untouched, and updates knownUuids and
+ * lastRetainedUuidRef with every accepted record's UUID.
+ */
+export function filterTranscriptSalvageRecords<T>(
+  parsed: ParsedJsonlLine<T>,
+  knownUuids: Set<string>,
+  hasPriorRecords: boolean,
+  lastRetainedUuidRef?: { current: string | undefined },
+): T[] {
+  const salvagedCount = parsed.salvagedCount ?? 0;
+  const cleanCount = parsed.records.length - salvagedCount;
+  const retained: T[] = [];
+  for (let idx = 0; idx < parsed.records.length; idx++) {
+    const obj = parsed.records[idx]!;
+    const isSalvaged = idx >= cleanCount;
+    if (
+      isSalvaged &&
+      isOrphanTranscriptSalvage(
+        obj,
+        knownUuids,
+        hasPriorRecords || retained.length > 0,
+        lastRetainedUuidRef?.current,
+      )
+    ) {
+      continue;
+    }
+    if (
+      typeof obj === 'object' &&
+      obj !== null &&
+      'uuid' in obj &&
+      typeof (obj as { uuid: unknown }).uuid === 'string'
+    ) {
+      const uuid = (obj as { uuid: string }).uuid;
+      knownUuids.add(uuid);
+      if (lastRetainedUuidRef) {
+        lastRetainedUuidRef.current = uuid;
+      }
+    }
+    retained.push(obj);
+  }
+  return retained;
+}
+
+export function collectTranscriptKnownUuids(
+  lines: readonly string[],
+  endLineExclusive: number,
+  filePath: string,
+): {
+  knownUuids: Set<string>;
+  hasPriorRecords: boolean;
+  lastRetainedUuidRef: { current: string | undefined };
+} {
+  const knownUuids = new Set<string>();
+  const lastRetainedUuidRef: { current: string | undefined } = {
+    current: undefined,
+  };
+  let hasPriorRecords = false;
+  for (let i = 0; i < endLineExclusive; i++) {
+    const trimmed = lines[i]?.trim();
+    if (!trimmed) continue;
+    const parsed = parseLineTolerantWithIntegrity<unknown>(trimmed, filePath);
+    const retained = filterTranscriptSalvageRecords(
+      parsed,
+      knownUuids,
+      hasPriorRecords,
+      lastRetainedUuidRef,
+    );
+    if (retained.length > 0) {
+      hasPriorRecords = true;
+    }
+  }
+  return { knownUuids, hasPriorRecords, lastRetainedUuidRef };
+}
+
 async function closeLineReader(
   rl: readline.Interface | undefined,
   fileStream: fs.ReadStream | undefined,
@@ -235,6 +505,10 @@ async function readLinesWithIntegrityInternal<T = unknown>(
     });
 
     const results: T[] = [];
+    const knownUuids = new Set<string>();
+    const lastRetainedUuidRef: { current: string | undefined } = {
+      current: undefined,
+    };
     let complete = true;
     let scannedLines = 0;
     for await (const line of rl) {
@@ -249,7 +523,13 @@ async function readLinesWithIntegrityInternal<T = unknown>(
       scannedLines++;
       const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
       complete &&= parsed.complete;
-      for (const obj of parsed.records) {
+      const records = filterTranscriptSalvageRecords(
+        parsed,
+        knownUuids,
+        results.length > 0,
+        lastRetainedUuidRef,
+      );
+      for (const obj of records) {
         if (budget === 'records' && results.length >= count) break;
         results.push(obj);
       }
@@ -322,12 +602,22 @@ export async function read<T = unknown>(
     });
 
     const results: T[] = [];
+    const knownUuids = new Set<string>();
+    const lastRetainedUuidRef: { current: string | undefined } = {
+      current: undefined,
+    };
     for await (const line of rl) {
       const trimmed = line.trim();
       if (trimmed.length === 0) continue;
       const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
       if (!parsed.complete) options.onIncompleteRead?.();
-      for (const obj of parsed.records) results.push(obj);
+      const records = filterTranscriptSalvageRecords(
+        parsed,
+        knownUuids,
+        results.length > 0,
+        lastRetainedUuidRef,
+      );
+      results.push(...records);
     }
 
     return results;
