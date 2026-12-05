@@ -1263,10 +1263,34 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (ingestTurnId != null) {
             builder.eventIngest(ingestTurnId);
         }
-        PromptReceipt receipt = turnAdmission(tenantId, sessionId, ref,
-                attached -> client().submitTurn(builder.session(attached).build()));
+        PromptReceipt receipt = turnAdmission(tenantId, sessionId, ref, attached -> {
+            SubmitHarnessTurn request = builder.session(attached).build();
+            retireSettledPrompt(tenantId, sessionId, attached.getHarnessSessionId(), promptId);
+            return client().submitTurn(request);
+        });
         return new Admission(receipt.getLastEventId(),
                 receipt.getEventEpoch());
+    }
+
+    // Event ingest may record a Turn's terminal event on another control-plane instance, so this client still
+    // holds that prompt's marker and would probe the Harness before the next prompt. A terminal event the Harness
+    // journal produced for the prompt proves what the probe would.
+    private void retireSettledPrompt(String tenantId, String sessionId, String harnessSessionId,
+            String promptId) {
+        HostedHarnessClient current = client();
+        String previous = current.activePromptId(harnessSessionId);
+        if (previous != null && !previous.equalsIgnoreCase(promptId)
+                && sessions.isHarnessSettledPrompt(tenantId, sessionId, previous)) {
+            current.observeTerminal(harnessSessionId, previous);
+        }
+    }
+
+    @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        HostedHarnessClient current = client;
+        if (current != null) {
+            current.observeTerminal(sessionId, promptId);
+        }
     }
 
     @Override
