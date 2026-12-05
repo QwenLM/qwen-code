@@ -1532,6 +1532,23 @@ export async function rulesCannotDescribe(command: string): Promise<boolean> {
   }
 }
 
+/**
+ * The minimum-scope rules for `subCommands`, deduplicated, or none when no
+ * rule can describe `command` (see `rulesCannotDescribe`); the dialog then
+ * offers no "always allow".
+ */
+export async function extractPermissionRules(
+  command: string,
+  subCommands: readonly string[],
+): Promise<string[]> {
+  if (await rulesCannotDescribe(command)) return [];
+  const allRules: string[] = [];
+  for (const sub of subCommands) {
+    allRules.push(...(await extractCommandRules(sub)));
+  }
+  return [...new Set(allRules)];
+}
+
 // ---------------------------------------------------------------------------
 // Reset (for testing)
 // ---------------------------------------------------------------------------
