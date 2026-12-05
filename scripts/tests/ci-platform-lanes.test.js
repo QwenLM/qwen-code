@@ -1816,6 +1816,12 @@ describe('post-merge push lane', () => {
       'steps.prettier_cache.outputs.cache-matched-key',
     );
     expect(String(reportPrettier?.run)).toContain('$GITHUB_STEP_SUMMARY');
+    // The report step reads the restore step's output, so it must follow it:
+    // a reorder resolves `cache-matched-key` empty and the summary prints a
+    // bare `Prettier cache matched=` on every run while the suite stays green.
+    expect(stepNames.indexOf('Report Prettier cache')).toBeGreaterThan(
+      stepNames.indexOf('Restore Prettier cache'),
+    );
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const WIDENED_GATES = {
