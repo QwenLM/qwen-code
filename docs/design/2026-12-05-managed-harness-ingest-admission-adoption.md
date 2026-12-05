@@ -2,7 +2,7 @@
 
 [English](2026-12-05-managed-harness-ingest-admission-adoption.md) | [简体中文](2026-12-05-managed-harness-ingest-admission-adoption.zh-CN.md)
 
-Status: proposed design, 2026-12-05. Current-state claims are checked against `main` at `8214ddb9b3`. Nothing here is implemented. This is item B1 of #19232, the follow-up to the measurement in #19230. It builds on [event ingest](2026-11-27-managed-harness-event-ingest.md) and [pull Turn dispatch](2026-11-30-managed-harness-pull-turn-dispatch-signals.md).
+Status: implemented in #19233, 2026-12-05. The current-state claims in §1 describe `main` at `8214ddb9b3`, before this change. §8 records which checks have run and which are still pending. This is item B1 of #19232, the follow-up to the measurement in #19230. It builds on [event ingest](2026-11-27-managed-harness-event-ingest.md) and [pull Turn dispatch](2026-11-30-managed-harness-pull-turn-dispatch-signals.md).
 
 ## 1. Problem and current state
 
@@ -104,7 +104,7 @@ If the push carries an `end` marker or any of these fails, the reply is `managed
 Control plane only:
 
 - `contracts/.../session/TurnExecutionStore.java`: `adoptIngestAdmission(tenantId, sessionId, turnId, promptId, writerId, eventEpoch, lastEventId, leaseDuration)`, which returns whether the admission was adopted.
-- `persistence/.../ManagedAgentStore.java`: a `@Transactional` delegate.
+- `persistence/.../ManagedAgentStore.java`: a `@Transactional` delegate. To stay within the class's size ratchet, its two Session worktree read delegates move to `ManagedAgentReadEntries`.
 - `persistence/.../AgentTurnHandOff.java`: the rule in §4, which reuses `AgentTurnExecution.recordAdmission`.
 - `control-plane/.../session/HarnessEventIngest.java`: in `requireOwned`, when the Turn's epoch is null, try adoption, re-read the Turn on success, and otherwise answer `not_ready`.
 
@@ -132,9 +132,9 @@ Not changed: the Harness, the ingest request and reply, the dispatcher, the swee
 - **Harness versions.** Every Harness with `event-ingest/1` already behaves as §4 requires.
 - **Stream delivery.** A Turn submitted without `eventDelivery` has no pusher until the dispatcher hands it to a holder through `events/push`, which happens only after its epoch is recorded. Such Turns never reach adoption.
 
-## 8. Validation plan
+## 8. Validation
 
-Within the module's local budget, then the full profiles in CI:
+At #19233, the H2 suites below and `HarnessEventIngestMySqlIT` on MySQL 8.4.2 pass locally. `AgentLockContractMySqlIT` and the full profiles run in CI. The real-process run and the benchmark have not been run yet.
 
 - **H2 unit tests** (`HarnessEventIngestTest`):
   - The happy path: one adoption, then status `RUNNING`, the recorded epoch and cursor, a Harness owner, one `turn.started`, the batch recorded, and a terminal event settling the Turn once.

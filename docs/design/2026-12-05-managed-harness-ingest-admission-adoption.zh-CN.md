@@ -2,7 +2,7 @@
 
 [English](2026-12-05-managed-harness-ingest-admission-adoption.md) | [简体中文](2026-12-05-managed-harness-ingest-admission-adoption.zh-CN.md)
 
-状态：设计提案，2026-12-05。现状描述以 `main` 的 `8214ddb9b3` 为准，本文内容均未实现。本文是 #19232 的 B1 项；#19232 是 #19230 测量之后的跟进。本文以 [event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 和 [pull Turn 派发](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 为基础。
+状态：已在 #19233 中实现，2026-12-05。§1 的现状描述对应本改动之前 `main` 的 `8214ddb9b3`。§8 记录了哪些验证已经完成、哪些仍待执行。本文是 #19232 的 B1 项；#19232 是 #19230 测量之后的跟进。本文以 [event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 和 [pull Turn 派发](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 为基础。
 
 ## 1. 问题与现状
 
@@ -104,7 +104,7 @@ Harness 在三个地方为 `(promptId, turnId)` 启动 pusher：
 只改控制面：
 
 - `contracts/.../session/TurnExecutionStore.java`：新增 `adoptIngestAdmission(tenantId, sessionId, turnId, promptId, writerId, eventEpoch, lastEventId, leaseDuration)`，返回是否认领成功。
-- `persistence/.../ManagedAgentStore.java`：一个 `@Transactional` 委托方法。
+- `persistence/.../ManagedAgentStore.java`：一个 `@Transactional` 委托方法。为了不超出该类的大小棘轮上限，它的两个 Session worktree 读委托移到 `ManagedAgentReadEntries`。
 - `persistence/.../AgentTurnHandOff.java`：实现 §4 的规则，复用 `AgentTurnExecution.recordAdmission`。
 - `control-plane/.../session/HarnessEventIngest.java`：在 `requireOwned` 中，Turn 的 epoch 为空时尝试认领；成功则重新读取 Turn，否则返回 `not_ready`。
 
@@ -132,9 +132,9 @@ Harness 在三个地方为 `(promptId, turnId)` 启动 pusher：
 - **Harness 版本。** 所有具备 `event-ingest/1` 的 Harness 已经满足 §4 的要求。
 - **stream 投递。** 不带 `eventDelivery` 提交的 Turn 没有 pusher，直到 dispatcher 通过 `events/push` 把它交给持有方，而这只发生在 epoch 已记录之后。这类 Turn 永远不会进入认领。
 
-## 8. 验证计划
+## 8. 验证
 
-先在模块的本地预算内验证，完整 profile 交给 CI：
+在 #19233 中，下列 H2 测试与 MySQL 8.4.2 上的 `HarnessEventIngestMySqlIT` 已在本地通过。`AgentLockContractMySqlIT` 和完整 profile 由 CI 运行。真实进程验证和基准测试尚未执行。
 
 - **H2 单元测试**（`HarnessEventIngestTest`）：
   - 正常路径：认领一次后，状态为 `RUNNING`，epoch 和游标已记录，owner 为 Harness，只有一个 `turn.started`，批次已记录，终态事件让 Turn 恰好 settle 一次。
