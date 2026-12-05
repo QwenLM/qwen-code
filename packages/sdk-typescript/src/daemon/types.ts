@@ -1652,8 +1652,9 @@ export interface DaemonBackgroundTurn {
    * this one, which the receiving session's cross-session gate accepted.
    * It is not a task: its `taskId` is the message id, and `tasks/cancel`
    * does not answer to it.
+   * `teammate` is a local Agent Team report, also without a task entry.
    */
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'teammate';
   toolUseId?: string;
   sourceTurnId?: string;
   label?: string;
@@ -1675,7 +1676,8 @@ export function parseDaemonBackgroundTurn(
       record['kind'] !== 'monitor' &&
       record['kind'] !== 'shell' &&
       record['kind'] !== 'workflow' &&
-      record['kind'] !== 'peer') ||
+      record['kind'] !== 'peer' &&
+      record['kind'] !== 'teammate') ||
     typeof record['startedAt'] !== 'number' ||
     !Number.isFinite(record['startedAt']) ||
     record['startedAt'] < 0 ||

@@ -124,21 +124,15 @@ class TaskListInvocation extends BaseToolInvocation<
       blockedBy: blockedByFilter,
     });
 
-    if (tasks.length === 0) {
-      const llmContent = 'No tasks found.';
-      return {
-        ...codeModeFields(() => ({ tasks: [] })),
-        llmContent,
-        returnDisplay: llmContent,
-      };
-    }
-
     const lines = tasks.map(
       (t) =>
         `#${t.id} [${t.status}]` +
         (t.owner ? ` @${t.owner}` : '') +
         ` — ${t.subject}`,
     );
+
+    const emptyDisplay = 'No tasks found.';
+    if (lines.length === 0) lines.push(emptyDisplay);
 
     // Include unread leader messages if called by the
     // leader (no teammate identity = leader context).
@@ -174,6 +168,13 @@ class TaskListInvocation extends BaseToolInvocation<
     }
 
     const llmContent = lines.join('\n');
+    if (tasks.length === 0) {
+      return {
+        ...codeModeFields(() => ({ tasks: [] })),
+        llmContent,
+        returnDisplay: emptyDisplay,
+      };
+    }
 
     const display: TaskListResultDisplay = {
       type: 'task_list',

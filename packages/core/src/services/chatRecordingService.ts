@@ -698,7 +698,7 @@ export interface NotificationRecordPayload {
     taskId: string;
     status: string;
     /** `peer`: a message from another session; `taskId` is the message id. */
-    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+    kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'teammate';
     toolUseId?: string;
     sourceTurnId?: string;
     /** Structured fields for i18n rendering (persisted for page refresh). */

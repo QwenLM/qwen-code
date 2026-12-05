@@ -236,12 +236,14 @@ export async function writeMessage(
 
 /**
  * Read and remove all unread messages from an inbox,
- * optionally filtered by type. Marks matched messages as read.
+ * optionally filtered by type. Checks admission under the lock after the
+ * read, then marks the accepted messages as read.
  */
 export async function consumeUnread(
   teamName: string,
   agentName: string,
   type?: MailboxMessageType,
+  canConsume?: () => boolean,
 ): Promise<MailboxMessage[]> {
   const inboxPath = getInboxPath(teamName, agentName);
   await ensureInboxFile(inboxPath);
@@ -251,7 +253,7 @@ export async function consumeUnread(
     const predicate = (m: MailboxMessage) =>
       !m.read && (type === undefined || m.type === type);
     const matching = messages.filter(predicate);
-    if (matching.length === 0) return [];
+    if (matching.length === 0 || canConsume?.() === false) return [];
 
     const updated = messages.map((m) =>
       predicate(m) ? { ...m, read: true } : m,
@@ -328,15 +330,8 @@ async function ensureInboxFile(inboxPath: string): Promise<void> {
 /**
  * Read inbox without locking (caller must hold lock or accept races).
  *
- * Returns [] when the inbox file is missing — that's a legitimate
- * empty mailbox. A corrupt inbox (parse failure, unreadable file) is
- * quarantined to `.corrupt-{ts}` and treated as empty, mirroring the
- * leader path in `readLeaderInboxOrQuarantine`: without this, every
- * future `writeMessage` / `consumeUnread` for the teammate re-throws
- * on the same corrupt file, and the teammate can never receive
- * another message — including shutdown requests. Only if the
- * quarantine rename itself fails do we propagate the original error,
- * so a corrupt-but-recoverable file is never silently overwritten.
+ * A missing inbox is empty. Malformed JSON is moved aside so later writes
+ * can proceed. Other I/O errors and failed quarantines propagate for retry.
  */
 async function readInboxRaw(inboxPath: string): Promise<MailboxMessage[]> {
   try {
@@ -344,17 +339,15 @@ async function readInboxRaw(inboxPath: string): Promise<MailboxMessage[]> {
     return JSON.parse(raw) as MailboxMessage[];
   } catch (err) {
     if (isNodeError(err) && err.code === 'ENOENT') return [];
-    const errMsg = err instanceof Error ? err.message : String(err);
-    debug.warn(`Quarantining corrupt inbox at ${inboxPath}: ${errMsg}`);
+    if (!(err instanceof SyntaxError)) throw err;
+    debug.warn(`Quarantining corrupt inbox at ${inboxPath}: ${err.message}`);
     try {
       await fs.rename(inboxPath, `${inboxPath}.corrupt-${Date.now()}`);
     } catch (renameErr) {
       const renameMsg =
         renameErr instanceof Error ? renameErr.message : String(renameErr);
       debug.warn(`Failed to quarantine ${inboxPath}: ${renameMsg}`);
-      throw err instanceof Error
-        ? err
-        : new Error(`Failed to read inbox at ${inboxPath}: ${errMsg}`);
+      throw err;
     }
     return [];
   }

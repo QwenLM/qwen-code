@@ -12,6 +12,8 @@ import { AgentStatus } from '../../runtime/agent-types.js';
 import { TeamCoordinationHarness } from './coordination-harness.js';
 import type { FakeAgent, FakeAgentScript } from './fake-agent.js';
 import { createTask, listTasks, updateTask, getTask } from '../tasks.js';
+import * as teamTasks from '../tasks.js';
+import * as mailbox from '../mailbox.js';
 import { sendStructuredMessage, readInbox, getInboxPath } from '../mailbox.js';
 import { formatAgentId } from '../teamHelpers.js';
 import { runWithTeammateIdentity } from '../identity.js';
@@ -1627,6 +1629,253 @@ describe('TeamCoordinationHarness', () => {
   // ─── Leader inbox: race + envelope hardening ────────────────
 
   describe('leader inbox', () => {
+    it('notifies the sender when a consumed leader report expires', async () => {
+      const h = await createHarness();
+      const worker = await h.spawnTeammate('worker');
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback);
+      await h.teamManager.sendMessage('leader', 'report', 'worker');
+      await h.teamManager.drainLeaderInbox();
+      const expire = callback.mock.calls[0]![2] as () => void;
+      expire();
+      expire();
+      await vi.waitFor(() =>
+        expect(worker.getReceivedMessages()).toHaveLength(1),
+      );
+      expect(worker.getReceivedMessages()[0]).toContain(
+        'expired before the leader could read it',
+      );
+    });
+
+    it('keeps reports readable by task_list when automatic delivery is paused', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      let paused = true;
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback, () => !paused);
+      await h.teamManager.sendMessage(
+        'leader',
+        'read this on demand',
+        'worker',
+      );
+
+      await h.teamManager.drainLeaderInbox();
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+      expect(callback).not.toHaveBeenCalled();
+      expect(await h.teamManager.getLeaderMessages()).toEqual([
+        {
+          from: 'worker',
+          text: 'read this on demand',
+          timestamp: expect.any(String),
+        },
+      ]);
+
+      paused = false;
+      await h.teamManager.drainLeaderInbox();
+      expect(callback).not.toHaveBeenCalled();
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+    });
+
+    it('keeps a paused hold only until the idle team inbox is empty', async () => {
+      const h = await createHarness();
+      const worker = await h.spawnTeammate('worker');
+      h.teamManager.setLeaderMessageCallback(vi.fn(), () => false);
+      worker.setStatus(AgentStatus.RUNNING);
+      await h.teamManager.sendMessage('leader', 'Read this later.', 'worker');
+      worker.setStatus(AgentStatus.IDLE);
+
+      await h.teamManager.drainLeaderInbox();
+      expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+
+      expect(await h.teamManager.getLeaderMessages()).toHaveLength(1);
+      await h.teamManager.drainLeaderInbox();
+      expect(h.teamManager.hasLeaderInboxWork()).toBe(false);
+      expect(h.teamManager.isLeaderInboxPolling()).toBe(true);
+
+      worker.setStatus(AgentStatus.RUNNING);
+      expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+    });
+
+    it('holds the quiet inbox while an idle teammate is being assigned work', async () => {
+      const h = await createHarness();
+      const worker = await h.spawnTeammate('worker');
+      h.teamManager.setLeaderMessageCallback(vi.fn());
+      worker.setStatus(AgentStatus.RUNNING);
+      await h.teamManager.sendMessage('leader', 'Finished.', 'worker');
+      worker.setStatus(AgentStatus.IDLE);
+      await vi.waitFor(async () => {
+        await h.teamManager.drainLeaderInbox();
+        expect(h.teamManager.hasLeaderInboxWork()).toBe(false);
+      });
+
+      let finishScan!: () => void;
+      const scan = new Promise<[]>((resolve) => {
+        finishScan = () => resolve([]);
+      });
+      const list = vi.spyOn(teamTasks, 'listTasks').mockReturnValueOnce(scan);
+      try {
+        await createTask(h.teamName, {
+          subject: 'Next task',
+          description: 'Trigger the idle teammate scan.',
+        });
+        expect(list).toHaveBeenCalledOnce();
+        await h.teamManager.drainLeaderInbox();
+        expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+
+        finishScan();
+        await vi.waitFor(async () => {
+          await h.teamManager.drainLeaderInbox();
+          expect(h.teamManager.hasLeaderInboxWork()).toBe(false);
+        });
+      } finally {
+        finishScan();
+        list.mockRestore();
+      }
+    });
+
+    it('leaves a valid inbox in place when its read fails transiently', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback);
+      await h.teamManager.sendMessage('leader', 'Retry this report.', 'worker');
+      const read = vi.spyOn(mailbox, 'readInbox').mockRejectedValueOnce(
+        Object.assign(new Error('transient mailbox read error'), {
+          code: 'EIO',
+        }),
+      );
+      try {
+        await h.teamManager.drainLeaderInbox();
+        expect(h.teamManager.hasLeaderInboxWork()).toBe(true);
+        expect(callback).not.toHaveBeenCalled();
+        expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+
+        await h.teamManager.drainLeaderInbox();
+        expect(callback).toHaveBeenCalledOnce();
+      } finally {
+        read.mockRestore();
+      }
+    });
+
+    it('leaves a report unread if polling pauses during the snapshot read', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      await h.teamManager.sendMessage('leader', 'hold this report', 'worker');
+      const callback = vi.fn();
+      const canPoll = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+      h.teamManager.setLeaderMessageCallback(callback, canPoll);
+
+      await h.teamManager.drainLeaderInbox();
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+      expect(callback).not.toHaveBeenCalled();
+
+      canPoll.mockReturnValue(true);
+      await h.teamManager.drainLeaderInbox();
+      expect(callback).toHaveBeenCalledOnce();
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+    });
+
+    it('keeps polling for a terminal teammate if acknowledging its report fails', async () => {
+      const h = await createHarness();
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback);
+      await mailbox.writeMessage(h.teamName, 'leader', {
+        from: 'worker',
+        text: 'Final report',
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      const stopPolling = vi.spyOn(h.teamManager, 'stopLeaderInboxPolling');
+      const consume = vi
+        .spyOn(mailbox, 'consumeUnread')
+        .mockRejectedValueOnce(new Error('could not write the read marker'));
+      try {
+        await h.teamManager.drainLeaderInbox();
+
+        expect(stopPolling).not.toHaveBeenCalled();
+        expect(callback).not.toHaveBeenCalled();
+        expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+
+        await h.teamManager.drainLeaderInbox();
+        expect(callback).toHaveBeenCalledOnce();
+        expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+      } finally {
+        consume.mockRestore();
+        stopPolling.mockRestore();
+      }
+    });
+
+    it('leaves a second report unread when concurrent drains have one slot', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      h.teamManager.stopLeaderInboxPolling();
+      await h.teamManager.sendMessage('leader', 'first report', 'worker');
+
+      let hasCapacity = true;
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(
+        (model, display, onExpired) => {
+          callback(model, display);
+          if (!hasCapacity) onExpired?.();
+          hasCapacity = false;
+        },
+        () => hasCapacity,
+      );
+
+      let markFirstConsumed!: () => void;
+      const firstConsumed = new Promise<void>((resolve) => {
+        markFirstConsumed = resolve;
+      });
+      let releaseFirst!: () => void;
+      const firstCanDeliver = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      const consumeUnread = mailbox.consumeUnread;
+      const consume = vi.spyOn(mailbox, 'consumeUnread');
+      const read = vi.spyOn(mailbox, 'readInbox');
+      try {
+        consume.mockImplementationOnce(async (...args) => {
+          const messages = await consumeUnread(...args);
+          markFirstConsumed();
+          await firstCanDeliver;
+          return messages;
+        });
+        const first = h.teamManager.drainLeaderInbox();
+        await firstConsumed;
+
+        // A distinct batch arrives while the first is read but not yet queued.
+        await h.teamManager.sendMessage('leader', 'second report', 'worker');
+        read.mockResolvedValueOnce(await readInbox(h.teamName, 'leader'));
+        consume.mockImplementationOnce(async (...args) => {
+          await first;
+          return consumeUnread(...args);
+        });
+        const second = h.teamManager.drainLeaderInbox();
+        // An unguarded drain can pass the capacity check after the snapshot.
+        await Promise.resolve();
+        releaseFirst();
+        await Promise.all([first, second]);
+
+        expect(callback).toHaveBeenCalledOnce();
+        expect(
+          (await readInbox(h.teamName, 'leader')).map((m) => m.read),
+        ).toEqual([true, false]);
+
+        hasCapacity = true;
+        await h.teamManager.drainLeaderInbox();
+        expect(callback).toHaveBeenCalledTimes(2);
+        expect(callback.mock.calls[1]?.[0]).toContain('second report');
+        expect(
+          (await readInbox(h.teamName, 'leader')).map((m) => m.read),
+        ).toEqual([true, true]);
+      } finally {
+        releaseFirst();
+        read.mockRestore();
+        consume.mockRestore();
+      }
+    });
+
     // 'worker' reports `text` (+ optional summary) to the leader; returns
     // what the leader-message callback saw after one drain.
     async function drainReport(text: string, summary?: string) {
