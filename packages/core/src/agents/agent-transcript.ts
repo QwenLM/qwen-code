@@ -1092,7 +1092,7 @@ export function attachJsonlTranscriptWriter(
   let pendingStreamBytes = 0;
   let streamFlushTimer: NodeJS.Timeout | null = null;
   let openFailed = false;
-  let streamOpenFailed = !removeSafeStaleStreamFile(streamPath);
+  const streamOpenFailed = !removeSafeStaleStreamFile(streamPath);
   let openedStream = false;
 
   const ensureOpen = (): boolean => {
