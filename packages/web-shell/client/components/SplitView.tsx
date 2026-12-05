@@ -88,10 +88,10 @@ function isStandaloneSessionConflictError(error: unknown): boolean {
 /**
  * Reports, from inside a pane's own provider, the moment the connection
  * parks on the daemon's terminal answer for the pane's session — the 409
- * `session_archived` to a load, or the terminal `session_closed`
- * (reason `client_close`) published when the user archives or deletes it.
- * SplitView acts on it whether or not the catalog page is complete: it is
- * the pane's own authoritative answer.
+ * `session_archived` to a load, or the client-initiated `session_closed`
+ * (reason `client_close`, published by the archive, delete and release
+ * routes alike). SplitView acts on it whether or not the catalog page is
+ * complete: it is the pane's own authoritative answer.
  */
 function TerminalArchivedReporter({
   sessionId,
@@ -324,9 +324,9 @@ export function SplitView({
     otherNotReadyCwds,
   ]);
   // Sessions a pane's own provider has already answered terminal: parked on
-  // the daemon's 409 session_archived, or on the user-initiated
-  // session_closed (archive/delete). Authoritative per pane, so it prunes
-  // whether or not the catalog page is complete.
+  // the daemon's 409 session_archived, or on a client-initiated
+  // session_closed (archive, delete or release). Authoritative per pane, so
+  // it prunes whether or not the catalog page is complete.
   const [terminalArchivedIds, setTerminalArchivedIds] = useState<
     ReadonlySet<string>
   >(new Set());
@@ -647,8 +647,10 @@ export function SplitView({
   // appear in a workspace list: probe them and keep them on any non-not-found
   // outcome — a transient probe failure must not close a live pane. A pane
   // whose own provider parked on a terminal answer (the 409
-  // `session_archived`, or the user-initiated `session_closed`) is pruned on
-  // that answer alone, whatever the page state.
+  // `session_archived`, or a client-initiated `session_closed`) is pruned on
+  // that answer alone, whatever the page state — the same for a released
+  // (not archived or deleted) session: the parked pane cannot revive itself,
+  // and the session reopens from the catalog as a fresh pane.
   useEffect(() => {
     if (activeSessionPage === undefined || otherSessionsLoading) return;
     const terminalIds = paneIds.filter(

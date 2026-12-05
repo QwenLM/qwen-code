@@ -33,8 +33,9 @@ let waitingSessions: Set<string>;
 // Session ids whose pane provider is parked on the terminal session_archived
 // answer (409) — drives the mocked `useSession` per pane.
 let terminalArchived: Set<string>;
-// Session ids whose pane provider parked on the terminal session_closed
-// (user-initiated archive/delete) — drives the mocked `useSession` per pane.
+// Session ids whose pane provider parked on a client-initiated
+// session_closed (archive, delete or release) — drives the mocked
+// `useSession` per pane.
 let terminalClosed: Set<string>;
 const scrollPaneIntoView = vi.fn();
 const confirmApproval = vi.fn();
@@ -64,10 +65,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   }),
   // Per-pane connection state (each pane's DaemonSessionProvider). A test can
   // park a pane on the daemon's terminal answers: add the id to
-  // `terminalArchived` (409 session_archived) or `terminalClosed` (terminal
-  // session_closed, user-initiated archive/delete) and re-render. The parked
-  // shapes are the ones the real provider emits (pinned in
-  // DaemonSessionProvider.test.tsx).
+  // `terminalArchived` (409 session_archived) or `terminalClosed`
+  // (client-initiated session_closed — archive, delete or release) and
+  // re-render. The parked shapes are the ones the real provider emits
+  // (pinned in DaemonSessionProvider.test.tsx).
   useSession: () => {
     const sessionId = React.useContext(PaneSessionContext);
     const archived = sessionId !== undefined && terminalArchived.has(sessionId);
@@ -2082,78 +2083,79 @@ describe('SplitView', () => {
       expect(onPanesChange).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['a nextCursor', { nextCursor: 'cursor-2' }],
-      ['truncated', { truncated: true }],
-      ['liveMergeFailed', { liveMergeFailed: true }],
-      ['stale', { stale: true }],
-      ['errored', { error: new Error('refresh failed') }],
-    ])(
-      'prunes a terminal-archived pane while the page has %s',
-      async (_label, meta) => {
-        // List-based inference is off the table, but a pane whose own
-        // provider parked on the daemon's terminal session_archived answer
-        // (409) is an authoritative per-pane signal: prune it.
-        primaryPageMeta = meta;
-        const onPanesChange = vi.fn();
-        render({ sessionIds: ['s1', 's2'], onPanesChange });
-        await flushAsync();
-        await pushCatalog(sessionsState.filter((s) => s.sessionId !== 's2'));
-        expect(onPanesChange).not.toHaveBeenCalled();
-        terminalArchived.add('s2');
-        rerender({ sessionIds: ['s1', 's2'], onPanesChange });
-        expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
-      },
-    );
-
-    it.each([
-      ['a nextCursor', { nextCursor: 'cursor-2' }],
-      ['truncated', { truncated: true }],
-      ['liveMergeFailed', { liveMergeFailed: true }],
-      ['stale', { stale: true }],
-      ['errored', { error: new Error('refresh failed') }],
-    ])(
-      'prunes a terminal-closed pane while the page has %s',
-      async (_label, meta) => {
-        // The pane's own terminal session_closed (the user archived or
-        // deleted it while the pane was live) is an authoritative per-pane
+    it.each(
+      [
+        ['a nextCursor', { nextCursor: 'cursor-2' }],
+        ['truncated', { truncated: true }],
+        ['liveMergeFailed', { liveMergeFailed: true }],
+        ['stale', { stale: true }],
+        ['errored', { error: new Error('refresh failed') }],
+      ].flatMap(([page, meta]) => [
+        ['terminal-archived', page, meta],
+        ['terminal-closed', page, meta],
+      ]),
+    )(
+      'prunes a %s pane while the page has %s',
+      async (parkSource, _page, meta) => {
+        // List-based inference is off the table in these page states, but a
+        // pane whose own provider parked on the daemon's terminal answer for
+        // its session (the 409 session_archived to a load, or a
+        // client-initiated session_closed) is an authoritative per-pane
         // signal: prune it without waiting for a settled catalog refresh.
+        // The cross-product covers both park sources and all five page
+        // states, so a new page state or park source that breaks the gate
+        // must be added to the table, not silently un-pinned.
         primaryPageMeta = meta;
         const onPanesChange = vi.fn();
         render({ sessionIds: ['s1', 's2'], onPanesChange });
         await flushAsync();
         await pushCatalog(sessionsState.filter((s) => s.sessionId !== 's2'));
         expect(onPanesChange).not.toHaveBeenCalled();
-        terminalClosed.add('s2');
+        const parkSet =
+          parkSource === 'terminal-archived'
+            ? terminalArchived
+            : terminalClosed;
+        parkSet.add('s2');
         rerender({ sessionIds: ['s1', 's2'], onPanesChange });
         expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
       },
     );
 
-    it('never prunes the current session parked on its terminal close', async () => {
-      // Same exemption as the terminal-409 park: the seed pane keeps its
-      // exemption through the user-initiated close, on an incomplete page
-      // and on a complete one.
-      primaryPageMeta = { nextCursor: 'cursor-2' };
-      const onPanesChange = vi.fn();
-      const onExit = vi.fn();
-      render({ sessionIds: ['s3', 's1'], onPanesChange, onExit });
-      await flushAsync();
-      terminalClosed.add('s3');
-      connectionState = {
-        ...connectionState,
-        sessionId: undefined,
-        status: 'disconnected',
-      };
-      rerender({ sessionIds: ['s3', 's1'], onPanesChange, onExit });
-      await flushAsync();
-      expect(onPanesChange).not.toHaveBeenCalled();
-      primaryPageMeta = {};
-      await pushCatalog(sessionsState.filter((s) => s.sessionId !== 's3'));
-      expect(onPanesChange).not.toHaveBeenCalled();
-      expect(onExit).not.toHaveBeenCalled();
-      expect(panes()).toHaveLength(2);
-    });
+    it.each([
+      [
+        'terminal answer',
+        (id: string) => terminalArchived.add(id),
+        { errorStatus: 409, sessionArchived: true },
+      ],
+      ['terminal close', (id: string) => terminalClosed.add(id), {}],
+    ])(
+      'never prunes the current session parked on its %s',
+      async (_label, mark, parkedConnection) => {
+        // The provider clears `connection.sessionId` when the current
+        // session parks: the seed pane keeps its exemption through the park,
+        // on an incomplete page and on a complete one.
+        primaryPageMeta = { nextCursor: 'cursor-2' };
+        const onPanesChange = vi.fn();
+        const onExit = vi.fn();
+        render({ sessionIds: ['s3', 's1'], onPanesChange, onExit });
+        await flushAsync();
+        mark('s3');
+        connectionState = {
+          ...connectionState,
+          sessionId: undefined,
+          status: 'disconnected',
+          ...parkedConnection,
+        };
+        rerender({ sessionIds: ['s3', 's1'], onPanesChange, onExit });
+        await flushAsync();
+        expect(onPanesChange).not.toHaveBeenCalled();
+        primaryPageMeta = {};
+        await pushCatalog(sessionsState.filter((s) => s.sessionId !== 's3'));
+        expect(onPanesChange).not.toHaveBeenCalled();
+        expect(onExit).not.toHaveBeenCalled();
+        expect(panes()).toHaveLength(2);
+      },
+    );
 
     it('prunes a terminal-archived pane in an uncontrolled split', async () => {
       primaryPageMeta = { nextCursor: 'cursor-2' };
@@ -2210,33 +2212,6 @@ describe('SplitView', () => {
       rerender({ sessionIds: ['s1', 'st1'], onPanesChange });
       await flushAsync();
       expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
-    });
-
-    it('never prunes the current session parked on its terminal answer', async () => {
-      // The provider clears `connection.sessionId` when the current session
-      // parks on session_archived: the seed pane keeps its exemption through
-      // the park, on an incomplete page and on a complete one.
-      primaryPageMeta = { nextCursor: 'cursor-2' };
-      const onPanesChange = vi.fn();
-      const onExit = vi.fn();
-      render({ sessionIds: ['s3', 's1'], onPanesChange, onExit });
-      await flushAsync();
-      terminalArchived.add('s3');
-      connectionState = {
-        ...connectionState,
-        sessionId: undefined,
-        status: 'disconnected',
-        errorStatus: 409,
-        sessionArchived: true,
-      };
-      rerender({ sessionIds: ['s3', 's1'], onPanesChange, onExit });
-      await flushAsync();
-      expect(onPanesChange).not.toHaveBeenCalled();
-      primaryPageMeta = {};
-      await pushCatalog(sessionsState.filter((s) => s.sessionId !== 's3'));
-      expect(onPanesChange).not.toHaveBeenCalled();
-      expect(onExit).not.toHaveBeenCalled();
-      expect(panes()).toHaveLength(2);
     });
 
     it('prunes a ready fan-out pane while a sibling workspace is not ready', async () => {

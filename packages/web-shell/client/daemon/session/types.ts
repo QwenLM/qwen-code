@@ -218,11 +218,14 @@ export interface DaemonConnectionState {
    */
   sessionArchived?: boolean;
   /**
-   * True while the connection is parked after the daemon published a terminal
-   * `session_closed` with reason `client_close` (the user explicitly archived
-   * or deleted the session). The session will not return and the reconnect
-   * loop stops. Other `session_closed` reasons keep the normal reconnect
-   * behavior and never set this.
+   * True while the connection is parked after the daemon published a
+   * client-initiated `session_closed` (reason `client_close`). That reason is
+   * the daemon's default for programmatic closes, so today the archive,
+   * delete and release routes all publish it; the frame does not carry the
+   * distinction. The reconnect loop stops either way (a retry would
+   * auto-create a session), and a released session reopens from the catalog
+   * as a fresh pane. Other `session_closed` reasons keep the normal
+   * reconnect behavior and never set this.
    */
   userClosedSession?: boolean;
 }
