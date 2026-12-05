@@ -344,7 +344,7 @@ export function registerHostedHarnessSessionRoutes(
     beginDrain: () => {
       instance?.beginDrain();
     },
-    instanceState: () => instance?.snapshot().state ?? 'ACCEPTING',
+    instanceState: () => instance?.state() ?? 'ACCEPTING',
     isDrained: () =>
       instance ? instance.snapshot().state === 'DRAINED' : sessions.size === 0,
     freeClaimSlots: () => {

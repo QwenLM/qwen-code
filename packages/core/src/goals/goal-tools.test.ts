@@ -1111,6 +1111,7 @@ describe('ProposeGoalTool', () => {
     expect(tool.name).toBe(ToolNames.PROPOSE_GOAL);
     expect(tool.displayName).toBe(ToolDisplayNames.PROPOSE_GOAL);
     expect(tool.shouldDefer).toBe(true);
+    expect(tool.alwaysListsWhenToUse).toBe(true);
 
     const invocation = tool.build({ objective });
     // Consent for an autonomous loop cannot come from a rule or an approval

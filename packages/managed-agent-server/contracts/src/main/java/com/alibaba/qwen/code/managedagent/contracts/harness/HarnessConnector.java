@@ -125,9 +125,9 @@ public interface HarnessConnector extends AutoCloseable {
         return null;
     }
 
-    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
-    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    /** Asks the lease's Harness to push events before the local monotonic deadline. */
+    public default void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         throw new UnsupportedOperationException("Hosted event push is unavailable");
     }
 
@@ -208,6 +208,12 @@ public interface HarnessConnector extends AutoCloseable {
     }
 
     public default boolean supportsSessionExtensions() { return false; }
+
+    public default boolean supportsSkillAllowedTools() { return false; }
+
+    public default boolean supportsMcpTrust() { return false; }
+
+    public default boolean supportsSubagentApprovalMode() { return false; }
 
     public default boolean supportsPackagePreparation() { return false; }
 
