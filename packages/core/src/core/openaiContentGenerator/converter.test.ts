@@ -1034,6 +1034,26 @@ describe('OpenAIContentConverter', () => {
       expect(partsOf(closing)).toEqual([{ text }]);
     });
 
+    it('holds a long confirmed opening tag when the demoter is inactive', () => {
+      const stream = contentOnlyStream();
+      // Simulate a prior reasoning tag: this disables the content-only
+      // demoter without setting hasStructuredReasoningContent, so the
+      // converter's own confirmed-opening hold is the code path under test.
+      stream.hasThinkingTagInReasoning = true;
+      const openingText = `<thinking>${'x'.repeat(200)}`;
+      const text = `${openingText}</thinking>`;
+
+      const opening = send(stream, { content: openingText });
+
+      expect(partsOf(opening)).toEqual([]);
+      expect(stream.pendingThinkingTagCandidate).toEqual({
+        text: openingText,
+      });
+
+      const closing = send(stream, { content: '</thinking>' }, 'stop');
+      expect(partsOf(closing)).toEqual([{ text }]);
+    });
+
     it.each([
       [
         // Control for the #6666 leak: without contentOnlyThinkingTagLeaks the
@@ -1115,6 +1135,268 @@ describe('OpenAIContentConverter', () => {
       emitToolCall(stream, '</think>');
 
       expectUnsanitizedLeak(stream);
+    });
+
+    describe('content-only leading thinking blocks', () => {
+      const nonStreamingParts = (content: string, ctx = contentOnlyStream()) =>
+        partsOf(
+          converter.convertOpenAIResponseToLlm(
+            {
+              choices: [choice({ content })],
+            } as OpenAI.Chat.ChatCompletion,
+            ctx,
+          ),
+        );
+
+      it('demotes a leading balanced block and keeps the answer visible', () => {
+        expect(
+          nonStreamingParts(
+            '<thinking>\nsecret reasoning\n</thinking>\n\nVisible answer',
+          ),
+        ).toEqual([
+          thoughtPart('\nsecret reasoning\n'),
+          { text: '\n\nVisible answer' },
+        ]);
+      });
+
+      it('demotes consecutive leading blocks', () => {
+        expect(
+          nonStreamingParts(
+            '<think>first</think>\n<thinking>second</thinking>Answer',
+          ),
+        ).toEqual([
+          thoughtPart('first\n'),
+          thoughtPart('second'),
+          { text: 'Answer' },
+        ]);
+      });
+
+      it('keeps whitespace that precedes the first block', () => {
+        expect(
+          nonStreamingParts('\n\n<thinking>hidden</thinking>Answer'),
+        ).toEqual([
+          { text: '\n\n' },
+          thoughtPart('hidden'),
+          { text: 'Answer' },
+        ]);
+      });
+
+      it('demotes a leading block when a tool call finishes with stop', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>hidden</thinking>' }));
+
+        const finish = send(
+          stream,
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          },
+          'stop',
+        );
+
+        expect(partsOf(finish)).toEqual([
+          thoughtPart('hidden'),
+          {
+            functionCall: {
+              id: 'call_1',
+              name: 'read_file',
+              args: {},
+            },
+          },
+        ]);
+      });
+
+      it('demotes a leading block when a completed tool call precedes the stop finish', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>hidden</thinking>' }));
+        expectHeld(
+          send(stream, {
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+              },
+            ],
+          }),
+        );
+
+        const finish = send(stream, {}, 'stop');
+        expect(partsOf(finish)).toEqual([
+          thoughtPart('hidden'),
+          {
+            functionCall: {
+              id: 'call_1',
+              name: 'read_file',
+              args: {},
+            },
+          },
+        ]);
+      });
+
+      it('produces the same parts on the streaming path', () => {
+        const stream = contentOnlyStream();
+        const first = send(stream, {
+          content: '<thinking>\nsecret reasoning\n</thinking>\n\nVisible ',
+        });
+        const second = send(stream, { content: 'answer' }, 'stop');
+
+        expect(partsOf(first)).toEqual([
+          thoughtPart('\nsecret reasoning\n'),
+          { text: '\n\nVisible ' },
+        ]);
+        expect(partsOf(second)).toEqual([{ text: 'answer' }]);
+      });
+
+      it('buffers a split leading block until its closing tag and answer', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thi' }));
+        expectHeld(send(stream, { content: 'nk>hidden</thi' }));
+        expect(
+          partsOf(send(stream, { content: 'nk> answer' }, 'stop')),
+        ).toEqual([thoughtPart('hidden'), { text: ' answer' }]);
+      });
+
+      it('leaves a block-only response visible', () => {
+        const content = '<thinking>\nreasoning\n</thinking>';
+
+        expect(nonStreamingParts(content)).toEqual([{ text: content }]);
+      });
+
+      it('fails a non-streaming unclosed leading block as a protocol leak', () => {
+        expectThrowType(
+          () => nonStreamingParts('<thinking>\nsecret'),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
+
+      it('uses the converter whitespace class inside tags', () => {
+        expect(
+          nonStreamingParts(
+            '<thinking\u3000>hidden</thinking\u3000>\n\nAnswer',
+          ),
+        ).toEqual([thoughtPart('hidden'), { text: '\n\nAnswer' }]);
+      });
+
+      it('demotes a block-only response on a non-streaming tool-call turn', () => {
+        const response = converter.convertOpenAIResponseToLlm(
+          {
+            choices: [
+              choice(
+                {
+                  content: '<thinking>hidden</thinking>',
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: {
+                        name: 'read_file',
+                        arguments: '{}',
+                      },
+                    },
+                  ],
+                },
+                'tool_calls',
+              ),
+            ],
+          } as OpenAI.Chat.ChatCompletion,
+          contentOnlyStream(),
+        );
+
+        expect(partsOf(response)).toEqual([
+          thoughtPart('hidden'),
+          {
+            functionCall: {
+              id: 'call_1',
+              name: 'read_file',
+              args: {},
+            },
+          },
+        ]);
+      });
+
+      it('leaves tags after visible prose and inside fenced code visible', () => {
+        expect(
+          nonStreamingParts('Visible answer\n<think>literal</think>'),
+        ).toEqual([{ text: 'Visible answer\n<think>literal</think>' }]);
+        expect(
+          nonStreamingParts(
+            '<think>hidden</think>\n\n```xml\n<think>literal</think>\n```',
+          ),
+        ).toEqual([
+          thoughtPart('hidden'),
+          { text: '\n\n```xml\n<think>literal</think>\n```' },
+        ]);
+      });
+
+      it('does not demote when reasoning_content is present', () => {
+        const response = converter.convertOpenAIResponseToLlm(
+          {
+            choices: [
+              choice({
+                content: '<think>literal</think>answer',
+                reasoning_content: 'reasoning',
+              }),
+            ],
+          } as OpenAI.Chat.ChatCompletion,
+          contentOnlyStream(),
+        );
+
+        expect(partsOf(response)).toEqual([
+          thoughtPart('reasoning'),
+          { text: '<think>literal</think>answer' },
+        ]);
+      });
+
+      it('keeps the existing leak rejection when reasoning is present', () => {
+        const stream = contentOnlyStream();
+
+        emitReasoning(stream, 'reasoning');
+        expectThrowType(
+          () =>
+            send(stream, { content: '<think>literal</think>answer' }, 'stop'),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
+
+      it('releases a held block when reasoning arrives with content', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thinking>secret</thinking>' }));
+        expectThrowType(
+          () =>
+            send(
+              stream,
+              { reasoning_content: 'reasoning', content: 'Answer' },
+              'stop',
+            ),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
+
+      it('releases a held block ahead of a tagged-thinking takeover', () => {
+        const stream = withQwen3TaggedThinkingStreamParser();
+
+        expectHeld(send(stream, { content: '<thinking>secret</thinking>' }));
+        emitReasoning(stream, 'reasoning');
+        expectThrowType(
+          () =>
+            send(
+              stream,
+              { content: '<thinking>more</thinking>answer' },
+              'stop',
+            ),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
     });
 
     it.each([
