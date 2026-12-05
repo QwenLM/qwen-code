@@ -22,7 +22,11 @@ import type {
 import { getToolResponseDisplayText } from '@qwen-code/qwen-code-core/utils/generateContentResponseUtilities.js';
 import { isGoalCheckpointBookkeepingRecord } from '@qwen-code/qwen-code-core/goals/goal-card.js';
 import { parseGoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
-import { projectUserTranscriptForDisplay } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
+import {
+  COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT,
+  projectUserTranscriptForDisplay,
+  readToolExecutionReceipt,
+} from '@qwen-code/qwen-code-core/utils/transcript-records.js';
 import { computeInitialTurnFromHistory } from '@qwen-code/qwen-code-core/services/session-turn-state.js';
 import { getRecordRewindId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type {
@@ -196,10 +200,7 @@ function convertToHistoryItems(
   let lastGoalStateCause: GoalStateCause | undefined;
 
   // Track pending tool calls for grouping with results
-  const pendingToolCalls = new Map<
-    string,
-    { name: string; args: Record<string, unknown> }
-  >();
+  const pendingToolCalls = new Map<string, string>();
   let currentToolGroup: Array<{
     callId: string;
     name: string;
@@ -299,6 +300,22 @@ function convertToHistoryItems(
     }
 
     if (record.type === 'system') {
+      if (record.subtype === 'tool_execution_receipt') {
+        const receipt = readToolExecutionReceipt(record);
+        if (
+          receipt &&
+          pendingToolCalls.get(receipt.callId) === receipt.assistantUuid
+        ) {
+          const tool = currentToolGroup.find(
+            ({ callId }) => callId === receipt.callId,
+          );
+          if (tool) {
+            tool.status = ToolCallStatus.Success;
+            tool.resultDisplay = COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT;
+          }
+        }
+        continue;
+      }
       if (record.subtype === 'goal_state') {
         const payload = parseGoalStateRecordPayloadV2(record.systemPayload);
         if (payload) {
@@ -585,7 +602,7 @@ function convertToHistoryItems(
         for (const fc of functionCalls) {
           const tool = getTool(config, fc.name);
 
-          pendingToolCalls.set(fc.id, { name: fc.name, args: fc.args });
+          pendingToolCalls.set(fc.id, record.uuid);
 
           // Add placeholder tool call to current group
           currentToolGroup.push({

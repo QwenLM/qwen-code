@@ -28,6 +28,7 @@ export interface TranscriptRecordInput {
   readonly timestamp?: string;
   readonly type: TranscriptRecordType;
   readonly subtype?: string;
+  readonly provenance?: unknown;
   readonly message?: {
     readonly role?: string;
     readonly parts?: readonly unknown[];
@@ -161,6 +162,7 @@ const KNOWN_RECORD_SUBTYPES = new Set([
   'tool_loop_end',
   'turn_result',
   'turn_attempt',
+  'tool_execution_receipt',
   'user_text_elements',
   'agent_mention',
   'agent_message',
@@ -170,6 +172,31 @@ const KNOWN_RECORD_SUBTYPES = new Set([
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export const COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT =
+  'The tool returned successfully before the interruption. Its final output was not recorded. Do not repeat the operation solely to recover its output.';
+
+export function readToolExecutionReceipt(record: {
+  type?: string;
+  subtype?: string;
+  provenance?: unknown;
+  systemPayload?: unknown;
+}): { assistantUuid: string; callId: string } | undefined {
+  const payload = record.systemPayload;
+  if (
+    record.type !== 'system' ||
+    record.subtype !== 'tool_execution_receipt' ||
+    record.provenance !== 'system' ||
+    !isObjectRecord(payload) ||
+    typeof payload['assistantUuid'] !== 'string' ||
+    payload['assistantUuid'].length === 0 ||
+    typeof payload['callId'] !== 'string' ||
+    payload['callId'].length === 0
+  ) {
+    return undefined;
+  }
+  return { assistantUuid: payload['assistantUuid'], callId: payload['callId'] };
 }
 
 export function stripGeneratedAttachmentTokens(

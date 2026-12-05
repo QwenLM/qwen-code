@@ -143,6 +143,9 @@ function parseTranscriptReplayState(
                 ? { resolvedToolName: pending.resolvedToolName }
                 : {}),
               recordId: pending.sourceRecordId,
+              ...(pending.executionConfirmed === true
+                ? { executionConfirmed: true }
+                : {}),
               ...(pending.sourceTimestamp
                 ? { timestamp: pending.sourceTimestamp }
                 : {}),

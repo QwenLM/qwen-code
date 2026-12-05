@@ -12,7 +12,11 @@ import {
   TASK_NOTIFICATION_OPEN,
 } from './environmentContext.js';
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
-import { isApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
+import { COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT } from '../utils/transcript-records.js';
+import {
+  getApiHistoryExecutedToolCalls,
+  isApiHistoryDirectoryContext,
+} from '../utils/api-history-metadata.js';
 
 /**
  * Classification of how a session's last turn ended, computed from persisted
@@ -49,6 +53,7 @@ export type TurnInterruption =
   | {
       kind: 'interrupted_turn';
       danglingCalls: Array<{ callId: string; name: string }>;
+      executedToolCalls?: ReadonlySet<string>;
     };
 
 // Continue detection only walks the final run of trailing user/model entries.
@@ -374,7 +379,12 @@ export function detectTurnInterruption(
       }
     }
     if (danglingCalls.length > 0) {
-      return { kind: 'interrupted_turn', danglingCalls };
+      const executedToolCalls = getApiHistoryExecutedToolCalls(last);
+      return {
+        kind: 'interrupted_turn',
+        danglingCalls,
+        ...(executedToolCalls && { executedToolCalls }),
+      };
     }
   }
 
@@ -382,21 +392,27 @@ export function detectTurnInterruption(
 }
 
 /**
- * Build the error `functionResponse` parts that close the dangling
- * `functionCall`s of an `interrupted_turn`. Shape matches the repair pass's
- * synthesized responses (`applyRepair` in llm-chat.ts) so downstream
- * dedup and telemetry treat both identically.
+ * Close dangling calls during recovery. A durable execution receipt
+ * confirms success even if the final output never reached the transcript.
  *
  * @param danglingCalls - The unanswered calls from {@link detectTurnInterruption}.
  * @param reason - Error text placed in each response; callers pass
  *   `ORPHAN_TOOL_USE_REPAIR_REASON` for consistency with the repair pass.
+ * @param executedToolCalls - Calls with a matching execution receipt.
  * @returns One `functionResponse` part per dangling call, in input order.
  */
 export function buildSyntheticToolResponseParts(
   danglingCalls: Array<{ callId: string; name: string }>,
   reason: string,
+  executedToolCalls?: ReadonlySet<string>,
 ): Part[] {
   return danglingCalls.map(({ callId, name }) => ({
-    functionResponse: { id: callId, name, response: { error: reason } },
+    functionResponse: {
+      id: callId,
+      name,
+      response: executedToolCalls?.has(callId)
+        ? { output: COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT }
+        : { error: reason },
+    },
   }));
 }

@@ -8,11 +8,24 @@ import type { Content } from '@google/genai';
 
 const API_HISTORY_PROMPT_ID = Symbol('apiHistoryPromptId');
 const DIRECTORY_CONTEXT = Symbol('directoryContext');
+const TOOL_EXECUTION_RECEIPTS = Symbol('toolExecutionReceipts');
 
 type IdentifiedContent = Content & {
   [API_HISTORY_PROMPT_ID]?: string;
   [DIRECTORY_CONTEXT]?: boolean;
+  [TOOL_EXECUTION_RECEIPTS]?: Set<string>;
 };
+
+export function markApiHistoryToolExecuted(content: Content, callId: string) {
+  const identified = content as IdentifiedContent;
+  (identified[TOOL_EXECUTION_RECEIPTS] ??= new Set()).add(callId);
+}
+
+export function getApiHistoryExecutedToolCalls(
+  content: Content,
+): ReadonlySet<string> | undefined {
+  return (content as IdentifiedContent)[TOOL_EXECUTION_RECEIPTS];
+}
 
 export function markApiHistoryDirectoryContext(content: Content): Content {
   (content as IdentifiedContent)[DIRECTORY_CONTEXT] = true;

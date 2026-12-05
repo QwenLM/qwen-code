@@ -120,6 +120,12 @@ import {
   recoveryHistoryBoundary,
   effectiveHistoryEnd,
 } from './turn-interruption.js';
+import {
+  applyRepair,
+  planRepair,
+  type FrLocation,
+  type ScanResult,
+} from './orphan-tool-use-repair-plan.js';
 import { STRUCTURED_OUTPUT_REDACTED_ARGS } from '../tools/syntheticOutput.js';
 import {
   getToolOutputRecovery,
@@ -241,8 +247,10 @@ import {
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
   clearApiHistoryDirectoryContext,
+  getApiHistoryExecutedToolCalls,
   isApiHistoryDirectoryContext,
 } from '../utils/api-history-metadata.js';
+import { COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT } from '../utils/transcript-records.js';
 
 export { InvalidStreamError };
 
@@ -2150,9 +2158,12 @@ class LeadingProtocolTagLeakDetector {
  * `onAllToolCallsComplete` was a single-shot that already fired into an
  * `isResponding` early-return).
  */
-export const ORPHAN_TOOL_USE_REPAIR_REASON =
+const LEGACY_ORPHAN_TOOL_USE_REPAIR_REASON =
   'Tool execution result was not recorded — likely interrupted by network ' +
   'failure, abort, or process exit. Treat as failure and retry if needed.';
+export const ORPHAN_TOOL_USE_REPAIR_REASON =
+  'Tool execution result was not recorded — the session may have been interrupted. ' +
+  'Its outcome is unknown. Check whether the operation took effect before retrying.';
 
 /*
  * ============================================================================
@@ -2249,9 +2260,20 @@ export function isSynthesizedRepairPart(part: Part): boolean {
     return false;
   }
   const keys = Object.keys(response);
+  const error = (response as { error?: unknown }).error;
   return (
     keys.length === 1 &&
-    (response as { error?: unknown }).error === ORPHAN_TOOL_USE_REPAIR_REASON
+    (error === ORPHAN_TOOL_USE_REPAIR_REASON ||
+      error === LEGACY_ORPHAN_TOOL_USE_REPAIR_REASON)
+  );
+}
+
+function isReplaceableToolResponse(part: Part): boolean {
+  if (isSynthesizedRepairPart(part)) return true;
+  const response = part.functionResponse?.response;
+  return (
+    response?.['output'] === COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT &&
+    Object.keys(response).length === 1
   );
 }
 
@@ -2278,39 +2300,6 @@ function isLegacyLoopSkippedResponse(part: Part | undefined): boolean {
  * note above `ORPHAN_TOOL_USE_REPAIR_REASON`. qwen-code analogue of
  * upstream Claude Code's `yieldMissingToolResultBlocks`.
  */
-/** Location of a `functionResponse` part within `history`. */
-interface FrLocation {
-  turnIdx: number;
-  partIdx: number;
-  part: Part;
-}
-
-/**
- * Output of the scan phase for a single `model[functionCall]` turn at
- * `modelIdx`. `expected` maps each `functionCall.id` to its tool name,
- * `matched` maps that same id to ALL locations of matching
- * `functionResponse` parts across the consecutive user turns that
- * follow, and `scanEnd` is one past the last user turn visited.
- */
-interface ScanResult {
-  modelIdx: number;
-  expected: Map<string, string>;
-  matched: Map<string, FrLocation[]>;
-  scanEnd: number;
-  adjacentIdx: number;
-}
-
-/** Decision-phase output: exact mutations the next phase will apply. */
-interface RepairPlan {
-  modelIdx: number;
-  scanEnd: number;
-  adjacentIdx: number;
-  synthesizeIds: Array<[string, string]>;
-  hoistedParts: Part[];
-  removalTargets: Array<{ turnIdx: number; partIdx: number }>;
-  droppedDuplicates: Array<{ callId: string; name: string }>;
-}
-
 /**
  * SCAN — collect every `functionCall.id → name` from the model turn at
  * `modelIdx` and EVERY `functionResponse.id → location` from the
@@ -2349,120 +2338,6 @@ function scanModelTurn(history: Content[], modelIdx: number): ScanResult {
   }
 
   return { modelIdx, expected, matched, scanEnd: scanIdx, adjacentIdx };
-}
-
-/**
- * DECISION — classify each expected id: no match → SYNTHESIZE; first
- * match adjacent → SKIP relocation; first match non-adjacent → HOIST.
- * Every duplicate beyond the first is always dropped. Pure compute.
- */
-function planRepair(scan: ScanResult): RepairPlan {
-  const synthesizeIds: Array<[string, string]> = [];
-  const hoistedParts: Part[] = [];
-  const removalTargets: Array<{ turnIdx: number; partIdx: number }> = [];
-  const droppedDuplicates: Array<{ callId: string; name: string }> = [];
-
-  const adjacentIdx = scan.adjacentIdx;
-  for (const [id, name] of scan.expected) {
-    const locations = scan.matched.get(id);
-    if (!locations || locations.length === 0) {
-      synthesizeIds.push([id, name]);
-      continue;
-    }
-    // First copy is the canonical survivor — payloads should be
-    // identical for the same callId; if they differ, the wire is
-    // already corrupt and the backend rejects regardless.
-    const survivor = locations[0]!;
-    if (survivor.turnIdx !== adjacentIdx) {
-      hoistedParts.push(survivor.part);
-      removalTargets.push({
-        turnIdx: survivor.turnIdx,
-        partIdx: survivor.partIdx,
-      });
-    }
-    for (let k = 1; k < locations.length; k++) {
-      removalTargets.push({
-        turnIdx: locations[k]!.turnIdx,
-        partIdx: locations[k]!.partIdx,
-      });
-      droppedDuplicates.push({ callId: id, name });
-    }
-  }
-
-  return {
-    modelIdx: scan.modelIdx,
-    scanEnd: scan.scanEnd,
-    adjacentIdx: scan.adjacentIdx,
-    synthesizeIds,
-    hoistedParts,
-    removalTargets,
-    droppedDuplicates,
-  };
-}
-
-/**
- * MUTATION — apply the plan to `history` in place. Returns the count
- * of new user turns inserted (0 or 1) so the outer loop can advance its
- * cursor.
- *
- * Order: (1) splice removal targets desc-by-desc, (2) drop empty user
- * turns after the resolved adjacent turn, (3) HEAD-insert at that user
- * turn OR splice a new user turn there. The HEAD insert is
- * load-bearing (mirrors upstream `hoistToolResults`) — see the
- * canonical note for why tail-append re-triggers the wedge.
- */
-function applyRepair(
-  history: Content[],
-  plan: RepairPlan,
-  reason: string,
-): { insertedBefore: number } {
-  if (plan.synthesizeIds.length === 0 && plan.removalTargets.length === 0) {
-    return { insertedBefore: 0 };
-  }
-
-  const syntheticParts: Part[] = plan.synthesizeIds.map(([callId, name]) => ({
-    functionResponse: { id: callId, name, response: { error: reason } },
-  }));
-  const partsToInject: Part[] = [...syntheticParts, ...plan.hoistedParts];
-
-  // (1) Splice removal targets, descending so indices stay valid.
-  const removals = [...plan.removalTargets].sort((a, b) => {
-    if (a.turnIdx !== b.turnIdx) return b.turnIdx - a.turnIdx;
-    return b.partIdx - a.partIdx;
-  });
-  for (const loc of removals) {
-    const turnParts = history[loc.turnIdx].parts;
-    if (turnParts) turnParts.splice(loc.partIdx, 1);
-  }
-
-  // (2) Drop now-empty user turns after the resolved adjacent turn.
-  // Preserve the adjacent turn even if empty — we'll rewrite it
-  // below.
-  const adjacentIdx = plan.adjacentIdx;
-  for (let j = plan.scanEnd - 1; j > adjacentIdx; j--) {
-    if (history[j]?.role === 'user' && (history[j].parts?.length ?? 0) === 0) {
-      history.splice(j, 1);
-    }
-  }
-
-  if (partsToInject.length === 0) return { insertedBefore: 0 };
-
-  // (3) Place new parts at the head of the adjacent user turn, OR
-  // insert a fresh user turn at the resolved adjacency.
-  const next = history[adjacentIdx];
-  if (next?.role === 'user') {
-    const existing = next.parts ?? [];
-    const firstNonFr = existing.findIndex((part) => !part.functionResponse);
-    const insertAt = firstNonFr === -1 ? existing.length : firstNonFr;
-    next.parts = [
-      ...existing.slice(0, insertAt),
-      ...partsToInject,
-      ...existing.slice(insertAt),
-    ];
-    return { insertedBefore: 0 };
-  }
-  history.splice(adjacentIdx, 0, { role: 'user', parts: partsToInject });
-  return { insertedBefore: 1 };
 }
 
 export interface RepairOrphanedToolUseOptions {
@@ -2507,12 +2382,16 @@ export function repairOrphanedToolUseTurns(
       continue;
     }
 
-    const { insertedBefore } = applyRepair(history, plan, reason);
-    // Only synthesized ids feed `injected` — hoisted ids reference real
-    // frs that were ALREADY in history before this pass (just
-    // relocated), so the scheduler's dedup naturally handles them.
+    const executedToolCalls = getApiHistoryExecutedToolCalls(history[i]);
+    const { insertedBefore } = applyRepair(
+      history,
+      plan,
+      reason,
+      executedToolCalls,
+    );
+    // Only unknown outcomes count as synthesized failures.
     for (const [callId, name] of plan.synthesizeIds) {
-      injected.push({ callId, name });
+      if (!executedToolCalls?.has(callId)) injected.push({ callId, name });
     }
     droppedDuplicates.push(...plan.droppedDuplicates);
     // Advance past any freshly-inserted user turn so the outer loop
@@ -6922,7 +6801,7 @@ export class LlmChat {
       if (entry.role !== 'user') continue;
       for (const part of entry.parts ?? []) {
         const id = part.functionResponse?.id;
-        if (id && isSynthesizedRepairPart(part)) ids.add(id);
+        if (id && isReplaceableToolResponse(part)) ids.add(id);
       }
     }
     return ids;
@@ -6945,7 +6824,7 @@ export class LlmChat {
       for (let i = 0; i < parts.length; i++) {
         const part = parts[i];
         if (!part || part.functionResponse?.id !== callId) continue;
-        if (!isSynthesizedRepairPart(part)) return false;
+        if (!isReplaceableToolResponse(part)) return false;
         parts.splice(i, 1, ...realParts);
         return true;
       }

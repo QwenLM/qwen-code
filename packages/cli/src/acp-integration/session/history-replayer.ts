@@ -40,6 +40,7 @@ export interface PendingReplayToolCall {
   resolvedToolName?: string;
   timestamp?: string;
   recordId: string;
+  executionConfirmed?: true;
   /**
    * The id the transcript recorded, when it differs from `callId` because a
    * collision forced a rewrite. Carried across pages so a timing frame on a
@@ -303,6 +304,9 @@ function toPendingTranscriptToolCall(
       ? { resolvedToolName: pending.resolvedToolName }
       : {}),
     sourceRecordId: pending.recordId,
+    ...(pending.executionConfirmed === true
+      ? { executionConfirmed: true }
+      : {}),
     ...(pending.timestamp ? { sourceTimestamp: pending.timestamp } : {}),
     ...(pending.rawCallId ? { rawCallId: pending.rawCallId } : {}),
     ...(pending.timingMatched ? { timingMatched: true as const } : {}),
@@ -319,6 +323,9 @@ function toLegacyPendingToolCall(
       ? { resolvedToolName: pending.resolvedToolName }
       : {}),
     recordId: pending.sourceRecordId,
+    ...(pending.executionConfirmed === true
+      ? { executionConfirmed: true }
+      : {}),
     ...(pending.sourceTimestamp ? { timestamp: pending.sourceTimestamp } : {}),
     ...(pending.rawCallId ? { rawCallId: pending.rawCallId } : {}),
     ...(pending.timingMatched ? { timingMatched: true as const } : {}),

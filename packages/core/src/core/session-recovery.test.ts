@@ -12,7 +12,12 @@ import {
   buildSessionRecoveryPlan,
   buildSessionRecoveryPlanFromApiHistory,
 } from './session-recovery.js';
-import { fnCall, modelText, userText } from '../test-utils/model-fixtures.js';
+import {
+  fnCall,
+  fnResponse,
+  modelText,
+  userText,
+} from '../test-utils/model-fixtures.js';
 
 const TIMESTAMP = '2026-07-11T00:00:00.000Z';
 
@@ -37,6 +42,25 @@ function conversationFromRecords(messages: ChatRecord[]): ConversationRecord {
     startTime: TIMESTAMP,
     lastUpdated: TIMESTAMP,
     messages,
+  };
+}
+
+function receipt(
+  index: number,
+  assistantUuid: string,
+  callId: string,
+): ChatRecord {
+  return {
+    uuid: `m-${index}`,
+    parentUuid: `m-${index - 1}`,
+    sessionId: 'session-1',
+    timestamp: TIMESTAMP,
+    type: 'system',
+    subtype: 'tool_execution_receipt',
+    provenance: 'system',
+    cwd: '/tmp/project',
+    version: 'test',
+    systemPayload: { assistantUuid, callId },
   };
 }
 
@@ -130,6 +154,70 @@ describe('buildSessionRecoveryPlan', () => {
     expect(plan.apiHistory.at(-1)?.parts?.[0]?.functionResponse?.id).toBe(
       'call-1',
     );
+  });
+
+  it('uses execution receipts when a tool batch never records its final results', () => {
+    const first = fnCall('write_file', {}, 'first');
+    const second = fnCall('read_file', {}, 'second');
+    const plan = planFor(
+      conversationFromRecords([
+        record(0, userText('run the tools')),
+        record(1, { role: 'model', parts: [first, second] }),
+        receipt(2, 'm-1', 'first'),
+        receipt(3, 'different-assistant', 'second'),
+      ]),
+    );
+
+    expect(plan.kind).toBe('interrupted_turn');
+    expect(plan.repairs).toEqual([
+      { type: 'synthesized_tool_result', callId: 'second', name: 'read_file' },
+    ]);
+    expect(plan.visibleNotice).toContain('tool call(s) is unknown');
+    const responses = plan.apiHistory.at(-1)?.parts;
+    expect(responses).toMatchObject([
+      {
+        functionResponse: {
+          id: 'first',
+          response: {
+            output: expect.stringContaining('returned successfully'),
+          },
+        },
+      },
+      {
+        functionResponse: {
+          id: 'second',
+          response: { error: expect.stringContaining('outcome is unknown') },
+        },
+      },
+    ]);
+    expect(plan.continuation?.parts).toEqual(responses);
+  });
+
+  it('prefers a finalized tool result when a receipt was also recorded', () => {
+    const final = fnResponse('write_file', { output: 'Final result' }, 'first');
+    const plan = planFor(
+      conversationFromRecords([
+        record(0, userText('run the tool')),
+        record(1, {
+          role: 'model',
+          parts: [fnCall('write_file', {}, 'first')],
+        }),
+        receipt(2, 'm-1', 'first'),
+        {
+          ...record(3, { role: 'user', parts: [final] }),
+          type: 'tool_result',
+        },
+        record(4, modelText('done')),
+      ]),
+    );
+
+    expect(plan.kind).toBe('clean');
+    expect(plan.repairs).toEqual([]);
+    expect(
+      plan.apiHistory
+        .flatMap((entry) => entry.parts ?? [])
+        .filter((part) => part.functionResponse !== undefined),
+    ).toEqual([final]);
   });
 
   it('leaves a caller-supplied history unmutated while repairing its own copy', () => {

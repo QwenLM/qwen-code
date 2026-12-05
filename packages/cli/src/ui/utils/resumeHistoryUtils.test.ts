@@ -971,6 +971,47 @@ describe('resumeHistoryUtils', () => {
     expect(items).toEqual([]);
   });
 
+  it('shows a completed tool whose final output never reached the transcript', () => {
+    const conversation = {
+      messages: [
+        {
+          uuid: 'assistant',
+          type: 'assistant',
+          message: {
+            parts: [
+              { functionCall: { id: 'first', name: 'replace', args: {} } },
+              { functionCall: { id: 'second', name: 'replace', args: {} } },
+            ],
+          },
+        },
+        {
+          type: 'system',
+          subtype: 'tool_execution_receipt',
+          provenance: 'system',
+          systemPayload: { assistantUuid: 'assistant', callId: 'first' },
+        },
+      ],
+    } as unknown as ConversationRecord;
+    const items = buildResumedHistoryItems(
+      { conversation } as ResumedSessionData,
+      makeConfig({ replace: mockTool }),
+    );
+
+    expect(items).toMatchObject([
+      {
+        type: 'tool_group',
+        tools: [
+          {
+            callId: 'first',
+            status: ToolCallStatus.Success,
+            resultDisplay: expect.stringContaining('returned successfully'),
+          },
+          { callId: 'second', status: ToolCallStatus.Error },
+        ],
+      },
+    ]);
+  });
+
   it('marks tool results as error, omits thought text, and falls back when tool is missing', () => {
     const conversation = {
       messages: [

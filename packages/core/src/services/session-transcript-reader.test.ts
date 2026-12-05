@@ -6702,6 +6702,26 @@ describe('SessionTranscriptReader', () => {
       expectPage(page, ['ac3', 'ar3'], true);
     });
 
+    it('extends a byte-limited backward page to the call owning a receipt', async () => {
+      const receipt: ChatRecord = {
+        ...sys('receipt', 'ac1', 'tool_execution_receipt'),
+        provenance: 'system',
+        systemPayload: { assistantUuid: 'ac1', callId: 'call-1' },
+      };
+      await writeRecords([
+        record('u1', null, 'prompt'),
+        toolCallRecord('ac1', 'u1', 'call-1'),
+        receipt,
+      ]);
+
+      const page = await readPage({
+        ...BACK,
+        limit: 2,
+        maxBytes: jsonBytes(receipt),
+      });
+      expectPage(page, ['ac1', 'receipt'], true);
+    });
+
     it('extends the page to an owning call several records below the selection', async () => {
       // A result run long enough that the natural selection starts mid-run: the
       // page must extend through the run to the owning call. limit 3 lands the

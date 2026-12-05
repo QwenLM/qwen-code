@@ -195,6 +195,7 @@ const GROUP_SYSTEM_SUBTYPES = new Set([
   // had; the next durable request re-appends the current catalog anyway.
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'tool_execution_receipt',
 ]);
 
 export function rootOwnedTelemetrySubagentId(
