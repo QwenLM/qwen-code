@@ -5,6 +5,7 @@
  */
 
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { classifyWorkflowExecutionRefusal } from './workflow-execution-refusal.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   SUBSCRIPTION_MODELS_CACHED,
@@ -177,8 +178,6 @@ import {
   readWorkflowCheckpoint,
   readWorkflowSnapshot,
   snapshotArgsUnavailable,
-  WorkflowCheckpointUnwritableError,
-  WorkflowJournalUnavailableError,
   type WorkflowStatus,
   type TurnResultRecordPayload,
   qualifySkillName,
@@ -690,27 +689,12 @@ async function startSessionOwnedWorkflow(
   try {
     result = await invocation.execute(new AbortController().signal);
   } catch (error) {
-    // A retry resumes its run's journal, and the runner refuses one with no
-    // journal to replay. That is the run's state, not a fault here, and a
-    // rerun is what answers it.
-    if (error instanceof WorkflowJournalUnavailableError) {
-      debugLogger.debug(error.message);
+    const refusal = classifyWorkflowExecutionRefusal(error);
+    if (refusal) {
+      if (refusal.logDebug) debugLogger.debug(refusal.logDebug);
       throw RequestError.invalidParams(
-        { errorKind: 'workflow_journal_unavailable' },
-        error.reason === 'missing'
-          ? `Workflow run ${error.runId} has no journal on disk, so a retry has nothing to resume; rerun it to start it from the beginning.`
-          : `The journal of workflow run ${error.runId} could not be read, so a retry cannot resume it; rerun it to start it from the beginning.`,
-      );
-    }
-    // The run is recorded as running again before it registers, because a
-    // retry from history refuses a run whose checkpoint is still there. When
-    // that record cannot be written the resume does not start, and the
-    // caller is told so rather than being handed a daemon fault.
-    if (error instanceof WorkflowCheckpointUnwritableError) {
-      debugLogger.debug(error.message);
-      throw RequestError.invalidParams(
-        { errorKind: 'workflow_not_recorded' },
-        error.message,
+        { errorKind: refusal.errorKind },
+        refusal.message,
       );
     }
     throw error;

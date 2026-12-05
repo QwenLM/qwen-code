@@ -34,6 +34,7 @@ import {
   WorkflowJournalUnavailableError,
   WorkflowStartCancelledError,
 } from './workflow-runner.js';
+import { WorkflowResumeSourceError } from './workflow-resume-source-error.js';
 import {
   claimInterruptedWorkflowRuns,
   readWorkflowCheckpoint,
@@ -1911,15 +1912,38 @@ describe('WorkflowRunner', () => {
       });
       const dispatch = vi.fn(async () => 'live');
 
-      await expect(
-        resumeRun(config, 'wf_1234abcd', { dispatch }),
-      ).rejects.toThrow(
+      const missingErr = await resumeRun(config, 'wf_1234abcd', {
+        dispatch,
+      }).catch((err: unknown) => err);
+      expect(missingErr).toBeInstanceOf(WorkflowResumeSourceError);
+      expect((missingErr as Error).message).toBe(
         'Workflow source metadata is missing from its journal.',
       );
 
       expect(readWorkflowSnapshotMock).toHaveBeenCalledWith(
         config,
         'wf_1234abcd',
+      );
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(registry.get('wf_1234abcd')).toBeUndefined();
+      expect(writeWorkflowSnapshotMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses a resume when the journal replay reports a sourceError', async () => {
+      const { config, registry } = await storedConfig();
+      vi.spyOn(WorkflowJournal.prototype, 'load').mockResolvedValueOnce(
+        loadedJournal({
+          sourceError: 'Workflow journal has conflicting source records.',
+        }),
+      );
+      const dispatch = vi.fn(async () => 'live');
+
+      const replayErr = await resumeRun(config, 'wf_1234abcd', {
+        dispatch,
+      }).catch((err: unknown) => err);
+      expect(replayErr).toBeInstanceOf(WorkflowResumeSourceError);
+      expect((replayErr as Error).message).toBe(
+        'Workflow journal has conflicting source records.',
       );
       expect(dispatch).not.toHaveBeenCalled();
       expect(registry.get('wf_1234abcd')).toBeUndefined();

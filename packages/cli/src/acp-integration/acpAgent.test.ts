@@ -21686,6 +21686,32 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await daemon.stop();
     });
 
+    it('reports a retry source conflict without classifying it as a daemon fault', async () => {
+      const { WorkflowResumeSourceError } = await import(
+        '@qwen-code/qwen-code-core/agents/runtime/workflow-resume-source-error.js'
+      );
+      const sdk = await actualSdk();
+      const message = 'Workflow source metadata is missing from its journal.';
+      const daemon = await startDaemon({
+        execute: async () => {
+          throw new WorkflowResumeSourceError(message);
+        },
+      });
+      try {
+        mockReadWorkflowSnapshot.mockResolvedValueOnce(historical());
+        vi.mocked(RequestError.invalidParams).mockImplementationOnce(
+          sdk.RequestError.invalidParams,
+        );
+        await expect(daemon.act('retry')).rejects.toMatchObject({
+          code: -32602,
+          data: { errorKind: 'workflow_resume_source_conflict' },
+          message: expect.stringContaining(message),
+        });
+      } finally {
+        await daemon.stop();
+      }
+    });
+
     it('answers a retry with no journal to resume with a named error the host can act on', async () => {
       const sdk = await actualSdk();
       const daemon = await startDaemon({
