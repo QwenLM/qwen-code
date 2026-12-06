@@ -49,6 +49,8 @@ import { isEntryPoint } from './lib/entry-point.js';
 import {
   hasBlockingLabel,
   htmlBlocks,
+  lineMap,
+  stripComments,
   visibleText,
 } from './lib/verify-pr-markdown.mjs';
 
@@ -1740,62 +1742,43 @@ function extractMethodologyTransform(text) {
   if (typeof text !== 'string' || text.trim() === '') {
     return { present: false, raw: null, normalized: null, conflicting: false };
   }
-  const { lines, fenced } = scanMarkdownVisibility(normalizeNewlines(text));
-  const isMethodologyOpening = (line, i) => {
-    if (fenced[i]) return false;
-    // Mirror boundaryLineWarnings: a bare list entry only opens a Methodology
-    // when the next visible line is the Boundary declaration, so a table-of-
-    // contents entry (`2. Methodology`) cannot host the Transform declaration.
-    let next = null;
+  const { lines, code, rawHtml, heading, fold } = lineMap(text);
+  const prose = (i) => !code[i] && !rawHtml[i];
+  // Mirror boundaryLineWarnings: a bare list entry only opens a Methodology
+  // when the next visible line is the Boundary declaration, so a table-of-
+  // contents entry (`2. Methodology`) cannot host the Transform declaration.
+  const nextVisible = (i) => {
     for (let j = i + 1; j < lines.length; j++) {
-      if (fenced[j] || lines[j].trim() === '') continue;
-      next = lines[j];
-      break;
+      if (!prose(j) || lines[j].trim() === '') continue;
+      return lines[j];
     }
-    return isMethodologyOpeningLine(line, next, {
-      requireBoundaryAfterBareList: true,
-    });
+    return null;
   };
   const extractSection = (openIdx, level) => {
-    const out = [lines[openIdx]];
+    const out = [openIdx];
     for (let i = openIdx + 1; i < lines.length; i++) {
-      if (fenced[i]) continue;
-      const trimmed = lines[i].trim();
-      const atx = /^(#{1,6})\s+/.exec(trimmed);
-      if (atx && atx[1].length <= level) break;
-      if (
-        i + 1 < lines.length &&
-        !fenced[i + 1] &&
-        trimmed !== '' &&
-        /^(?:={2,}|-{2,})\s*$/.test(lines[i + 1].trim())
-      ) {
-        const nextLvl = lines[i + 1].trim().startsWith('=') ? 1 : 2;
-        if (nextLvl <= level && i > openIdx) break;
-      }
-      out.push(lines[i]);
+      if (!prose(i)) continue;
+      if (heading[i] && heading[i] <= level) break;
+      out.push(i);
     }
     return out;
   };
-  // Collect every candidate Methodology opening (ATX, numbered/bold, Setext `--`/`==`)
+  // Collect every candidate Methodology opening (ATX, numbered/bold, Setext)
   // and skip bare TOC list entries (`2. Methodology` immediately followed by
   // `3. Findings` with no Boundary/Transform body) so a TOC never hijacks the
-  // real Methodology section below.
+  // real Methodology section below. An opening that is not a rendered heading
+  // has no level of its own and delimits a level-2 section.
   const candidates = [];
   for (let i = 0; i < lines.length; i++) {
-    if (isMethodologyOpening(lines[i], i)) {
-      const m = /^(\s*)(#{1,6})\s+/.exec(lines[i]);
-      candidates.push({ idx: i, level: m ? m[2].length : 2 });
-    } else if (
-      !fenced[i] &&
-      /^Methodology\s*$/i.test(lines[i].trim()) &&
-      i + 1 < lines.length &&
-      !fenced[i + 1] &&
-      /^(?:={2,}|-{2,})\s*$/.test(lines[i + 1].trim())
+    if (!prose(i)) continue;
+    if (
+      isMethodologyOpeningLine(lines[i], nextVisible(i), {
+        requireBoundaryAfterBareList: true,
+      })
     ) {
-      candidates.push({
-        idx: i,
-        level: lines[i + 1].trim().startsWith('=') ? 1 : 2,
-      });
+      candidates.push({ idx: i, level: heading[i] || 2 });
+    } else if (heading[i] && /^Methodology\s*$/i.test(lines[i].trim())) {
+      candidates.push({ idx: i, level: heading[i] });
     }
   }
   if (candidates.length === 0) {
@@ -1818,15 +1801,17 @@ function extractMethodologyTransform(text) {
     String.raw`(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*${transformValSource}`,
     'gi',
   );
-  const collectFromSection = (sectionLines, initialDetailsDepth = 0) => {
+  const collectFromSection = (sectionIdx) => {
     const hits = [];
-    let detailsDepth = initialDetailsDepth;
-    for (let sIdx = 0; sIdx < sectionLines.length; sIdx++) {
-      const rawLine = sectionLines[sIdx];
+    for (let sIdx = 0; sIdx < sectionIdx.length; sIdx++) {
+      const rawLine = lines[sectionIdx[sIdx]];
       if (/^\s*>/.test(rawLine)) continue;
       // Strip `<details>...</details>` spans (U+0130-safe tag scan on the
       // original line) while preserving visible prefixes/suffixes outside folds
-      // (`**Transform.** none. <details>...</details>`).
+      // (`**Transform.** none. <details>...</details>`). The depth entering the
+      // line is the document's, so a fold opened above the heading or closed on
+      // a skipped raw-HTML line still hides exactly what it contains.
+      let detailsDepth = fold[sectionIdx[sIdx]];
       let line = '';
       let cursor = 0;
       for (const tag of rawLine.matchAll(/<details\b[^>]*>|<\/details>/gi)) {
@@ -1867,21 +1852,9 @@ function extractMethodologyTransform(text) {
     return hits;
   };
   let found = [];
-  // A fold opened ABOVE the heading still hides the section: seed the depth
-  // from the document prefix instead of restarting at zero per candidate.
-  const foldDepthAt = (idx) => {
-    let depth = 0;
-    for (let i = 0; i < idx; i++) {
-      for (const tag of lines[i].matchAll(/<details\b[^>]*>|<\/details>/gi)) {
-        depth += /^<details/i.test(tag[0]) ? 1 : -1;
-        if (depth < 0) depth = 0;
-      }
-    }
-    return depth;
-  };
   for (const cand of candidates) {
     const sec = extractSection(cand.idx, cand.level);
-    const hits = collectFromSection(sec, foldDepthAt(cand.idx));
+    const hits = collectFromSection(sec);
     if (hits.length > 0) {
       found = found.concat(hits);
     }
@@ -2054,54 +2027,6 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function countPrecedingBackslashes(line, pos) {
-  let count = 0;
-  for (let i = pos - 1; i >= 0 && line[i] === '\\'; i--) count++;
-  return count;
-}
-
-function findInlineCodeSpanEnd(line, start) {
-  let tickLen = 0;
-  while (start + tickLen < line.length && line[start + tickLen] === '`') {
-    tickLen++;
-  }
-  const closer = '`'.repeat(tickLen);
-  let searchFrom = start + tickLen;
-  while (searchFrom < line.length) {
-    const candidate = line.indexOf(closer, searchFrom);
-    if (candidate === -1) return { tickLen, end: -1 };
-    const beforeOk = candidate === 0 || line[candidate - 1] !== '`';
-    const afterOk =
-      candidate + tickLen === line.length || line[candidate + tickLen] !== '`';
-    if (beforeOk && afterOk) {
-      return { tickLen, end: candidate + tickLen };
-    }
-    searchFrom = candidate + 1;
-  }
-  return { tickLen, end: -1 };
-}
-
-function stripInlineCodeSpans(line, { keepLength = false } = {}) {
-  let out = '';
-  let i = 0;
-  while (i < line.length) {
-    if (line[i] === '`' && countPrecedingBackslashes(line, i) % 2 === 0) {
-      const { tickLen, end } = findInlineCodeSpanEnd(line, i);
-      if (end !== -1) {
-        out += keepLength ? ' '.repeat(end - i) : ' ';
-        i = end;
-        continue;
-      }
-      out += (keepLength ? ' ' : '`').repeat(tickLen);
-      i += tickLen;
-      continue;
-    }
-    out += line[i];
-    i++;
-  }
-  return out;
-}
-
 function normalizeFullwidthSeverity(text) {
   return text
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) =>
@@ -2130,209 +2055,6 @@ function normalizeTableCellToken(cell) {
     if (text === prev) break;
   }
   return text;
-}
-
-function stripHtmlComments(text) {
-  if (typeof text !== 'string') return '';
-  const paired = normalizeNewlines(text).replace(/<!--[\s\S]*?-->/g, ' ');
-  // A paired-tag regex alone leaves the tail of an UNCLOSED comment visible, so
-  // a manifest citation hidden after `<!--` bound while GitHub rendered nothing.
-  // An unclosed opener runs to end of document; one inside an inline code span is
-  // literal text and must not truncate.
-  const unclosed = stripInlineCodeSpans(paired, { keepLength: true }).indexOf(
-    '<!--',
-  );
-  return unclosed === -1 ? paired : paired.slice(0, unclosed);
-}
-
-function indentWidth(prefix) {
-  let col = 0;
-  for (const ch of prefix) {
-    col = ch === '\t' ? col + (4 - (col % 4)) : col + 1;
-  }
-  return col;
-}
-
-/**
- * Strips HTML comments, fenced code blocks (tracking blockquote nesting depth
- * so a quoted fence closes when the blockquote ends), and CommonMark §4.4
- * indented code blocks without attempting NLP prose analysis.
- */
-function scanMarkdownVisibility(body, { keepHtmlComments = false } = {}) {
-  const rawLines = normalizeNewlines(
-    typeof body === 'string' ? body : '',
-  ).split('\n');
-  const lines = [];
-  const fenced = [];
-  let fenceChar = null;
-  let fenceLen = 0;
-  let fenceQuoteDepth = 0;
-  let inHtmlComment = false;
-  // CommonMark §4.4 + §5.2 state for indented code blocks:
-  // 'block-end' | 'blank' | 'indented-code' | 'paragraph' | 'list'
-  let prevLineKind = 'block-end';
-  let listContentCol = 0;
-  let prevQuoteDepth = 0;
-  const quoteDepthOf = (raw) =>
-    (/^\s*(?:>\s*)+/.exec(raw)?.[0]?.match(/>/g) ?? []).length;
-
-  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
-    const rawLine = rawLines[lineIdx];
-    if (!keepHtmlComments && inHtmlComment) {
-      const closeIdx = rawLine.indexOf('-->');
-      if (closeIdx !== -1) {
-        inHtmlComment = false;
-        let tail = rawLine.slice(closeIdx + 3).replace(/<!--[\s\S]*?-->/g, ' ');
-        const nextOpen = tail.indexOf('<!--');
-        if (nextOpen !== -1) {
-          tail = tail.slice(0, nextOpen);
-          inHtmlComment = true;
-        }
-        lines.push(tail);
-        fenced.push(false);
-        prevLineKind = tail.trim() === '' ? 'block-end' : 'paragraph';
-      } else {
-        lines.push('');
-        fenced.push(false);
-        prevLineKind = 'block-end';
-      }
-      continue;
-    }
-
-    const curQuoteDepth = quoteDepthOf(rawLine);
-    if (
-      fenceChar !== null &&
-      fenceQuoteDepth > 0 &&
-      curQuoteDepth < fenceQuoteDepth
-    ) {
-      fenceChar = null;
-      fenceLen = 0;
-      fenceQuoteDepth = 0;
-    }
-    if (curQuoteDepth !== prevQuoteDepth) {
-      listContentCol = 0;
-      prevLineKind = 'block-end';
-    }
-    prevQuoteDepth = curQuoteDepth;
-
-    // CommonMark §5.1: each `>` blockquote marker consumes at most one optional
-    // space, preserving any further indentation (e.g. `>     code` -> 4 spaces).
-    const unquoted = rawLine.replace(/^ {0,3}>(?: {0,4}>)* ?/, '');
-    const unquotedIndent = indentWidth(/^([ \t]*)/.exec(unquoted)?.[1] ?? '');
-    const isUnquotedBlank = unquoted.trim() === '';
-
-    if (
-      fenceChar === null &&
-      !isUnquotedBlank &&
-      (prevLineKind === 'block-end' ||
-        prevLineKind === 'blank' ||
-        prevLineKind === 'indented-code') &&
-      unquotedIndent >= listContentCol + 4
-    ) {
-      lines.push('');
-      fenced.push(true);
-      prevLineKind = 'indented-code';
-      continue;
-    }
-
-    // A fence may be the first child of a list item (`- ```), so the opener can
-    // share its line with the list marker; missing it read the fenced example as
-    // prose and invented a phantom blocker. Only the opener is probed this way —
-    // a closing fence carries no marker.
-    const listMarkerFence =
-      fenceChar === null &&
-      /^(?:[-*+]|\d+[.)])[ \t]+/.test(unquoted.trimStart());
-    const fenceSource = listMarkerFence
-      ? unquoted.trimStart().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, '')
-      : unquoted.trimStart();
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(fenceSource);
-    // A fence opened as a list child only spans content indented into the item.
-    // A blank line followed by flush-left prose ends the item, and GitHub
-    // renders that prose — treating it as fenced hid a real blocker.
-    let fenceChildContinues = true;
-    if (fenceMatch && listMarkerFence) {
-      const next = rawLines.slice(lineIdx + 1).find((l) => l.trim() !== '');
-      fenceChildContinues = next !== undefined && /^(?: {2,}|\t)/.test(next);
-    }
-    const fenceIndentOk = unquotedIndent < listContentCol + 4;
-    if (fenceMatch && fenceIndentOk) {
-      const [, marks, rest] = fenceMatch;
-      if (fenceChar === null) {
-        if (fenceChildContinues && (marks[0] !== '`' || !rest.includes('`'))) {
-          fenceChar = marks[0];
-          fenceLen = marks.length;
-          fenceQuoteDepth = curQuoteDepth;
-          lines.push('');
-          fenced.push(true);
-          prevLineKind = 'block-end';
-          continue;
-        }
-      } else if (
-        marks[0] === fenceChar &&
-        marks.length >= fenceLen &&
-        rest.trim() === ''
-      ) {
-        fenceChar = null;
-        fenceLen = 0;
-        fenceQuoteDepth = 0;
-        lines.push('');
-        fenced.push(true);
-        prevLineKind = 'block-end';
-        continue;
-      }
-    }
-
-    if (fenceChar !== null) {
-      lines.push('');
-      fenced.push(true);
-      continue;
-    }
-
-    let cleaned = rawLine;
-    if (!keepHtmlComments) {
-      // An opener inside an inline code span is literal text, not a comment:
-      // scanning the raw line let one backticked `<!--` swallow every later line.
-      const masked = stripInlineCodeSpans(rawLine, { keepLength: true });
-      let visible = '';
-      let cursor = 0;
-      for (const m of masked.matchAll(/<!--[\s\S]*?-->/g)) {
-        visible += rawLine.slice(cursor, m.index) + ' ';
-        cursor = m.index + m[0].length;
-      }
-      const openIdx = masked.indexOf('<!--', cursor);
-      if (openIdx === -1) {
-        visible += rawLine.slice(cursor);
-      } else {
-        visible += rawLine.slice(cursor, openIdx);
-        inHtmlComment = true;
-      }
-      cleaned = visible;
-    }
-    lines.push(cleaned);
-    fenced.push(false);
-
-    if (isUnquotedBlank) {
-      prevLineKind = 'blank';
-    } else {
-      const listMatch = /^([ \t]*)(?:[-*+]|\d{1,9}[.)])([ \t]+|$)/.exec(
-        unquoted,
-      );
-      if (listMatch && unquotedIndent < listContentCol + 4) {
-        const markerEnd = indentWidth(listMatch[0]);
-        listContentCol = listMatch[2] ? markerEnd : unquotedIndent + 2;
-        prevLineKind = 'list';
-      } else if (/^ {0,3}(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$)/.test(unquoted)) {
-        listContentCol = 0;
-        prevLineKind = 'block-end';
-      } else {
-        if (unquotedIndent < listContentCol) {
-          listContentCol = 0;
-        }
-        prevLineKind = 'paragraph';
-      }
-    }
-  }
-  return { lines, fenced };
 }
 
 function parseReviewUrl(raw) {
@@ -3247,22 +2969,25 @@ export function checkArtifacts({
       if (reviewCheck.windowTruncations.length > 0) {
         let notCoveredSection = '';
         if (typeof readableReportText === 'string') {
-          const { lines: rLines, fenced: rFenced } =
-            scanMarkdownVisibility(readableReportText);
+          const {
+            lines: rLines,
+            code: rCode,
+            rawHtml: rRawHtml,
+            heading: rHeading,
+          } = lineMap(readableReportText);
           let sectionLevel = 0;
           const captured = [];
           for (let li = 0; li < rLines.length; li++) {
-            if (rFenced[li]) continue;
+            if (rCode[li] || rRawHtml[li]) continue;
             const ln = rLines[li];
-            const hMatch = /^\s*(#{1,6})\s+(.*)$/.exec(ln);
             if (sectionLevel === 0) {
               if (
-                hMatch &&
+                rHeading[li] &&
                 /(?:\bnot\s+covered\b|未覆盖)/i.test(
-                  hMatch[2].replace(/[*_~`]/g, ''),
+                  ln.replace(/^#{1,6}\s*/, '').replace(/[*_~`]/g, ''),
                 )
               ) {
-                sectionLevel = hMatch[1].length;
+                sectionLevel = rHeading[li];
                 captured.push(ln);
               } else if (
                 // `\b` never holds after a CJK character, so the bold Chinese
@@ -3274,7 +2999,7 @@ export function checkArtifacts({
                 captured.push(ln);
               }
             } else {
-              if (hMatch && hMatch[1].length <= sectionLevel) break;
+              if (rHeading[li] && rHeading[li] <= sectionLevel) break;
               captured.push(ln);
             }
           }
@@ -3897,8 +3622,9 @@ export function checkArtifacts({
             /^[0-9a-f]{64}$/i.test(parsedProbe.manifestSha256)
           ) {
             const fullManifestSha = parsedProbe.manifestSha256.toLowerCase();
-            const visibleReport =
-              stripHtmlComments(readableReportText).toLowerCase();
+            const visibleReport = stripComments(
+              normalizeNewlines(readableReportText),
+            ).toLowerCase();
             const hexTokens =
               visibleReport.match(
                 /(?<![0-9a-f])[0-9a-f]{12,64}(?![0-9a-f])/g,

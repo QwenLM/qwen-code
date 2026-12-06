@@ -79,12 +79,22 @@ const ZERO_CELL_RE = new RegExp(
 // HTML comments hide their content on GitHub even when they span lines or start
 // mid-line, which markdown-it's line-anchored html_block rule does not model.
 // Strip them before parsing, protecting inline code spans so a backticked
-// opener stays literal text.
+// opener stays literal text. A backslash-escaped backtick is a literal
+// character, not a span delimiter, so it must not protect a following opener.
 function maskCodeSpans(line) {
   let out = '';
   let i = 0;
   while (i < line.length) {
     if (line[i] === '`') {
+      // Count the escape run only at a delimiter: counting at every character
+      // made a long backslash run quadratic.
+      let slashes = 0;
+      for (let j = i - 1; j >= 0 && line[j] === '\\'; j--) slashes += 1;
+      if (slashes % 2 === 1) {
+        out += line[i];
+        i += 1;
+        continue;
+      }
       let ticks = 0;
       while (line[i + ticks] === '`') ticks += 1;
       const close = line.indexOf('`'.repeat(ticks), i + ticks);
@@ -105,9 +115,19 @@ function maskCodeSpans(line) {
 
 export function stripComments(body) {
   const lines = body.split('\n');
+  // An opener inside fenced or indented code is literal text and must not
+  // truncate the document. The parser resolves which lines are code — including
+  // a fence that a preceding comment already swallowed — so no fence model of
+  // our own is needed here.
+  const codeLines = new Set();
+  for (const token of MD.parse(body, {})) {
+    if (token.type !== 'fence' && token.type !== 'code_block') continue;
+    for (let i = token.map[0]; i < token.map[1]; i++) codeLines.add(i);
+  }
   const out = [];
   let inComment = false;
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
     if (inComment) {
       const end = line.indexOf('-->');
       if (end === -1) {
@@ -116,6 +136,10 @@ export function stripComments(body) {
       }
       inComment = false;
       out.push(line.slice(end + 3));
+      continue;
+    }
+    if (codeLines.has(idx)) {
+      out.push(line);
       continue;
     }
     const masked = maskCodeSpans(line);
@@ -316,6 +340,56 @@ export function hasBlockingLabel(body) {
     if (labelBlocking(block.text)) return true;
   }
   return false;
+}
+
+/**
+ * Per-source-line view of `body`, for callers that extract a document section
+ * rather than classify a block: `lines` is the visible text (HTML comments
+ * stripped, code blanked), `code` marks fenced and indented code, `rawHtml`
+ * marks an HTML block, `heading` carries the heading level on the line that
+ * opens it, and `fold` is the `<details>` depth entering the line. Line numbers
+ * come from the parser's own source maps, so ATX and Setext headings and quote-
+ * or list-nested fences need no branch here. A quoted heading names a section
+ * inside a quotation, not a document section, so it carries no level.
+ *
+ * An HTML block runs to the next blank line and its content is raw passthrough,
+ * not rendered markdown: a fence opened after `<details>` on the same line is
+ * literal text, so a declaration parked there is not a prose declaration.
+ */
+export function lineMap(body) {
+  const src = stripComments(
+    (typeof body === 'string' ? body : '').replace(/\r\n?/g, '\n'),
+  );
+  const lines = src.split('\n');
+  const code = new Array(lines.length).fill(false);
+  const rawHtml = new Array(lines.length).fill(false);
+  const heading = new Array(lines.length).fill(0);
+  const fold = new Array(lines.length).fill(0);
+  let quote = 0;
+  for (const token of MD.parse(src, {})) {
+    if (token.type === 'blockquote_open') quote += 1;
+    else if (token.type === 'blockquote_close') quote -= 1;
+    else if (token.type === 'fence' || token.type === 'code_block') {
+      for (let i = token.map[0]; i < token.map[1]; i++) {
+        code[i] = true;
+        lines[i] = '';
+      }
+    } else if (token.type === 'html_block') {
+      for (let i = token.map[0]; i < token.map[1]; i++) rawHtml[i] = true;
+    } else if (token.type === 'heading_open' && quote === 0) {
+      heading[token.map[0]] = Number(token.tag.slice(1));
+    }
+  }
+  let depth = 0;
+  for (let i = 0; i < lines.length; i++) {
+    fold[i] = depth;
+    if (code[i]) continue;
+    for (const tag of lines[i].matchAll(/<details\b[^>]*>|<\/details>/gi)) {
+      depth += /^<details/i.test(tag[0]) ? 1 : -1;
+      if (depth < 0) depth = 0;
+    }
+  }
+  return { lines, code, rawHtml, heading, fold };
 }
 
 /** Visible prose of `body`, one rendered block per line. */

@@ -7351,6 +7351,32 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         /report\.md Methodology must include a \*\*Transform\.\*\* line/,
       );
 
+      // A single-character Setext underline is a real heading: markdown-it and
+      // marked both render `Methodology` underlined by one `-` as <h2> and by
+      // one `=` as <h1>. Requiring two or more characters missed the opening.
+      for (const underline of ['-', '=']) {
+        const singleCharSetext = checkArtifacts({
+          files: makePassingFiles({
+            report: [
+              `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+              '',
+              'Methodology',
+              underline,
+              '',
+              '**Boundary.** Ran inside a detached container.',
+              '**Transform.** none.',
+            ].join('\n'),
+          }),
+          expectedBase: BASE_OID,
+          expectedHead: HEAD_OID,
+          coordinates: COORDS,
+          fidelityTriggerPaths: [],
+        });
+        expect(singleCharSetext.errors.join('\n')).not.toMatch(
+          /report\.md Methodology must include a \*\*Transform\.\*\* line/,
+        );
+      }
+
       // Review R1-4 (round 15): a fold opened ABOVE the heading hides the whole
       // Methodology on GitHub, so the declaration inside it must not satisfy
       // the gate. The fold depth is seeded from the document prefix.
@@ -7380,26 +7406,30 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
 
       // The Transform value regex listed `\*\*` alongside `[*_]`, an ambiguous
       // alternation that partitioned an emphasis run exponentially: a 40-star
-      // value with a failing tail hung the checker. It must answer promptly.
-      const emphasisStarted = Date.now();
-      const emphasisRun = checkArtifacts({
-        files: makePassingFiles({
-          report: [
-            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
-            '',
-            '## Methodology',
-            '',
-            '**Boundary.** Ran inside a detached container.',
-            `**Transform.** ${'*'.repeat(40)}!`,
-          ].join('\n'),
-        }),
-        expectedBase: BASE_OID,
-        expectedHead: HEAD_OID,
-        coordinates: COORDS,
-        fidelityTriggerPaths: [],
-      });
-      expect(Array.isArray(emphasisRun.errors)).toBe(true);
-      expect(Date.now() - emphasisStarted).toBeLessThan(4000);
+      // value with a failing tail hung the checker. The comment scanner also
+      // counted the escape run at every character, making a long backslash run
+      // quadratic. Both must answer promptly.
+      for (const value of ['*'.repeat(40) + '!', '\\'.repeat(100000)]) {
+        const emphasisStarted = Date.now();
+        const emphasisRun = checkArtifacts({
+          files: makePassingFiles({
+            report: [
+              `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+              '',
+              '## Methodology',
+              '',
+              '**Boundary.** Ran inside a detached container.',
+              `**Transform.** ${value}`,
+            ].join('\n'),
+          }),
+          expectedBase: BASE_OID,
+          expectedHead: HEAD_OID,
+          coordinates: COORDS,
+          fidelityTriggerPaths: [],
+        });
+        expect(Array.isArray(emphasisRun.errors)).toBe(true);
+        expect(Date.now() - emphasisStarted).toBeLessThan(4000);
+      }
 
       const conflicting = checkArtifacts({
         files: makePassingFiles({
@@ -7658,6 +7688,45 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(literalOpener.errors.join('\n')).not.toMatch(
         /report\.md must cite the host fidelity probe manifestSha256 prefix/,
       );
+
+      // An opener inside a fenced example is literal text and must not truncate
+      // the citation after the fence. A backslash-escaped backtick is a literal
+      // character rather than a span delimiter, so the opener following it does
+      // hide the tail.
+      for (const [marker, hidesTail] of [
+        ['```\n<!--\n```', false],
+        ['\\`<!--\\`', true],
+      ]) {
+        const openerCase = checkArtifacts({
+          files: {
+            ...makeTransformFiles('extract-repack', b0),
+            report: [
+              `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+              '',
+              '## Methodology',
+              '',
+              '**Boundary.** Ran inside a detached container.',
+              '**Transform.** extract-repack.',
+              marker,
+              `probe manifest ${b0.manifestPrefix}`,
+            ].join('\n'),
+          },
+          expectedBase: BASE_OID,
+          expectedHead: HEAD_OID,
+          coordinates: COORDS,
+          fidelityProbeText: b0.probeText,
+        });
+        const citation = openerCase.errors.join('\n');
+        if (hidesTail) {
+          expect(citation, marker).toMatch(
+            /report\.md must cite the host fidelity probe manifestSha256 prefix/,
+          );
+        } else {
+          expect(citation, marker).not.toMatch(
+            /report\.md must cite the host fidelity probe manifestSha256 prefix/,
+          );
+        }
+      }
 
       // Overlapping source/target or mismatched transformRecord paths fail closed.
       const selfCompare = makeSyntheticProbe({
