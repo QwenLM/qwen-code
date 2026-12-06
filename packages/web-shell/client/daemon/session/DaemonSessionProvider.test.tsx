@@ -23663,6 +23663,10 @@ describe('DaemonSessionProvider', () => {
       runtimeStopped: true,
       runtimeStopPersistenceUnconfirmed: true,
     });
+    // The frame carries reason 'client_close' too: what keeps the
+    // user-closed flag off is the cause carve-out (the runtime-stop branch
+    // parks first), not the reason match.
+    expect(connection?.userClosedSession).toBeUndefined();
     expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenCalledTimes(1);
     await act(async () => {
       root?.render(

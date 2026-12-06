@@ -2145,11 +2145,15 @@ describe('SplitView', () => {
       ],
       ['terminal close', (id: string) => terminalClosed.add(id), {}],
     ])(
-      'never prunes the current session parked on its %s',
+      'prunes the current session parked on its %s — seed pane included',
       async (_label, mark, parkedConnection) => {
-        // The provider clears `connection.sessionId` when the current
-        // session parks: the seed pane keeps its exemption through the park,
-        // on an incomplete page and on a complete one.
+        // The #16969 path: the current session parks on its own terminal
+        // answer while the tab is occluded. The provider clears
+        // `connection.sessionId` and the seed id survives the park
+        // (seedSessionIdRef) — so the prune keys on the pane's own answer,
+        // not on `id !== seedSessionId`. The terminal answer is
+        // authoritative per pane: it prunes on an incomplete page, and
+        // again on the complete one.
         primaryPageMeta = { nextCursor: 'cursor-2' };
         const onPanesChange = vi.fn();
         const onExit = vi.fn();
@@ -2164,14 +2168,35 @@ describe('SplitView', () => {
         };
         rerender({ sessionIds: ['s3', 's1'], onPanesChange, onExit });
         await flushAsync();
-        expect(onPanesChange).not.toHaveBeenCalled();
+        expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
         primaryPageMeta = {};
         await pushCatalog(sessionsState.filter((s) => s.sessionId !== 's3'));
-        expect(onPanesChange).not.toHaveBeenCalled();
+        expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
         expect(onExit).not.toHaveBeenCalled();
-        expect(panes()).toHaveLength(2);
       },
     );
+
+    it('exits the split when its only pane parks on a terminal answer', async () => {
+      // The empty-pane fallback (hadPanesRef → onExit): the current
+      // session archived while occluded leaves the split with nothing to
+      // show — the seed exemption must not keep a dead last pane alive.
+      primaryPageMeta = { nextCursor: 'cursor-2' };
+      const onExit = vi.fn();
+      render({ onExit });
+      await flushAsync();
+      terminalArchived.add('s3');
+      connectionState = {
+        ...connectionState,
+        sessionId: undefined,
+        status: 'disconnected',
+        errorStatus: 409,
+        sessionArchived: true,
+      };
+      rerender({ onExit });
+      await flushAsync();
+      expect(panes()).toHaveLength(0);
+      expect(onExit).toHaveBeenCalledTimes(1);
+    });
 
     it('prunes a terminal-archived pane in an uncontrolled split', async () => {
       primaryPageMeta = { nextCursor: 'cursor-2' };
