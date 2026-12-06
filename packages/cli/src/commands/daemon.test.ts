@@ -37,10 +37,12 @@ vi.mock('../serve/daemon-discovery.js', async (importOriginal) => {
 });
 
 import {
+  awaitDaemonStartupSettled,
   buildDaemonStartArgs,
   buildDaemonStartEnv,
   buildDaemonRestartPlan,
   canonicalizeStartWorkspaces,
+  classifyDaemonStartupSettlement,
   daemonCommand,
   daemonRejectsToken,
   formatDaemonAge,
@@ -69,6 +71,7 @@ import {
 } from './daemon.js';
 import {
   readDaemonToken,
+  writeDaemonDiscovery,
   writeDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
@@ -98,7 +101,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart and token subcommands', () => {
+  it('registers start, status, logs, stop, restart, token and link subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -111,7 +114,7 @@ describe('qwen daemon command', () => {
     builder(mockYargs as unknown as Argv);
 
     expect(mockYargs.command.mock.calls.map((call) => call[0].command)).toEqual(
-      ['start', 'status', 'logs', 'stop', 'restart', 'token'],
+      ['start', 'status', 'logs', 'stop', 'restart', 'token', 'link'],
     );
   });
 
@@ -801,6 +804,135 @@ describe('qwen daemon command', () => {
     expect(fetchDetail).toHaveBeenCalledTimes(1);
   });
 
+  // The record is published from the listener callback, before the daemon
+  // builds its runtime, so a published record alone is not a started daemon.
+  it('fails a published record whose child dies during runtime startup', async () => {
+    const probe = vi.fn(async () => 'unavailable');
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: 1, signalCode: null },
+        1_000,
+        1,
+        probe,
+        () => false,
+      ),
+    ).resolves.toBe('exited');
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('fails a recorded pid that is gone even while the child handle is quiet', async () => {
+    const probe = vi.fn(async () => ({ status: 'ok', issues: [] }));
+    const alive = vi.fn(() => false);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('exited');
+    expect(alive).toHaveBeenCalledWith(entry(4170).record.pid);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('reports a daemon that mounted its runtime within the grace window', async () => {
+    const probe = vi.fn(async () => ({ status: 'ok', issues: [] }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('serving');
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the published-record contract for a runtime still booting at the deadline', async () => {
+    const probe = vi.fn(async () => ({
+      status: 'warning',
+      issues: ['daemon_runtime_starting'],
+      starting: true,
+    }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        0,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('starting');
+  });
+
+  it('keeps the published-record contract while the listener says it is booting', async () => {
+    // A summary that is not ready is still an answer: the listener is up.
+    const probe = vi.fn(async () => ({
+      status: 'warning',
+      issues: ['channel restore failed'],
+      starting: true,
+    }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        0,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('starting');
+  });
+
+  it('reports a runtime failure that happens inside the window', async () => {
+    const probe = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'warning', starting: true, issues: [] })
+      .mockResolvedValueOnce({ status: 'error', issues: ['runtime failed'] });
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('exited');
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('classifies the settlement of a status detail', () => {
+    expect(
+      classifyDaemonStartupSettlement({ status: 'ok', issues: [] }, false),
+    ).toBe('serving');
+    expect(
+      classifyDaemonStartupSettlement(
+        { status: 'warning', starting: true, issues: [] },
+        false,
+      ),
+    ).toBe('starting');
+    expect(classifyDaemonStartupSettlement('unavailable', false)).toBe(
+      'starting',
+    );
+    expect(classifyDaemonStartupSettlement('unavailable', true)).toBe('exited');
+    expect(
+      classifyDaemonStartupSettlement(
+        { status: 'error', issues: ['boom'] },
+        false,
+      ),
+    ).toBe('exited');
+  });
   it('summarizes a daemon status response', () => {
     const summary = summarizeDaemonStatus({
       v: 1,
@@ -835,6 +967,157 @@ describe('qwen daemon command', () => {
     ).toBe(true);
   });
 
+  it('emits memory only with detail JSON through the status command', async () => {
+    const dir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-memory-status-'),
+    );
+    vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request) =>
+        new Response(
+          JSON.stringify({
+            v: 1,
+            status: 'ok',
+            runtime: { process: { rss: 4096 } },
+            limits: { memory: null },
+          }),
+        ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      writeDaemonDiscovery({ ...entry(4170).record, pidNamespace: 'pid:[2]' });
+      const run = (detail: boolean) =>
+        yargs([])
+          .exitProcess(false)
+          .fail(false)
+          .command(daemonCommand)
+          .parseAsync([
+            'daemon',
+            'status',
+            '--json',
+            ...(detail ? ['--detail'] : []),
+          ]);
+      await run(true);
+      const detailed = JSON.parse(
+        stdout.mock.calls.map(([text]) => String(text)).join(''),
+      );
+      expect(detailed.detail).toMatchObject({
+        runtime: { process: { rss: 4096 } },
+        limits: { memory: null },
+      });
+      stdout.mockClear();
+      fetchMock.mockClear();
+      await run(false);
+      expect(
+        JSON.parse(stdout.mock.calls.map(([text]) => String(text)).join('')),
+      ).not.toHaveProperty('detail');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/health');
+    } finally {
+      stdout.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves memory figures, nulls and missing fields in JSON detail', () => {
+    const process = {
+      rss: 1024,
+      heapTotal: 128,
+      heapUsed: 64,
+      external: 0,
+      arrayBuffers: 0,
+    };
+    const memory = {
+      registeredWorkspaces: 3,
+      activeAcpChildren: 2,
+      committedAcpChildren: 2,
+      childRssCoverage: 'active_children',
+      children: {
+        rssBytes: 1048576,
+        sampled: 1,
+        oldestReadingAgeMs: 42,
+        heap: null,
+      },
+      modeled: {
+        recommendedShareAtRegisteredMb: 512,
+        recommendedShareAtActiveMb: 768,
+      },
+    };
+    const limits = {
+      enforced: false,
+      configuredBudgetMb: 4096,
+      effectiveBudgetMb: 2048,
+      journalGrowth: null,
+      childHeap: null,
+    };
+    const summary = summarizeDaemonStatus({
+      v: 1,
+      status: 'ok',
+      runtime: { process, memory, secret: 'omit' },
+      limits: { memory: limits, secret: 'omit' },
+    });
+    expect(summary).toMatchObject({
+      runtime: { process, memory },
+      limits: { memory: limits },
+    });
+    expect(JSON.stringify(summary)).not.toContain('secret');
+    expect(formatDaemonDetail(entry(4170).record, summary!)).toEqual(
+      formatDaemonDetail(entry(4170).record, { status: 'ok', issues: [] }),
+    );
+    expect(summarizeDaemonStatus({ v: 1, status: 'ok' })).toEqual({
+      status: 'ok',
+      issues: [],
+    });
+    expect(
+      summarizeDaemonStatus({
+        v: 1,
+        status: 'ok',
+        limits: { memory: null },
+        runtime: {
+          memory: {
+            childRssCoverage: 'primary_only',
+            children: {
+              rssBytes: 0,
+              sampled: 0,
+              oldestReadingAgeMs: null,
+              heap: null,
+            },
+          },
+        },
+      }),
+    ).toMatchObject({
+      limits: { memory: null },
+      runtime: {
+        memory: {
+          childRssCoverage: 'primary_only',
+          children: {
+            rssBytes: 0,
+            sampled: 0,
+            oldestReadingAgeMs: null,
+            heap: null,
+          },
+        },
+      },
+    });
+  });
+
+  it.each([undefined, [], {}, 'unavailable', 0])(
+    'omits unavailable memory blocks: %j',
+    (value) => {
+      expect(
+        summarizeDaemonStatus({
+          v: 1,
+          status: 'ok',
+          runtime: { process: value, memory: value },
+          limits: { memory: value },
+        }),
+      ).toEqual({ status: 'ok', issues: [] });
+    },
+  );
+
   it('reads daemon status detail over HTTP', async () => {
     vi.stubGlobal(
       'fetch',
@@ -845,7 +1128,11 @@ describe('qwen daemon command', () => {
               v: 1,
               status: 'ok',
               daemon: { qwenCodeVersion: '0.25.3', uptimeMs: 1_000 },
-              runtime: { sessions: { active: 0 } },
+              runtime: {
+                sessions: { active: 0 },
+                process: { rss: 1024, heapUsed: 64 },
+              },
+              limits: { memory: null },
               issues: [],
             }),
             { status: 200 },
@@ -855,7 +1142,15 @@ describe('qwen daemon command', () => {
     try {
       await expect(
         fetchDaemonDetail(entry(4170).record, true),
-      ).resolves.toMatchObject({ status: 'ok', version: '0.25.3' });
+      ).resolves.toMatchObject({
+        status: 'ok',
+        version: '0.25.3',
+        runtime: { process: { rss: 1024, heapUsed: 64 } },
+        limits: { memory: null },
+      });
+      expect(String(vi.mocked(fetch).mock.calls[0]?.[0])).toContain(
+        '/daemon/status?detail=summary',
+      );
     } finally {
       vi.unstubAllGlobals();
     }
@@ -999,6 +1294,7 @@ describe('qwen daemon command', () => {
         QWEN_SERVER_TOKEN: 'old',
         QWEN_CODE_SESSION_ID: 'sid',
         QWEN_CODE_SERVE: '1',
+        QWEN_CODE_MANAGED_RUNTIME: '1',
         QWEN_DAEMON_TOKEN: 'daemon',
         QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'capability',
       },
@@ -1008,6 +1304,7 @@ describe('qwen daemon command', () => {
     expect(env['QWEN_SERVER_TOKEN']).toBe('new-token');
     expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
     expect(env['QWEN_CODE_SERVE']).toBeUndefined();
+    expect(env['QWEN_CODE_MANAGED_RUNTIME']).toBeUndefined();
     expect(env['QWEN_DAEMON_TOKEN']).toBeUndefined();
     expect(env['QWEN_CODE_PRIVATE_ACP_CAPABILITY']).toBeUndefined();
   });

@@ -17,6 +17,7 @@ import {
 import {
   maybeOpenWebShellBrowser,
   serveCommand,
+  validateHostedHarnessPullFlags,
   validateManagedLocalFlags,
   validateManagedWebFlags,
 } from './serve.js';
@@ -184,6 +185,31 @@ describe('serve command args', () => {
     expect(() =>
       validateManagedLocalFlags(['--managed', '--port=0', '--no-open']),
     ).not.toThrow();
+    expect(() =>
+      validateHostedHarnessPullFlags([
+        '--profile',
+        'hosted-harness',
+        '--no-web',
+      ]),
+    ).not.toThrow();
+    for (const flag of [
+      '--port',
+      '--port=4170',
+      '-p',
+      '--hostname',
+      '--hostname=127.0.0.1',
+      '--tls-cert',
+      '--tls-key',
+    ]) {
+      expect(() =>
+        validateHostedHarnessPullFlags([
+          '--profile',
+          'hosted-harness',
+          '--no-web',
+          flag,
+        ]),
+      ).toThrow(/QWEN_MANAGED_HARNESS_WORK_URL/);
+    }
     for (const flag of [
       '--workspace',
       '--max-sessions=2',
@@ -389,6 +415,13 @@ describe('serve command args', () => {
   it('parses --web (default true) and --no-web', () => {
     expect(buildParser().parseSync('')['web']).toBe(true);
     expect(buildParser().parseSync('--no-web')['web']).toBe(false);
+  });
+
+  it('parses --load-admission (default true) and --no-load-admission', () => {
+    expect(buildParser().parseSync('')['load-admission']).toBe(true);
+    expect(
+      buildParser().parseSync('--no-load-admission')['load-admission'],
+    ).toBe(false);
   });
 
   it('parses --open (default false)', () => {
@@ -657,6 +690,24 @@ describe('serve rate limit env parsing', () => {
       await startServeHandlerWithArgs(`--no-web ${args}`);
       expect(mockRunQwenServe.mock.calls[0]?.[0]).toMatchObject({
         eventRingMaxBytes: expected,
+      });
+    },
+  );
+
+  it.each([
+    ['', true],
+    ['--no-load-admission', false],
+    ['--load-admission', true],
+  ] as const)(
+    'forwards the load-admission flag %s to the daemon',
+    async (args, expected) => {
+      mockRunQwenServe.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:4170/',
+        webShellMounted: false,
+      });
+      await startServeHandlerWithArgs(`--no-web ${args}`);
+      expect(mockRunQwenServe.mock.calls[0]?.[0]).toMatchObject({
+        loadAdmission: expected,
       });
     },
   );

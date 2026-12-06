@@ -158,6 +158,8 @@ describe('defaultModalities', () => {
         IMAGE_VIDEO,
         'bailian-token-plan/qwen3.8-max-preview',
       ],
+      ['qwen4-max', IMAGE_VIDEO],
+      ['qwen4-max-2026-10-01', IMAGE_VIDEO],
     ]);
 
     casesFor('returns text-only for', [
@@ -217,6 +219,10 @@ describe('defaultModalities', () => {
   describe('MiniMax', () => {
     it('returns image + video for MiniMax-M3', () => {
       ONLY_IMAGE_VIDEO('MiniMax-M3');
+    });
+
+    it('returns image + video for MiniMax-M4', () => {
+      ONLY_IMAGE_VIDEO('MiniMax-M4');
     });
 
     it('returns text-only for MiniMax-M2.5', () => {

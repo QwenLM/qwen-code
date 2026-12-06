@@ -81,7 +81,7 @@ export function ManagedPermissionRulesDialog({
           {t('managed.permissionRules.title')}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{t('managed.permissionRules.title')}</DialogTitle>
           <DialogDescription>
