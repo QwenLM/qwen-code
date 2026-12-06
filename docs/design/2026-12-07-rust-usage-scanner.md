@@ -1,0 +1,143 @@
+# Rust Dual-Track Usage Replay and Token Ledger Aggregation (`summarize-usage` & `aggregate-token-ledger`)
+
+[English](2026-12-07-rust-usage-scanner.md) | [简体中文](2026-12-07-rust-usage-scanner.zh-CN.md)
+
+- **Status:** In Implementation
+- **Date:** 2026-12-07
+- **Related PRs / Issues:** Follows PR #19011 (`qwen-session-scan` directory scanner), PR #19163 (transcript indexing), PR #19167 (cross-session content search), and PR #19268 (per-platform optional native packages); parallel follow-up issues #19307, #19308, #19309
+
+## Problem Statement
+
+`GET /usage/dashboard` (backed by `usageHistoryService.ts` and `tokenUsageService.ts`) is the largest remaining daemon latency and event-loop bottleneck on `origin/main`:
+
+1. **Transcript usage replay (`usageHistoryService.ts` → `rebuildFromSessionJsonl` / `summarizeTranscriptFile`)**:
+   - On a real developer `~/.qwen/projects` directory (8,013 project directories, 6,353 session JSONL files totaling **13.50 GiB**, largest single session **447.6 MiB**), even with the trailing `LIVE_REBUILD_WINDOW_DAYS = 35` window, cold replay hits **5,235 files (12.25 GiB / 4,917,855 lines)**.
+   - The selective JS scan assumed `"ui_telemetry"` lines are sparse, but sampling reveals **71.4% of lines (3,513,664 lines)** carry `"ui_telemetry"`, and **68.4%** of those are lifecycle events (`request_lifecycle`, `tool_lifecycle`, `hook_lifecycle`) that JS fully parses via `JSON.parse` only to discard immediately.
+   - Pure Node.js replay (concurrency 8) measured **67,976 ms (~68 s)** for scanning + parsing alone (excluding `UiTelemetryService` accumulation), saturating the libuv thread pool and stalling concurrent daemon requests.
+2. **Per-request token ledger aggregation (`tokenUsageService.ts` → `loadTokenUsageDailyByModel` / `accumulateMonthByDay`)**:
+   - Three months of `~/.qwen/usage/token-usage-YYYY-MM.jsonl` total **233.4 MiB** (a single busy month reaches **186.42 MiB / 487,682 rows**).
+   - Pure Node.js `readline` + `JSON.parse` takes **1,211.7 ms** for that single month (`2026-11`), **215.9 ms** for `2026-10`, and **113.7 ms** for 6 days of `2026-12`. Because the current month is never cached in `completedMonthCache`, every 60 s dashboard TTL refresh re-parses the entire current month file from line 1 on the Node.js event loop.
+
+## Goals
+
+1. Cut cold transcript usage replay across multi-GiB histories by **an order of magnitude** while moving file I/O and JSONL parsing off the Node.js main thread and libuv thread pool.
+2. Cut large monthly token ledger aggregation (`186 MiB`, ~488k rows) from **~1.2 s to <100 ms**.
+3. Preserve **100% behavioral parity** with `usageHistoryService.ts` and `tokenUsageService.ts`:
+   - Exact `UsageSummaryRecord` counters (`models`, `tools`, `files`, `totalLatencyMs`, `durationMs`, `requestExecutionIds`, `successfulRequestExecutionIds` including the `MAX_TRACKED_EXECUTION_IDS = 10_000` overflow reset).
+   - Exact `TokenUsageDailyByModel` counters (including `outputIncludesThoughts` provider normalization and `componentTotal || record.totalTokens`), `sessionIds`, `unidentifiedSessionIds`, `MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` execution-evidence budget, `latestLedgerDayEvidence`, and `dropped` warning behavior.
+   - Exact fail-closed symlink / FIFO / non-regular refusal and exact fallback to JS on any malformed, glued (`}{`), forked (`forkedFrom`), scoped/bounded, or edge-case input.
+4. Reuse the existing zero-dependency `qwen-session-scan` binary and per-platform distribution pipeline (`#19011`, `#19268`) with **zero new binaries or external crates**, keeping `usageHistoryService.ts` and `tokenUsageService.ts` thin via a new sibling module `usage-scanner.ts`.
+
+## Non-Goals
+
+- Changing `LIVE_REBUILD_WINDOW_DAYS = 35` or altering deduplication/reconciliation semantics in `usageHistoryService.ts` or `usage-dashboard-service.ts` (widening the trailing window can be evaluated independently once the scan is fast).
+- Introducing a persistent on-disk usage cache or changing `~/.qwen/usage_record.jsonl` / `token-usage-YYYY-MM.jsonl` schemas.
+- Moving complex temporal boundary / future-ownership / supplemental replay logic (`beforeMs`, `afterMs`, `futureWindows`, `excludedRequestIds`) into Rust — those bounded files stay on the authoritative TypeScript path.
+
+## Proposed Solution
+
+### 1. Rust Helper Subcommand 1: `summarize-usage`
+
+Extend `packages/core/vendor/session-scan/src/qwen-session-scan.rs` with:
+
+```text
+qwen-session-scan summarize-usage --files-stdin [--threads N]
+```
+
+- **Input via stdin (`--files-stdin`)**: newline-delimited absolute transcript file paths indexed `0..N-1`, optionally followed by `\t<afterMs>` for run-scoped post-run replay (avoids `ARG_MAX` limits and keeps user paths out of `ps` argv; TypeScript routes any path containing `\n`, `\r`, or `\t` directly to JS).
+- **Parallel work-stealing scan + streaming NDJSON output**:
+  - Worker threads (`std::thread::scope`, default `clamp(available_parallelism, 2, 16)`) pull indices from an `AtomicUsize` work queue so 200–450 MiB transcripts never stall smaller files.
+  - Emits NDJSON lines via a mutex-guarded `BufWriter`:
+    - Header: `{"version":1,"type":"header"}`
+    - Per-file result: `{"type":"file","idx":<usize>,"status":"ok"|"empty"|"skip"|"fallback", ...}`
+    - Completion sentinel: `{"type":"done"}`
+- **File safety and strict fail-closed fallback**:
+  - Opens each path via `open_regular_nofollow` (`O_NOFOLLOW | O_NONBLOCK` + `fstat().is_file()` + Unix `dev/ino` match): symlinks, FIFOs, directories, and `ENOENT` return `"skip"`; other I/O errors return `"fallback"` so TypeScript preserves its exact rethrow-without-caching error handling.
+  - Buffered 256 KiB physical line splitting matching Node `readline` (`crlfDelay: Infinity`, splitting `\n`, `\r\n`, and standalone `\r`), capping single lines at `64 MiB` (oversized line → `"fallback"`). Lines containing raw UTF-8 `U+2028` (Line Separator) or `U+2029` (Paragraph Separator) also return `"fallback"` so Node `readline`'s Unicode line-splitting behavior is matched identically.
+  - Any line containing `"forkedFrom"`, glued top-level objects (`}{` or trailing tokens after closing `}`), non-object/corrupt JSON, lone UTF-16 surrogates, duplicate critical keys, non-strict ISO-8601 timestamps (outside `YYYY-MM-DDTHH:MM:SS(.d{1,3})?(Z|[+-]HH:MM)`), missing/non-finite numeric telemetry fields, or `Object.prototype` tool names returns `"fallback"` for that single file so TypeScript runs `summarizeTranscriptFile`.
+- **Two-tier per-line speed path**:
+  - **Non-telemetry lines (~90%+ of bytes, including multi-MB `tool_result` payloads)**: single-pass SWAR-accelerated (`find_quote_or_backslash`) scanner verifies a single top-level JSON object with no glued tail, rejects `"forkedFrom"` or nested-before-top `"timestamp"`, and extracts the top-level `"timestamp"` string without allocating a DOM.
+  - **`"ui_telemetry"` lines**: zero-DOM streaming `JsonParser` extracts only the scalar fields needed by `UiTelemetryService`:
+    - Skips `request_lifecycle`, `tool_lifecycle`, and `hook_lifecycle` immediately without allocating event objects.
+    - Accumulates `qwen-code.api_response`, `qwen-code.api_error`, and `qwen-code.tool_call` (plus `metadata.model_added_lines` / `metadata.model_removed_lines`) into compact per-file counters and tracks `requestExecutionIds` / `successfulRequestExecutionIds` with exact `MAX_TRACKED_EXECUTION_IDS = 10_000` overflow clearing.
+    - When `afterMs` is supplied, skips `qwen-code.tool_call` events with `effectiveTime >= afterMs` and collects compact `postRunApiEvents` (`effectiveTime > afterMs` with non-empty `execution_id`, capped at `20_000`) so TypeScript filters against `excludedRequestIds` and builds `transcriptSupplement` records identically.
+    - Emits `models` and `tools.byName` as JSON arrays of `[name, counters]` pairs to eliminate `__proto__` object-key hazards on JS deserialization.
+
+### 2. Rust Helper Subcommand 2: `aggregate-token-ledger`
+
+Extend `qwen-session-scan.rs` with:
+
+```text
+qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--threads N]
+```
+
+- **Parallel byte-range chunking on Unix**:
+  - Files `< 1 MiB` (or non-Unix) stream on 1 thread; larger Unix files are partitioned on `\n` boundaries into `T` chunks and scanned concurrently via `pread` (`FileExt::read_at`), then reduced deterministically in chunk order `0..T-1`.
+  - Any top-level glued line (`}{`), lone surrogate, non-ASCII `localDate`, duplicate critical key, or line `> 16 MiB` sets an atomic fallback flag and emits `{"version":1,"status":"fallback"}` so TypeScript runs `accumulateMonthByDay`.
+  - Non-glued truncated/syntax-corrupt lines (such as a partial final append) are silently skipped just like `jsonl.parseLineTolerant` (not counted in `dropped`), whereas syntactically valid JSON values that fail `isTokenUsageRecord` increment `dropped` identically to TypeScript.
+- **Exact accounting & bounded evidence**:
+  - Mirrors `isTokenUsageRecord`, `normalizedOutputTokens` / `outputIncludesThoughts` (`openai`, `openai-responses`, `qwen-oauth`, `qwen-subscription`), and `componentTotal || record.totalTokens`.
+  - Tracks per-`(localDate, model)` counters, `sessionIds`, `unidentifiedSessionIds` (missing or empty `executionId`), `validCount` + `executionRecords` (dropped as `incomplete: true` once `validCount > 10_000`), and `latestDay` + `latestDayRecords` (records omitted once that day's count `> 10_000`).
+  - For busy monthly ledgers (>10,000 rows), stdout stays only tens of KiB (daily/model buckets + session ID sets, no row array).
+
+### 3. TypeScript Orchestration Module (`usage-scanner.ts`)
+
+Add `packages/core/src/services/usage-scanner.ts` (avoiding bloat in `usageHistoryService.ts` and `tokenUsageService.ts`):
+
+- **Double boundary guard for `summarize-usage`**:
+  - Before invoking Rust, `rebuildFromSessionJsonl` partitions uncached `replayCandidates`: files whose filename `sessionId` appears in hard temporal/ownership maps (`beforeMsBySession`, `futureOwnedRequestIdsBySession`, `futureWindowsBySession`, `beforeMsByCallerSession`) go directly to `summarizeTranscriptFile`. Run-scoped files that only carry `afterMs` / `excludedRequestIds` (including `usedSupplementalExemption` candidates) stay on the Rust batch track; `afterMsByExpectedPath` keys expected transcript paths by `Storage(project).getProjectDir()/chats/<sid>.jsonl` so sessions that `/cd` into a worktree do not misapply the worktree's `afterMs` to the main-repo transcript.
+  - After Rust returns `"ok"` with the authoritative `header.sessionId` and `header.cwd`, TypeScript recomputes `projectKey = "${sessionId}\0${cwd}"`, enforces `expectedSupplementalKey` rejection when `usedSupplementalExemption` is set, and rechecks all hard boundary maps plus `expectedAfterMs === sentAfterMs`. Any mismatch transparently re-runs through `summarizeTranscriptFile`.
+  - `"skip"` entries behave identically to a refused `openNoFollow` in Phase 2 (omitted from both `summarizedByPath` and `nextCache`); `"empty"` entries map to `null`; `"fallback"` entries re-run through `summarizeTranscriptFile`.
+- **Clean table merge for `aggregate-token-ledger`**:
+  - `tokenUsageService.ts` calls `aggregateTokenUsageMonthWithRust` at the start of `accumulateMonthByDay` only after checking file size `>= minBytes` (preserving `ENOENT`/I/O error propagation from `fs.promises.stat`).
+  - Only upon a complete `"ok"` payload does TypeScript apply counters, session sets, execution evidence (respecting prior rows already accumulated in `table`), `latestLedgerDayEvidence`, and the identical `Dropped N invalid record(s)` debug log.
+- **Thresholds, kill switches, and resilience**:
+  - Global `QWEN_DISABLE_RUST_SESSION_SCAN=1` or targeted `QWEN_DISABLE_RUST_USAGE_SCAN=1` disables both subcommands.
+  - Small-input bypass thresholds keep tiny unit tests and trivial workspaces in-process without ~2 ms spawn overhead:
+    - Replay: `fileCount < QWEN_USAGE_REPLAY_MIN_FILES` (default `16`) **and** `totalBytes < QWEN_USAGE_REPLAY_MIN_BYTES` (default `1 MiB`).
+    - Token ledger: `fileSize < QWEN_TOKEN_LEDGER_MIN_BYTES` (default `256 KiB`).
+  - Activity timeout (`30 s` inactivity guard), broken/truncated stream detection (requiring `{"type":"done"}`), and exit-code `2`/`126`/`127`/permanent-spawn-error binary retirement mirror `session-search-scanner.ts`.
+
+## Design Decisions and Rationale
+
+| Decision                  | Choice                                                              | Rationale                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Binary packaging          | Add two subcommands to `qwen-session-scan`                          | Reuses `resolveSessionScanner`, PR #19268 per-platform packages, and `verify-session-scan-helper.yml` with zero new crates.      |
+| Bounded/scoped replays    | Keep `beforeMs`/`afterMs`/`futureWindows` files on TypeScript       | 95%+ of cold daemon replays are unbounded; keeping complex ownership reconciliation in TS avoids duplicating subtle state logic. |
+| Timestamp parsing         | Strict RFC-3339/ISO-8601 in Rust; fallback on anything else         | Guarantees bit-exact equivalence with V8 `Date.parse` without re-implementing non-standard JS date quirks.                       |
+| Map serialization         | Emit `[key, value]` tuples instead of JSON objects for models/tools | Eliminates `__proto__` / `Object.prototype` deserialization hazards when transferring arbitrary model/tool names.                |
+| Small-input bypass        | Skip spawn below `16 files && 1 MiB` (replay) / `256 KiB` (ledger)  | Avoids subprocess overhead on small workspaces while keeping existing `fs` spy/fault-injection unit tests completely untouched.  |
+| Trailing window unchanged | Keep `LIVE_REBUILD_WINDOW_DAYS = 35`                                | Preserves existing contract and unit tests; widening the window can be evaluated cleanly in a separate follow-up.                |
+
+## Constraints and Risks
+
+- **Multi-platform binaries**: Local Linux builds refresh `x64-linux` and `riscv64-linux`; `arm64-linux` and `arm64-darwin` prebuilt binaries must be synchronized from CI (`verify-session-scan-helper.yml`) before merge. Stale or unsupported binaries safely exit `2` and retire to JS after one warning log.
+- **Floating-point precision**: Token and latency counters use IEEE-754 `f64` matching JS `number`, with strict finite-number validation and integer formatting for exact safe integers.
+- **Symlink / FIFO parity**: `summarize-usage` uses `open_regular_nofollow` (`O_NOFOLLOW | O_NONBLOCK` + `is_file()` + Unix `dev/ino`), matching `summarizeTranscriptFile`; `aggregate-token-ledger` preserves `fs.createReadStream`'s symlink behavior while refusing non-regular files (FIFOs/sockets) via fallback.
+
+## Validation Plan and Acceptance Criteria
+
+1. **Unit & dual-track parity tests (`usage-scanner.test.ts`)**:
+   - Force Rust (`MIN_FILES=0`, `MIN_BYTES=0`) vs force JS (`QWEN_DISABLE_RUST_USAGE_SCAN=1`) and assert `deepStrictEqual` across: multi-model `api_response` & `api_error` (`errorLatencyMs`), `tool_call` + `model_added_lines`/`model_removed_lines`, `MAX_TRACKED_EXECUTION_IDS = 10_000` overflow, lifecycle telemetry skipping, non-lifecycle unknown telemetry timestamps, large `tool_result` lines, nested vs top-level `timestamp`, `forkedFrom` fallback, `}{` glued fallback, corrupt/non-ISO timestamp fallback, lone surrogate fallback, symlink/FIFO refusal, filename-vs-header `sessionId` mismatch hitting boundary maps, all `AuthType` `outputIncludesThoughts` branches, `MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` exact boundary (`10_000` kept vs `10_001` discarded), `latestLedgerDayEvidence` reuse, truncated syntax-error lines vs schema-invalid `dropped` rows, multi-month `table` accumulation, kill switches, small-input bypass, and crashed/truncated/exit-2 helper retirement.
+2. **Existing test suites**:
+   - `usageHistoryService.test.ts`, `tokenUsageService.test.ts`, `usage-dashboard-service.test.ts` all pass unmodified.
+3. **Real-world A/B parity & benchmark**:
+   - Measure `loadTokenUsageDailyByModel` across real `~/.qwen/usage/token-usage-2026-{10,11,12}.jsonl` (233.4 MiB) and `loadUsageHistoryWithLive` across real `~/.qwen/projects` transcripts comparing Rust vs `QWEN_DISABLE_RUST_USAGE_SCAN=1`, asserting 100% deep equality and recording wall-clock speedup below.
+4. **Repository & CI gates**:
+   - Extend `.github/workflows/verify-session-scan-helper.yml` with parity and symlink/FIFO assertions for `summarize-usage` and `aggregate-token-ledger`, update `.github/workflows/.size-baseline`, and pass `npm run build`, `npm run typecheck`, `npm run lint`, and TS file-size ratchet checks.
+
+## Verified Results
+
+Measured on real `~/.qwen` production data on Linux `x64` (`source sha256: b81cbf55b5e5`):
+
+| Workload                                                                                                                    | Pure JS (`QWEN_DISABLE_RUST_USAGE_SCAN=1`) |                                 Rust Dual-Track |   Speedup | Parity (`deepStrictEqual`)        |
+| --------------------------------------------------------------------------------------------------------------------------- | -----------------------------------------: | ----------------------------------------------: | --------: | --------------------------------- |
+| Raw `summarize-usage` across 5,240 transcripts (35d, **12.26 GiB**)                                                         |            67,976 ms (parse-only baseline) | **4,179.7 ms** (5,214 ok, 2 empty, 24 fallback) | **16.3x** | 99.54% fast-track hit             |
+| End-to-end `loadUsageHistoryWithLive` (35d default, **12.26 GiB**, incl. 25 corrupt/forked/U+2028 fallback files ~1.85 GiB) |                                85,500.6 ms |        **15,563.5 ms** cold / **492.5 ms** warm |  **5.5x** | 100% exact on all static sessions |
+| End-to-end `loadUsageHistoryWithLive` (3d window, 3,111 static sessions verified)                                           |                                11,509.4 ms |                                  **5,500.4 ms** |  **2.1x** | **0 diffs** (100% exact)          |
+| End-to-end `loadTokenUsageDailyByModel('2026-10-01')` (3 months, **233.4 MiB**)                                             |                                 1,820.9 ms |                                    **426.0 ms** |  **4.3x** | **0 diffs** (100% exact)          |
+| End-to-end `loadTokenUsageDailyByModel('2026-11-25')` (**205.9 MiB**)                                                       |                                 1,275.9 ms |                                    **305.0 ms** |  **4.2x** | **0 diffs** (100% exact)          |
+| End-to-end `loadTokenUsageDailyByModel('2026-12-06')` (**19.5 MiB**, `complete=true`)                                       |                                   118.8 ms |                                     **46.0 ms** |  **2.6x** | **0 diffs** (100% exact)          |
+| Single-month `aggregate-token-ledger` (`2026-11`, **186.4 MiB**, 487,682 rows)                                              |                                 1,211.7 ms |                                    **229.9 ms** |  **5.3x** | **0 diffs** (0 fallback)          |
+
+Unit tests: `354 / 354` passing across `usage-scanner.test.ts` (11), `usageHistoryService.test.ts` (196), `tokenUsageService.test.ts` (50), and `usage-dashboard-service.test.ts` (97). Prebuilt `x64-linux` and `riscv64-linux` binaries are compiled locally; `arm64-linux` and `arm64-darwin` binaries are built and verified via `.github/workflows/verify-session-scan-helper.yml`.

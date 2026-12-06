@@ -307,6 +307,50 @@ jobs:
               const tieOut = runHelper(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: helperTimeout });
               const tieMatches = tieOut.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "match").map((e) => e.name);
               assert.deepEqual(tieMatches, ["00000001-1111-4111-8111-111111111111.jsonl"], "search-sessions must break equal-mtime ties by filename asc");
+
+              // summarize-usage parity: telemetry counters, afterMs post-run filtering, symlink/FIFO skip
+              const usageFile = path.join(tmp, "usage-session.jsonl");
+              const uSid = "99999999-9999-4999-8999-999999999901";
+              const afterMs = Date.parse("2026-12-04T00:05:00.000Z");
+              fs.writeFileSync(usageFile, [
+                JSON.stringify({ type: "user", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:00:00.000Z" }),
+                JSON.stringify({ type: "system", subtype: "ui_telemetry", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:01:00.000Z", systemPayload: { uiEvent: { "event.name": "qwen-code.api_response", "event.timestamp": "2026-12-04T00:01:00.000Z", execution_id: "e1", model: "qwen-max", duration_ms: 120, input_token_count: 100, output_token_count: 40, cached_content_token_count: 10, thoughts_token_count: 5, total_token_count: 145 } } }),
+                JSON.stringify({ type: "system", subtype: "ui_telemetry", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:05:00.000Z", systemPayload: { uiEvent: { "event.name": "qwen-code.tool_call", "event.timestamp": "2026-12-04T00:05:00.000Z", function_name: "edit", duration_ms: 10, success: true } } }),
+                JSON.stringify({ type: "system", subtype: "ui_telemetry", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:06:00.000Z", systemPayload: { uiEvent: { "event.name": "qwen-code.api_response", "event.timestamp": "2026-12-04T00:06:00.000Z", execution_id: "e2", model: "qwen-max", duration_ms: 80, input_token_count: 50, output_token_count: 20, cached_content_token_count: 0, thoughts_token_count: 0, total_token_count: 70 } } }),
+              ].join("\n") + "\n");
+              const usageStdin = `${usageFile}\t${afterMs}\n${path.join(chats, `${id6}.jsonl`)}\n${path.join(chats, `${id7}.jsonl`)}\n`;
+              const usageCommitted = runHelper(committed, ["summarize-usage", "--files-stdin", "--threads", "1"], { input: usageStdin, encoding: "utf8", timeout: helperTimeout });
+              const usageRebuilt = runHelper(rebuilt, ["summarize-usage", "--files-stdin", "--threads", "1"], { input: usageStdin, encoding: "utf8", timeout: helperTimeout });
+              assert.equal(usageCommitted, usageRebuilt, "committed and rebuilt summarize-usage outputs differ");
+              const usageEvents = usageCommitted.trim().split("\n").map((l) => JSON.parse(l));
+              assert.equal(usageEvents[0]?.type, "header");
+              assert.equal(usageEvents[usageEvents.length - 1]?.type, "done");
+              const uByIdx = new Map(usageEvents.filter((e) => e.type === "file").map((e) => [e.idx, e]));
+              assert.equal(uByIdx.get(0)?.status, "ok");
+              assert.equal(uByIdx.get(0)?.tools?.[0], 0, "post-run tool at >= afterMs must be skipped");
+              assert.equal(uByIdx.get(0)?.postRunApiEvents?.length, 1);
+              assert.equal(uByIdx.get(1)?.status, "skip", "symlink transcript must be skipped");
+              assert.equal(uByIdx.get(2)?.status, "skip", "FIFO transcript must be skipped without blocking");
+
+              // aggregate-token-ledger parity: auth normalization, truncated skip, dropped count, >1 MiB multi-threaded parity
+              const ledgerFile = path.join(tmp, "token-usage-2026-12.jsonl");
+              const ledgerLines = [];
+              for (let i = 0; i < 4500; i += 1) {
+                ledgerLines.push(JSON.stringify({ schemaVersion: 1, id: `r-${i}`, executionId: `e-${i}`, timestamp: "2026-12-04T10:00:00.000Z", localDate: "2026-12-04", localMonth: "2026-12", sessionId: "s1", model: "qwen-max", authType: i % 2 === 0 ? "openai" : "anthropic", source: "main", inputTokens: 100, outputTokens: 20, cachedTokens: 0, thoughtsTokens: 10, totalTokens: 130, apiDurationMs: 5 }));
+              }
+              ledgerLines.push("12345");
+              ledgerLines.push("{\"schemaVersion\":1,\"id\":\"truncated");
+              fs.writeFileSync(ledgerFile, ledgerLines.join("\n") + "\n");
+              assert.ok(fs.statSync(ledgerFile).size > 1024 * 1024, "ledger fixture must exceed 1 MiB for parallel chunking");
+              const led1 = runHelper(rebuilt, ["aggregate-token-ledger", ledgerFile, "--since", "2026-12-01", "--threads", "1"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 32 * 1024 * 1024 });
+              const led4 = runHelper(rebuilt, ["aggregate-token-ledger", ledgerFile, "--since", "2026-12-01", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 32 * 1024 * 1024 });
+              const ledCommitted = runHelper(committed, ["aggregate-token-ledger", ledgerFile, "--since", "2026-12-01", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 32 * 1024 * 1024 });
+              assert.equal(led4, led1, "aggregate-token-ledger --threads 4 must match --threads 1 byte-for-byte");
+              assert.equal(led4, ledCommitted, "committed and rebuilt aggregate-token-ledger outputs differ");
+              const ledParsed = JSON.parse(led4);
+              assert.equal(ledParsed.status, "ok");
+              assert.equal(ledParsed.validCount, 4500);
+              assert.equal(ledParsed.dropped, 1);
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }
