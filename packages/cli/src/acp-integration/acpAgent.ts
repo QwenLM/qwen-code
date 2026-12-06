@@ -4671,6 +4671,7 @@ class QwenAgent implements Agent {
           },
           buildEnabledSkillNamesProvider(settings),
           undefined,
+          undefined,
           // Workspace-only allowlist exemption for the Qwen OAuth built-ins
           // (issue #12805), derived from the same LoadedSettings.
           isAllowedBaseUrlsWorkspaceOnly(settings),
