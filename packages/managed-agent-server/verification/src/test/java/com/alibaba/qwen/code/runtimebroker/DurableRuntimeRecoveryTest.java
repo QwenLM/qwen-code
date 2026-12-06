@@ -1569,6 +1569,7 @@ class DurableRuntimeRecoveryTest {
                     .getExecution("harness", "lost-session", "call")
                     .toCompletableFuture().join();
             assertEquals(ToolExecutionRecord.State.SETTLED, read.getState());
+            assertEquals("success", read.getResult().get("executionStatus"));
             // No replacement may be provisioned without writer-stop proof.
             Exception lost = assertThrows(Exception.class,
                     () -> service.acquire("harness", "lost-session", "bootstrap")

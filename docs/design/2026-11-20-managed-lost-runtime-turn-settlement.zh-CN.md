@@ -44,7 +44,7 @@ Runtime 在 Turn 在途时被带外终止（空闲回收、平台驱逐、非宿
 ## 5. 验证
 
 - `hosted-runtime-recovery.test.ts` 覆盖整批 `abandoned`、同批 `settled` 与 `abandoned`、同批含未知执行、状态读取失败，以及检查点没有待处理执行的情况。
-- `DurableRuntimeRecoveryTest.aLostGenerationsAbandonedExecutionStaysReadableWithoutAdoption`（H2）：仅 loss 的回收使 execution `ABANDONED`、binding `LOST`；无内存 Session 的替换 Broker 进程经 `getExecution` 读到 abandoned 记录，而其 acquire 仍失败 `runtime_broker_runtime_lost`、binding 保持 `LOST`。完整 39 例类通过。
+- `DurableRuntimeRecoveryTest.aLostGenerationsAbandonedExecutionStaysReadableWithoutAdoption`（H2）：仅 loss 的回收使 execution `ABANDONED`、binding `LOST`；无内存 Session 的替换 Broker 进程经 `getExecution` 读到 abandoned 记录，而其 acquire 仍失败 `runtime_broker_runtime_lost`、binding 保持 `LOST`。完整 40 例类通过。
 - `DurableRuntimeRecoveryTest.aLostGenerationsSettledExecutionStaysReadableWithoutAdoption`（H2）：同一形态的常见完成路径——记录在 broker 写入后、Harness fold 前 settled，进程随后死亡；仅 loss 的回收不动 `SETTLED` 记录，无内存 Session 的替换 Broker 仍读回 `SETTLED`，而其 acquire 仍失败 `runtime_broker_runtime_lost`。
 - `settled` 记录不会触发重新派发：被动加载从持久化账本读取、不 `reconcile`、不接触已丢失的 Worker；`settled` 与 `abandoned` 混合的批次走取消结算而非 continuation。
 - 仍欠 CI：Linux 真实进程 Hosted/fault 恢复 profile 与 MySQL profile（本改动属恢复相关）；完整 vitest 套件、Checkstyle 与 SpotBugs。本地证据为上述聚焦 TS 文件与聚焦 H2 类。
