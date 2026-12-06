@@ -181,28 +181,21 @@ function scheduleComposerFocus(trigger: HTMLElement | null): () => void {
     const target = findComposerFocusTarget(shell);
     if (target) {
       currentTarget = target;
-    }
-    if (!target) {
-      if (attemptsLeft > 0) {
-        attemptsLeft -= 1;
-        timer = window.setTimeout(attempt, 150);
-      } else {
-        stop();
+      try {
+        target.focus({ preventScroll: true });
+        const landed = getShadowAwareActiveElement(target);
+        if (landed === target || target.contains(landed)) {
+          settled = true;
+        }
+      } catch {
+        // focus() can throw in exotic hosts; keep retrying.
       }
-      return;
     }
-    try {
-      target.focus({ preventScroll: true });
-      const landed = getShadowAwareActiveElement(target);
-      if (landed === target || target.contains(landed)) {
-        settled = true;
-      }
-    } catch {
-      // focus() can throw in exotic hosts; keep retrying.
-    }
-    // Still watch once more: the closing trap can reclaim focus after a
-    // landing, and the user-takeover handlers are the only thing that
-    // stops the watch once the user moves.
+    // One retry policy for both paths (target missing, target landed or
+    // not): the pane can still be mounting its editor when the selection
+    // lands, and the closing trap can reclaim focus after a landing, so
+    // the user-takeover handlers are the only thing that stops the watch
+    // before the budget is spent.
     if (attemptsLeft > 0) {
       attemptsLeft -= 1;
       timer = window.setTimeout(attempt, 150);
@@ -413,10 +406,13 @@ export function WorkspaceSelector({
             value={selectedStandalone ? STANDALONE_OPTION_ID : selected?.id}
             onValueChange={(id) => {
               // Every accepted selection ends with the prompt composer in
-              // focus. triggerRef.current is read after dispatch returns:
-              // if the selection remounted the shell, the selector is
-              // unmounted with it and the unmount cleanup has stopped the
-              // watch, so no lookup can outlive the remount.
+              // focus. The selection's setState is batched, so at arm time
+              // the selector is still mounted and the shell still
+              // connected: the watch is armed BEFORE any remount commits,
+              // its first step focuses the composer the remount is about
+              // to detach, and the remount's own cleanup (the selector
+              // unmounting with its shell) is what stops it. Focus of the
+              // replacement composer belongs to the mount site.
               const focusComposerAfterSelect = (): void => {
                 // Programmatic focus on a coarse pointer claims the active
                 // element without opening the keyboard, and later taps may

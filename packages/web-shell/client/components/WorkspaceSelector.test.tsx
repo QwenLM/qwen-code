@@ -5,42 +5,65 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
-import { WorkspaceSelector } from './WorkspaceSelector';
+import {
+  WorkspaceSelector,
+  type WorkspaceSelectorOption,
+} from './WorkspaceSelector';
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
+
+const PRIMARY_WORKSPACE: WorkspaceSelectorOption = {
+  id: 'primary',
+  cwd: '/primary',
+  label: 'primary',
+  primary: true,
+  trusted: true,
+};
+const LOCKED_WORKSPACE: WorkspaceSelectorOption = {
+  id: 'locked',
+  cwd: '/locked',
+  label: 'locked',
+  primary: false,
+  trusted: false,
+};
+// The trusted pair the focus suite selects from, in one place: every
+// mount helper and inline mount below takes it instead of its own copy.
+const TRUSTED_WORKSPACES: WorkspaceSelectorOption[] = [
+  PRIMARY_WORKSPACE,
+  {
+    id: 'second',
+    cwd: '/second',
+    label: 'second',
+    primary: false,
+    trusted: true,
+  },
+];
 
 afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
 });
 
-function renderSelector(
+function mountSelector(
+  markup: string,
+  workspaces: WorkspaceSelectorOption[],
   overrides: Partial<React.ComponentProps<typeof WorkspaceSelector>> = {},
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
-  root = createRoot(container);
+  if (markup) container.innerHTML = markup;
+  // Without markup the selector owns the whole container; with markup it
+  // renders into the #fixture-slot the authored shell markup provides.
+  const slot = markup
+    ? container.querySelector<HTMLElement>('#fixture-slot')!
+    : container;
+  root = createRoot(slot);
   act(() => {
     root?.render(
       <I18nProvider language="en">
         <WorkspaceSelector
-          workspaces={[
-            {
-              id: 'primary',
-              cwd: '/primary',
-              label: 'primary',
-              primary: true,
-              trusted: true,
-            },
-            {
-              id: 'locked',
-              cwd: '/locked',
-              label: 'locked',
-              primary: false,
-              trusted: false,
-            },
-          ]}
+          workspaces={workspaces}
           scratchSupported
           existingFolderSupported
           onSelectWorkspace={vi.fn()}
@@ -52,6 +75,14 @@ function renderSelector(
     );
   });
   return container;
+}
+
+function renderSelector(
+  overrides: Partial<React.ComponentProps<typeof WorkspaceSelector>> = {},
+) {
+  // Keeps its own fixture: the untrusted/locked row is what those cases
+  // assert on.
+  return mountSelector('', [PRIMARY_WORKSPACE, LOCKED_WORKSPACE], overrides);
 }
 
 describe('WorkspaceSelector', () => {
@@ -466,46 +497,14 @@ describe('WorkspaceSelector composer focus', () => {
     markup: string,
     overrides: Partial<React.ComponentProps<typeof WorkspaceSelector>> = {},
   ) {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    container.innerHTML = markup;
-    const slot = container.querySelector<HTMLElement>('#fixture-slot')!;
-    root = createRoot(slot);
-    act(() => {
-      root?.render(
-        <I18nProvider language="en">
-          <WorkspaceSelector
-            workspaces={[
-              {
-                id: 'primary',
-                cwd: '/primary',
-                label: 'primary',
-                primary: true,
-                trusted: true,
-              },
-              {
-                id: 'second',
-                cwd: '/second',
-                label: 'second',
-                primary: false,
-                trusted: true,
-              },
-            ]}
-            scratchSupported
-            existingFolderSupported
-            onSelectWorkspace={vi.fn()}
-            onCreateScratch={vi.fn()}
-            onOpenExistingFolder={vi.fn()}
-            {...overrides}
-          />
-        </I18nProvider>,
-      );
-    });
-    return container;
+    return mountSelector(markup, TRUSTED_WORKSPACES, overrides);
   }
 
-  async function openAndSelect(element: HTMLElement, label: string) {
-    const trigger = element.querySelector('button')!;
+  // ParentNode, not HTMLElement: the shadow-root case opens the menu from
+  // a trigger inside a shadow root, and only the trigger lookup is scoped
+  // (the menu content is portaled to the document either way).
+  async function openAndSelect(scope: ParentNode, label: string) {
+    const trigger = scope.querySelector('button')!;
     await act(async () => {
       trigger.dispatchEvent(
         new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
@@ -589,22 +588,7 @@ describe('WorkspaceSelector composer focus', () => {
       root?.render(
         <I18nProvider language="en">
           <WorkspaceSelector
-            workspaces={[
-              {
-                id: 'primary',
-                cwd: '/primary',
-                label: 'primary',
-                primary: true,
-                trusted: true,
-              },
-              {
-                id: 'second',
-                cwd: '/second',
-                label: 'second',
-                primary: false,
-                trusted: true,
-              },
-            ]}
+            workspaces={TRUSTED_WORKSPACES}
             scratchSupported
             existingFolderSupported
             onSelectWorkspace={vi.fn()}
@@ -614,18 +598,9 @@ describe('WorkspaceSelector composer focus', () => {
         </I18nProvider>,
       );
     });
-    const trigger = shadow.querySelector('button')!;
-    await act(async () => {
-      trigger.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-    });
-    const option = [
-      ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
-    ].find((entry) => entry.textContent?.includes('second'))!;
-    await act(async () => {
-      option.click();
-    });
+    // The trigger lookup is scoped to the shadow root; the menu content
+    // is portaled to the document, so the shared helper covers both.
+    await openAndSelect(shadow, 'second');
     const composer = shadow.querySelector('[data-web-shell-composer-editor]')!;
     // document.activeElement retargets to the shadow host, so poll the
     // shadow root's own active element.
@@ -660,6 +635,23 @@ describe('WorkspaceSelector composer focus', () => {
     expect(document.activeElement).toBe(content);
   });
 
+  it('recovers when the composer editor mounts after the selection', async () => {
+    // The pane can still be mounting its editor when the selection lands;
+    // the missing-target retry must keep the watch alive until the editor
+    // appears. Stopping on the first miss would drop the focus with no
+    // way back, and this case is the only one that ever takes that path.
+    const element = renderInShell(
+      '<div data-web-shell-composer id="shell"><div id="fixture-slot"></div></div>',
+    );
+    const shell = element.querySelector('#shell')!;
+    await openAndSelect(element, 'second');
+    const editor = document.createElement('textarea');
+    editor.setAttribute('data-web-shell-composer-editor', '');
+    shell.prepend(editor);
+    await waitForFocus(editor);
+    expect(document.activeElement).toBe(editor);
+  });
+
   it('stops the watch when a keyed parent remounts the shell after the selection', async () => {
     // The shape React actually produces on a session switch: the keyed
     // parent remounts the whole shell, the selector unmounts with it, and
@@ -677,22 +669,7 @@ describe('WorkspaceSelector composer focus', () => {
           ></textarea>
           <I18nProvider language="en">
             <WorkspaceSelector
-              workspaces={[
-                {
-                  id: 'primary',
-                  cwd: '/primary',
-                  label: 'primary',
-                  primary: true,
-                  trusted: true,
-                },
-                {
-                  id: 'second',
-                  cwd: '/second',
-                  label: 'second',
-                  primary: false,
-                  trusted: true,
-                },
-              ]}
+              workspaces={TRUSTED_WORKSPACES}
               scratchSupported
               existingFolderSupported
               onSelectWorkspace={() => {
