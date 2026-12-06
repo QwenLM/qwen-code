@@ -10,7 +10,7 @@
  * All runtime assets (cli.js, vendor/, *.sb) are already in dist/ from the bundle step
  */
 
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -47,9 +47,193 @@ const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
   ['ngrok-free', 'app'].join('.'),
 ];
 const NATIVE_LOCK_TIMEOUT_MS = 30_000;
-const NATIVE_LOCK_STALE_MS = 60_000;
 const NATIVE_LOCK_TMP_PRUNE_AGE_MS = 5 * 60_000;
 const NATIVE_LOCK_POLL_MS = 25;
+// Child helper holding an OS-kernel-released socket (relative Unix domain
+// socket inside `<rootDir>/.dist-native-locks` on POSIX, named pipe on Windows)
+// coupled to its parent's stdin pipe. Kernel FD teardown on exit or SIGKILL
+// guarantees dead holders become ENOENT/ECONNREFUSED immediately without PID,
+// /proc, ps, TZ, or age heuristics; live/SIGSTOPped holders stay bound.
+const NATIVE_LOCK_HELPER_SCRIPT = `
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+
+const [lockRoot, readyFile, timeoutStr] = process.argv.slice(1);
+const timeoutMs = Number(timeoutStr) || 30000;
+const deadline = Date.now() + timeoutMs;
+const isWin = process.platform === 'win32';
+const rand = crypto.randomBytes(6).toString('hex');
+const endpoint = isWin
+  ? '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' +
+    crypto.createHash('sha256').update(lockRoot).digest('hex').slice(0, 16) +
+    '-' + process.pid + '-' + rand
+  : '.s-' + process.pid + '-' + rand;
+
+const pad = (n) => String(n).padStart(15, '0');
+let mySeq = null;
+let exiting = false;
+
+const server = net.createServer((sock) => {
+  sock.end();
+  sock.destroy();
+});
+
+function cleanupAndExit(code) {
+  if (exiting) return;
+  exiting = true;
+  if (mySeq !== null) {
+    try {
+      const donePath = path.join(lockRoot, pad(mySeq) + '.done');
+      fs.closeSync(fs.openSync(donePath, 'a'));
+    } catch {}
+  }
+  const finish = () => {
+    if (!isWin) {
+      try { fs.rmSync(path.join(lockRoot, endpoint), { force: true }); } catch {}
+    }
+    process.exit(code);
+  };
+  try { server.close(finish); } catch { finish(); }
+  setTimeout(finish, 150).unref();
+}
+
+process.stdin.resume();
+process.stdin.on('end', () => cleanupAndExit(0));
+process.stdin.on('close', () => cleanupAndExit(0));
+process.on('uncaughtException', (err) => {
+  try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+  cleanupAndExit(1);
+});
+
+function writeReady(content) {
+  const tmp = readyFile + '.tmp';
+  fs.writeFileSync(tmp, content);
+  fs.renameSync(tmp, readyFile);
+}
+
+function listTickets() {
+  const locks = [];
+  const dones = new Set();
+  let maxSeq = 0;
+  for (const name of fs.readdirSync(lockRoot)) {
+    const m = /^(\\d+)\\.(lock|done)$/.exec(name);
+    if (!m) continue;
+    const seq = Number(m[1]);
+    if (seq > maxSeq) maxSeq = seq;
+    if (m[2] === 'lock') locks.push(seq);
+    else dones.add(seq);
+  }
+  locks.sort((a, b) => a - b);
+  return { maxSeq, active: locks.filter((s) => !dones.has(s)) };
+}
+
+function claimTicket() {
+  const tmpFile = path.join(lockRoot, '.tmp-' + process.pid + '-' + rand);
+  fs.writeFileSync(tmpFile, JSON.stringify({ endpoint }) + '\\n');
+  try {
+    while (true) {
+      const { maxSeq } = listTickets();
+      const candidate = maxSeq + 1;
+      try {
+        fs.linkSync(tmpFile, path.join(lockRoot, pad(candidate) + '.lock'));
+        return candidate;
+      } catch (err) {
+        if (err && err.code === 'EEXIST') continue;
+        throw err;
+      }
+    }
+  } finally {
+    try { fs.rmSync(tmpFile, { force: true }); } catch {}
+  }
+}
+
+function isValidEndpoint(targetEndpoint) {
+  if (typeof targetEndpoint !== 'string') return false;
+  return isWin
+    ? /^\\\\\\\\\\.\\\\pipe\\\\qwen-native-lock-[a-zA-Z0-9-]+$/.test(targetEndpoint)
+    : /^\\.s-[a-zA-Z0-9-]+$/.test(targetEndpoint);
+}
+
+function probeEndpointDead(targetEndpoint) {
+  return new Promise((resolve) => {
+    if (!isValidEndpoint(targetEndpoint)) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const done = (dead) => {
+      if (settled) return;
+      settled = true;
+      resolve(dead);
+    };
+    const sock = net.connect(targetEndpoint);
+    sock.setTimeout(500);
+    sock.once('connect', () => { sock.destroy(); done(false); });
+    sock.once('timeout', () => { sock.destroy(); done(false); });
+    sock.once('error', (err) => {
+      sock.destroy();
+      const code = err && err.code;
+      done(code === 'ECONNREFUSED' || code === 'ENOENT');
+    });
+  });
+}
+
+async function waitTurn() {
+  while (!exiting) {
+    const { active } = listTickets();
+    const head = active[0];
+    if (head === mySeq) {
+      writeReady('OK\\n' + mySeq + '\\n');
+      return;
+    }
+    if (head !== undefined && head < mySeq) {
+      let headEndpoint = null;
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(path.join(lockRoot, pad(head) + '.lock'), 'utf8'),
+        );
+        headEndpoint = parsed && parsed.endpoint;
+      } catch {}
+      if (await probeEndpointDead(headEndpoint)) {
+        try {
+          fs.closeSync(fs.openSync(path.join(lockRoot, pad(head) + '.done'), 'a'));
+        } catch {}
+        if (!isWin && isValidEndpoint(headEndpoint)) {
+          try { fs.rmSync(path.join(lockRoot, headEndpoint), { force: true }); } catch {}
+        }
+        continue;
+      }
+    }
+    if (Date.now() >= deadline) {
+      writeReady('ERR\\nTimed out waiting for native package staging lock in ' + lockRoot + '\\n');
+      cleanupAndExit(1);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+server.once('error', (err) => {
+  try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+  cleanupAndExit(1);
+});
+
+server.listen(endpoint, () => {
+  try {
+    mySeq = claimTicket();
+  } catch (err) {
+    try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+    cleanupAndExit(1);
+    return;
+  }
+  waitTurn().catch((err) => {
+    try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+    cleanupAndExit(1);
+  });
+});
+`;
 
 export function preparePackage({
   rootDir = defaultRootDir,
@@ -553,118 +737,8 @@ export function nativeStageLockRoot(rootDir) {
   return path.join(path.resolve(rootDir), '.dist-native-locks');
 }
 
-function readProcessIdentity(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return null;
-  }
-  if (process.platform === 'linux') {
-    try {
-      const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
-      const closeParen = raw.lastIndexOf(')');
-      if (closeParen === -1) return null;
-      const fields = raw
-        .slice(closeParen + 2)
-        .trim()
-        .split(/\s+/);
-      const state = fields[0];
-      if (state === 'Z' || state === 'X') {
-        return { alive: false, startTime: null };
-      }
-      return { alive: true, startTime: fields[19] || null };
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        return { alive: false, startTime: null };
-      }
-      return null;
-    }
-  }
-  if (process.platform !== 'win32') {
-    try {
-      const out = execFileSync(
-        'ps',
-        ['-o', 'stat=,lstart=', '-p', String(pid)],
-        {
-          encoding: 'utf-8',
-          env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-          stdio: ['ignore', 'pipe', 'ignore'],
-        },
-      ).trim();
-      const match = /^(\S+)\s+(.+)$/.exec(out);
-      if (!match) return null;
-      if (match[1].startsWith('Z')) {
-        return { alive: false, startTime: null };
-      }
-      return { alive: true, startTime: match[2].trim() };
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 function formatTicketSeq(seq) {
   return String(seq).padStart(15, '0');
-}
-
-function listTickets(lockRoot) {
-  const lockSeqs = [];
-  const doneSeqs = new Set();
-  let maxSeq = 0;
-  for (const name of fs.readdirSync(lockRoot)) {
-    const match = /^(\d+)\.(lock|done)$/.exec(name);
-    if (!match) continue;
-    const seq = Number(match[1]);
-    if (seq > maxSeq) maxSeq = seq;
-    if (match[2] === 'lock') {
-      lockSeqs.push(seq);
-    } else {
-      doneSeqs.add(seq);
-    }
-  }
-  lockSeqs.sort((a, b) => a - b);
-  return {
-    maxSeq,
-    activeSeqs: lockSeqs.filter((seq) => !doneSeqs.has(seq)),
-  };
-}
-
-function isTicketStale(lockPath) {
-  let ageMs = 0;
-  try {
-    ageMs = Date.now() - fs.statSync(lockPath).mtimeMs;
-  } catch {
-    return false;
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf-8'));
-    if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-      try {
-        process.kill(parsed.pid, 0);
-      } catch (error) {
-        if (error?.code === 'ESRCH') {
-          return true;
-        }
-      }
-      const identity = readProcessIdentity(parsed.pid);
-      if (identity && !identity.alive) {
-        return true;
-      }
-      if (
-        typeof parsed.startTime === 'string' &&
-        parsed.startTime.length > 0 &&
-        identity?.startTime
-      ) {
-        // When both ticket and live process expose startTime, identity is
-        // authoritative: evict immediately on PID reuse, and never evict the
-        // exact live holder even if stopped/slept beyond NATIVE_LOCK_STALE_MS.
-        return identity.startTime !== parsed.startTime;
-      }
-      return ageMs > NATIVE_LOCK_STALE_MS;
-    }
-  } catch {
-    // Fall through to age bound for unreadable/corrupt ticket files.
-  }
-  return ageMs > NATIVE_LOCK_STALE_MS;
 }
 
 function markTicketDone(lockRoot, seq) {
@@ -675,11 +749,11 @@ function markTicketDone(lockRoot, seq) {
 function pruneStaleTicketTemps(lockRoot) {
   // Never prune numbered .lock/.done files so ticket numbers stay strictly
   // monotonic and no delayed process can ever reuse a retired sequence number.
-  // Only clean orphaned .tmp-* staging files left by killed processes.
+  // Only clean orphaned .tmp-*/.ready-* files left by killed processes.
   try {
     const cutoff = Date.now() - NATIVE_LOCK_TMP_PRUNE_AGE_MS;
     for (const name of fs.readdirSync(lockRoot)) {
-      if (!name.startsWith('.tmp-')) continue;
+      if (!name.startsWith('.tmp-') && !name.startsWith('.ready-')) continue;
       const tmpPath = path.join(lockRoot, name);
       try {
         if (fs.statSync(tmpPath).mtimeMs < cutoff) {
@@ -694,83 +768,76 @@ function pruneStaleTicketTemps(lockRoot) {
   }
 }
 
-function claimMonotonicTicket(lockRoot, deadline) {
-  const tmpFile = path.join(
-    lockRoot,
-    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  );
-  const startTime = readProcessIdentity(process.pid)?.startTime ?? null;
-  fs.writeFileSync(
-    tmpFile,
-    JSON.stringify({
-      pid: process.pid,
-      ...(startTime ? { startTime } : {}),
-    }) + '\n',
-  );
-  try {
-    while (true) {
-      const { maxSeq } = listTickets(lockRoot);
-      const candidate = maxSeq + 1;
-      const lockPath = path.join(
-        lockRoot,
-        `${formatTicketSeq(candidate)}.lock`,
-      );
-      try {
-        // Atomic linkSync publishes the complete { pid } ticket at the exact
-        // instant the filename appears, with kernel-enforced EEXIST uniqueness.
-        fs.linkSync(tmpFile, lockPath);
-        return candidate;
-      } catch (error) {
-        if (error?.code !== 'EEXIST') {
-          throw error;
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(
-            `Timed out claiming native package staging ticket in ${lockRoot}`,
-          );
-        }
-      }
-    }
-  } finally {
-    fs.rmSync(tmpFile, { force: true });
-  }
-}
-
 function withNativeStageLock(rootDir, fn) {
   const lockRoot = nativeStageLockRoot(rootDir);
   fs.mkdirSync(lockRoot, { recursive: true });
-  const deadline = Date.now() + NATIVE_LOCK_TIMEOUT_MS;
-  const mySeq = claimMonotonicTicket(lockRoot, deadline);
+  const readyFile = path.join(
+    lockRoot,
+    `.ready-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  const helperEnv = { ...process.env };
+  delete helperEnv.NODE_OPTIONS;
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      NATIVE_LOCK_HELPER_SCRIPT,
+      lockRoot,
+      readyFile,
+      String(NATIVE_LOCK_TIMEOUT_MS),
+    ],
+    {
+      cwd: lockRoot,
+      env: helperEnv,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    },
+  );
+  let mySeq = null;
+  const hardDeadline = Date.now() + NATIVE_LOCK_TIMEOUT_MS + 5_000;
 
   try {
-    while (true) {
-      const { activeSeqs } = listTickets(lockRoot);
-      const headSeq = activeSeqs[0];
-      if (headSeq === mySeq) {
-        break;
-      }
-      if (headSeq !== undefined && headSeq < mySeq) {
-        const headLockPath = path.join(
-          lockRoot,
-          `${formatTicketSeq(headSeq)}.lock`,
-        );
-        // Marking a confirmed-dead ticket `<headSeq>.done` is monotone and
-        // generation-bound: it can never affect any newer live ticket (> headSeq).
-        if (isTicketStale(headLockPath)) {
-          markTicketDone(lockRoot, headSeq);
-          continue;
-        }
-      }
-      if (Date.now() >= deadline) {
+    while (!fs.existsSync(readyFile)) {
+      if (Date.now() >= hardDeadline) {
         throw new Error(
           `Timed out waiting for native package staging lock in ${lockRoot}`,
         );
       }
+      if (child.pid) {
+        try {
+          process.kill(child.pid, 0);
+        } catch (error) {
+          if (error?.code === 'ESRCH' && !fs.existsSync(readyFile)) {
+            throw new Error(
+              `Native package staging lock helper exited unexpectedly in ${lockRoot}`,
+            );
+          }
+        }
+      }
       sleepSync(NATIVE_LOCK_POLL_MS);
     }
+
+    const reply = fs.readFileSync(readyFile, 'utf-8');
+    if (reply.startsWith('ERR\n')) {
+      throw new Error(reply.slice(4).trim());
+    }
+    const match = /^OK\n(\d+)\n$/.exec(reply);
+    if (!match) {
+      throw new Error(`Unexpected native staging lock reply: ${reply.trim()}`);
+    }
+    mySeq = Number(match[1]);
     return fn();
   } finally {
-    markTicketDone(lockRoot, mySeq);
+    if (mySeq !== null) {
+      markTicketDone(lockRoot, mySeq);
+    }
+    try {
+      child.stdin?.end();
+      child.stdin?.unref();
+    } catch {
+      // Pipe already closed.
+    }
+    child.unref();
+    fs.rmSync(readyFile, { force: true });
     pruneStaleTicketTemps(lockRoot);
   }
 }

@@ -1238,12 +1238,8 @@ describe('package asset scripts', () => {
     preparePackage({ rootDir, requireNativeAudioCapture: false });
     const nativeOutDir = path.join(rootDir, 'dist-native');
 
-    // Obtain a guaranteed-dead PID from a short-lived exited child process.
-    const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
-    const deadPid = deadChild.pid;
-
     // 2. Simulate crash mid-swap: dist-native moved to .dist-native-backup,
-    //    leftover staging dir, and a dead-PID active ticket left behind.
+    //    leftover staging dir, and a dead-socket active ticket left behind.
     const lockRoot = nativeStageLockRoot(rootDir);
     fs.renameSync(nativeOutDir, path.join(rootDir, '.dist-native-backup'));
     mkdirSync(path.join(rootDir, '.dist-native-staging-crashed'), {
@@ -1252,7 +1248,7 @@ describe('package asset scripts', () => {
     mkdirSync(lockRoot, { recursive: true });
     writeFileSync(
       path.join(lockRoot, '000000000000099.lock'),
-      JSON.stringify({ pid: deadPid }) + '\n',
+      JSON.stringify({ endpoint: '.s-dead-crashed-holder' }) + '\n',
     );
 
     preparePackage({ rootDir, requireNativeAudioCapture: false });
@@ -1371,7 +1367,7 @@ describe('package asset scripts', () => {
     //    ever evicting a live contender's higher ticket.
     writeFileSync(
       path.join(lockRoot, '000000000000500.lock'),
-      JSON.stringify({ pid: deadPid }) + '\n',
+      JSON.stringify({ endpoint: '.s-dead-contended-500' }) + '\n',
     );
     const prepareUrl = new URL('../prepare-package.js', import.meta.url).href;
     const runChild = () =>
@@ -1417,30 +1413,19 @@ describe('package asset scripts', () => {
       ),
     ).toEqual([]);
 
-    // 6. Simulate PID reuse: both an aged (1-day-old) ticket pointing at a
-    //    live unrelated PID and a fresh ticket with a mismatched startTime must
-    //    be reclaimed immediately instead of hanging until timeout.
+    // 6. Simulate PID reuse: an aged dead-endpoint ticket (even with an active
+    //    PID unrelated to it) is reclaimed immediately because liveness comes
+    //    from the kernel-owned socket, not PID/proc/ps heuristics.
     const agedTicket = path.join(lockRoot, '000000000000600.lock');
-    writeFileSync(agedTicket, JSON.stringify({ pid: process.pid }) + '\n');
+    writeFileSync(
+      agedTicket,
+      JSON.stringify({ pid: process.pid, endpoint: '.s-dead-reused-pid' }) +
+        '\n',
+    );
     const oneDayAgo = new Date(Date.now() - 86_400_000);
     fs.utimesSync(agedTicket, oneDayAgo, oneDayAgo);
     preparePackage({ rootDir, requireNativeAudioCapture: false });
     expect(existsSync(path.join(lockRoot, '000000000000600.done'))).toBe(true);
-
-    if (process.platform !== 'win32') {
-      const reusedPidTicket = path.join(lockRoot, '000000000000700.lock');
-      writeFileSync(
-        reusedPidTicket,
-        JSON.stringify({
-          pid: process.pid,
-          startTime: 'previous-process-start-time',
-        }) + '\n',
-      );
-      preparePackage({ rootDir, requireNativeAudioCapture: false });
-      expect(existsSync(path.join(lockRoot, '000000000000700.done'))).toBe(
-        true,
-      );
-    }
 
     // 7. Processes with different TMPDIR values still share the workspace lock
     //    at <rootDir>/.dist-native-locks.
@@ -1483,9 +1468,9 @@ describe('package asset scripts', () => {
       ),
     ).toEqual([]);
 
-    // 8. A live holder paused past NATIVE_LOCK_STALE_MS (60 s) with matching
-    //    PID + startTime (even across different TZ values) must NOT be evicted
-    //    by a waiting contender.
+    // 8. A live holder paused past 60 s even with PATH='' (no `ps`) and
+    //    different TZ values must NOT be evicted because the kernel keeps its
+    //    lock socket open until the process actually exits.
     if (process.platform !== 'win32') {
       const aMidSwap = path.join(rootDir, '.a-mid-swap');
       const aRelease = path.join(rootDir, '.a-release');
@@ -1514,7 +1499,7 @@ describe('package asset scripts', () => {
         ],
         {
           stdio: ['ignore', 'pipe', 'pipe'],
-          env: { ...process.env, TZ: 'UTC' },
+          env: { ...process.env, PATH: '', TZ: 'UTC' },
         },
       );
       let aErr = '';
@@ -1558,7 +1543,7 @@ describe('package asset scripts', () => {
           ],
           {
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, TZ: 'Asia/Shanghai' },
+            env: { ...process.env, PATH: '', TZ: 'Asia/Shanghai' },
           },
         );
         childB.stderr.on('data', (chunk) => {
