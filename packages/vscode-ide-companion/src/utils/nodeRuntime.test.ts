@@ -192,6 +192,9 @@ describe('getCliNodeExecutable', () => {
     vi.stubEnv('PATH', '.');
     stubFileSystem({
       [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      // Map the relative candidate so realpathSync does not skip it: without
+      // the filter the resolver would probe `node` and return this path.
+      node: '/ws/bin/node',
       '/usr/local/bin/node': '/usr/local/bin/node',
     });
     execFileSyncMock.mockImplementation((executable: string) =>
