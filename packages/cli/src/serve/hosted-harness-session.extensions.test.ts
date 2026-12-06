@@ -2075,6 +2075,17 @@ describe('Hosted Harness tool approvals', () => {
         'Inspect freely.',
       ].join('\n'),
     );
+    await writeFile(
+      path.join(pkgRoot, 'agents', 'deep-review.md'),
+      [
+        '---',
+        'name: deep-review',
+        'description: Review a workspace over several rounds.',
+        'maxTurns: 3',
+        '---',
+        'Inspect the requested files and summarize them.',
+      ].join('\n'),
+    );
     const archive = path.join(state.root, 'bounded-pkg.tar.gz');
     await createTar({ cwd: pkgRoot, file: archive, gzip: true }, [
       'qwen-extension.json',
@@ -2445,14 +2456,16 @@ describe('Hosted Harness tool approvals', () => {
     });
     expect(corruptRefused.status).toBe(503);
 
-    // 4. Reload + skill-park recovery preserves maxRounds: 2 from the same
-    // pinned package revision and sets initialRound from consumed model rounds.
+    // 4. Reload + skill-park recovery keeps the pinned maxRounds and resumes
+    // at the live round across two recoveries. Round 0 is a Stop-hook
+    // continuation, which commits no record, so the resumed round must come
+    // from the parked batch rather than from counting records.
     const recoveredChildId = '99999999-9999-4999-8999-999999999999';
     const recoveredPromptId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     activeRuntime.add(recoveredChildId);
     const recoveredBinding = await publishChildBinding(
       recoveredChildId,
-      'review-ext:bounded-review',
+      'review-ext:deep-review',
     );
     const recoveredCreated = await headers(supertest(server).post('/session'))
       .send({
@@ -2471,8 +2484,39 @@ describe('Hosted Harness tool approvals', () => {
         },
       })
       .expect(200);
-    // Run a client-initiated skill (must not count as a model round) followed
-    // by 1 model-initiated skill round, then park the Turn unsettled.
+    const parkSkillRound = async (
+      toolTurn: NonNullable<Parameters<typeof state.model>[0]['toolTurn']>,
+      round: number,
+      signal: AbortSignal,
+    ): Promise<never> => {
+      toolTurn.setModelRound(round);
+      await toolTurn.execute(
+        [
+          {
+            name: 'skill',
+            args: { skill: 'review-ext:check' },
+            callId: `call-round-${round}`,
+            prompt_id: recoveredPromptId,
+            isClientInitiated: false,
+          },
+        ],
+        [
+          {
+            functionCall: {
+              id: `call-round-${round}`,
+              name: 'skill',
+              args: { skill: 'review-ext:check' },
+            },
+          },
+        ],
+        'test-model',
+        signal,
+      );
+      throw new HostedToolRecoveryRequiredError(
+        new Error(`parked after round ${round}`),
+      );
+    };
+    // A client-initiated skill does not count as a model round.
     state.model.mockImplementationOnce(async ({ signal, toolTurn }) => {
       await toolTurn!.execute(
         [
@@ -2496,31 +2540,7 @@ describe('Hosted Harness tool approvals', () => {
         'test-model',
         signal,
       );
-      await toolTurn!.execute(
-        [
-          {
-            name: 'skill',
-            args: { skill: 'review-ext:check' },
-            callId: 'call-round-0',
-            prompt_id: recoveredPromptId,
-            isClientInitiated: false,
-          },
-        ],
-        [
-          {
-            functionCall: {
-              id: 'call-round-0',
-              name: 'skill',
-              args: { skill: 'review-ext:check' },
-            },
-          },
-        ],
-        'test-model',
-        signal,
-      );
-      throw new HostedToolRecoveryRequiredError(
-        new Error('parked after round'),
-      );
+      return parkSkillRound(toolTurn!, 1, signal);
     });
     await headers(supertest(server).post(`/session/${recoveredChildId}/prompt`))
       .set('X-Qwen-Client-Id', recoveredCreated.body.clientId)
@@ -2541,53 +2561,81 @@ describe('Hosted Harness tool approvals', () => {
       supertest(server).delete(`/session/${recoveredChildId}`),
     ).expect(204);
 
-    let recoveredCall:
-      | {
-          maxRounds?: number;
-          initialRound?: number;
-          resumeCount: number;
-        }
-      | undefined;
+    const recoveredCalls: Array<{
+      maxRounds?: number;
+      initialRound?: number;
+      resumeCount: number;
+    }> = [];
+    const reloadRecovered = async (recoveryBlocked: boolean) => {
+      const reloaded = await headers(
+        supertest(server).post(`/session/${recoveredChildId}/load`),
+      )
+        .send({
+          managedSessionStore: store(),
+          toolProfile: 'hosted-workspace-shell/1',
+          publicChildAgentsVersion: 1,
+          publicChildModelRoute: childModelRoute,
+          publicChildExtensionAgent: recoveredBinding,
+          driveRuntimeRecovery: true,
+        })
+        .expect(200);
+      const clientId = reloaded.body.clientId as string;
+      expect(clientId).toBeTruthy();
+      await waitFor(async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${recoveredChildId}/status`),
+        )
+          .set('X-Qwen-Client-Id', clientId)
+          .expect(200);
+        expect(status.body).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked,
+        });
+      });
+      return clientId;
+    };
+    // The first recovery spends one more model round and parks again.
     state.model.mockImplementationOnce(
-      async ({ maxRounds, initialRound, resumeFromToolResults }) => {
-        recoveredCall = {
+      async ({
+        signal,
+        toolTurn,
+        maxRounds,
+        initialRound,
+        resumeFromToolResults,
+      }) => {
+        recoveredCalls.push({
           maxRounds,
           initialRound,
           resumeCount: resumeFromToolResults?.length ?? 0,
-        };
+        });
+        return parkSkillRound(toolTurn!, initialRound!, signal);
+      },
+    );
+    await reloadRecovered(true);
+    await headers(
+      supertest(server).delete(`/session/${recoveredChildId}`),
+    ).expect(204);
+    state.model.mockImplementationOnce(
+      async ({ maxRounds, initialRound, resumeFromToolResults }) => {
+        recoveredCalls.push({
+          maxRounds,
+          initialRound,
+          resumeCount: resumeFromToolResults?.length ?? 0,
+        });
         throw new HostedModelRoundLimitError();
       },
     );
-    const reloaded = await headers(
-      supertest(server).post(`/session/${recoveredChildId}/load`),
-    )
-      .send({
-        managedSessionStore: store(),
-        toolProfile: 'hosted-workspace-shell/1',
-        publicChildAgentsVersion: 1,
-        publicChildModelRoute: childModelRoute,
-        publicChildExtensionAgent: recoveredBinding,
-        driveRuntimeRecovery: true,
-      })
-      .expect(200);
-    expect(reloaded.body.clientId).toBeTruthy();
-    await waitFor(async () => {
-      const status = await headers(
-        supertest(server).get(`/session/${recoveredChildId}/status`),
-      )
-        .set('X-Qwen-Client-Id', reloaded.body.clientId)
-        .expect(200);
-      expect(status.body).toMatchObject({
-        hasActivePrompt: false,
-        recoveryBlocked: false,
-      });
-    });
-    expect(recoveredCall).toMatchObject({ maxRounds: 2, initialRound: 1 });
-    expect(recoveredCall?.resumeCount).toBeGreaterThan(0);
+    const reloadedClientId = await reloadRecovered(false);
+    expect(recoveredCalls).toMatchObject([
+      { maxRounds: 3, initialRound: 2 },
+      { maxRounds: 3, initialRound: 3 },
+    ]);
+    for (const call of recoveredCalls)
+      expect(call.resumeCount).toBeGreaterThan(0);
     const recoveredTranscript = await headers(
       supertest(server).get(`/session/${recoveredChildId}/transcript`),
     )
-      .set('X-Qwen-Client-Id', reloaded.body.clientId)
+      .set('X-Qwen-Client-Id', reloadedClientId)
       .expect(200);
     expect(recoveredTranscript.body.events).toEqual(
       expect.arrayContaining([

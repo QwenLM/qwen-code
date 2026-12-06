@@ -2974,6 +2974,69 @@ describe('Hosted Harness model boundary', () => {
     expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 
+  it('counts a Stop-hook continuation round in the round of the next tool batch', async () => {
+    const model = config([]);
+    const hooks = hostedHooks([HookEventName.Stop]);
+    let attempts = 0;
+    model.sendMessageStream.mockImplementation(async function* () {
+      if (++attempts === 2) {
+        model.getHistory.mockReturnValue([
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file', args: {} } }],
+          },
+        ]);
+        yield {
+          type: LlmEventType.ToolCallRequest,
+          value: {
+            callId: 'call-1',
+            name: 'read_file',
+            args: {},
+            isClientInitiated: false,
+            prompt_id: input.promptId,
+          },
+        };
+      } else {
+        model.getHistory.mockReturnValue([
+          { role: 'model', parts: [{ text: 'answer' }] },
+        ]);
+        yield { type: LlmEventType.Content, value: 'answer' };
+      }
+      yield { type: LlmEventType.Finished };
+    });
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.Stop && attempts === 1
+        ? { decision: 'block', reason: 'Continue' }
+        : undefined,
+    );
+    const setModelRound = vi.fn();
+    const execute = vi.fn(async () => {
+      expect(setModelRound).toHaveBeenLastCalledWith(1);
+      return [
+        {
+          functionResponse: {
+            id: 'call-1',
+            name: 'read_file',
+            response: { output: 'content' },
+          },
+        },
+      ];
+    });
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      toolTurn: {
+        execute,
+        setModelRound,
+        consumeResults: vi.fn(async () => undefined),
+        declarations: vi.fn(async () => []),
+        setPromptHookRunner: vi.fn(),
+      },
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(model.sendMessageStream).toHaveBeenCalledTimes(3);
+  });
+
   it('streams text when the Hook catalog has no output policy', async () => {
     config([
       { type: LlmEventType.Content, value: 'answer' },

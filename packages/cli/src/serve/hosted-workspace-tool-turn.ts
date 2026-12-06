@@ -2306,7 +2306,7 @@ export class HostedWorkspaceToolTurn {
       model: string,
       identity?: Pick<
         ChatRecord,
-        'uuid' | 'timestamp' | 'clientInitiatedSkills'
+        'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
       >,
       diagnostics?: readonly ManagedInvocationObservation[],
     ) => Promise<string>,
@@ -4312,7 +4312,20 @@ export class HostedWorkspaceToolTurn {
             return [fact];
           })
         : undefined;
-    return this.commitRecord(type, parts, model, identity, facts);
+    return this.commitRecord(
+      type,
+      parts,
+      model,
+      identity ??
+        (type === 'assistant'
+          ? {
+              uuid: randomUUID(),
+              timestamp: new Date().toISOString(),
+              hostedModelRound: this.logicalRound,
+            }
+          : undefined),
+      facts,
+    );
   }
 
   private async refuseBatch(

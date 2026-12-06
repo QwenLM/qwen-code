@@ -274,4 +274,30 @@ describe('Hosted snapshot turn identities', () => {
     expect(consumedHostedModelRounds(records, 'p1')).toBe(2);
     expect(consumedHostedModelRounds(records, 'missing')).toBe(0);
   });
+
+  it('resumes after the round stamped on the last batch, not the record count', () => {
+    const base = {
+      parentUuid: null,
+      sessionId: 'session',
+      timestamp: '2026-12-06T00:00:00.000Z',
+      cwd: '/workspace',
+      version: 'hosted-harness/1',
+      daemonPromptId: 'p1',
+    };
+    // Rounds 0 and 2 were Stop-hook continuations that committed nothing.
+    const records: ChatRecord[] = [
+      { ...base, uuid: 'p1-u', type: 'user' },
+      {
+        ...base,
+        uuid: 'p1-skill',
+        type: 'assistant',
+        clientInitiatedSkills: true,
+      },
+      { ...base, uuid: 'p1-a1', type: 'assistant', hostedModelRound: 1 },
+      { ...base, uuid: 'p1-tr1', type: 'tool_result' },
+      { ...base, uuid: 'p1-a3', type: 'assistant', hostedModelRound: 3 },
+      { ...base, uuid: 'p1-tr3', type: 'tool_result' },
+    ];
+    expect(consumedHostedModelRounds(records, 'p1')).toBe(4);
+  });
 });

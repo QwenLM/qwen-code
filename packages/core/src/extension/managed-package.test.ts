@@ -345,6 +345,17 @@ describe('Managed raw package compiler', () => {
         'Inspect and summarize.',
       ].join('\n'),
     );
+    await file(
+      'agents/null-bounded.md',
+      [
+        '---',
+        'name: null-bounded',
+        'description: Review with a bare maxTurns key.',
+        'maxTurns:',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
     const compiled = await compileManagedExtensionPackage(root, { target });
     const byName = new Map(
       compiled.contributions.agents.map((agent) => [agent.name, agent]),
@@ -352,6 +363,7 @@ describe('Managed raw package compiler', () => {
     expect(byName.get('fixture:bounded-review')?.maxTurns).toBe(2);
     expect(byName.get('fixture:string-bounded')?.maxTurns).toBe(64);
     expect(byName.get('fixture:unbounded')).not.toHaveProperty('maxTurns');
+    expect(byName.get('fixture:null-bounded')).not.toHaveProperty('maxTurns');
   });
 
   it.each(['0', '-1', '1.5', 'abc', '"   "', 'true', '9007199254740992'])(
