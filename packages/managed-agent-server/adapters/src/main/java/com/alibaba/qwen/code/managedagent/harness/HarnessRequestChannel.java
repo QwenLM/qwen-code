@@ -39,6 +39,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -54,6 +56,7 @@ final class HarnessRequestChannel extends HttpClient {
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern SESSION_PATH = Pattern.compile("^/session/([^/]+)(?:/.*)?$");
     private static final String CAPABILITIES = "/capabilities";
+    private static final BooleanSupplier UNLEASED = () -> false;
     // The headers the Harness routes read; the holder supplies its own credential.
     private static final Set<String> HEADERS = Set.of("accept", "accept-encoding", "content-type",
             "x-qwen-harness-protocol-version", "x-qwen-harness-boot-id", "x-qwen-client-id");
@@ -71,6 +74,8 @@ final class HarnessRequestChannel extends HttpClient {
         return thread;
     });
     private final ThreadLocal<String> session = new ThreadLocal<>();
+    private final ThreadLocal<Long> deadline = new ThreadLocal<>();
+    private final ThreadLocal<BooleanSupplier> lease = ThreadLocal.withInitial(() -> UNLEASED);
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
             HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
@@ -98,19 +103,40 @@ final class HarnessRequestChannel extends HttpClient {
         }
     }
 
+    <T> T beforeDeadline(long deadlineNanos, Supplier<T> action) {
+        deadline.set(deadlineNanos);
+        try {
+            return action.get();
+        } finally {
+            deadline.remove();
+        }
+    }
+
+    /** Runs an action whose exchanges keep waiting for the holder's poll for as long as {@code leased} holds. */
+    <T> T whileLeased(BooleanSupplier leased, Supplier<T> action) {
+        lease.set(leased);
+        try {
+            return action.get();
+        } finally {
+            lease.remove();
+        }
+    }
+
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
             throws IOException, InterruptedException {
-        return exchange(request, handler, session.get());
+        return exchange(request, handler, session.get(), deadline.get(), lease.get());
     }
 
     @Override
     public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
             HttpResponse.BodyHandler<T> handler) {
         String context = session.get();
+        Long deadlineNanos = deadline.get();
+        BooleanSupplier leased = lease.get();
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return exchange(request, handler, context);
+                return exchange(request, handler, context, deadlineNanos, leased);
             } catch (IOException | InterruptedException failure) {
                 throw new CompletionException(failure);
             }
@@ -128,8 +154,8 @@ final class HarnessRequestChannel extends HttpClient {
         waiters.shutdownNow();
     }
 
-    private <T> HttpResponse<T> exchange(HttpRequest request, HttpResponse.BodyHandler<T> handler, String context)
-            throws IOException, InterruptedException {
+    private <T> HttpResponse<T> exchange(HttpRequest request, HttpResponse.BodyHandler<T> handler, String context,
+            Long deadlineNanos, BooleanSupplier leased) throws IOException, InterruptedException {
         if (request.headers().allValues("Accept").stream().anyMatch(value -> value.contains("text/event-stream"))) {
             throw new IOException("The holder channel carries no streaming exchange");
         }
@@ -159,10 +185,17 @@ final class HarnessRequestChannel extends HttpClient {
         var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
                 headers, HolderRequestCredentials.strip(request.uri().getRawPath(), body(request)));
         Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
+        if (deadlineNanos != null) {
+            long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remaining <= 0) {
+                throw new HttpTimeoutException("The Turn's dispatch deadline has passed");
+            }
+            timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
+        }
         String requestId = UUID.randomUUID().toString();
         requests.enqueue(placement, requestId, exchange, timeout.toMillis());
         queued.run();
-        Wait wait = await(placement.tenantId(), requestId, timeout, negotiation);
+        Wait wait = await(placement.tenantId(), requestId, timeout, negotiation, deadlineNanos, leased);
         if (wait.document() != null) {
             return response(request, new HarnessRequestStore.Reply(200,
                     Map.of("content-type", "application/json"), wait.document()), handler);
@@ -183,10 +216,17 @@ final class HarnessRequestChannel extends HttpClient {
 
     private static final Outcome GONE = new Outcome(HarnessRequestStore.State.EXPIRED, true, null);
 
-    /** Waits for the answer; on timeout the item is closed, so no later poll delivers it. */
-    private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
+    /**
+     * Waits for the answer, never giving up before the item's stored deadline: its queued bound, which a leased
+     * caller renews, and from its delivery the holder's time to answer. A hand-off still stops at its dispatch
+     * deadline. On timeout the item is closed, so no later poll delivers it.
+     */
+    private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation,
+            Long dispatchDeadline, BooleanSupplier leased) throws InterruptedException {
+        long timeoutNanos = timeout.toNanos();
+        long deadline = System.nanoTime() + timeoutNanos;
+        boolean delivered = false;
+        boolean refused = false;
         try (var signal = waits.item(tenant, requestId)) {
             while (true) {
                 Outcome outcome = requests.find(tenant, requestId);
@@ -205,12 +245,36 @@ final class HarnessRequestChannel extends HttpClient {
                     requests.close(tenant, requestId);
                     return new Wait(null, false, document);
                 }
-                long remaining = deadline - System.nanoTime();
+                long now = System.nanoTime();
+                if (outcome.delivered() != delivered) {
+                    // A delivery restarted the stored deadline before this read; a return to the queue kept it.
+                    delivered = outcome.delivered();
+                    deadline = now + timeoutNanos;
+                    refused = false;
+                }
+                boolean renewing = !delivered && leased.getAsBoolean();
+                if (renewing && deadline - now < timeoutNanos / 2) {
+                    if (requests.extendQueued(tenant, requestId)) {
+                        deadline = System.nanoTime() + timeoutNanos;
+                        refused = false;
+                        continue;
+                    }
+                    if (!refused) {
+                        // A poll took the item and may have returned it since, or it lapsed; the next read tells.
+                        refused = true;
+                        continue;
+                    }
+                    // Refused again while it is still pending: it lapsed.
+                    deadline = now;
+                }
+                long end = dispatchDeadline == null ? deadline : Math.min(deadline, dispatchDeadline);
+                long remaining = end - System.nanoTime();
                 if (remaining <= 0) {
                     Outcome closed = requests.close(tenant, requestId);
                     return new Wait(closed == null ? GONE : closed, true, null);
                 }
-                signal.await(negotiation ? Math.min(remaining, NEGOTIATION_RECHECK_NANOS) : remaining);
+                long wait = renewing ? Math.min(remaining, deadline - timeoutNanos / 2 - now) : remaining;
+                signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
             }
         } catch (InterruptedException interrupted) {
             requests.close(tenant, requestId);
@@ -226,14 +290,13 @@ final class HarnessRequestChannel extends HttpClient {
         HttpResponse.BodySubscriber<T> subscriber = handler.apply(info);
         byte[] body = reply.body() == null ? new byte[0] : reply.body();
         subscriber.onSubscribe(new Flow.Subscription() {
-            private boolean done;
+            private final AtomicBoolean done = new AtomicBoolean();
 
             @Override
-            public synchronized void request(long n) {
-                if (done || n <= 0) {
+            public void request(long n) {
+                if (n <= 0 || !done.compareAndSet(false, true)) {
                     return;
                 }
-                done = true;
                 if (body.length > 0) {
                     subscriber.onNext(List.of(ByteBuffer.wrap(body)));
                 }
@@ -241,8 +304,8 @@ final class HarnessRequestChannel extends HttpClient {
             }
 
             @Override
-            public synchronized void cancel() {
-                done = true;
+            public void cancel() {
+                done.set(true);
             }
         });
         try {

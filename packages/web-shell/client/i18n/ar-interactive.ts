@@ -1185,6 +1185,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'chat.approvalNotAccepted': 'لم يتم قبول الموافقة',
   'chat.acknowledgeUnknown': 'لقد تحققت من الجلسة',
   'chat.stopNotConfirmed': 'لم يتم تأكيد طلب الإيقاف',
+  'chat.followupSuggestions': 'قد ترغب أيضًا في السؤال',
   'askUser.shortcuts.previous': '→ السابق',
   'askUser.shortcuts.optionsSingle': '↑↓ للاختيار · Enter للإرسال',
   'askUser.shortcuts.optionsNext': '↑↓ للاختيار · Enter للتالي',
@@ -1765,8 +1766,19 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.group.nameRequired': 'أدخل اسمًا للمجموعة الجديدة.',
   'scheduledTasks.routing.loading': 'جارٍ تحميل النماذج والمجموعات…',
   'scheduledTasks.delivery.channel': 'قناة التسليم',
+  'scheduledTasks.delivery.addChannel': 'إضافة قناة للتسليم',
+  'scheduledTasks.delivery.chooseChannel': 'اختر قناة',
+  'scheduledTasks.delivery.removeChannel': (v) =>
+    `إزالة ${v?.['channel'] ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'أرسل الرد النهائي للتشغيل المجدول الناجح إلى كل وجهة محددة.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `الحد الأقصى لعدد القنوات هو ${v?.['count'] ?? 0}.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'تُرسل الرسائل إلى المجموعة المهيّأة لهذه القناة.',
+  'scheduledTasks.delivery.configuredEndpointHint':
+    'تُرسل الرسائل إلى نقطة النهاية المهيّأة لهذه القناة.',
+  'scheduledTasks.delivery.endpoint': 'نقطة النهاية',
   'scheduledTasks.delivery.configuredHint':
     'تُرسل الرسائل إلى الوجهة المهيّأة لهذه القناة.',
   'scheduledTasks.delivery.useConfiguredDestination': 'استخدام الوجهة المهيّأة',
@@ -2392,6 +2404,26 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
+  'sidebar.sessionPrConflict': 'تعارض دمج',
+  'sidebar.sessionPrCiFailed': 'فشل CI',
+  'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
+  'sidebar.sessionPrApproved': 'موافق عليه',
+  'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
+  'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
+  'sidebar.sessionPrNewComment': 'تعليق جديد',
+  'sidebar.sessionPrNewCommentAt': (v) => `تعليق جديد · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrNewCommentBy': (v) =>
+    `تعليق جديد من @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `تعليق جديد من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrCommentsUnavailable': 'التعليقات غير متاحة',
+  'sidebar.sessionPrCommentsSyncedAt': (v) =>
+    `مزامنة التعليقات ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrRemoteUpdate': 'تم تحديث الإيداعات البعيدة',
+  'sidebar.sessionPrRemoteUpdateSha': (v) =>
+    `الإيداع البعيد ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrUpdatedAt': (v) => `متزامن ${v?.['time'] ?? ''}`,
   'sidebar.sessionIssue': (v) => `المشكلة #${v?.['number'] ?? ''}`,
   'sidebar.sessionIssueStateCompleted': 'مكتملة',
   'sidebar.sessionIssueStateNotPlanned': 'غير مخطط لها',
@@ -2405,6 +2437,20 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.exitSelection': 'إنهاء التحديد',
   'sidebar.selectedSessions': (v) =>
     `تم تحديد ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستان', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)}`,
+  'sidebar.selectAll': 'تحديد الكل',
+  'sidebar.deselectAll': 'إلغاء تحديد الكل',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `إلغاء تحديد كل الجلسات المرئية في ${v?.['name'] ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    `حذف ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)}؟`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    `سيتم حذف ${arPlural(v?.['count'], '0 جلسات', 'الجلسة المحددة', 'الجلستين المحددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} وسجل المحادثة نهائياً. لا يمكن التراجع عن هذا الإجراء.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'يشمل المحادثة الحالية، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',
   'sidebar.sessionGroup': 'المجموعة',
   'sidebar.groupFilter': 'مجموعة الجلسات',
@@ -2650,7 +2696,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'skilldesc.extensionCreator': 'إنشاء امتدادات Qwen Code واختبارها وتخصيصها',
   'skilldesc.goalDraft': 'تحويل نية غير محددة إلى هدف /goal قابل للتحقق',
   'skilldesc.loop': 'تشغيل موجه وفق جدول أو استيقاظ ذاتي الوتيرة',
-  'skilldesc.newApp': 'سير عمل لبناء تطبيق جديد من الصفر',
   'skilldesc.qcHelper': 'الإجابة عن أسئلة حول استخدام Qwen Code',
   'skilldesc.review':
     'مراجعة الشيفرة المعدّلة بحثًا عن الأخطاء والأمان والجودة',
@@ -4570,8 +4615,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localControl.openSettings': 'فتح الإعدادات',
   'welcome.changeModel': '(/model للتغيير)',
   'welcome.defaultModel': 'نموذج غير معروف',
+  'welcome.exitShellForSuggestion':
+    'اخرج من وضع سطر الأوامر لاستخدام مهمة مقترحة.',
   'welcome.modeHint': 'Shift+Tab أو /approval-mode',
   'welcome.prompt': 'ما الذي تود فعله؟',
+  'welcome.taskSuggestions': 'اقتراحات المهام',
   'welcome.titlePrefix': 'مرحبًا بك في',
   'welcome.tipLabel': 'نصائح:',
 
@@ -4611,6 +4659,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'activity.more': 'إظهار المزيد',
   'activity.previewFailed': 'المعاينة غير متاحة',
   'activity.previewRetry': 'إعادة محاولة المعاينة',
+  'activity.previewTooLarge': 'المعاينة غير متاحة: سجل المحادثة كبير جدًا',
   'activity.today': 'اليوم',
   'activity.yesterday': 'أمس',
 

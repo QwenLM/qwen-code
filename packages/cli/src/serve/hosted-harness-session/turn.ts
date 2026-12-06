@@ -76,6 +76,7 @@ import {
   waitForHostedQuestion,
 } from '../hosted-question-wait.js';
 import { HostedRecoveryQuiescingError } from '../hosted-runtime-recovery.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   endHostedAction,
@@ -133,7 +134,12 @@ import {
   object,
   record,
 } from './session-http.js';
-import type { HostedSession, HostedSuspensionStats } from './session-state.js';
+import {
+  awaitHostedSettling,
+  rememberHostedAdmission,
+  type HostedSession,
+  type HostedSuspensionStats,
+} from './session-state.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -834,6 +840,7 @@ export async function executeHostedTurn(
                   clientFiles: session.clientFiles,
                   hooks: session.hooks,
                   skills: session.skills,
+                  skillGrants: await refreshHostedSkillGrants(session),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -1230,6 +1237,7 @@ export function registerHostedPromptRoute({
     req: Request,
     res: Response,
     reconciled = false,
+    cleanupWaited = false,
   ): Promise<void> => {
     const session = identity(req, sessions);
     if (!session) return error(res, 404, 'hosted_session_not_found');
@@ -1435,6 +1443,14 @@ export function registerHostedPromptRoute({
       acceptedInputSequence(session, promptId) === undefined
     )
       return error(res, 409, 'hosted_harness_quiescing');
+    // A control plane that learned the Turn ended from its pushed terminal
+    // event sends the next prompt without a status read, so the prompt
+    // waits out the Turn's cleanup the way that read would have.
+    const cleanup = cleanupWaited ? undefined : session.active?.settling;
+    if (cleanup) {
+      await awaitHostedSettling(cleanup);
+      return admitPrompt(req, res, reconciled, true);
+    }
     if (session.active) return error(res, 409, 'hosted_turn_active');
     // A Hook recovery fence is not terminal: reconcile the pending records
     // once — a non-cancelling poll, so no fenced occurrence re-dispatches —
@@ -1777,7 +1793,7 @@ export function registerHostedPromptRoute({
         );
         admitted = true;
         const lastEventId = authority.committedSequence;
-        session.admissions.set(promptId, { digest, lastEventId });
+        rememberHostedAdmission(session, promptId, { digest, lastEventId });
         res.status(202).json({ promptId, lastEventId, eventEpoch: epoch });
         pushEvents(lastEventId);
         turnResult = await executeHostedTurn(

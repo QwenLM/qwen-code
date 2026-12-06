@@ -24,7 +24,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     `Use "${v?.value ?? ''}"`,
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
-    'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Restart the owning session to apply changes.',
+    'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
 
   'settings.models.editWindow': 'Provider window limit',
   'settings.modelPreferences.title': 'Model defaults',
@@ -145,6 +145,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': 'Enable Follow-up Suggestions',
   'settings.description.ui.enableFollowupSuggestions':
     'Show context-aware follow-up suggestions after a task completes. Press Tab or Right Arrow to insert, Enter to accept and submit.',
+  'settings.label.ui.followupSuggestionCount': 'Follow-up Suggestion Count',
+  'settings.description.ui.followupSuggestionCount':
+    'How many clickable follow-up prompts to generate after each answer. 1 keeps the single inline suggestion; 2-3 replaces it with a clickable list above the composer.',
   'settings.option.ui.chatWidth.1000': 'Regular',
   'settings.option.ui.chatWidth.wide': 'Ultra wide',
   'settings.label.visionModel': 'Vision Model',
@@ -161,7 +164,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'Generated UI 生成式界面',
   'settings.description.experimental.generatedUi':
-    '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。重新创建所属会话后生效。',
+    '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。关闭后立即作用于运行中的会话；在关闭状态下启动的会话，需要重新创建才能开启。',
 
   'settings.models.editWindow': '供应商窗口上限',
   'settings.modelPreferences.title': '模型默认设置',
@@ -375,6 +378,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': '启用后续建议',
   'settings.description.ui.enableFollowupSuggestions':
     '任务完成后显示上下文相关的后续建议。按 Tab 或右方向键插入，按 Enter 接受并提交。',
+  'settings.label.ui.followupSuggestionCount': '后续建议条数',
+  'settings.description.ui.followupSuggestionCount':
+    '每次回答后生成的可点击后续问题数量。1 保留输入框内的一条建议；2-3 改为在输入框上方显示可点击列表。',
   'settings.label.ui.compactMode': '紧凑模式',
   'settings.description.ui.compactMode':
     '已退役：紧凑视图在 TUI 和 Web Shell 中都始终开启。保留此键是为了让既有设置文件不再出现告警。',
@@ -466,9 +472,12 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.tools.listDirectory.enabled': '启用 ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     '启用内置 list_directory 工具。默认关闭；当它被显式列入 coreTools 白名单（--core-tools / tools.core）时会自动启用。',
-  'settings.label.tools.codeModeOnly': '仅代码模式（实验性）',
-  'settings.description.tools.codeModeOnly':
-    '普通工具只通过隔离的 exec JavaScript 工具暴露给模型。直接控制类工具仍然可用。在 safe 和 bare 模式下忽略。',
+  'settings.label.tools.mode': '工具调用模式',
+  'settings.description.tools.mode':
+    '直接调用、在独立沙箱里执行代码，或在主会话中保留 REPL 变量。安全和精简模式直接调用。',
+  'settings.option.tools.mode.direct': '直接调用',
+  'settings.option.tools.mode.code_mode': '代码模式',
+  'settings.option.tools.mode.repl': '持久化 REPL',
   'settings.label.tools.todoWrite.enabled': '启用 Todo Write',
   'settings.description.tools.todoWrite.enabled':
     '启用内置 todo_write 工具及其系统提示词引导。',
@@ -529,7 +538,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '让会话运行在共享的 agent loop 上。未设置时，每个入口使用自己的默认值：headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理运行在共享 loop 上，Hosted Harness 仍用自己的 loop（在该入口上属实验性）。设为 `true` 时它们都运行在共享 loop 上（Hosted Harness 的模型轮运行在它上面，同时保留其 journal 化工具派发），设为 `false` 时它们都用各自的 loop，headless、ACP 会话、两个 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 环境变量按入口覆盖此设置：`1` 开启所有入口，`0` 关闭所有入口，逗号分隔的列表（如 `headless,acp=0`）强制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作为整值识别，不在列表内生效；列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
   'settings.label.experimental.eventBusAgentLoop': '事件总线 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
-    '让共享 agent loop 运行在事件总线架构上。对运行在共享 agent loop 上的入口生效：默认是 headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留现有的 loop 内部实现。未设置时，headless 会话、Ink TUI 和子代理运行在内核上，其他运行共享 loop 的入口使用过程式路径。设为 `true` 时使用内核，设为 `false` 时使用过程式路径，headless、Ink TUI 和子代理也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 环境变量覆盖此设置：`1` 开启，`0` 关闭，逗号分隔的列表（如 `headless=0`）强制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 为保留名）。今天只有这些已接线的入口生效；裸 `1`/`0` 只作为整值识别，不在列表内生效，列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
+    '让共享 agent loop 运行在事件总线架构上。对运行在共享 agent loop 上的入口生效：默认是 headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留现有的 loop 内部实现。未设置时，headless 会话、ACP 会话、Ink TUI 和子代理运行在内核上，其他运行共享 loop 的入口使用过程式路径。设为 `true` 时使用内核，设为 `false` 时使用过程式路径，这四个入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 环境变量覆盖此设置：`1` 开启，`0` 关闭，逗号分隔的列表（如 `headless=0`）强制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 为保留名）。今天只有这些已接线的入口生效；裸 `1`/`0` 只作为整值识别，不在列表内生效，列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
   'settings.label.experimental.modelAvailabilityTracking': '模型可用性台账',
   'settings.description.experimental.modelAvailabilityTracking':
     '在会话内跨请求记住模型健康状态（实验性）。当某个 fallback 模型在容量错误（429/503/529）上耗尽重试后，模型 fallback 链在本轮剩余请求中跳过它，并在下一轮重新探测一次；显式重试也会重新探测被跳过的模型。primary 模型仍每个请求都会被尝试。永久配额耗尽仍快速失败，不视为瞬时容量跳过。关闭时 fallback 链行为与之前完全一致。',
@@ -579,7 +588,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.en': 'English',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
-    'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Перезапустите владеющую сессию, чтобы применить изменения.',
+    'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Выключение сразу применяется к работающим сессиям; сессию, запущенную с выключенной функцией, нужно пересоздать, чтобы включить её.',
   'settings.label.experimental.mods': 'Mods (экспериментально)',
   'settings.description.experimental.mods':
     'Включить экспериментальные Mods из включённых расширений в доверенных локальных терминальных, headless и ACP сессиях. Требуется перезапуск.',
@@ -707,6 +716,10 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить предложения следующих шагов',
   'settings.description.ui.enableFollowupSuggestions':
     'Показывать контекстные предложения после завершения задачи. Нажмите Tab или стрелку вправо, чтобы вставить, Enter — чтобы принять и отправить.',
+  'settings.label.ui.followupSuggestionCount':
+    'Количество предложений следующих шагов',
+  'settings.description.ui.followupSuggestionCount':
+    'Сколько кликабельных вопросов генерировать после каждого ответа. 1 — одно встроенное предложение; 2-3 — вместо него кликабельный список над полем ввода.',
   'settings.option.ui.chatWidth.1000': 'Обычная',
   'settings.option.ui.chatWidth.wide': 'Сверхширокая',
   'settings.label.visionModel': 'Модель зрения',
@@ -899,9 +912,12 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.tools.listDirectory.enabled': 'Включить ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     'Включить встроенный инструмент list_directory. По умолчанию выключен; включается автоматически, если явно в белом списке coreTools (--core-tools / tools.core).',
-  'settings.label.tools.codeModeOnly': 'Только режим кода (экспериментально)',
-  'settings.description.tools.codeModeOnly':
-    'Обычные инструменты доступны модели только через изолированный exec JavaScript. Инструменты прямого управления остаются. Игнорируется в режимах safe и bare.',
+  'settings.label.tools.mode': 'Режим вызова инструментов',
+  'settings.description.tools.mode':
+    'Прямой вызов, отдельная песочница на exec или REPL основного сеанса. Безопасный и минимальный режимы используют прямой вызов.',
+  'settings.option.tools.mode.direct': 'Прямой вызов',
+  'settings.option.tools.mode.code_mode': 'Режим кода',
+  'settings.option.tools.mode.repl': 'REPL с сохранением состояния',
   'settings.label.tools.todoWrite.enabled': 'Включить Todo Write',
   'settings.description.tools.todoWrite.enabled':
     'Включить встроенный инструмент todo_write и его подсказку в системном промпте.',
@@ -969,7 +985,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Запускать сессии на общем agent loop. Если настройка не задана, headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты работают на общем loop, а Hosted Harness — на своём (для него общий loop экспериментальный). `true` переводит всех на общий loop (раунд модели Hosted Harness тоже на нём, с сохранением journal-диспетчеризации инструментов), `false` — всех на свои loop, включая headless, ACP, оба TUI и субагентов. QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP перекрывает по входам: `1` включает все, `0` выключает все, список через запятую (например `headless,acp=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core, speculation, hosted). Голые `1`/`0` распознаются только как целое значение, не внутри списка; неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
   'settings.label.experimental.eventBusAgentLoop': 'Agent Loop на шине событий',
   'settings.description.experimental.eventBusAgentLoop':
-    'Запускать общий agent loop на архитектуре шины событий. Действует для входов, использующих общий agent loop: по умолчанию это headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты; остальные входы сохраняют свою реализацию loop. Если настройка не задана, headless, Ink TUI и субагенты работают на ядре, а остальные входы на общем loop — на процедурном пути. `true` выбирает ядро, `false` — процедурный путь, в том числе для headless, Ink TUI и субагентов. QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP перекрывает: `1` включает, `0` выключает, список через запятую (например `headless=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core; `speculation` зарезервировано). Сегодня действуют только уже подключённые входы; голые `1`/`0` — только как целое значение, не внутри списка, неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
+    'Запускать общий agent loop на архитектуре шины событий. Действует для входов, использующих общий agent loop: по умолчанию это headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты; остальные входы сохраняют свою реализацию loop. Если настройка не задана, headless, ACP, Ink TUI и субагенты работают на ядре, а остальные входы на общем loop — на процедурном пути. `true` выбирает ядро, `false` — процедурный путь, в том числе для этих четырёх входов. QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP перекрывает: `1` включает, `0` выключает, список через запятую (например `headless=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core; `speculation` зарезервировано). Сегодня действуют только уже подключённые входы; голые `1`/`0` — только как целое значение, не внутри списка, неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
   'settings.label.experimental.artifact': 'Включить Artifacts',
   'settings.description.experimental.artifact':
     'Включить инструменты artifact, по умолчанию включены. В интерактивных не-SDK сессиях модель может публиковать самодостаточные HTML-страницы как интерактивный Artifact и открывать их в браузере; не-SDK сессии daemon могут использовать record_artifact, который пишет только метаданные. false или QWEN_CODE_DISABLE_ARTIFACT=1 отключают оба.',
@@ -1010,7 +1026,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
   'settings.description.experimental.generatedUi':
-    'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. أعد تشغيل الجلسة المعنية لتطبيق التغييرات.',
+    'عرض الواجهات التفاعلية من Generated UI المدمجة في الجلسات المحلية المدعومة مثل Web Shell. مفعّل افتراضياً. يسري إيقاف الميزة فورًا على الجلسات الجارية. إذا بدأت الجلسة والميزة موقوفة، فأعد إنشاء الجلسة لتفعيلها.',
   'settings.models.editWindow': 'تعديل نافذة السياق',
   'settings.models.windowHint':
     'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',
@@ -1193,6 +1209,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.enableFollowupSuggestions': 'تفعيل اقتراحات المتابعة',
   'settings.description.ui.enableFollowupSuggestions':
     'عرض اقتراحات متابعة مرتبطة بالسياق بعد اكتمال المهمة. اضغط Tab أو سهم اليمين للإدراج، وEnter للقبول والإرسال.',
+  'settings.label.ui.followupSuggestionCount': 'عدد اقتراحات المتابعة',
+  'settings.description.ui.followupSuggestionCount':
+    'عدد أسئلة المتابعة القابلة للنقر التي يتم إنشاؤها بعد كل إجابة. 1 يبقي الاقتراح المضمن الواحد؛ 2-3 يستبدله بقائمة قابلة للنقر أعلى مربع الإدخال.',
   'settings.label.ui.compactMode': 'الوضع المضغوط',
   'settings.description.ui.compactMode':
     'مهجور: العرض المضغوط مفعّل دائماً في كل من TUI وWeb Shell.',
@@ -1279,9 +1298,12 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.tools.listDirectory.enabled': 'تفعيل ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     'تفعيل أداة list_directory المدمجة لسرد محتويات المجلدات.',
-  'settings.label.tools.codeModeOnly': 'وضع الكود فقط (تجريبي)',
-  'settings.description.tools.codeModeOnly':
-    'تُعرَض الأدوات العادية للنموذج فقط عبر أداة JavaScript exec المعزولة.',
+  'settings.label.tools.mode': 'وضع استدعاء الأدوات',
+  'settings.description.tools.mode':
+    'استدعاء مباشر، أو بيئة مستقلة لكل exec، أو REPL للجلسة الرئيسية. الوضعان الآمن والمجرّد يستخدمان الاستدعاء المباشر.',
+  'settings.option.tools.mode.direct': 'استدعاء مباشر',
+  'settings.option.tools.mode.code_mode': 'وضع الكود',
+  'settings.option.tools.mode.repl': 'REPL مستمر',
   'settings.label.tools.todoWrite.enabled': 'تفعيل Todo Write',
   'settings.description.tools.todoWrite.enabled':
     'تفعيل أداة todo_write المدمجة وإرشاداتها في موجه النظام.',

@@ -770,6 +770,64 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @Test
+    void stopDrainedFreesPlacementSlotAtCapacityAndAllowsIdempotentRetry() throws Exception {
+        var registered = registration(PROVIDER, 3, MOUNT);
+        var subject = provisioner(registered);
+        var request = request();
+        var seed = RuntimeProvisionSeed.create("binding-stop-slot", 1);
+        var handle = join(subject.ensureResource(request, seed, null));
+        for (int n = 1; n < ExternalRuntimeProvisioner.MAX_PLACEMENTS; n++) {
+            join(subject.ensureResource(request, RuntimeProvisionSeed.create("binding-fill-" + n, 1), null));
+        }
+        var boot = ManagedContextProtocol.boot(request, seed, null);
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot.toWire()));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.createContext("/internal/managed-runtime/v2/publication:stop-drained", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = JsonCodec.encode(Map.of("protocolVersion", 2, "state", "drained", "receipts", List.of(),
+                    "proof", Map.of("resourceId", "f120dc54-3d91-4dbb-84e3-3ca1127a883c", "kind", "external-publication",
+                            "schemaVersion", 1, "byteLength", 231, "digest", "a".repeat(64))));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.start();
+        try {
+            client.endpoint = "http://127.0.0.1:" + worker.getAddress().getPort();
+            client.observeState = "RUNNING";
+            client.storage = evidence("confirms", 3);
+            client.provisionResponse = Map.of("protocolVersion", 1, "handle", handle.getValue().get("provider"));
+            var lease = join(subject.provision(request, seed));
+            assertTrue(subject.isUsable(lease));
+
+            var overflow = RuntimeProvisionSeed.create("binding-overflow", 1);
+            assertEquals("runtime_external_capacity",
+                    failure(subject.ensureResource(request, overflow, null)).getCode());
+
+            var binding = draining(request, seed, handle, lease, true);
+            RuntimeDrainReceipt receipt = join(subject.stopDrained(binding));
+            assertTrue(receipt.matches(binding));
+            assertFalse(subject.isUsable(lease));
+
+            // The freed slot is immediately reusable, and retrying stopDrained still succeeds without placements.
+            join(subject.ensureResource(request, overflow, null));
+            assertTrue(join(subject.stopDrained(binding)).matches(binding));
+        } finally {
+            worker.stop(0);
+        }
+    }
+
+    @Test
     void ephemeralFilesWorkspaceRequiresRecoveryForDrainedStop() throws Exception {
         var subject = provisioner(ephemeralRegistration(3));
         var request = request();

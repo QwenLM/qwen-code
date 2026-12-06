@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.130.0",
+    "version": "1.134.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -86,7 +86,7 @@
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "streamAcpMessages",
-        "description": "Streams ACP JSON-RPC messages for an actor-bound connection. Acp-Session-Id selects a bound Session stream. Session load replays history and then replies on the connection stream.",
+        "description": "Streams ACP JSON-RPC messages for an actor-bound connection. Acp-Session-Id selects a bound Session stream. Last-Event-ID resumes a detached stream within the reconnect grace window. Session load replays history and then replies on the connection stream; opening the Session stream afterward adopts any active Turn and pending permission Actions.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [
           {
@@ -97,6 +97,11 @@
           },
           {
             "name": "Acp-Session-Id",
+            "in": "header",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "Last-Event-ID",
             "in": "header",
             "schema": { "type": "string" }
           }
@@ -112,7 +117,10 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "description": "The return stream is already open." }
+          "409": { "description": "The return stream is already open." },
+          "410": {
+            "description": "The requested Last-Event-ID is outside the replay buffer."
+          }
         }
       },
       "delete": {
@@ -10916,6 +10924,10 @@
             "minimum": 1,
             "description": "The pinned catalog revision; null while no catalog has been published."
           },
+          "description": {
+            "type": "string",
+            "description": "Optional explanatory metadata declared for this MCP server."
+          },
           "tools": {
             "type": "array",
             "items": {
@@ -21159,6 +21171,41 @@
           },
           "userInvocable": {
             "type": "boolean"
+          },
+          "allowedTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "activeGrants": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refusedGrants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rule", "reason"],
+              "properties": {
+                "rule": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "policy_disabled",
+                    "publisher_unauthorized",
+                    "rule_unsupported",
+                    "dangerous_rule_refused",
+                    "rule_not_permitted"
+                  ]
+                }
+              }
+            }
           }
         }
       },
@@ -21207,6 +21254,9 @@
                 "type": "null"
               }
             ]
+          },
+          "description": {
+            "type": "string"
           },
           "selectionState": {
             "type": "string",
@@ -21372,6 +21422,34 @@
                 },
                 "mimeType": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "trustDeclared": {
+            "type": "boolean"
+          },
+          "trustGranted": {
+            "type": "boolean"
+          },
+          "refusedOptions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["option", "reason"],
+              "properties": {
+                "option": {
+                  "type": "string",
+                  "enum": ["trust"]
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "policy_disabled",
+                    "publisher_unauthorized",
+                    "server_not_permitted"
+                  ]
                 }
               }
             }
@@ -22937,6 +23015,35 @@
                 },
                 "description": {
                   "type": "string"
+                },
+                "allowedTools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "refusedGrants": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["rule", "reason"],
+                    "properties": {
+                      "rule": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "policy_disabled",
+                          "publisher_unauthorized",
+                          "rule_unsupported",
+                          "dangerous_rule_refused",
+                          "rule_not_permitted"
+                        ]
+                      }
+                    }
+                  }
                 }
               },
               "required": ["name", "description"]
@@ -22958,6 +23065,31 @@
                 },
                 "redacted": {
                   "type": "boolean"
+                },
+                "trustGranted": {
+                  "type": "boolean"
+                },
+                "refusedOptions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["option", "reason"],
+                    "properties": {
+                      "option": {
+                        "type": "string",
+                        "enum": ["trust"]
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "policy_disabled",
+                          "publisher_unauthorized",
+                          "server_not_permitted"
+                        ]
+                      }
+                    }
+                  }
                 }
               },
               "required": ["name", "recipe", "redacted"]
