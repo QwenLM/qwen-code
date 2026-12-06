@@ -1459,11 +1459,12 @@ describe('workspace artifact metadata guard', () => {
     }
   });
 
-  it('auto-records worktree files when the bound root hides .qwen/', () => {
+  it('does not auto-record worktree files when the bound root hides .qwen/', () => {
     // The bound root's .gitignore hides .qwen/ (as `qwen /setup-github`
-    // writes), but a worktree session's own files are the panel's
-    // content: the gate judges the worktree-stripped path against the
-    // bound root's rules, so auto-record must keep recording them.
+    // writes). The panel probes the stored bound-root path, which for a
+    // worktree session keeps the .qwen/worktrees/<slug>/ prefix, so the
+    // browser hides the file and GET /file resolves it the same way —
+    // auto-record must agree with record_artifact and skip it.
     const worktreeDir = p('.qwen', 'worktrees', 'feature-x');
     const notesDir = path.join(worktreeDir, 'notes');
     const gitignore = p('.gitignore');
@@ -1474,13 +1475,7 @@ describe('workspace artifact metadata guard', () => {
     const originalGetTargetDir = mockConfigInternal.getTargetDir;
     mockConfigInternal.getTargetDir = () => worktreeDir;
     try {
-      expect(
-        buildWorkspaceArtifactMetadata(mockConfig, filePath),
-      ).toMatchObject({
-        title: 'report.csv',
-        kind: 'file',
-        workspacePath: '.qwen/worktrees/feature-x/notes/report.csv',
-      });
+      expect(buildWorkspaceArtifactMetadata(mockConfig, filePath)).toBeNull();
     } finally {
       mockConfigInternal.getTargetDir = originalGetTargetDir;
       fs.rmSync(gitignore, { force: true });

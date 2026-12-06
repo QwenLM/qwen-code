@@ -1103,15 +1103,18 @@ function stripWorktreePrefixForCwd(
 }
 
 /**
- * The session's file-filtering inputs for the Artifacts panel's ignore rule
- * set — the same three answers the panel's factory
- * (createWorkspaceFileSystemFactory) and the file tools (glob, ls, ripGrep)
- * read from the session config. `Config.getFileFilteringOptions()` is
- * optional on tool configs — `glob.ts` and `ripGrep.ts` call
- * `this.config.getFileFilteringOptions?.()` — so a Config that does not
- * answer it is "feature unconfigured" and yields the defaults the panel
- * loader applies itself: respect both ignore-file families, no custom
- * ignore files.
+ * The Artifacts panel's ignore rule set inputs. The panel's factory
+ * (createWorkspaceFileSystemFactory, workspace-file-system.ts) hardcodes
+ * both ignore-file families on — `useGitignore: true, useQwenignore: true`
+ * — and takes only the custom list from the session
+ * (context.fileFiltering.customIgnoreFiles). The session's
+ * respectGitIgnore/respectQwenIgnore flags steer the file tools (glob, ls,
+ * ripGrep), not the panel, so a gate that mirrors the panel must not read
+ * them: with either flag off the browser would still hide the file and the
+ * gate would certify a false `status: available`.
+ * `Config.getFileFilteringOptions()` is optional on tool configs —
+ * `glob.ts` and `ripGrep.ts` call `this.config.getFileFilteringOptions?.()`
+ * — so a Config that does not answer it yields no custom ignore files.
  */
 export interface PanelIgnoreRuleOptions {
   useGitignore: boolean;
@@ -1124,8 +1127,9 @@ export function readPanelIgnoreRuleOptions(
 ): PanelIgnoreRuleOptions {
   const filtering = config.getFileFilteringOptions?.();
   return {
-    useGitignore: filtering?.respectGitIgnore ?? true,
-    useQwenignore: filtering?.respectQwenIgnore ?? true,
+    // The panel factory hardcodes both families on (workspace-file-system.ts).
+    useGitignore: true,
+    useQwenignore: true,
     customIgnoreFiles: filtering?.customIgnoreFiles,
   };
 }
@@ -1145,8 +1149,8 @@ function panelIgnoreFileNames(options: PanelIgnoreRuleOptions): string[] {
 /**
  * The same rule set the serve createWorkspaceFileSystemFactory loads
  * (workspace-file-system.ts): one `loadIgnoreRules` per canonical workspace
- * root, with that root as `projectRoot`, and the session's file-filtering
- * answers as the loader's inputs.
+ * root, with that root as `projectRoot`, both ignore-file families on as
+ * the factory hardcodes them, and the session's custom ignore files.
  */
 function loadPanelIgnoreRules(
   workspaceRoot: string,
@@ -1174,23 +1178,27 @@ function loadPanelIgnoreRules(
  *    file's own name does not count: a regular file named "dist" at the
  *    workspace root is a panel-visible file.
  * 2. Ignore rules: the workspace ignore rules the panel's file browser
- *    loads (the .gitignore and the qwen ignore files, when the session's
- *    fileFiltering settings respect them, and the .git default — the same
+ *    loads (the .gitignore and the qwen ignore files — always, as the panel
+ *    factory hardcodes both families on — plus the .git default, the same
  *    `loadIgnoreRules` configuration createWorkspaceFileSystemFactory
  *    uses) match the file itself or any directory above it.
  *
  * Namespace: rules load from the bound workspace root
- * (`resolveBoundWorkspaceRoot(cwd, worktreeRoot)`), and every probe runs on
- * the worktree-stripped bound-root-relative path — the same namespace the
- * panel resolves against (`path.relative(boundWorkspace, absolute)` in
- * packages/cli/src/serve/fs/policy.ts). For a root session that is the
- * execution directory; for a worktree session (default `.qwen/worktrees/`
- * root or a verified custom `worktree.root`) it is the bound root behind
- * the `<worktree.root>/<slug>/` prefix, so a bound-root rule such as
- * `.qwen/` never hides the worktree session's own files. The probes
- * mirror `shouldIgnore` (policy.ts): the file is probed as a file, and
- * each proper ancestor as a directory with a trailing slash so `foo/`
- * patterns match.
+ * (`resolveBoundWorkspaceRoot(cwd, worktreeRoot)`) — the daemon's workspace
+ * root — and every ignore-rule probe runs on the stored bound-root-relative
+ * path itself, unstripped: the panel's shouldIgnore (policy.ts) matches
+ * `path.relative(boundWorkspace, absolute)` of the stored path, and for a
+ * worktree session that path keeps the `<worktree.root>/<slug>/` prefix
+ * (e.g. `.qwen/worktrees/<slug>/`). A bound-root rule such as `.qwen/`,
+ * `.qwen/*` or a custom `.worktrees/` therefore hides the worktree
+ * session's files from the panel's browser, and `GET /file` resolves the
+ * stored path the same way — so the gate refuses them too rather than
+ * certifying an unopenable `status: available`. The worktree prefix is
+ * stripped only for the two product exemptions below and for the artifact
+ * skip-list check, which is record_artifact's own #17453 contract, not a
+ * panel rule. The probes mirror `shouldIgnore` (policy.ts): the file is
+ * probed as a file, and each proper ancestor as a directory with a trailing
+ * slash so `foo/` patterns match.
  *
  * Two product locations stay recordable even when hidden, because the panel
  * serves them through dedicated artifact views instead of the file browser:
@@ -1226,14 +1234,16 @@ export function fileHiddenFromArtifactsPanel(
     );
   const fileFilter = rules.getFileFilter();
   const dirFilter = rules.getDirectoryFilter();
-  // shouldIgnore(kind='file') on the bound-root-relative path.
-  if (fileFilter(stripped) || dirFilter(stripped)) {
+  // shouldIgnore(kind='file') on the stored bound-root-relative path —
+  // unstripped, because the panel probes the stored path, which for a
+  // worktree session keeps the `<worktree.root>/<slug>/` prefix.
+  if (fileFilter(workspacePath) || dirFilter(workspacePath)) {
     return true;
   }
   // The browser cannot descend into an ignored directory, so the file is
   // invisible when any proper ancestor is hidden; shouldIgnore(kind=
   // 'directory') probes with a trailing slash so `foo/` patterns match.
-  const segments = stripped.split('/').filter(Boolean);
+  const segments = workspacePath.split('/').filter(Boolean);
   for (let depth = 1; depth < segments.length; depth++) {
     const ancestor = segments.slice(0, depth).join('/');
     if (dirFilter(`${ancestor}/`) || fileFilter(ancestor)) {

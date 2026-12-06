@@ -439,31 +439,40 @@ describe('RecordArtifactTool', () => {
     });
   });
 
-  it('records worktree files when the bound root hides .qwen/', async () => {
+  it('refuses worktree files when the bound root hides .qwen/ (panel probe keeps the prefix)', async () => {
     // The bound root's .gitignore hides .qwen/ — exactly what
-    // `qwen /setup-github` writes — yet the worktree session's own files
-    // are the panel's content: the gate judges the worktree-stripped
-    // bound-root-relative path, so the .qwen/ rule cannot hide them.
+    // `qwen /setup-github` writes. The panel probes the stored
+    // bound-root-canonical path, which keeps the .qwen/worktrees/<slug>/
+    // prefix, so the browser (and GET /file) never surface the worktree
+    // session's files; the gate must refuse them rather than certify an
+    // unopenable status: available.
     const ws = await workspace(WORKTREE);
     await ws.write('.gitignore', '.qwen/*\n', ws.root);
     await ws.write('notes/report.csv', 'a,b\n');
 
-    expectFirst(await ws.record('Worktree report', 'notes/report.csv'), {
-      workspacePath: '.qwen/worktrees/my-feature/notes/report.csv',
-    });
+    expectFailed(
+      await ws.record('Worktree report', 'notes/report.csv'),
+      ToolErrorType.INVALID_TOOL_PARAMS,
+    );
   });
 
-  it('applies bound-root anchored rules to worktree files', async () => {
-    // An anchored pattern binds to the bound root, the namespace the gate
-    // matches in: /notes/ hides the worktree's notes/report.csv (stripped
-    // to notes/report.csv) even though the stored path nests it under
-    // .qwen/worktrees/.
+  it('judges bound-root anchored rules against the stored worktree path', async () => {
+    // An anchored pattern binds to the bound root — the namespace the
+    // panel probes — so /notes/ hides a root session's notes/report.csv
+    // but not a worktree file stored under .qwen/worktrees/my-feature/.
     const ws = await workspace(WORKTREE);
     await ws.write('.gitignore', '/notes/\n', ws.root);
     await ws.write('notes/report.csv', 'a,b\n');
 
+    expectFirst(await ws.record('Anchored visible', 'notes/report.csv'), {
+      workspacePath: '.qwen/worktrees/my-feature/notes/report.csv',
+    });
+
+    const rootWs = await workspace();
+    await rootWs.write('.gitignore', '/notes/\n', rootWs.root);
+    await rootWs.write('notes/report.csv', 'a,b\n');
     expectFailed(
-      await ws.record('Anchored hidden', 'notes/report.csv'),
+      await rootWs.record('Anchored hidden', 'notes/report.csv'),
       ToolErrorType.INVALID_TOOL_PARAMS,
     );
   });
@@ -653,31 +662,34 @@ describe('RecordArtifactTool', () => {
     );
   });
 
-  it('records a .gitignore-hidden file when respectGitIgnore is false', async () => {
-    // The gate loads the ignore files the session's fileFiltering
-    // settings say the panel loads: with respectGitIgnore=false the
-    // .gitignore is not among them, so the file stays recordable.
+  it('refuses a .gitignore-hidden file even when respectGitIgnore is false', async () => {
+    // The panel factory hardcodes useGitignore: true regardless of the
+    // session's respectGitIgnore flag (workspace-file-system.ts), so the
+    // browser still hides the file and the gate must keep consulting
+    // .gitignore — otherwise it certifies a false status: available.
     const ws = await workspace(undefined, {
       fileFiltering: { respectGitIgnore: false },
     });
     await ws.write('.gitignore', 'build/\n');
     await ws.write('build/report.html', 'html');
 
-    expectFirst(await ws.record('Build report', 'build/report.html'), {
-      workspacePath: 'build/report.html',
-    });
+    expectFailed(
+      await ws.record('Build report', 'build/report.html'),
+      ToolErrorType.INVALID_TOOL_PARAMS,
+    );
   });
 
-  it('records a .qwenignore-hidden file when respectQwenIgnore is false', async () => {
+  it('refuses a .qwenignore-hidden file even when respectQwenIgnore is false', async () => {
     const ws = await workspace(undefined, {
       fileFiltering: { respectQwenIgnore: false },
     });
     await ws.write('.qwenignore', 'secrets/\n');
     await ws.write('secrets/creds.md', 'md');
 
-    expectFirst(await ws.record('Secrets', 'secrets/creds.md'), {
-      workspacePath: 'secrets/creds.md',
-    });
+    expectFailed(
+      await ws.record('Secrets', 'secrets/creds.md'),
+      ToolErrorType.INVALID_TOOL_PARAMS,
+    );
   });
 
   it('refuses a file hidden by a configured custom ignore file', async () => {
@@ -1293,16 +1305,17 @@ describe('RecordArtifactTool', () => {
     }
   });
 
-  it('lets a custom-root worktree session record its own files despite a bound-root rule hiding the worktree dir (R3-3 parity)', async () => {
+  it('refuses a custom-root worktree file when the bound root hides the worktree dir (panel probe keeps the prefix)', async () => {
     const base = await realpath(
       await mkdtemp(path.join(os.tmpdir(), 'qwen-rec-custom-wt-gate-')),
     );
     try {
       // Linked worktree under `<repo>/.worktrees/my-slug`, with the bound
       // root's .gitignore hiding the custom worktree directory itself. The
-      // session's own files are judged in worktree space — the same
-      // deliberate leniency a `.qwen/` rule gets for a default
-      // `.qwen/worktrees/<slug>` session — so the recording must succeed.
+      // panel probes the stored bound-root-canonical path
+      // (.worktrees/my-slug/report.md), which the .worktrees/ rule hides,
+      // so the gate must refuse the file rather than certify an
+      // unopenable status: available.
       const repo = path.join(base, 'repo');
       const wt = path.join(repo, '.worktrees', 'my-slug');
       await mkdir(path.join(repo, '.git', 'worktrees', 'my-slug'), {
@@ -1327,10 +1340,8 @@ describe('RecordArtifactTool', () => {
         { title: 'Worktree report', workspacePath: 'report.md' },
         tool,
       );
-      expect(res.error).toBeUndefined();
-      expect(res.artifacts?.[0]?.workspacePath).toBe(
-        '.worktrees/my-slug/report.md',
-      );
+      expect(res.error).toBeDefined();
+      expect(res.error?.type).toBe(ToolErrorType.INVALID_TOOL_PARAMS);
     } finally {
       await rm(base, { recursive: true, force: true });
     }
