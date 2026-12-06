@@ -4,14 +4,15 @@
 
 ## 问题
 
-1,500 个 Session 的 Hosted 压测中，512 MiB 缓存减少了跨 Turn 的历史重读。HTTP 接纳到模型请求之间，成功 Turn 仍有中位 6 次资源请求。Java Store 的每次单读都需要执行 writer 校验、获取阻止回收的读租约并更新验证记录。
+1,500 个 Session 的 Hosted 压测中，512 MiB 缓存减少了跨 Turn 的历史重读。HTTP 接纳到模型请求之间，成功 Turn 仍有中位 6 次资源请求。当时 Java Store 的每次单读都需要执行 writer 校验、获取阻止回收的读租约并更新验证记录。
 
 ## 设计
 
 - Live Harness 投影把连续的内联 `managed-message` 正文引用组成批次，每批最多 32 条。缓存命中留在进程内处理。Journal 顺序、分支检查点、上下文压缩记录和分块消息重组保留现有语义。
 - Harness 进程内的 Session 默认共享 256 MiB 消息正文缓存预算。部署时可在启动 Harness 前设置 `QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB`，单位为 MiB，接受正整数。
-- `POST /internal/managed-session-store/v1/sessions/{sessionId}/resources:read-batch` 接收一个 `workspaceId` 和有序的唯一 `resourceIds` 列表。Store 复用单读的凭证和有效 writer 校验，在一个阻止回收的读租约内批量读取指定范围的记录，逐项校验资源，再合并更新验证时间。响应按请求顺序返回，沿用现有资源字段及 Base64 字节。
+- `POST /internal/managed-session-store/v1/sessions/{sessionId}/resources:read-batch` 接收一个 `workspaceId` 和有序的唯一 `resourceIds` 列表。Store 复用单读的凭证和有效 writer 校验，批量读取指定范围的记录，并逐项校验资源。响应按请求顺序返回，沿用现有资源字段及 Base64 字节。
 - 每批原始数据最多 2 MiB。该接口仅处理单条不超过 64 KiB 的内联 `managed-message` 资源。接口不可用或批次明确不受支持时，Harness 回退到单读。授权、资源缺失及完整性错误照常报错。Harness 逐项校验返回的身份、类型、schema、长度和哈希。
+- Harness 读取内联资源时，无论单读还是批读，都不获取读租约，也不更新 `last_verified_at`（#19315）。每条记录都随完整正文一起返回，回收不会让读取中断。Store 在读取之后再次确认 Session 未退役。两个接口都拒绝在调用方的事务中运行，所以没有调用方依赖租约附带的锁。外部对象的读取仍持有租约，Java 自身的资源读取也是如此。
 - 使用 Druid 现有的 JMX 计数器采集等待次数、累计等待时间和取连接次数，分别报告连接等待、Turn 耗时和 Store HTTP 耗时。对照中的 writer 续租行为一致。
 
 ## 验证
