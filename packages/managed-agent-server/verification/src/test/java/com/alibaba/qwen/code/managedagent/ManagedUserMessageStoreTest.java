@@ -627,6 +627,10 @@ class ManagedUserMessageStoreTest {
         new UserMessageDispatcher(messages, dispatchAgents, harness).dispatch();
         assertThat(state(dispatchable)).isEqualTo("claimed");
         verify(dispatchAgents).submitQueuedTurn(any(), any(), any(), any(), eq(session), anyList());
+        // Pin attempted()'s fairness stamp too: readySessions() orders by last_dispatch_at, so
+        // dropping it would re-serve the first 32 queues every tick and starve the rest.
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isNotZero();
     }
 
     @Test
