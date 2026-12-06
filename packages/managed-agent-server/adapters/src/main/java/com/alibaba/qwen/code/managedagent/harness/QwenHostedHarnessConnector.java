@@ -62,6 +62,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -822,12 +823,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public Admission submit(String tenantId, String sessionId,
             String promptId,
             List<Map<String, Object>> input, String payloadDigest) {
-        return submit(tenantId, sessionId, promptId, input, payloadDigest, null);
+        return doSubmit(tenantId, sessionId, promptId, input, payloadDigest, null);
     }
 
+    /** The pool keeps a leased prompt queued on its channel; this client sends it as it comes. */
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
         return doSubmit(tenantId, sessionId, promptId, input,
                 payloadDigest, ingestTurnId);
     }

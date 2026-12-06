@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -263,6 +264,74 @@ class HarnessRequestChannelTest {
         });
         assertThat(queued).hasValue(1);
         assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+    }
+
+    @Test
+    void aReplyAfterTheQueuedDeadlineReachesTheCallerWhenAPollDeliveredTheItemInTime() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofSeconds(2)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var pending = channel.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        awaitItems(1);
+        long queuedAt = System.nanoTime();
+        Thread.sleep(1_200);
+        var item = requests.deliver("boot-a", 32, 16L << 20).getFirst();
+        // Past the deadline it was queued with, inside the time its delivery restarted.
+        Thread.sleep(Math.max(0, 2_600 - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - queuedAt)));
+        assertThat(requests.reply(TENANT, item.requestId(), "boot-a", new Reply(202, Map.of(), bytes("{}"))))
+                .isTrue();
+
+        assertThat(pending.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+    }
+
+    @Test
+    void aLeasedExchangeKeepsItsPlaceInTheQueuePastItsTimeoutUntilAPollDeliversIt() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofMillis(300)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var pending = channel.whileLeased(() -> true,
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(1_000);
+        assertThat(pending).isNotDone();
+
+        List<Request> delivered = holder(item -> new Reply(202, Map.of(), bytes("{}")));
+        assertThat(pending.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+        assertThat(delivered).hasSize(1);
+        assertThat(queued).hasValue(1);
+    }
+
+    @Test
+    void aLeasedExchangeLapsesUndeliveredOnceItsLeaseIsLost() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofMillis(300)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        AtomicBoolean leased = new AtomicBoolean(true);
+        var pending = channel.whileLeased(leased::get,
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(600);
+        assertThat(pending).isNotDone();
+
+        leased.set(false);
+        assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(HttpTimeoutException.class);
+        String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
+        assertThat(requests.find(TENANT, id)).isEqualTo(new Outcome(State.EXPIRED, false, null));
+        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+    }
+
+    @Test
+    void anEventPushStillEndsAtItsDispatchDeadlineAfterADelivery() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events/push"))
+                .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        long started = System.nanoTime();
+        var pending = channel.beforeDeadline(started + TimeUnit.SECONDS.toNanos(1),
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(500);
+        assertThat(requests.deliver("boot-a", 32, 16L << 20)).hasSize(1);
+
+        assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(HttpTimeoutException.class);
+        assertThat(System.nanoTime() - started).isLessThan(TimeUnit.MILLISECONDS.toNanos(1_400));
     }
 
     @Test
