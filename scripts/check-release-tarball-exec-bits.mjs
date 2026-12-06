@@ -42,8 +42,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   NATIVE_PLATFORM_PACKAGES,
-  NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
+  selectNativePlatformSpecsForManifest,
 } from './release-packages.mjs';
 
 // Vendored binaries the CLI spawns directly, one expected entry per platform
@@ -126,8 +126,8 @@ function declaresSplitNativePackages(packageDir) {
   try {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     const optionalDeps = manifest?.optionalDependencies ?? {};
-    return NATIVE_PLATFORM_PACKAGES.some((name) =>
-      Object.hasOwn(optionalDeps, name),
+    return Object.keys(optionalDeps).some((name) =>
+      name.startsWith('@qwen-code/native-'),
     );
   } catch {
     return false;
@@ -176,7 +176,10 @@ function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
         );
       }
     }
-    for (const spec of NATIVE_PLATFORM_SPECS) {
+    const selectedSpecs = selectNativePlatformSpecsForManifest(mainManifest, {
+      strict: false,
+    });
+    for (const spec of selectedSpecs) {
       const pinnedVersion =
         mainManifest.optionalDependencies?.[spec.packageName];
       if (pinnedVersion !== mainManifest.version) {

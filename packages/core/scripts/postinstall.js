@@ -113,7 +113,11 @@ function setupLandlockBinary() {
 
 function setupSessionScanBinary() {
   if (process.platform !== 'linux' && process.platform !== 'darwin') return;
-  if (process.arch !== 'x64' && process.arch !== 'arm64') return;
+  const supportedArch =
+    process.arch === 'x64' ||
+    process.arch === 'arm64' ||
+    (process.platform === 'linux' && process.arch === 'riscv64');
+  if (!supportedArch) return;
   const binary = path.join(
     sessionScanVendorDir,
     `${process.arch}-${process.platform}`,

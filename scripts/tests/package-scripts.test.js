@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -27,6 +28,7 @@ import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.
 import { getPinnedPnpmPackage } from '../pnpm-package.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 import {
+  CORE_NATIVE_PLATFORM_SPECS,
   INDEPENDENT_PACKAGES,
   NATIVE_PLATFORM_PACKAGES,
   NATIVE_PLATFORM_SPECS,
@@ -3327,6 +3329,9 @@ describe('package scripts', () => {
           'linux-x64:package/vendor/ripgrep/x64-linux/rg',
         );
         expect(entries.map(([name]) => name)).toContain(
+          'linux-riscv64:package/vendor/session-scan/riscv64-linux/qwen-session-scan',
+        );
+        expect(entries.map(([name]) => name)).toContain(
           'darwin-arm64:package/vendor/session-scan/arm64-darwin/qwen-session-scan',
         );
         for (const [name, mode] of entries) {
@@ -3365,7 +3370,61 @@ describe('package scripts', () => {
         expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
           /unexpected native optionalDependency in main package\.json: @qwen-code\/native-freebsd-x64/,
         );
+
+        // A malformed 6-package manifest with an empty or mismatched RISC-V pin must fail.
+        const emptyRiscvPin = JSON.parse(originalDistPkg);
+        emptyRiscvPin.optionalDependencies['@qwen-code/native-linux-riscv64'] =
+          '';
+        writeFileSync(distPkgPath, JSON.stringify(emptyRiscvPin));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: main optionalDependencies\[@qwen-code\/native-linux-riscv64\] \(\) !== 1\.2\.3/,
+        );
+
+        // Removing the RISC-V directory while the 6-package manifest declares it must fail.
         writeFileSync(distPkgPath, originalDistPkg);
+        const riscvDir = path.join(nativeRoot, 'linux-riscv64');
+        const riscvBackup = path.join(workspace, 'linux-riscv64-backup');
+        renameSync(riscvDir, riscvBackup);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: missing native package directory/,
+        );
+
+        // A historical 5-package commit (frozen to the literal 5 pre-riscv64
+        // package names without linux-riscv64) must pass with all 9 Unix
+        // executables verified.
+        const fivePkgManifest = {
+          ...JSON.parse(originalDistPkg),
+          optionalDependencies: {
+            '@qwen-code/native-linux-x64': '1.2.3',
+            '@qwen-code/native-linux-arm64': '1.2.3',
+            '@qwen-code/native-darwin-arm64': '1.2.3',
+            '@qwen-code/native-darwin-x64': '1.2.3',
+            '@qwen-code/native-win32-x64': '1.2.3',
+          },
+        };
+        writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
+        const fivePkgResult = checkReleaseTarballExecBits(distDir);
+        expect(fivePkgResult.entries).toHaveLength(9);
+        expect(
+          fivePkgResult.entries.some(([name]) =>
+            name.startsWith('linux-riscv64:'),
+          ),
+        ).toBe(false);
+
+        // Dropping one of the 5 core platforms from a split manifest must still fail.
+        const fourCoreManifest = JSON.parse(JSON.stringify(fivePkgManifest));
+        delete fourCoreManifest.optionalDependencies[
+          '@qwen-code/native-linux-x64'
+        ];
+        writeFileSync(distPkgPath, JSON.stringify(fourCoreManifest));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: main optionalDependencies\[@qwen-code\/native-linux-x64\] \(undefined\) !== 1\.2\.3/,
+        );
+
+        // Restore 6-package state before checking leaked binaries.
+        renameSync(riscvBackup, riscvDir);
+        writeFileSync(distPkgPath, originalDistPkg);
+        expect(CORE_NATIVE_PLATFORM_SPECS).toHaveLength(5);
 
         // Leaking vendored binary back into dist/ must fail.
         const leakedRg = path.join(

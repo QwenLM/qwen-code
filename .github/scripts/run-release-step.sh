@@ -368,6 +368,7 @@ case "${step}" in
     ;;
 
   publish-packages)
+    native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids dist/package.json --verify-dir dist-native)"
     package_names="$(node "$(dirname "$0")/../../scripts/release-packages.mjs")"
     publish_args=(--access public "--tag=${NPM_TAG}" --no-git-checks --provenance)
     while IFS= read -r name; do
@@ -378,15 +379,11 @@ case "${step}" in
       publish_args+=(--dry-run --force)
     fi
     corepack pnpm -r publish "${publish_args[@]}"
-    if [[ -d 'dist-native' ]]; then
-      native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids)"
+    if [[ -n "${native_ids}" ]]; then
       while IFS= read -r native_id; do
         [[ -n "${native_id}" ]] || continue
         publish_package "dist-native/${native_id}"
       done <<< "${native_ids}"
-    elif node -e "const p=require('./dist/package.json'); process.exit(Object.keys(p.optionalDependencies||{}).some(k=>k.startsWith('@qwen-code/native-'))?0:1)" 2>/dev/null; then
-      echo "::error::dist/package.json declares @qwen-code/native-* optionalDependencies but dist-native/ is missing."
-      exit 1
     fi
     publish_package 'dist'
     ;;
