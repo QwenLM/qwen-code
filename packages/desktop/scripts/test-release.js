@@ -1215,6 +1215,10 @@ function testRpmDependencyVerification() {
         throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
       }
       if (args[2] === '%{ARCH}\n') return `${arch}\n`;
+      assert.equal(
+        args[2],
+        '[%{REQUIRENAME}\t%{REQUIREFLAGS:depflags}\t%{REQUIREVERSION}\n]',
+      );
       return `${dependencies.map((name) => `${name}\t\t`).join('\n')}\n`;
     };
   const valid = {
@@ -1231,6 +1235,28 @@ function testRpmDependencyVerification() {
 
   verifyRpmDependencies(installer, '2.39', runWith(valid));
   verifyRpmDependencies(installer, '2.43', runWith(valid));
+
+  // The two overlays are the actual fix; drive the verifier with each leg's
+  // real depends list so reverting one fails here, not in the release build.
+  for (const [overlay, expectGlibc] of [
+    ['rpm-fedora44.conf.json', '2.43'],
+    ['rpm-rhel10.conf.json', '2.39'],
+  ]) {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, 'src-tauri', overlay), 'utf8'),
+    );
+    verifyRpmDependencies(
+      installer,
+      expectGlibc,
+      runWith({
+        dependencies: [
+          ...config.bundle.linux.rpm.depends,
+          'rpmlib(FileDigests)',
+        ],
+        files: valid.files,
+      }),
+    );
+  }
 
   for (const [overrides, message] of [
     [{ arch: 'noarch' }, /native architecture/],
