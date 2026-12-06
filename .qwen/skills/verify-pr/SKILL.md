@@ -508,11 +508,30 @@ Two checkouts are involved, and they are not interchangeable:
   points at an absolute host path the container cannot see. Prepare is given
   this tree as its cwd and refuses any other HEAD.
 
-Never execute a script from `<pr-clone>`: the proxy, the prepare preflight,
-the credential scan, the isolation gate, the publish guard and the checker all
-come from `<trusted-clone>`. A PR can rewrite a script in its own tree, and
-these steps run with the real key, the maintainer's `gh` access, or the
-authority to certify the round.
+Never execute a script from `<pr-clone>`: the clone helper, the proxy, the
+prepare preflight, the credential scan, the isolation gate, the publish guard
+and the checker all come from `<trusted-clone>`. A PR can rewrite a script in
+its own tree, and these steps run with the real key, the maintainer's `gh`
+access, or the authority to certify the round.
+
+Materialize `<pr-clone>` from `<trusted-clone>` before step 1 — never run a
+local `--no-local` clone against a partial (`blob:none`) checkout (it fails in
+`git-upload-pack` on missing historical blobs) and never split `head` and
+`base` across two unreferenced shallow fetches (which downloads the full tree
+pack twice):
+
+```bash
+node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force
+```
+
+The helper maintains a dedicated public, non-promisor shallow bare cache per
+`<owner>/<repo>` under `~/.cache/qwen-verify/repo-cache/` (overridable via
+`--cache` or `$QWEN_VERIFY_REPO_CACHE`, or bypassed with `--no-cache`), fetches
+both PR coordinates in a single HTTPS transfer (default depth 50 with automatic
+deepening whenever `merge-base` is truncated on a stale PR, or `--depth 0` for
+full history), and materializes `<pr-clone>` with fresh, independent pack files
+containing only that PR's reachable objects (no hardlinks, alternates, or
+promisor markers) so untrusted PR code cannot corrupt the host cache.
 
 On local `--publish` rounds, allocate `<round-id>` and capture the per-round
 `guard-start.json` outside the container-mounted verify cache **before**
