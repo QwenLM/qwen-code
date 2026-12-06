@@ -33,7 +33,7 @@
 - Adding a persistent inverted / full-text index on disk.
 - Searching archived sessions (current scope remains `active`, matching existing `searchSessionContent`).
 - Changing the REST API contract or snippet formatting.
-- Modifying `session-scanner.ts` or `session-scanner.test.ts` (avoiding direct merge conflicts with PR #19163).
+- Modifying `session-scanner.ts` or `session-scanner.test.ts` (avoiding direct merge conflicts with PR #19163). This held for PR #19167; the follow-up PR #19271 adds one read-only accessor (`isSessionScannerPathRetired`) to `session-scanner.ts` after #19163 landed, and `session-scanner.test.ts` stays untouched.
 
 ## Proposed Solution
 

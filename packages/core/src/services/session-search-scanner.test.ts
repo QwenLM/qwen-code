@@ -766,19 +766,21 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '1');
 
     const spawnCalls: string[] = [];
+    let scanner: typeof import('./session-scanner.js') | undefined;
     vi.resetModules();
     try {
       const mod = await import('./session-search-scanner.js');
-      const scanner = await import('./session-scanner.js');
+      const scannerMod = await import('./session-scanner.js');
+      scanner = scannerMod;
       mod.setSessionSearchSpawnForTesting(((command: string) => {
         spawnCalls.push(command);
         throw new Error('unexpected search spawn');
       }) as unknown as SessionSearchSpawn);
       const abort = new AbortController();
       // Runs while the search is parked on its pre-stat yield and reports ENOENT
-      // for the same helper, which retires it for the rest of the process.
+      // for the same helper, which retires it in this module instance.
       setImmediate(() => {
-        scanner.setSessionScannerExecFileForTesting(((
+        scannerMod.setSessionScannerExecFileForTesting(((
           _file: string,
           _args: readonly string[],
           _opts: unknown,
@@ -787,7 +789,9 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           cb(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }), '');
           return undefined as never;
         }) as unknown as SessionScannerExecFile);
-        void scanner.scanCatalogWithRust(chatsDir(), { binaryPath: fakeBin });
+        void scannerMod.scanCatalogWithRust(chatsDir(), {
+          binaryPath: fakeBin,
+        });
       });
 
       const hits = await mod.searchSessionContentInDir({
@@ -801,6 +805,9 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(hits.map((hit) => hit.sessionId)).toEqual([SESSION_1]);
       expect(spawnCalls).toEqual([]);
     } finally {
+      // The retired path lives in the scanner instance loaded after
+      // vi.resetModules(), which the suite-level reset above does not reach.
+      scanner?.resetSessionScannerCacheForTesting();
       vi.resetModules();
     }
   });

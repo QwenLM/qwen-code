@@ -33,7 +33,7 @@
 - 不引入落盘倒排索引 / 全文索引库。
 - 不扩展到归档会话搜索（范围保持与现有 `searchSessionContent` 一致，仅 `active`）。
 - 不变更 REST API 协议或摘要裁剪格式。
-- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`（避免与 PR #19163 产生直接冲突）。
+- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`（避免与 PR #19163 产生直接冲突）。该约束针对 PR #19167；后续 PR #19271 在 #19163 合并后向 `session-scanner.ts` 新增了一个只读访问器（`isSessionScannerPathRetired`），`session-scanner.test.ts` 仍未改动。
 
 ## 技术方案
 
