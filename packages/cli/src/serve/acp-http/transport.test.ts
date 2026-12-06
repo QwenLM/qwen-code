@@ -12241,13 +12241,27 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         method: '_qwen/session/mcp/servers/add',
         params: { sessionId: 'sess-1', name: 'a b', config: { command: 'x' } },
       });
-      // Unowned session must be rejected with 403 forbidden_session_client.
+      // Missing session must be rejected with 404 session_not_found.
       await post(connId, {
         jsonrpc: '2.0',
         id: 72,
         method: '_qwen/session/mcp/servers/add',
         params: {
-          sessionId: 'unowned-sess',
+          sessionId: 'missing-sess',
+          name: 'host-browser',
+          config: { command: 'node' },
+        },
+      });
+      // Existing session owned by another connection must be rejected with 403 forbidden_session_client.
+      const otherConnId = await initialize();
+      const otherStreamRes = openStream(otherConnId);
+      await new Promise((r) => setTimeout(r, 30));
+      await post(otherConnId, {
+        jsonrpc: '2.0',
+        id: 720,
+        method: '_qwen/session/mcp/servers/add',
+        params: {
+          sessionId: 'sess-1',
           name: 'host-browser',
           config: { command: 'node' },
         },
@@ -12270,12 +12284,20 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         params: { sessionId: 'sess-1', name: 'host-browser' },
       });
       const frames = await takeFrames(await streamRes, 5);
+      const otherFrames = await takeFrames(await otherStreamRes, 1);
       expect(frames[1]).toMatchObject({
         id: 71,
         error: { code: -32602, data: { code: 'invalid_server_name' } },
       });
       expect(frames[2]).toMatchObject({
         id: 72,
+        error: {
+          code: -32602,
+          data: { httpStatus: 404, code: 'session_not_found' },
+        },
+      });
+      expect(otherFrames[0]).toMatchObject({
+        id: 720,
         error: {
           code: -32602,
           data: { httpStatus: 403, code: 'forbidden_session_client' },

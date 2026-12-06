@@ -225,7 +225,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'session_close', 'session_metadata', 'session_organization',
  'session_archive', 'mcp_guardrails',
  'workspace_mcp_manage', 'mcp_guardrail_events',
- 'mcp_server_runtime_mutation',
+ 'mcp_server_runtime_mutation', 'sub_session_prepare',
  'workspace_file_read', 'workspace_file_bytes', 'workspace_file_write',
  'workspace_file_upload', 'workspace_file_delete', 'workspace_directory_create', 'workspace_directory_delete',
  'session_approval_mode_control', 'workspace_tool_toggle',

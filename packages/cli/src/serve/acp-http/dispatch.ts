@@ -5,6 +5,18 @@
  */
 
 import {
+  AcpParamError,
+  parseOptionalPositiveInteger,
+  parseOptionalSafeIntegerInRange,
+  parseOptionalWorkspaceCwd,
+  parsePermissionResponse,
+  pickSessionArtifactInput,
+  validatePrompt,
+  type PermissionResponse,
+} from './dispatch-param-parsers.js';
+import { handleSessionMcpOrPrepareMethod } from './dispatch-session-mcp-prepare.js';
+export { parseOptionalWorkspaceCwd };
+import {
   parseSessionStartupConfig,
   isSessionStartupConfigError,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
@@ -93,10 +105,7 @@ import {
   readLoadableConversationSession,
   readLoadableLiveConversationMetadata,
 } from '../../runtime/live-session-source.js';
-import {
-  translateAndCheckAbsoluteWorkspacePath,
-  canonicalizeWorkspace,
-} from '@qwen-code/acp-bridge/workspacePaths';
+import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import {
   AcpChildCapacityExceededError,
@@ -114,7 +123,6 @@ import {
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { MAX_WORKSPACE_PATH_LENGTH } from '../fs/paths.js';
 import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
@@ -314,13 +322,6 @@ function withGeneratedUiReceipt(
 
 const debugLogger = createDebugLogger('ACP_HTTP_DISPATCH');
 
-type PermissionResponse = Parameters<
-  HttpAcpBridge['respondToSessionPermission']
->[2];
-type AddSessionArtifactInput = Parameters<
-  HttpAcpBridge['addSessionArtifact']
->[1];
-
 const SESSION_SHELL_METHOD = `${QWEN_METHOD_NS}session/shell`;
 const SSH_METHODS = new Set([
   'authenticate',
@@ -379,8 +380,6 @@ const SSH_METHODS = new Set([
     'sessions/unarchive',
   ].map((method) => `${QWEN_METHOD_NS}${method}`),
 ]);
-const INVALID_PERMISSION_OUTCOME_ERROR =
-  '`outcome` must be `{ outcome: "cancelled" }` or `{ outcome: "selected", optionId: string }`';
 
 const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   `${QWEN_METHOD_NS}session/heartbeat`,
@@ -602,8 +601,6 @@ const HTTP_ACP_CONFIG_OPTION_IDS: readonly string[] = [
   'workflow_mode',
 ];
 
-class AcpParamError extends Error {}
-
 class InvalidRequestedSessionIdError extends Error {}
 
 class RequestedSessionIdNotHonoredError extends Error {
@@ -615,180 +612,6 @@ class RequestedSessionIdNotHonoredError extends Error {
       `The ACP agent returned session "${actualSessionId}" instead of requested session "${requestedSessionId}".`,
     );
   }
-}
-
-function parseOptionalPositiveInteger(
-  value: unknown,
-  fallback: number,
-  max: number,
-): number | null {
-  if (value === undefined) return fallback;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
-function parseOptionalSafeIntegerInRange(
-  value: unknown,
-  min: number,
-  max: number,
-): number | null | undefined {
-  if (value === undefined) return undefined;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < min ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
-/**
- * Validate an optional `cwd` param the same way the REST `POST /session`
- * route does: when present it must be a string, ≤ PATH_MAX, and absolute.
- * Closes the body-amplification DoS the REST code documents. Returns the
- * bound workspace when omitted.
- */
-// Exported for the sandbox-translation wiring test — this is the entry
-// point for every ACP JSON-RPC `cwd` (#7139).
-export function parseOptionalWorkspaceCwd(
-  params: Record<string, unknown>,
-  boundWorkspace: string,
-): string {
-  if (!('cwd' in params) || params['cwd'] === undefined) return boundWorkspace;
-  const cwd = params['cwd'];
-  if (typeof cwd !== 'string') {
-    throw new AcpParamError(
-      '`cwd` must be a string absolute path when provided',
-    );
-  }
-  if (cwd.length > MAX_WORKSPACE_PATH_LENGTH) {
-    throw new AcpParamError(
-      `\`cwd\` exceeds the ${MAX_WORKSPACE_PATH_LENGTH}-character limit`,
-    );
-  }
-  // #7139: the shared helper maps a Windows-shaped cwd to its container
-  // bind mount before the (platform-aware) absolute-path check — same as
-  // the REST route.
-  const sandboxCwd = translateAndCheckAbsoluteWorkspacePath(cwd);
-  if (sandboxCwd === null) {
-    throw new AcpParamError('`cwd` must be an absolute path when provided');
-  }
-  return sandboxCwd;
-}
-
-/** Validate a `session/prompt` body before it reaches the bridge/agent. */
-function validatePrompt(params: Record<string, unknown>): void {
-  const prompt = params['prompt'];
-  if (!Array.isArray(prompt) || prompt.length === 0) {
-    throw new AcpParamError(
-      '`prompt` is required and must be a non-empty array of content blocks',
-    );
-  }
-  if (
-    !prompt.every(
-      (b) => typeof b === 'object' && b !== null && !Array.isArray(b),
-    )
-  ) {
-    throw new AcpParamError('each `prompt` element must be an object');
-  }
-}
-
-function parsePermissionResponse(
-  params: Record<string, unknown>,
-): PermissionResponse {
-  const outcome = params['outcome'];
-  if (!isObject(outcome)) {
-    throw new AcpParamError(INVALID_PERMISSION_OUTCOME_ERROR);
-  }
-  if (outcome['outcome'] !== 'cancelled') {
-    if (
-      outcome['outcome'] !== 'selected' ||
-      typeof outcome['optionId'] !== 'string' ||
-      outcome['optionId'].length === 0
-    ) {
-      throw new AcpParamError(INVALID_PERMISSION_OUTCOME_ERROR);
-    }
-  }
-
-  // Whitelist only the fields the bridge contract defines — a rebuilt `outcome`
-  // carrying just its validated keys, plus the ACP-reserved `_meta` passthrough
-  // — rather than forwarding client-supplied keys. The previous copy-all let a
-  // client inject arbitrary top-level args AND extra `outcome` sub-fields (e.g.
-  // `{ outcome: { outcome: 'selected', optionId: 'allow', force: true } }`) into
-  // the server-side bridge call; harmless today since the bridge reads only the
-  // discriminant + optionId, but a needless client-controlled surface.
-  const cleanOutcome =
-    outcome['outcome'] === 'cancelled'
-      ? { outcome: 'cancelled' as const }
-      : { outcome: 'selected' as const, optionId: outcome['optionId'] };
-  const response: Record<string, unknown> = { outcome: cleanOutcome };
-  // `answers` is the one non-ACP permission-response field the bridge honours
-  // (AskUserQuestion). Forward it under the same shape the bridge validates —
-  // an object map of string values — so dropping it doesn't silently leave the
-  // agent with no submitted answers.
-  const answers = params['answers'];
-  if (answers !== undefined) {
-    if (
-      isObject(answers) &&
-      Object.values(answers).every((value) => typeof value === 'string')
-    ) {
-      response['answers'] = answers;
-    } else {
-      // Present but malformed: the bridge would reject it anyway, so it is
-      // dropped — but log it, otherwise a client whose answers silently
-      // vanished (agent sees none) has no server-side signal to chase.
-      writeStderrLine(
-        'qwen serve: /acp session/permission dropping invalid `answers` (expected an object map of string values)',
-      );
-    }
-  }
-  if (isObject(params['_meta'])) {
-    response['_meta'] = params['_meta'];
-  }
-  return response as PermissionResponse;
-}
-
-function pickSessionArtifactInput(
-  params: Record<string, unknown>,
-): AddSessionArtifactInput {
-  const {
-    title,
-    kind,
-    storage,
-    description,
-    workspacePath,
-    managedId,
-    url,
-    mimeType,
-    sizeBytes,
-    metadata,
-    retention,
-    clientRetained,
-  } = params;
-
-  return {
-    title,
-    kind,
-    storage,
-    description,
-    workspacePath,
-    managedId,
-    url,
-    mimeType,
-    sizeBytes,
-    metadata,
-    retention,
-    clientRetained,
-  } as AddSessionArtifactInput;
 }
 
 /**
@@ -5663,379 +5486,28 @@ export class AcpDispatcher {
           return;
         }
 
-        case `${QWEN_METHOD_NS}session/mcp/servers/add`: {
-          const sessionId =
-            typeof params['sessionId'] === 'string'
-              ? params['sessionId'].trim()
-              : '';
-          if (!sessionId) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(id, RPC.INVALID_PARAMS, '`sessionId` required'),
-              );
-            return;
-          }
-          const name = String(params['name'] ?? '');
-          if (
-            !name ||
-            name.length > MAX_NAME_LENGTH ||
-            !/^[A-Za-z0-9_-]+$/.test(name) ||
-            name === '__proto__' ||
-            name === 'constructor' ||
-            name === 'prototype'
-          ) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  `\`name\` required, alphanumeric/underscore/hyphen only, max ${MAX_NAME_LENGTH} chars`,
-                  { httpStatus: 400, code: 'invalid_server_name' },
-                ),
-              );
-            return;
-          }
-          const config = params['config'];
-          if (!config || typeof config !== 'object' || Array.isArray(config)) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  '`config` required, must be object',
-                ),
-              );
-            return;
-          }
-          const targetBridge = (() => {
-            try {
-              this.bridge.getSessionSummary(sessionId);
-              return this.bridge;
-            } catch {
-              const found =
-                this.workspaceRegistry?.resolveLiveSessionOwner(sessionId);
-              return found?.kind === 'found'
-                ? found.runtime.bridge
-                : this.bridge;
-            }
-          })();
-          let originatorClientId: string | undefined;
-          if (conn.ownsSession(sessionId)) {
-            originatorClientId = this.sessionCtx(
-              conn,
-              sessionId,
-              loopback,
-            ).clientId;
-          } else {
-            let parentSessionId: string | undefined;
-            try {
-              parentSessionId =
-                targetBridge.getSessionSummary(sessionId).parentSessionId;
-            } catch {
-              parentSessionId = undefined;
-            }
-            if (parentSessionId && conn.ownsSession(parentSessionId)) {
-              const parentClientId = this.sessionCtx(
-                conn,
-                parentSessionId,
-                loopback,
-              ).clientId;
-              const ownerId =
-                this.bridge.getSessionOwnerClientId?.(parentSessionId) ??
-                (() => {
-                  const found =
-                    this.workspaceRegistry?.resolveLiveSessionOwner(
-                      parentSessionId,
-                    );
-                  return found?.kind === 'found'
-                    ? found.runtime.bridge.getSessionOwnerClientId?.(
-                        parentSessionId,
-                      )
-                    : undefined;
-                })();
-              if (ownerId === parentClientId) {
-                originatorClientId = parentClientId;
-              }
-            }
-          }
-          if (!originatorClientId) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  'Connection is not authorized to mutate runtime MCP servers for this session.',
-                  { httpStatus: 403, code: 'forbidden_session_client' },
-                ),
-              );
-            return;
-          }
-          const result = await targetBridge.addSessionRuntimeMcpServer(
-            sessionId,
-            name,
-            config as Record<string, unknown>,
-            originatorClientId,
-          );
-          assertGenerationOpen?.();
-          this.replyConn(conn, id, result as unknown);
-          return;
-        }
-
-        case `${QWEN_METHOD_NS}session/mcp/servers/remove`: {
-          const sessionId =
-            typeof params['sessionId'] === 'string'
-              ? params['sessionId'].trim()
-              : '';
-          if (!sessionId) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(id, RPC.INVALID_PARAMS, '`sessionId` required'),
-              );
-            return;
-          }
-          const name = String(params['name'] ?? '');
-          if (
-            !name ||
-            name.length > MAX_NAME_LENGTH ||
-            !/^[A-Za-z0-9_-]+$/.test(name) ||
-            name === '__proto__' ||
-            name === 'constructor' ||
-            name === 'prototype'
-          ) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  `\`name\` required, alphanumeric/underscore/hyphen only, max ${MAX_NAME_LENGTH} chars`,
-                  { httpStatus: 400, code: 'invalid_server_name' },
-                ),
-              );
-            return;
-          }
-          const targetBridge = (() => {
-            try {
-              this.bridge.getSessionSummary(sessionId);
-              return this.bridge;
-            } catch {
-              const found =
-                this.workspaceRegistry?.resolveLiveSessionOwner(sessionId);
-              return found?.kind === 'found'
-                ? found.runtime.bridge
-                : this.bridge;
-            }
-          })();
-          let originatorClientId: string | undefined;
-          if (conn.ownsSession(sessionId)) {
-            originatorClientId = this.sessionCtx(
-              conn,
-              sessionId,
-              loopback,
-            ).clientId;
-          } else {
-            let parentSessionId: string | undefined;
-            try {
-              parentSessionId =
-                targetBridge.getSessionSummary(sessionId).parentSessionId;
-            } catch {
-              parentSessionId = undefined;
-            }
-            if (parentSessionId && conn.ownsSession(parentSessionId)) {
-              const parentClientId = this.sessionCtx(
-                conn,
-                parentSessionId,
-                loopback,
-              ).clientId;
-              const ownerId =
-                this.bridge.getSessionOwnerClientId?.(parentSessionId) ??
-                (() => {
-                  const found =
-                    this.workspaceRegistry?.resolveLiveSessionOwner(
-                      parentSessionId,
-                    );
-                  return found?.kind === 'found'
-                    ? found.runtime.bridge.getSessionOwnerClientId?.(
-                        parentSessionId,
-                      )
-                    : undefined;
-                })();
-              if (ownerId === parentClientId) {
-                originatorClientId = parentClientId;
-              }
-            }
-          }
-          if (!originatorClientId) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  'Connection is not authorized to mutate runtime MCP servers for this session.',
-                  { httpStatus: 403, code: 'forbidden_session_client' },
-                ),
-              );
-            return;
-          }
-          const result = await targetBridge.removeSessionRuntimeMcpServer(
-            sessionId,
-            name,
-            originatorClientId,
-          );
-          assertGenerationOpen?.();
-          this.replyConn(conn, id, result as unknown);
-          return;
-        }
-
-        case `${QWEN_METHOD_NS}session/sub_session_prepare/enable`: {
-          const sessionId =
-            typeof params['sessionId'] === 'string'
-              ? params['sessionId'].trim()
-              : '';
-          if (!sessionId || !conn.ownsSession(sessionId)) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  'Connection does not own session.',
-                  { httpStatus: 403, code: 'not_session_owner' },
-                ),
-              );
-            return;
-          }
-          const clientId = this.sessionCtx(conn, sessionId, loopback).clientId;
-          this.bridge.getSessionSummary(sessionId);
-          if (this.bridge.getSessionOwnerClientId?.(sessionId) !== clientId) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  'Only the authoritative session owner may register sub-session preparation.',
-                  { httpStatus: 403, code: 'not_session_owner' },
-                ),
-              );
-            return;
-          }
-          const result = this.subSessionPrepare.register(
-            this.boundWorkspace,
-            sessionId,
-            clientId,
-          );
-          assertGenerationOpen?.();
-          this.replyConn(conn, id, { ok: true, ...result });
-          return;
-        }
-
-        case `${QWEN_METHOD_NS}session/sub_session_prepare/disable`: {
-          const sessionId =
-            typeof params['sessionId'] === 'string'
-              ? params['sessionId'].trim()
-              : '';
-          if (!sessionId || !conn.ownsSession(sessionId)) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  'Connection does not own session.',
-                  { httpStatus: 403, code: 'not_session_owner' },
-                ),
-              );
-            return;
-          }
-          const clientId = this.sessionCtx(conn, sessionId, loopback).clientId;
-          this.bridge.getSessionSummary(sessionId);
-          if (this.bridge.getSessionOwnerClientId?.(sessionId) !== clientId) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  'Only the authoritative session owner may unregister sub-session preparation.',
-                  { httpStatus: 403, code: 'not_session_owner' },
-                ),
-              );
-            return;
-          }
-          const result = this.subSessionPrepare.unregister(
-            this.boundWorkspace,
-            sessionId,
-            clientId,
-          );
-          assertGenerationOpen?.();
-          this.replyConn(conn, id, { ok: true, ...result });
-          return;
-        }
-
+        case `${QWEN_METHOD_NS}session/mcp/servers/add`:
+        case `${QWEN_METHOD_NS}session/mcp/servers/remove`:
+        case `${QWEN_METHOD_NS}session/sub_session_prepare/enable`:
+        case `${QWEN_METHOD_NS}session/sub_session_prepare/disable`:
         case `${QWEN_METHOD_NS}session/sub_session_prepare/ack`: {
-          const sessionId =
-            typeof params['sessionId'] === 'string'
-              ? params['sessionId'].trim()
-              : '';
-          const requestId =
-            typeof params['requestId'] === 'string'
-              ? params['requestId'].trim()
-              : '';
-          const action = params['action'];
-          const reason = params['reason'];
-          if (!sessionId || !requestId || !conn.ownsSession(sessionId)) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  'Valid owned `sessionId` and `requestId` are required.',
-                  { httpStatus: 400 },
-                ),
-              );
-            return;
-          }
-          if (action !== 'ready' && action !== 'abort') {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  '`action` must be "ready" or "abort"',
-                  { httpStatus: 400, code: 'invalid_prepare_action' },
-                ),
-              );
-            return;
-          }
-          if (reason !== undefined && typeof reason !== 'string') {
-            if (id !== undefined)
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  '`reason` must be a string when provided',
-                  { httpStatus: 400, code: 'invalid_prepare_reason' },
-                ),
-              );
-            return;
-          }
-          const clientId = this.sessionCtx(conn, sessionId, loopback).clientId;
-          const result = this.subSessionPrepare.acknowledge({
-            workspaceCwd: this.boundWorkspace,
-            parentSessionId: sessionId,
-            requestId,
-            clientId,
-            action,
-            ...(reason !== undefined ? { reason } : {}),
+          await handleSessionMcpOrPrepareMethod({
+            ctx: {
+              bridge: this.bridge,
+              boundWorkspace: this.boundWorkspace,
+              workspaceRegistry: this.workspaceRegistry,
+              subSessionPrepare: this.subSessionPrepare,
+              maxNameLength: MAX_NAME_LENGTH,
+              sessionCtx: (c, sid, lb) => this.sessionCtx(c, sid, lb),
+              replyConn: (c, reqId, res) => this.replyConn(c, reqId, res),
+            },
+            method,
+            conn,
+            id,
+            params,
+            loopback,
+            assertGenerationOpen,
           });
-          if (!result.ok) {
-            if (id !== undefined)
-              conn.sendConn(
-                error(id, RPC.INVALID_PARAMS, result.error, {
-                  httpStatus: result.status,
-                  code: result.code,
-                }),
-              );
-            return;
-          }
-          assertGenerationOpen?.();
-          this.replyConn(conn, id, result);
           return;
         }
 

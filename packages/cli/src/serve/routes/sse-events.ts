@@ -467,9 +467,15 @@ export function registerSseEventsRoutes(
     let iter: AsyncIterator<BridgeEvent> | undefined;
     let busEpoch: string | undefined;
     let workspaceTrusted = false;
-    let trackedPrepareStream:
+    let prepareStreamTarget:
       | { workspaceCwd: string; sessionId: string; clientId: string }
       | undefined;
+    let releasePrepareStreamFn: (() => void) | undefined;
+    const releasePrepareStream = () => {
+      const fn = releasePrepareStreamFn;
+      releasePrepareStreamFn = undefined;
+      fn?.();
+    };
     const abort = new AbortController();
     try {
       const virtualKey = parseVirtualSubagentSessionId(sessionId);
@@ -539,12 +545,7 @@ export function registerSseEventsRoutes(
       }
       iter = opened.iter;
       if (!virtualKey && clientId && deps.subSessionPrepare) {
-        deps.subSessionPrepare.activeStreamConnect(
-          runtime.workspaceCwd,
-          sessionId,
-          clientId,
-        );
-        trackedPrepareStream = {
+        prepareStreamTarget = {
           workspaceCwd: runtime.workspaceCwd,
           sessionId,
           clientId,
@@ -610,14 +611,7 @@ export function registerSseEventsRoutes(
     const finalize = () => {
       if (finalized) return;
       finalized = true;
-      if (trackedPrepareStream) {
-        deps.subSessionPrepare?.activeStreamDisconnect(
-          trackedPrepareStream.workspaceCwd,
-          trackedPrepareStream.sessionId,
-          trackedPrepareStream.clientId,
-        );
-        trackedPrepareStream = undefined;
-      }
+      releasePrepareStream();
       if (activeDrainStartedAt !== undefined) {
         maxDrainWaitMs = Math.max(
           maxDrainWaitMs,
@@ -704,6 +698,29 @@ export function registerSseEventsRoutes(
     res.setHeader(SSE_STREAM_ID_HEADER, streamId);
     res.prependOnceListener('finish', finalize);
     res.prependOnceListener('close', finalize);
+    if (
+      prepareStreamTarget &&
+      deps.subSessionPrepare &&
+      !req.destroyed &&
+      !res.destroyed
+    ) {
+      const target = prepareStreamTarget;
+      deps.subSessionPrepare.activeStreamConnect(
+        target.workspaceCwd,
+        target.sessionId,
+        target.clientId,
+      );
+      releasePrepareStreamFn = () => {
+        deps.subSessionPrepare?.activeStreamDisconnect(
+          target.workspaceCwd,
+          target.sessionId,
+          target.clientId,
+        );
+      };
+      if (req.destroyed || res.destroyed) {
+        releasePrepareStream();
+      }
+    }
     // Pass res so the module's destroyed-guard/close-hook backstop covers a
     // client abort inside the async handshake window above: 'close' can fire
     // before the finalize listeners register, and without the backstop the
@@ -889,6 +906,7 @@ export function registerSseEventsRoutes(
     const cleanup = () => {
       clearInterval(heartbeatTimer);
       if (idleTimer !== undefined) clearInterval(idleTimer);
+      releasePrepareStream();
       abort.abort();
     };
 

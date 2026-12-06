@@ -488,6 +488,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_mcp_manage',
       'mcp_guardrail_events',
       'mcp_server_runtime_mutation',
+      'sub_session_prepare',
       'workspace_file_read',
       'workspace_file_bytes',
       'workspace_file_read_cursor',

@@ -48981,7 +48981,7 @@ describe('message group deletion', () => {
       });
     });
 
-    it('removes tracked session runtime MCP servers before sessionClose on killSession', async () => {
+    it('removes tracked session runtime MCP servers after sessionClose succeeds on killSession', async () => {
       const extCalls: Array<{
         method: string;
         params: Record<string, unknown>;
@@ -49036,8 +49036,81 @@ describe('message group deletion', () => {
       const closeIdx = extCalls.findIndex(
         (c) => c.method === SERVE_CONTROL_EXT_METHODS.sessionClose,
       );
-      expect(removeIdx).toBeGreaterThanOrEqual(0);
-      expect(closeIdx).toBeGreaterThan(removeIdx);
+      expect(closeIdx).toBeGreaterThanOrEqual(0);
+      expect(removeIdx).toBeGreaterThan(closeIdx);
+      await bridge.shutdown();
+    });
+
+    it('keeps tracked session runtime MCP servers intact when sessionClose is definitively refused', async () => {
+      const extCalls: Array<{
+        method: string;
+        params: Record<string, unknown>;
+      }> = [];
+      let refuseClose = true;
+      const handle = makeChannel({
+        extMethodImpl: async (method, params) => {
+          extCalls.push({
+            method,
+            params: (params ?? {}) as Record<string, unknown>,
+          });
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd) {
+            return {
+              name: (params as { name: string }).name,
+              sessionId: (params as { sessionId: string }).sessionId,
+              transport: 'stdio',
+              replaced: false,
+              shadowedSettings: false,
+              toolCount: 1,
+              originatorClientId: 'owner-1',
+            };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove) {
+            return {
+              name: (params as { name: string }).name,
+              removed: true,
+              wasShadowingSettings: false,
+              originatorClientId: 'owner-1',
+            };
+          }
+          if (
+            method === SERVE_CONTROL_EXT_METHODS.sessionClose &&
+            refuseClose
+          ) {
+            throw new RequestError(-32000, 'close refused: active close gate');
+          }
+          return {};
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const child = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+        parentSessionId: 'parent-1',
+      });
+      await bridge.addSessionRuntimeMcpServer(
+        child.sessionId,
+        'host-browser',
+        { command: 'node' },
+        'owner-1',
+      );
+
+      const killed = await bridge.killSession(child.sessionId);
+      expect(killed).toBe(false);
+      expect(
+        extCalls.some(
+          (c) => c.method === SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+        ),
+      ).toBe(false);
+
+      refuseClose = false;
+      await expect(bridge.killSession(child.sessionId)).resolves.toBe(true);
+      expect(
+        extCalls.some(
+          (c) =>
+            c.method === SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove &&
+            c.params['name'] === 'host-browser',
+        ),
+      ).toBe(true);
       await bridge.shutdown();
     });
   });
