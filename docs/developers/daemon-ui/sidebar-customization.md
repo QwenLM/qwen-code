@@ -213,10 +213,12 @@ sidebar={{
 
 This removes the Tasks/Channels/Scheduled tasks switch and fixes every active,
 archived, primary, and secondary session query to `sourceType: "default"`.
-Omitting the option keeps channel-session and scheduled-task-session access.
-The Scheduled tasks tab appears in the same switch and needs no extra option.
-When a dedicated Channels rail entry is available, it replaces the source tabs;
-otherwise the tabs remain.
+Omitting the option keeps channel-session and scheduled-task-session access in
+layouts that render the source tabs: the Scheduled tasks tab appears in the
+same switch and needs no extra option. When a dedicated Channels rail entry is
+available it replaces the source tabs, and scheduled-task sessions stay
+reachable through the archive filter (rail access to the switch is tracked by
+#16379); otherwise the tabs remain.
 
 ### Live conversations — `showLive`
 

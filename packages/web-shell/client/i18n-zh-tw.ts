@@ -2500,6 +2500,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.clearSearch': '清除搜尋',
   'sidebar.sessionSource.tasks': '任務',
   'sidebar.sessionSource.channels': '頻道',
+  'sidebar.sessionSource.scheduledTasks': '定時任務',
   'sidebar.channelType.other': '其他頻道',
   'sidebar.live': 'Live',
   'sidebar.liveVoicePending': '語音通話',

@@ -897,7 +897,7 @@ interface WebShellSidebarProps {
   onSearchQueryChange?: (query: string) => void;
   /** Selection styling only; the attached session still owns its actions. */
   currentSessionActive?: boolean;
-  /** Whether to show the Tasks/Channels session-source switch. Defaults to true. */
+  /** Whether to show the Tasks/Channels/Scheduled tasks session-source switch. Defaults to true. */
   showSessionSourceSwitch?: boolean;
   /** Show Live conversations and, in rail layout, the Live entry. Defaults to false. */
   showLive?: boolean;
@@ -2298,15 +2298,22 @@ export function WebShellSidebar({
     setKnownStandaloneArchivedCount(0);
     setArchivedExtraPagesByCwd({});
   }, [sortHost, primaryWorkspaceCwd]);
+  // A selected `__standalone__` workspace filter only makes sense while
+  // standalone archives are visible: a source that hides them must reset it,
+  // or the panel renders an empty, mislabelled workspace view. Key the arm
+  // on the source (not the type names) so it stays in lockstep with
+  // archivedStandaloneSessionsVisible. Cloud keeps its own arm: it clears
+  // every workspace filter, not just the standalone one.
   useEffect(() => {
     if (
-      (effectiveArchiveType === 'channels' &&
+      (archiveSourceType !== undefined &&
+        archiveSourceType !== 'default' &&
         archivedWorkspaceFilter === '__standalone__') ||
       (effectiveArchiveType === 'cloud' && archivedWorkspaceFilter !== 'all')
     ) {
       setArchivedWorkspaceFilter('all');
     }
-  }, [effectiveArchiveType, archivedWorkspaceFilter]);
+  }, [archiveSourceType, effectiveArchiveType, archivedWorkspaceFilter]);
   useEffect(() => {
     archivedPaginationGenerationRef.current += 1;
     setArchivedExtraPagesByCwd({});
@@ -3867,12 +3874,12 @@ export function WebShellSidebar({
   // On a non-default source tab the created default-source session would not
   // appear in the scoped list, so the create affordances are disabled instead
   // of reading as dead buttons.
+  const newSessionSourceScoped =
+    !channelNavigationEnabled &&
+    selectedSessionSource !== undefined &&
+    selectedSessionSource !== 'default';
   const newSessionDisabled =
-    creatingSession ||
-    overloadPaused ||
-    (!channelNavigationEnabled &&
-      selectedSessionSource !== undefined &&
-      selectedSessionSource !== 'default');
+    creatingSession || overloadPaused || newSessionSourceScoped;
   const renderOverloadStrip = (compactRail = false) => {
     const showLabel = !compactRail && (!collapsed || homePreviewOpen);
     const railTitle = overloadDetail
@@ -8415,10 +8422,15 @@ export function WebShellSidebar({
       onLoadStandaloneSession &&
       onStandaloneNotice,
   );
+  // The standalone section lists default-source chats; a non-default source
+  // tab scopes the recent list away from them, so a visible section there
+  // would be a list whose rows and create button belong to another tab.
   const standaloneSessionsVisible = Boolean(
     !sectionView &&
       (workspaceFilter === 'all' || workspaceFilter === 'standalone') &&
-      standaloneSessionsSupported,
+      standaloneSessionsSupported &&
+      (selectedSessionSource === undefined ||
+        selectedSessionSource === 'default'),
   );
   const archivedStandaloneSessionsVisible =
     standaloneSessionsSupported &&
@@ -11677,7 +11689,14 @@ export function WebShellSidebar({
                                             },
                                           }
                                         : {}),
-                                      ...(ws.trusted && !overloadPaused
+                                      // The source term mirrors the inline
+                                      // button's gate; creatingSession stays
+                                      // off the menu gate — the entry is the
+                                      // double-submission guard's mount point
+                                      // while a create is in flight.
+                                      ...(ws.trusted &&
+                                      !overloadPaused &&
+                                      !newSessionSourceScoped
                                         ? {
                                             newSession: () =>
                                               handleNewSession(wsCwd),
@@ -11689,6 +11708,7 @@ export function WebShellSidebar({
                                       ...(ws.trusted &&
                                       !ws.ssh &&
                                       !overloadPaused &&
+                                      !newSessionSourceScoped &&
                                       onNewWorktreeSession &&
                                       gitBranch
                                         ? {

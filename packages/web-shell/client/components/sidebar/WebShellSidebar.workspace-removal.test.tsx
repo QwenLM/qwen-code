@@ -5506,6 +5506,40 @@ describe('WebShellSidebar session source switch', () => {
     ).toBe(true);
   });
 
+  it('hides the default-source create affordances on the Scheduled tasks tab', async () => {
+    // A default-source session created from this tab would not appear in
+    // the scoped list, so the create paths must not offer it.
+    const standaloneCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'standalone_sessions_v1'],
+    };
+    connection.capabilities = standaloneCapabilities;
+    workspace.capabilities = standaloneCapabilities;
+    renderSidebar({
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    // The standalone section is listed on the default tab...
+    expect(
+      container.querySelector('[data-testid="standalone-active-group"]'),
+    ).not.toBeNull();
+    await switchSessionSource('Scheduled tasks');
+
+    // ...but is scoped away from this tab entirely: no visible list with a
+    // dead create button.
+    expect(
+      container.querySelector('[data-testid="standalone-active-group"]'),
+    ).toBeNull();
+
+    // The workspace overflow menu drops both create entries.
+    act(() => click(workspaceAction('/tmp/project')!));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(menuItemLabels()).not.toContain('New session');
+    expect(menuItemLabels()).not.toContain('New worktree session');
+  });
+
   it('returns to task sessions when the switch is hidden at runtime', async () => {
     const taskSessions: DaemonSessionSummary[] = [
       {
@@ -6059,6 +6093,62 @@ describe('WebShellSidebar session source switch', () => {
       });
     };
 
+    // R5-1 regression: pick the `__standalone__` workspace filter first,
+    // then switch the type. The stale filter must reset with the switch,
+    // not leave the panel empty under a control that reads "All workspaces".
+    // The status callback that feeds the workspace-filter option lands one
+    // parent re-render behind the group's rows, so flush one extra tick.
+    await vi.waitFor(() =>
+      expect(
+        archivedSessionsTarget.querySelector(
+          '[data-testid="standalone-archived-group"]',
+        )?.textContent,
+      ).toContain('Archived standalone chat'),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const workspaceFilterTrigger =
+      archivedSessionsTarget.querySelector<HTMLButtonElement>(
+        'button[aria-label="All workspaces"]',
+      );
+    expect(workspaceFilterTrigger).not.toBeNull();
+    await act(async () => {
+      workspaceFilterTrigger!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      workspaceFilterTrigger!.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true }),
+      );
+      workspaceFilterTrigger!.click();
+      await Promise.resolve();
+    });
+    // The option renders its count badge inside the item, so match the
+    // label by prefix rather than an exact textContent.
+    const noWorkspaceOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((candidate) =>
+      candidate.textContent?.trim().startsWith('No-workspace sessions'),
+    );
+    expect(noWorkspaceOption).toBeDefined();
+    await act(async () => {
+      noWorkspaceOption!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      noWorkspaceOption!.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true }),
+      );
+      noWorkspaceOption!.click();
+      await Promise.resolve();
+    });
+    // The filter is applied: the standalone row is listed, the bound group is not.
+    expect(archivedSessionsTarget.textContent).toContain(
+      'Archived standalone chat',
+    );
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'Archived bound session',
+    );
+
     listStandaloneSessionsPage.mockClear();
     await pickArchiveFilterOption('Scheduled tasks');
 
@@ -6077,6 +6167,14 @@ describe('WebShellSidebar session source switch', () => {
       'Archived standalone chat',
     );
     expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
+    // The stale `__standalone__` filter reset with the switch: no
+    // workspace-scoped empty state lingers over the bound row.
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'No archived conversations in this workspace.',
+    );
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'Show all workspaces',
+    );
   });
 
   it('switches primary and workspace-qualified lists from tasks to channels', async () => {

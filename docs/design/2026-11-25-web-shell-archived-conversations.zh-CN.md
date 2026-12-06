@@ -43,7 +43,7 @@
 ### 2.1 Web Shell 界面与组件
 
 - **宿主挂载点：** [SettingsMessage.tsx](../../packages/web-shell/client/components/messages/SettingsMessage.tsx) 渲染设置页的 `Archived` 分类（`activeGroup?.id === 'Archived'`），提供 `[data-web-shell-archived-sessions]`（`archivedSessionsTarget`）挂载容器。
-- **Portal 与数据聚合：** [WebShellSidebar.tsx](../../packages/web-shell/client/components/sidebar/WebShellSidebar.tsx) 通过 `createPortal(..., archivedSessionsTarget)` 生成 `archivedSection`，分别用 `useWebShellSessions` 和 `useSessionCatalogQueries` 订阅主工作区与次级工作区的归档列表（`archiveState: 'archived'`、`view: 'organized', group: 'all'`），组装 `archivedWorkspaceGroups`，依次渲染 `Tabs`（Tasks / Channels）、`managedArchivedSessions?.content`、`<StandaloneRecents archiveState="archived" />` 和 `archivedWorkspaceGroups`。
+- **Portal 与数据聚合：** [WebShellSidebar.tsx](../../packages/web-shell/client/components/sidebar/WebShellSidebar.tsx) 通过 `createPortal(..., archivedSessionsTarget)` 生成 `archivedSection`，分别用 `useWebShellSessions` 和 `useSessionCatalogQueries` 订阅主工作区与次级工作区的归档列表（`archiveState: 'archived'`、`view: 'organized', group: 'all'`），组装 `archivedWorkspaceGroups`，依次渲染面板的 `Type` 筛选（Tasks / Channels / Scheduled tasks）、`managedArchivedSessions?.content`、`<StandaloneRecents archiveState="archived" />` 和 `archivedWorkspaceGroups`。
 - **Standalone 归档：** [StandaloneRecents.tsx](../../packages/web-shell/client/components/sidebar/StandaloneRecents.tsx) 调用 `GET /standalone/sessions?archiveState=archived`（`PAGE_SIZE = 50`），已内置基于 `searchQuery` 的客户端过滤（`displayName` 与 `sessionId`）及游标分页，并通过 `onStatusChange` 上报 `{ count, loading, error }`。
 - **行渲染与浮层提示：** [WebShellSidebar.tsx](../../packages/web-shell/client/components/sidebar/WebShellSidebar.tsx) 中的 `renderSessionRow` 渲染 `.archivedRow`（`.sessionText` + `SessionPrBadge` + `.sessionMetaSlot` 内的 Export/Restore/More 按钮）并包裹 [SessionDetailsTooltip.tsx](../../packages/web-shell/client/components/sidebar/SessionDetailsTooltip.tsx)。[WebShellSidebar.module.css](../../packages/web-shell/client/components/sidebar/WebShellSidebar.module.css)、[WebShellSidebar.css.test.ts](../../packages/web-shell/client/components/sidebar/WebShellSidebar.css.test.ts) 与 [web-shell.archived-settings.spec.ts](../../packages/web-shell/client/e2e/web-shell.archived-settings.spec.ts) 对 `.sessionMetaSlot` 和触屏端按钮布局有严格断言。
 - **复用工具与 UI 原语：** [SessionSortMenu.tsx](../../packages/web-shell/client/components/sidebar/SessionSortMenu.tsx)、[sessionSearch.ts](../../packages/web-shell/client/components/sidebar/sessionSearch.ts)（`sessionMatchesGitQuery`、`mergeSessionContentHits`）、[useSessionContentSearch.ts](../../packages/web-shell/client/components/sidebar/useSessionContentSearch.ts)、[formatDateTime.ts](../../packages/web-shell/client/utils/formatDateTime.ts)、[formatRelativeTime.ts](../../packages/web-shell/client/utils/formatRelativeTime.ts)、[constants/sessions.ts](../../packages/web-shell/client/constants/sessions.ts)、[i18n.tsx](../../packages/web-shell/client/i18n.tsx)，以及内置 `useWebShellPortalRoot()` 的 shadcn 原语（[input.tsx](../../packages/web-shell/client/components/ui/input.tsx)、[select.tsx](../../packages/web-shell/client/components/ui/select.tsx)、[dropdown-menu.tsx](../../packages/web-shell/client/components/ui/dropdown-menu.tsx)、[button.tsx](../../packages/web-shell/client/components/ui/button.tsx)）。
@@ -94,7 +94,7 @@
 2. **类型与排序聚合下拉菜单**（触发按钮：`ListFilterIcon` + 当前类型文案 + `ChevronDownIcon`，基于 Web Shell 共享的 `DropdownMenu` 原语构建以自动继承 `useWebShellPortalRoot()`）：
    - **分组 1 — `Type`（类型）：** 仅动态渲染当前上下文实际可用的选项，避免出现无效空项：
      - `All conversations` / 全部对话（默认）
-     - **会话来源选项**（仅当 `showSessionSourceSwitch && sourceMetadataEnabled` 时展示）：`Tasks` / 任务（`default`）、`Channels` / 频道（`channel`）—— 取代原先占满整行的 Tasks/Channels `<Tabs>` 切换栏。
+     - **会话来源选项**（仅当 `showSessionSourceSwitch && sourceMetadataEnabled` 时展示）：`Tasks` / 任务（`default`）、`Channels` / 频道（`channel`）、`Scheduled tasks` / 定时任务（`scheduled_task`）—— 取代原先占满整行的 Tasks/Channels `<Tabs>` 切换栏。
      - **托管来源选项**（仅当同时挂载 `managedArchivedSessions` 与本地 daemon 归档时展示）：`Local` / 本地（工作区 + standalone）、`Cloud` / 云端（`managedArchivedSessions`）。
    - **`DropdownMenuSeparator` 分割线**
    - **分组 2 — `Sort by`（排序方式）：** 按 host 独立持久化于 `web-shell:archived-session-sort:${host}`，与活跃侧边栏的 `web-shell:session-sort:${host}` 解耦，确保调整归档排序（如按归档时间或标题）不会影响活跃侧边栏顺序：
@@ -110,7 +110,7 @@
    - **显隐控制：** 当 `lockedWorkspaceCwd` 生效，或筛选值为 `all` 且可选范围不超过 1 个时隐藏筛选框，保持单工作区界面简洁。
    - **状态联动规则：**
      - 选中具体工作区时隐藏 `StandaloneRecents`；选中 `No-workspace sessions` 时仅渲染 `StandaloneRecents`。
-     - 当选中 `No-workspace sessions` 时将 `Type` 切换为 `Channels`，自动把工作区筛选重置为 `all`（standalone 不属于 channel）。
+     - 当选中 `No-workspace sessions` 时将 `Type` 切换为隐藏 standalone 归档的来源（`Channels` 或 `Scheduled tasks`），自动把工作区筛选重置为 `all`（standalone 不属于这些来源）。
      - 在已筛选的单个工作区内恢复或删除最后一条归档会话后，保持当前工作区选中状态并显示针对性空态及「查看全部工作区」按钮，避免列表突然跳变。
      - 切换 daemon host 或 primary workspace 时重置临时的 `searchQuery`、`typeFilter` 和 `workspaceFilter`。
 
@@ -242,7 +242,7 @@
 ### 6.2 验收标准
 
 1. 用户可通过标题、首条 prompt、会话 ID、分支/worktree/PR/issue（Phase 1）及对话正文（Phase 3）检索已归档会话。
-2. 用户可按工作区（含「无工作区会话」）、对话 `Type`（`All conversations` / `Tasks` / `Channels` / `Local` / `Cloud` 按上下文动态展示）筛选，并支持 `Archived`、`Updated`、`Last question`、`Created`、`Alphabetical` 排序与独立 host 级持久化。
+2. 用户可按工作区（含「无工作区会话」）、对话 `Type`（`All conversations` / `Tasks` / `Channels` / `Scheduled tasks` / `Local` / `Cloud` 按上下文动态展示）筛选，并支持 `Archived`、`Updated`、`Last question`、`Created`、`Alphabetical` 排序与独立 host 级持久化。
 3. 归档行内直接展示格式化时间，并在悬停详情中明确区分「归档时间」与「更新时间」；升级前历史归档不展示伪造的 `archivedAt`。
 4. 超过 100 条归档的工作区可通过「加载更多」完整访问，旧版 daemon 无报错平滑兼容。
 

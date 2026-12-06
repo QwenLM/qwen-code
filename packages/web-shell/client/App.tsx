@@ -1510,7 +1510,7 @@ export interface WebShellSidebarOptions {
   defaultCollapsed?: boolean;
   /** Whether to show WebShell's built-in compact drawer toggle. Defaults to true. */
   showCompactToggle?: boolean;
-  /** Whether to show the Tasks/Channels session-source switch. Defaults to true. */
+  /** Whether to show the Tasks/Channels/Scheduled tasks session-source switch. Defaults to true. */
   showSessionSourceSwitch?: boolean;
   /** Show Live conversations and, in rail layout, the Live entry. Defaults to false. */
   showLive?: boolean;

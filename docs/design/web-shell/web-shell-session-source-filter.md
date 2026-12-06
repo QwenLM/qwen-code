@@ -27,7 +27,11 @@ historical data.
   default `Tasks` tab is unchanged for daemons with session source metadata.
   On a daemon without that metadata, the bound controller session stays
   listed on the default `Tasks` tab, but is now grouped under its task
-  instead of standing as an independent row.
+  instead of standing as an independent row. In the shipped rail layout the
+  Session source switch does not render (the rail's dedicated Channels entry
+  replaces the source tabs); there the `scheduled_task` list is reachable
+  through the archived panel's type filter, and rail-layout reachability of
+  the switch itself is tracked by #16379.
 - Support the source filter with organized session views so filtering does not
   disable grouping, pinning, or archived-session behavior.
 - Bind organized pagination cursors to the source filter that produced them.
