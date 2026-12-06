@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -10,6 +12,9 @@ import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSideQueries;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
@@ -17,16 +22,22 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptS
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -62,7 +73,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     @Override
     public Context context(String tenant, String actor, String session) {
-        SessionRecord visible = authorize(tenant, actor, session, false);
+        SessionRecord visible = authorize(tenant, actor, session, false, true);
         Prefix prefix;
         try {
             prefix = prefix(tenant, session);
@@ -87,7 +98,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     @Override
     public Admission admit(String tenant, String actor, String session, Create request, boolean generationAvailable) {
         validate(request);
-        authorize(tenant, actor, session, false);
+        authorize(tenant, actor, session, false, true);
         String scope = actorScope(tenant, actor, session);
         String digest = ManagedSchemaKeys.key(encode(request));
         var previous = ManagedReceipts.find(jdbc, ReceiptNamespace.SIDE_QUERY, tenant,
@@ -100,7 +111,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
             requireActor(replay, actor);
             return new Admission(replay.query(), true, false);
         }
-        authorize(tenant, actor, session, true);
+        authorize(tenant, actor, session, true, false);
         String modelDigest = models.digest(tenant, session);
         if (modelDigest == null) {
             throw error(409, "explicit_model_config_required");
@@ -158,16 +169,18 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
     public Query get(String tenant, String actor, String session, String id) {
-        authorize(tenant, actor, session, false);
+        authorize(tenant, actor, session, false, false);
         Row row = read(tenant, session, id, false);
         requireActor(row, actor);
         return row.query();
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
     public Page list(String tenant, String actor, String session, String cursor, int limit) {
-        authorize(tenant, actor, session, false);
+        authorize(tenant, actor, session, false, false);
         if (limit < 1 || limit > 100) {
             throw error(400, "invalid_side_query_request");
         }
@@ -195,7 +208,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     @Override
     public Query cancel(String tenant, String actor, String session, String id) {
-        authorize(tenant, actor, session, false);
+        authorize(tenant, actor, session, false, true);
         Row row = read(tenant, session, id, true);
         requireActor(row, actor);
         return terminal(row, "cancelled", "cancelled", row.query().text(), null, null);
@@ -203,37 +216,39 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     @Override
     public Claim claim(String tenant, String session, String id, String instance, String boot) {
-        com.alibaba.qwen.code.runtimebroker.BrokerValues.requireInstanceId(instance, "claimInstanceId");
-        com.alibaba.qwen.code.runtimebroker.BrokerValues.requireShortId(boot, "claimBootId");
-        lockRoot(tenant, session);
+        BrokerValues.requireInstanceId(instance, "claimInstanceId");
+        BrokerValues.requireShortId(boot, "claimBootId");
+        sessions.requireSessionForUpdate(tenant, session);
         Row row = read(tenant, session, id, true);
-        authorize(tenant, row.actor(), session, true);
+        authorize(tenant, row.actor(), session, true, false);
         if (!"preparing".equals(row.query().status()) || row.claimHash() != null
                 || row.readDeadline() <= now()) {
             throw error(409, "side_query_claim_conflict");
         }
-        String token = UUID.randomUUID() + ":" + UUID.randomUUID();
         long generation = row.generation() + 1;
-        jdbc.update("UPDATE ma_side_query SET claim_instance_id=?,claim_boot_id=?,claim_generation=?,claim_token_hash=?"
-                + " WHERE tenant_id=? AND query_id=?", instance, boot, generation, ManagedSchemaKeys.key(token), tenant, id);
-        return new Claim(instance, boot, generation, token);
+        return SideQueryClaims.issue(jdbc, credentials, tenant, id, instance, boot, generation);
+    }
+
+    @Override
+    public Claim claimOf(String tenant, String session, String id) {
+        return SideQueryClaims.reconstruct(jdbc, credentials, tenant, session, id);
     }
 
     private JdbcJournalPacks packs;
+    private WriterCredentialPolicy credentials = WriterCredentialPolicy.unbound();
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void setSessionResources(
-            com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings settings,
-            org.springframework.beans.factory.ObjectProvider<
-                    com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore> objects) {
+    @Autowired(required = false)
+    void setSessionResources(ManagedAgentSettings settings, ObjectProvider<ToolPublicationObjectStore> objects) {
         if (settings != null) {
             this.packs = new JdbcJournalPacks(jdbc, objects.getIfAvailable(), settings);
+            this.credentials = new WriterCredentialPolicy(settings);
         }
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
     public FrozenInput frozen(String tenant, String session, String id, Claim claim) {
-        Row row = checked(tenant, session, id, claim, true);
+        Row row = checked(tenant, session, id, claim, true, false);
         String workspace = jdbc.queryForObject("SELECT workspace_id FROM ma_session_head WHERE tenant_id=? AND session_id=?"
                 + " AND head_kind='MANAGED_SESSION'", String.class, tenant, session);
         return new FrozenInput(id, tenant, session, workspace,
@@ -242,8 +257,9 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.NOT_SUPPORTED)
     public TransactionPage transactions(String tenant, String session, String id, Claim claim, long after, int limit) {
-        Row row = checked(tenant, session, id, claim, true);
+        Row row = checked(tenant, session, id, claim, true, false);
         if (after < 0 || after > row.query().source().journalRevision() || limit < 1 || limit > 100) {
             throw error(400, "invalid_side_query_request");
         }
@@ -281,8 +297,9 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
     public StoredResource resource(String tenant, String session, String id, Claim claim, String resourceId) {
-        Row row = checked(tenant, session, id, claim, true);
+        Row row = checked(tenant, session, id, claim, true, false);
         boolean own = !jdbc.queryForList("SELECT resource_id FROM ma_resource_ref WHERE tenant_id=? AND session_id=?"
                 + " AND resource_id=? AND owner_kind='SIDE_QUERY' AND owner_ref=? AND owner_revision=?", tenant, session,
                 resourceId, ManagedSchemaKeys.identity(queryKey(tenant, id)), claim.generation()).isEmpty();
@@ -296,14 +313,15 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
     public SessionModelConfig modelConfig(String tenant, String session, String id, Claim claim) {
-        Row row = checked(tenant, session, id, claim, true);
+        Row row = checked(tenant, session, id, claim, true, false);
         return models.read(tenant, session, row.modelDigest());
     }
 
     @Override
     public void stage(String tenant, String session, String id, Claim claim, CommitResource resource) {
-        checked(tenant, session, id, claim, true);
+        checked(tenant, session, id, claim, true, true);
         if (resource == null || !INPUT_KINDS.contains(resource.kind()) || resource.schemaVersion() != 1
                 || resource.resourceId() == null || resource.resourceId().isBlank() || resource.resourceId().length() > 512
                 || resource.byteLength() < 0 || resource.byteLength() > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
@@ -358,7 +376,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     @Override
     public Query publishInput(String tenant, String session, String id, Claim claim, InputPublication input) {
-        Row row = checked(tenant, session, id, claim, true);
+        Row row = checked(tenant, session, id, claim, true, true);
         if (row.ready() || input == null || input.resourceIds() == null || input.resourceIds().size() > 1024
                 || !input.resourceIds().contains(input.resourceId())) {
             throw error(409, "side_query_input_conflict");
@@ -386,7 +404,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     @Override
     public boolean start(String tenant, String session, String id, Claim claim) {
-        Row row = checked(tenant, session, id, claim, false);
+        Row row = checked(tenant, session, id, claim, false, true);
         if (!row.ready() || !"preparing".equals(row.query().status())) {
             return false;
         }
@@ -395,20 +413,23 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
     public boolean active(String tenant, String session, String id, Claim claim) {
-        lockRoot(tenant, session);
-        Row row = read(tenant, session, id, true);
+        Row row = read(tenant, session, id, false);
         requireClaim(row, claim);
         if (row.query().terminal()) {
             return false;
         }
-        checked(tenant, session, id, claim, false);
+        authorize(tenant, row.actor(), session, true, false);
+        if (row.query().deadlineAt() <= now()) {
+            throw error(409, "side_query_expired");
+        }
         return true;
     }
 
     @Override
     public Query snapshot(String tenant, String session, String id, Claim claim, ResultUpdate result) {
-        Row row = checked(tenant, session, id, claim, false);
+        Row row = checked(tenant, session, id, claim, false, true);
         if (row.query().terminal()) {
             return row.query();
         }
@@ -443,7 +464,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
 
     @Override
     public Query interrupt(String tenant, String session, String id, String reason) {
-        lockRoot(tenant, session);
+        sessions.requireSessionForUpdate(tenant, session);
         Row row = read(tenant, session, id, true);
         return terminal(row, "interrupted", "interrupted", row.query().text(), null, reason);
     }
@@ -463,14 +484,16 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         return changed;
     }
 
-    private Row checked(String tenant, String session, String id, Claim claim, boolean preparationRead) {
-        lockRoot(tenant, session);
-        Row row = read(tenant, session, id, true);
+    private Row checked(String tenant, String session, String id, Claim claim, boolean preparationRead, boolean lock) {
+        if (lock) {
+            sessions.requireSessionForUpdate(tenant, session);
+        }
+        Row row = read(tenant, session, id, lock);
         requireClaim(row, claim);
         if (row.query().terminal()) {
             throw error(409, "side_query_terminal");
         }
-        authorize(tenant, row.actor(), session, true);
+        authorize(tenant, row.actor(), session, true, false);
         if (row.query().deadlineAt() <= now()) {
             throw error(409, "side_query_expired");
         }
@@ -535,12 +558,12 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         }
     }
 
-    private SessionRecord authorize(String tenant, String actor, String session, boolean execute) {
-        SessionRecord visible = sessions.requireSessionForUpdate(tenant, session);
+    private SessionRecord authorize(String tenant, String actor, String session, boolean execute, boolean lock) {
+        SessionRecord visible = lock ? sessions.requireSessionForUpdate(tenant, session) : sessions.requireSession(tenant, session);
         if ("DELETED".equals(visible.status()) || visible.deletedAt() != null) {
             throw error(404, "session_not_found");
         }
-        com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.requireSessionVisibility(visible, actor, workspaces);
+        ManagedWorkspaceRegistry.requireSessionVisibility(visible, actor, workspaces);
         if (visible.workspace() != null ? !workspaces.canRead(tenant, actor, visible.workspace().getWorkspaceId())
                 : !workspaces.isSessionOwner(tenant, actor, session)) {
             throw error(404, "session_not_found");
@@ -556,7 +579,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                 : workspaces.accessOf(session.tenantId(), actor, session.workspace().getWorkspaceId()).canCreate()
                     && sessionQueries.hasExecutionRegistryFacts(session.tenantId(), session.sessionId())
                     && ("qwen-code".equals(session.agentId()) || session.agentDefinitionDigest() != null)
-                    && com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.CONTEXT_CONFIG_REF
+                    && WorkspaceExecutionProfile.CONTEXT_CONFIG_REF
                             .equals(session.workspace().getContextConfigRef());
     }
 
@@ -564,10 +587,6 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         return !jdbc.queryForList("SELECT receipt_key FROM ma_request_receipt WHERE tenant_id=? AND session_id=?"
                         + " AND namespace='SESSION_COMMAND' AND state='PENDING'"
                         + " AND operation IN ('CLOSE_SESSION','ARCHIVE_SESSION','DELETE_SESSION') LIMIT 1", tenant, session).isEmpty();
-    }
-
-    private void lockRoot(String tenant, String session) {
-        sessions.requireSessionForUpdate(tenant, session);
     }
 
     private Prefix prefix(String tenant, String session) {
@@ -661,7 +680,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
             if (root == null || !root.isObject()) {
                 throw error(409, "side_query_input_conflict");
             }
-            var required = new java.util.HashSet<String>();
+            var required = new HashSet<String>();
             required.add(manifest.resourceId());
             if ("qwen-side-query-input/1".equals(root.path("format").asText())) {
                 var parts = root.path("parts");
@@ -669,7 +688,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                         || root.path("byteLength").asLong() > ManagedSessionStoreModels.MAX_MODEL_REQUEST_BYTES) {
                     throw error(409, "side_query_input_conflict");
                 }
-                var bytes = new java.io.ByteArrayOutputStream();
+                var bytes = new ByteArrayOutputStream();
                 for (var ref : parts) {
                     String id = ref.path("resourceId").asText();
                     if (!input.resourceIds().contains(id)) {
@@ -690,10 +709,10 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                     throw error(409, "side_query_input_conflict");
                 }
             }
-            if (!required.equals(new java.util.HashSet<>(input.resourceIds()))) {
+            if (!required.equals(new HashSet<>(input.resourceIds()))) {
                 throw error(409, "side_query_input_conflict");
             }
-        } catch (java.io.IOException invalid) {
+        } catch (IOException invalid) {
             throw error(409, "side_query_input_conflict");
         }
     }
@@ -703,7 +722,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                         + " FROM ma_side_query WHERE tenant_id=? AND session_id=? AND query_id=?"
                         + (lock ? " FOR UPDATE" : ""), (row, index) -> {
                     Query query = new Query(id, session, row.getString("kind"), row.getString("trigger_kind"), row.getString("question"),
-                            row.getString("state"), row.getString("outcome"), decode(row.getString("source_json"), Prefix.class),
+                            row.getString("state"), row.getString("outcome"), decode(row.getString("source_json"), new TypeReference<Prefix>() {}),
                             row.getLong("result_revision"), row.getString("answer_text"), row.getString("usage_json") == null ? null
                             : decode(row.getString("usage_json"), new TypeReference<Map<String, Object>>() {}), row.getString("error_code"),
                             row.getLong("gmt_create"), row.getLong("gmt_modified"), row.getLong("deadline_at"));
@@ -726,11 +745,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     private static void requireClaim(Row row, Claim claim) {
-        if (claim == null || !Objects.equals(row.instance(), claim.instanceId()) || !Objects.equals(row.boot(), claim.bootId())
-                || row.generation() != claim.generation() || claim.token() == null
-                || !Objects.equals(row.claimHash(), ManagedSchemaKeys.key(claim.token()))) {
-            throw error(409, "side_query_claim_conflict");
-        }
+        SideQueryClaims.requireMatch(row.instance(), row.boot(), row.generation(), row.claimHash(), claim);
     }
 
     private static void validate(Create request) {
@@ -748,15 +763,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     private String encode(Object value) {
         try {
             return json.writeValueAsString(value);
-        } catch (java.io.IOException invalid) {
-            throw new IllegalStateException(invalid);
-        }
-    }
-
-    private <T> T decode(String value, Class<T> type) {
-        try {
-            return json.readValue(value, type);
-        } catch (java.io.IOException invalid) {
+        } catch (IOException invalid) {
             throw new IllegalStateException(invalid);
         }
     }
@@ -764,7 +771,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     private <T> T decode(String value, TypeReference<T> type) {
         try {
             return json.readValue(value, type);
-        } catch (java.io.IOException invalid) {
+        } catch (IOException invalid) {
             throw new IllegalStateException(invalid);
         }
     }

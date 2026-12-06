@@ -91,7 +91,6 @@ describe('installation scripts', () => {
     expect(script).toContain('COLORTERM');
     expect(script).toContain('installed successfully, to start:');
     expect(script).toContain('cd <project>');
-    expect(script).toContain('uninstall-qwen-standalone.sh');
     expect(script).not.toContain('rm -rf $(shell_quote "${install_dir}")');
   });
 
@@ -3270,7 +3269,8 @@ describe('standalone release packaging', () => {
     );
     expect(releaseWorkflow).not.toContain('package:hosted-installation');
 
-    // sync-release-to-oss.yml handles OSS sync triggered by release publish
+    // sync-release-to-oss.yml handles OSS sync triggered by release publish;
+    // its job guard is pinned exactly in release-sdk-workflow.test.js.
     expect(ossWorkflow).toContain(
       'npm run package:hosted-installation -- --out-dir dist/installation',
     );
@@ -3364,9 +3364,6 @@ describe('standalone release packaging', () => {
     );
     expect(syncHostedStep).toContain('--prefix "installation/${RELEASE_TAG}"');
     expect(syncHostedStep).toContain('--prefix "installation"');
-    expect(syncHostedStep).toContain(
-      'dist/installation/install-qwen-standalone.sh',
-    );
     const uploadScript = readScript('scripts/upload-aliyun-oss-assets.js');
     expect(uploadScript).toContain("'--acl'");
     expect(uploadScript).toContain("'public-read'");

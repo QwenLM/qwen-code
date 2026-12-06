@@ -556,7 +556,13 @@ function applyDaemonTranscriptEvent(
       // (no wire round-trip).
       next.lastFollowupSuggestion = {
         suggestion: event.suggestion,
+        ...(event.suggestions && event.suggestions.length > 0
+          ? { suggestions: event.suggestions }
+          : {}),
         promptId: event.promptId,
+        ...(event.daemonPromptId
+          ? { daemonPromptId: event.daemonPromptId }
+          : {}),
       };
       break;
     case 'session.replay_complete':
@@ -1139,7 +1145,11 @@ function upsertToolBlock(
       existing.subagentSessionReady =
         existing.subagentSessionReady === true || event.subagentSessionReady;
     }
-    if (event.title !== undefined) existing.title = event.title;
+    if (event.title !== undefined) {
+      existing.title = event.title;
+      if (event.titleIsMachine === undefined) delete existing.titleIsMachine;
+      else existing.titleIsMachine = event.titleIsMachine;
+    }
     if (event.status !== undefined) existing.status = event.status;
     if (event.rawInput !== undefined) {
       existing.preview = createDaemonToolPreview(event.rawInput, {
@@ -1289,6 +1299,9 @@ function upsertToolBlock(
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     title: event.title ?? toolName ?? event.toolKind ?? 'Tool',
+    ...(event.title !== undefined && event.titleIsMachine !== undefined
+      ? { titleIsMachine: event.titleIsMachine }
+      : {}),
     status: event.status ?? 'pending',
     preview: createDaemonToolPreview(event.rawInput, {
       title: event.title,
@@ -2822,7 +2835,7 @@ export function selectApprovalMode(
  */
 export function selectLastFollowupSuggestion(
   state: DaemonTranscriptState,
-): { suggestion: string; promptId: string } | undefined {
+): DaemonTranscriptState['lastFollowupSuggestion'] {
   return state.lastFollowupSuggestion;
 }
 

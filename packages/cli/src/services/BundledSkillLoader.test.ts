@@ -50,6 +50,7 @@ describe('BundledSkillLoader', () => {
     mockConfig = {
       getSkillManager: vi.fn().mockReturnValue(mockSkillManager),
       enableReviewWorkflow: vi.fn().mockResolvedValue(undefined),
+      enableAutofixPrTool: vi.fn().mockResolvedValue(undefined),
       isCronEnabled: vi.fn().mockReturnValue(false),
       getModel: vi.fn().mockReturnValue(undefined),
       getCliVersion: vi.fn().mockReturnValue('0.21.2'),
@@ -243,6 +244,41 @@ describe('BundledSkillLoader', () => {
     });
     await vi.waitFor(() =>
       expect(mockConfig.enableReviewWorkflow).toHaveBeenCalledOnce(),
+    );
+    expect(submitted).toBe(false);
+    release();
+    expect(await pending).toMatchObject({ type: 'submit_prompt' });
+  });
+
+  it('awaits autofix_pr tool activation before submitting /autofix-pr', async () => {
+    let release!: () => void;
+    vi.mocked(mockConfig.enableAutofixPrTool).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    mockSkillManager.listSkills.mockResolvedValue([
+      makeSkill({
+        name: 'autofix-pr',
+        description: 'Autofix a PR.',
+        filePath: '/bundled/autofix-pr/SKILL.md',
+        body: 'Watch and fix the PR.',
+      }),
+    ]);
+
+    const loader = new BundledSkillLoader(mockConfig);
+    const commands = await loader.loadCommands(signal);
+    let submitted = false;
+    const pending = Promise.resolve(commands[0].action!({} as never, '')).then(
+      (result) => {
+        submitted = true;
+        return result;
+      },
+    );
+
+    await vi.waitFor(() =>
+      expect(mockConfig.enableAutofixPrTool).toHaveBeenCalledOnce(),
     );
     expect(submitted).toBe(false);
     release();
@@ -446,6 +482,36 @@ describe('BundledSkillLoader', () => {
     expect(result).toEqual({
       type: 'submit_prompt',
       content: [{ text: makeSkillPrompt('via Qwen Code /review (v0.21.2)') }],
+    });
+  });
+
+  it('preserves literal template markers in the loaded user settings path', async () => {
+    const settingsPath = join(
+      tmpdir(),
+      '{{cliVersion}} {{model}} YOUR_MODEL_ID',
+      'settings.json',
+    );
+    const skill = makeSkill({
+      name: 'qc-helper',
+      body: 'User settings {{userSettingsPath}}',
+    });
+    mockConfig.getUserSettingsPath = vi.fn().mockReturnValue(settingsPath);
+    mockSkillManager.listSkills.mockResolvedValue([skill]);
+
+    const [command] = await new BundledSkillLoader(mockConfig).loadCommands(
+      signal,
+    );
+    const result = await command.action!({} as CommandContext, '');
+
+    expect(result).toEqual({
+      type: 'submit_prompt',
+      content: [
+        {
+          text: makeSkillPrompt(
+            `User settings ${JSON.stringify(settingsPath)}`,
+          ),
+        },
+      ],
     });
   });
 
