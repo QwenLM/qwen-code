@@ -35,6 +35,16 @@ import { parseImageDimensions } from '../utils/image-dimensions.js';
 export const DEFAULT_IMAGE_TOKEN_ESTIMATE = 1600;
 
 /**
+ * Lower bound on the resolution-derived image charge, in tokens. The
+ * patch-grid quotient bills a 32×32 icon 1 token, but providers that
+ * price small images at a flat minimum charge far more (Gemini: 258 for
+ * any image up to 384 px), and the derived charge reaches the send-path
+ * clamp in `llm-chat.ts`, whose `prompt + max_tokens ≤ window` invariant
+ * only an under-count breaks.
+ */
+const MIN_IMAGE_TOKEN_ESTIMATE = 258;
+
+/**
  * Generic char/token conversion factor (claude-code's canonical heuristic).
  * Exported so adjacent estimators (`tokenEstimation.ts`'s `CHARS_PER_TOKEN`)
  * stay programmatically linked — if this ever moves, both sites move
@@ -215,14 +225,14 @@ function resolveBoolean(
 /**
  * Approximate char count for a single `Part`, used by
  * `estimateContentChars` and by the slimming module's own budget
- * accounting. Binary parts get a fixed budget (in chars) derived from
- * the configured token estimate; this keeps base64 payloads from
- * skewing compression size estimation or token-budget math. Binary parts
- * carry the configured flat estimate when the header does not parse, and
- * the resolution-derived charge when it does. `imageTokenFloor` (as the
- * transport guard passes) is a LOWER BOUND on the image charge —
- * `max(resolution, floor)` — not a branch back to flat: a 4K image
- * still bills its 4050 resolution tokens even with the 1600 floor.
+ * accounting. Binary parts never bill their base64 length, which would
+ * skew compression size estimation and token-budget math: a parseable
+ * static image header is charged by resolution, floored at
+ * `MIN_IMAGE_TOKEN_ESTIMATE`, and everything else carries the configured
+ * flat estimate. `imageTokenFloor` (as the transport guard passes) is a
+ * LOWER BOUND on top of that — `max(charge, floor)` — not a branch back
+ * to flat: a 4K image still bills its 4050 resolution tokens even with
+ * the 1600 floor.
  */
 export function estimatePartChars(
   part: Part,
@@ -235,8 +245,8 @@ export function estimatePartChars(
     // flat estimate: the resolution charge can be LOWER than what the
     // provider actually transports, and under-subtracting there is the
     // non-retryable 400 this budget exists to prevent (#17321 F2). The
-    // compression estimators pass no floor — for them the resolution
-    // charge is the whole point.
+    // compression estimators pass no transport floor — for them the
+    // derived charge is the whole point.
     if (imageTokenFloor !== undefined) {
       tokens = Math.max(tokens, imageTokenFloor);
     }
@@ -293,10 +303,11 @@ export function getFunctionResponseParts(part: Part): Part[] | undefined {
 /**
  * Token estimate for an inline image (#17315): when the
  * base64 payload carries a parseable image header, charge the patch-grid
- * formula the omni pipeline already uses (pixels / VISUAL_PIXELS_PER_TOKEN)
- * so a small screenshot and a 4K diagram stop costing the same flat 1600.
- * Anything unparseable — other binary kinds, fileData without bytes —
- * keeps the configured flat estimate.
+ * formula the omni pipeline already uses (pixels / VISUAL_PIXELS_PER_TOKEN),
+ * never less than `MIN_IMAGE_TOKEN_ESTIMATE`, so a small screenshot and a
+ * 4K diagram stop costing the same flat 1600. Anything unparseable —
+ * other binary kinds, fileData without bytes — keeps the configured flat
+ * estimate.
  */
 function estimateInlineImageTokens(
   part: Part,
@@ -330,12 +341,12 @@ function estimateInlineImageTokens(
     }
     const dimensions = parseImageDimensions(bytes);
     if (!dimensions) return resolvedTokenEstimate;
-    // Per-image minimum (#17316 reviewer round): a parseable 32×32 icon
-    // bills 1 raw token, which understates even the cheapest provider's
-    // accounting (Gemini floors a small image at 258). One patch-grid
-    // tile is the smallest honest charge.
+    // A 32×32 icon is one patch-grid tile, i.e. 1 raw token — an
+    // under-count for every provider that bills a small image at a flat
+    // minimum (Gemini: 258). One tile is not a floor, because the
+    // quotient can never drop below it; the floor has to be in tokens.
     return Math.max(
-      1,
+      MIN_IMAGE_TOKEN_ESTIMATE,
       Math.ceil(
         (dimensions.width * dimensions.height) / VISUAL_PIXELS_PER_TOKEN,
       ),

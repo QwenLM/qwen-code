@@ -148,17 +148,24 @@ purpose — overestimating leads to earlier compaction (safe),
 underestimating to later compaction (unsafe). The maintainer-approved
 revision (#17321) replaces that for parseable static images: the
 estimate is the patch-grid formula the omni pipeline already uses,
-`ceil(width × height / (32 × 32 × 2))`, with a one-tile per-image
-minimum, so a small screenshot and a 4K diagram no longer cost the
-same. The recorded tradeoff: small static images now price low and can
-compact later — accepted as the intended correction, not a regression.
-Where each consumer applies the floor differs, and that split is the
-honest statement: only the compaction side-query's transport guard
-applies `max(resolution, floor)` (a 4K image still bills its full
-resolution charge there); the gate, `/context`, and the send-layer
-clamp bill the pure resolution charge. Animated payloads (any GIF,
-APNG, animated WebP) and unparseable binaries keep the flat
-`imageTokenEstimate` until frame counting lands
+`ceil(width × height / (32 × 32 × 2))`, floored at a per-image minimum
+of 258 tokens, so a small screenshot and a 4K diagram no longer cost the
+same. The recorded tradeoff: small static images now price lower and
+can compact later — accepted as the intended correction, not a
+regression. The minimum is what keeps that tradeoff safe: the raw
+quotient bills a 32×32 icon 1 token, providers that price small images
+at a flat minimum charge far more (Gemini: 258 for any image up to
+384 px), and the derived charge reaches the send-path clamp, whose
+`prompt + max_tokens ≤ window` invariant only an under-count breaks. A
+bound in tiles cannot express this — one tile is already 1 token — so
+the floor is stated in tokens. Where the consumers apply the flat
+estimate on top differs, and that split is the honest statement: only
+the compaction side-query's transport guard applies
+`max(resolution, floor)` (a 4K image still bills its full resolution
+charge there); the gate, `/context`, and the send-layer clamp bill the
+resolution charge with its 258-token minimum and nothing more. Animated
+payloads (any GIF, APNG, animated WebP) and unparseable binaries keep
+the flat `imageTokenEstimate` until frame counting lands
 — pricing a 60-frame GIF at the static formula would be a ~27×
 undercount in the unsafe direction. An explicitly configured estimate
 (`QWEN_IMAGE_TOKEN_ESTIMATE` or `chatCompression.imageTokenEstimate`

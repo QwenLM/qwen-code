@@ -429,8 +429,10 @@ function isErrorResponse(part: Part): boolean {
  * Image/document parts use a fixed budget rather than base64 length
  * divided by 4: a 1 MB inline PNG occupies ~1,280 visual tokens on
  * Qwen-VL, not ~350K. Using base64 length would inflate `tokensSaved`
- * by orders of magnitude and is inconsistent with how the slimming
- * module's `estimatePartChars` treats the same content.
+ * by orders of magnitude. The flat figure is an approximation: the
+ * slimming module's `estimatePartChars` prices a parseable static image
+ * by resolution, so a cleared image can be reported as more or fewer
+ * tokens than the compression estimators charged for it.
  */
 const MEDIA_PART_TOKEN_ESTIMATE = 1600;
 
