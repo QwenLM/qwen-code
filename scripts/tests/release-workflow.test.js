@@ -24,7 +24,11 @@ import { globSync } from 'glob';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { PUBLISHED_PACKAGES } from '../assert-release-version.mjs';
-import { RELEASE_WORKSPACES } from '../release-packages.mjs';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  RELEASE_WORKSPACES,
+} from '../release-packages.mjs';
 import { isAlreadyPublishedDryRunFailure } from '../../packages/cua-driver/scripts/publish-dry-run-skip.mjs';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 
@@ -754,8 +758,18 @@ describe('release workflow', () => {
       expect(result.status, result.stderr).toBe(0);
       expect([
         '@qwen-code/qwen-code',
+        ...NATIVE_PLATFORM_PACKAGES,
         ...result.stdout.trim().split('\n'),
       ]).toEqual(PUBLISHED_PACKAGES);
+      const nativeIds = spawnSync(
+        process.execPath,
+        [join(process.cwd(), 'scripts/release-packages.mjs'), '--native-ids'],
+        { cwd: directory, encoding: 'utf8' },
+      );
+      expect(nativeIds.status, nativeIds.stderr).toBe(0);
+      expect(nativeIds.stdout.trim().split('\n')).toEqual(
+        NATIVE_PLATFORM_SPECS.map((spec) => spec.id),
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -924,6 +938,92 @@ describe('release workflow', () => {
           expect(args.includes('--dry-run'), cwd).toBe(dryRun === 'true');
         }
         expect(publishCalls[0][1].includes('--force')).toBe(dryRun === 'true');
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'publishes staged dist-native platform packages via npm before dist and fails closed if missing',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'release-native-publish-'));
+      const bin = join(directory, 'bin');
+      const publishLog = join(directory, 'publish.log');
+      mkdirSync(bin);
+      mkdirSync(join(directory, 'dist'));
+      writeFileSync(
+        join(directory, 'dist', 'package.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version: '1.2.3',
+          optionalDependencies: Object.fromEntries(
+            NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+          ),
+        }),
+      );
+      writeFileSync(
+        join(bin, 'npm'),
+        '#!/bin/sh\nif [ "$1" = "view" ]; then exit 1; fi\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(bin, 'corepack'),
+        '#!/bin/sh\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
+        { mode: 0o755 },
+      );
+      try {
+        const env = {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          IS_DRY_RUN: 'false',
+          NPM_TAG: 'latest',
+          PUBLISH_AUDIO_CAPTURE: 'false',
+          PUBLISH_EXTERNAL_CONTEXT_MEM0: 'false',
+          PUBLISH_LOG: publishLog,
+          RELEASE_VERSION: '1.2.3',
+        };
+        const missing = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missing.status).not.toBe(0);
+        expect(missing.stdout + missing.stderr).toContain(
+          'dist-native/ is missing',
+        );
+
+        writeFileSync(publishLog, '');
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          const nativePkgDir = join(directory, 'dist-native', spec.id);
+          mkdirSync(nativePkgDir, { recursive: true });
+          writeFileSync(
+            join(nativePkgDir, 'package.json'),
+            JSON.stringify({ name: spec.packageName, version: '1.2.3' }),
+          );
+        }
+        const ok = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(ok.status, ok.stderr).toBe(0);
+        const canonicalDirectory = realpathSync(directory);
+        const calls = readFileSync(publishLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('\t'));
+        expect(calls.map(([cwd]) => cwd)).toEqual([
+          canonicalDirectory,
+          ...NATIVE_PLATFORM_SPECS.map((spec) =>
+            join(canonicalDirectory, 'dist-native', spec.id),
+          ),
+          join(canonicalDirectory, 'dist'),
+        ]);
+        for (const [, args] of calls.slice(1)) {
+          expect(args).toMatch(/^publish --provenance /);
+          expect(args).not.toContain('pnpm');
+        }
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -1804,7 +1904,9 @@ describe('release workflow', () => {
     // that matches nothing, and tar would then ship only the two hardcoded
     // paths while the symptom lands in downstream consumers.
     expect(releaseStepScript).toContain('printf');
-    expect(releaseStepScript).toContain('${#build_paths[@]} -gt 2');
+    expect(releaseStepScript).toContain(
+      '${#build_paths[@]} -gt ${base_path_count}',
+    );
   });
 
   it('keeps the dist producer ahead of the pack step', () => {

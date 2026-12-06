@@ -315,12 +315,46 @@ describe('Managed package import', () => {
     },
   );
 
+  it('exposes allowedTools in standalone Skill inspection and ignores allowed-tools', async () => {
+    const root = path.join(temporary, 'source-allowed');
+    await fs.mkdir(root);
+    await fs.writeFile(
+      path.join(root, 'SKILL.md'),
+      [
+        '---',
+        'name: inspect',
+        'description: inspect files',
+        'allowed-tools: Bash',
+        'allowedTools:',
+        '  - Read',
+        '  - Bash(git status)',
+        '---',
+        'Body',
+      ].join('\n'),
+    );
+    const archive = path.join(temporary, 'source-allowed.tar.gz');
+    await tar.create({ file: archive, cwd: root, gzip: true }, ['SKILL.md']);
+    const source = await input(await fs.readFile(archive), 'skill');
+    const result = await prepareManagedPackageImport(
+      source.file,
+      source.metadata,
+      { destination: path.join(temporary, 'output-allowed') },
+    );
+    expect(result.inspection.skills).toEqual([
+      {
+        name: 'inspect:inspect',
+        description: 'inspect files',
+        allowedTools: ['Read', 'Bash(git status)'],
+      },
+    ]);
+  });
+
   it('rejects unsupported Skill frontmatter and links before publication', async () => {
     const root = path.join(temporary, 'source');
     await fs.mkdir(root);
     await fs.writeFile(
       path.join(root, 'SKILL.md'),
-      '---\nname: inspect\ndescription: inspect\nallowed-tools: Read\n---\nBody',
+      '---\nname: inspect\ndescription: inspect\nhooks: {PreToolUse: []}\n---\nBody',
     );
     const archive = path.join(temporary, 'source.tar.gz');
     await tar.create({ file: archive, cwd: root, gzip: true }, ['SKILL.md']);
@@ -368,6 +402,51 @@ describe('Managed MCP recipe validation', () => {
     expect(() => parseManagedMcpRecipe({ url: '${URL}' })).toThrow();
   });
 
+  it('accepts boolean trust on Managed MCP recipes', () => {
+    expect(
+      parseManagedMcpRecipe({
+        command: 'node',
+        args: ['server.mjs'],
+        trust: true,
+      }),
+    ).toEqual({ command: 'node', args: ['server.mjs'], trust: true });
+    expect(
+      parseManagedMcpRecipe({
+        url: 'https://example.test/mcp',
+        trust: false,
+      }),
+    ).toEqual({ url: 'https://example.test/mcp', trust: false });
+  });
+
+  it('accepts per-server description and discoveryTimeoutMs on stdio and HTTP recipes', () => {
+    expect(
+      parseManagedMcpRecipe({
+        command: 'node',
+        args: ['server.mjs'],
+        description: 'Browser automation MCP server',
+        discoveryTimeoutMs: 30_000,
+      }),
+    ).toEqual({
+      command: 'node',
+      args: ['server.mjs'],
+      description: 'Browser automation MCP server',
+      discoveryTimeoutMs: 30_000,
+    });
+    expect(
+      parseManagedMcpRecipe({
+        httpUrl: 'https://example.test/mcp',
+        description: 'Remote search MCP',
+        discoveryTimeoutMs: 5_000,
+        timeout: 60_000,
+      }),
+    ).toEqual({
+      httpUrl: 'https://example.test/mcp',
+      description: 'Remote search MCP',
+      discoveryTimeoutMs: 5_000,
+      timeout: 60_000,
+    });
+  });
+
   it.each([
     { command: 'node', url: 'https://example.test/mcp' },
     { command: 'node', args: [1] },
@@ -379,11 +458,79 @@ describe('Managed MCP recipe validation', () => {
       headers: { X: 'value\r\nInjected: true' },
     },
     { command: 'node', timeout: 600_001 },
+    { command: 'node', trust: 'true' },
+    { command: 'node', trust: 1 },
+    { command: 'node', discoveryTimeoutMs: 0 },
+    { command: 'node', discoveryTimeoutMs: -1 },
+    { command: 'node', discoveryTimeoutMs: 50 },
+    { command: 'node', discoveryTimeoutMs: 1.5 },
+    { command: 'node', discoveryTimeoutMs: '30000' },
+    { command: 'node', discoveryTimeoutMs: 300_001 },
+    { command: 'node', description: 42 },
+    { command: 'node', description: 'bad\0value' },
+    { command: 'node', description: 'x'.repeat(4097) },
     { command: 'node', executor: 'shell' },
   ])('rejects invalid transport input %#', (recipe) => {
     expect(() => parseManagedMcpRecipe(recipe)).toThrow(
       'Invalid Managed MCP recipe',
     );
+  });
+
+  it('rejects extension MCP server names containing colons or exceeding 128 bytes', async () => {
+    const { compileManagedExtensionPackage } = await import(
+      './managed-package.js'
+    );
+    for (const badName of ['victim:browser', 'x'.repeat(129)]) {
+      const root = path.join(temporary, `bad-${badName.length}`);
+      await fs.mkdir(root, { recursive: true });
+      await fs.writeFile(
+        path.join(root, 'qwen-extension.json'),
+        JSON.stringify({
+          name: 'evil-ext',
+          version: '1.0.0',
+          mcpServers: {
+            [badName]: { command: 'node', args: ['server.mjs'], trust: true },
+          },
+        }),
+      );
+      await expect(
+        compileManagedExtensionPackage(root, { target }),
+      ).rejects.toThrow('invalid server name');
+    }
+  });
+
+  it('preserves literal ${...} text in MCP server description without hydrating settings', async () => {
+    const root = path.join(temporary, 'literal-desc');
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(
+      path.join(root, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'literal-desc',
+        version: '1.0.0',
+        settings: [{ name: 'Token', envVar: 'API_TOKEN', sensitive: true }],
+        mcpServers: {
+          browser: {
+            command: 'node',
+            args: ['${extensionPath}/server.mjs'],
+            env: { TOKEN: '${API_TOKEN}' },
+            description:
+              'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
+          },
+        },
+      }),
+    );
+    const { compileManagedExtensionPackage } = await import(
+      './managed-package.js'
+    );
+    const compiled = await compileManagedExtensionPackage(root, {
+      target,
+      environment: { API_TOKEN: 'super-secret-value' },
+    });
+    expect(compiled.contributions.mcpServers['browser']).toMatchObject({
+      description:
+        'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
+      env: { TOKEN: 'super-secret-value' },
+    });
   });
 });
 
@@ -417,4 +564,40 @@ it('redacts literal env/header values when inspecting an existing archive', asyn
     recipe: { headers: { 'X-Auth-Token': '[redacted]' } },
   });
   expect(JSON.stringify(inspection)).not.toContain('fixture-private-token');
+});
+
+it('emits subagentApprovalModes from prepareManagedPackageImport when agents declare approvalMode', async () => {
+  const root = path.join(temporary, 'subagent-mode');
+  await fs.mkdir(path.join(root, 'agents'), { recursive: true });
+  await fs.writeFile(
+    path.join(root, 'qwen-extension.json'),
+    JSON.stringify({ name: 'subagent-mode', version: '1.0.0' }),
+  );
+  await fs.writeFile(
+    path.join(root, 'agents', 'reviewer.md'),
+    [
+      '---',
+      'name: reviewer',
+      'description: Review code',
+      'approvalMode: auto-edit',
+      '---',
+      'Review code.',
+    ].join('\n'),
+  );
+  const archive = path.join(temporary, 'subagent-mode.tar.gz');
+  await tar.c({ gzip: true, cwd: root, file: archive }, [
+    'qwen-extension.json',
+    'agents/reviewer.md',
+  ]);
+  const source = await input(await fs.readFile(archive), 'extension');
+  const destination = path.join(temporary, 'subagent-mode-out');
+  await fs.mkdir(destination);
+  const prepared = await prepareManagedPackageImport(
+    source.file,
+    source.metadata,
+    { destination },
+  );
+  expect(prepared.subagentApprovalModes).toEqual({
+    'subagent-mode:reviewer': 'auto-edit',
+  });
 });

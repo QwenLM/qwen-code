@@ -39,6 +39,7 @@ type Transaction = {
     bytesBase64?: string;
   }>;
 };
+type StoredTransaction = Transaction & { journalRevision: number };
 type Event = { kind: string; payload: Record<string, unknown> };
 type Receipt = { journalRevision: number; replayed: boolean };
 const attemptsPerAppend = 3;
@@ -56,7 +57,7 @@ const reports = config.sessions.map((session) => ({
   operations: [] as string[],
   target: undefined as Transaction | undefined,
   receipt: undefined as Receipt | undefined,
-  restoreTransactions: [] as Transaction[],
+  restorePages: [] as StoredTransaction[][],
 }));
 let cli = new HostedHarnessProcess();
 let current = reports[0];
@@ -238,7 +239,7 @@ const proxy = createServer(async (req, res) => {
       report.landedProofs++;
     }
     if (restoring && store && url.pathname.endsWith('/transactions'))
-      report.restoreTransactions.push(...json.transactions);
+      report.restorePages.push(json.transactions);
     if (!store) {
       const operation =
         req.method === 'GET' ? 'status' : url.pathname.split(':').at(-1)!;
@@ -486,17 +487,27 @@ try {
       );
       await json(`/session/${current.sessionId}/detach`, {}, 204);
     } else assert.equal(loaded.error, 'hosted_turn_recovery_required');
-    assert(current.restoreTransactions.length > 0);
-    const restored = current.restoreTransactions.filter(
-      (transaction) =>
-        transaction.transactionId === current.target!.transactionId,
-    );
-    assert.equal(restored.length, current.receipt ? 1 : 0);
-    if (current.receipt)
+    const restored = current.restorePages.flatMap((page) => {
+      const matches = page.filter(
+        (transaction) =>
+          transaction.transactionId === current.target!.transactionId,
+      );
+      assert(matches.length <= 1, 'Restore page contains a duplicate receipt');
+      return matches;
+    });
+    assert(current.restorePages.some((page) => page.length > 0));
+    // Load and transcript reads can independently fetch the same journal page.
+    assert.equal(restored.length > 0, Boolean(current.receipt));
+    for (const transaction of restored) {
       assert.equal(
-        restored[0].recordBytesBase64,
+        transaction.journalRevision,
+        current.receipt?.journalRevision,
+      );
+      assert.equal(
+        transaction.recordBytesBase64,
         current.target!.recordBytesBase64,
       );
+    }
     assert.deepEqual(
       current.operations.slice(operations),
       [],

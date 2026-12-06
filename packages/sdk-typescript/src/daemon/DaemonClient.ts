@@ -8087,18 +8087,29 @@ export class DaemonClient {
 
   async deleteSessionsData(
     sessionIds: string[],
+    clientIdOrOptions?: string | { requireIdle?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
     notFound: string[];
     errors: Array<{ sessionId: string; error: string }>;
   }> {
+    const options =
+      typeof clientIdOrOptions === 'object' ? clientIdOrOptions : undefined;
     return await this.fetchWithTimeout(
       `${this.baseUrl}/sessions/delete`,
       {
         method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({ sessionIds }),
+        headers: this.headers(
+          { 'Content-Type': 'application/json' },
+          typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,
+        ),
+        body: JSON.stringify({
+          sessionIds,
+          ...(options?.requireIdle !== undefined
+            ? { requireIdle: options.requireIdle }
+            : {}),
+        }),
       },
       async (res) => {
         if (res.ok) {
@@ -8781,7 +8792,7 @@ export class DaemonClient {
       displayName?: string;
       /** Best-effort initial title for a session without a custom title. */
       initialDisplayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues'>;
+      pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
     },
     clientId?: string,
   ): Promise<SessionMetadataResult> {
@@ -10349,7 +10360,7 @@ export class WorkspaceDaemonClient {
     sessionId: string,
     metadata: {
       displayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues'>;
+      pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
     },
     clientId?: string,
   ): Promise<SessionMetadataResult> {
@@ -10418,17 +10429,25 @@ export class WorkspaceDaemonClient {
 
   deleteSessionsData(
     sessionIds: string[],
+    clientIdOrOptions?: string | { requireIdle?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
     notFound: string[];
     errors: Array<{ sessionId: string; error: string }>;
   }> {
+    const options =
+      typeof clientIdOrOptions === 'object' ? clientIdOrOptions : undefined;
     return this.post(
       '/sessions/delete',
       'POST /workspaces/:workspace/sessions/delete',
-      { sessionIds },
-      clientId,
+      {
+        sessionIds,
+        ...(options?.requireIdle !== undefined
+          ? { requireIdle: options.requireIdle }
+          : {}),
+      },
+      typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,
     );
   }
 

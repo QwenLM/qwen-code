@@ -9,8 +9,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 public interface HarnessConnector extends AutoCloseable {
     public boolean isAvailable();
@@ -63,7 +65,7 @@ public interface HarnessConnector extends AutoCloseable {
 
     /**
      * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
-     * {@link #recordHolderPoller} whose capabilities match this server's feature contract.
+     * {@link #recordHolderPoller} whose capabilities satisfy the shared active feature contract.
      */
     public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
 
@@ -74,7 +76,7 @@ public interface HarnessConnector extends AutoCloseable {
     public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
     }
 
-    /** Whether the connector still waits for the first poller's feature contract; readiness stays down until then. */
+    /** Whether the connector still waits for a shared feature contract; readiness stays down until then. */
     public default boolean awaitsContract() { return false; }
 
     /**
@@ -87,6 +89,20 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }
+
+    /**
+     * Whether the claimer of this placement has the features that its Session needs or, for the claim of a lifecycle
+     * operation, that the operation needs.
+     */
+    public default boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return true;
+    }
+
+    /** Whether the poller negotiated linked package preparation. */
+    public default boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return true;
+    }
 
     /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
     public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
@@ -102,6 +118,13 @@ public interface HarnessConnector extends AutoCloseable {
     }
 
     /**
+     * Runs after this Java instance records the terminal event that the Harness with this boot pushed for the
+     * prompt, so this instance's client for that boot no longer treats the prompt as running.
+     */
+    public default void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+    }
+
+    /**
      * The boot of the live work poller that holds the Session, which is reached only through that poller's own
      * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
      * is unreachable either way, and its Session waits for a claim.
@@ -110,15 +133,20 @@ public interface HarnessConnector extends AutoCloseable {
         return null;
     }
 
-    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
-    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    /** Asks the lease's Harness to push events before the local monotonic deadline. */
+    public default void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         throw new UnsupportedOperationException("Hosted event push is unavailable");
     }
 
     /** Selects the process that runs a side query on the Session; only a pool without members places the Session. */
     public default SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
         throw new UnsupportedOperationException("Side queries are unavailable");
+    }
+
+    /** Sends a best-effort cancellation to the exact Harness process currently holding this side-query claim. */
+    public default void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
     }
 
     public interface SideQueryTarget extends AutoCloseable {
@@ -189,6 +217,12 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsSessionExtensions() { return false; }
 
+    public default boolean supportsSkillAllowedTools() { return false; }
+
+    public default boolean supportsMcpTrust() { return false; }
+
+    public default boolean supportsSubagentApprovalMode() { return false; }
+
     public default boolean supportsPackagePreparation() { return false; }
 
     public record PreparedPackage(Map<String, Object> descriptor, InputStream archive) implements AutoCloseable {
@@ -197,6 +231,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         throw new UnsupportedOperationException("Managed package preparation is unavailable");
+    }
+
+    public default PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return preparePackage(metadata, source);
     }
 
     public default Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
@@ -351,9 +389,14 @@ public interface HarnessConnector extends AutoCloseable {
     public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest);
 
-    /** Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. */
+    /**
+     * Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. A prompt queued
+     * for the Harness's poll keeps waiting there for as long as {@code dispatchLeased} reports the Turn's dispatch
+     * lease held.
+     */
     public default Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
         throw new UnsupportedOperationException("Hosted event ingest is unavailable");
     }
 

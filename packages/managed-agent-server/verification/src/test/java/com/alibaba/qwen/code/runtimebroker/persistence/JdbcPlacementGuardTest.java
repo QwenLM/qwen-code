@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistratio
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
@@ -37,8 +38,10 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JdbcPlacementGuardTest {
     @Test
@@ -141,6 +144,101 @@ class JdbcPlacementGuardTest {
     }
 
     @Test
+    void drainingRetryabilityRequiresRequestedDrainAndNeverMasksUnresolvedRecovery() throws Exception {
+        verifyDrainingRetryability(Fixture.h2());
+    }
+
+    static void verifyDrainingRetryability(DataSource source) throws Exception {
+        RuntimeProvisionRequest existing = request("tenant", "workspace", "/workspace", "storage", "local-process");
+        RuntimeProvisionRequest sameStorage = request("tenant", "other-workspace", "/elsewhere", "storage", "local-process");
+        RuntimeProvisionRequest sameWorkspace = request("tenant", "workspace", "/elsewhere", "other-storage", "local-process");
+        RuntimeProvisionRequest sameCwd = request("tenant", "other-workspace", "/workspace", "other-storage", "local-process");
+        RuntimeProvisionRequest separate = request("tenant", "separate-workspace", "/separate", "separate-storage", "local-process");
+        Fixture fixture = new Fixture(source);
+        RuntimeBindingRecord draining = fixture.history(existing, RuntimeBindingRecord.State.DRAINING, true, true, 1);
+        long futureLease = System.currentTimeMillis() + 60_000L;
+        long expiredLease = System.currentTimeMillis() - 60_000L;
+
+        // Unrequested DRAINING without a claim stays a hard refusal.
+        assertFalse(draining.isRetryablePlacementDrain(sameStorage));
+        fixture.decrypts.set(0);
+        fixture.assertBlocked(sameStorage);
+        assertEquals(0, fixture.decrypts.get());
+
+        // Live claim without is_drain_requested stays a hard refusal.
+        fixture.execute("UPDATE ma_runtime_binding SET operation_owner = ?, operation_lease_until = ?, "
+                + "operation_generation = 1 WHERE binding_id = ?", "drainer", futureLease, draining.getBindingId());
+        fixture.assertBlocked(sameStorage);
+
+        // Requested drain with a live lease is retryable on every overlapping scope,
+        // while an unrelated Workspace proceeds immediately without decrypting history.
+        fixture.execute("UPDATE ma_runtime_binding SET is_drain_requested = 1 WHERE binding_id = ?",
+                draining.getBindingId());
+        RuntimeBindingRecord requestedDrain = draining.withDrainRequested(true, Instant.now())
+                .withOperation("drainer", Instant.ofEpochMilli(futureLease), 1);
+        assertTrue(requestedDrain.isRetryablePlacementDrain(sameStorage));
+        assertTrue(requestedDrain.isRetryablePlacementDrain(sameWorkspace));
+        assertTrue(requestedDrain.isRetryablePlacementDrain(sameCwd));
+        assertFalse(requestedDrain.isRetryablePlacementDrain(separate));
+        fixture.decrypts.set(0);
+        fixture.assertDraining(sameStorage);
+        fixture.assertDraining(sameWorkspace);
+        fixture.assertDraining(sameCwd);
+        fixture.nextId = "separate-binding";
+        assertNotNull(fixture.bindings.findOrCreate(separate));
+        assertEquals(0, fixture.decrypts.get());
+
+        // An expired drain claim (e.g. renewal lapse) stays retryable for a requested drain.
+        fixture.execute("UPDATE ma_runtime_binding SET operation_lease_until = ? WHERE binding_id = ?",
+                expiredLease, draining.getBindingId());
+        fixture.assertDraining(sameStorage);
+
+        // An unclaimed requested drain without a receipt (e.g. after a step-timeout handoff)
+        // stays retryable so a replacement broker can finish retiring it.
+        fixture.execute("UPDATE ma_runtime_binding SET operation_owner = NULL, operation_lease_until = NULL "
+                + "WHERE binding_id = ?", draining.getBindingId());
+        RuntimeBindingRecord unclaimedRequestedDrain = draining.withDrainRequested(true, Instant.now());
+        assertTrue(unclaimedRequestedDrain.isRetryablePlacementDrain(sameStorage));
+        fixture.assertDraining(sameStorage);
+
+        // A committed stop receipt remains retryable until the row reaches RELEASED.
+        RuntimeResourceHandle handle = new RuntimeResourceHandle("local-process", 2, Map.of("worker", "history"));
+        RuntimeDrainReceipt receipt = new RuntimeDrainReceipt(draining.getBindingId(), draining.getGeneration(),
+                draining.getProvisionSeed().getProvisionRequestId(), handle, Instant.now());
+        fixture.execute("UPDATE ma_runtime_binding SET drain_receipt_json = ? WHERE binding_id = ?",
+                receipt.toJson(), draining.getBindingId());
+        RuntimeBindingRecord receiptBacked = unclaimedRequestedDrain
+                .withResourceHandle(handle, Instant.now()).withDrainReceipt(receipt);
+        assertTrue(receiptBacked.isRetryablePlacementDrain(sameStorage));
+        fixture.assertDraining(sameStorage);
+
+        // A requested DRAINING row must never mask a genuine LOST row in the same scope.
+        fixture.nextId = "lost-history";
+        fixture.execute("UPDATE ma_runtime_binding SET binding_state = 'READY', drain_receipt_json = NULL "
+                + "WHERE binding_id = ?", draining.getBindingId());
+        RuntimeProvisionRequest lostPeer = request("tenant", "workspace", "/workspace", "storage", "local-process");
+        RuntimeScope lostScope = lostPeer.getScope();
+        RuntimeBindingRecord lost = fixture.history(
+                new RuntimeProvisionRequest(lostScope, "lost-harness", "local-process", "storage"),
+                RuntimeBindingRecord.State.LOST, true, true, 1);
+        fixture.execute("UPDATE ma_runtime_binding SET binding_state = 'DRAINING', is_drain_requested = 1, "
+                + "operation_owner = ?, operation_lease_until = ? WHERE binding_id = ?",
+                "drainer", futureLease, draining.getBindingId());
+        fixture.assertBlocked(sameStorage);
+        fixture.assertBlocked(sameWorkspace);
+
+        // Once the LOST row is retired, the requested DRAINING row is retryable again;
+        // once DRAINING reaches RELEASED, the rival placement succeeds.
+        fixture.execute("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?",
+                lost.getBindingId());
+        fixture.assertDraining(sameStorage);
+        fixture.execute("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?",
+                draining.getBindingId());
+        fixture.nextId = "rival-after-release";
+        assertNotNull(fixture.bindings.findOrCreate(sameStorage));
+    }
+
+    @Test
     void registeredEphemeralExtensionPlacementFencesTheOriginalStorageInsteadOfOtherWorkerPaths() throws Exception {
         verifyEphemeralPlacement(Fixture.h2());
     }
@@ -194,7 +292,11 @@ class JdbcPlacementGuardTest {
         boolean expected = history.blocksPlacement(candidate);
         fixture.decrypts.set(0);
         if (expected) {
-            fixture.assertBlocked(candidate);
+            if (history.isRetryablePlacementDrain(candidate)) {
+                fixture.assertDraining(candidate);
+            } else {
+                fixture.assertBlocked(candidate);
+            }
         } else {
             assertNotNull(fixture.bindings.findOrCreate(candidate), history.getState().name());
         }
@@ -313,6 +415,14 @@ class JdbcPlacementGuardTest {
             RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
                     () -> bindings.findOrCreate(candidate));
             assertEquals("runtime_placement_recovery_required", failure.getCode());
+            assertFalse(failure.isRetryable());
+        }
+
+        void assertDraining(RuntimeProvisionRequest candidate) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> bindings.findOrCreate(candidate));
+            assertEquals("runtime_placement_recovery_required", failure.getCode());
+            assertTrue(failure.isRetryable());
         }
 
         void execute(String sql, Object... values) throws SQLException {

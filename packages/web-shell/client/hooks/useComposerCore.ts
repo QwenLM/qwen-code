@@ -1097,6 +1097,11 @@ export interface EditorHandle extends WebShellComposerApi {
   hasInput(): boolean;
   isShellMode(): boolean;
   retryLast(): void;
+  /**
+   * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
+   * once the host admits the prompt, unless the draft changed since the click.
+   */
+  selectFollowupChip(text: string, commitAccepted: () => void): void;
   restoreImages(images: readonly PromptImage[]): void;
   restoreFiles(files: readonly PromptFile[]): void;
   restoreInputAnnotations?(
@@ -1835,6 +1840,12 @@ export interface UseComposerCoreReturn {
   setComposing: (active: boolean) => void;
   setText: (text: string) => void;
   submit: (input?: WebShellComposerInput) => void;
+  /**
+   * Submit a follow-up chip's text through the host, with no attachments.
+   * `commitAccepted` runs once the host admits the prompt, and only when the
+   * user has not edited the draft since the click; the draft itself survives.
+   */
+  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
   clear: (options?: { text?: boolean; tags?: boolean }) => void;
   retryLast: () => void;
   replaceEditorText: (text: string) => void;
@@ -6871,6 +6882,58 @@ export function useComposerCore(
     [isTouchComposer, restoreDeferredDraftReferences],
   );
 
+  const selectFollowupChip = useCallback(
+    (text: string, commitAccepted: () => void): void => {
+      if (submitGuardsBlock() || submitPreparingRef.current) return;
+      // Only the touch/textarea backend needs the mobile mirror: it never has
+      // an EditorView, so reading `viewRef` alone would let a chip clicked
+      // after the user typed commit the stale suggestion. The CodeMirror path
+      // keeps its original view-only guard.
+      const readDraft = () =>
+        isTouchComposer
+          ? mobileTextRef.current
+          : viewRef.current?.state.doc.toString();
+      const draftAtSubmit = readDraft();
+      const submissionIdentity = composerIdentityRef.current;
+      let recordedHistory = false;
+      const recordHistory = () => {
+        if (recordedHistory) return;
+        recordedHistory = true;
+        if (
+          composerMountedRef.current &&
+          composerIdentityRef.current.promptHistoryStorageKey ===
+            submissionIdentity.promptHistoryStorageKey
+        ) {
+          historyActionsRef.current.push(text);
+        } else {
+          pushInputHistoryEntry(
+            submissionIdentity.promptHistoryStorageKey,
+            text,
+            submissionIdentity.promptHistoryFallbackStorageKey,
+          );
+        }
+      };
+      const accepted = onSubmitRef.current(text, undefined, undefined, () => {
+        recordHistory();
+        if (
+          !composerMountedRef.current ||
+          composerIdentityRef.current.promptHistoryStorageKey !==
+            submissionIdentity.promptHistoryStorageKey
+        ) {
+          return;
+        }
+        const currentDraft = readDraft();
+        if (currentDraft !== undefined && currentDraft !== draftAtSubmit)
+          return;
+        commitAccepted();
+      });
+      if (accepted !== false) {
+        recordHistory();
+      }
+    },
+    [isTouchComposer, submitGuardsBlock],
+  );
+
   const retryLast = useCallback(() => {
     if (
       disabledRef.current ||
@@ -7370,6 +7433,7 @@ export function useComposerCore(
       restoreInputAnnotations,
       retainDraftDuringSessionCreation,
       submit,
+      selectFollowupChip,
     };
   }, [
     addTags,
@@ -7387,6 +7451,7 @@ export function useComposerCore(
     retainDraftDuringSessionCreation,
     retryLast,
     saveCurrentDraftToHistory,
+    selectFollowupChip,
     setText,
     submit,
   ]);
@@ -7467,6 +7532,7 @@ export function useComposerCore(
     setComposing,
     setText,
     submit,
+    selectFollowupChip,
     clear,
     retryLast,
     replaceEditorText,

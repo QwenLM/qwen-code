@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RELEASE_TAG/RELEASE_VERSION/NPM_TAG/IS_DRY_RUN/labels/*_RESULT etc. are injected by the invoking steps' env blocks in release.yml (and the chrome-extension/vscode-companion release workflows); GITHUB_OUTPUT/GITHUB_REPOSITORY/GITHUB_SERVER_URL/RUNNER_TEMP are runner-provided.
 # Fail closed like the sibling runners in this directory. Without pipefail a
 # connection-level `gh` failure inside a `gh ... | jq ...` substitution reads as
 # an empty result (jq exits 0 on empty input), which sent notify-failure down
@@ -112,11 +113,15 @@ case "${step}" in
 
   pack-build)
     build_paths=('dist' 'packages/web-templates/src/generated')
+    if [[ -d 'dist-native' ]]; then
+      build_paths+=('dist-native')
+    fi
+    base_path_count=${#build_paths[@]}
     while IFS= read -r -d '' path; do
       build_paths+=("${path}")
     done < <(find packages integrations -type d -name node_modules -prune -o -type d -name dist -prune -print0)
     printf '%s\n' "${build_paths[@]}"
-    [[ ${#build_paths[@]} -gt 2 ]] || {
+    [[ ${#build_paths[@]} -gt ${base_path_count} ]] || {
       echo "::error::Pack Build Outputs found no build outputs beyond the hardcoded paths."
       exit 1
     }
@@ -373,6 +378,16 @@ case "${step}" in
       publish_args+=(--dry-run --force)
     fi
     corepack pnpm -r publish "${publish_args[@]}"
+    if [[ -d 'dist-native' ]]; then
+      native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids)"
+      while IFS= read -r native_id; do
+        [[ -n "${native_id}" ]] || continue
+        publish_package "dist-native/${native_id}"
+      done <<< "${native_ids}"
+    elif node -e "const p=require('./dist/package.json'); process.exit(Object.keys(p.optionalDependencies||{}).some(k=>k.startsWith('@qwen-code/native-'))?0:1)" 2>/dev/null; then
+      echo "::error::dist/package.json declares @qwen-code/native-* optionalDependencies but dist-native/ is missing."
+      exit 1
+    fi
     publish_package 'dist'
     ;;
 

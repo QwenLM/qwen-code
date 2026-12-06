@@ -12,13 +12,16 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandBacklog;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.SharedContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.State;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -35,7 +38,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -139,6 +145,56 @@ public class HarnessPlacementStoreTest {
     }
 
     @Test
+    void currentResourceClaimLetsTheOriginalBootRenewItsExpiredWriter() {
+        var owner = place("pod-a", "boot-a");
+        var writer = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        pendingLifecycle(OperationKind.DELETE, "DELETING");
+        jdbc.update("UPDATE ma_operation SET lifecycle_protocol_version = 2, phase = 'DRAINING'");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING', writer_lease_until = 1");
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+
+        var stale = new LifecycleClaim("close", "DELETE", 6, "worker", 2);
+        assertThatThrownBy(() -> tx.execute(status -> placements.claimForLifecycle(owner, stale, "pod-a", "boot-a")))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("workspace_lifecycle_claim_fenced");
+        var current = new LifecycleClaim("close", "DELETE", 7, "worker", 2);
+        assertThat(placements.findClaimCandidates(10)).containsExactly(new Candidate(owner, false, current));
+        var resumed = tx.execute(status -> placements.claimForLifecycle(owner, current, "pod-a", "boot-a"));
+        assertThat(resumed.placement()).isEqualTo(owner);
+        assertThat(resumed.loads()).isFalse();
+        assertThat(placements.findReservedClaims("pod-a", "boot-a", 10)).containsExactly(resumed);
+        assertThat(store.hasLiveWriter(TENANT, SESSION)).isFalse();
+
+        var renew = new ManagedSessionStoreModels.RenewWriterRequest(WORKSPACE, "boot-a", writer.writerGeneration(), 60_000L);
+        assertThatThrownBy(() -> tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew,
+                new RuntimeLifecycleAuthority("close", 6))))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("workspace_lifecycle_claim_fenced");
+        assertThat(placements.findReservedClaims("pod-a", "boot-a", 10)).containsExactly(resumed);
+        var renewed = tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew,
+                new RuntimeLifecycleAuthority("close", 7)));
+        assertThat(renewed.writerGeneration()).isEqualTo(writer.writerGeneration());
+        assertThat(store.hasLiveWriter(TENANT, SESSION)).isTrue();
+        assertThat(placements.findReservedClaims("pod-a", "boot-a", 10)).isEmpty();
+        assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(0, 0));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"boot-b,DRAINING,2", "boot-a,DRAINING,1", "boot-a,LIFECYCLE_ONLY,2"})
+    void otherLifecycleClaimsAdvanceThePlacementEpoch(String boot, String phase, int protocol) {
+        var owner = place("pod-a", "boot-a");
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        pendingLifecycle(OperationKind.DELETE, "DELETING");
+        jdbc.update("UPDATE ma_operation SET lifecycle_protocol_version = ?, phase = ?", protocol, phase);
+        jdbc.update("UPDATE ma_session_head SET phase = ?, writer_lease_until = 1", phase);
+        var claim = new LifecycleClaim("close", "DELETE", 7, "worker", protocol);
+
+        var replacement = tx.execute(status -> placements.claimForLifecycle(owner, claim, "pod-a", boot));
+        assertThat(replacement.placement().epoch()).isEqualTo(owner.epoch() + 1);
+        assertThat(replacement.placement().bootId()).isEqualTo(boot);
+    }
+
+    @Test
     void holderLivenessFollowsTheClaimReservationThenTheWriterLease() {
         assertThat(placements.holder(TENANT, "absent")).isEqualTo(new Holder(null, false, false));
         var claim = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), "pod-b", "boot-b"));
@@ -190,6 +246,52 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.hasUnreleasedOwnership("pod-a", "boot-a")).isFalse();
         jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
         assertThat(placements.hasUnreleasedOwnership("pod-a", "boot-a")).isTrue();
+    }
+
+    @Test
+    void findActivePlacementEpochsMatchesUnreleasedOwnershipAndExcludesReleasedOrOtherHolders() {
+        String sessionB = "22222222-2222-4222-8222-222222222222";
+        String sessionC = "33333333-3333-4333-8333-333333333333";
+        String sessionD = "44444444-4444-4444-8444-444444444444";
+        for (String extra : List.of(sessionB, sessionC, sessionD)) {
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, extra);
+        }
+        var activeA = place("pod-a", "boot-a");
+        var closedWithLease = tx.execute(status -> placements.claim(TENANT, sessionB,
+                new Placement(TENANT, sessionB, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a")).placement();
+        String sessionBToken = credentials.issue(TENANT, WORKSPACE, sessionB,
+                closedWithLease.instanceId(), closedWithLease.bootId(), closedWithLease.epoch());
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, sessionB, sessionBToken,
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, sessionB);
+
+        tx.execute(status -> placements.claim(TENANT, sessionC,
+                new Placement(TENANT, sessionC, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+        jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, sessionC);
+
+        tx.execute(status -> placements.claim(TENANT, sessionD,
+                new Placement(TENANT, sessionD, null, null, null, 0, "UNASSIGNED"), "pod-b", "boot-b"));
+
+        List<SessionKey> query = List.of(
+                new SessionKey(TENANT, SESSION),
+                new SessionKey(TENANT, sessionB),
+                new SessionKey(TENANT, sessionC),
+                new SessionKey(TENANT, sessionD));
+        assertThat(placements.findActivePlacementEpochs("pod-a", "boot-a", List.of())).isEmpty();
+        assertThat(placements.findActivePlacementEpochs("pod-a", "boot-a", query))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        new SessionKey(TENANT, SESSION), activeA.epoch(),
+                        new SessionKey(TENANT, sessionB), closedWithLease.epoch()));
+
+        jdbc.update("UPDATE ma_session_head SET state = 'SEALED' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionB);
+        jdbc.update("UPDATE ma_session SET is_resource_gc_completed = TRUE WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        assertThat(placements.findActivePlacementEpochs("pod-a", "boot-a", query)).isEmpty();
+        assertThat(placements.findActivePlacementEpochs("pod-b", "boot-b", query))
+                .containsExactlyEntriesOf(Map.of(new SessionKey(TENANT, sessionD), 1L));
     }
 
     @Test
@@ -865,6 +967,47 @@ public class HarnessPlacementStoreTest {
         }
     }
 
+    // H2 does not bound a lock wait by the statement timeout, so only the MySQL subclass runs this.
+    protected void requireBoundedLifecycleGuardWait(boolean placementGuard) throws Exception {
+        var owner = place("pod-a", "boot-a");
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        pendingLifecycle(OperationKind.CLOSE, "CLOSING");
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 1 WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
+        var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> holder = pool.submit(() -> tx.executeWithoutResult(status -> {
+                if (placementGuard) {
+                    JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, TENANT);
+                } else {
+                    ToolPublicationRetentionStore.lockTenant(jdbc, TENANT);
+                }
+                held.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            long before = System.nanoTime();
+            assertThatThrownBy(() -> tx.execute(status ->
+                    placements.claimForLifecycle(owner, lifecycle, "pod-b", "boot-b")))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("tenant_guard_contended");
+            assertThat(Duration.ofNanos(System.nanoTime() - before)).isLessThan(Duration.ofSeconds(20));
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(tx.execute(status -> placements.claimForLifecycle(owner, lifecycle, "pod-b", "boot-b"))
+                .placement().instanceId()).isEqualTo("pod-b");
+    }
+
     @Test
     void racingLifecycleClaimsAdmitOnePlacement() throws Exception {
         var owner = place("pod-a", "boot-a");
@@ -904,6 +1047,159 @@ public class HarnessPlacementStoreTest {
             demand.get(30, TimeUnit.SECONDS);
             assertThat(admitted).isEqualTo(1);
             assertThat(placements.get(TENANT, SESSION).epoch()).isEqualTo(owner.epoch() + 1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void sharedContractBootstrapsRenewsPreservesLiveMismatchAndPromotesAfterExpiry() {
+        String digest = "sha256:" + "a".repeat(64);
+        String otherDigest = "sha256:" + "b".repeat(64);
+        var c1 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 1,
+                Set.of("hosted-workspace-shell/1"));
+        var c1Reordered = new HarnessContract(new LinkedHashSet<>(List.of("model-selection/1", "event-ingest/1")),
+                1, 1, new LinkedHashSet<>(List.of("hosted-workspace-shell/1")));
+        var c2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1", "side-query/1"), 1, 1,
+                Set.of("hosted-workspace-shell/1", "hosted-workspace-files/1"));
+        var c0 = new HarnessContract(Set.of("event-ingest/1"), 1, 1, Set.of("hosted-workspace-shell/1"));
+        var c1NoTitle = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 0, 1,
+                Set.of("hosted-workspace-shell/1"));
+        var c1TitleV2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 2, 1,
+                Set.of("hosted-workspace-shell/1"));
+        var c1NoProfile = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 1, Set.of());
+        var c1LifecycleV2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 2,
+                Set.of("hosted-workspace-shell/1"));
+
+        assertThat(c2.satisfies(c1)).isTrue();
+        assertThat(c1.satisfies(c1Reordered)).isTrue();
+        assertThat(c1.satisfies(c2)).isFalse();
+        assertThat(c0.satisfies(c1)).isFalse();
+        assertThat(c1NoTitle.satisfies(c1)).isFalse();
+        assertThat(c1.satisfies(c1NoTitle)).isTrue();
+        assertThat(c1TitleV2.satisfies(c1)).isFalse();
+        assertThat(c1NoProfile.satisfies(c1)).isFalse();
+        assertThat(c1LifecycleV2.satisfies(c1)).isFalse();
+
+        assertThat(placements.findContract(digest)).isNull();
+        assertThatThrownBy(() -> placements.findContract(" "))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tx.execute(status -> placements.observeContract(digest, c1, 0)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        SharedContract first = tx.execute(status -> placements.observeContract(digest, c1, 60_000));
+        assertThat(first.contract()).isEqualTo(c1);
+        assertThat(first.hash()).matches("[0-9a-f]{64}");
+        assertThat(first.generation()).isEqualTo(1);
+        assertThat(first.live()).isTrue();
+        assertThat(placements.findContract(digest)).isEqualTo(first);
+
+        Long initialLease = jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest);
+        // Re-observing the same contract with a shorter lease never shrinks lease_until or bumps generation.
+        SharedContract shorter = tx.execute(status -> placements.observeContract(digest, c1Reordered, 1_000));
+        assertThat(shorter).isEqualTo(first);
+        assertThat(jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest))
+                .isEqualTo(initialLease);
+
+        // Re-observing with a longer lease extends lease_until monotonically while preserving generation.
+        SharedContract extended = tx.execute(status -> placements.observeContract(digest, c1Reordered, 120_000));
+        assertThat(extended).isEqualTo(first);
+        Long extendedLease = jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest);
+        assertThat(extendedLease).isGreaterThan(initialLease);
+
+        // A differing contract while live neither overwrites the row nor extends lease_until.
+        SharedContract duringLive = tx.execute(status -> placements.observeContract(digest, c2, 300_000));
+        assertThat(duringLive).isEqualTo(first);
+        assertThat(jdbc.queryForObject(
+                "SELECT lease_until FROM ma_harness_contract WHERE capability_digest = ?", Long.class, digest))
+                .isEqualTo(extendedLease);
+
+        // Once expired, findContract still returns the last-known contract with live = false.
+        jdbc.update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", digest);
+        SharedContract expired = placements.findContract(digest);
+        assertThat(expired).isEqualTo(new SharedContract(c1, first.hash(), 1, false));
+
+        // Same-hash renewal after expiry revives the lease without incrementing generation.
+        SharedContract revived = tx.execute(status -> placements.observeContract(digest, c1Reordered, 60_000));
+        assertThat(revived).isEqualTo(first);
+        assertThat(placements.findContract(digest)).isEqualTo(first);
+
+        // Different-hash observation after expiry promotes atomically and increments generation.
+        jdbc.update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", digest);
+        SharedContract promoted = tx.execute(status -> placements.observeContract(digest, c2, 60_000));
+        assertThat(promoted.contract()).isEqualTo(c2);
+        assertThat(promoted.hash()).isNotEqualTo(first.hash());
+        assertThat(promoted.generation()).isEqualTo(2);
+        assertThat(promoted.live()).isTrue();
+        assertThat(placements.findContract(digest)).isEqualTo(promoted);
+
+        // Distinct capability_digest scopes are completely isolated.
+        assertThat(placements.findContract(otherDigest)).isNull();
+        SharedContract scoped = tx.execute(status -> placements.observeContract(otherDigest, c0, 60_000));
+        assertThat(scoped.contract()).isEqualTo(c0);
+        assertThat(scoped.generation()).isEqualTo(1);
+        assertThat(placements.findContract(digest)).isEqualTo(promoted);
+    }
+
+    @Test
+    void concurrentColdStartContractObservationsSettleOnOneGeneration() throws Exception {
+        String digest = "sha256:" + "c".repeat(64);
+        var c1 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1"), 1, 1, Set.of());
+        var c2 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1", "side-query/1"), 1, 1, Set.of());
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<SharedContract>> futures = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                HarnessContract offered = (i % 2 == 0) ? c1 : c2;
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return tx.execute(status -> placements.observeContract(digest, offered, 60_000));
+                }));
+            }
+            start.countDown();
+            List<SharedContract> results = new ArrayList<>();
+            for (var future : futures) {
+                results.add(future.get(30, TimeUnit.SECONDS));
+            }
+            SharedContract winner = placements.findContract(digest);
+            assertThat(winner).isNotNull();
+            assertThat(winner.generation()).isEqualTo(1);
+            assertThat(winner.live()).isTrue();
+            assertThat(winner.contract()).isIn(c1, c2);
+            assertThat(results).allSatisfy(observed -> assertThat(observed).isEqualTo(winner));
+            assertThat(jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_harness_contract WHERE capability_digest = ?", Integer.class, digest))
+                    .isEqualTo(1);
+
+            // Concurrent post-expiry promotion also serializes cleanly on one next generation.
+            HarnessContract nextOffered = winner.contract().equals(c1) ? c2 : c1;
+            var c3 = new HarnessContract(Set.of("event-ingest/1", "model-selection/1", "client-files/1"),
+                    1, 1, Set.of());
+            jdbc.update("UPDATE ma_harness_contract SET lease_until = 1 WHERE capability_digest = ?", digest);
+            var promoteStart = new CountDownLatch(1);
+            List<Future<SharedContract>> promoteFutures = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                HarnessContract candidate = (i % 2 == 0) ? nextOffered : c3;
+                promoteFutures.add(pool.submit(() -> {
+                    promoteStart.await();
+                    return tx.execute(status -> placements.observeContract(digest, candidate, 60_000));
+                }));
+            }
+            promoteStart.countDown();
+            List<SharedContract> promotedResults = new ArrayList<>();
+            for (var future : promoteFutures) {
+                promotedResults.add(future.get(30, TimeUnit.SECONDS));
+            }
+            SharedContract promoted = placements.findContract(digest);
+            assertThat(promoted).isNotNull();
+            assertThat(promoted.generation()).isEqualTo(2);
+            assertThat(promoted.live()).isTrue();
+            assertThat(promoted.contract()).isIn(nextOffered, c3);
+            assertThat(promotedResults).allSatisfy(observed -> assertThat(observed).isEqualTo(promoted));
         } finally {
             pool.shutdownNow();
         }

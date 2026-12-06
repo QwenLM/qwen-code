@@ -940,6 +940,141 @@ no `executionApproval`, and relies on the host launcher's
    the gateway enabled, unconfigured private repositories, unapproved hosts,
    and MySQL/Hosted integration layers stay under _Not covered_.
 
+### Local bwrap recipe (lightweight trusted-shared-kernel, Linux without Docker)
+
+When running on a Linux host with Bubblewrap (`bwrap`) and unprivileged user
+namespaces — without Docker or when lower startup overhead is desired — you can
+run a **trusted-shared-kernel** round (`local-owner` or `collaborator` with
+zero mandatory escalations) through the host-owned launcher instead of the
+Docker recipe. External, fork, unknown, or escalated PRs are refused
+fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
+
+1. **Check host readiness** before touching PR code using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing `--preflight`
+   (verifies a non-symlink, non-group/world-writable system `bwrap` and
+   `prlimit` binary, live 6-namespace unsharing of `user`, `mnt`, `pid`,
+   `net`, `ipc`, and `uts`, minimal tmpfs root, dropped capabilities, live
+   seccomp blocking of nested `CLONE_NEWUSER`, and truthful resource-budget
+   reporting (`prlimit-only` in v1, with host cgroup-v2 delegation reported
+   separately); exits 0 when ready, 1 otherwise).
+2. **Prepare host coordinates** using `--execution bwrap` and `--context-out`
+   (host prepare classifies PR trust and refuses with exit 3 if the PR requires
+   `hardware-isolated`; no waiver flags and no in-sandbox `--require-isolation`
+   gate are used; do not synthesize `/.dockerenv` or `/run/.containerenv`
+   inside `bwrap`).
+3. **Run the host-orchestrated bwrap round** using
+   `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing the `run`
+   subcommand together with `--context`, `--context-sha256`, `--launcher-dir`
+   (must live outside `--pr-clone` and `--artifact-dir`), `--artifact-dir`,
+   `--pr-clone`, optional `--toolchain`, optional `--timeout-sec` (default
+   1800), `--model-upstream` plus `--model-key-file` (for host-side UDS model
+   proxy access without exposing the real API key inside the sandbox), optional
+   `--run-checker`, and the sandboxed command after `--`.
+   - **Toolchain and PATH:** the sandbox `PATH` contains only the two base
+     system directories — /usr/bin and /bin — plus the bin subdirectory of each
+     mounted toolchain when the bound prefix contains one; by default it omits
+     paths under /usr/local/bin. Whenever Node or another runtime lives outside
+     those two directories, such as under /usr/local/bin on GitHub Actions
+     images and source-built hosts, or under a non-dot custom prefix, pass
+     `--toolchain` using `<prefix>:<name>` syntax pointing to the toolchain
+     prefix directory, for example binding /usr/local as local rather than its
+     bin child directory, and never bind a hidden top-level home directory or
+     anything overlapping `--pr-clone` or `--artifact-dir`.
+   - **Launcher exit status vs. command exit status:** the launcher exit code
+     and JSON `ok` field reflect only sandbox lifecycle, teardown, and
+     checker-gate integrity (`outputStatus` equal to complete), not whether the
+     sandboxed verification command succeeded. A failing test command inside
+     the sandbox still exits zero from the launcher with `ok` set to true and
+     records the command status in `exitCode` in the launcher JSON (and as
+     `commandExitCode` in host-owned `execution-record.json`), plus output in
+     `stdout` and `stderr`, so always inspect `exitCode` rather than relying on
+     the launcher exit code alone. This applies only to a command that actually
+     ran: a round whose workload never started is refused (`ok` false,
+     `outputStatus` failed, no `boundary.json`), so a non-zero launcher exit is
+     not always a lifecycle problem.
+   - **Sandbox mount paths:** inside the sandbox, `--pr-clone` is bound
+     read-write at /work as the default working directory, while
+     `--artifact-dir` maps to its relative path inside the work tree when
+     nested under `--pr-clone`, or to the /artifacts mount when disjoint;
+     passing `--artifact-dir` equal to or containing `--pr-clone` is refused.
+   - **Isolation and teardown:** the launcher verifies that `--pr-clone` is
+     checked out at the prepared `headRefOid`, builds a minimal tmpfs root
+     (never bind-mounting host root read-only, never mounting host `$HOME`,
+     and binding only individual public CA certificate bundle files rather than
+     certificate directories or private TLS key subtrees), injects synthesized
+     `passwd`, `group`, `hosts`, and `nsswitch.conf` files via
+     `--ro-bind-data`, clears host env, loads the nested-`CLONE_NEWUSER`
+     seccomp BPF filter, isolates networking (`--unshare-all`), reaps the
+     worker process group and scratch files via
+     `<trusted-clone>/scripts/verify-pr-vm-lifecycle.mjs`, re-validates the
+     artifact directory against post-round symlink replacement, and writes
+     host-owned `execution-record.json` under `--launcher-dir` plus
+     post-teardown `boundary.json` (`mode: "bwrap"`). Do not overwrite that
+     host-written `boundary.json` with a hand-written container declaration
+     from the general container flow, and keep any `--model-key-file` outside
+     `--pr-clone` and `--artifact-dir` with owner-only permissions.
+   - **Launch integrity — what makes a round certifiable:** the launcher refuses
+     to certify a round whose workload never ran, and re-checks the workspace at
+     launch rather than trusting `prepare` alone.
+     - Launch certification is observed directly from kernel execution rather
+       than modelled by a shell text scan: a read-only helper script delivered
+       via `--ro-bind-data` opens an `O_CLOEXEC` pipe, forks, and calls direct
+       execve without shell `ENOEXEC` fallback. The helper writes
+       `.verify-round-started` in the artifact directory if and only if the
+       kernel closes the pipe on a successful execution, so missing binaries,
+       broken ELF dynamic loaders, UTF-8 BOM shebangs, non-executable files,
+       and deep direct shebang chains never certify a round, while a workload
+       that runs and exits 126 or 127 still does. Standard OS env shebangs are
+       unwrapped up to 32 hops before calling execve so an unresolvable or
+       broken target also fails before the marker is written. Options other
+       than `-S` or `--split-string`, empty-name assignments, and `-S` lines
+       carrying quotes, backslashes, or dollar signs are refused rather than
+       guessed.
+     - The checkout must be clean at launch, not only at `prepare`: a tracked
+       edit between the two keeps `HEAD` unchanged while changing the code that
+       runs. Launch re-runs status with case sensitivity pinned on Linux,
+       refuses non-`H` index flags, reuses prepare's ignore-source and
+       info-attributes gates with this round's artifact directory excluded
+       literally, and cryptographically hashes every tracked file and symlink
+       from `HEAD` against raw bytes on disk without relying on index stat
+       caches or clean line-ending conversions, permitting only exact tracked
+       ident and CRLF eol expansions. Commit or stash local edits before
+       running, or the round is refused.
+     - Gitignored credential-shaped files in the checkout are refused, matching
+       the container recipe's scan.
+     - `--bwrap-bin` and `--prlimit-bin` must live outside the PR checkout,
+       artifact directory, and launcher directory before preflight spawns them.
+     - `--model-key-file` is checked against every source the finished plan
+       binds, including the default read-only system binds, not just the
+       caller-supplied mounts.
+     - The validated context bytes and any companion review-threads snapshot
+       are delivered read-only as bind-data at /verify-context.json alongside
+       the companion review-threads file, published as `QWEN_VERIFY_CONTEXT` so
+       later invocations reusing the same output path cannot mutate what the
+       sandbox reads. Read them there rather than from a writable copy under /work.
+   - **Model proxy client path:** the shipped provider speaks HTTP to a
+     `baseURL` and does not read `QWEN_VERIFY_PROXY_SOCKET`. With
+     `--model-upstream` and `--model-key-file`, the launcher starts a host-authored
+     loopback-only TCP-to-UDS bridge inside the sandbox and sets
+     `OPENAI_BASE_URL` to it, so an ordinary HTTP client reaches the host proxy
+     without any route off the host. The URL carries the upstream's own base
+     path, because the proxy relays exactly one path. The launcher also sets
+     `OPENAI_API_KEY` to this round's proxy token — the provider refuses to
+     start without a key — and the host proxy swaps that token for the real
+     upstream key, which never enters the sandbox. Callers cannot supply
+     `OPENAI_API_KEY` themselves. The bridge must signal readiness before the
+     workload starts. If it never does, the round is refused rather than
+     certified with an unreachable model.
+   - **Checker flags:** every self-check or pre-publish checker invocation on a
+     `bwrap` round must pass `--execution-record` (pointing to
+     `execution-record.json` inside `--launcher-dir`) and
+     `--execution-record-sha256` alongside `--context` and `--context-sha256`.
+   - **When to stick with Docker:** `--unshare-all` disables outbound network
+     and hides the host pnpm store under `$HOME`, so rounds needing a fresh
+     dependency install or refresh — as well as rounds needing OCI image
+     isolation, Python 3.11+ on EL8 hosts, Playwright WebKit libraries, MySQL
+     service containers, or multi-UID `chown` — should use Docker instead.
+
 ## Watch mode (local only)
 
 `/verify-pr <n> --watch` installs a standing trigger instead of running once: a
@@ -1654,7 +1789,8 @@ For runner-backed VM rounds (`microvm` or `provider-vm`, such as Firecracker,
 vfkit, or provider VM), run the same per-round refresh, compare, and
 `guard.sha256` extraction above, then keep the runner's host execution record,
 digest, and vault artifact directory in the same final check together with the
-guard flags:
+guard flags (host-orchestrated `bwrap` rounds pass the same `--execution-record`
+and `--execution-record-sha256` flags):
 
 ```bash
 node <trusted-clone>/scripts/verify-pr-check.mjs \
@@ -1852,14 +1988,12 @@ List each one the round did not run under _Not covered_, with its workflow
 and job. Instance: the verify lane provisions a JDK only for diffs under
 `packages/sdk-java/` and `packages/managed-agent-server/`, while
 `.github/scripts/managed-agent-gate-scope.mjs` also gives
-`packages/cli/src/serve/` and `packages/core/src/managed-runtime/` the
-`daemon` coverage that runs the `Real daemon E2E / Java 11` job in
-`sdk-java.yml`, so a round with no JDK lists that job under _Not covered_
-for a diff under those paths even when no Java changed. That script splits
-its input on NUL: the gate pipes it the output of
-`git diff --name-only --no-renames -z`. Measured example: a real commit
-touching `packages/cli/src/serve/` and design docs classified as `daemon`
-that way, and as `none` from a newline-separated list.
+`scripts/check-failsafe-reports.js` the `java` coverage that runs the Linux
+Java 21 SDK job in `sdk-java.yml`. A round with no JDK lists that job under
+_Not covered_ for a diff to that script. The scope script splits its input on
+NUL: the gate pipes it the output of `git diff --name-only --no-renames -z`. A
+mixed diff to `scripts/check-failsafe-reports.js` and design docs classifies
+as `java` that way, and as `none` from a newline-separated list.
 
 **Module instructions bind the round, its budget included.** A nested
 `AGENTS.md` may cap local verification time, sometimes naming invoked skills.
@@ -3117,14 +3251,24 @@ workflow globs). It must contain:
   fails, say so under _Not covered_ in one line and ship the text-only report;
   do not reconstruct the pipeline by hand.
 
-  The publish job hosts what you produce on Aliyun OSS and appends it below the
-  report, capped at **8 images, 2 MB each**; anything
-  beyond stays in the run artifacts. Name each file as a kebab-case caption
-  that binds image to claim (`01-bundle-ab-base-vs-head.png`,
-  `02-repaint-after-sigcont.png`) — the filename becomes the published
-  caption — and reference it from report.md prose by that name. Before/after
-  pairs beat single "after" shots; a screenshot that does not name what to
-  look at proves nothing.
+  The publish job hosts what you produce in the external assets repo, inlines
+  each image right after its first body reference in `report.md`, and appends
+  any unreferenced ones below the report, capped at **8 images, 2 MB each**;
+  anything beyond stays in the run artifacts. **Reference a capture by its
+  round-relative path** — `evidence/01-ab.png`, or `evidence/after/login.png`
+  for a nested one — either as a mention in English body prose outside
+  `<details>` and code blocks, or as an explicit relative Markdown image embed
+  targeting that path. A bare `01-ab.png` also works, but only for a capture
+  sitting directly under `evidence/` whose basename no other capture in the
+  round shares; nested or colliding captures fall to the bottom gallery, and
+  the full artifact path the capture command prints
+  (`verify-results/<round>/evidence/…`) does not inline at all. Mentions inside
+  the `中文摘要` fold or code blocks never inline either. Name each file as a
+  kebab-case caption that binds image to claim
+  (`01-bundle-ab-base-vs-head.png`, `02-repaint-after-sigcont.png`) — the
+  filename becomes the published caption. Before/after pairs beat single
+  "after" shots; a screenshot that does not name what to look at proves
+  nothing.
 
 `verdict.txt` meanings: `merge-ready` = every executed assertion passed, no
 new blocking finding, and no known open blocking review thread left
@@ -3190,11 +3334,14 @@ the report what the count holds.
 2. **中文摘要** in a collapsed `<details>` block, **immediately after the
    verdict**: verdict, A/B 结论, findings, 未覆盖范围. Collapsed, so it costs a
    reader who does not want it exactly one line; placed here rather than at
-   the end, because the whole report is already inside a `<details>` on the
-   PR — burying the Chinese summary under it made a Chinese reader expand a
-   fold and scroll the entire report to reach the one section written for
-   them. Cite the tables below by name instead of restating their numbers in
-   prose: a number written twice is a number that can disagree with itself.
+   the end so a Chinese reader sees it right under the verdict without
+   scrolling the entire English report (when `report.md` renders unfolded and
+   the CI publisher agrees with the agent verdict, the publisher omits its
+   outer Chinese fold so this is the single Chinese summary in both CI and
+   local `--publish` comments; CI-side overrides, distrusted verdicts, and
+   degraded fallbacks still keep a CI-authored Chinese fold above). Cite the
+   tables below by name instead of restating their numbers in prose: a number
+   written twice is a number that can disagree with itself.
 3. **Central claim + A/B table** (cells, oracles, the runtime each cell ran
    on, head vs control counts).
    Reference the capture of those cells here by its filename — a table with
@@ -3308,7 +3455,10 @@ the report what the count holds.
    maintainer's recorded waiver. Write it from what you know at report
    time: on the CI path and the container recipe the operator writes
    `boundary.json` later, so the line names the boundary itself, not a file
-   that does not exist yet.
+   that does not exist yet. On a `bwrap` round the line must name `bwrap` or
+   `bubblewrap`: saying only what the round did not use does not declare where
+   it ran, and the checker warns on a disclosure that never names the recorded
+   backend.
 
 Throughout, label each claim as measured, inferred from code, or not run,
 and when the head moved during the round, label which SHA each result came

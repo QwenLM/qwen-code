@@ -487,7 +487,9 @@ describe('Hosted Harness no-tool session', () => {
     },
   );
 
-  it('answers a status read once a finished Turn cleans up instead of reporting it busy', async () => {
+  // A Turn whose model is held, and whose Runtime release after the result
+  // completes only when the test says so.
+  async function turnWithHeldCleanup() {
     // The warm answer names the Runtime, so the Turn releases it in the
     // cleanup that follows its result.
     const named = async function (this: HostedWorkspaceBroker) {
@@ -521,7 +523,8 @@ describe('Hosted Harness no-tool session', () => {
     let releaseRuntime = (): void => {};
     const release = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'release')
-      .mockImplementation(
+      .mockResolvedValue(undefined)
+      .mockImplementationOnce(
         () =>
           new Promise<void>((resolve) => {
             releaseRuntime = resolve;
@@ -580,6 +583,28 @@ describe('Hosted Harness no-tool session', () => {
         clientId,
       );
 
+    return {
+      server,
+      clientId,
+      status,
+      release,
+      modelHeld,
+      finishModel: () => finishModel(),
+      releaseRuntime: () => releaseRuntime(),
+    };
+  }
+
+  it('answers a status read once a finished Turn cleans up instead of reporting it busy', async () => {
+    const {
+      server,
+      clientId,
+      status,
+      release,
+      modelHeld,
+      finishModel,
+      releaseRuntime,
+    } = await turnWithHeldCleanup();
+
     // A running Turn is reported busy at once.
     await modelHeld;
     const running = Date.now();
@@ -604,6 +629,60 @@ describe('Hosted Harness no-tool session', () => {
     expect(answered).toBe(false);
     releaseRuntime();
     expect((await read).body.hasActivePrompt).toBe(false);
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
+      'X-Qwen-Client-Id',
+      clientId,
+    );
+  });
+
+  it('admits the next prompt once a finished Turn cleans up instead of refusing it busy', async () => {
+    const {
+      server,
+      clientId,
+      status,
+      release,
+      modelHeld,
+      finishModel,
+      releaseRuntime,
+    } = await turnWithHeldCleanup();
+    const prompt = [{ type: 'text', text: 'next' }];
+    const next = () =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          prompt,
+          promptId: randomUUID(),
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        });
+
+    // A running Turn refuses the next prompt at once.
+    await modelHeld;
+    const running = Date.now();
+    expect((await next()).body.code).toBe('hosted_turn_active');
+    expect(Date.now() - running).toBeLessThan(1_000);
+
+    finishModel();
+    await vi.waitFor(() => expect(release).toHaveBeenCalled(), {
+      timeout: settleTimeoutMs(),
+    });
+    // A cleanup that outlasts the wait still refuses it, after the wait.
+    const waited = Date.now();
+    expect((await next()).body.code).toBe('hosted_turn_active');
+    expect(Date.now() - waited).toBeGreaterThanOrEqual(1_900);
+    // One that ends during the wait admits it as soon as it ends.
+    let answered = false;
+    const admitted = next().then((response) => {
+      answered = true;
+      return response;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(answered).toBe(false);
+    releaseRuntime();
+    expect((await admitted).status).toBe(202);
+    await vi.waitFor(
+      async () => expect((await status()).body.hasActivePrompt).toBe(false),
+      { timeout: settleTimeoutMs() },
+    );
     await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
       'X-Qwen-Client-Id',
       clientId,

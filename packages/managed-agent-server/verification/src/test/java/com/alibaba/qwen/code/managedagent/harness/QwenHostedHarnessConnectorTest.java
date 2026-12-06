@@ -34,6 +34,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinition
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -314,6 +315,81 @@ class QwenHostedHarnessConnectorTest {
     }
 
     @Test
+    void servesOnlyASessionWhoseFeaturesThisHarnessHas() {
+        var sessions = mock(AgentStateStore.class);
+        var skills = mock(ManagedSessionSkills.class);
+        var client = mock(HostedHarnessClient.class);
+        var capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        var connector = new QwenHostedHarnessConnector(properties(), sessions, mock(JdbcWorkspaceExecutionStore.class));
+        connector.configureSessionSkills(skills);
+        ReflectionTestUtils.setField(connector, "client", client);
+        when(skills.snapshot("tenant-a", SESSION_ID)).thenReturn(null);
+        when(skills.initialSelection("tenant-a", SESSION_ID)).thenReturn(null);
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, null, null));
+        when(capabilities.getFeatures()).thenReturn(List.of());
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, "digest", null));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-model-config/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, null, "memory"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-memory/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.SHELL, 1, null, null));
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of(WorkspaceToolProfiles.SHELL));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("public-child-agents/1", "approval-selection/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(served(WorkspaceToolProfiles.FILES, 0, null, null));
+        when(skills.snapshot("tenant-a", SESSION_ID)).thenReturn(List.of(Map.of("name", "skill")));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-skills/2"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+        when(skills.initialSelection("tenant-a", SESSION_ID)).thenReturn(Map.of("expectedRevision", 0));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of("session-skills/2", "session-extension-packages/1"));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isTrue();
+
+        when(sessions.findApprovalSelections("tenant-a", List.of(SESSION_ID))).thenReturn(Map.of(SESSION_ID,
+                new WebShellApprovalSelection("default", 1)));
+        assertThat(connector.serves("tenant-a", SESSION_ID, null)).isFalse();
+        // A lifecycle load applies no approval selection.
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of());
+        var v1 = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
+        var v2 = new LifecycleClaim("close", "CLOSE", 7, "worker", 2);
+        assertThat(connector.serves("tenant-a", SESSION_ID, v1)).isTrue();
+        assertThat(connector.serves("tenant-a", SESSION_ID, v2)).isFalse();
+        when(capabilities.getLifecycleV2Profiles()).thenReturn(List.of(WorkspaceToolProfiles.FILES));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v2)).isTrue();
+
+        when(sessions.requireSession("tenant-a", SESSION_ID))
+                .thenReturn(served(WorkspaceToolProfiles.EXTERNAL_FILES, 0, null, null));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v1)).isFalse();
+        when(capabilities.getLifecycleProtocolVersion()).thenReturn(1);
+        when(capabilities.getFeatures()).thenReturn(List.of("session-skills/2", "session-extension-packages/1",
+                WorkspaceToolProfiles.EXTERNAL_FILES));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v1)).isTrue();
+        // Nothing of an unbound Session is settled through the Harness.
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(new SessionRecord("tenant-a", SESSION_ID,
+                "qwen-code", null, "CLOSING", null, null, 0, 0, 1, 1, null, 1));
+        assertThat(connector.serves("tenant-a", SESSION_ID, v2)).isTrue();
+    }
+
+    private static SessionRecord served(String profile, int publicChildAgents, String modelConfig, String memory) {
+        return new SessionRecord("tenant-a", SESSION_ID, "qwen-code", null, null, "ACTIVE", null, null, 0, 0, 0, 1, 1,
+                null, 1, new ContextBinding("tenant-a", "selected-workspace", 1, "storage", ".",
+                        WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", profile, null, publicChildAgents,
+                modelConfig, memory, false, null, null);
+    }
+
+    @Test
     void recoveryInspectionDoesNotCreateColdAttachments() {
         var sessions = sessions();
         var execution = mock(JdbcWorkspaceExecutionStore.class);
@@ -465,6 +541,67 @@ class QwenHostedHarnessConnectorTest {
         verify(client, never()).loadSession(any());
         verify(client, never()).createSession(any());
         verify(client, never()).submitTurn(any());
+    }
+
+    // #19232 A0: event ingest may settle the previous Turn on another
+    // control-plane instance. Only a terminal event from the Harness journal
+    // retires that prompt's marker before the submission; an unproven
+    // outcome keeps it, so the client still probes the Harness.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retiresAPromptTheHarnessJournalSettledBeforeTheNextSubmission(boolean settled) {
+        String previousPrompt = "77777777-7777-4777-8777-777777777777";
+        var client = mock(HostedHarnessClient.class);
+        var capabilities = mock(HostedHarnessCapabilities.class);
+        var attached = mock(HarnessSessionRef.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+        when(capabilities.getFeatures()).thenReturn(List.of());
+        when(attached.getHarnessBootId()).thenReturn(BOOT_ID);
+        when(attached.getHarnessSessionId()).thenReturn(SESSION_ID);
+        when(attached.getApprovalMode()).thenReturn("default");
+        when(client.loadSession(any())).thenReturn(attached);
+        when(client.submitTurn(any())).thenReturn(mock(PromptReceipt.class));
+        when(client.activePromptId(SESSION_ID)).thenReturn(previousPrompt);
+        var sessions = mock(AgentStateStore.class);
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(new SessionRecord("tenant-a", SESSION_ID,
+                "qwen-code", null, null, "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
+                new ContextBinding("tenant-a", "selected-workspace", 1, "storage", ".",
+                        WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", "hosted-workspace-files/1",
+                null));
+        when(sessions.isHarnessSettledPrompt("tenant-a", SESSION_ID, previousPrompt)).thenReturn(settled);
+        var actions = mock(JdbcManagedActionStore.class);
+        when(actions.approvalMode("tenant-a", SESSION_ID)).thenReturn("default");
+        var settings = properties();
+        settings.getHarness().setWorkspaceFilesEnabled(true);
+        var connector = new QwenHostedHarnessConnector(settings, sessions, mock(JdbcWorkspaceExecutionStore.class),
+                actions);
+        ReflectionTestUtils.setField(connector, "client", client);
+
+        connector.submit("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID, SUBMIT_CONTENT, SUBMIT_DIGEST);
+
+        var order = org.mockito.Mockito.inOrder(client);
+        if (settled) {
+            order.verify(client).observeTerminal(SESSION_ID, previousPrompt);
+        } else {
+            verify(client, never()).observeTerminal(any(), any());
+        }
+        order.verify(client).submitTurn(any());
+
+        // A marker of the prompt being submitted is its own retry, not a stale one.
+        when(client.activePromptId(SESSION_ID)).thenReturn(SUBMIT_PROMPT_ID);
+        connector.submit("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID, SUBMIT_CONTENT, SUBMIT_DIGEST);
+        verify(sessions, never()).isHarnessSettledPrompt("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID);
+    }
+
+    @Test
+    void forwardsAnIngestTerminalThroughTheConnectorContract() {
+        var client = mock(HostedHarnessClient.class);
+        HarnessConnector connector = connector(client);
+
+        connector.observeTerminal("tenant-a", SESSION_ID, BOOT_ID, SUBMIT_PROMPT_ID);
+
+        verify(client).observeTerminal(SESSION_ID, SUBMIT_PROMPT_ID);
     }
 
     @ParameterizedTest
@@ -3109,7 +3246,8 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessClient original = (HostedHarnessClient) fixture[1];
         HostedHarnessClient client = (HostedHarnessClient) fixture[2];
         HarnessSessionRef ref = (HarnessSessionRef) fixture[3];
-        assertThatThrownBy(() -> connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42))
+        assertThatThrownBy(() -> connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch",
+                42, Long.MAX_VALUE))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("unavailable");
         for (HostedHarnessClient candidate : List.of(original, client)) {
             verify(candidate, never()).loadSession(any());
@@ -3118,11 +3256,52 @@ class QwenHostedHarnessConnectorTest {
 
         connector.createOrLoad("tenant-a", SESSION_ID, true);
         clearInvocations(original, client);
-        connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42, Long.MAX_VALUE);
 
         verify(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
         verify(client, never()).loadSession(any());
         verifyNoInteractions(original);
+    }
+
+    @Test
+    void pullHeldPushUsesUnattachedPushOnColdOrVanishedAttachmentWithoutLoading() {
+        HostedHarnessClient client = mock(HostedHarnessClient.class);
+        HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+        when(client.capabilities()).thenReturn(capabilities);
+        HarnessSessionRef ref = mock(HarnessSessionRef.class);
+        when(ref.getHarnessBootId()).thenReturn(BOOT_ID);
+        when(client.loadSession(any(LoadHarnessSession.class))).thenReturn(ref);
+        QwenHostedHarnessConnector connector = connector(client);
+        connector.configureHolder("pod-a", client, null);
+        var placement = new com.alibaba.qwen.code.daemon.HostedHarnessPlacement("pod-a", BOOT_ID, 3);
+        var call = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION_ID, placement, "w".repeat(32));
+
+        // Cold replica cache under a pull-held placement calls pushUnattachedEvents without loadSession.
+        connector.withPlacement(call, () -> {
+            connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42, Long.MAX_VALUE);
+            return null;
+        });
+        verify(client).pushUnattachedEvents(SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        verify(client, never()).loadSession(any());
+        verify(client, never()).pushEvents(any(), any(), any(), any(), anyLong());
+
+        // Stale cached ref answering 404 hosted_session_not_found is evicted and retried unattached.
+        clearInvocations(client);
+        connector.withPlacement(call, () -> connector.createOrLoad("tenant-a", SESSION_ID, true));
+        clearInvocations(client);
+        DaemonHttpException vanished = mock(DaemonHttpException.class);
+        when(vanished.getStatusCode()).thenReturn(404);
+        when(vanished.getErrorCode()).thenReturn("hosted_session_not_found");
+        doThrow(vanished).when(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+
+        connector.withPlacement(call, () -> {
+            connector.pushEvents("tenant-a", SESSION_ID, BOOT_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42, Long.MAX_VALUE);
+            return null;
+        });
+        verify(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        verify(client).pushUnattachedEvents(SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        assertThat(connector.snapshotCachedAttachments()).isEmpty();
     }
 
     @Test
@@ -4584,6 +4763,31 @@ class QwenHostedHarnessConnectorTest {
         verify(resources, times(1)).publishAgentInstructions("tenant-a", "workspace-a", SESSION_ID, "Review carefully.");
         verify(resources, times(1)).publishAgentSkills("tenant-a", "workspace-a", SESSION_ID, skills);
         verify(definitions, times(2)).pinnedContent(session);
+    }
+
+    @Test
+    void cancelSideQueryChecksIdentityAndForwardsThroughBoundary() {
+        HostedHarnessClient client = mock(HostedHarnessClient.class);
+        HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getFeatures()).thenReturn(List.of("side-query/1"));
+        when(capabilities.getInstanceId()).thenReturn("instance-a");
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+
+        QwenHostedHarnessConnector connector = new QwenHostedHarnessConnector(
+                properties(), sessions(), mock(JdbcWorkspaceExecutionStore.class));
+        ReflectionTestUtils.setField(connector, "client", client);
+        SdkHarnessBoundary boundary = new SdkHarnessBoundary(connector);
+        Map<String, Object> claim = Map.of("instanceId", "instance-a", "bootId", BOOT_ID,
+                "generation", 1L, "token", "claim-token");
+
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-1", "instance-a", BOOT_ID, claim);
+        verify(client).cancelSideQuery("query-1", claim);
+
+        // Mismatched instance or boot is ignored without contacting the client.
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-2", "other-instance", BOOT_ID, claim);
+        boundary.cancelSideQuery("tenant-a", SESSION_ID, "query-3", "instance-a", "other-boot", claim);
+        verify(client, times(1)).cancelSideQuery(any(), any());
     }
 
     private static ManagedAgentProperties properties() {

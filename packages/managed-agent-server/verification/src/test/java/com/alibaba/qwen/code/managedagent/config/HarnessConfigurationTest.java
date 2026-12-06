@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -14,8 +15,10 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.SharedContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
@@ -28,6 +31,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.actuate.health.Status;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -83,7 +87,7 @@ class HarnessConfigurationTest {
         when(resources.publishInheritedExtensionResource("tenant", "workspace", sessionId, bundle))
                 .thenReturn(new ToolResultResourceRef("copied-bundle", "extension-bundle", 1, 2, "digest"));
         var placement = new Placement("tenant", sessionId, "workspace", "h1", bootId, 1, "ACTIVE");
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         when(placements.get("tenant", sessionId)).thenReturn(placement);
         when(placements.holder("tenant", sessionId)).thenReturn(new Holder(placement, true, true));
         when(placements.placementOf("h1", bootId, sessionId)).thenReturn(placement);
@@ -167,13 +171,14 @@ class HarnessConfigurationTest {
                         "bootId", bootId,
                         "capabilityDigest", properties.getHarness().getCapabilityDigest(),
                         "protocolVersions", Map.of("current", 1, "supported", List.of(1)),
-                        "features", List.of("managed-package-preparation/1", "managed-package-preparation-link/1"),
+                        "features", List.of("event-ingest/1", "managed-package-preparation/1",
+                                "managed-package-preparation-link/1"),
                         "lifecycleV2Profiles", List.of())));
         try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
                 mock(AgentStateStore.class), mock(JdbcWorkspaceExecutionStore.class),
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
-                mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
+                placementStore(), mock(HarnessRequestStore.class),
                 mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
                 withObjects)) {
             connector.recordHolderPoller("h1", bootId, capabilities);
@@ -192,6 +197,15 @@ class HarnessConfigurationTest {
                 .hasMessage("Hosted Harness requires an enabled Session Store and binding key");
     }
 
+    @Test
+    void harnessContractHealthIndicatorReportsDownUntilContractArrives() {
+        var harness = mock(HarnessConnector.class);
+        when(harness.awaitsContract()).thenReturn(true, false);
+        var indicator = new HarnessConfiguration.ContractHealth().harnessContractHealthIndicator(harness);
+        assertThat(indicator.health().getStatus()).isEqualTo(Status.DOWN);
+        assertThat(indicator.health().getStatus()).isEqualTo(Status.UP);
+    }
+
     private static ManagedAgentProperties pullProperties() {
         var properties = new ManagedAgentProperties();
         var harness = properties.getHarness();
@@ -203,6 +217,13 @@ class HarnessConfigurationTest {
         properties.getSessionStore().setWorkspaceId("workspace");
         properties.getSessionStore().setBindingKey("b".repeat(64));
         return properties;
+    }
+
+    private static JdbcHarnessPlacementStore placementStore() {
+        var placements = mock(JdbcHarnessPlacementStore.class);
+        when(placements.observeContract(anyString(), any(HarnessContract.class), anyLong())).thenAnswer(invocation ->
+                new SharedContract(invocation.getArgument(1), "h".repeat(64), 1L, true));
+        return placements;
     }
 
     @SuppressWarnings("unchecked")
