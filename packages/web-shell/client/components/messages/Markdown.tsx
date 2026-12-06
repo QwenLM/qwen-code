@@ -1024,13 +1024,16 @@ function MarkdownLink({
 // Display-layer heuristic only: isSafeImageSrc is a shared security gate
 // whose same-origin consumers (e.g. /images/logo.png) must keep passing, so
 // local-path detection lives here and onError covers whatever it misses.
-// The user part uses explicit unicode property escapes (`\w` stays ASCII even
-// under `u`), so `~张三` and `~jane.doe` match; it must start with a
-// letter/digit/underscore, keeping `~.config/…` (a dotfile, not a home) out of
-// the local-path class. `workspace` is the sandbox mount root
-// (private-root-bwrap.ts binds the workspace cwd to /workspace).
+// The user part uses explicit unicode property escapes (`\w` stays ASCII
+// even under `u`). micromark percent-encodes a destination before it gets
+// here, so a non-ASCII user (e.g. `~张三`) arrives as `~%E5%BC%A0…`: a `%`
+// may start or continue the segment (in a normalized destination it only
+// leads a %XX escape), while a leading dot still keeps `~.config/…` (a
+// dotfile, not a home) out of the local-path class. `workspace` is the
+// sandbox mount root (private-root-bwrap.ts binds the workspace cwd to
+// /workspace).
 const LOCAL_FILE_PATH =
-  /^(?:[A-Za-z]:[\\/]|\\\\|~(?:[\p{L}\p{N}_][\p{L}\p{N}_.-]*)?[\\/]|\/(?:Users|home|tmp|var|opt|private|Volumes|mnt|media|srv|usr|etc|root|data|dev|proc|sys|boot|bin|sbin|lib64|lib|run|workspace)\/)/u;
+  /^(?:[A-Za-z]:[\\/]|\\\\|~(?:[\p{L}\p{N}_%][\p{L}\p{N}_.%+-]*)?[\\/]|\/(?:Users|home|tmp|var|opt|private|Volumes|mnt|media|srv|usr|etc|root|data|dev|proc|sys|boot|bin|sbin|lib64|lib|run|workspace)\/)/u;
 
 export function isLocalFilePath(src: string | undefined): boolean {
   return !!src && LOCAL_FILE_PATH.test(src.trim());

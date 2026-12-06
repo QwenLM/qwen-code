@@ -390,6 +390,9 @@ describe('isLocalFilePath', () => {
     '~john-doe/pic.png',
     '~jane.doe/pic.png',
     '~张三/pic.png',
+    // The normalized form the component actually receives: micromark
+    // percent-encodes every non-ASCII code point in the destination.
+    '~%E5%BC%A0%E4%B8%89/pic.png',
     '/usr/share/shot.png',
     '/etc/shot.png',
     '/root/shot.png',
@@ -526,6 +529,9 @@ describe('markdown image fallback', () => {
     ['![shot](<~alice/my shot.png>)', '~alice/my shot.png'],
     ['![shot](<~john-doe/My Shots/a.png>)', '~john-doe/My Shots/a.png'],
     ['![shot](/workspace/shot.png)', '/workspace/shot.png'],
+    // Non-ASCII user: arrives percent-encoded after the pipeline, must
+    // decode back to the path the user wrote.
+    ['![shot](<~张三/a.png>)', '~张三/a.png'],
   ])(
     'shows the decoded path for extended local roots (%s)',
     (markdown, path) => {
