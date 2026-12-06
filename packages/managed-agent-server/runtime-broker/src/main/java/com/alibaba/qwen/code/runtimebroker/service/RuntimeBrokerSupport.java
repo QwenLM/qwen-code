@@ -37,6 +37,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -357,6 +358,25 @@ final class RuntimeBrokerSupport {
             thread.setDaemon(true);
             return thread;
         });
+    }
+
+    static ScheduledExecutorService newRenewalScheduler() {
+        // Renewals run their synchronous JDBC on their own pool, so a stalled
+        // tick no longer occupies the coordination thread, and a second thread
+        // absorbs one slow call. That is not isolation: the tick holds its
+        // claim's monitor while parked, and the fence and settlement paths take
+        // that monitor from coordination tasks, so a long stall can still block
+        // coordination behind it (#13275).
+        ScheduledThreadPoolExecutor executor =
+                new ScheduledThreadPoolExecutor(2,
+                        runnable -> {
+                            Thread thread = new Thread(runnable,
+                                    "qwen-runtime-broker-lease-renewal");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
     }
 
     static Duration requireDuration(Duration duration,

@@ -236,6 +236,7 @@ class ManagedStoreDecompositionTest {
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-", "findSession/2:-", "findSessionById/1:-",
+                "findWorkspaceCreateReplay/4:-",
                 "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
                 "findChildLineage/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
                 "listSessions/5:-", "listSessions/6:-", "listSessions/7:-",

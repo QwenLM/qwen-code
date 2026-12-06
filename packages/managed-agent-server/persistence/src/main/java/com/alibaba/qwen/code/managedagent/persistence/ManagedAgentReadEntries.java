@@ -21,7 +21,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
 import java.util.Collection;
 import java.util.List;
@@ -34,9 +33,9 @@ import java.util.Set;
  * Transactional entries stay declared on the facade so Spring resolves them directly.
  */
 class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
+    private final AgentSessionAdmissions sessionAdmissions;
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
-    private final AgentSessionPolicies sessionPolicies;
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
     private final AgentTurnExecution turnExecution;
@@ -44,22 +43,20 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
 
     ManagedAgentReadEntries(AgentSessionAdmissions sessionAdmissions,
             AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
-            AgentSessionPolicies sessionPolicies,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
             AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff) {
         super(sessionAdmissions, sessionCommands, sessionQueries);
+        this.sessionAdmissions = sessionAdmissions;
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
-        this.sessionPolicies = sessionPolicies;
         this.eventJournal = eventJournal;
         this.messageProjection = messageProjection;
         this.turnExecution = turnExecution;
         this.turnHandOff = turnHandOff;
     }
 
-    public Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
-            List<Map<String, Object>> packages) {
-        return sessionPolicies.externalPackageChildMcpServers(session, binding, packages);
+    public Optional<Admission> findWorkspaceCreateReplay(String tenantId, String actorId, String idempotencyKey, String requestDigest) {
+        return sessionAdmissions.findWorkspaceCreateReplay(tenantId, actorId, idempotencyKey, requestDigest);
     }
 
     public Admission replayCommand(String tenantId, String operation,
