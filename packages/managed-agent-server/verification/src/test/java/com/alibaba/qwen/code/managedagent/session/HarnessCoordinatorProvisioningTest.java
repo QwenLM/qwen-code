@@ -361,11 +361,9 @@ class HarnessCoordinatorProvisioningTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"workspace_unavailable", "workspace_runtime_unavailable", "managed_session_open_failed"})
-    void expiredOriginalReadyWindowPreservesTheLoadRefusalCode(String code) throws Exception {
-        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+    void exhaustedPreparedLoadWindowPreservesTheLoadRefusalCode(String code) throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofMillis(300), false, Duration.ofMillis(20))) {
             fixture.warming.complete(null);
-            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
-                    .thenReturn(System.currentTimeMillis() - 60_000);
             fixture.refusal = readinessRefusal(code);
             for (int attempt = 0; attempt < 3; attempt++) {
                 fixture.start();
@@ -391,10 +389,16 @@ class HarnessCoordinatorProvisioningTest {
     @ParameterizedTest
     @ValueSource(strings = {"workspace_unavailable", "workspace_runtime_unavailable", "managed_session_open_failed"})
     void preparedLoadCanRecoverAfterFiveChargedRetries(String code) throws Exception {
-        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false, Duration.ofMillis(1), 5)) {
+        Duration loadTimeout = Duration.ofSeconds(5);
+        try (Fixture fixture = new Fixture(loadTimeout, false, Duration.ofMillis(200), 5)) {
             fixture.warming.complete(null);
+            // The READY is aged several load timeouts by the time the sixth
+            // (decision) drive runs: five daemon-side refusals plus backoff
+            // outlast the window at shipped defaults. The wait must still
+            // grant a fresh window from the first classified refusal and
+            // reload after a realistic initial delay, not a 32 s one.
             when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
-                    .thenReturn(System.currentTimeMillis());
+                    .thenReturn(System.currentTimeMillis() - 3 * loadTimeout.toMillis());
             AtomicInteger loads = new AtomicInteger();
             when(fixture.harness.createOrLoad("tenant", "session", false)).thenAnswer(call -> {
                 if (loads.incrementAndGet() <= 6) {
@@ -419,8 +423,6 @@ class HarnessCoordinatorProvisioningTest {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
             fixture.current = turn(2, false, "RUNNING", null);
             fixture.warming.complete(null);
-            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
-                    .thenReturn(System.currentTimeMillis());
             fixture.refusal = new HarnessSessionRefusedFailure("Writer fenced", null, 503, "managed_session_open_failed");
             fixture.start();
             fixture.join();
@@ -435,14 +437,13 @@ class HarnessCoordinatorProvisioningTest {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
             fixture.current = turn(2, false, "RUNNING", null);
             fixture.warming.complete(null);
-            fixture.refusal = readinessRefusal("managed_session_open_failed");
-            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn")).thenAnswer(call -> {
+            when(fixture.harness.createOrLoad("tenant", "session", false)).thenAnswer(call -> {
                 if (cancel) {
                     fixture.current = turn(2, false, "CANCELLING", null);
                 } else {
                     fixture.currentOwner = "replacement";
                 }
-                return System.currentTimeMillis();
+                throw readinessRefusal("managed_session_open_failed");
             });
             fixture.start();
             fixture.join();
@@ -455,16 +456,13 @@ class HarnessCoordinatorProvisioningTest {
     }
 
     @Test
-    void repeatedContentionExhaustsOneReadyWindowWithTheOriginalCode() throws Exception {
+    void repeatedContentionExhaustsTheWaitWindowWithTheOriginalCode() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofMillis(300), false, Duration.ofMillis(2))) {
             fixture.current = turn(2, false, "RUNNING", null);
             fixture.warming.complete(null);
             fixture.refusal = readinessRefusal("managed_session_open_failed");
-            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
-                    .thenAnswer(call -> System.currentTimeMillis());
             fixture.start();
             fixture.join();
-            verify(fixture.store).findSourceEventTime("tenant", "session", "runtime:ready:turn");
             verify(fixture.harness, atLeast(2)).createOrLoad("tenant", "session", false);
             verify(fixture.store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
                     anyString(), anyLong(), anyBoolean());

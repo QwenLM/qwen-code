@@ -543,7 +543,9 @@ public class HarnessCoordinator {
             } catch (HarnessSessionRefusedFailure | HarnessHttpFailure refusal) {
                 // Preserve ordinary retries, including on a mixed fleet. Only a
                 // known readiness refusal on the prepared, unsubmitted load may
-                // outlast them, measured from this Turn's first durable READY.
+                // outlast them, granted a fresh window measured from the first
+                // refusal seen here: the charged retries that opened this gate
+                // may already have outlasted several load timeouts.
                 if (session.workspace() == null || recoveringCancellation || claimed.submissionAttempted()
                         || claimed.harnessEventEpoch() != null || !isLoadReadinessRefusal(refusal)
                         || claimed.consecutiveFailures() - claimed.budgetExemptFailures() < maxPreAdmissionRetries
@@ -551,14 +553,10 @@ public class HarnessCoordinator {
                     throw refusal;
                 }
                 if (readinessRetries == 0) {
-                    Long readyAt = store.findSourceEventTime(claimed.tenantId(), claimed.sessionId(),
-                            "runtime:ready:" + claimed.turnId());
-                    long remainingMillis = readyAt == null ? 0
-                            : preparationTimeout.toMillis() - Math.max(0L, clock.millis() - readyAt);
-                    readinessDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, remainingMillis));
+                    readinessDeadline = System.nanoTime() + preparationTimeout.toNanos();
                 }
                 if (!waitForPreparedLoad(claimed, leaseLost, refusal, readinessDeadline,
-                        claimed.retryCount() + readinessRetries++)) {
+                        readinessRetries++)) {
                     return null;
                 }
             }
@@ -591,6 +589,11 @@ public class HarnessCoordinator {
             long delay = retryAt - now;
             if (delay <= 0) {
                 return true;
+            }
+            if (delay > remaining) {
+                // The next reload cannot fit the remaining window; fail now
+                // with the original refusal rather than sleep past it.
+                throw refusal;
             }
             try {
                 TimeUnit.NANOSECONDS.sleep(Math.min(TimeUnit.SECONDS.toNanos(1), Math.min(delay, remaining)));
