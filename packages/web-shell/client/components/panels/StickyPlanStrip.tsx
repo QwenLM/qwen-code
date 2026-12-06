@@ -73,8 +73,9 @@ export const StickyPlanStrip = memo(function StickyPlanStrip({
       const fromBottomNow =
         list.scrollHeight - list.scrollTop - list.clientHeight;
       if (fromBottomNow < 30 || fromBottomNow - delta < 30) return;
-      markProgrammaticScrollTarget(list);
+      const previousTop = list.scrollTop;
       list.scrollTop += delta;
+      if (list.scrollTop !== previousTop) markProgrammaticScrollTarget(list);
     };
     let height = strip.getBoundingClientRect().height;
     compensate(height);
@@ -83,7 +84,7 @@ export const StickyPlanStrip = memo(function StickyPlanStrip({
       // display:none reports 0 and is not a layout change; keep the last
       // visible height so re-showing computes the true delta.
       if (next === 0) return;
-      const delta = height === 0 ? 0 : next - height;
+      const delta = next - height;
       height = next;
       compensate(delta);
     });
@@ -98,8 +99,9 @@ export const StickyPlanStrip = memo(function StickyPlanStrip({
       );
       if (!list || list.clientHeight === 0) return;
       if (list.scrollHeight - list.scrollTop - list.clientHeight < 30) return;
-      markProgrammaticScrollTarget(list);
+      const previousTop = list.scrollTop;
       list.scrollTop -= height;
+      if (list.scrollTop !== previousTop) markProgrammaticScrollTarget(list);
     };
   }, [mounted]);
   if (!mounted) return null;

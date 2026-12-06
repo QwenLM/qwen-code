@@ -56,7 +56,10 @@ import {
 } from '../customization';
 import { useI18n } from '../i18n';
 import { formatContextTokens } from '../utils/formatTokenCount';
-import { isProgrammaticScrollTarget } from '../utils/programmaticScroll';
+import {
+  clearProgrammaticScrollTarget,
+  isProgrammaticScrollTarget,
+} from '../utils/programmaticScroll';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
 import { formatTurnDuration } from '../utils/turnDuration';
 import { useWebShellPortalRoot } from '../portalRoot';
@@ -4369,6 +4372,8 @@ export const MessageList = memo(
     }, [scheduleScrollOverflowReport, setShouldFollow]);
 
     const markUserScrollIntent = useCallback(() => {
+      const element = containerRef.current;
+      if (element) clearProgrammaticScrollTarget(element);
       userScrollIntentUntil.current = Date.now() + 1000;
     }, []);
 

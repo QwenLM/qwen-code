@@ -232,6 +232,33 @@ test('pins a follow-paused reader to the bottom when the strip collapses @smoke'
   await expect.poll(async () => fromBottom(page)).toBeLessThan(30);
 });
 
+test('preserves the reading position when a plan arrives while chat is hidden @smoke', async ({
+  page,
+}, testInfo) => {
+  const daemon = await openSession(
+    page,
+    String(testInfo.project.use.baseURL),
+    false,
+  );
+  const anchor = await parkReader(page);
+  const before = await top(anchor);
+
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Settings', exact: true })
+    .first()
+    .click();
+  await expect(page.getByTestId('inline-panel')).toBeVisible();
+  await expect(page.locator('[data-web-shell-message-list]')).toBeHidden();
+  await daemon.sendEvent(toolCallEvent('todo-hidden', 'todo_write', plan(0)));
+  await expect(stickyPlan(page)).toHaveCount(1);
+  await page.getByTestId('panel-back').click();
+  await expect(stickyPlan(page)).toBeVisible();
+  await expect
+    .poll(async () => Math.abs((await top(anchor)) - before))
+    .toBeLessThan(2);
+});
+
 test('does not move a reader when a covering panel hides and reshows the chat @smoke', async ({
   page,
 }, testInfo) => {
@@ -344,6 +371,35 @@ test('does not fetch older history when the strip compensates near the top @smok
     await list.evaluate((element) => (element as HTMLElement).scrollTop),
   ).toBeLessThanOrEqual(200);
 
+  // Simulate a busy main thread between the compensation write and the
+  // resulting scroll event. A wall-clock deadline must not expire the mark.
+  await list.evaluate((element) => {
+    let prototype: object | null = element;
+    let descriptor: PropertyDescriptor | undefined;
+    while (prototype && !descriptor) {
+      descriptor = Object.getOwnPropertyDescriptor(prototype, 'scrollTop');
+      prototype = Object.getPrototypeOf(prototype);
+    }
+    if (!descriptor?.get || !descriptor.set)
+      throw new Error('scrollTop unavailable');
+    const { get, set } = descriptor;
+    Object.defineProperty(element, 'scrollTop', {
+      configurable: true,
+      get() {
+        return get.call(this);
+      },
+      set(value: number) {
+        set.call(this, value);
+        queueMicrotask(() => {
+          const end = performance.now() + 100;
+          while (performance.now() < end) {
+            /* simulate a blocked main thread */
+          }
+        });
+      },
+    });
+  });
+  const parkedTop = await list.evaluate((element) => element.scrollTop);
   const before = transcriptRequests();
   await strip.getByRole('button', { name: 'Collapse task list' }).click();
   await expect(
@@ -353,7 +409,21 @@ test('does not fetch older history when the strip compensates near the top @smok
   // The compensation write must not read as the user scrolling to the
   // older-history edge: no transcript page fetch may fire.
   await page.waitForTimeout(500);
+  expect(await list.evaluate((element) => element.scrollTop)).toBeLessThan(
+    parkedTop - 30,
+  );
   expect(transcriptRequests()).toBe(before);
+
+  const beforeUnmount = await list.evaluate((element) => element.scrollTop);
+  await daemon.sendEvent(toolCallEvent('todo-complete', 'todo_write', plan(7)));
+  await expect(strip).toHaveCount(0);
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollTop))
+    .toBeLessThan(beforeUnmount);
+  expect(transcriptRequests()).toBe(before);
+  await list.evaluate((element) => {
+    Reflect.deleteProperty(element, 'scrollTop');
+  });
 
   // Positive control: a real user scroll into the threshold does fetch.
   const box2 = await list.boundingBox();
