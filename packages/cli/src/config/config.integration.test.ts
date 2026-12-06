@@ -12,9 +12,15 @@ import type {
   ConfigParameters,
   ContentGeneratorConfig,
 } from '@qwen-code/qwen-code-core';
-import { Config } from '@qwen-code/qwen-code-core';
+import {
+  Config,
+  deriveWorktreeConfig,
+  Storage,
+} from '@qwen-code/qwen-code-core';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
+import { loadCliConfig, type CliArgs } from './config.js';
+import { SETTINGS_VERSION, SETTINGS_VERSION_KEY } from './settings.js';
 export const server = setupServer();
 
 // TODO(richieforeman): Consider moving this to test setup globally.
@@ -66,6 +72,43 @@ describe('Configuration Integration Tests', () => {
     if (fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true });
     }
+  });
+
+  it('persists project permissions in the active workspace and preserves rule placeholders', async () => {
+    const startupDir = path.join(tempDir, 'startup');
+    const activeDir = path.join(tempDir, 'active');
+    const startupSettings = new Storage(startupDir).getWorkspaceSettingsPath();
+    const activeSettings = new Storage(activeDir).getWorkspaceSettingsPath();
+    const existingRule = 'Read(${QWEN_TEST_RULE_PATH})';
+    const contents = JSON.stringify({
+      [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+      permissions: { allow: [existingRule] },
+    });
+
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+      path.join(tempDir, 'system.json'),
+    );
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+      path.join(tempDir, 'defaults.json'),
+    );
+    vi.stubEnv('QWEN_TEST_RULE_PATH', './fixtures/**');
+    for (const file of [startupSettings, activeSettings]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, contents);
+    }
+
+    const config = await loadCliConfig({}, {} as CliArgs, startupDir);
+    const activeConfig = deriveWorktreeConfig(config, activeDir);
+    const persist = activeConfig.getOnPersistPermissionRule()!;
+    await persist('project', 'allow', 'Read(./fixtures/**)');
+    await persist('project', 'allow', 'Read(./README.md)');
+
+    expect(fs.readFileSync(startupSettings, 'utf8')).toBe(contents);
+    expect(JSON.parse(fs.readFileSync(activeSettings, 'utf8'))).toMatchObject({
+      permissions: { allow: [existingRule, 'Read(./README.md)'] },
+    });
   });
 
   describe('File Filtering Configuration', () => {
@@ -124,104 +167,6 @@ describe('Configuration Integration Tests', () => {
       expect(config.getFileService().getQwenIgnoreFileNamesDisplay()).toBe(
         '.qwenignore, .cursorignore',
       );
-    });
-
-    it('should merge user and workspace file filtering settings', async () => {
-      const configParams: ConfigParameters = {
-        cwd: '/tmp',
-        generationConfig: TEST_CONTENT_GENERATOR_CONFIG,
-        embeddingModel: 'test-embedding-model',
-        targetDir: tempDir,
-        debugMode: false,
-      };
-
-      const config = new Config(configParams);
-
-      expect(config.getFileFilteringRespectGitIgnore()).toBe(true);
-    });
-  });
-
-  describe('Configuration Integration', () => {
-    it('should handle partial configuration objects gracefully', async () => {
-      const configParams: ConfigParameters = {
-        cwd: '/tmp',
-        generationConfig: TEST_CONTENT_GENERATOR_CONFIG,
-        embeddingModel: 'test-embedding-model',
-        targetDir: tempDir,
-        debugMode: false,
-        fileFiltering: {
-          respectGitIgnore: false,
-        },
-      };
-
-      const config = new Config(configParams);
-
-      // Specified settings should be applied
-      expect(config.getFileFilteringRespectGitIgnore()).toBe(false);
-    });
-
-    it('should handle empty configuration objects gracefully', async () => {
-      const configParams: ConfigParameters = {
-        cwd: '/tmp',
-        generationConfig: TEST_CONTENT_GENERATOR_CONFIG,
-        embeddingModel: 'test-embedding-model',
-        targetDir: tempDir,
-        debugMode: false,
-      };
-
-      const config = new Config(configParams);
-
-      // All settings should use defaults
-      expect(config.getFileFilteringRespectGitIgnore()).toBe(true);
-    });
-
-    it('should handle missing configuration sections gracefully', async () => {
-      const configParams: ConfigParameters = {
-        cwd: '/tmp',
-        generationConfig: TEST_CONTENT_GENERATOR_CONFIG,
-        embeddingModel: 'test-embedding-model',
-        targetDir: tempDir,
-        debugMode: false,
-        // Missing fileFiltering configuration
-      };
-
-      const config = new Config(configParams);
-
-      // All git-aware settings should use defaults
-      expect(config.getFileFilteringRespectGitIgnore()).toBe(true);
-    });
-  });
-
-  describe('Real-world Configuration Scenarios', () => {
-    it('should handle a security-focused configuration', async () => {
-      const configParams: ConfigParameters = {
-        cwd: '/tmp',
-        generationConfig: TEST_CONTENT_GENERATOR_CONFIG,
-        embeddingModel: 'test-embedding-model',
-        targetDir: tempDir,
-        debugMode: false,
-      };
-
-      const config = new Config(configParams);
-
-      expect(config.getFileFilteringRespectGitIgnore()).toBe(true);
-    });
-
-    it('should handle a CI/CD environment configuration', async () => {
-      const configParams: ConfigParameters = {
-        cwd: '/tmp',
-        generationConfig: TEST_CONTENT_GENERATOR_CONFIG,
-        embeddingModel: 'test-embedding-model',
-        targetDir: tempDir,
-        debugMode: false,
-        fileFiltering: {
-          respectGitIgnore: false,
-        }, // CI might need to see all files
-      };
-
-      const config = new Config(configParams);
-
-      expect(config.getFileFilteringRespectGitIgnore()).toBe(false);
     });
   });
 

@@ -6,11 +6,20 @@ import {
 import type {
   DaemonSessionClient,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionStartupConfig,
 } from '@qwen-code/sdk/daemon';
 import { WEB_SHELL_SESSION_SOURCE_TYPE } from '../constants/sessions';
 
 const SESSION_CREATED_CALLBACK_TIMEOUT_MS = 30_000;
+
+type CreatedPromptSession = {
+  sessionId: string;
+  worktree?: { slug: string; path: string; branch: string };
+  branch?: { name: string; baseBranch: string };
+  modelApplied?: boolean;
+  updateMetadata?: DaemonSessionClient['updateMetadata'];
+};
 
 type PromptSessionActions = {
   createSession: (options?: {
@@ -27,12 +36,7 @@ type PromptSessionActions = {
     navigationOutcome?: { bound: boolean };
     sourceVersion?: number;
     getCurrentSourceVersion?: () => number;
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-    modelApplied?: boolean;
-  }>;
+  }) => Promise<CreatedPromptSession>;
   attachSession: () => Promise<void>;
   clearSession: () => Promise<void>;
   releaseSession: (sessionId: string) => Promise<void>;
@@ -43,7 +47,7 @@ type PromptSessionActions = {
   setModel: (modelId: string) => Promise<unknown>;
   setReasoningEffort: (
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ) => Promise<void>;
 };
 
@@ -63,6 +67,7 @@ export async function createAndAttachSessionForPrompt({
   sessionActions,
   modelId,
   startupConfig,
+  supportsSessionStartupConfig,
   reasoningEffort,
   modeId,
   planMode = false,
@@ -82,6 +87,7 @@ export async function createAndAttachSessionForPrompt({
   sessionActions: PromptSessionActions;
   modelId?: string;
   startupConfig?: SessionStartupConfig;
+  supportsSessionStartupConfig?: boolean;
   reasoningEffort?: ReasoningSelection;
   modeId?: string;
   planMode?: boolean;
@@ -101,7 +107,8 @@ export async function createAndAttachSessionForPrompt({
    */
   onSessionCreated?: (
     sessionId: string,
-    detachedSession?: DaemonSessionClient,
+    detachedSession: DaemonSessionClient | undefined,
+    createdSession: CreatedPromptSession,
   ) => Promise<void> | void;
   onSessionAllocated?: (sessionId: string) => void;
   getCurrentSessionId: () => string | undefined;
@@ -132,11 +139,24 @@ export async function createAndAttachSessionForPrompt({
     sourceVersion !== undefined
       ? { sourceVersion, getCurrentSourceVersion }
       : {};
+  // The SDK verifies that startupConfig was applied before returning. Older
+  // backends keep the existing post-create reasoning setter.
+  const standaloneStartupConfig =
+    sessionContext?.kind === 'standalone' &&
+    supportsSessionStartupConfig &&
+    modelId &&
+    reasoningEffort !== undefined
+      ? { modelServiceId: modelId, reasoningEffort }
+      : undefined;
   const created = await sessionActions.createSession(
     sessionContext?.kind === 'standalone'
       ? {
           sessionContext,
-          ...(modelId ? { modelServiceId: modelId } : {}),
+          ...(standaloneStartupConfig
+            ? { startupConfig: standaloneStartupConfig }
+            : modelId
+              ? { modelServiceId: modelId }
+              : {}),
           ...(approvalMode ? { approvalMode } : {}),
           keepOnNavigation: true,
           navigationOutcome,
@@ -175,7 +195,7 @@ export async function createAndAttachSessionForPrompt({
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          onSessionCreated(sessionId, detachedSession),
+          onSessionCreated(sessionId, detachedSession, created),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(
               () => reject(new Error('onSessionCreated timed out')),
@@ -231,12 +251,12 @@ export async function createAndAttachSessionForPrompt({
           throw new Error('Daemon did not confirm Plan mode.');
         }
       }
-      if (reasoningEffort) {
+      if (reasoningEffort && !standaloneStartupConfig) {
         preparationStep = 'set reasoning effort';
         await detachedSession.setConfigOption(
           'reasoning_effort',
           reasoningEffort,
-          { persist: sessionContext?.kind !== 'standalone' },
+          { persistIfUnset: sessionContext?.kind !== 'standalone' },
         );
       }
       return {
@@ -322,10 +342,10 @@ export async function createAndAttachSessionForPrompt({
         throw new Error('Daemon did not confirm Plan mode.');
       }
     }
-    if (reasoningEffort) {
+    if (reasoningEffort && !standaloneStartupConfig) {
       preparationStep = 'set reasoning effort';
       await sessionActions.setReasoningEffort(reasoningEffort, {
-        persist: sessionContext?.kind !== 'standalone',
+        persistIfUnset: sessionContext?.kind !== 'standalone',
       });
     }
   } catch (error) {

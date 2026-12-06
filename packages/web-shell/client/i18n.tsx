@@ -18,6 +18,9 @@ import { MANAGED_TASK_MESSAGES_EN } from './components/managed/managed-task-mess
 import { BROWSER_NOTIFICATION_MESSAGES_EN } from './browser-notifications/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
+import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -27,10 +30,22 @@ import {
   useSyncExternalStore,
   type PropsWithChildren,
 } from 'react';
+import { Direction } from 'radix-ui';
 import { eagerCatalogs, lazyCatalogs } from './i18n-catalogs.js';
-import { WEB_SHELL_LANGUAGES, type WebShellLanguage } from './i18n-language.js';
+import {
+  WEB_SHELL_LANGUAGES,
+  isRtlLanguage,
+  languageDirection,
+  type WebShellLanguage,
+} from './i18n-language.js';
 
-export { WEB_SHELL_LANGUAGES, type WebShellLanguage } from './i18n-language.js';
+export {
+  WEB_SHELL_LANGUAGES,
+  isRtlLanguage,
+  languageDirection,
+  type LanguageDirection,
+  type WebShellLanguage,
+} from './i18n-language.js';
 
 export type MessageValue =
   | string
@@ -312,7 +327,6 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
-  'managed.question.title': 'Answer the questions',
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -1063,12 +1077,74 @@ const EN: Messages = {
   'artifact.previewFailed': (v) =>
     `Could not load preview: ${v?.message ?? ''}`,
   'artifact.showSource': 'Show source',
+  'artifact.detailTitle': 'Artifact',
+  'artifact.automationSnapshot': 'Automation Snapshot',
+  'artifact.field.type': 'Type',
+  'artifact.field.storage': 'Storage',
+  'artifact.field.status': 'Status',
+  'artifact.field.source': 'Source',
+  'artifact.field.size': 'Size',
+  'artifact.field.created': 'Created',
+  'artifact.field.updated': 'Updated',
+  'artifact.field.tool': 'Tool',
+  'artifact.field.toolCall': 'Tool call',
+  'artifact.descriptionSection': 'Description',
+  'artifact.detailsSection': 'Details',
+  'artifact.locationSection': 'Location',
+  'artifact.automationId': 'Automation ID',
+  'artifact.schedule': 'Schedule',
+  'artifact.timezone': 'Timezone',
+  'artifact.nextRun': 'Next run',
+  'artifact.loading': 'Loading artifact...',
+  'artifact.notFound': 'Artifact not found.',
+  'artifact.loadingImage': 'Loading image...',
+  'artifact.noFileChanges': 'No file changes to review.',
+  'artifact.noDiff': 'No diff available.',
+  'artifact.diffUnavailable': (v) => `Diff unavailable: ${v?.error ?? ''}`,
+  'artifact.directoryUnsupported': 'Directories cannot be opened as artifacts.',
+  'artifact.badge': 'artifact',
+  'artifact.closeTab': (v) => `Close ${v?.title ?? ''}`,
+  'artifact.closeTabTitle': 'Close',
+  'artifact.downloadFile': (v) => `Download ${v?.name ?? ''}`,
+  'artifact.previewTitle': (v) => `Preview ${v?.path ?? ''}`,
+  'artifact.value.kind.Audio': 'Audio',
+  'artifact.value.kind.HTML': 'HTML',
+  'artifact.value.kind.Markdown': 'Markdown',
+  'artifact.value.kind.PDF': 'PDF',
+  'artifact.value.kind.Image': 'Image',
+  'artifact.value.kind.Video': 'Video',
+  'artifact.value.kind.Word': 'Word',
+  'artifact.value.kind.Excel': 'Excel',
+  'artifact.value.kind.PowerPoint': 'PowerPoint',
+  'artifact.value.kind.CSV': 'CSV',
+  'artifact.value.kind.Notebook': 'Notebook',
+  'artifact.value.kind.Document': 'Document',
+  'artifact.value.kind.image': 'image',
+  'artifact.value.kind.video': 'video',
+  'artifact.value.kind.audio': 'audio',
+  'artifact.value.kind.file': 'file',
+  'artifact.value.kind.link': 'link',
+  'artifact.value.kind.other': 'other',
+  'artifact.value.kind.artifact': 'artifact',
+  'artifact.value.storage.workspace': 'workspace',
+  'artifact.value.storage.external_url': 'external_url',
+  'artifact.value.storage.managed': 'managed',
+  'artifact.value.storage.published': 'published',
+  'artifact.value.source.tool': 'tool',
+  'artifact.value.source.hook': 'hook',
+  'artifact.value.source.client': 'client',
+  'artifact.value.status.available': 'available',
+  'artifact.value.status.missing': 'missing',
+  'artifact.value.status.changed': 'changed',
+  'diff.fileDiff': 'File diff',
   'common.na': 'N/A',
   'common.server': 'Server',
   'common.agent': 'Agent',
   'common.auto': 'auto',
   'common.runtime': 'Runtime',
   'common.failedToLoad': 'Failed to load',
+  'common.rightPanel': 'Right panel',
+  'spinner.label': 'Loading',
   'auth.notSet': '(not set)',
   'auth.apiKeyPlaceholder': 'sk-...',
   'auth.modelsPlaceholder': 'model-id-1, model-id-2',
@@ -1194,6 +1270,8 @@ const EN: Messages = {
   'at.category.extensions.description': 'Reference active extensions',
   'at.category.files': 'Files',
   'at.category.files.description': 'Reference workspace files',
+  'at.category.sessions': 'Sessions',
+  'at.category.sessions.description': 'Reference past workspace sessions',
   'at.files.upload': 'Upload file',
   'at.files.upload.description': 'Upload a file into this folder',
   'composer.upload.pending': 'Waiting',
@@ -1209,6 +1287,8 @@ const EN: Messages = {
   'composer.upload.dismiss': 'Dismiss',
   'composer.upload.renamed': 'Saved as',
   'composer.upload.drop': 'Drop files',
+  'composer.removeTag': (v) => `Remove ${v?.name ?? ''}`,
+  'composer.removeImage': 'Remove image',
   'composer.dropChoice.title': (v) =>
     Number(v?.count) === 1
       ? 'Add dropped file'
@@ -1224,6 +1304,9 @@ const EN: Messages = {
   'composerMobile.advancedMode': 'Switch to advanced mode',
   'composerMobile.simpleMode': 'Switch to simple mode',
   'composerMobile.hideKeyboard': 'Hide keyboard',
+  'composerMobile.collapseComposer': 'Hide input',
+  'composerMobile.expandComposer': 'Show input',
+  'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
   'composerMobile.done': 'Done',
   'composerMobile.photos': 'Photos',
   'composerMobile.camera': 'Take photo',
@@ -1231,6 +1314,12 @@ const EN: Messages = {
   'composerMobile.commands': 'All commands',
   'composerMobile.searchCommands': 'Search commands',
   'composerMobile.history': 'Input history',
+  'composerMobile.acceptFollowup': 'Accept suggestion',
+  'composerMobile.dismissFollowup': 'Dismiss suggestion',
+  'composerMobile.caretUp': 'Move cursor up',
+  'composerMobile.caretDown': 'Move cursor down',
+  'composerMobile.caretRight': 'Move cursor right',
+  'composerMobile.insertSlash': 'Insert slash',
   'composerMobile.stop': 'Stop',
   'composerMobile.attachments': (v) =>
     `Attached files/images: ${v?.count ?? 0}`,
@@ -1278,6 +1367,8 @@ const EN: Messages = {
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',
   'at.menu': 'Reference menu',
+  'at.previousTab': 'Previous tab',
+  'at.nextTab': 'Next tab',
   'common.back': 'back',
   'common.all': 'All',
   'common.add': 'add',
@@ -1308,6 +1399,31 @@ const EN: Messages = {
     'This older session was cancelled, but the reason was not recorded. Confirm before continuing.',
   'session.recovery.confirmCancellation':
     'This turn may have been stopped intentionally. Do you want to continue it?',
+  'restartRecovery.title': (v) =>
+    `${v?.['count'] ?? 0} task${v?.['count'] === 1 ? '' : 's'} interrupted by a restart`,
+  'restartRecovery.review': 'Review',
+  'restartRecovery.hide': 'Hide',
+  'restartRecovery.continue': 'Continue',
+  'restartRecovery.continueAll': 'Continue all',
+  'restartRecovery.confirmToolTurn': 'Confirm and continue',
+  'restartRecovery.toolTurnHint':
+    'This task stopped during a tool call. Continuing closes the unfinished call as failed before the model resumes.',
+  'restartRecovery.inFlight': 'Process interrupted',
+  'restartRecovery.daemonShutdown': 'Daemon restarted',
+  'restartRecovery.interrupted': 'Interrupted',
+  'restartRecovery.cancellationNeedsConversation':
+    'Open the conversation to confirm this cancellation.',
+  'restartRecovery.notContinuable':
+    'This task is no longer waiting for recovery.',
+  'restartRecovery.failed': 'Could not continue',
+  'restartRecovery.batchStopped':
+    'No reply from the daemon. Earlier sessions may already be running; check their state before retrying.',
+  'restartRecovery.loadFailed': 'Could not read interrupted tasks',
+  'restartRecovery.retry': 'Retry',
+  'restartRecovery.truncated':
+    'More interrupted tasks may be available beyond the scan limit. Retry to scan again.',
+  'restartRecovery.scanFailedWorkspaces': (v) =>
+    `Could not scan: ${v?.workspaces ?? ''}`,
   'session.archived': 'This conversation is archived',
   'session.archivedDescription':
     'Unarchive it before opening the conversation.',
@@ -1380,7 +1496,9 @@ const EN: Messages = {
   'askUser.askDetailsHint':
     'Open a side task that explains this question before you answer',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 The main session is waiting for me to answer the questions above. I want to understand the details before answering. Read the relevant code and context first. Base every claim on what you verify, and mark anything unverified.
 
@@ -1389,6 +1507,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} questions`,
   'askUser.selectAnswer': 'Select an answer',
   'askUser.typePlaceholder': 'Type something...',
+  'chat.promptNotConfirmed': 'Prompt not confirmed',
+  'chat.promptNotAdmitted': 'Prompt not accepted',
+  'chat.failedToSend': 'Failed to send message',
+  'chat.followupSuggestions': 'You might also ask',
+  'chat.approvalNotAccepted': 'Approval was not accepted',
+  'chat.acknowledgeUnknown': 'I have checked the session',
+  'chat.stopNotConfirmed': 'Stop request not confirmed',
   'askUser.shortcuts.previous': '← previous',
   'askUser.shortcuts.optionsSingle': '↑↓ select · Enter submit',
   'askUser.shortcuts.optionsNext': '↑↓ select · Enter next',
@@ -1823,7 +1948,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.usage.dailyTokensTitle': 'tokens',
   'daemon.usage.dailyTokensSub': 'daily token totals',
   'daemon.usage.dailySessionsTitle': 'sessions',
-  'daemon.usage.dailySessionsSub': 'active session counts per day',
+  'daemon.usage.dailySessionsSub': 'active sessions per day',
   'delete.cannotCurrent':
     'Cannot delete the current session while it is running.',
   'delete.action': 'Delete',
@@ -1849,6 +1974,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'time.minutesAgo': (v) => `${v?.count ?? 0} min ago`,
   'time.hoursAgo': (v) => `${v?.count ?? 0}h ago`,
   'time.daysAgo': (v) => `${v?.count ?? 0}d ago`,
+  'dialog.close': 'Close',
+  'breadcrumb.label': 'breadcrumb',
+  'breadcrumb.more': 'More',
   'dialog.footer.close': 'Esc to close',
   'dialog.footer.confirmCancel': 'Enter to confirm · Esc to cancel',
   'release.cannotCurrent': 'Cannot release the current active session.',
@@ -2140,6 +2268,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.group.nameRequired': 'Enter a name for the new group.',
   'scheduledTasks.routing.loading': 'Loading models and groups…',
   'scheduledTasks.delivery.channel': 'Delivery Channel',
+  'scheduledTasks.delivery.addChannel': 'Add delivery channel',
+  'scheduledTasks.delivery.chooseChannel': 'Choose a Channel',
+  'scheduledTasks.delivery.removeChannel': (v) => `Remove ${v?.channel ?? ''}`,
+  'scheduledTasks.delivery.multiHint':
+    'Send the final response of a successful scheduled run to each selected destination.',
+  'scheduledTasks.delivery.limit': (v) =>
+    `You can select up to ${v?.count ?? 0} Channels.`,
   'scheduledTasks.delivery.configuredGroupHint':
     'Messages are sent to the group configured for this Channel.',
   'scheduledTasks.delivery.configuredEndpointHint':
@@ -2227,6 +2362,69 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPrWatches.stopFailed': 'Could not stop the watch',
   'autofixPrWatches.noOwner': (v) =>
     `No session of this Web Shell runs it. In a session of its workspace, /autofix-pr stop ${v?.pr ?? ''} cleans it up, or /autofix-pr resume ${v?.pr ?? ''} starts it again.`,
+  'autofixPrWatches.addWatch': 'Watch a PR',
+  'autofixPrWatches.resume': 'Resume watch',
+  'autofixPrWatches.resumeHint': (v) =>
+    `Runs /autofix-pr resume ${v?.pr ?? ''} to resume this watch`,
+  'autofixPrWatches.restart': 'Restart watch',
+  'autofixPrWatches.restartHint': (v) =>
+    `Runs /autofix-pr ${v?.pr ?? ''} in a new session to start watching again`,
+  'autofixPrWatches.cleanUp': 'Clean up',
+  'autofixPrWatches.cleanUpHint': (v) =>
+    `Runs /autofix-pr stop ${v?.pr ?? ''} in the owning session to clean up this watch`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to clean up this watch`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
+  'autofixPrWatches.resumeFailed': 'Could not resume the watch',
+  'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
+  'autofixPr.action.start': 'Autofix',
+  'autofixPr.action.startHint': (v) =>
+    `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
+  'autofixPr.action.resume': 'Resume',
+  'autofixPr.action.resumeHint': (v) =>
+    `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
+  'autofixPr.action.watching': 'Watching',
+  'autofixPr.action.fixing': 'Fixing',
+  'autofixPr.action.retrying': 'Retrying',
+  'autofixPr.action.needsHuman': (v) => `Needs you (${v?.count ?? 0})`,
+  'autofixPr.action.openWatchHint': (v) =>
+    `Open the /autofix-pr watch for PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.dialog.title': 'Watch a pull request',
+  'autofixPr.dialog.workspace': 'Workspace',
+  'autofixPr.dialog.prLabel': 'Pull request',
+  'autofixPr.dialog.prPlaceholder': 'PR URL or #number',
+  'autofixPr.dialog.prInvalid':
+    'Enter a GitHub pull request URL or a positive PR number.',
+  'autofixPr.dialog.openPrs': 'Open pull requests',
+  'autofixPr.dialog.loadingPrs': 'Loading open pull requests…',
+  'autofixPr.dialog.watchedBadge': 'Watching',
+  'autofixPr.dialog.mode': 'Mode',
+  'autofixPr.dialog.modeWatch': 'Continuous watch',
+  'autofixPr.dialog.modeOnce': 'One-shot (--once)',
+  'autofixPr.dialog.every': 'Check interval (minutes)',
+  'autofixPr.dialog.everyInvalid':
+    'Choose one of 1, 2, 5, 10, 15, 30, or 60 minutes.',
+  'autofixPr.dialog.reply': 'Post replies on the PR',
+  'autofixPr.dialog.instructions': 'Additional instructions (optional)',
+  'autofixPr.dialog.instructionsPlaceholder':
+    'e.g. Keep the public API unchanged',
+  'autofixPr.dialog.cancel': 'Cancel',
+  'autofixPr.dialog.submit': 'Start autofix',
+  'autofixPr.dialog.openWatch': 'Open watch',
+  'autofixPr.dialog.alreadyWatched':
+    'This pull request already has an active watch.',
+  'autofixPr.error.workspaceUnavailable':
+    'The selected workspace is unavailable or untrusted.',
+  'autofixPr.menu.start': (v) =>
+    `Autofix PR #${v?.number ?? ''} in this session`,
+  'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.openWatch': (v) =>
+    `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
+  'sidebar.prWatchesActive': (v) => `PR watches · ${v?.count ?? 0} active`,
+  'sidebar.prWatchesNeedsHuman': (v) =>
+    `PR watches · ${v?.count ?? 0} waiting for you`,
   'scheduledTasks.gate.notRunYet': 'gate not run yet',
   'scheduledTasks.gate.neverDelivered': 'never',
   'scheduledTasks.gate.lastFailed': 'last run failed',
@@ -2400,6 +2598,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'attachment.readFailed': 'Failed to read attachment.',
   'attachment.loadingFile': 'Loading file...',
   'attachment.loadingPreview': 'Loading preview...',
+  'pdf.previousPage': 'Previous page',
+  'pdf.nextPage': 'Next page',
+  'pdf.openFull': 'Open full PDF',
+  'pdf.page': (v) => `PDF page ${v?.page ?? 1}`,
+  'pdf.fileChanged': 'File changed while loading. Reopen the preview to retry.',
+  'pdf.workerFailed': 'Could not start the PDF preview.',
+  'pdf.externalFontMap':
+    'This PDF needs a font map. Open the full PDF to view it.',
   'sideTask.creating': 'Creating side task…',
   'sideTask.createFailed': 'Failed to create side task',
   'sideTask.commandsLoadingTimedOut':
@@ -2433,6 +2639,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.toggleMenu': 'Toggle menu',
   'sidebar.newChat': 'New chat',
   'sidebar.newTask': 'New session',
+  'sidebar.overloadPaused': 'System overloaded — new tasks paused',
+  'sidebar.overloadDetail': (v) =>
+    `Host load ratio ${v?.['ratio'] ?? '?'}, event-loop p99 ${v?.['lag'] ?? '?'} ms (${v?.['reason'] ?? 'unknown'}). New tasks resume when load subsides.`,
   'sidebar.newWorktreeTask': 'New worktree session',
   'sidebar.moveWorkspaceUp': 'Move up',
   'sidebar.moveWorkspaceDown': 'Move down',
@@ -2598,6 +2807,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.openWorkspaceTerminalFailed': 'Failed to open a terminal',
   'sidebar.openWorkspaceTerminalOpened': 'Opened a terminal at the workspace',
   'sidebar.manageWorkspace': 'Manage',
+  'sidebar.trustWorkspace': 'Trust workspace',
+  'sidebar.trustingWorkspace': 'Trusting…',
   'sidebar.reloadWorkspace': 'Reload runtime',
   'sidebar.reloadWorkspaceFailed': 'Failed to reload workspace runtime',
   'sidebar.workspaceCount': (v) => `${v?.count ?? 0} workspaces`,
@@ -2634,6 +2845,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} (disabled)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'}, ${v?.untrusted ?? 0} not loaded (folder not trusted). Enable security.folderTrust.enabled and trust the folder, or run qwen interactively to review.`,
+  'sidebar.overview.openFacet': (v) =>
+    `Manage ${v?.facet ?? ''} for ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
+  'workspaceHooks.title': 'Hooks',
+  'workspaceHooks.loading': 'Loading hooks…',
+  'workspaceHooks.empty': 'No hooks configured for this workspace.',
+  'workspaceHooks.enabled': 'Enabled',
+  'workspaceHooks.disabled': 'Disabled',
   'sidebar.forceRemoveWorkspace': 'Force remove',
   'sidebar.removeWorkspaceTitle': 'Remove workspace',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -2754,14 +2972,40 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionIssueStateNotPlanned': 'Not planned',
   'sidebar.userInputNeeded': 'User input needed',
   'sidebar.userInputNeededShort': 'Input',
+  'sidebar.continuationNeeded': 'Continue execution needed',
+  'sidebar.continuationNeededShort': 'Continue',
   'sidebar.completedUnread': 'Finished',
   'sidebar.pin': 'Pin',
   'sidebar.selectSessions': 'Select sessions',
   'sidebar.exitSelection': 'Exit selection',
   'sidebar.selectedSessions': (v) =>
     `${v?.count ?? 0} ${v?.count === 1 ? 'session' : 'sessions'} selected`,
+  'sidebar.selectAll': 'Select all',
+  'sidebar.deselectAll': 'Deselect all',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Select all visible sessions in ${v?.name ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Deselect all visible sessions in ${v?.name ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    v?.count === 1 ? 'Delete 1 session?' : `Delete ${v?.count ?? 0} sessions?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 selected session and its conversation history will be permanently deleted. This cannot be undone.'
+      : `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Includes the current conversation, which will be closed after deletion.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    v?.count === 1
+      ? '1 selected session is running or cannot be deleted and will be skipped.'
+      : `${v?.count ?? 0} selected sessions are running or cannot be deleted and will be skipped.`,
   'sidebar.unpin': 'Unpin',
   'sidebar.sessionGroup': 'Group',
+  'sidebar.moveToWorkspace': 'Move to workspace…',
+  'sidebar.moveToWorkspaceHint':
+    "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  'sidebar.moveToWorkspaceFailed': 'Could not move the session',
+  'sidebar.moveRunningDisabled':
+    'Wait for the session to finish before moving it',
   'sidebar.groupFilter': 'Session group',
   'sidebar.groupAll': 'All',
   'sidebar.groupPinned': 'Pinned',
@@ -2810,11 +3054,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This restored queue summary cannot recover its original attachments.',
   'queue.admissionUnknown':
     'Delivery is uncertain. Check the session before trying again.',
-  'queue.restoreUnknown': 'Restore local copy',
-  'queue.discardUnknown': 'Discard local copy',
-  'queue.continueEditing': 'Continue editing',
-  'queue.continueEditingConfirm':
-    'The prompt may already be running. Continue editing only if you accept the risk of sending it twice.',
   'queue.commandBlocked':
     "Slash commands can't be queued while a turn is running.",
   'queue.commandGoalBlocked':
@@ -2836,7 +3075,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
   'queue.sendNowTip':
-    "Send queued messages now, cutting the model's current response short unless it has started a tool call; running tools finish first",
+    'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',
   'queue.footer':
     'Press ↑ to edit the latest queued message · Esc to clear queue',
@@ -2883,6 +3122,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
+  'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
+  'background.rounds.monitor': (v) => `${v?.count ?? 0} monitor rounds`,
+  'background.rounds.agent': (v) => `${v?.count ?? 0} background agent rounds`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} background workflow rounds`,
+  'background.rounds.generic': (v) => `${v?.count ?? 0} background rounds`,
+  'background.rounds.expand': 'Expand background rounds',
+  'background.rounds.collapse': 'Collapse background rounds',
   'system.taskCompleted': 'Background task completed',
   'system.taskFailed': 'Background task failed',
   'system.taskCancelled': 'Background task cancelled',
@@ -2958,18 +3205,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'The model got stuck while using tools or reached a safety limit, so this turn was stopped. Your session is still open—try a more specific instruction to continue.',
   'error.loopDetected.explicitCap': (vars) =>
     `This turn reached the limit of ${vars?.limit} tool calls set by model.maxToolCallsPerTurn, so it was stopped. Your session is still open—raise the limit in your settings, or send a new instruction to continue.`,
-  'error.loopDetected.backstop': (vars) =>
-    `This turn reached the safety limit of ${vars?.limit} tool calls, so it was stopped. Your session is still open—send a new instruction to continue, or set model.maxToolCallsPerTurn to choose a different limit.`,
-  'error.loopDetected.stuckRepetition': (vars) =>
-    `After more than ${vars?.limit} tool calls, the model kept repeating the same call, so this turn was stopped. Your session is still open—try a different or more specific instruction.`,
-  'error.loopDetected.repeatedCall':
-    'The model kept repeating the same tool call during this turn, so it was stopped. Your session is still open—try a different or more specific instruction.',
   'error.loopDetected.providerDuplicateId':
     'The model service sent a tool call that had already run, so this turn was stopped instead of running it again. Your session is still open—send a new message to continue.',
-  'error.loopDetected.invalidToolParams':
-    'The model kept sending invalid arguments to the same tool, so this turn was stopped. Your session is still open—try a more specific instruction to continue.',
-  'error.loopDetected.repeatedToolFailure':
-    'The same tool kept failing for the same reason after a reminder, so this turn was stopped. Your session is still open—check the errors above, or try a different approach.',
   'shell.command': 'Shell Command',
   'shell.result.timedOut': 'Timed out',
   'shell.result.notices': 'Notices',
@@ -3035,6 +3272,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'language.invalid': `Invalid language. Available: ${WEB_SHELL_LANGUAGES.join(', ')}`,
   'language.options': 'Available options:',
   'language.set': 'Set UI language',
+  'language.outputBusy':
+    "The output language can't be changed while the session is busy. Try again when it's idle.",
+  'language.outputGoalBlocked':
+    "The output language can't be changed while a Goal owns this session or its state is still loading.",
   'language.refreshFailed':
     'UI language saved, but it could not be fully applied.',
   'language.usage': `Usage: /language ui [${WEB_SHELL_LANGUAGES.join('|')}] [--project|--global] | output <language>`,
@@ -3048,6 +3289,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'No workspace is available yet to show pull requests for.',
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
+  'prCommand.usage': 'Usage: /pr <number | url>',
+  'prCommand.noneBound': 'No PRs bound to this session.',
+  'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
+  'prCommand.invalidRef': 'Invalid PR reference. Usage: /pr <number | url>',
+  'prCommand.resolveFailed': (v) =>
+    `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
+  'prCommand.bound': (v) =>
+    `Bound PR #${v?.number ?? ''} to this session: ${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} is already bound to this session: ${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `Failed to bind PR #${v?.number ?? ''}.`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.readFailed': 'Could not read the PR bindings for this session.',
+  'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',
   'local.bug': 'Submit a bug report',
   'local.compress': 'Compress the context into a summary',
@@ -3082,7 +3340,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'skilldesc.goalDraft':
     'Turn a fuzzy intention into a verifiable /goal objective',
   'skilldesc.loop': 'Run a prompt on a schedule or self-paced wakeups',
-  'skilldesc.newApp': 'Workflow for building a new app from scratch',
   'skilldesc.qcHelper': 'Answer questions about using Qwen Code',
   'skilldesc.review': 'Review changed code for bugs, security, and quality',
   'skilldesc.simplify': 'Clean up recent changes for reuse and simplicity',
@@ -4181,7 +4438,19 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.disconnected': 'Disconnected',
   'stream.cancel': 'esc to cancel',
   'stream.cancelArmed': 'Press Esc again to stop',
+  'stream.duration': (v) => {
+    const hours = Number(v?.hours ?? 0);
+    const minutes = Number(v?.minutes ?? 0);
+    const seconds = Number(v?.seconds ?? 0);
+    const parts: string[] = [];
+    if (hours > 0) parts.push(`${hours}h`);
+    if (minutes > 0) parts.push(`${minutes}m`);
+    if (seconds > 0) parts.push(`${seconds}s`);
+    return parts.length > 0 ? parts.join(' ') : '0s';
+  },
   'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokensEstimate':
+    'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
   'waitingGame.title': 'Juust Relax',
   'waitingGame.activityTitle': 'Q&A activity',
   'waitingGame.usageTitle': 'Token usage',
@@ -4322,6 +4591,30 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'chatHeader.toggleEnvironment': 'Toggle environment information',
   'chatHeader.toggleRightPanel': 'Toggle right panel',
   'chatHeader.openArtifacts': (v) => `Artifacts (${v?.count ?? 0})`,
+  'chatHeader.openScheduledTasks': (v) => `Scheduled tasks (${v?.count ?? 0})`,
+  'chatHeader.scheduledTasksPaused': (v) =>
+    `Scheduled tasks (${v?.count ?? 0}, paused)`,
+  'environment.scheduledTasks': 'Scheduled tasks',
+  'environment.scheduledTasks.scopeDurable': 'Persistent',
+  'environment.scheduledTasks.scopeSession': 'Session',
+  'environment.scheduledTasks.scopeWakeup': 'Loop',
+  'environment.scheduledTasks.statusActive': 'Active',
+  'environment.scheduledTasks.statusPaused': 'Paused',
+  'environment.scheduledTasks.nextRun': (v) => `Next in ${v?.when ?? ''}`,
+  'environment.scheduledTasks.stop': 'Stop',
+  'environment.scheduledTasks.viewAll': 'Manage all',
+  'scheduledTasks.durableHistoricalSnapshot':
+    'This is a durable scheduled task. Showing its creation snapshot because its live status is unavailable.',
+  'scheduledTasks.sessionScopedActive':
+    'Active in this session. Stopping cancels future runs immediately.',
+  'scheduledTasks.sessionScopedPaused':
+    'Paused in this session. Stopping removes the remaining schedule.',
+  'scheduledTasks.sessionScopedCancelled':
+    'This session-scoped scheduled task is no longer active.',
+  'scheduledTasks.stopSessionTask': 'Stop task',
+  'scheduledTasks.error.cancelFailed': 'Failed to stop the scheduled task',
+  'tasks.pill.scheduled': (v) =>
+    `${v?.count ?? 0} ${(v?.count ?? 0) === 1 ? 'scheduled task' : 'scheduled tasks'}`,
   'environment.title': 'Environment',
   'environment.changes': 'Changes',
   'environment.changeCount': (v) => `${v?.count ?? 0} changed`,
@@ -4371,8 +4664,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Failed to restore panel: ${v?.error ?? 'Unknown error'}`,
   'userMessage.showMore': 'Show more',
   'userMessage.showLess': 'Collapse',
-  'userMessage.sendFailed': 'Failed to send',
-  'userMessage.retrySend': 'Retry sending message',
+  'userMessage.automatic.title': 'Automatic trigger',
+  'userMessage.retrySend': 'Resend',
+  'userMessage.retryUncertain': 'May not have sent — click to resend',
+  'userMessage.deliveryUncertain':
+    'Message may not have sent. Click ! to resend.',
   'userMessage.edit': 'Edit message',
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
@@ -4650,6 +4946,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sessionsOverview.popupBlocked':
     'Pop-up blocked. Allow pop-ups for this site to open sessions in new tabs.',
   'sessionsOverview.refresh': 'Refresh',
+  'sessionsOverview.restoreWorktree': 'Restore snapshot',
+  'sessionsOverview.restoreWorktreeUnavailable':
+    'Snapshot is unavailable for this workspace',
+  'sessionsOverview.restoringWorktree': 'Restoring…',
+  'sessionsOverview.restoreWorktreeFailed': 'Snapshot restore failed',
   'sessionsOverview.selectAll': 'Select all',
   'sessionsOverview.titleColumn': 'Title',
   'sessionsOverview.actions': 'Actions',
@@ -5362,8 +5663,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.openSettings': 'Open Settings',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
+  'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
   'welcome.prompt': 'What would you like to do?',
+  'welcome.taskSuggestions': 'Task suggestions',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
@@ -5376,11 +5679,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LIFECYCLE_MESSAGES_EN,
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
   ...MANAGED_EXTENSION_MESSAGES_EN,
   ...TRAJECTORY_EXECUTION_MESSAGES_EN,
   ...TRAJECTORY_FILTER_MESSAGES_EN,
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
+  ...ARCHIVED_SESSIONS_MESSAGES_EN,
+  ...PR_ATTENTION_MESSAGES_EN,
 };
 
 /**
@@ -5390,6 +5696,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
  */
 export const LOCAL_FILES_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
   key.startsWith('localFiles.'),
+);
+
+export const RESTART_RECOVERY_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
+  key.startsWith('restartRecovery.'),
+);
+
+export const CHAT_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
+  key.startsWith('chat.'),
 );
 
 const catalogs = new Map(eagerCatalogs);
@@ -5432,13 +5746,16 @@ const LANGUAGE_LABELS: Record<WebShellLanguage, string> = {
   'zh-CN': '中文 [zh-CN]',
   'zh-TW': '繁體中文 [zh-TW]',
   ru: 'Русский [ru]',
+  ar: 'العربية [ar]',
 };
 
 const Context = createContext<{
   language: WebShellLanguage;
+  isRtl: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }>({
   language: 'en',
+  isRtl: false,
   t: (key) => key,
 });
 
@@ -5467,6 +5784,15 @@ function isSimplifiedChineseTag(normalized: string): boolean {
   );
 }
 
+function isArabicTag(normalized: string): boolean {
+  return (
+    isRtlLanguage(normalized) ||
+    normalized === 'arabic' ||
+    normalized === 'العربية' ||
+    normalized === 'عربي'
+  );
+}
+
 export function normalizeLanguage(
   value: string | undefined | null,
 ): WebShellLanguage {
@@ -5480,6 +5806,9 @@ export function normalizeLanguage(
   // must not fall through to en.
   if (normalized.startsWith('ru') || normalized === 'русский') {
     return 'ru';
+  }
+  if (isArabicTag(normalized)) {
+    return 'ar';
   }
   return 'en';
 }
@@ -5513,6 +5842,9 @@ export function languageSettingToWebShellLanguage(
   // (ru-UA, …) map to ru instead of an unknown setting.
   if (normalized.startsWith('ru') || normalized === 'русский') {
     return 'ru';
+  }
+  if (isArabicTag(normalized)) {
+    return 'ar';
   }
   if (
     normalized === 'en' ||
@@ -5560,10 +5892,20 @@ export function I18nProvider({
   language,
   children,
 }: PropsWithChildren<{ language: WebShellLanguage }>) {
+  const dir = languageDirection(language);
   const t = useTranslator(language);
-  const value = useMemo(() => ({ language, t }), [language, t]);
+  const value = useMemo(
+    () => ({ language, isRtl: dir === 'rtl', t }),
+    [dir, language, t],
+  );
 
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  return (
+    <Context.Provider value={value}>
+      <Direction.DirectionProvider dir={dir}>
+        {children}
+      </Direction.DirectionProvider>
+    </Context.Provider>
+  );
 }
 
 export function useI18n() {

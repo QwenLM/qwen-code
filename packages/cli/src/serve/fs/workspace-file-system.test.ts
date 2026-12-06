@@ -1161,6 +1161,338 @@ describe('WorkspaceFileSystem - glob', () => {
     const names = hits.map((p) => path.basename(p)).sort();
     expect(names).not.toContain('README.md');
   });
+
+  it('prunes gitignored subtrees at walk time without descending into ignored directories', async () => {
+    const ignore = new Ignore().add([
+      '.qwen/worktrees/',
+      'dist/',
+      'coverage/',
+      'my.assets',
+    ]);
+    await teardown(h);
+    h = await makeHarness({ ignore });
+    const wtDir = path.join(h.workspace, '.qwen', 'worktrees', 'wt1', 'src');
+    const distDir = path.join(h.workspace, 'dist', 'nested');
+    const dottedDir = path.join(h.workspace, 'my.assets', 'nested');
+    const outsideTarget = path.join(h.scratch, 'outside-under-ignored.ts');
+    await fsp.mkdir(wtDir, { recursive: true });
+    await fsp.mkdir(distDir, { recursive: true });
+    await fsp.mkdir(dottedDir, { recursive: true });
+    await fsp.writeFile(path.join(wtDir, 'deep.ts'), '');
+    await fsp.writeFile(path.join(distDir, 'bundle.ts'), '');
+    await fsp.writeFile(path.join(dottedDir, 'asset.ts'), '');
+    await fsp.writeFile(outsideTarget, '');
+    // Symlinks inside ignored directories (both trailing-slash `dist/` via
+    // dirFilter and dotted bare `my.assets` via fileFilter(withSlash)) are
+    // never skipped by `ignored(p)`: only `childrenIgnored(p)` prevents glob
+    // from descending and reaching `realpath` / symlink_escape audit on them.
+    await fsp.symlink(outsideTarget, path.join(distDir, 'escape.ts'), 'file');
+    await fsp.symlink(
+      outsideTarget,
+      path.join(dottedDir, 'escape-dot.ts'),
+      'file',
+    );
+    await fsp.writeFile(path.join(h.workspace, 'keep.ts'), '');
+
+    const realpathSpy = vi.spyOn(fsp, 'realpath');
+    let calledPaths: string[] = [];
+    try {
+      const hits = await h.fs.glob('**/*.ts');
+      calledPaths = realpathSpy.mock.calls.map((args) => String(args[0]));
+      expect(hits.map((p) => path.relative(h.workspace, p))).toEqual([
+        'keep.ts',
+      ]);
+    } finally {
+      realpathSpy.mockRestore();
+    }
+    expect(calledPaths.some((p) => p.includes('.qwen'))).toBe(false);
+    expect(calledPaths.some((p) => p.includes(`${path.sep}dist`))).toBe(false);
+    expect(calledPaths.some((p) => p.includes('my.assets'))).toBe(false);
+    expect(
+      h.events.find(
+        (e) =>
+          e.type === FS_DENIED_EVENT_TYPE &&
+          (e.data as { errorKind?: string }).errorKind === 'symlink_escape',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('prunes ignored files inside walked directories at entry level without calling realpath', async () => {
+    const ignore = new Ignore().add(['*.log']);
+    await teardown(h);
+    h = await makeHarness({ ignore });
+    const srcDir = path.join(h.workspace, 'src');
+    await fsp.mkdir(srcDir, { recursive: true });
+    await fsp.writeFile(path.join(srcDir, 'a.ts'), '');
+    await fsp.writeFile(path.join(srcDir, 'debug.log'), '');
+
+    const realpathSpy = vi.spyOn(fsp, 'realpath');
+    let calledPaths: string[] = [];
+    try {
+      const hits = await h.fs.glob('**/*');
+      calledPaths = realpathSpy.mock.calls.map((args) => String(args[0]));
+      const rels = hits.map((p) => path.relative(h.workspace, p));
+      expect(rels).toContain(path.join('src', 'a.ts'));
+      expect(rels).not.toContain(path.join('src', 'debug.log'));
+    } finally {
+      realpathSpy.mockRestore();
+    }
+    expect(calledPaths.some((p) => p.endsWith('debug.log'))).toBe(false);
+  });
+
+  it('does not descend into an unreadable 0o000 subdirectory inside an ignored subtree', async () => {
+    if (!arePermissionBitsEnforced()) return;
+    const ignore = new Ignore().add(['dist/']);
+    await teardown(h);
+    h = await makeHarness({ ignore });
+    const lockedDir = path.join(h.workspace, 'dist', 'locked');
+    await fsp.mkdir(lockedDir, { recursive: true });
+    await fsp.writeFile(path.join(lockedDir, 'hidden.ts'), '');
+    await fsp.writeFile(path.join(h.workspace, 'keep.ts'), '');
+    await fsp.chmod(lockedDir, 0o000);
+
+    const realpathSpy = vi.spyOn(fsp, 'realpath');
+    let calledPaths: string[] = [];
+    try {
+      const hits = await h.fs.glob('**/*.ts');
+      calledPaths = realpathSpy.mock.calls.map((args) => String(args[0]));
+      expect(hits.map((p) => path.relative(h.workspace, p))).toEqual([
+        'keep.ts',
+      ]);
+    } finally {
+      await fsp.chmod(lockedDir, 0o700);
+      realpathSpy.mockRestore();
+    }
+    expect(calledPaths.some((p) => p.includes(`${path.sep}dist`))).toBe(false);
+    expect(
+      h.events.find(
+        (e) =>
+          e.type === FS_DENIED_EVENT_TYPE &&
+          (e.data as { errorKind?: string }).errorKind === 'permission_denied',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('does not falsely prune directories re-included by negated gitignore rules', async () => {
+    for (const [rules, dirParts, fileName] of [
+      [['*', '!src/', '!src/keep.ts'], ['src'], 'keep.ts'],
+      [['*', '!*/', '!*.ts'], ['src', 'sub'], 'keep.ts'],
+      [['dist/*', '!dist/keep.ts'], ['dist'], 'keep.ts'],
+    ] as const) {
+      await teardown(h);
+      h = await makeHarness({ ignore: new Ignore().add([...rules]) });
+      const targetDir = path.join(h.workspace, ...dirParts);
+      await fsp.mkdir(targetDir, { recursive: true });
+      await fsp.writeFile(path.join(targetDir, fileName), 'export {};\n');
+      await fsp.writeFile(path.join(targetDir, 'drop.log'), 'ignored\n');
+
+      const tsHits = await h.fs.glob('**/*.ts');
+      expect(tsHits.map((p) => path.relative(h.workspace, p))).toEqual([
+        path.join(...dirParts, fileName),
+      ]);
+      const allHits = await h.fs.glob('**/*');
+      expect(allHits.map((p) => path.relative(h.workspace, p))).toContain(
+        path.join(...dirParts, fileName),
+      );
+      expect(allHits.some((p) => path.basename(p) === 'drop.log')).toBe(false);
+    }
+  });
+
+  it('never walk-prunes symlinks whose literal name matches a file or bare ignore rule', async () => {
+    // Use bare + file-kind rules so they enter `fileIgnorer` (trailing-slash
+    // dir rules alone never match a file-classified symlink in `shouldIgnore`).
+    const ignore = new Ignore().add(['ignored-link', 'outside-link', '*.log']);
+    await teardown(h);
+    h = await makeHarness({ ignore, includeRawPaths: true });
+    const realSrc = path.join(h.workspace, 'real-src');
+    const outsideDir = path.join(h.scratch, 'outside-dir');
+    const outsideFile = path.join(h.scratch, 'secret.ts');
+    await fsp.mkdir(realSrc, { recursive: true });
+    await fsp.mkdir(outsideDir, { recursive: true });
+    await fsp.writeFile(path.join(realSrc, 'ok.ts'), '');
+    await fsp.writeFile(outsideFile, '');
+    await fsp.symlink(realSrc, path.join(h.workspace, 'ignored-link'), 'dir');
+    await fsp.symlink(
+      outsideDir,
+      path.join(h.workspace, 'outside-link'),
+      'dir',
+    );
+    await fsp.symlink(
+      path.join(realSrc, 'ok.ts'),
+      path.join(h.workspace, 'alias.log'),
+      'file',
+    );
+    await fsp.symlink(outsideFile, path.join(h.workspace, 'leak.log'), 'file');
+
+    const hits = await h.fs.glob('*');
+    const rels = hits.map((p) => path.relative(h.workspace, p));
+    expect(rels).toContain('real-src');
+    expect(rels).toContain(path.join('real-src', 'ok.ts'));
+    expect(rels).not.toContain('outside-link');
+    expect(rels).not.toContain('leak.log');
+
+    const escapeAudit = h.events.find(
+      (e) =>
+        e.type === FS_DENIED_EVENT_TYPE &&
+        (e.data as { errorKind?: string }).errorKind === 'symlink_escape',
+    );
+    expect(escapeAudit).toBeDefined();
+  });
+
+  it('excludes built-in node_modules and .git even for fixed-prefix patterns and macOS case variants', async () => {
+    const nmDemo = path.join(h.workspace, 'node_modules', 'demo');
+    const gitHooks = path.join(h.workspace, '.git', 'hooks');
+    await fsp.mkdir(nmDemo, { recursive: true });
+    await fsp.mkdir(gitHooks, { recursive: true });
+    await fsp.writeFile(path.join(nmDemo, 'index.js'), '');
+    await fsp.writeFile(path.join(gitHooks, 'pre-commit'), '');
+
+    expect(await h.fs.glob('node_modules/demo/*.js')).toEqual([]);
+    expect(
+      await h.fs.glob('node_modules/demo/*.js', { includeIgnored: true }),
+    ).toEqual([]);
+    expect(await h.fs.glob('.git/hooks/*')).toEqual([]);
+    expect(await h.fs.glob('.git/hooks/*', { includeIgnored: true })).toEqual(
+      [],
+    );
+
+    // Case-insensitive built-in exclusion on darwin/win32 (`NODE_MODULES/demo.js`)
+    const upperNm = path.join(h.workspace, 'NODE_MODULES');
+    await fsp.mkdir(upperNm, { recursive: true });
+    await fsp.writeFile(path.join(upperNm, 'demo.js'), '');
+    const platformSpy = vi
+      .spyOn(process, 'platform', 'get')
+      .mockReturnValue('darwin');
+    try {
+      expect(await h.fs.glob('**/*.js')).toEqual([]);
+      expect(await h.fs.glob('**/*.js', { includeIgnored: true })).toEqual([]);
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('does not prune files under a symlinked directory prefix when only the alias path is ignored', async () => {
+    const ignore = new Ignore().add(['/alias/*.ts', '/alias/sub/*.ts']);
+    await teardown(h);
+    h = await makeHarness({ ignore });
+    const srcSub = path.join(h.workspace, 'src', 'sub');
+    await fsp.mkdir(srcSub, { recursive: true });
+    await fsp.writeFile(path.join(h.workspace, 'src', 'index.ts'), '');
+    await fsp.writeFile(path.join(srcSub, 'nested.ts'), '');
+    await fsp.symlink(
+      path.join(h.workspace, 'src'),
+      path.join(h.workspace, 'alias'),
+      'dir',
+    );
+
+    const directHits = await h.fs.glob('alias/*.ts');
+    expect(directHits.map((p) => path.relative(h.workspace, p))).toEqual([
+      path.join('src', 'index.ts'),
+    ]);
+
+    const nestedHits = await h.fs.glob('alias/sub/*.ts');
+    expect(nestedHits.map((p) => path.relative(h.workspace, p))).toEqual([
+      path.join('src', 'sub', 'nested.ts'),
+    ]);
+  });
+
+  it('documents that symlinks inside a pruned ignored subtree are skipped unless includeIgnored is true', async () => {
+    const ignore = new Ignore().add(['dist/']);
+    await teardown(h);
+    h = await makeHarness({ ignore });
+    await fsp.mkdir(path.join(h.workspace, 'dist'), { recursive: true });
+    const target = path.join(h.workspace, 'visible.data');
+    await fsp.writeFile(target, 'payload');
+    await fsp.symlink(
+      target,
+      path.join(h.workspace, 'dist', 'alias.ts'),
+      'file',
+    );
+
+    // Pruned ignored subtree is never walked by default
+    expect(await h.fs.glob('**/*.ts')).toEqual([]);
+    // With includeIgnored: true, walk pruning is disabled and the target resolves
+    const withIgnored = await h.fs.glob('**/*.ts', { includeIgnored: true });
+    expect(withIgnored.map((p) => path.relative(h.workspace, p))).toEqual([
+      'visible.data',
+    ]);
+  });
+
+  it('disables workspace-ignore walk pruning when includeIgnored is true', async () => {
+    const ignore = new Ignore().add(['dist/', '*.log']);
+    await teardown(h);
+    h = await makeHarness({ ignore });
+    await fsp.mkdir(path.join(h.workspace, 'dist'), { recursive: true });
+    await fsp.writeFile(path.join(h.workspace, 'dist', 'bundle.ts'), '');
+    await fsp.writeFile(path.join(h.workspace, 'debug.log'), '');
+    await fsp.writeFile(path.join(h.workspace, 'src.ts'), '');
+
+    const hits = await h.fs.glob('**/*', { includeIgnored: true });
+    const rels = hits.map((p) => path.relative(h.workspace, p));
+    expect(rels).toContain(path.join('dist', 'bundle.ts'));
+    expect(rels).toContain('debug.log');
+    expect(rels).toContain('src.ts');
+  });
+
+  it('applies workspace-root-anchored ignore rules when globbing inside a subdirectory cwd', async () => {
+    const ignore = new Ignore().add(['/packages/a/generated/']);
+    await teardown(h);
+    h = await makeHarness({ ignore });
+    const pkgA = path.join(h.workspace, 'packages', 'a');
+    await fsp.mkdir(path.join(pkgA, 'generated'), { recursive: true });
+    await fsp.mkdir(path.join(pkgA, 'src'), { recursive: true });
+    await fsp.writeFile(path.join(pkgA, 'generated', 'gen.ts'), '');
+    await fsp.writeFile(path.join(pkgA, 'src', 'real.ts'), '');
+
+    const cwd = await h.fs.resolve(pkgA, 'glob');
+    const realpathSpy = vi.spyOn(fsp, 'realpath');
+    let calledPaths: string[] = [];
+    try {
+      const hits = await h.fs.glob('**/*.ts', { cwd });
+      calledPaths = realpathSpy.mock.calls.map((args) => String(args[0]));
+      expect(hits.map((p) => path.relative(h.workspace, p))).toEqual([
+        path.join('packages', 'a', 'src', 'real.ts'),
+      ]);
+    } finally {
+      realpathSpy.mockRestore();
+    }
+    expect(calledPaths.some((p) => p.includes('generated'))).toBe(false);
+  });
+
+  it('batches resolution across >32 hits while preserving exact ordered prefix and maxResults without speculative over-auditing', async () => {
+    for (let i = 0; i < 50; i++) {
+      await fsp.writeFile(
+        path.join(h.workspace, `file-${String(i).padStart(2, '0')}.ts`),
+        `export const n = ${i};\n`,
+      );
+    }
+    const allHits = await h.fs.glob('file-*.ts');
+    const hits = await h.fs.glob('file-*.ts', { maxResults: 40 });
+    expect(hits).toHaveLength(40);
+    expect(new Set(hits).size).toBe(40);
+    expect(hits).toEqual(allHits.slice(0, 40));
+
+    // With maxResults: 1, verifying batchSize <= max - out.length never calls
+    // realpath more than once for candidates when the first hit succeeds.
+    const singleDir = path.join(h.workspace, 'single-cap');
+    await fsp.mkdir(singleDir, { recursive: true });
+    await fsp.writeFile(path.join(singleDir, 'first.ts'), 'ok');
+    await fsp.writeFile(path.join(singleDir, 'second.ts'), 'ok');
+    const singleCwd = await h.fs.resolve(singleDir, 'glob');
+    const realpathSpy = vi.spyOn(fsp, 'realpath');
+    let resolvedCount = 0;
+    try {
+      const one = await h.fs.glob('*.ts', { cwd: singleCwd, maxResults: 1 });
+      expect(one).toHaveLength(1);
+      resolvedCount = realpathSpy.mock.calls.filter((args) =>
+        String(args[0]).startsWith(singleDir),
+      ).length;
+    } finally {
+      realpathSpy.mockRestore();
+    }
+    // 1 for cwd realpath (not workspace root) + 1 for the single hit = 2 max
+    expect(resolvedCount).toBeLessThanOrEqual(2);
+  });
 });
 
 describe('WorkspaceFileSystem - write/edit', () => {

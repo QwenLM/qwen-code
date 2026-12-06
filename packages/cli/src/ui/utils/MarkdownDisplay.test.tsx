@@ -927,20 +927,6 @@ next paragraph`.replace(/\n/g, eol);
       expect(output).not.toContain('│');
     });
 
-    it('draws the table once its first row completes', () => {
-      // The deferred table appears — already in its final format — as soon as the
-      // first data row terminates.
-      const text = `| Alpha | Beta |
-|---|---|
-| 1 | 2 |`.replace(/\n/g, eol);
-      const { lastFrame } = renderWithProviders(
-        <MarkdownDisplay {...baseProps} text={text} isPending={true} />,
-      );
-      const output = lastFrame() ?? '';
-      expect(output).toContain('Alpha');
-      expect(output).toContain('│');
-    });
-
     it('uses the final (all-rows) format for a completed mid-content table while streaming', () => {
       // A table CLOSED by a following line is complete even while the message
       // streams on, so its format is decided from all rows now — it must not

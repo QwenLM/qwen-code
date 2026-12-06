@@ -189,11 +189,11 @@ best-effort.
 ### Mod Rows (`session_mod_rows` capability tag)
 
 `POST /session/:id/mod-row` asks a live session's Mods for one row the Web Shell
-draws, with body `{ component, props }` (today `AssistantMessage` with
-`{ text, isFirstOfReply }`). It answers `{ status: 'unhooked' }`,
-`{ status: 'unanswered' }` or `{ status: 'answered', props? }`; the session
-answers the same props from its row cache. See the protocol reference for the
-full contract.
+draws, with body `{ component, props }` (`AssistantMessage` with
+`{ text, isFirstOfReply }`, or `Thinking` with `{ text }`). It answers
+`{ status: 'unhooked' }`, `{ status: 'unanswered' }` or
+`{ status: 'answered', props? }`; the session answers the same props from its
+row cache. See the protocol reference for the full contract.
 
 ### Session BTW / Side Question (`session_btw` capability tag)
 
@@ -308,7 +308,19 @@ When `session_archive_idle_guard` is advertised, archive also accepts
 immediately before entering the close transition. Active, unknown, or
 unsupported work remains active and is returned in the batch `errors` array;
 a persisted session whose live child has already been reaped can still be
-archived.
+archived. When `session_delete_idle_guard` is advertised, delete accepts the
+same `requireIdle: true` guard and leaves active, unknown, or unsupported
+sessions untouched in `errors`. Two whole-request refusals can fail a batch
+before per-session deletion begins: an active Live Voice session fails with
+`409 live_session_active` on all three routes (exclude before batching), and a
+batch whose ids are already in an archive transition at admission fails without
+deleting any session — returning `409 session_archiving` with `Retry-After: 5`
+on `POST /sessions/delete` and `POST /workspaces/:workspace/sessions/delete`,
+and a JSON-RPC error carrying `data.errorKind: "session_archiving"` (no
+`httpStatus` or `Retry-After`) on `_qwen/sessions/delete`. If an archive
+transition starts after that admission pre-check, that id is reported in the
+`200` response's `errors` array while earlier ids in the batch may already be
+deleted, so callers should retry only the failed ids in `errors`.
 
 ### Context Usage (`session_context_usage` capability tag)
 

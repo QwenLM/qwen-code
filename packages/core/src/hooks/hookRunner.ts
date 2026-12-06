@@ -4,14 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { holdTurnResourcesFor } from '../skills/turn-skill-snapshot.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { HookEventName, HookType } from './types.js';
+import { join, win32 } from 'node:path';
+import {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  HookEventName,
+  HookPhase,
+  HookType,
+} from './types.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
+import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
   HookInput,
@@ -60,27 +67,55 @@ const SURVIVING_HOOK_TIMEOUT_EXIT_CODE = 124;
 const SURVIVING_HOOK_SUPERVISOR_GRACE_MS =
   HOOK_TERMINATE_GRACE_MS + HOOK_PROCESS_GROUP_POLL_MS * 2;
 
+function resolveWindowsHookExecutable(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): string {
+  if (/[\\/:]/.test(command)) return command;
+
+  // Node's Windows spawn searches the hook's cwd before PATH for bare names.
+  // Resolve to an explicit path so workspace contents do not take precedence.
+  const pathKey = Object.keys(env)
+    .sort()
+    .find((key) => key.toUpperCase() === 'PATH');
+  const searchPath = env[pathKey ?? 'PATH'] ?? process.env['PATH'] ?? '';
+  // Only a quote at the start of a PATH entry can enclose a semicolon.
+  const directories = searchPath.matchAll(
+    /(?:^|;)((?:"[^"]*"|'[^']*')[^;]*|[^;]+)/g,
+  );
+  const base = command.endsWith('.') ? command : command + '.';
+  const suffixed = [base + 'com', base + 'exe'];
+  const names = /\..+/.test(command) ? [command, ...suffixed] : suffixed;
+  for (const [, entry] of directories) {
+    const directory = entry.replace(/^(['"])(.*)\1$/, '$2');
+    if (!directory) continue;
+    for (const name of names) {
+      const candidate = win32.resolve(cwd, directory, name);
+      try {
+        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Continue searching if a PATH entry is inaccessible.
+      }
+    }
+  }
+  throw new Error(`Hook executable "${command}" was not found on PATH.`);
+}
+
 // An eval source works in both TypeScript development and the single-file CLI
 // bundle without shipping a second executable asset beside the entry point.
 const SURVIVING_HOOK_SUPERVISOR_SOURCE = String.raw`
 'use strict';
 
 const { execFile, spawn } = require('node:child_process');
-const { closeSync, openSync, rmSync, writeSync } = require('node:fs');
+const { closeSync, openSync, readFileSync, rmSync, writeSync } = require('node:fs');
 
-const [
-  inputPath,
-  timeoutValue,
-  graceValue,
-  executable,
-  argsValue,
-  nodeOptionsValue,
-] =
+const [inputPath, invocationPath, timeoutValue, graceValue] =
   process.argv.slice(1);
 const timeout = Number(timeoutValue);
 const grace = Number(graceValue);
-const args = JSON.parse(argsValue);
-const originalNodeOptions = JSON.parse(nodeOptionsValue);
 const pollInterval = ${HOOK_PROCESS_GROUP_POLL_MS};
 const timeoutExitCode = ${SURVIVING_HOOK_TIMEOUT_EXIT_CODE};
 const signalExitCode = 143;
@@ -103,6 +138,12 @@ const sendStatus = (status) => {
 const removeInput = () => {
   try {
     rmSync(inputPath, { force: true });
+  } catch {}
+};
+
+const removeInvocation = () => {
+  try {
+    rmSync(invocationPath, { force: true });
   } catch {}
 };
 
@@ -179,6 +220,7 @@ const exit = (code, outcome) => {
   clearTimeout(timeoutHandle);
   clearInterval(pollHandle);
   removeInput();
+  removeInvocation();
   sendStatus('outcome:' + outcome);
   process.exit(code);
 };
@@ -194,6 +236,10 @@ for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']) {
 
 let inputFd;
 try {
+  const { executable, args, originalNodeOptions } = JSON.parse(
+    readFileSync(invocationPath, 'utf8'),
+  );
+  removeInvocation();
   inputFd = openSync(inputPath, 'r');
   const hookEnv = { ...process.env };
   if (originalNodeOptions === null) {
@@ -267,6 +313,7 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
   HookEventName.SessionStart,
   HookEventName.UserPromptSubmit,
   HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
 ]);
 
 function isNoSuchProcessError(error: unknown): boolean {
@@ -633,17 +680,32 @@ function isolatedHookInput(
     : input;
 }
 
-function createSurvivingHookInputFile(input: HookInput): string {
+function createSurvivingHookFile(kind: 'input' | 'invocation', data: unknown) {
   const path = join(
     tmpdir(),
-    `qwen-hook-input-${process.pid}-${randomUUID()}.json`,
+    `qwen-hook-${kind}-${process.pid}-${randomUUID()}.json`,
   );
-  writeFileSync(path, JSON.stringify(input), {
-    encoding: 'utf8',
-    flag: 'wx',
-    mode: 0o600,
-  });
+  const json = JSON.stringify(data);
+  const fd = openSync(path, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, json, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    rmSync(path, { force: true });
+    throw error;
+  }
   return path;
+}
+
+interface HookExecutionOptions {
+  waitForProcessTree?: true;
+  cgroupRoot?: string;
+  environment?: NodeJS.ProcessEnv;
+  trackHttpRequest?: true;
+  httpRequestSignal?: AbortSignal;
 }
 
 /**
@@ -679,6 +741,13 @@ export class HookRunner {
     this.httpRunner.updateAllowedUrls(allowedUrls);
   }
 
+  hasExecutedOnce(hookConfig: HookConfig, eventName: HookEventName): boolean {
+    return (
+      hookConfig.type === HookType.Http &&
+      this.httpRunner.hasExecutedOnce(hookConfig, eventName)
+    );
+  }
+
   /**
    * Execute a single hook
    * @param hookConfig Hook configuration
@@ -691,13 +760,30 @@ export class HookRunner {
     eventName: HookEventName,
     input: HookInput,
     contextOrSignal?: FunctionHookContext | AbortSignal,
-    options?: {
-      waitForProcessTree?: true;
-      cgroupRoot?: string;
-      environment?: NodeJS.ProcessEnv;
-      trackHttpRequest?: true;
-      httpRequestSignal?: AbortSignal;
-    },
+    options?: HookExecutionOptions,
+  ): Promise<HookExecutionResult> {
+    const phase =
+      'phase' in input && input.phase === HookPhase.PostWrite
+        ? HookPhase.PostWrite
+        : undefined;
+    return blockOnFailure(
+      await this.runHook(
+        hookConfig,
+        eventName,
+        input,
+        contextOrSignal,
+        options,
+      ),
+      phase,
+    );
+  }
+
+  private async runHook(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+    input: HookInput,
+    contextOrSignal?: FunctionHookContext | AbortSignal,
+    options?: HookExecutionOptions,
   ): Promise<HookExecutionResult> {
     const startTime = Date.now();
 
@@ -928,12 +1014,14 @@ export class HookRunner {
     }
 
     // Execute in background with proper error handling
-    this.executeCommandHookInBackground(
-      hookConfig,
-      eventName,
-      input,
-      hookId,
-      signal,
+    holdTurnResourcesFor(
+      this.executeCommandHookInBackground(
+        hookConfig,
+        eventName,
+        input,
+        hookId,
+        signal,
+      ),
     ).catch((error) => {
       // This catch handles any unexpected errors that escape the try-catch in executeCommandHookInBackground
       debugLogger.error(
@@ -1204,7 +1292,7 @@ export class HookRunner {
         }
       };
 
-      const { shellConfig, command, env } = this.commandInvocation(
+      const { executable, args, env } = this.commandInvocation(
         hookConfig,
         input,
         options?.environment,
@@ -1235,12 +1323,31 @@ export class HookRunner {
           eventName === HookEventName.StopFailure ||
           eventName === HookEventName.SessionDelete);
       let parentIndependentInputPath: string | undefined;
+      let parentIndependentInvocationPath: string | undefined;
+      const removeParentIndependentFiles = () => {
+        if (parentIndependentInputPath) {
+          rmSync(parentIndependentInputPath, { force: true });
+          parentIndependentInputPath = undefined;
+        }
+        if (parentIndependentInvocationPath) {
+          rmSync(parentIndependentInvocationPath, { force: true });
+          parentIndependentInvocationPath = undefined;
+        }
+      };
       let child: ChildProcess;
       if (survivesParentExit) {
-        parentIndependentInputPath = createSurvivingHookInputFile(input);
         const supervisorEnv = { ...env };
         delete supervisorEnv['NODE_OPTIONS'];
         try {
+          parentIndependentInputPath = createSurvivingHookFile('input', input);
+          parentIndependentInvocationPath = createSurvivingHookFile(
+            'invocation',
+            {
+              executable,
+              args,
+              originalNodeOptions: env['NODE_OPTIONS'] ?? null,
+            },
+          );
           child = spawn(
             getJsInterpreterCommand(import.meta.url).command,
             [
@@ -1248,11 +1355,9 @@ export class HookRunner {
               '--eval',
               SURVIVING_HOOK_SUPERVISOR_SOURCE,
               parentIndependentInputPath,
+              parentIndependentInvocationPath,
               String(timeout),
               String(HOOK_TERMINATE_GRACE_MS),
-              shellConfig.executable,
-              JSON.stringify([...shellConfig.argsPrefix, command]),
-              JSON.stringify(env['NODE_OPTIONS'] ?? null),
             ],
             {
               env: supervisorEnv,
@@ -1275,34 +1380,27 @@ export class HookRunner {
           }
           child.unref();
         } catch (error) {
-          rmSync(parentIndependentInputPath, { force: true });
+          removeParentIndependentFiles();
           throw error;
         }
       } else {
         resolveSupervisorStarted();
-        const launch = processUnit?.launch(
-          shellConfig.executable,
-          [...shellConfig.argsPrefix, command],
-          env,
-          { reapOnParentExit: true },
-        );
-        child = spawn(
-          launch?.executable ?? shellConfig.executable,
-          launch?.args ?? [...shellConfig.argsPrefix, command],
-          {
-            env: launch?.env ?? env,
-            cwd: input.cwd,
-            stdio: processUnit
-              ? ['pipe', 'pipe', 'pipe', 'pipe']
-              : ['pipe', 'pipe', 'pipe'],
-            shell: false,
-            // Own a process group for legacy cancellation.
-            detached: process.platform !== 'win32',
-            // Give the child a windowless console, so a hook command that hides
-            // its own window cannot minimize the terminal hosting the session.
-            windowsHide: process.platform === 'win32',
-          },
-        );
+        const launch = processUnit?.launch(executable, args, env, {
+          reapOnParentExit: true,
+        });
+        child = spawn(launch?.executable ?? executable, launch?.args ?? args, {
+          env: launch?.env ?? env,
+          cwd: input.cwd,
+          stdio: processUnit
+            ? ['pipe', 'pipe', 'pipe', 'pipe']
+            : ['pipe', 'pipe', 'pipe'],
+          shell: false,
+          // Own a process group for legacy cancellation.
+          detached: process.platform !== 'win32',
+          // Give the child a windowless console, so a hook command that hides
+          // its own window cannot minimize the terminal hosting the session.
+          windowsHide: process.platform === 'win32',
+        });
         if (processUnit) {
           let status = '';
           child.stdio[3]?.on('data', (data: Buffer) => {
@@ -1323,10 +1421,7 @@ export class HookRunner {
         if (timeoutHandle) {
           clearTimeout(timeoutHandle);
         }
-        if (parentIndependentInputPath) {
-          rmSync(parentIndependentInputPath, { force: true });
-          parentIndependentInputPath = undefined;
-        }
+        removeParentIndependentFiles();
         if (
           !survivesParentExit &&
           (!options?.waitForProcessTree || processTreeDrained)
@@ -1613,26 +1708,49 @@ export class HookRunner {
     });
   }
 
+  /**
+   * The process a command hook runs. In exec form (`args` set) `command` is
+   * spawned directly with `args`, and `shell` is ignored; otherwise the
+   * command line runs through the hook's shell.
+   */
   commandInvocation(
     hookConfig: CommandHookConfig,
     input: HookInput,
     environment?: NodeJS.ProcessEnv,
   ) {
-    const shellConfig = this.getShellConfigForHook(hookConfig);
-    return {
-      shellConfig,
-      command: this.expandCommand(hookConfig.command, input, shellConfig.shell),
-      env: {
-        // Hook commands are child processes launched on the agent's behalf,
-        // so they must not inherit Qwen-internal daemon secrets.
-        ...sanitizeChildEnv(environment ?? process.env),
-        GEMINI_PROJECT_DIR: input.cwd,
-        CLAUDE_PROJECT_DIR: input.cwd,
-        QWEN_PROJECT_DIR: input.cwd,
-        ...getShellContextEnvVars(),
-        ...hookConfig.env,
-      } as NodeJS.ProcessEnv,
+    const env: NodeJS.ProcessEnv = {
+      // Hook commands must not inherit Qwen-internal daemon secrets.
+      ...sanitizeChildEnv(environment ?? process.env),
+      GEMINI_PROJECT_DIR: input.cwd,
+      CLAUDE_PROJECT_DIR: input.cwd,
+      QWEN_PROJECT_DIR: input.cwd,
+      ...getShellContextEnvVars(),
+      ...hookConfig.env,
     };
+    let executable: string;
+    let args: string[];
+    if (hookConfig.args !== undefined) {
+      const substitute = (value: string) =>
+        value.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, () => input.cwd);
+      executable = substitute(hookConfig.command);
+      args = hookConfig.args.map(substitute);
+      if (process.platform === 'win32') {
+        if (/\.(cmd|bat)$/i.test(executable)) {
+          throw new Error(
+            `"${executable}" is a .cmd or .bat file, which cannot run without a shell. Remove "args" to run it through the shell, or run the script it wraps with its interpreter, such as node.`,
+          );
+        }
+        executable = resolveWindowsHookExecutable(executable, input.cwd, env);
+      }
+    } else {
+      const shellConfig = this.getShellConfigForHook(hookConfig);
+      executable = shellConfig.executable;
+      args = [
+        ...shellConfig.argsPrefix,
+        this.expandCommand(hookConfig.command, input, shellConfig.shell),
+      ];
+    }
+    return { executable, args, env };
   }
 
   commandResult(
@@ -1679,6 +1797,15 @@ export class HookRunner {
         !Array.isArray(parsed)
       ) {
         output = parsed as HookOutput;
+        if (
+          isBlockingError &&
+          eventName === HookEventName.PreCompact &&
+          ![output.stopReason, output.reason].some(
+            (reason) => typeof reason === 'string' && reason.trim(),
+          )
+        ) {
+          output.reason = textToParse;
+        }
       } else if (
         parseFailed &&
         !isBlockingError &&
@@ -1713,6 +1840,19 @@ export class HookRunner {
           parsedFromStdout ? eventName : undefined,
         );
       }
+    }
+
+    // Stop and PreCompact consumers receive the output decision without the
+    // process result.
+    if (
+      isBlockingError &&
+      (eventName === HookEventName.Stop ||
+        eventName === HookEventName.SubagentStop ||
+        eventName === HookEventName.PreCompact) &&
+      output?.decision !== 'block' &&
+      output?.decision !== 'deny'
+    ) {
+      output = { ...output, decision: 'deny' };
     }
 
     const killedBySignal = exitCode === null;

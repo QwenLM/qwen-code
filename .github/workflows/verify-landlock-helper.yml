@@ -9,6 +9,7 @@ on:
       - 'scripts/tests/stdio-relay.test.py'
       - 'scripts/tests/sandbox-stdio.test.py'
       - 'scripts/tests/native-sandbox-cli.mjs'
+      - 'scripts/tests/managed-private-root-bwrap-linux.test.mjs'
       - 'packages/core/src/sandbox/**'
       - 'packages/cli/src/commands/sandbox*'
       - 'packages/cli/src/config/**'
@@ -23,6 +24,11 @@ on:
       - 'scripts/prepare.js'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - '!**/*.md'
+      - '!packages/**/*.test.*'
+      - '!packages/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
   push:
     branches:
       - 'main'
@@ -33,6 +39,7 @@ on:
       - 'scripts/tests/stdio-relay.test.py'
       - 'scripts/tests/sandbox-stdio.test.py'
       - 'scripts/tests/native-sandbox-cli.mjs'
+      - 'scripts/tests/managed-private-root-bwrap-linux.test.mjs'
       - 'packages/core/src/sandbox/**'
       - 'packages/cli/src/commands/sandbox*'
       - 'packages/cli/src/config/**'
@@ -47,10 +54,19 @@ on:
       - 'scripts/prepare.js'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - '!**/*.md'
+      - '!packages/**/*.test.*'
+      - '!packages/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
   workflow_dispatch:
 
 permissions:
   contents: 'read'
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 jobs:
   cli:
@@ -58,7 +74,7 @@ jobs:
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 30
     steps:
-      - uses: 'actions/checkout@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
       - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22.x'
@@ -66,18 +82,20 @@ jobs:
       - name: 'Enable runner user namespaces'
         run: |-
           sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap busybox-static binutils
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: 'Build CLI'
         run: 'corepack pnpm install --frozen-lockfile'
       - name: 'Verify stdin transport ownership'
         working-directory: 'packages/core'
         run: 'npx vitest run src/sandbox/bwrap-relay.test.ts'
-      - name: 'Verify public CLI and ordinary agent tool boundaries'
-        run: 'node --import tsx/esm scripts/tests/native-sandbox-cli.mjs --linux'
+      - name: 'Verify Linux sandbox'
+        run: |-
+          node --test scripts/tests/managed-private-root-bwrap-linux.test.mjs
+          node --import tsx/esm scripts/tests/native-sandbox-cli.mjs --linux
       - name: 'Upload native CLI evidence'
         if: 'always()'
-        uses: 'actions/upload-artifact@v4'
+        uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'native-sandbox-cli'
           path: '.qwen/e2e-tests/issue-12417-native-cli-linux.json'
@@ -89,7 +107,7 @@ jobs:
     runs-on: 'windows-2022'
     timeout-minutes: 30
     steps:
-      - uses: 'actions/checkout@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
       - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22.x'
@@ -117,7 +135,7 @@ jobs:
     runs-on: '${{ matrix.runner }}'
     timeout-minutes: 10
     steps:
-      - uses: 'actions/checkout@v4'
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
 
       - name: 'Install pinned Zig compiler'
         env:

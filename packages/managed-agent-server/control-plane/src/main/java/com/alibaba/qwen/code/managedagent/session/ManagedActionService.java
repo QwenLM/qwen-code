@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -108,7 +109,7 @@ public class ManagedActionService {
     }
 
     private String childCursorScope(String tenant, String session) {
-        return "children:" + org.apache.commons.codec.digest.DigestUtils.sha256Hex(tenant + "\u0000" + session) + ":";
+        return "children:" + DigestUtils.sha256Hex(tenant + "\u0000" + session) + ":";
     }
 
     private List<ManagedActionStore.ScopedAction> childPage(String tenant, String actor, String session,
@@ -385,7 +386,7 @@ public class ManagedActionService {
         JsonNode options = action.options();
         String tool = options.path("toolName").asText();
         if (!"requested".equals(action.state())
-                || !List.of(2L, 3L).contains(options.path("v").asLong())
+                || options.path("v").asLong() != 3
                 || !PREVIEW_TOOLS.contains(tool)) {
             return null;
         }
