@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { act } from 'react';
 import { renderWithProviders } from '../../test-utils/render.js';
 import { createMockSettings } from '../../test-utils/settings.js';
@@ -118,9 +119,9 @@ Implement a comprehensive authentication system with multiple providers.
 - Security penetration testing
 - Load testing for session management`;
 
-  let onApprove: ReturnType<typeof vi.fn>;
-  let onFeedback: ReturnType<typeof vi.fn>;
-  let onCancel: ReturnType<typeof vi.fn>;
+  let onApprove: ReturnType<typeof vi.fn<Procedure>>;
+  let onFeedback: ReturnType<typeof vi.fn<Procedure>>;
+  let onCancel: ReturnType<typeof vi.fn<Procedure>>;
 
   beforeEach(() => {
     vi.useFakeTimers();

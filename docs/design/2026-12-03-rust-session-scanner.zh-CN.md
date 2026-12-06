@@ -1,0 +1,136 @@
+# Rust 双轨会话目录扫描器与事件驱动目录缓存
+
+[English](2026-12-03-rust-session-scanner.md) | [简体中文](2026-12-03-rust-session-scanner.zh-CN.md)
+
+- **状态：** 已实现（PR #19011，提交 `d98e19cb2b27`；后续加固跟踪见 #19116）
+- **日期：** 2026-12-03
+- **相关先例：** PR #18991（`perf(lint): adopt Oxlint dual-track with ESLint concurrency and CI cache`）、`packages/core/vendor/landlock-run/`
+
+## 问题陈述
+
+本机 daemon 实测运行日志（`~/.qwen/debug/daemon/daemon.log` 及归档日志；采样工作区 `chats/` 下含 1,435 个活跃 `.jsonl` 与 4,266 个总文件 / 3.9 GB）表明，持久化会话目录扫描消耗了 daemon 总请求耗时的 80% 以上：
+
+- `GET /workspace/:ws/sessions`：P50 `5,000–8,000 ms`，P95 `8,571 ms`，Max `20,431 ms`（采样窗口累计 61,813 s）。
+- `POST /sessions/recovery`：P50 `1,399 ms`，P95 `4,398 ms`，根因在于每个工作区前置调用 `SessionService.listAllProjectSessionIds('active')`，串行逐个读取全部 `.jsonl` 首行。
+
+三个叠加瓶颈共同导致了上述延迟：
+
+1. **`readCatalogTranscript` 存在 87% 的 fallback 穿透率：** 绝大多数真实会话在第 4 行写入一条 `41–53 KiB` 的 `memory_catalog_snapshot` 系统记录，紧随 `session_source`（第 0 行）与首条 `user` 提问（第 2–4 行）之后。由于 `64 KiB`（`LITE_READ_BUF_SIZE`）头部窗口内凑不满 `MAX_PROMPT_SCAN_LINES`（`10`）条完整记录，`readCatalogTranscript` 会丢弃已解析的记录并退回 `readCatalogTranscriptFallback`（重新打开文件、重读尾部、走 `readline` 流式读取并再次 `JSON.parse` 那条 52 KiB 快照）。在实测 1,435 个会话中，**1,248 个（87%）**穿透到 fallback，而其中 **1,209 个（96.9%）**在前 `64 KiB` 内早已同时拿到非空用户提问与非空 `session_source`。
+2. **V8 单线程解析瓶颈：** 即使消除 ENOENT sidecar 系统调用并将 Node.js 并发度提升到 16，扫描 1,435 个会话也仅从 `2,248 ms` 降到 `2,089 ms`（`1.1x`），同时 V8 堆增量升至 `67.2 MB`——瓶颈在单线程 UTF-8 解码与 `JSON.parse` 计算，而非磁盘 I/O。
+3. **2 秒硬过期缓存：** `PersistedSessionListCache` 在 `PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000 ms` 后无条件淘汰缓存快照，导致周期性侧栏轮询（如每 ~19 s 一次）在目录无任何变化时反复触发全量扫盘。
+
+## 目标
+
+- 将 1,400+ 会话目录的全量目录扫描（`listSessions({ forCatalog: true })`）与项目会话 ID 枚举（`listAllProjectSessionIds`）从秒级压低到 `< 100 ms`，同时保持 Node.js 主线程事件循环延迟接近基线且大幅降低 V8 堆波动。
+- 与 TypeScript 现有实现保持 **100% 行为与安全等价**：`O_NOFOLLOW` 拒绝软链、常规文件校验、TOCTOU `size/mtime/ctime` 二次 `stat` 校验、managed 会话回退、`}{` 粘连 JSONL 回退、游标排序（`mtime desc, name asc`）、项目归属判定、标题/来源优先级以及 `AbortSignal` 取消语义。
+- **零第三方 Rust crate 依赖**（纯 Rust 标准库，Edition 2021），离线 `< 1 s` 完成编译且供应链面极小，对齐 `packages/core/vendor/landlock-run/` 先例。
+- 在缺失预编译二进制或不支持的平台上**零回归**：保留并同步修复 87% `memory_catalog_snapshot` fallback 缺陷的 JS 兜底轨。
+- 在通过非持久化目录监听（`fs.watch`）盯住工作区 `chats/` 目录时，将 `PersistedSessionListCache` 有效期从 `2_000 ms` 延长至 `30_000 ms`；监听不可用或报错时 fail-closed 自动回退到 `2_000 ms`。
+
+## 非目标
+
+- 替换单个超大 transcript 的 `SessionTranscriptReader.buildIndex`（`turn-index` / `load` / `transcript`）——其 40–50% 耗时在单线程 SHA-256，需配合哈希策略变更（如 `blake3`），单独拆项。
+- 将 `searchSessionContent` 或 `WorkspaceFileSystem.glob` 切换为 `ripgrep`——单独拆项。
+- 在本切片引入持久化 SQLite 元数据索引或常驻后台索引线程。
+- 变更任何对外 REST 或 ACP 响应结构。
+
+## 总体设计
+
+### 1. JS 快路径修复（`readCatalogTranscript`）
+
+在 `packages/core/src/services/sessionService.ts` 中，当 `!headComplete && records.length < MAX_PROMPT_SCAN_LINES` 时，只要目录列表所需的全部头部元数据已齐备，即保留单次打开快路径：
+
+- `records.length > 0`，且
+- `this.extractFirstPromptFromRecords(records) !== ''`（已拿到首条非空用户提问），且
+- `this.extractCreationMetadataFromRecords(records).sourceType !== undefined`（已拿到非空 `session_source.sourceType`）。
+
+理由：`records[0]` 已提供 `sessionId`/`cwd`/`timestamp`/`gitBranch`；仓库内置子会话创建流程会在首条用户提问之前写入 `parent_session`（注：若非标准记录在首条提问与 `session_source` 之后的 `> 64 KiB` 快照后面才延迟写入 `parent_session`，则超出此快路径前提）；`extractCreationMetadataFromRecords` 只取第一条 `parent_session` 与第一条 `session_source`；`extractFirstPromptFromRecords` 只取首条非空用户提问；`custom_title` 本就会从尾部（再头部）扫描；且 `forCatalog: true` 不计算 `goalObjective`。上述条件满足后，继续读到第 10 行不会改变任何目录输出字段。
+
+若第 0 行超过 `64 KiB`、前 `64 KiB` 内未出现用户提问、不完整头部缺少非空 `sourceType`，或存在损坏/粘连/managed 记录，仍按原逻辑回退到 `readCatalogTranscriptFallback`。
+
+### 2. 纯标准库 Rust 助手（`packages/core/vendor/session-scan/`）
+
+沿用 `packages/core/vendor/landlock-run/` 的目录与打包规范：
+
+- 源码：`packages/core/vendor/session-scan/src/qwen-session-scan.rs`
+- 构建脚本：`scripts/build_session_scan.mjs`
+- 预编译二进制：`packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]`（当前内置 `x64-linux`、`arm64-linux` 与 `arm64-darwin`；其余平台在 CI/发布补齐前自动走 JS 兜底轨）。
+- 打包与权限自愈：
+  - `scripts/copy_bundle_assets.js` 已自动将整个 `packages/core/vendor/` 复制到 `dist/vendor/`。
+  - `packages/core/scripts/postinstall.js` 与 `packages/cli/src/utils/managed-npm-update.ts` 恢复 `vendor/session-scan/*/qwen-session-scan` 的 `0o755` 执行位（macOS 同步清除 quarantine），在 `resolveSessionScanner()` 内提供懒自愈，并通过 `scripts/check-release-tarball-exec-bits.mjs` 在发布 tarball 阶段校验 `0111` 权限位。
+  - `scripts/build_session_scan.mjs` 将 `qwen-session-scan.rs` 的 sha256 通过 `QWEN_SESSION_SCAN_SOURCE_SHA256` 编入 `--source-sha256` 并用 `--remap-path-prefix` 消除本机路径；`.github/workflows/verify-session-scan-helper.yml` 在 `x64-linux`/`arm64-linux`/`arm64-darwin` 三平台矩阵上重编校验 `--source-sha256` 并比对已提交与现编二进制在安全/边界夹具上的输出一致性。
+
+#### CLI 子命令与通信协议
+
+助手仅接收只读目录路径与有界数值参数，向 stdout 输出单个 JSON 对象：
+
+1. `qwen-session-scan scan-catalog <chats_dir> [--threads N] [--max-files N] [--cursor-mtime M] [--cursor-inclusive]`
+   - 一次 `read_dir` 遍历 `<chats_dir>`，筛选符合 `/^[0-9a-fA-F-]{32,36}\.jsonl$/` 的文件，同时把已存在的 `*.title.json` 收集进 `HashSet`；对 `.jsonl` 批量 `stat` 后按 `(mtimeMs desc, name asc)` 排序并应用可选游标过滤（`mtime < cursorMtime`，或在带 `--cursor-inclusive` 时保留 `mtime <= cursorMtime` 同时间戳边界组交由 TypeScript 按 `localeCompare` 精确截断），随后用 `std::thread::scope` 多线程并行处理。
+   - 每个文件的处理契约：
+     - 拒绝符号链接与非常规文件（`lstat` + Unix `O_NOFOLLOW | O_NONBLOCK` + `fstat` `is_file()` + `dev/ino` 一致性校验）→ 返回 `status: "skip"`，确保 TS 不会通过旧路径重新打开符号链接。
+     - 空文件 → `status: "skip"`。
+     - 读取头部 `64 KiB`（文件 `<= 128 KiB` 时整文件一次读完），严格校验最多 `10` 条单对象完整 JSON 行：
+       - 任何解析失败、尾随非空白字符（`}{` 粘连行）、缺少 `sessionId`/`cwd`，或首条为 managed 记录（`subtype == "managed_session_header_v1"` 或 `type == "system" && subtype == "session_execution_engine" && systemPayload.engine == "managed"`）→ 返回 `status: "fallback"`。
+       - 头部不完整（`size > 64 KiB` 且完整行 `< 10`）且未同时拿到非空提问与非空 `sourceType` → 返回 `status: "fallback"`。
+     - 当 `size > 128 KiB` 时读取尾部 `64 KiB + 1` 字节，保留前导 1 字节以区分首段是否为半行。
+     - 对已打开 fd 执行二次 `fstat`（比对 `size`、纳秒级 `mtime` 及 Unix 纳秒级 `ctime`）；若读期间发生变化 → 返回 `status: "fallback"`。
+     - 提取 `sessionId`、`cwd`、`startTime`、`gitBranch`、`parentSessionId`、`sourceType`、`sourceId`、`promptText`（严格对齐 `displayText` 与 `message.parts[].text` 优先级）、`customTitle`、`titleSource`，以及当 `promptText` 或 `customTitle` 缺失且 `.title.json` 存在时经 `open_regular_nofollow` 安全读取 sidecar（拒绝 FIFO 与软链）。缺失 `timestamp`、非字符串 `gitBranch` 或尾扫 `custom_title` 孤立 UTF-16 代理对均回退 `"fallback"`；0 字节 transcript 在 JS 返回 `null`、Rust 返回 `"skip"`，双轨 `catalogReadFallbacks` 均为 `0`。
+   - 输出 `{ "version": 1, "truncated": boolean, "entries": [...] }`。
+
+2. `qwen-session-scan scan-project-ids <chats_dir> [--threads N] [--max-files N]`
+   - 筛选 `/^[0-9a-fA-F-]{32,36}\.jsonl$/`，按文件名升序排序并截断至 `maxFiles`（`10,000`），以 `O_NOFOLLOW | O_NONBLOCK` 并行读取首个非空行，输出 `{ "version": 1, "entries": [{ "name", "status", "sessionId", "cwd" }] }`。
+
+#### TypeScript 接入层（`packages/core/src/services/session-scanner.ts` 与 `sessionService.ts`）
+
+- **双轨职责边界：** Rust 仅承担并行文件 I/O 与有界 JSON 字段提取；TypeScript 保持以下全部业务规则的唯一权威实现：
+  - `sessionBelongsToCurrentProject(sessionId, cwd, signal)`（项目哈希、`worktreeRoot`、`.qwen/worktrees` 推导与 runtime status 回退）
+  - `excludeSourceTypes` 过滤
+  - `truncateTitleForList`（按 Unicode 码点安全截断）
+  - title sidecar 安全读取与合法性校验（`readSessionTitleSidecar` 同样采用 `openSyncNoFollow(..., { nonBlocking: true })` + `fstatSync(fd).isFile()`，确保 fallback 与纯 JS 路径均拒绝软链与 FIFO；校验 `version === 1`、`MAX_DISPLAY_NAME_CHARS` 与合法 `source` 枚举）
+  - 游标编码（`formatSessionCursor`）与分页边界——`listSessionsWithRustCatalog` 向 Rust 请求 `MAX_FILES_TO_PROCESS + 1`（`10,001`）条以窥视截断边界：若第 `10,000` 条与第 `10,001` 条 `mtimeMs` 相同（Rust 字节序 `'B' < 'a'` 可能切开同修改时间分组并与 JS `localeCompare` `'a' < 'B'` 分叉），TypeScript 将该页直接交回权威 JS 路径排序分页，避免漏项；若严格递减，则前 `10,000` 条集合在两种序下完全一致，继续走 Rust 快路径。
+  - 对每条 `"fallback"` 记录执行原 `readCatalogTranscriptFallback` / `jsonl.readLines`
+- **小目录直通阈值：** 当目录内会话文件数低于 `RUST_SCAN_MIN_FILES`（`32`）时留在进程内 JS 快路径，避免小工作区承担子进程 spawn 延迟（测试可通过 `QWEN_SESSION_SCAN_MIN_FILES` 覆盖）。
+- **紧急开关与路径覆盖：** `QWEN_DISABLE_RUST_SESSION_SCAN=1` 关闭 Rust 轨；`QWEN_SESSION_SCAN_BIN` 覆盖二进制路径。任何 spawn/退出码/JSON 校验失败均返回 `undefined` 并无缝回退 JS（对缺失或不可执行二进制缓存永久不可用状态）。
+- **取消传播：** 将 `AbortSignal` 传入 `execFile`，中止时立即终止子进程并原样抛出 `signal.reason`。
+
+### 3. 事件驱动的 `PersistedSessionListCache`
+
+在 `packages/cli/src/serve/server/persisted-session-list-cache.ts` 与 `session-list.ts` 中：
+
+- 未传 `watchDir` 或监听不可用时，保持现有 `ttlMs = 2_000 ms` 行为完全不变。
+- 新增可选构造参数 `watchedTtlMs`（`session-list.ts` 中设为 `30_000 ms`）与 `lookup(scope, loader, { signal, watchDir })` 的 `watchDir` 参数。
+- 在启动 `loader` **之前**挂载非持久化 `fs.watch(watchDir, { persistent: false })`，并搭配基于 `stat` 的目录指纹校验，防范 macOS FSEvents 或网络文件系统下 `fs.watch` 返回有效句柄却静默无回调的情形：
+  - 仅在相关文件名（`*.jsonl` 但排除 `*.ledger.jsonl`、`*.title.json`、`path.basename(watchDir)` 或 `filename === null`）触发事件时失效；忽略 `.ledger.jsonl`、`.prompt-time.json` 等高频噪声写入，避免活跃回合抖动。
+  - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 执行一次快速目录项新鲜度检查（`statSync(watchDir)` + `readdirSync(watchDir)` 相关文件名集合核对；当目录时钟推进或处于 50 ms 粗粒度时钟窗口内时，直接逐项核对相关文件的 `ino`/`size`/`mtimeMs`/`ctimeMs`，使 `.artifacts.json` 原子更新保持命中而 `.title.json` 原子替换即便伴随新建 `.ledger.jsonl` 也立即失效）。
+  - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找执行相关文件全量 `stat` 指纹复验（先在内存中统计相关文件名数量，超过 `5,000` 直接零 `lstatSync` fail-closed 退回 `2_000 ms`；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
+  - 扫描前后的目录指纹比对与 `slot.generation` 递增双重拦截 `inFlight` 期间的外部写入，避免将潜在陈旧快照装入缓存。
+  - 行级 sidecar 元数据（`PersistedSidecarLoad`：`.artifacts.json`、`.pr.json`、`.goal.json`、`.worktree.json`、`.ledger.jsonl`）保留独立的 `PERSISTED_SIDECAR_TTL_MS = 2_000 ms` 短有效期，保证外部 sidecar 更新在 2 秒后即可刷新而无需重扫全部 transcript。
+  - 同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄，避免在刷新请求中同步调用 macOS FSEvents `FSWatcher.close()` 阻塞整个 daemon 事件循环；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或空闲超时（`watchedTtlMs`，仅在首次进入空闲态时启动且不被无后续 `lookup()` 的后台写入或重复 `invalidate()` 续期）时，可靠关闭并按需重新绑定或释放 watcher。
+  - 若 `fs.watch` 抛错或触发 `error` 事件，立即关闭 watcher 并 fail-closed 退回 `2_000 ms` `ttlMs`；在条目过期、淘汰或 `cache.clear()` 时可靠关闭全部 watcher，杜绝 fd 泄漏。
+
+## 设计决策与权衡
+
+| 决策项       | 选定方案                                                         | 理由                                                                                                                                                               |
+| ------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 分发形态     | `vendor/session-scan/` 单二进制 CLI                              | 复刻 `vendor/landlock-run/` 与 `vendor/ripgrep/`；零外部 crate；`copy_bundle_assets.js` 已自动搬运 `vendor/`；避免引入 `napi-rs` 工具链及跨 Node 版本的 ABI 耦合。 |
+| 业务规则归属 | 保留在 TypeScript；Rust 只吐原始提取字段                         | 避免项目哈希、worktree 根推导、代理对截断、managed 会话与 `}{` 损坏恢复等语义在双语言间漂移。                                                                      |
+| 小目录阈值   | `RUST_SCAN_MIN_FILES = 32`                                       | 子进程启动约 `3–5 ms`，修复 fallback 后 `< 32` 个文件进程内扫描仅需 `< 3 ms`。                                                                                     |
+| 缓存失效机制 | `chatsDir` 非持久化 `fs.watch` + `30 s` 上限 + `2 s` fail-closed | 零新依赖，每个活跃工作区仅占 1 个 fd，覆盖外部创建/改名/删除与原地追加，即使遇到丢失事件的网络文件系统也会在 `30 s` 内自愈。                                       |
+
+## 约束与风险
+
+- **多平台二进制覆盖：** 本次改动内置 `x64-linux`、`arm64-linux` 与 `arm64-darwin`；macOS `x64-darwin` 与 `x64-win32` 在 CI/发版运行 `scripts/build_session_scan.mjs` 前自动走修复后的 JS 兜底轨。
+- **JSON 转义与 Unicode 保真：** Rust 必须完整解码包括 `\uXXXX` UTF-16 代理对（如提问/标题中的 emoji）在内的 JSON 转义，保证与 `JSON.parse` 逐字一致。
+- **跨平台 `O_NOFOLLOW` 常量差异：** Linux `aarch64` 为 `0x8000`（八进制 `0100000`）、Linux `x86_64` 为 `0x20000`、macOS 为 `0x0100`；通过编译期 `#[cfg]` 常量配合 `lstat`/`fstat` 的 `dev/ino` 双重校验保护全部目标平台。
+- **inotify 配额：** 每个缓存中的工作区 `chats/` 仅挂 1 个非递归 watcher 并在过期/淘汰时关闭，且任何 `EMFILE`/`ENOSPC` 均 fail-closed 退回 2 s TTL。
+
+## 验证计划与验收标准
+
+1. **单元与契约测试：**
+   - `packages/core/src/services/session-catalog-read.test.ts`：既有全部用例通过，新增回归用例验证第 4 行 52 KiB `memory_catalog_snapshot` 命中单次打开快路径（`catalogReadFallbacks === 0`）。
+   - `packages/core/src/services/session-scanner.test.ts`：Rust 与 JS 逐项一致性测试，覆盖 CRLF、中文/emoji 代理对、`displayText: ""`、`memory_catalog_snapshot`、历史空串 `sourceType`、`}{` 粘连行、managed header/owner、软链 `O_NOFOLLOW` 跳过且不回退重开、TOCTOU 增长回退、`AbortSignal`、游标分页、缺失二进制回退以及 `listAllProjectSessionIds`。
+   - `packages/cli/src/serve/server/persisted-session-list-cache.test.ts`：既有全部用例通过，新增测试覆盖 watched TTL 延长、外部创建/追加/改名/删除立即失效、忽略 `.ledger.jsonl`、并发扫描期间写入竞态防护、watcher 异常 fail-closed 以及过期/淘汰/清空时关闭 watcher。
+2. **本机真实数据对拍与性能验证：**
+   - 在本机 1,435 会话的 `qwen-code/chats` 目录上运行编译后的 `SessionService.listSessions({ forCatalog: true, size: 10_000 })` 与 `listAllProjectSessionIds('active')`，对比 Rust 开启与关闭（`QWEN_DISABLE_RUST_SESSION_SCAN=1`），断言每一条返回记录与 ID **深度相等**并记录实测耗时改善。
+3. **仓库门禁：**
+   - `npm run build`、`npm run typecheck`、`npm run lint` 与受影响 Vitest 测试套件全绿。

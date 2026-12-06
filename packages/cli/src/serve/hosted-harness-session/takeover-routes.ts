@@ -42,20 +42,19 @@ import {
   fillParkedRoundAgentGaps,
   fillParkedRoundCommandGaps,
   HostedChildLedgerRecoveryRequiredError,
+  type HostedRuntimeStop,
   settleCancelledAgentWaitRuns,
   settleCancelledCommandWaitRuns,
   settleParkedTurnCancelled,
   stopParkedRuntimeExecutions,
 } from '../hosted-runtime-recovery.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
-import type {
-  HostedWorkspaceBroker,
-  HostedWorkspaceBrokerOptions,
-} from '../hosted-workspace-broker.js';
+import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
   HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
@@ -69,6 +68,7 @@ import { extensionAgentsOf } from './configuration-routes.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
 import { noteSessionActivity } from './lifecycle-routes.js';
 import {
+  blockOnTurnRecovery,
   blockRecovery,
   type HostedRuntimeOwnership,
   liftRecoveryBlock,
@@ -84,7 +84,10 @@ import {
   object,
   record,
 } from './session-http.js';
-import type { HostedSession } from './session-state.js';
+import {
+  rememberHostedAdmission,
+  type HostedSession,
+} from './session-state.js';
 import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
 import { ensureMemberPlanMode, hostedApprovalForTurn } from './turn.js';
 import {
@@ -301,7 +304,7 @@ export function registerHostedTakeoverRoutes({
     // The recovered Turn is now driven: session.active keeps /prompt refused
     // until the terminal record, after which the refusal no longer applies.
     session.recoveredTurn = undefined;
-    session.admissions.set(promptId, {
+    rememberHostedAdmission(session, promptId, {
       digest: recoveryDigest,
       lastEventId: session.managed.authority.committedSequence,
     });
@@ -456,6 +459,7 @@ export function registerHostedTakeoverRoutes({
             mcp: session.mcp,
             clientFiles: session.clientFiles,
             skills: session.skills,
+            skillGrants: await refreshHostedSkillGrants(session),
             extensionConfig: session.extensionBundle
               ? {
                   revision: session.extensionBundle.configRevision,
@@ -880,14 +884,19 @@ export function registerHostedTakeoverRoutes({
         }
       } catch (cause) {
         if (cause instanceof HostedToolRecoveryRequiredError) {
-          session.recoveryCancelPromptId =
-            cause instanceof HostedChildLedgerRecoveryRequiredError
-              ? promptId
-              : undefined;
-          if (cause instanceof HostedChildLedgerRecoveryRequiredError)
-            // A blocked continue's admission must not replay as a cancel.
+          if (cause instanceof HostedChildLedgerRecoveryRequiredError) {
+            session.recoveryCancelPromptId = promptId;
+            session.blocked = true;
+          } else {
+            session.recoveryCancelPromptId = undefined;
+            blockOnTurnRecovery(session, promptId, cause);
+          }
+          // A new recovery must drive the parked Turn, even at the same checkpoint.
+          if (
+            session.recoveryCancelPromptId === promptId ||
+            session.runtimeRecoveryPromptId === promptId
+          )
             session.admissions.delete(promptId);
-          session.blocked = true;
           writeStderrLineSafe(
             `qwen serve: Hosted Harness turn ${promptId} is recovery blocked: ${String(cause.cause)}`,
           );
@@ -961,6 +970,7 @@ export function registerHostedTakeoverRoutes({
         session.active = undefined;
         noteSessionActivity(session);
         void toolTurn?.close().catch((cause: unknown) => {
+          session.runtimeRecoveryPromptId = undefined;
           session.blocked = true;
           writeStderrLineSafe(
             `qwen serve: Hosted Shell publisher cleanup failed: ${String(cause)}`,
@@ -1131,7 +1141,7 @@ export function registerHostedTakeoverRoutes({
         cancelRunnable.checkpoint.identity.checkpointId
     )
       return error(res, 409, 'hosted_recovery_identity_mismatch');
-    session.admissions.set(promptId, {
+    rememberHostedAdmission(session, promptId, {
       digest: recoveryDigest,
       lastEventId: session.managed.authority.committedSequence,
     });
@@ -1148,8 +1158,7 @@ export function registerHostedTakeoverRoutes({
       // Executions the stop accepted on the Broker's terminal fence alone:
       // their journal entry must stay honest (no stop was observed), on the
       // first settle and on a compensating retry alike.
-      let unobserved: ReadonlySet<string> | undefined;
-      let broker: HostedWorkspaceBroker | undefined;
+      let stopped: HostedRuntimeStop | undefined;
       try {
         // The phase-shape invariants decide the two settlement shapes
         // outright (R1-51): the agent wait's park names outstanding runs
@@ -1241,7 +1250,6 @@ export function registerHostedTakeoverRoutes({
           // the ids a stop counted before throwing, which its return value
           // would have discarded.
           const carried = new Set(session.recoveryUnobserved?.get(promptId));
-          let stopped: Awaited<ReturnType<typeof stopParkedRuntimeExecutions>>;
           try {
             stopped = await stopParkedRuntimeExecutions({
               session: session.managed,
@@ -1252,8 +1260,6 @@ export function registerHostedTakeoverRoutes({
           } finally {
             persistRecoveryUnobserved(session, promptId, carried);
           }
-          broker = stopped.broker;
-          unobserved = carried;
           // Settle the parked executions as cancelled so the terminal record
           // can move the checkpoint past the durable wait instead of wedging
           // the session on its next prompt.
@@ -1265,8 +1271,7 @@ export function registerHostedTakeoverRoutes({
               sessionId,
               cwd: session.cwd,
               promptId,
-              unobserved,
-              broker,
+              ...stopped,
               shell: session.shell,
             });
             if (settleOutcome === 'not-runnable')
@@ -1337,7 +1342,7 @@ export function registerHostedTakeoverRoutes({
         // runtime_session_busy while an execution is active. An agent wait
         // never held one — its recovery acquires nothing (acquiredRuntime
         // false), so there is no lease to hand back here.
-        const releaseBroker = broker;
+        const releaseBroker = stopped?.broker;
         const handedBack =
           releaseBroker === undefined ||
           (session.mcp &&
@@ -1361,13 +1366,13 @@ export function registerHostedTakeoverRoutes({
           // existed; the teardown skips what is now a redundant handback.
           session.runtimeLeaseHeld = undefined;
           session.runtimeLeaseOwedByTerminalRoute = false;
-        } else if (broker !== undefined) {
+        } else if (releaseBroker !== undefined) {
           // Owed under the identity whose release just failed: the next
           // settled /prompt, a cancel replay, or close hands it back on the
           // same key.
           session.runtimeLeaseHeld = {
             promptId,
-            runtimeSessionId: broker.runtimeSessionId,
+            runtimeSessionId: releaseBroker.runtimeSessionId,
           };
           session.runtimeLeaseOwedByTerminalRoute = true;
         }
@@ -1396,8 +1401,7 @@ export function registerHostedTakeoverRoutes({
             sessionId,
             cwd: session.cwd,
             promptId,
-            unobserved,
-            broker,
+            ...stopped,
             shell: session.shell,
           }).then(
             // A noop is completion here — the identity already moved past

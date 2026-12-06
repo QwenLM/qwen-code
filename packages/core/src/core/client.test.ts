@@ -29,6 +29,7 @@ import type {
 } from '@google/genai';
 import { createUserContent } from '@google/genai';
 import { trace } from '@opentelemetry/api';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   LlmClient,
   SendMessageType,
@@ -1229,6 +1230,30 @@ describe('Gemini Client (client.ts)', () => {
       await freshClient.initialize(SessionStartSource.Resume);
       return { freshClient, firstChat };
     };
+
+    it.each(['local', 'managed'] as const)(
+      'arms the REPL notice once on a fresh evaluator during %s resume',
+      async (source) => {
+        let repl = new CodeModeSession();
+        mockConfig.getCodeModeSession = () => repl;
+        const liveClient = await initializedClient();
+        expect(repl.resumeNoticePending).toBe(false);
+
+        if (source === 'managed') {
+          restoreFromRuntime({ apiHistory: [], uiTelemetryEvents: [] });
+        } else {
+          vi.mocked(mockConfig.getResumedSessionData).mockReturnValue(
+            resumedSession([]),
+          );
+        }
+        repl = new CodeModeSession();
+        await liveClient.initialize();
+        expect(repl.resumeNoticePending).toBe(true);
+        repl.resumeNoticePending = false;
+        await liveClient.initialize();
+        expect(repl.resumeNoticePending).toBe(false);
+      },
+    );
 
     it('binds the clock to the resumed conversation after successful initialization', async () => {
       const data = resumedSession([])!;
@@ -6706,6 +6731,22 @@ describe('Gemini Client (client.ts)', () => {
         mockMemoryManager.resetExhaustedBodyRefsForCurrentTurn,
       ).not.toHaveBeenCalled();
       expect(client['forceFullIdeContext']).toBe(false);
+    });
+
+    it('marks the live REPL only when fast compression changes the history', async () => {
+      const repl = new CodeModeSession();
+      mockConfig.getCodeModeSession = () => repl;
+      const mark = vi.spyOn(repl, 'markCompacted');
+      installCompressFast({
+        info: compressionInfo(CompressionStatus.NOOP, 100, 100),
+      });
+      await client.tryCompressChatFast();
+      expect(mark).not.toHaveBeenCalled();
+      installCompressFast({
+        info: compressionInfo(CompressionStatus.COMPRESSED, 100, 50),
+      });
+      await client.tryCompressChatFast();
+      expect(mark).toHaveBeenCalledOnce();
     });
 
     it('calls clear() when unresolvedEvictedReads > 0 on COMPRESSED', async () => {
@@ -13374,6 +13415,55 @@ Other open files:
         },
       );
 
+      it.each([false, true])(
+        'continues with a Stop hook additionalContext, unless continue: false (goal permit: %s)',
+        async (withGoal) => {
+          const goal = withGoal ? installGoalRuntime() : undefined;
+          const contextOutput = {
+            hookSpecificOutput: {
+              hookEventName: 'Stop',
+              additionalContext: 'Run the tests before finishing.',
+            },
+          };
+          const fire = vi
+            .fn()
+            .mockResolvedValueOnce({ output: contextOutput, stopHookCount: 1 })
+            .mockResolvedValueOnce({
+              output: { ...contextOutput, continue: false },
+              stopHookCount: 1,
+            });
+          installMessageBus(fire, 'Stop');
+          notDoneChat();
+          mockTurnRunFn.mockImplementation(() => textTurn('not done'));
+
+          const events = await run(
+            [{ text: 'Hi' }],
+            'prompt-stop-context',
+            goal
+              ? {
+                  type: SendMessageType.UserQuery,
+                  goalPermit: goal.permit,
+                  goalTurnKey: 'goal-runtime:turn-1',
+                }
+              : undefined,
+          );
+
+          expect(fire).toHaveBeenCalledTimes(2);
+          expect(mockTurnRunFn).toHaveBeenCalledTimes(2);
+          expect(mockTurnRunFn.mock.calls[1][1]).toContainEqual({
+            text: 'Run the tests before finishing.',
+          });
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: LlmEventType.StopHookLoop,
+              value: expect.objectContaining({
+                reasons: ['Run the tests before finishing.'],
+              }),
+            }),
+          );
+        },
+      );
+
       it('gives a blocking Stop hook continuation a fresh per-turn tool-call budget', async () => {
         // First Stop check blocks (like a /goal "not met" verdict); the
         // second allows the loop to end.
@@ -15647,6 +15737,7 @@ Other open files:
         // startChat recorded: no declarations in the registry mock, and no
         // bridge-reachable Agent.
         {
+          mainSession: true,
           declaredTools: new Set(),
           agentReachable: false,
           executionSandboxFilesystem: undefined,

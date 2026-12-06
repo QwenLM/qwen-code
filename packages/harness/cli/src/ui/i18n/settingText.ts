@@ -48,7 +48,10 @@ export const SETTING_TEXT_KEYS: Readonly<Record<string, SettingTextKeys>> = {
   'ui.escapePastedAtSymbols': settingKeys('ui.escapePastedAtSymbols'),
   'ui.showShortcutsHint': settingKeys('ui.showShortcutsHint'),
   'ui.copyFullResponse': settingKeys('ui.copyFullResponse'),
-  'privacy.usageStatisticsEnabled': settingKeys('privacy.usageStatisticsEnabled'),
+  'privacy.usageStatisticsEnabled': settingKeys(
+    'privacy.usageStatisticsEnabled',
+  ),
+  'aiCodeStatistics.enabled': settingKeys('aiCodeStatistics.enabled'),
   'context.loadMemoryFromIncludeDirectories': settingKeys(
     'context.loadMemoryFromIncludeDirectories',
   ),

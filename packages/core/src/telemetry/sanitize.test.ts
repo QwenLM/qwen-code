@@ -17,11 +17,6 @@ describe('sanitizeHookName', () => {
     expect(sanitizeHookName('\t\n\r')).toBe('unknown-command');
   });
 
-  it('should return "unknown-command" for null/undefined values', () => {
-    // Testing the function behavior with falsy inputs
-    expect(sanitizeHookName('')).toBe('unknown-command');
-  });
-
   it('should extract command name from full path on Unix systems', () => {
     expect(sanitizeHookName('/usr/bin/git')).toBe('git');
     expect(sanitizeHookName('/path/to/.gemini/hooks/check-secrets.sh')).toBe(

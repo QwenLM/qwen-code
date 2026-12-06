@@ -40,7 +40,7 @@ permissions:
 
 concurrency:
   group: "${{ github.event_name == 'workflow_dispatch' && 'live-host-release' || format('live-host-release-pr-{0}', github.event.pull_request.number) }}"
-  cancel-in-progress: false
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 env:
   NODE_VERSION: '22.20.0'

@@ -211,7 +211,7 @@ export function ManagedSessionWorktrees({
           if (!busy) onOpenChange(value);
         }}
       >
-        <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-xl">
+        <DialogContent className="max-h-[calc(80vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{text('manage')}</DialogTitle>
             <DialogDescription>{text('retained')}</DialogDescription>

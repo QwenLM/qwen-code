@@ -379,7 +379,7 @@ Subagent 自有 MCP 发现
 
 - `teams/agent-teams-feature.ts`：feature gate（`isAgentTeamsEnabled()` 等）、
   `IN_PROCESS_TEAMMATE_TASK_TYPE` 和 `deriveSessionTeamName()`，是目录外
-  （config、scheduler、messaging）唯一广泛依赖的入口。
+  （config、scheduler、messaging、telemetry）唯一广泛依赖的入口。
 - `teams/agent-team-runtime.ts`：team 状态与成员记录的持久化。
 - `teams/agent-team-tools.ts`：`createAgentTeamTools()` 构造 teammate 的
   task/cron 编排工具集。

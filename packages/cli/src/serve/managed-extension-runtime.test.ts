@@ -602,6 +602,49 @@ describe('content-only component degradation', () => {
     expect(deps.stage).toHaveBeenCalledOnce();
   });
 
+  it('keeps Skills available when an external runtime cannot launch package agents', async () => {
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      agentsEnabled: false,
+      stage: vi.fn(async () => ({ mcpServers: [], hookCatalog: null })),
+    };
+    vi.mocked(deps.compile).mockResolvedValue({
+      ...contributionsWith({}),
+      agents: [
+        {
+          name: 'reviewer',
+          description: 'Reviews changes',
+          systemPrompt: 'Review the changes.',
+          tools: ['web_search'],
+        },
+      ],
+    });
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('external');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const input = {
+      ...command(),
+      extensions: [
+        {
+          extensionId: 'external',
+          packageRevision: 1,
+          packageDigest: archive.digest,
+        },
+      ],
+    };
+    const prepared = await runtime.prepare('a', input, {
+      baseMcpServers: [],
+      baseHookCatalog: null,
+      toolProfile: 'hosted-workspace-shell/1',
+    });
+    expect(prepared.packages[0]).toMatchObject({
+      degradedComponents: ['agents'],
+      contributions: { agents: [], skills: [skill] },
+    });
+    await runtime.activate('a', input.operationId);
+    expect(deps.install).toHaveBeenCalledOnce();
+  });
+
   it('degrades process components before profile admission on the mcp profile', async () => {
     const deps = dependencies();
     vi.mocked(deps.compile).mockResolvedValue(

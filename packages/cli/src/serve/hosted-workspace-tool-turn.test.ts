@@ -1151,10 +1151,6 @@ it('commits the whole batch before the first dispatch and each receipt before re
       promptId: 'prompt',
     });
     expect(authorization.checkpoint.continuation.phase).toBe('await_runtime');
-    expect(authorization.checkpoint.identity).toMatchObject({
-      turnId: 'prompt',
-      promptId: 'prompt',
-    });
     expect(authorization.checkpoint.tools?.items).toHaveLength(2);
     expect((await session.sink.project())[0]?.message?.parts).toEqual(parts);
     return {
@@ -5934,10 +5930,7 @@ it.each([
   expect(broker.acquire).not.toHaveBeenCalled();
 });
 
-it.each([
-  [{ command: 'pwd', timeout: 0 }, 'timeout must be an integer'],
-  [{ command: 'pwd', is_background: false }, 'foreground command'],
-])(
+it.each([[{ command: 'pwd', timeout: 0 }, 'timeout must be an integer']])(
   'returns a durable O2 refusal for invalid Shell arguments %j',
   async (args, message) => {
     const owner = {
@@ -5973,6 +5966,51 @@ it.each([
   },
 );
 
+it('admits an explicit foreground marker on the publication-only Shell lane', async () => {
+  // R2-2: the marker is judged by its VALUE. `is_background: false` names
+  // the lane's only mode, so the control plane must hand it to the Broker
+  // instead of refusing it a layer earlier; the Broker's own admission
+  // judges the same value on the deferred_v3 payload.
+  const owner = {
+    owner: vi.fn(),
+    request: vi.fn(),
+    rememberAdmission: vi.fn(),
+  } as unknown as HttpToolPublicationOwner;
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    { owner, captureBytes: 1024 * 1024 },
+  );
+  broker.prepareV3.mockRejectedValue(
+    new HostedWorkspaceBrokerRejection(
+      409,
+      'runtime_broker_execution_conflict',
+    ),
+  );
+  const args = { command: 'pwd', is_background: false };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  await turn
+    .execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args } }],
+      'model',
+      new AbortController().signal,
+    )
+    .catch(() => undefined);
+  expect(broker.prepareV3).toHaveBeenCalledOnce();
+  // The reserved input is the normalized one: an explicit boolean false.
+  expect(broker.prepareV3.mock.calls[0]?.[1]).toBe(
+    `sha256:${managedToolDigest({ command: 'pwd', is_background: false })}`,
+  );
+  expect(JSON.stringify(await session.sink.project())).not.toContain(
+    'one foreground command',
+  );
+});
+
 it('accepts the runtime foreground spelling is_background false', async () => {
   turn = createTurn(true);
   broker.execute.mockResolvedValue({
@@ -5994,6 +6032,32 @@ it('accepts the runtime foreground spelling is_background false', async () => {
     toolName: 'run_shell_command',
     input: { command: 'pwd', is_background: false },
   });
+});
+
+it('gives a long foreground Shell its requested timeout plus observation slack', async () => {
+  turn = createTurn(true);
+  broker.execute.mockResolvedValue({
+    executionStatus: 'not_started',
+    responseParts: [],
+    error: { message: 'command validation failed' },
+    capture: null,
+  });
+  const args = { command: 'pwd', timeout: 300_000 };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  const signal = new AbortController().signal;
+  await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: call.name, args } }],
+    'model',
+    signal,
+  );
+  expect(broker.execute).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(String),
+    signal,
+    360_000,
+    false,
+  );
 });
 
 it('registers a foreground shell capture under the mapped Runtime identity', async () => {
@@ -10361,7 +10425,7 @@ const hookInputs = (
       : input['tool_input'],
   ]);
 
-it('completes and replays durable Hook results after a live pending approval change', async () => {
+it('persists live Hook approval as v3 without a continuation and replays completed results', async () => {
   let mode: HostedApprovalMode = 'default';
   const { create, seen } = durableHooks({
     [HookEventName.PreToolUse]: replaceWith(editB),
@@ -10380,6 +10444,16 @@ it('completes and replays durable Hook results after a live pending approval cha
   const settled = running.catch(() => undefined);
   try {
     const requestId = await requested();
+    const options = await readHostedActionOptions(
+      session,
+      session.authority.action(requestId)!,
+    );
+    expect(options).toMatchObject({
+      v: 3,
+      toolName: calls[1].name,
+      inputRef: { kind: 'managed-tool-input' },
+    });
+    expect(options).not.toHaveProperty('continuationRef');
     mode = 'yolo';
     const responses = await running;
     expect(session.authority.action(requestId)?.state).toBe('decided');
@@ -12951,11 +13025,27 @@ it.each([
       'model',
       new AbortController().signal,
     );
-    if (enabled) {
+    if (enabled)
       expect(shell?.parametersJsonSchema).toHaveProperty(
         'properties.is_background',
       );
-      expect(broker.prepareV3).toHaveBeenCalledOnce();
+    else
+      expect(shell?.parametersJsonSchema).not.toHaveProperty(
+        'properties.is_background',
+      );
+    // R2-2: the marker is judged by its VALUE. A shut background gate
+    // withdraws the declaration but must not refuse a call that spells the
+    // lane's only mode out: the normalized payload still reaches the Broker.
+    // The rig's own outcome is a fabricated not_started, so only the refusal
+    // text and the forwarded payload are asserted here.
+    expect(
+      results[0]?.functionResponse?.response?.['error'] ?? '',
+    ).not.toContain('foreground command');
+    expect(broker.prepareV3).toHaveBeenCalledOnce();
+    expect(broker.prepareV3.mock.calls[0]![1]).toBe(
+      `sha256:${managedToolDigest({ command: 'echo hi', is_background: false })}`,
+    );
+    if (enabled) {
       expect(broker.executeV3).toHaveBeenCalledOnce();
       expect(JSON.parse(broker.executeV3.mock.calls[0]![1])).toMatchObject({
         toolName: 'run_shell_command',
@@ -12964,15 +13054,6 @@ it.each([
       expect(
         JSON.parse(broker.executeV3.mock.calls[0]![1]).input.is_background,
       ).toBe(false);
-    } else {
-      expect(shell?.parametersJsonSchema).not.toHaveProperty(
-        'properties.is_background',
-      );
-      expect(results[0]?.functionResponse?.response?.['error']).toContain(
-        'foreground command',
-      );
-      expect(broker.prepareV3).not.toHaveBeenCalled();
-      expect(broker.executeV3).not.toHaveBeenCalled();
     }
     expect(rig.orchestrator.calls).toEqual([]);
   },

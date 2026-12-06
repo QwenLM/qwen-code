@@ -774,6 +774,7 @@ export class ChatCompressionService {
     // via `hookSpecificOutput.additionalContext`. The aggregator concatenates
     // additionalContext across all hooks with '\n' separators.
     let hookExtraInstructions = '';
+    let hookBlockReason: string | undefined;
     const hookSystem = config.getHookSystem();
     if (hookSystem) {
       const preCompactTrigger =
@@ -786,6 +787,9 @@ export class ChatCompressionService {
           opts.customInstructions ?? '',
           signal,
         );
+        if (result?.isBlockingDecision()) {
+          hookBlockReason = result.getEffectiveReason();
+        }
         // `getAdditionalContext()` sanitises (`<`/`>` → `&lt;`/`&gt;`) so a
         // hook can't inject XML structure into the summary prompt. Mirrors
         // every other call-site in this repo (toolHookTriggers, agent.ts,
@@ -803,6 +807,27 @@ export class ChatCompressionService {
         if (hookSystem.isManaged()) throw err;
         config.getDebugLogger().warn(`PreCompact hook failed: ${err}`);
       }
+    }
+    if (hookBlockReason !== undefined) {
+      // A manual compaction reports the hook's reason to whoever asked for
+      // it; an automatic one is skipped without counting as a failure.
+      if (compactTrigger === 'manual') {
+        throw new Error(
+          `Compaction was blocked by a PreCompact hook: ${hookBlockReason}`,
+        );
+      }
+      config
+        .getDebugLogger()
+        .warn(`PreCompact hook blocked compaction: ${hookBlockReason}`);
+      return {
+        newHistory: null,
+        info: {
+          originalTokenCount,
+          newTokenCount: originalTokenCount,
+          compressionStatus: CompressionStatus.NOOP,
+          hookBlockReason,
+        },
+      };
     }
 
     // A tool result is still pending when automatic compaction runs before

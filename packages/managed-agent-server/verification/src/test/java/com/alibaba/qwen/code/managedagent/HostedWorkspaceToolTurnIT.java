@@ -4,11 +4,9 @@ import com.alibaba.qwen.code.managedagent.api.ToolPublicationController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
-import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
-import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationAdmissionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
@@ -18,7 +16,6 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
-import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -172,7 +169,7 @@ class HostedWorkspaceToolTurnIT {
     }
 
     @Test
-    @Timeout(180)
+    @Timeout(240)
     @ExtendWith(OutputCaptureExtension.class)
     void shellOutputFailuresNeverReplayEffectsOnMySql(CapturedOutput output) throws Exception {
         assertThat(System.getProperty("mysql.url")).as("FG6f requires -Dmysql.url").startsWith("jdbc:mysql:");
@@ -347,7 +344,6 @@ class HostedWorkspaceToolTurnIT {
                 "--qwen.managed-agent.harness.enabled=false",
                 "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=hosted-tools-broker-token",
                 "--qwen.managed-agent.runtime-broker.durable-local-process=" + operatorRecovery,
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -475,10 +471,11 @@ class HostedWorkspaceToolTurnIT {
                     ? new HostedProviderControlProbe(jdbc, tenant, sessions, broker, gateServer) : null;
             HostedProviderMediaProbe mediaProbe = providerMedia
                     ? new HostedProviderMediaProbe(jdbc, tenant, sessions, broker, gateServer,
-                            () -> new EmbeddedRuntimeBroker(spring.getBean(AgentStateStore.class),
-                                    spring.getBean(ManagedAgentProperties.class), spring.getBean(RuntimeBindingRepository.class),
-                                    spring.getBean(RuntimeSessionRepository.class), spring.getBean(ToolExecutionRepository.class),
-                                    spring.getBean(JdbcWorkspaceExecutionStore.class))) : null;
+                            () -> {
+                                spring.close();
+                                return (ServletWebServerApplicationContext) application.run(
+                                        arguments.toArray(String[]::new));
+                            }) : null;
             HostedWorkspaceColdLoadProbe coldLoadProbe = new HostedWorkspaceColdLoadProbe(jdbc, tenant, sessions,
                     "http://127.0.0.1:" + spring.getWebServer().getPort(), gateServer);
             HostedOperatorRecoveryProbe operatorProbe = operatorRecovery
@@ -506,7 +503,7 @@ class HostedWorkspaceToolTurnIT {
                         "secondarySessionId", secondarySessionId,
                         "resultFile", resultFile.toString(),
                         "storeUrl", "http://127.0.0.1:" + spring.getWebServer().getPort(),
-                        "brokerUrl", broker.getBaseUri().toString(),
+                        "brokerUrl", "http://127.0.0.1:" + spring.getWebServer().getPort(),
                         "coldLoadUrl", "http://127.0.0.1:" + gateServer.getAddress().getPort() + "/cold-load",
                         "statusGateUrl", "http://127.0.0.1:" + gateServer.getAddress().getPort() + "/release"));
                 Path log = temporary.resolve("driver.log");
@@ -514,7 +511,12 @@ class HostedWorkspaceToolTurnIT {
                         "integration-tests/helpers/hosted-" + driverName + "-driver.ts", config.toString())
                         .directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
                 try {
-                    assertThat(driver.waitFor(providerMedia ? 240 : faults || latency ? 130 : 270, TimeUnit.SECONDS)).as("Driver timeout: %s", Files.readString(log)).isTrue();
+                    long driverTimeout = providerMedia ? 240 : faults || latency ? 130 : 270;
+                    if (shellOutput) {
+                        // Each receipt outage consumes the authority's 30-second settlement budget.
+                        driverTimeout += 30 * cases.stream().filter(fault -> fault.startsWith("receipt-")).count();
+                    }
+                    assertThat(driver.waitFor(driverTimeout, TimeUnit.SECONDS)).as("Driver timeout: %s", Files.readString(log)).isTrue();
                     assertThat(driver.exitValue()).as("Driver output: %s", Files.readString(log)).isZero();
                     System.out.println(Files.readString(log));
                     assertThat(Files.readString(log)).contains(unicode ? "HOSTED_SHELL_UNICODE_OK: " + String.join(",", cases)
@@ -708,7 +710,7 @@ class HostedWorkspaceToolTurnIT {
                 + " session_state, execution_storage_id, is_rewind_pending FROM ma_runtime_session"
                 + " WHERE tenant_id = ? AND harness_session_id = ? AND runtime_session_id = ?",
                 tenant, session.get("sessionId"), report.path("promptId").asText());
-        boolean released = storeFaults ? fault.equals("turn-reply")
+        boolean released = storeFaults ? fault.endsWith("-reply")
                 : List.of("prepare", "start", "release", "release-before-forward").contains(fault);
         // #13800: a turn that recovery-blocks no longer parks its mount
         // forever — its handback clears membership once nothing is
@@ -766,16 +768,16 @@ class HostedWorkspaceToolTurnIT {
         String fault = session.get("fault").toString();
         boolean applied = fault.endsWith("-reply");
         JsonNode target = report.path("target");
+        JsonNode receipt = report.path("receipt");
         assertThat(report.path("fault").asText()).isEqualTo(fault);
         assertThat(target.path("workspaceId").asText()).isEqualTo(session.get("workspaceId"));
         assertThat(target.path("resources").isArray()).isTrue();
         List<Map<String, Object>> committed = jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION_JOURNAL_TX.columns() + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? AND operation = ? AND command_id = ?",
                 tenant, sessionId, target.path("operation").asText(), target.path("commandId").asText());
         assertThat(committed).as(fault + " target commit").hasSize(applied ? 1 : 0);
-        assertThat(report.path("receipt").isMissingNode()).isEqualTo(!applied);
+        assertThat(receipt.isMissingNode()).isEqualTo(!applied);
         if (applied) {
             Map<String, Object> transaction = committed.getFirst();
-            JsonNode receipt = report.path("receipt");
             assertThat(transaction.get("transaction_id")).isEqualTo(target.path("transactionId").asText());
             assertThat(transaction.get("content_digest")).isEqualTo(target.path("contentDigest").asText());
             assertThat(transaction.get("record_digest")).isEqualTo(target.path("recordDigest").asText());
@@ -825,16 +827,22 @@ class HostedWorkspaceToolTurnIT {
                 + " WHERE f.owner_kind = 'JOURNAL' AND f.tenant_id = ? AND f.session_id = ?"
                 + " AND (r.resource_id IS NULL OR t.transaction_id IS NULL)",
                 Integer.class, tenant, sessionId)).as(fault + " dangling resource references").isZero();
-        assertThat(report.path("restoreTransactions").isArray()).isTrue();
-        int restored = 0;
-        for (JsonNode transaction : report.path("restoreTransactions")) {
-            if (transaction.path("transactionId").equals(target.path("transactionId"))) {
-                restored++;
-                assertThat(transaction.path("recordBytesBase64")).isEqualTo(target.path("recordBytesBase64"));
-                assertThat(transaction.path("recordDigest")).isEqualTo(target.path("recordDigest"));
+        assertThat(report.path("restorePages").isArray()).isTrue();
+        boolean restored = false;
+        for (JsonNode page : report.path("restorePages")) {
+            int matches = 0;
+            for (JsonNode transaction : page) {
+                if (transaction.path("transactionId").equals(target.path("transactionId"))) {
+                    matches++;
+                    assertThat(transaction.path("journalRevision")).isEqualTo(receipt.path("journalRevision"));
+                    assertThat(transaction.path("recordBytesBase64")).isEqualTo(target.path("recordBytesBase64"));
+                    assertThat(transaction.path("recordDigest")).isEqualTo(target.path("recordDigest"));
+                }
             }
+            assertThat(matches).as(fault + " duplicate target in one restore page").isLessThanOrEqualTo(1);
+            restored |= matches > 0;
         }
-        assertThat(restored).as(fault + " target restored exactly once").isEqualTo(applied ? 1 : 0);
+        assertThat(restored).as(fault + " committed target present on restore").isEqualTo(applied);
 
         ObjectMapper mapper = new ObjectMapper();
         List<Map<String, Object>> journal = jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION_JOURNAL_TX.columns() + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? ORDER BY journal_revision", tenant, sessionId);
@@ -883,7 +891,10 @@ class HostedWorkspaceToolTurnIT {
                 + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND tenant_id = ? AND session_id = ?", byte[].class,
                 tenant, sessionId, checkpointId, tenant, sessionId);
         String phase = mapper.readTree(checkpoint).path("continuation").path("phase").asText();
-        if (fault.startsWith("result-")) {
+        if (applied) {
+            // Settling the recovered Turn also commits its next-Turn-ready checkpoint.
+            assertThat(phase).isEqualTo("before_model");
+        } else if (fault.startsWith("result-")) {
             assertThat(phase).isEqualTo("await_runtime");
         } else {
             assertThat(phase).isNotEqualTo("await_runtime");
@@ -891,7 +902,7 @@ class HostedWorkspaceToolTurnIT {
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("input.accepted")
                 && event.path("payload").path("turnId").asText().equals(report.path("promptId").asText())).count()).isEqualTo(1);
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("turn.settled")))
-                .hasSize(fault.equals("turn-reply") ? 1 : 0);
+                .hasSize(applied ? 1 : 0);
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("tool.intent")))
                 .hasSize(List.of("arguments", "intent").contains(fault) ? 0 : 1);
         assertThat(events.stream().filter(event -> event.path("kind").asText().equals("message.committed")

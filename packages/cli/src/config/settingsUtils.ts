@@ -165,7 +165,7 @@ export function getAllSettingKeys(): string[] {
 const SETTINGS_DIALOG_ORDER: readonly string[] = [
   // Workflow Control - most impactful setting
   'tools.approvalMode',
-  'tools.codeModeOnly',
+  'tools.mode',
 
   // Localization - users often set this first
   'general.language',
@@ -255,6 +255,10 @@ export function validateSettingValue(
     def.excludedValues?.includes(value as string | number)
   ) {
     return `Value must not be ${String(value)}`;
+  }
+  if (def.validate) {
+    const customError = def.validate(value);
+    if (customError) return customError;
   }
   return undefined;
 }
