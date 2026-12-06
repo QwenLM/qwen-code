@@ -25,7 +25,7 @@
 - 与 TypeScript 现有实现保持 **100% 行为与安全等价**：`O_NOFOLLOW` 拒绝软链、常规文件校验、TOCTOU `size/mtime/ctime` 二次 `stat` 校验、managed 会话回退、`}{` 粘连 JSONL 回退、游标排序（`mtime desc, name asc`）、项目归属判定、标题/来源优先级以及 `AbortSignal` 取消语义。
 - **零第三方 Rust crate 依赖**（纯 Rust 标准库，Edition 2021），离线 `< 1 s` 完成编译且供应链面极小，对齐 `packages/core/vendor/landlock-run/` 先例。
 - 在缺失预编译二进制或不支持的平台上**零回归**：保留并同步修复 87% `memory_catalog_snapshot` fallback 缺陷的 JS 兜底轨。
-- 在通过非持久化目录监听（`fs.watch`）盯住工作区 `chats/` 目录时，将 `PersistedSessionListCache` 有效期从 `2_000 ms` 延长至 `30_000 ms`；监听不可用或报错时 fail-closed 自动回退到 `2_000 ms`。
+- 在非 macOS 平台上由非持久化目录监听（`fs.watch`）、在 macOS 上由基于异步 `stat` 的目录指纹盯住工作区 `chats/` 目录时，将 `PersistedSessionListCache` 有效期从 `2_000 ms` 延长至 `30_000 ms`；监听/指纹不可用、超过 `50,000` 文件指纹上限或报错时 fail-closed 自动回退到 `2_000 ms`。
 
 ## 非目标
 
@@ -99,37 +99,38 @@
 
 - 未传 `watchDir` 或监听不可用时，保持现有 `ttlMs = 2_000 ms` 行为完全不变。
 - 新增可选构造参数 `watchedTtlMs`（`session-list.ts` 中设为 `30_000 ms`）与 `lookup(scope, loader, { signal, watchDir })` 的 `watchDir` 参数。
-- 在启动 `loader` **之前**挂载非持久化 `fs.watch(watchDir, { persistent: false })`，并搭配基于 `stat` 的目录指纹校验，防范 macOS FSEvents 或网络文件系统下 `fs.watch` 返回有效句柄却静默无回调的情形：
-  - 仅在相关文件名（`*.jsonl` 但排除 `*.ledger.jsonl`、`*.title.json`、`path.basename(watchDir)` 或 `filename === null`）触发事件时失效；忽略 `.ledger.jsonl`、`.prompt-time.json` 等高频噪声写入，避免活跃回合抖动。
-  - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 执行一次快速目录项新鲜度检查（`statSync(watchDir)` + `readdirSync(watchDir)` 相关文件名集合核对；当目录时钟推进或处于 50 ms 粗粒度时钟窗口内时，直接逐项核对相关文件的 `ino`/`size`/`mtimeMs`/`ctimeMs`，使 `.artifacts.json` 原子更新保持命中而 `.title.json` 原子替换即便伴随新建 `.ledger.jsonl` 也立即失效）。
-  - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找执行相关文件全量 `stat` 指纹复验（先在内存中统计相关文件名数量，超过 `5,000` 直接零 `lstatSync` fail-closed 退回 `2_000 ms`；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
-  - 扫描前后的目录指纹比对与 `slot.generation` 递增双重拦截 `inFlight` 期间的外部写入，避免将潜在陈旧快照装入缓存。
+- 在非 macOS 平台上，于启动 `loader` **之前**挂载非持久化 `fs.watch(watchDir, { persistent: false })` 并搭配基于 `stat` 的目录指纹校验；在 macOS（`darwin`）上跳过 `fs.watch`，直接由基于 `stat` 的目录指纹承载 30s 扩展缓存，因为 libuv 在 macOS 上将全部目录 `fs.watch` 复用到单一共享的 FSEvents CFRunLoop 线程，且在 `FSWatcher.close()` 时于 JS 主线程同步调用 `uv_sem_wait()`，一旦 `fseventsd` 变慢或退化就会将多工作区 daemon 事件循环冻结数分钟：
+  - 仅在相关文件名（`*.jsonl` 但排除 `*.ledger.jsonl`、`*.title.json`、`path.basename(watchDir)` 或 `filename === null`）触发事件时失效；已建好的缓存（`cache_hit`）忽略 `.ledger.jsonl`、`.prompt-time.json` 及原子写入的 `.artifacts.json` 等高频噪声，避免活跃回合抖动（在无原生 watcher 的 macOS 上，若扫描进行中的短窗口内发生目录时间戳变动，缓存会保守跳过本次快照写入并将并发请求合并到一次后续重扫，避免扫描中创建后删除的 ABA 短暂会话被钉进 `30 s` 缓存）。
+  - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 在主线程之外执行单飞异步目录新鲜度校验（目录时间戳稳定越过 50 ms 粗粒度时钟窗口且未推进时，仅需单次 `fs.promises.stat(watchDir)` 快路径；当目录时钟推进或尚未越过粗粒度时钟窗口时，核对 `fs.promises.readdir(watchDir)` 相关文件名集合并以有界并发 `fs.promises.lstat` 比对相关文件的 `ino`/`size`/`mtimeMs`/`ctimeMs`，使 `.artifacts.json` 原子更新保持命中而 `.title.json` 原子替换即便伴随新建 `.ledger.jsonl` 也立即失效）。
+  - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找在主线程之外以有界并发执行相关文件全量 `lstat` 指纹复验（先在内存中统计相关文件名数量，超过 `50,000` 直接零 `lstat` fail-closed 退回 `2_000 ms`，同时保留目录 `(dev, ino)` 身份使超限目录被整体替换时仍可即时失效；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
+  - 扫描前后的目录指纹比对（无原生 watcher 的 macOS 路径同时核对扫描起始目录 `(mtimeMs, ctimeMs)` 以拦截扫描中创建后立即删除的 ABA 短暂会话）、`single_flight` 合并前对在途扫描起始指纹、`stat_failed` 与目录身份的新鲜度校验（已确认的相关文件变更或 `stat_failed` 恢复可读时立即启动新扫描，而仅目录时间戳变化如扫描中原子更新 `.artifacts.json` 或同 inode 持续 `stat_failed` 时则合并安排一次当前扫描结束后的单次重扫）与 `slot.generation` 递增协同工作，既避免装入陈旧快照或加入陈旧扫描，也避免活跃工作区并发重扫风暴。
   - 行级 sidecar 元数据（`PersistedSidecarLoad`：`.artifacts.json`、`.pr.json`、`.goal.json`、`.worktree.json`、`.ledger.jsonl`）保留独立的 `PERSISTED_SIDECAR_TTL_MS = 2_000 ms` 短有效期，保证外部 sidecar 更新在 2 秒后即可刷新而无需重扫全部 transcript。
-  - 同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄，避免在刷新请求中同步调用 macOS FSEvents `FSWatcher.close()` 阻塞整个 daemon 事件循环；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或空闲超时（`watchedTtlMs`，仅在首次进入空闲态时启动且不被无后续 `lookup()` 的后台写入或重复 `invalidate()` 续期）时，可靠关闭并按需重新绑定或释放 watcher。
+  - 在启用原生 `fs.watch` 的平台上，同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄以减少频繁开关抖动；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或空闲超时（`watchedTtlMs`，仅在首次进入空闲态时启动且不被无后续 `lookup()` 的后台写入或重复 `invalidate()` 续期）时，可靠关闭并按需重新绑定或释放 watcher。
   - 若 `fs.watch` 抛错或触发 `error` 事件，立即关闭 watcher 并 fail-closed 退回 `2_000 ms` `ttlMs`；在条目过期、淘汰或 `cache.clear()` 时可靠关闭全部 watcher，杜绝 fd 泄漏。
 
 ## 设计决策与权衡
 
-| 决策项       | 选定方案                                                         | 理由                                                                                                                                                               |
-| ------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 分发形态     | `vendor/session-scan/` 单二进制 CLI                              | 复刻 `vendor/landlock-run/` 与 `vendor/ripgrep/`；零外部 crate；`copy_bundle_assets.js` 已自动搬运 `vendor/`；避免引入 `napi-rs` 工具链及跨 Node 版本的 ABI 耦合。 |
-| 业务规则归属 | 保留在 TypeScript；Rust 只吐原始提取字段                         | 避免项目哈希、worktree 根推导、代理对截断、managed 会话与 `}{` 损坏恢复等语义在双语言间漂移。                                                                      |
-| 小目录阈值   | `RUST_SCAN_MIN_FILES = 32`                                       | 子进程启动约 `3–5 ms`，修复 fallback 后 `< 32` 个文件进程内扫描仅需 `< 3 ms`。                                                                                     |
-| 缓存失效机制 | `chatsDir` 非持久化 `fs.watch` + `30 s` 上限 + `2 s` fail-closed | 零新依赖，每个活跃工作区仅占 1 个 fd，覆盖外部创建/改名/删除与原地追加，即使遇到丢失事件的网络文件系统也会在 `30 s` 内自愈。                                       |
+| 决策项       | 选定方案                                                                      | 理由                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 分发形态     | `vendor/session-scan/` 单二进制 CLI                                           | 复刻 `vendor/landlock-run/` 与 `vendor/ripgrep/`；零外部 crate；`copy_bundle_assets.js` 已自动搬运 `vendor/`；避免引入 `napi-rs` 工具链及跨 Node 版本的 ABI 耦合。             |
+| 业务规则归属 | 保留在 TypeScript；Rust 只吐原始提取字段                                      | 避免项目哈希、worktree 根推导、代理对截断、managed 会话与 `}{` 损坏恢复等语义在双语言间漂移。                                                                                  |
+| 小目录阈值   | `RUST_SCAN_MIN_FILES = 32`                                                    | 子进程启动约 `3–5 ms`，修复 fallback 后 `< 32` 个文件进程内扫描仅需 `< 3 ms`。                                                                                                 |
+| 缓存失效机制 | 非 macOS 非持久化 `fs.watch` + 全平台基于 `stat` 的目录指纹（macOS 仅用指纹） | 零新依赖，覆盖 Linux/macOS/Windows 外部创建/改名/删除与原地追加，维持 `30 s` 上限与 `2 s` fail-closed 回退，同时彻底避免 macOS libuv FSEvents `FSWatcher.close()` 主线程卡死。 |
 
 ## 约束与风险
 
 - **多平台二进制覆盖：** 当前内置 `x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin`（`riscv64-linux` 通过 `@qwen-code/native-linux-riscv64` 分发）；macOS `x64-darwin` 与 `x64-win32` 在 CI/发版运行 `scripts/build_session_scan.mjs` 前自动走修复后的 JS 兜底轨。
 - **JSON 转义与 Unicode 保真：** Rust 必须完整解码包括 `\uXXXX` UTF-16 代理对（如提问/标题中的 emoji）在内的 JSON 转义，保证与 `JSON.parse` 逐字一致。
 - **跨平台 `O_NOFOLLOW` 常量差异：** Linux `aarch64` 为 `0x8000`（八进制 `0100000`）、Linux `x86_64` 与 `riscv64` 为 `0x20000`、macOS 为 `0x0100`；通过编译期 `#[cfg]` 常量配合 `lstat`/`fstat` 的 `dev/ino` 双重校验保护全部目标平台。
-- **inotify 配额：** 每个缓存中的工作区 `chats/` 仅挂 1 个非递归 watcher 并在过期/淘汰时关闭，且任何 `EMFILE`/`ENOSPC` 均 fail-closed 退回 2 s TTL。
+- **inotify / 监听配额（非 macOS）：** 在 Linux 与 Windows 上，每个缓存中的工作区 `chats/` 仅挂 1 个非递归 watcher 并在过期/淘汰时关闭，任何 `EMFILE`/`ENOSPC` 均 fail-closed 退回 `2 s` TTL。在 macOS（`darwin`）上，`PersistedSessionListCache` 不为缓存中的 `chats/` 目录创建任何 `fs.watch` 句柄，从而彻底消除 libuv FSEvents `FSWatcher.close()` 引起的主线程 `uv_sem_wait()` 卡死。
+- **macOS 原地追加检测窗口：** 由于 macOS 仅依赖基于 `stat` 的目录指纹而不挂 `fs.watch`，外部进程对既有 transcript 执行且未改变目录项的原地追加会在 `2_000 ms` 复验窗口后检出，而非依赖 FSEvents 立即回调（daemon 进程自身写入以及外部新增/改名/删除/原子 `.title.json` 替换/目录替换仍立即失效）。
 
 ## 验证计划与验收标准
 
 1. **单元与契约测试：**
    - `packages/core/src/services/session-catalog-read.test.ts`：既有全部用例通过，新增回归用例验证第 4 行 52 KiB `memory_catalog_snapshot` 命中单次打开快路径（`catalogReadFallbacks === 0`）。
    - `packages/core/src/services/session-scanner.test.ts`：Rust 与 JS 逐项一致性测试，覆盖 CRLF、中文/emoji 代理对、`displayText: ""`、`memory_catalog_snapshot`、历史空串 `sourceType`、`}{` 粘连行、managed header/owner、软链 `O_NOFOLLOW` 跳过且不回退重开、TOCTOU 增长回退、`AbortSignal`、游标分页、缺失二进制回退以及 `listAllProjectSessionIds`。
-   - `packages/cli/src/serve/server/persisted-session-list-cache.test.ts`：既有全部用例通过，新增测试覆盖 watched TTL 延长、外部创建/追加/改名/删除立即失效、忽略 `.ledger.jsonl`、并发扫描期间写入竞态防护、watcher 异常 fail-closed 以及过期/淘汰/清空时关闭 watcher。
+   - `packages/cli/src/serve/server/persisted-session-list-cache.test.ts`：既有自定义 watcher 契约测试在全平台通过（真实 `fs.watch` 空闲回收用例在 `darwin` 上通过 `it.skipIf(process.platform === 'darwin')` 跳过，空闲截止回收语义由假时钟测试全平台覆盖），并新增测试覆盖：`darwin` 纯目录指纹 30s 缓存与零 `fs.watch` 调用、非 `darwin` 默认挂载 `fs.watch`、无 watcher ABA 短暂会话拦截、超过 `5,000` 文件零主线程同步 FS 异步保持缓存、超过 `50,000` 文件目录 `(dev, ino)` 身份保持与零 `lstat`、单飞异步重验与等待者中断隔离、粗粒度时钟同 tick 增删检出、`stat_failed`（`EACCES` / 中途消失）重验与共享重试、扫描期原子 `.artifacts.json` 合并单次后续重扫及共享扫描完成后的 first-wins 取消语义、watcher 异常 fail-closed 以及过期/淘汰/清空时清理 watcher。
 2. **本机真实数据对拍与性能验证：**
    - 在本机 1,435 会话的 `qwen-code/chats` 目录上运行编译后的 `SessionService.listSessions({ forCatalog: true, size: 10_000 })` 与 `listAllProjectSessionIds('active')`，对比 Rust 开启与关闭（`QWEN_DISABLE_RUST_SESSION_SCAN=1`），断言每一条返回记录与 ID **深度相等**并记录实测耗时改善。
 3. **仓库门禁：**

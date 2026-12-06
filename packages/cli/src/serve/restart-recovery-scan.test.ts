@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import {
   appendPromptLedgerRecord,
   type PromptLedgerRecord,
@@ -510,22 +511,52 @@ describe('scanRestartRecoveries', () => {
     ).toEqual([]);
   });
 
-  it('sorts newest first and breaks equal-timestamp ties by input order', async () => {
+  it('sorts newest first and breaks equal-timestamp ties by input order under concurrent heterogeneous reads', async () => {
     const root = makeScanRoot();
     writeLedger(root, 'older', [inFlight('p1', NOW - 2000)]);
-    writeLedger(root, 'newer-a', [inFlight('p1', NOW)]);
-    writeLedger(root, 'newer-b', [inFlight('p1', NOW)]);
     writeLedger(root, 'middle', [inFlight('p1', NOW - 1000)]);
+    const tiedIds: string[] = [];
+    // Vary file sizes across 120 equal-timestamp ledgers so concurrent async
+    // reads complete out of input order, pinning the `left.index - right.index`
+    // tiebreak deterministically.
+    for (let i = 0; i < 120; i += 1) {
+      const id = `tie-${String(i).padStart(3, '0')}`;
+      tiedIds.push(id);
+      const ledgerPath = root.ledgerPath(id);
+      const padLines = i % 3 === 0 ? 400 : i % 3 === 1 ? 80 : 0;
+      const lines: string[] = [];
+      for (let j = 0; j < padLines; j += 1) {
+        lines.push(
+          `${JSON.stringify({
+            v: 1,
+            promptId: `pad-${j}`,
+            terminal: 'completed',
+            at: NOW - 5000 - j,
+          })}\n`,
+        );
+      }
+      lines.push(
+        `${JSON.stringify({
+          v: 1,
+          promptId: 'p1',
+          state: 'in_flight',
+          at: NOW,
+        })}\n`,
+      );
+      writeFileSync(ledgerPath, lines.join(''), 'utf8');
+    }
 
-    expect(
-      (
-        await scanRestartRecoveries({
-          sessionService: root.sessionService,
-          sessionIds: ['older', 'newer-a', 'newer-b', 'middle'],
-          sinceMs: WINDOW_START,
-        })
-      ).items.map((item) => item.sessionId),
-    ).toEqual(['newer-a', 'newer-b', 'middle', 'older']);
+    const sessionIds = ['older', ...tiedIds, 'middle'];
+    const result = await scanRestartRecoveries({
+      sessionService: root.sessionService,
+      sessionIds,
+      sinceMs: WINDOW_START,
+    });
+    expect(result.items.map((item) => item.sessionId)).toEqual([
+      ...tiedIds,
+      'middle',
+      'older',
+    ]);
   });
 
   it('truncates beyond the per-workspace cap', async () => {
@@ -569,6 +600,11 @@ describe('scanRestartRecoveries', () => {
     const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
     const openSyncSpy = vi.spyOn(fs, 'openSync');
     const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+    const syncLedgerSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecords');
+    const asyncLedgerSpy = vi.spyOn(
+      promptLedger,
+      'readPromptLedgerRecordsAsync',
+    );
 
     let immediateFiredBeforeResolve = false;
     let resolved = false;
@@ -586,6 +622,8 @@ describe('scanRestartRecoveries', () => {
     const result = await scanPromise;
     expect(result.items).toHaveLength(64);
     expect(immediateFiredBeforeResolve).toBe(true);
+    expect(syncLedgerSpy).not.toHaveBeenCalled();
+    expect(asyncLedgerSpy).toHaveBeenCalledTimes(64);
     expect(statSyncSpy).not.toHaveBeenCalled();
     expect(lstatSyncSpy).not.toHaveBeenCalled();
     expect(openSyncSpy).not.toHaveBeenCalled();

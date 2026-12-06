@@ -435,7 +435,7 @@ describe('readPromptLedgerRecordsAsync', () => {
     });
   });
 
-  it('aborts promptly when the caller signal is already aborted', async () => {
+  it('aborts promptly when the caller signal is already aborted on non-empty and empty ledgers', async () => {
     const filePath = ledgerPath('async-aborted');
     appendPromptLedgerRecord(filePath, {
       v: 1,
@@ -443,11 +443,16 @@ describe('readPromptLedgerRecordsAsync', () => {
       state: 'in_flight',
       at: 1,
     });
+    const emptyPath = ledgerPath('async-aborted-empty');
+    writeFileSync(emptyPath, '', 'utf8');
     const controller = new AbortController();
     const reason = new Error('cancelled');
     controller.abort(reason);
     await expect(
       readPromptLedgerRecordsAsync(filePath, { signal: controller.signal }),
+    ).rejects.toBe(reason);
+    await expect(
+      readPromptLedgerRecordsAsync(emptyPath, { signal: controller.signal }),
     ).rejects.toBe(reason);
   });
 });

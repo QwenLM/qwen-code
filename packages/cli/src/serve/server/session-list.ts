@@ -50,6 +50,7 @@ import {
   type PersistedSessionListSnapshot,
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
+import { runWithConcurrency } from '../concurrency.js';
 import { laterActivityTimestamp } from './activity-timestamp.js';
 import { classifyTopLevelConversationSource } from '../../runtime/live-session-source.js';
 import {
@@ -1242,26 +1243,22 @@ async function enrichPersistedSummariesSidecars(
   const entries = [...bySessionId.entries()];
   if (entries.length === 0) return;
   const getRuntimeRoots = createRuntimeRootsLoader(service);
-  let nextIndex = 0;
-  const workerCount = Math.min(PAGE_SIDECAR_CONCURRENCY, entries.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIndex < entries.length) {
-        signal?.throwIfAborted();
-        const [sessionId, summary] = entries[nextIndex++]!;
-        const enriched = await enrichSingleRowSidecars(
-          summary,
-          service,
-          archiveState,
-          signal,
-          isSessionRetirementFenced,
-          getRuntimeRoots,
-        );
-        bySessionId.set(sessionId, enriched);
-      }
-    }),
+  await runWithConcurrency(
+    entries,
+    PAGE_SIDECAR_CONCURRENCY,
+    async ([sessionId, summary]) => {
+      const enriched = await enrichSingleRowSidecars(
+        summary,
+        service,
+        archiveState,
+        signal,
+        isSessionRetirementFenced,
+        getRuntimeRoots,
+      );
+      bySessionId.set(sessionId, enriched);
+    },
+    { signal },
   );
-  signal?.throwIfAborted();
 }
 
 function readPersistedSidecars(
@@ -1397,32 +1394,26 @@ async function enrichCatalogPage(
     const stored = persistedById.get(sessionId);
     if (stored) persistedTargets.push({ sessionId, stored });
   }
-  let nextIndex = 0;
-  const workerCount = Math.min(
+  await runWithConcurrency(
+    persistedTargets,
     PAGE_SIDECAR_CONCURRENCY,
-    persistedTargets.length,
-  );
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIndex < persistedTargets.length) {
-        signal?.throwIfAborted();
-        const { sessionId, stored } = persistedTargets[nextIndex++]!;
-        detailsById.set(
-          sessionId,
-          clonePersistedSummary(
-            await readPersistedSidecars(
-              stored,
-              service,
-              archiveState,
-              signal,
-              revalidateWorktree,
-              isSessionRetirementFenced,
-              getRuntimeRoots,
-            ),
+    async ({ sessionId, stored }) => {
+      detailsById.set(
+        sessionId,
+        clonePersistedSummary(
+          await readPersistedSidecars(
+            stored,
+            service,
+            archiveState,
+            signal,
+            revalidateWorktree,
+            isSessionRetirementFenced,
+            getRuntimeRoots,
           ),
-        );
-      }
-    }),
+        ),
+      );
+    },
+    { signal },
   );
   // Replay live merges on the enriched rows. The selected summaries keep
   // their organization, sort keys, and cursor identity.
@@ -1438,13 +1429,16 @@ async function enrichCatalogPage(
     }
   }
   if (liveOnlyTargets.length > 0) {
-    await Promise.all(
-      liveOnlyTargets.map(async (live) => {
+    await runWithConcurrency(
+      liveOnlyTargets,
+      PAGE_SIDECAR_CONCURRENCY,
+      async (live) => {
         detailsById.set(
           live.sessionId,
           await liveOnlySummary(live, service, signal),
         );
-      }),
+      },
+      { signal },
     );
   }
   signal?.throwIfAborted();
@@ -2307,7 +2301,6 @@ async function enrichPromptTimes(
   >,
   preferCache = false,
 ): Promise<void> {
-  let nextIndex = 0;
   const allowSidecarWrite =
     readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
   const promptReadOptions =
@@ -2318,34 +2311,29 @@ async function enrichPromptTimes(
           ...(!allowSidecarWrite ? { allowSidecarWrite: false } : {}),
         }
       : undefined;
-  await Promise.all(
-    Array.from(
-      { length: Math.min(PROMPT_TIME_ENRICH_CONCURRENCY, sessions.length) },
-      async () => {
-        while (nextIndex < sessions.length) {
-          readOptions.signal?.throwIfAborted();
-          const session = sessions[nextIndex++]!;
-          try {
-            session.lastUserPromptAt = await waitForQuestionTime(
-              promptReadOptions
-                ? service.getLastUserPromptAt(
-                    session.sessionId,
-                    archiveState,
-                    promptReadOptions,
-                  )
-                : service.getLastUserPromptAt(session.sessionId, archiveState),
-              readOptions.signal,
-            );
-          } catch {
-            // One unreadable transcript must not fail the page; abort still wins.
-            readOptions.signal?.throwIfAborted();
-            session.lastUserPromptAt = undefined;
-          }
-        }
-      },
-    ),
+  await runWithConcurrency(
+    sessions,
+    PROMPT_TIME_ENRICH_CONCURRENCY,
+    async (session) => {
+      try {
+        session.lastUserPromptAt = await waitForQuestionTime(
+          promptReadOptions
+            ? service.getLastUserPromptAt(
+                session.sessionId,
+                archiveState,
+                promptReadOptions,
+              )
+            : service.getLastUserPromptAt(session.sessionId, archiveState),
+          readOptions.signal,
+        );
+      } catch {
+        // One unreadable transcript must not fail the page; abort still wins.
+        readOptions.signal?.throwIfAborted();
+        session.lastUserPromptAt = undefined;
+      }
+    },
+    { signal: readOptions.signal },
   );
-  readOptions.signal?.throwIfAborted();
 }
 
 async function listWorkspaceSessionsForResponseInRuntime(

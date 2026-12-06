@@ -18,6 +18,7 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
+import { runWithConcurrency } from './concurrency.js';
 
 const LEDGER_TAIL_BYTES = 64 * 1024;
 const RECOVERY_SOURCE_TAIL_BYTES = 64 * 1024;
@@ -287,49 +288,39 @@ export async function scanRestartRecoveries({
   signal,
   isSessionLiveActive,
 }: ScanRestartRecoveriesInput): Promise<RestartRecoveryScanResult> {
-  signal?.throwIfAborted();
   const matched: Array<{ index: number; item: RestartRecoveryItem }> = [];
-  let nextIndex = 0;
-  const workerCount = Math.min(RECOVERY_SCAN_CONCURRENCY, sessionIds.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIndex < sessionIds.length) {
+  await runWithConcurrency(
+    sessionIds,
+    RECOVERY_SCAN_CONCURRENCY,
+    async (sessionId, index) => {
+      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
+      let mtimeMs: number;
+      try {
+        const stat = await lstatAsync(ledgerPath);
+        if (!stat.isFile()) return;
+        mtimeMs = stat.mtimeMs;
+      } catch {
         signal?.throwIfAborted();
-        const index = nextIndex++;
-        const sessionId = sessionIds[index]!;
-        const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
-        let mtimeMs: number;
-        try {
-          const stat = await lstatAsync(ledgerPath);
-          if (!stat.isFile()) continue;
-          mtimeMs = stat.mtimeMs;
-        } catch {
-          signal?.throwIfAborted();
-          continue;
-        }
-        // The ledger is append-only, so its mtime bounds every record in it.
-        if (mtimeMs < sinceMs) continue;
-
-        const state = await readRestartRecoveryState(
-          ledgerPath,
-          sinceMs,
-          signal,
-        );
-        if (state.kind !== 'interrupted') continue;
-        if (isSessionLiveActive?.(sessionId)) continue;
-
-        matched.push({
-          index,
-          item: {
-            sessionId,
-            lastActivityAt: state.lastActivityAt,
-            interruption: state.interruption,
-          },
-        });
+        return;
       }
-    }),
+      // The ledger is append-only, so its mtime bounds every record in it.
+      if (mtimeMs < sinceMs) return;
+
+      const state = await readRestartRecoveryState(ledgerPath, sinceMs, signal);
+      if (state.kind !== 'interrupted') return;
+      if (isSessionLiveActive?.(sessionId)) return;
+
+      matched.push({
+        index,
+        item: {
+          sessionId,
+          lastActivityAt: state.lastActivityAt,
+          interruption: state.interruption,
+        },
+      });
+    },
+    { signal },
   );
-  signal?.throwIfAborted();
 
   matched.sort(
     (left, right) =>
