@@ -553,7 +553,7 @@ export function nativeStageLockRoot(rootDir) {
   return path.join(path.resolve(rootDir), '.dist-native-locks');
 }
 
-function readProcessStartTime(pid) {
+function readProcessIdentity(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
     return null;
   }
@@ -566,19 +566,35 @@ function readProcessStartTime(pid) {
         .slice(closeParen + 2)
         .trim()
         .split(/\s+/);
-      return fields[19] || null;
-    } catch {
+      const state = fields[0];
+      if (state === 'Z' || state === 'X') {
+        return { alive: false, startTime: null };
+      }
+      return { alive: true, startTime: fields[19] || null };
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        return { alive: false, startTime: null };
+      }
       return null;
     }
   }
   if (process.platform !== 'win32') {
     try {
-      const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf-8',
-        env: { ...process.env, LC_ALL: 'C' },
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-      return out || null;
+      const out = execFileSync(
+        'ps',
+        ['-o', 'stat=,lstart=', '-p', String(pid)],
+        {
+          encoding: 'utf-8',
+          env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+          stdio: ['ignore', 'pipe', 'ignore'],
+        },
+      ).trim();
+      const match = /^(\S+)\s+(.+)$/.exec(out);
+      if (!match) return null;
+      if (match[1].startsWith('Z')) {
+        return { alive: false, startTime: null };
+      }
+      return { alive: true, startTime: match[2].trim() };
     } catch {
       return null;
     }
@@ -613,10 +629,9 @@ function listTickets(lockRoot) {
 }
 
 function isTicketStale(lockPath) {
+  let ageMs = 0;
   try {
-    if (Date.now() - fs.statSync(lockPath).mtimeMs > NATIVE_LOCK_STALE_MS) {
-      return true;
-    }
+    ageMs = Date.now() - fs.statSync(lockPath).mtimeMs;
   } catch {
     return false;
   }
@@ -630,18 +645,26 @@ function isTicketStale(lockPath) {
           return true;
         }
       }
-      if (typeof parsed.startTime === 'string' && parsed.startTime.length > 0) {
-        const liveStartTime = readProcessStartTime(parsed.pid);
-        if (liveStartTime !== null && liveStartTime !== parsed.startTime) {
-          return true;
-        }
+      const identity = readProcessIdentity(parsed.pid);
+      if (identity && !identity.alive) {
+        return true;
       }
-      return false;
+      if (
+        typeof parsed.startTime === 'string' &&
+        parsed.startTime.length > 0 &&
+        identity?.startTime
+      ) {
+        // When both ticket and live process expose startTime, identity is
+        // authoritative: evict immediately on PID reuse, and never evict the
+        // exact live holder even if stopped/slept beyond NATIVE_LOCK_STALE_MS.
+        return identity.startTime !== parsed.startTime;
+      }
+      return ageMs > NATIVE_LOCK_STALE_MS;
     }
   } catch {
-    // Unreadable ticket stays blocked until NATIVE_LOCK_STALE_MS elapses.
+    // Fall through to age bound for unreadable/corrupt ticket files.
   }
-  return false;
+  return ageMs > NATIVE_LOCK_STALE_MS;
 }
 
 function markTicketDone(lockRoot, seq) {
@@ -676,7 +699,7 @@ function claimMonotonicTicket(lockRoot, deadline) {
     lockRoot,
     `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
-  const startTime = readProcessStartTime(process.pid);
+  const startTime = readProcessIdentity(process.pid)?.startTime ?? null;
   fs.writeFileSync(
     tmpFile,
     JSON.stringify({

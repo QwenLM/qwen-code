@@ -1482,6 +1482,115 @@ describe('package asset scripts', () => {
           name === '.dist-native-backup',
       ),
     ).toEqual([]);
+
+    // 8. A live holder paused past NATIVE_LOCK_STALE_MS (60 s) with matching
+    //    PID + startTime (even across different TZ values) must NOT be evicted
+    //    by a waiting contender.
+    if (process.platform !== 'win32') {
+      const aMidSwap = path.join(rootDir, '.a-mid-swap');
+      const aRelease = path.join(rootDir, '.a-release');
+      const childA = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import fs from 'node:fs';
+           const origRename = fs.renameSync;
+           let paused = false;
+           const buf = new Int32Array(new SharedArrayBuffer(4));
+           fs.renameSync = function(from, to) {
+             const r = origRename.call(this, from, to);
+             if (!paused && String(to).endsWith('.dist-native-backup')) {
+               paused = true;
+               fs.writeFileSync(${JSON.stringify(aMidSwap)}, '1');
+               while (!fs.existsSync(${JSON.stringify(aRelease)})) {
+                 Atomics.wait(buf, 0, 0, 10);
+               }
+             }
+             return r;
+           };
+           const { preparePackage } = await import(${JSON.stringify(prepareUrl)});
+           preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+        ],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...process.env, TZ: 'UTC' },
+        },
+      );
+      let aErr = '';
+      childA.stderr.on('data', (chunk) => {
+        aErr += String(chunk);
+      });
+
+      const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(aMidSwap) && Date.now() < deadline) {
+        Atomics.wait(waitBuf, 0, 0, 10);
+      }
+      expect(existsSync(aMidSwap)).toBe(true);
+
+      // Pause A with SIGSTOP and backdate A's active ticket > 60 s.
+      process.kill(childA.pid, 'SIGSTOP');
+      let childB;
+      let bErr = '';
+      try {
+        const activeTickets = readdirSync(lockRoot).filter(
+          (name) =>
+            name.endsWith('.lock') &&
+            !existsSync(path.join(lockRoot, name.replace(/\.lock$/, '.done'))),
+        );
+        expect(activeTickets).toHaveLength(1);
+        const aTicketPath = path.join(lockRoot, activeTickets[0]);
+        const aDonePath = path.join(
+          lockRoot,
+          activeTickets[0].replace(/\.lock$/, '.done'),
+        );
+        const twoMinAgo = new Date(Date.now() - 120_000);
+        fs.utimesSync(aTicketPath, twoMinAgo, twoMinAgo);
+
+        childB = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, TZ: 'Asia/Shanghai' },
+          },
+        );
+        childB.stderr.on('data', (chunk) => {
+          bErr += String(chunk);
+        });
+
+        // Give B time to observe A's >60 s-old ticket under a different TZ.
+        Atomics.wait(waitBuf, 0, 0, 250);
+        expect(existsSync(aDonePath)).toBe(false);
+        expect(
+          readdirSync(rootDir).some((name) =>
+            name.startsWith('.dist-native-staging-'),
+          ),
+        ).toBe(true);
+      } finally {
+        writeFileSync(aRelease, '1');
+        try {
+          process.kill(childA.pid, 'SIGCONT');
+        } catch {
+          // Process already exited.
+        }
+      }
+
+      const [aCode, bCode] = await Promise.all([
+        new Promise((resolve) => childA.on('close', resolve)),
+        new Promise((resolve) => childB.on('close', resolve)),
+      ]);
+      expect(aCode, aErr).toBe(0);
+      expect(bCode, bErr).toBe(0);
+      rmSync(aMidSwap, { force: true });
+      rmSync(aRelease, { force: true });
+    }
   });
 
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {
