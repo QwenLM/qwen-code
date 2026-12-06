@@ -22,7 +22,7 @@
     "packages/core/src/core/coreToolScheduler.ts": 9591,
     "packages/core/src/core/llm-chat.ts": 8530,
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
-    "packages/core/src/services/chatRecordingService.ts": 5867,
+    "packages/core/src/services/chatRecordingService.ts": 5869,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
     "packages/core/src/services/session-transcript-reader.ts": 7364,
     "packages/core/src/services/sessionService.ts": 7473,
