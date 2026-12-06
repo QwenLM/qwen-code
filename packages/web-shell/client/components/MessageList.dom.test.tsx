@@ -29,6 +29,10 @@ import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
 import { ModRowsProvider } from './messages/ModAssistantMessage';
 import { ModRowAsker, ModRowAskerContext } from './messages/mod-rows';
+import {
+  getReplySelectionRange,
+  getSelectedReplyContent,
+} from '../utils/selectionClipboard';
 
 const virtualizerTestState = vi.hoisted(() => ({
   getItemKeys: [] as Array<(index: number) => string | number>,
@@ -41,6 +45,7 @@ const virtualizerTestState = vi.hoisted(() => ({
 const messageItemTestState = vi.hoisted(() => ({
   toolArrays: [] as unknown[][],
   renderActualToolGroup: false,
+  renderActualAssistant: false,
 }));
 
 // Mock the shared context and the heavy row children so this test exercises only
@@ -64,6 +69,13 @@ vi.mock('./MessageItem', async (importOriginal) => {
       if (
         messageItemTestState.renderActualToolGroup &&
         props.message.role === 'tool_group'
+      )
+        return React.createElement(ActualMessageItem, props);
+      // Some cases need the real assistant row markup (AssistantMessage +
+      // MessageTimestamp tip), not the stub div below.
+      if (
+        messageItemTestState.renderActualAssistant &&
+        props.message.role === 'assistant'
       )
         return React.createElement(ActualMessageItem, props);
       const {
@@ -264,6 +276,7 @@ afterEach(() => {
   virtualizerTestState.overscan.mockClear();
   messageItemTestState.toolArrays.length = 0;
   messageItemTestState.renderActualToolGroup = false;
+  messageItemTestState.renderActualAssistant = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -8884,6 +8897,77 @@ describe('MessageList — turn collapse (DOM)', () => {
       expect(onLoadOlderHistory).toHaveBeenCalledTimes(2);
     } finally {
       rectSpy.mockRestore();
+    }
+  });
+});
+
+describe('MessageList — reply selection clamp on the real row markup', () => {
+  it('clamps a triple-click-shaped boundary on the timestamp tip to the body edge', () => {
+    // The one case that drives the clamp through MessageList's own row
+    // output: the data-web-shell-message-row wrapper comes from the row
+    // branch below, and the tip is the timestamp chip the list renders for
+    // a timestamped reply that is not its turn's final answer (the final
+    // reply gets the action footer instead, which is a div mark, not the
+    // span tip). If the attribute moves off the row wrapper or the tip
+    // stops trailing the body inside it, this case reds while every
+    // hand-built fixture stays green.
+    messageItemTestState.renderActualAssistant = true;
+    const container = mount(
+      [
+        userMsg('u1'),
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'answer',
+          timestamp: 1_750_000_000_000,
+        },
+        // Work after the reply keeps a1 from being the turn's final answer,
+        // so MessageItem wraps it in MessageTimestamp (the marked tip)
+        // instead of the footer actions.
+        toolMsg('t1'),
+        asstMsg('a1b'),
+        userMsg('u2'),
+      ],
+      undefined,
+      { customization: { collapseCompletedTurns: false } },
+    );
+    const rows = Array.from(
+      container.querySelectorAll('[data-web-shell-message-row]'),
+    );
+    // Only the non-final timestamped reply carries the span tip mark;
+    // a1b's footer is a div mark and the user row has no mark at all.
+    const row = rows.find((r) =>
+      r.querySelector('span[data-selection-copy-chrome]'),
+    );
+    expect(row).toBeDefined();
+    const tip = row!.querySelector<HTMLElement>(
+      'span[data-selection-copy-chrome]',
+    )!;
+    const body = row!.querySelector<HTMLElement>('div[class*=contentBody]')!;
+    expect(body).not.toBeNull();
+    const text = document
+      .createTreeWalker(body, NodeFilter.SHOW_TEXT)
+      .nextNode() as Text;
+    expect(text?.data).toBe('answer');
+    // The triple-click shape: the trailing boundary parks on the row
+    // chrome (the timestamp tip), outside the body.
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(tip, 0);
+    // getReplySelectionRange rejects a selection with more than one range;
+    // clear whatever an earlier test left in the document selection first.
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    try {
+      const result = getReplySelectionRange(body);
+      expect(result).not.toBeNull();
+      expect(getSelectedReplyContent(body, result!)).toEqual({
+        text: 'answer',
+        markdown: 'answer',
+      });
+    } finally {
+      window.getSelection()?.removeAllRanges();
     }
   });
 });

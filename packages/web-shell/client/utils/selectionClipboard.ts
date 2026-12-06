@@ -103,34 +103,16 @@ function trailingBoundaryClampsToBodyEdge(
   gap.setStartAfter(body);
   if (chrome) gap.setEndBefore(chrome);
   else gap.setEnd(endContainer, endOffset);
-  return !gapContainsCopyableContent(gap);
+  return !gapContainsCopyableContent(row, gap);
 }
 
-// Text counts as gap content only when no ignored element (IGNORED —
-// buttons, hidden marks, the chart notice) stands between it and the gap's
-// edge, the same notion cloneSelected uses when building the payload.
-function gapContainsCopyableContent(gap: Range): boolean {
-  const document = gap.startContainer.ownerDocument!;
-  const scope = document.createElement('div');
-  scope.appendChild(gap.cloneContents());
-  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
-  let node = walker.nextNode();
-  while (node) {
-    if (node.textContent?.trim()) {
-      let ancestor = node.parentElement;
-      let ignored = false;
-      while (ancestor && ancestor !== scope) {
-        if (ancestor.matches(IGNORED)) {
-          ignored = true;
-          break;
-        }
-        ancestor = ancestor.parentElement;
-      }
-      if (!ignored) return true;
-    }
-    node = walker.nextNode();
-  }
-  return false;
+// The payload's own copyable-content notion, applied to the gap: the same
+// cloneSelected + plainText that builds the copy output, so an image (its
+// alt), a formula, or any other content the payload would copy counts as
+// gap content, while ignored chrome (buttons, hidden marks) does not.
+function gapContainsCopyableContent(root: Element, gap: Range): boolean {
+  const clone = cloneSelected(root, gap);
+  return !!clone && plainText(clone).trim() !== '';
 }
 
 function cloneSelected(node: Node, range: Range): Node | null {

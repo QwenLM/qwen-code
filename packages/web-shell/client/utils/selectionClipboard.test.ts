@@ -866,6 +866,42 @@ describe('reply selection range at row edges', () => {
     });
   });
 
+  it('rejects a block-start boundary with copyable content between the body and it', () => {
+    // The block-start branch's gap guard with a NON-empty gap: an unmarked
+    // text-bearing block between the body and the block the boundary parks
+    // at is content the clamp would drop, so the menu stays suppressed.
+    const { row, body, line } = rowFixture(true);
+    row.querySelector('.tip')!.remove();
+    const details = document.createElement('div');
+    const step = document.createElement('span');
+    step.textContent = 'Bash ran ok';
+    details.append(step);
+    const nextBlock = document.createElement('div');
+    row.append(details, nextBlock);
+    const text = line.firstChild! as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(nextBlock, 0);
+    window.getSelection()!.addRange(range);
+    expect(getReplySelectionRange(body)).toBeNull();
+  });
+
+  it('rejects a clamp when an image sits between the body and the marked footer', () => {
+    // The gap guard must use the payload's own copyable-content notion: an
+    // image in the gap has no text node, but its alt is copied, so the
+    // clamp must not silently drop the visibly selected image.
+    const { body, line, footer, button } = agentRowFixture(false);
+    const image = document.createElement('img');
+    image.setAttribute('alt', 'chart');
+    footer.parentElement!.insertBefore(image, footer);
+    const text = line.firstChild! as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(button, 0);
+    window.getSelection()!.addRange(range);
+    expect(getReplySelectionRange(body)).toBeNull();
+  });
+
   it('rejects a leading boundary in an unmarked author span of the same row', () => {
     const { row, body, line } = rowFixture(false);
     const author = document.createElement('span');
