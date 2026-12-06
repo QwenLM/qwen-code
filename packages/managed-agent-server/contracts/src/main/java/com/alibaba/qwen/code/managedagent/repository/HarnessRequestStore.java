@@ -22,7 +22,10 @@ public interface HarnessRequestStore {
     public record Reply(int status, Map<String, String> headers, byte[] body) {
     }
 
-    /** {@code sessionId} is null for an unaddressed item. */
+    /**
+     * {@code sessionId} is null for an unaddressed item. {@code deadline} is database time: a pending item's queued
+     * bound, or once a poll delivered a Session item, the end of its holder's time to answer.
+     */
     public record Request(String tenantId, String sessionId, String requestId, long placementEpoch, long deadline,
             Exchange exchange) {
     }
@@ -34,15 +37,19 @@ public interface HarnessRequestStore {
     public record Outcome(State state, boolean delivered, Reply reply) {
     }
 
-    /** Queues an exchange for the expected placement's holder until a database-time deadline. */
+    /**
+     * Queues an exchange for the expected placement's holder. It waits for a poll for {@code timeoutMillis} of
+     * database time, and the poll that delivers it gives the holder {@code timeoutMillis} again to answer.
+     */
     public Request enqueue(Placement expected, String requestId, Exchange exchange, long timeoutMillis);
 
-    /** Queues Session-free work that any capable poller may receive, until a database-time deadline. */
+    /** Queues Session-free work that any capable poller may receive; delivery keeps its database-time deadline. */
     public Request enqueueUnaddressed(String tenantId, String requestId, Exchange exchange, long timeoutMillis);
 
     /**
-     * Hands a holder boot its pending items within their deadline, oldest first, each to one poll only. Bodies
-     * stay within {@code maxBodyBytes}, except that the first item is always handed over.
+     * Hands a holder boot its pending items within their deadline, oldest first, each to one poll only, and restarts
+     * each deadline as the holder's time to answer. Bodies stay within {@code maxBodyBytes}, except that the first
+     * item is always handed over.
      */
     public List<Request> deliver(String bootId, int limit, long maxBodyBytes);
 
@@ -68,6 +75,12 @@ public interface HarnessRequestStore {
 
     /** The boots among {@code bootIds} that have a pending item within its deadline. */
     public Set<String> findPendingBoots(Collection<String> bootIds);
+
+    /**
+     * Restarts the queued bound of a Session item still pending within its deadline, for a caller that keeps waiting;
+     * false once a poll delivered it, or it closed or lapsed.
+     */
+    public boolean extendQueued(String tenant, String requestId);
 
     /** Ends a caller's wait: an open item expires, so no later poll receives it and no reply lands. */
     public Outcome close(String tenant, String requestId);
