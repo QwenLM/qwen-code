@@ -81,11 +81,14 @@ Measured against the render, not inferred from the code:
 - A confirmation with destinations to name never shows none of them. The host
   block gives up its counted footer, then its extra hosts, and never its last
   host.
-- Except at a grant smaller than that block's own cost, a body this component
-  sizes stays within the rows its branch was granted. At such a grant the block
-  is drawn anyway and the frame runs past the grant by up to two rows; the
-  transcript's own crop takes those rows off the top, which is what this
-  confirmation already relied on before the change.
+- Except at a grant smaller than that block's own cost, or at a terminal too
+  short for the dialog's own floor, a body this component sizes stays within the
+  rows its branch was granted. At the first of those the block is drawn anyway
+  and the frame runs past the grant by up to two rows; the transcript's own crop
+  takes those rows off the top, which is what this confirmation already relied on
+  before the change. The second is the one left open: the width by height sweep
+  under Validation puts a number on it — 44 of 66 cells overrunning, by at most 9
+  rows, against 66 of 66 cells and 32 to 127 rows on the merge base.
 - In compact mode a confirmation body never exceeds `COMPACT_BODY_MAX_LINES` of
   content plus the measured auto-mode banner, including when it is hosted inside
   a compact subagent banner.
@@ -144,6 +147,12 @@ at all, which the gap list records. The list is sliced by hand — whole entries
 counted — because `MaxSizedBox` cannot carry it: its row walker only
 understands `<Box>` rows whose descendants are all `<Text>`, and each URL row
 renders inline Markdown, so handing it those rows would drop text silently.
+
+Cost is the rows an entry paints, not the number of entries. A host wider than
+the body column wraps, so a block priced one row per entry overruns the grant it
+was given, and the overflow is the list's tail — which is what makes a truncated
+list read as a complete one. The counted footer is priced by its own rendered
+rows for the same reason: narrow enough, it wraps like any other row.
 
 The block surrenders rows in a fixed order: first its counted footer, then its
 extra hosts, and never its last host. What is left for addresses once the header
@@ -258,12 +267,12 @@ question line and the options are visible.
 
 ## Validation plan
 
-Unit tests colocated with the component. The file holds 60 tests; the six in the
-new describe were written for this change, and five of them are red on the merge
-base (5 failed | 55 passed) while all 60 are green here. The sixth guards against
-charging the auto-mode banner twice; it is green on the merge base too because
-that double charge was introduced and then removed inside this branch's own
-history.
+Unit tests colocated with the component. The file holds 66 tests; the eight in
+the new describe were written for this change, and seven of them are red on the
+merge base (7 failed | 59 passed) while all 66 are green here. The eighth guards
+against charging the auto-mode banner twice; it is green on the merge base too
+because that double charge was introduced and then removed inside this branch's
+own history.
 
 - 30 hosts with a plain-text prompt in a 12-row grant: the frame is 12 rows, the
   question line is on row 8, and the `URLs to fetch:` header, the first two hosts
@@ -271,6 +280,15 @@ history.
   same input on the merge base measures 44 rows with the question line on row 40.
 - The same confirmation in a 10-row grant: the header and one host and no footer
   — the count is what gets given up — and the frame still fits the grant.
+- The same confirmation with thirty hosts whose query string pushes each one past
+  the column, at 50 columns and a 12-row grant: 74 rows with the question on row
+  70 on the merge base, because thirty hosts cost sixty rendered rows while the
+  block was booked as thirty; 12 rows and row 8 here, one host named across the
+  two rows it actually paints.
+- Twelve hosts at 30 columns in the same grant: the counted footer wraps too, so
+  a footer booked as one row overruns the same way — 38 rows and row 34 on the
+  merge base against 12 rows and row 8 here, with one host named and the prose
+  announced in place instead.
 - The same confirmation in an 8-row grant: one host named, the question line and
   both options on screen, and deliberately no height assertion, because this is
   the grant at which the block runs past what it was given rather than name
@@ -284,6 +302,16 @@ history.
   the banner, the head of the command, the switch-to-default row and the `No`
   option all fit inside the grant, and no blank block stands where the command
   used to be.
+
+And the residual is a sweep rather than a shrug: thirty wide hosts across six
+widths (30, 40, 50, 60, 80 and 100 columns) and eleven terminal heights (4 to 14
+rows), 66 cells, both sides measured with only the component file swapped. The
+merge base overruns its grant in all 66, by 32 to 127 rows. This change overruns
+in 44, by at most 9 rows, and every one of those 44 is a terminal shorter than
+the dialog's own floor at that width — 13 rows at 30 columns, 12 at 40, 11 at 50
+to 80, 10 at 100 — where the title, the question and the two options need those
+rows before a single line of body is drawn. In the 22 cells that clear the floor
+the frame matches the grant exactly.
 
 Every case asserts that body content survives, not only that the frame is under
 a bound — an empty body satisfies a bound. The arms this change does not bound —
@@ -308,8 +336,9 @@ Build, typecheck, and this component's own test file.
   the options below the fold at a height that can hold them.
 - A confirmation with destinations to name never offers approval while naming
   none of them, at any grant — including one below the block's own cost.
-- Except at that grant, a body this component sizes is never taller than the rows
-  its branch was given.
+- Except at that grant, and except at a terminal too short for the dialog's own
+  floor, a body this component sizes is never taller than the rows its branch was
+  given.
 - A compact confirmation's body never exceeds `COMPACT_BODY_MAX_LINES` of
   content plus the measured banner.
 - A cut host list shows a contiguous prefix, and says how many hosts are hidden
