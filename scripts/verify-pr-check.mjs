@@ -1877,9 +1877,9 @@ function extractMethodologyTransform(text) {
     String.raw`(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*${transformValSource}`,
     'gi',
   );
-  const collectFromSection = (sectionLines) => {
+  const collectFromSection = (sectionLines, initialDetailsDepth = 0) => {
     const hits = [];
-    let detailsDepth = 0;
+    let detailsDepth = initialDetailsDepth;
     for (let sIdx = 0; sIdx < sectionLines.length; sIdx++) {
       const rawLine = sectionLines[sIdx];
       if (/^\s*>/.test(rawLine)) continue;
@@ -1926,9 +1926,21 @@ function extractMethodologyTransform(text) {
     return hits;
   };
   let found = [];
+  // A fold opened ABOVE the heading still hides the section: seed the depth
+  // from the document prefix instead of restarting at zero per candidate.
+  const foldDepthAt = (idx) => {
+    let depth = 0;
+    for (let i = 0; i < idx; i++) {
+      for (const tag of lines[i].matchAll(/<details\b[^>]*>|<\/details>/gi)) {
+        depth += /^<details/i.test(tag[0]) ? 1 : -1;
+        if (depth < 0) depth = 0;
+      }
+    }
+    return depth;
+  };
   for (const cand of candidates) {
     const sec = extractSection(cand.idx, cand.level);
-    const hits = collectFromSection(sec);
+    const hits = collectFromSection(sec, foldDepthAt(cand.idx));
     if (hits.length > 0) {
       found = found.concat(hits);
     }
@@ -2223,7 +2235,8 @@ function scanMarkdownVisibility(body, { keepHtmlComments = false } = {}) {
   const quoteDepthOf = (raw) =>
     (/^\s*(?:>\s*)+/.exec(raw)?.[0]?.match(/>/g) ?? []).length;
 
-  for (const rawLine of rawLines) {
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    const rawLine = rawLines[lineIdx];
     if (!keepHtmlComments && inHtmlComment) {
       const closeIdx = rawLine.indexOf('-->');
       if (closeIdx !== -1) {
@@ -2285,16 +2298,26 @@ function scanMarkdownVisibility(body, { keepHtmlComments = false } = {}) {
     // share its line with the list marker; missing it read the fenced example as
     // prose and invented a phantom blocker. Only the opener is probed this way —
     // a closing fence carries no marker.
-    const fenceSource =
-      fenceChar === null
-        ? unquoted.trimStart().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, '')
-        : unquoted.trimStart();
+    const listMarkerFence =
+      fenceChar === null &&
+      /^(?:[-*+]|\d+[.)])[ \t]+/.test(unquoted.trimStart());
+    const fenceSource = listMarkerFence
+      ? unquoted.trimStart().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, '')
+      : unquoted.trimStart();
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(fenceSource);
+    // A fence opened as a list child only spans content indented into the item.
+    // A blank line followed by flush-left prose ends the item, and GitHub
+    // renders that prose — treating it as fenced hid a real blocker.
+    let fenceChildContinues = true;
+    if (fenceMatch && listMarkerFence) {
+      const next = rawLines.slice(lineIdx + 1).find((l) => l.trim() !== '');
+      fenceChildContinues = next !== undefined && /^(?: {2,}|\t)/.test(next);
+    }
     const fenceIndentOk = unquotedIndent < listContentCol + 4;
     if (fenceMatch && fenceIndentOk) {
       const [, marks, rest] = fenceMatch;
       if (fenceChar === null) {
-        if (marks[0] !== '`' || !rest.includes('`')) {
+        if (fenceChildContinues && (marks[0] !== '`' || !rest.includes('`'))) {
           fenceChar = marks[0];
           fenceLen = marks.length;
           fenceQuoteDepth = curQuoteDepth;
@@ -2605,6 +2628,41 @@ function hasBlockingTableSeverityCell(prose) {
  * line-leading or heading severity labels, or standalone Markdown pipe-table
  * severity cells (excluding 2-column zero-count summary rows).
  */
+// A Setext underline makes the preceding line a heading, and a label may put
+// its description on the following line. Both reuse the existing label rules
+// (including every discharge) rather than adding a second grammar.
+function hasSetextBlockingHeading(prose) {
+  const lines = prose.split('\n');
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (lines[i].trim() === '') continue;
+    if (!/^(?:={2,}|-{2,})\s*$/.test(lines[i + 1].trim())) continue;
+    if (HEADING_BLOCKING_TAG_RE.test(`# ${lines[i]}`)) return true;
+  }
+  return false;
+}
+
+function hasLabelWithDescriptionOnNextLine(prose) {
+  const lines = prose.split('\n');
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!/(?:[:：—–]|\*\*|__)[ \t]*$/.test(lines[i])) continue;
+    const next = lines.slice(i + 1).find((l) => l.trim() !== '');
+    if (next === undefined) continue;
+    // A following line that is itself a label is a separate entry, not this
+    // label's description (`**Critical:**` then `**P0:** none`).
+    if (
+      /^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker)\b/i.test(
+        next,
+      )
+    ) {
+      continue;
+    }
+    if (LINE_LEADING_BLOCKING_TAG_RE.test(`${lines[i]} ${next.trim()}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
   if (typeof body !== 'string' || body.trim() === '') return false;
   if (isVerifyOrIgnoredBotComment(body, author)) return false;
@@ -2619,6 +2677,8 @@ export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
     BRACKET_BLOCKING_TAG_RE.test(prose) ||
     LINE_LEADING_BLOCKING_TAG_RE.test(prose) ||
     HEADING_BLOCKING_TAG_RE.test(prose) ||
+    hasSetextBlockingHeading(prose) ||
+    hasLabelWithDescriptionOnNextLine(prose) ||
     hasBlockingTableSeverityCell(prose)
   );
 }

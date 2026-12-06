@@ -11329,6 +11329,7 @@ describe('qwen-triage verify publish fidelity', () => {
       data: {
         repository: {
           pullRequest: {
+            headRefOid: HEAD40,
             commits: { totalCount: 1, nodes: [{ commit: { oid: HEAD40 } }] },
             files: { totalCount: 0, nodes: [] },
           },
@@ -11405,6 +11406,36 @@ describe('qwen-triage verify publish fidelity', () => {
     expect(uncovered.err).toMatch(/merge-ready omits open blocking/);
     expect(uncovered.body).not.toContain('merge-ready (agent verdict)');
     expect(uncovered.body).toContain('was not trusted');
+
+    // R15-2: the context stamps the round's pinned head, but the metadata fetch
+    // runs at publish time. A head that landed mid-round must not derive
+    // trigger paths from the live diff — even a live-clean file list fails
+    // closed (null) rather than certifying transform:"none" unmeasured.
+    const advancedHead = runCase({
+      graphqlBody: makeReviewPages(),
+      metaBody: JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              headRefOid: 'b'.repeat(40),
+              commits: {
+                totalCount: 1,
+                nodes: [{ commit: { oid: 'b'.repeat(40) } }],
+              },
+              files: { totalCount: 0, nodes: [] },
+            },
+          },
+        },
+      }),
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+    });
+    expect(advancedHead.err).toMatch(/fidelityTriggerPaths is missing or null/);
 
     // 2. GraphQL fetch failure records reviewSha256=null, fires the helper
     //    warning branch (exit 1), refuses merge-ready, and classifies as

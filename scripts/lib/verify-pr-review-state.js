@@ -147,6 +147,7 @@ export const PUBLISH_PR_METADATA_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      headRefOid
       commits(last: 100) {
         totalCount
         nodes {
@@ -194,9 +195,14 @@ const FIDELITY_TRIGGER_TOKENS = new Set([
   'tarball',
 ]);
 const FIDELITY_TRIGGER_COMPOUND_RE =
-  /(?:disk|vm|fs|image)[-_](?:image|host|disk|build)|(?:image|build)[-_](?:image|vm|rootfs|disk|ext[234]|squashfs|initrd)|build[-_](?:image|vm|rootfs|disk)/i;
+  /(?:disk|vm|fs|image)[-_](?:image|host|disk|build)|(?:image|build)[-_](?:image|vm|rootfs|disk|ext[234]|squashfs|initrd)|build[-_](?:image|vm|rootfs|disk)|(?:expand|resize|grow|shrink|derive)[-_](?:image|rootfs|disk|ext[234]|squashfs|initrd|vm)|(?:image|rootfs|disk)[-_](?:expand|resize|grow|shrink|tools|derive)/i;
+// A Dockerfile is an image-derivation artifact whatever its extension, so it
+// must not be filtered out by the script-extension gate.
+const FIDELITY_TRIGGER_FILENAME_RE =
+  /(?:^|\/)(?:Dockerfile|Containerfile)(?:[.-][^/]*)?$/i;
 
 function isFidelityTriggerPath(p) {
+  if (FIDELITY_TRIGGER_FILENAME_RE.test(p)) return true;
   if (!FIDELITY_TRIGGER_EXT_RE.test(p)) return false;
   for (const segment of p.split('/')) {
     if (FIDELITY_TRIGGER_COMPOUND_RE.test(segment)) return true;
@@ -295,7 +301,19 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
       const parsedMeta = JSON.parse(metaRaw);
       const rootMeta = Array.isArray(parsedMeta) ? parsedMeta[0] : parsedMeta;
       const prMeta = rootMeta?.data?.repository?.pullRequest;
-      if (prMeta && typeof prMeta === 'object') {
+      // The context stamps the round's pinned head, but this fetch runs at
+      // publish time: a head that landed mid-round would derive trigger paths
+      // and commits from a different diff, switching the transform gate off
+      // (or forcing it on). `null`, not `[]`, is the fail-closed spelling.
+      const liveHead =
+        typeof prMeta?.headRefOid === 'string'
+          ? prMeta.headRefOid.toLowerCase()
+          : null;
+      if (
+        prMeta &&
+        typeof prMeta === 'object' &&
+        liveHead === String(headOid).toLowerCase()
+      ) {
         const commitNodes = prMeta.commits?.nodes;
         const commitTotal = prMeta.commits?.totalCount;
         if (Array.isArray(commitNodes) && typeof commitTotal === 'number') {
@@ -323,6 +341,8 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
         } else {
           fidelityTriggerPaths = null;
         }
+      } else {
+        fidelityTriggerPaths = null;
       }
     } catch {
       fidelityTriggerPaths = null;

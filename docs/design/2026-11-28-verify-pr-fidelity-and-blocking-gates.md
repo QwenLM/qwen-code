@@ -142,7 +142,14 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   organised into a directory (`scripts/rootfs/build.mjs`) and flagged 107
   ordinary files whose names merely contain `tar` (`startup-prefetch.ts`,
   `Avatar.tsx`). Generic English words (`extract`, `archive`, `overlayfs`) are
-  deliberately not triggers.
+  deliberately not triggers. A `Dockerfile`/`Containerfile` is an
+  image-derivation artifact whatever its extension, so it bypasses the
+  script-extension gate; image verbs (`expand`, `resize`, `grow`, `shrink`,
+  `derive`) trigger only when compounded with an image noun. On the publish
+  lane the metadata fetch runs at publish time while the context stamps the
+  round's pinned head, so the query also requests `headRefOid` and any mismatch
+  writes `fidelityTriggerPaths: null` with `commits` omitted — a head that
+  landed mid-round must not switch the transform gate off (or force it on).
 - **`scripts/verify-pr-fidelity-probe.mjs`**:
   Standalone zero-dependency probe measuring two distinct non-overlapping
   directories across all five axes (`file-type` requiring `symlink` + `fifo`
@@ -151,6 +158,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   via `python3 os.listxattr`/`os.getxattr`, `content` 64-hex SHA-256 manifest,
   and `sparse-layout` `0 <= allocatedBytes < logicalBytes`), writing
   `schema: "verify-pr-fidelity-probe-v1"` with a canonical `manifestSha256`.
+  Distinct paths are not enough: a hardlinked (`cp -al`) or bind-mounted target
+  shares inodes with the source, so every axis would compare the source against
+  itself. The probe refuses any cross-tree `(dev, ino)` overlap, including the
+  two roots, before measuring; intra-tree hardlink grouping is unaffected.
 - **`scripts/verify-pr-check.mjs`**:
   - Require every `merge-ready` round to declare matching
     `assertions.json transform` (`"none"` | `"extract-repack"` |
@@ -161,7 +172,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     table-of-contents entry (`2. Methodology`) cannot host the Transform
     declaration. The value pattern spells emphasis with a single character
     class: listing `\*\*` beside `[*_]` made the alternation ambiguous and a
-    40-star value with a failing tail hung the checker.
+    40-star value with a failing tail hung the checker. Fold depth is seeded
+    from the document prefix, not restarted per candidate: a `<details>` opened
+    above the heading hides the whole section on GitHub, so a declaration
+    inside it does not satisfy the gate.
   - Refuse `transform: "none"` fail-closed when host `fidelityTriggerPaths` is
     non-empty, `null`, or omitted on a review-bound host context (preserving
     single-line `reviewSha256=null` error routing when review fetch failed), or
@@ -262,7 +276,13 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       (`## 🔴 P1 leaking fd`) and a multi-word description
       (`| Critical regression in auth |`) are the same label, while a fence
       that is the first child of a list item stays code and invents no
-      phantom blocker.
+      phantom blocker — but only while the item actually continues it: a blank
+      line then flush-left prose ends the item, and that prose is a real
+      blocker. A Setext underline (`P1 leaking fd` over `===`) makes the line a
+      heading, and a label may put its description on the following line
+      (`**Critical:**` then `The collector leaks one fd per round.`); both reuse
+      the same label rules and discharges, and a following line that is itself
+      a label is a separate entry, not a description.
     - `extractBlockingReviewItems` enforces PR URL coordinate binding and maps
       review signals **1-to-1 by canonical GitHub URL** (zero bilingual
       duplication and zero prose state-table inference):

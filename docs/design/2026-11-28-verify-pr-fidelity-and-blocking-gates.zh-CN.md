@@ -117,13 +117,22 @@
   子串匹配：子串匹配既漏掉以目录组织的 repacker（`scripts/rootfs/build.mjs`），
   又误报 107 个名字里恰好含 `tar` 的普通文件（`startup-prefetch.ts`、`Avatar.tsx`）。
   通用英文词（`extract`、`archive`、`overlayfs`）刻意不作为触发词。
+  `Dockerfile`/`Containerfile` 无论扩展名都是镜像派生产物，因此绕过脚本扩展名
+  门；image 动词（`expand`、`resize`、`grow`、`shrink`、`derive`）只有与 image
+  名词复合时才触发。publish 车道的元数据拉取发生在发布时刻，而上下文盖的是本轮
+  钉住的 head，因此查询同时请求 `headRefOid`，一旦不一致就写
+  `fidelityTriggerPaths: null` 并省略 `commits`——轮中落地的新 head 不得把变换
+  门禁关掉（或强行打开）。
 - **`scripts/verify-pr-fidelity-probe.mjs`**：
   零依赖独立探针，对两个互不重叠的目录执行五轴实测（`file-type` 要求 `symlink` +
   支持 `mkfifo` 时的 `fifo`，`inode-topology` 双向硬链接等价类，`metadata`
   mode/uid/gid/mtime + 经 `python3 os.listxattr`/`os.getxattr` 读取的 Linux 扩展
   属性，`content` 64 位 SHA-256 清单，`sparse-layout` 要求
   `0 <= allocatedBytes < logicalBytes`），输出带规范 `manifestSha256` 的
-  `schema: "verify-pr-fidelity-probe-v1"` 产物。
+  `schema: "verify-pr-fidelity-probe-v1"` 产物。路径不同还不够：硬链接
+  （`cp -al`）或 bind mount 的目标与源共享 inode，五轴都会拿源和自己比。探针在
+  测量前拒绝任何跨树 `(dev, ino)` 重叠（含两个根目录自身）；树内硬链接分组不受
+  影响。
 - **`scripts/verify-pr-check.mjs`**：
   - 要求每轮 `merge-ready` 同时声明一致的 `assertions.json transform`（`"none"` |
     `"extract-repack"` | `"full-differential-oracle"`）与 `report.md` `Methodology`
@@ -131,7 +140,9 @@
     折叠区）。裸列表项只有在下一可见行是 `**Boundary.**` 声明时才开启
     Methodology，因此目录条目（`2. Methodology`）不能承载 Transform 声明。
     取值模式用单一字符类拼写强调符：把 `\*\*` 与 `[*_]` 并列会使该析取产生歧义，
-    40 个星号加失败尾部即可挂死 checker。
+    40 个星号加失败尾部即可挂死 checker。折叠深度从文档前缀播种，而非每个候选
+    重新归零：在标题之上打开的 `<details>` 在 GitHub 上会隐藏整节，因此其中的
+    声明不满足门禁。
   - 当宿主 `fidelityTriggerPaths` 非空、为 `null`，或在绑定评审的宿主上下文中缺省
     时（拉取失败导致 `reviewSha256=null` 时保留单行错误路由），或 `fidelityAxes`
     非空时，fail-closed 拒绝 `transform: "none"`。
@@ -208,7 +219,12 @@
       `3 issues`）；只有零计数才豁免（`0 issues`、`0 crashes`）。标签也不因其装饰
       或容器而失效：任务列表项（`- [ ] P1: worker leak`）、带 emoji 的标题
       （`## 🔴 P1 leaking fd`）与多词描述（`| Critical regression in auth |`）都是
-      同一个标签；而作为列表项首个子块的围栏仍是代码，不会造出幻影阻塞项。
+      同一个标签；而作为列表项首个子块的围栏仍是代码，不会造出幻影阻塞项——
+      但仅当该列表项确实延续它时成立：空行后接顶格散文即结束该列表项，那段散文
+      是真实阻塞项。Setext 下划线（`P1 leaking fd` 下方 `===`）使该行成为标题；
+      标签也可以把描述放在下一行（`**Critical:**` 后接
+      `The collector leaks one fd per round.`）。两者复用同一套标签规则与豁免，
+      且下一行本身若是标签，则属另一条目而非描述。
     - `extractBlockingReviewItems` 强制校验 PR URL 坐标归属，并按**规范 GitHub URL
       1 对 1 映射为 1 条阻塞项**（无双语重复计数、无散文状态表推理）：
       - 每条未解决行内评审线程（`resolved: false`）；

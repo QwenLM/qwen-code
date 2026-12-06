@@ -6341,6 +6341,31 @@ describe('trust classification and mandatory escalation (§4)', () => {
         ]),
       ).toEqual([]);
 
+      // Review R14-1 (round 15): a Dockerfile is an image-derivation artifact
+      // whatever its extension, and image verbs compound with the image noun.
+      expect(
+        detectFidelityTriggerPaths([
+          'Dockerfile',
+          'packages/managed-agent-server/Dockerfile',
+          'scripts/expand-image.mjs',
+          'scripts/resize-image.sh',
+          'scripts/image-tools/expand.mjs',
+        ]),
+      ).toEqual([
+        'Dockerfile',
+        'packages/managed-agent-server/Dockerfile',
+        'scripts/expand-image.mjs',
+        'scripts/image-tools/expand.mjs',
+        'scripts/resize-image.sh',
+      ]);
+      expect(
+        detectFidelityTriggerPaths([
+          'packages/cli/src/ui/utils/terminal-image-renderer.ts',
+          'packages/channels/dingtalk/src/outbound-image.ts',
+          'packages/cli/src/commands/review/lib/bwrap-sandbox.ts',
+        ]),
+      ).toEqual([]);
+
       // End-to-end prepare writes fidelityTriggerPaths into the digest-bound
       // host snapshot even when `.gitattributes` marks the file `-diff`.
       const { dir, base } = makeRepo();

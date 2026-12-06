@@ -7351,6 +7351,33 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         /report\.md Methodology must include a \*\*Transform\.\*\* line/,
       );
 
+      // Review R1-4 (round 15): a fold opened ABOVE the heading hides the whole
+      // Methodology on GitHub, so the declaration inside it must not satisfy
+      // the gate. The fold depth is seeded from the document prefix.
+      const foldAboveHeading = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '<details><summary>logs</summary>',
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** none.',
+            '',
+            '</details>',
+          ].join('\n'),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(foldAboveHeading.errors.join('\n')).toMatch(
+        /report\.md Methodology must include a \*\*Transform\.\*\* line/,
+      );
+
       // The Transform value regex listed `\*\*` alongside `[*_]`, an ambiguous
       // alternation that partitioned an emphasis run exponentially: a 40-star
       // value with a failing tail hung the checker. It must answer promptly.
@@ -7776,6 +7803,48 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(resDarwin.errors.join('\n')).toMatch(
         /fidelity-probe\.json binding failed for axis "metadata": probe recorded passed=false/,
       );
+    });
+
+    it('refuses a hardlinked target: an aliased tree measures the source against itself', () => {
+      const root = mkdtempSync(join(tmpdir(), 'r46-alias-'));
+      try {
+        const src = join(root, 'src');
+        const dst = join(root, 'dst');
+        mkdirSync(src);
+        mkdirSync(dst);
+        writeFileSync(join(src, 'a.txt'), 'hello world\n');
+        writeFileSync(join(src, 'b.bin'), Buffer.alloc(4096, 7));
+        // cp -al equivalent: same inodes, distinct paths and realpaths.
+        linkSync(join(src, 'a.txt'), join(dst, 'a.txt'));
+        linkSync(join(src, 'b.bin'), join(dst, 'b.bin'));
+        expect(() =>
+          measureFidelityTrees({
+            sourceDir: src,
+            targetDir: dst,
+            headRefOid: HEAD_OID,
+          }),
+        ).toThrow(/share inode/);
+        // Negative control: an independent copy is not refused by this guard.
+        const dst2 = join(root, 'dst2');
+        mkdirSync(dst2);
+        writeFileSync(join(dst2, 'a.txt'), 'hello world\n');
+        writeFileSync(join(dst2, 'b.bin'), Buffer.alloc(4096, 7));
+        let independentError = null;
+        try {
+          measureFidelityTrees({
+            sourceDir: src,
+            targetDir: dst2,
+            headRefOid: HEAD_OID,
+          });
+        } catch (err) {
+          independentError = err;
+        }
+        expect(String(independentError?.message ?? '')).not.toMatch(
+          /share inode/,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     // Review R12-2: the metadata axis needs Linux xattrs, and the fixture needs
@@ -8501,6 +8570,23 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
           '- ```\n  [P1] real blocker\n  ```\n\n[P1] real blocker outside',
         ),
       ).toBe(true);
+
+      // Review R1-1 (round 15): a Setext underline makes the line a heading, a
+      // label may put its description on the next line, and a list-child fence
+      // that the item never continues does not hide flush-left prose.
+      expect(hasBlockingSeverityTag('P1 leaking fd in writer\n===')).toBe(true);
+      expect(hasBlockingSeverityTag('Critical null deref in writer\n---')).toBe(
+        true,
+      );
+      expect(hasBlockingSeverityTag('P1 fixed in 91e4aa8d\n===')).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '**Critical:**\nThe collector leaks one fd per round.',
+        ),
+      ).toBe(true);
+      expect(hasBlockingSeverityTag('**Critical:**\n0')).toBe(false);
+      expect(hasBlockingSeverityTag('**Critical:**')).toBe(false);
+      expect(hasBlockingSeverityTag('- ```\n\n[P1] real finding\n')).toBe(true);
 
       // The Transform value regex must stay linear on an emphasis run too.
       for (const stars of [30, 2000]) {

@@ -264,6 +264,28 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
 
   const srcEntries = walkTree(sourceRealpath);
   const dstEntries = walkTree(targetRealpath);
+  // A hardlinked (`cp -al`) or bind-mounted target shares inodes with the
+  // source, so every axis would compare the source against itself and certify
+  // a transform that produced nothing. Realpath overlap cannot see this.
+  const srcRoot = lstatSync(sourceRealpath);
+  const dstRoot = lstatSync(targetRealpath);
+  const aliased =
+    srcRoot.dev === dstRoot.dev && srcRoot.ino === dstRoot.ino
+      ? 'the two roots'
+      : (() => {
+          const srcInodes = new Set(
+            [...srcEntries.values()].map((r) => `${r.dev}:${r.ino}`),
+          );
+          for (const rec of dstEntries.values()) {
+            if (srcInodes.has(`${rec.dev}:${rec.ino}`)) return rec.rel;
+          }
+          return null;
+        })();
+  if (aliased !== null) {
+    throw new Error(
+      `source and target share inode (${aliased}); an aliased target cannot measure repack fidelity — a hardlinked or bind-mounted copy measures the source against itself`,
+    );
+  }
   const srcXattrs = readTreeXattrs(sourceRealpath, srcEntries);
   const dstXattrs = readTreeXattrs(targetRealpath, dstEntries);
   const fifoSupported = probeFifoCapability();
