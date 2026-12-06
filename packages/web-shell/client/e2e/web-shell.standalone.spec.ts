@@ -268,8 +268,11 @@ for (const entry of ['composer', 'sidebar'] as const) {
       (request) => request.path === `/session/${sessionId}/prompt`,
     );
     await expect(
-      page.getByRole('button', { name: 'esc to cancel' }),
+      page.locator('[data-web-shell-composer-submit]'),
     ).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toHaveAccessibleName('esc to cancel');
     await expect(
       group.locator('[data-web-shell-session-title]', {
         hasText: 'Standalone 2',
@@ -371,9 +374,10 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
     daemon,
     (request) => request.path === `/session/${sessionId}/prompt`,
   );
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'esc to cancel' }),
-  ).toBeVisible();
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   expect(
     daemon.requests.filter(
       (request) =>
@@ -747,7 +751,6 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes @smo
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page
     .getByRole('navigation', { name: 'Settings' })

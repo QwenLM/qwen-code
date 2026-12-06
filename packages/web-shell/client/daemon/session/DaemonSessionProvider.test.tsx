@@ -11,6 +11,7 @@ import {
   act,
   useContext,
   useLayoutEffect,
+  useState,
   type ContextType,
   type ReactNode,
 } from 'react';
@@ -68,6 +69,7 @@ import {
   useDaemonSessionNotices,
   useDaemonPendingPermissions,
   useDaemonPromptSettled,
+  useOptionalDaemonPromptSettled,
   useDaemonPromptStatus,
   useDaemonStreamingState,
   useDaemonTranscriptBlocks,
@@ -1178,6 +1180,134 @@ describe('DaemonSessionProvider', () => {
       totalTurns: 300,
       effectiveTurnCount: 300,
     });
+  });
+
+  it('loads turn metadata after replay without animation frames', async () => {
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    vi.stubGlobal('cancelAnimationFrame', undefined);
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: ['session_turn_navigation'],
+    });
+    const session = createMockSession({
+      replaySnapshot: createTextReplaySnapshot('restored transcript'),
+    });
+    sdkMocks.sessions.push(session);
+    let navigation: DaemonTurnNavigationSnapshot | undefined;
+
+    function Harness() {
+      navigation = useDaemonTurnNavigationState();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await act(async () => {
+      await vi.waitFor(() => expect(navigation?.mode).toBe('ready'));
+    });
+
+    expect(navigation?.sessionId).toBe(session.sessionId);
+    expect(session.getTurnIndexPage).toHaveBeenCalledExactlyOnceWith({
+      limit: 200,
+    });
+  });
+
+  it('accepts a refreshed turn index while a peer deletion reloads history', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 204 })),
+    );
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: ['session_turn_navigation'],
+    });
+    const sessionId = 'session-navigation';
+    const deletion = createDeferred<DaemonEvent>();
+    const reload = createDeferred<void>();
+    const refreshedIndex =
+      createDeferred<Awaited<ReturnType<MockSession['getTurnIndexPage']>>>();
+    const initialIndex = {
+      v: 1 as const,
+      sessionId,
+      snapshot: 'before-deletion',
+      totalTurns: 1,
+      start: 0,
+      turns: [
+        {
+          ordinal: 0,
+          turnId: 'record-1',
+          kind: 'prompt' as const,
+          label: 'Prompt',
+        },
+      ],
+    };
+    const getTurnIndexPage = vi
+      .fn<MockSession['getTurnIndexPage']>()
+      .mockResolvedValueOnce(initialIndex)
+      .mockReturnValue(refreshedIndex.promise);
+    sdkMocks.sessions.push(
+      createMockSession({
+        sessionId,
+        getTurnIndexPage,
+        async *events(options) {
+          yield await deletion.promise;
+          yield* createIdleEvents()(options);
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    let navigation: ReturnType<typeof useDaemonTurnNavigationStore> | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      navigation = useDaemonTurnNavigationStore();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, { autoConnect: true });
+    await vi.waitFor(() =>
+      expect(navigation?.getSnapshot().mode).toBe('ready'),
+    );
+    const load = sdkMocks.MockDaemonSessionClient.load;
+    load.mockImplementationOnce(async (client) => {
+      await reload.promise;
+      const replacement = createMockSession({ sessionId });
+      replacement.client = client as MockClient;
+      return replacement;
+    });
+    try {
+      await act(async () => {
+        deletion.resolve({
+          v: 1,
+          type: 'session_messages_deleted',
+          originatorClientId: 'peer-client',
+          data: {
+            deletedGroupIds: ['record-1'],
+            deletedPromptIds: ['prompt-1'],
+          },
+        });
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(getTurnIndexPage).toHaveBeenCalledTimes(2);
+      expect(connection?.loadingTranscript).toBe(true);
+      expect(navigation?.getSnapshot().mode).toBe('loading');
+
+      await act(async () => {
+        refreshedIndex.resolve({
+          ...initialIndex,
+          snapshot: 'after-deletion',
+          totalTurns: 0,
+          turns: [],
+        });
+      });
+      expect(connection?.loadingTranscript).toBe(true);
+      expect(navigation?.getSnapshot()).toMatchObject({
+        mode: 'ready',
+        totalTurns: 0,
+      });
+    } finally {
+      await act(async () => {
+        reload.resolve();
+      });
+    }
   });
 
   it('does not read turn metadata from a legacy daemon', async () => {
@@ -12408,6 +12538,7 @@ describe('DaemonSessionProvider', () => {
         promptId: 'prompt-1',
         outcome: 'completed',
         stopReason: 'end_turn',
+        replay: true,
       },
     ]);
   });
@@ -12469,6 +12600,7 @@ describe('DaemonSessionProvider', () => {
         promptId: 'prompt-1',
         outcome: 'completed',
         stopReason: 'end_turn',
+        replay: true,
       },
     ]);
   });
@@ -12582,6 +12714,7 @@ describe('DaemonSessionProvider', () => {
         promptId: 'prompt-1',
         outcome: 'cancelled',
         stopReason: 'cancelled',
+        replay: true,
       },
     ]);
   });
@@ -13025,6 +13158,140 @@ describe('DaemonSessionProvider', () => {
     // gated on local admission and this prompt was never admitted, so the
     // settlement the live path withheld is never re-published (#12230).
     expect(settlements).toEqual([]);
+  });
+
+  it('useOptionalDaemonPromptSettled is a no-op outside a provider, delivers inside one, and tracks updated listeners', async () => {
+    // 1) Outside DaemonSessionProvider: must not throw.
+    const orphanContainer = document.createElement('div');
+    document.body.append(orphanContainer);
+    const orphanRoot = createRoot(orphanContainer);
+    function OrphanHarness() {
+      useOptionalDaemonPromptSettled(() => {});
+      return null;
+    }
+    try {
+      await act(async () => {
+        orphanRoot.render(<OrphanHarness />);
+      });
+    } finally {
+      await act(async () => {
+        orphanRoot.unmount();
+      });
+      orphanContainer.remove();
+    }
+
+    // 2) Inside DaemonSessionProvider: receives fired settlement, and after
+    // re-rendering with a new listener, the latest listener receives the next.
+    const firstBatch: DaemonPromptSettledEvent[] = [];
+    const secondBatch: DaemonPromptSettledEvent[] = [];
+    let currentListener = (event: DaemonPromptSettledEvent) => {
+      firstBatch.push(event);
+    };
+    let rerenderHarness!: () => void;
+    let actions: DaemonUiSessionActions | undefined;
+    const firstGate = createDeferred<void>();
+    const secondGate = createDeferred<void>();
+    let submitCount = 0;
+    const session = createMockSession({
+      sessionId: 'session-optional-settled',
+      submitPrompt: vi.fn(async () => {
+        submitCount += 1;
+        return {
+          promptId: `prompt-${submitCount}`,
+          lastEventId: submitCount * 10 - 1,
+        };
+      }),
+      events: async function* twoSettlements(
+        opts: { signal?: AbortSignal } = {},
+      ) {
+        const waitGate = (gate: Promise<void>) =>
+          Promise.race([
+            gate,
+            new Promise<void>((resolve) =>
+              opts.signal?.addEventListener('abort', () => resolve(), {
+                once: true,
+              }),
+            ),
+          ]);
+        await waitGate(firstGate.promise);
+        if (opts.signal?.aborted) return;
+        yield {
+          id: 10,
+          v: 1,
+          type: 'turn_complete' as const,
+          data: { promptId: 'prompt-1', stopReason: 'end_turn' },
+        };
+        await waitGate(secondGate.promise);
+        if (opts.signal?.aborted) return;
+        yield {
+          id: 20,
+          v: 1,
+          type: 'turn_complete' as const,
+          data: { promptId: 'prompt-2', stopReason: 'end_turn' },
+        };
+      },
+    });
+    sdkMocks.sessions.push(session);
+
+    function ProviderHarness() {
+      const [, bump] = useState(0);
+      rerenderHarness = () => bump((n) => n + 1);
+      actions = useDaemonActions();
+      useOptionalDaemonPromptSettled(currentListener);
+      return null;
+    }
+
+    await renderWithProvider(<ProviderHarness />, {
+      autoConnect: true,
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+    });
+
+    let firstPrompt: Promise<unknown> | undefined;
+    await act(async () => {
+      firstPrompt = requireActions(actions).sendPrompt('first');
+      await flushPromises();
+    });
+    await act(async () => {
+      firstGate.resolve();
+      await expect(firstPrompt).resolves.toEqual({ stopReason: 'end_turn' });
+      await flushPromises();
+    });
+    expect(firstBatch).toEqual([
+      {
+        sessionId: 'session-optional-settled',
+        promptId: 'prompt-1',
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      },
+    ]);
+
+    // Swap listener and trigger a second settlement.
+    currentListener = (event: DaemonPromptSettledEvent) => {
+      secondBatch.push(event);
+    };
+    await act(async () => {
+      rerenderHarness();
+    });
+    let secondPrompt: Promise<unknown> | undefined;
+    await act(async () => {
+      secondPrompt = requireActions(actions).sendPrompt('second');
+      await flushPromises();
+    });
+    await act(async () => {
+      secondGate.resolve();
+      await expect(secondPrompt).resolves.toEqual({ stopReason: 'end_turn' });
+      await flushPromises();
+    });
+    expect(firstBatch).toHaveLength(1);
+    expect(secondBatch).toEqual([
+      {
+        sessionId: 'session-optional-settled',
+        promptId: 'prompt-2',
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      },
+    ]);
   });
 
   it('does not let replay state events overwrite fresh connection status', async () => {
@@ -16395,8 +16662,9 @@ describe('DaemonSessionProvider', () => {
       sessionId: 'session-b',
       displayName: 'Branch 1',
       switchStarted: true,
+      switchCompleted: expect.any(Promise),
     });
-
+    await expect((await branch).switchCompleted).resolves.toBe(true);
     expect(sdkMocks.branchSession).toHaveBeenCalledWith(
       'session-a',
       { name: 'Branch 1', atRecordId: 'checkpoint-1' },
@@ -16465,6 +16733,7 @@ describe('DaemonSessionProvider', () => {
           sessionId: string;
           displayName: string;
           switchStarted: boolean;
+          switchCompleted?: Promise<boolean>;
         }
       | undefined;
     await act(async () => {
@@ -16480,7 +16749,9 @@ describe('DaemonSessionProvider', () => {
       sessionId: 'session-b',
       displayName: 'First',
       switchStarted: true,
+      switchCompleted: expect.any(Promise),
     });
+    await expect(firstResult!.switchCompleted).resolves.toBe(true);
     expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenCalledOnce();
     expect(sdkMocks.MockDaemonSessionClient.load.mock.calls[0]?.[1]).toBe(
       'session-b',
@@ -21801,20 +22072,31 @@ describe('DaemonSessionProvider', () => {
       );
       let capability: ContextType<typeof McpAppGeneratedUiContext>;
       let actions: DaemonSessionActions | undefined;
+      let generatedUiOwner: ContextType<typeof McpAppGeneratedUiOwnerContext>;
+      const invalidations: McpAppGeneratedUiInvalidation[] = [];
       function Harness() {
         capability = useContext(McpAppGeneratedUiContext);
         actions = useDaemonActions();
+        generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
+        const subscribe = generatedUiOwner?.subscribeInvalidation;
+        useLayoutEffect(
+          () => subscribe?.((event) => invalidations.push(event)),
+          [subscribe],
+        );
         return null;
       }
       await renderWithProvider(<Harness />, { autoConnect: true });
       expect(capability?.status.enabled).toBe(true);
       expect(context).toHaveBeenCalledTimes(2);
+      invalidations.length = 0;
       return {
         context,
         responses,
         changes,
         capability: () => capability,
         actions: () => requireActions(actions),
+        owner: () => requireActions(generatedUiOwner?.source),
+        invalidations,
       };
     }
 
@@ -21863,7 +22145,7 @@ describe('DaemonSessionProvider', () => {
       },
     );
 
-    it.each(['ui.theme', 'experimental.generatedUi'])(
+    it.each(['ui.theme', 'experimental.sessionWorkflow'])(
       'does not invalidate the live owner for a non-policy setting: %s',
       async (key) => {
         const fixture = await setupPolicySession();
@@ -21878,6 +22160,43 @@ describe('DaemonSessionProvider', () => {
         expect(fixture.capability()?.status.enabled).toBe(true);
       },
     );
+
+    it('keeps Generated UI cards after an overridden user setting and revokes them on a session policy update', async () => {
+      const fixture = await setupPolicySession(2);
+      const owner = fixture.owner();
+      const captured = owner.captureOwner();
+      expect(captured.isCurrent()).toBe(true);
+      await act(async () => {
+        fixture.changes[0]!.resolve({
+          ...policyEvent,
+          data: {
+            key: 'experimental.generatedUi',
+            scope: 'user',
+            value: false,
+          },
+        });
+        await flushPromises();
+      });
+      expect(fixture.capability()?.status.enabled).toBe(true);
+      expect(fixture.invalidations).toEqual([]);
+      expect(captured.isCurrent()).toBe(true);
+
+      await act(async () => {
+        fixture.changes[1]!.resolve({ ...policyEvent, data: { key: 'mcp' } });
+        await flushPromises();
+      });
+      expect(fixture.invalidations).toEqual([
+        { scopeId: owner.scopeId, reason: 'policy' },
+      ]);
+      expect(fixture.capability()).toBeUndefined();
+      expect(captured.isCurrent()).toBe(false);
+
+      await act(async () => {
+        fixture.responses[0]!.resolve(reply(false));
+        await flushPromises();
+      });
+      expect(fixture.capability()?.status.enabled).toBe(false);
+    });
 
     it('ignores an older enabled read after a newer policy disables the idle owner', async () => {
       const fixture = await setupPolicySession(2);
@@ -23621,7 +23940,6 @@ describe('DaemonSessionProvider', () => {
   it.each(['idle_timeout', 'last_client_detached'] as const)(
     'does NOT stop reconnect on session_closed with reason "%s"',
     async (reason) => {
-      const onReconnect = createDeferred<void>();
       let subscriptions = 0;
       // session_closed with idle_timeout or last_client_detached should
       // NOT prevent reconnection — these are server-initiated closes,
@@ -23632,7 +23950,6 @@ describe('DaemonSessionProvider', () => {
           opts: { signal?: AbortSignal } = {},
         ) {
           if (subscriptions++ > 0) {
-            onReconnect.resolve();
             await untilAborted(opts.signal);
             return;
           }
@@ -23663,7 +23980,11 @@ describe('DaemonSessionProvider', () => {
         await flushPromises();
       });
       await act(async () => {
-        await onReconnect.promise;
+        // A failed reconnect must reject inside act, before the test runner
+        // times out and leaves an open act scope for the remaining cases.
+        await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+          timeout: 5_000,
+        });
         await flushPromises();
       });
 
@@ -23678,14 +23999,12 @@ describe('DaemonSessionProvider', () => {
     // Defensive: if the server sends session_closed without a reason
     // field (older daemon versions), treat it as non-client_close and
     // let the normal reconnect path handle it.
-    const onReconnect = createDeferred<void>();
     let subscriptions = 0;
     const session = createMockSession({
       events: async function* noReasonEvents(
         opts: { signal?: AbortSignal } = {},
       ) {
         if (subscriptions++ > 0) {
-          onReconnect.resolve();
           await untilAborted(opts.signal);
           return;
         }
@@ -23716,7 +24035,9 @@ describe('DaemonSessionProvider', () => {
       await flushPromises();
     });
     await act(async () => {
-      await onReconnect.promise;
+      await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+        timeout: 5_000,
+      });
       await flushPromises();
     });
 
@@ -24413,7 +24734,10 @@ describe('DaemonSessionProvider', () => {
     ).toEqual(['older prompt', 'displayed prompt']);
   });
 
-  it('keeps transient transcript page failures retryable', async () => {
+  it.each([
+    new Error('temporary network failure'),
+    new DaemonHttpError(504, undefined, 'Gateway timeout'),
+  ])('latches a failed page until Retry (%s)', async (error) => {
     sdkMocks.capabilities.mockResolvedValue({
       workspaceCwd: '/mock-workspace',
       features: ['session_transcript_pagination'],
@@ -24440,7 +24764,7 @@ describe('DaemonSessionProvider', () => {
     });
     sdkMocks.sessions.push(session);
     sdkMocks.getSessionTranscriptPage
-      .mockRejectedValueOnce(new Error('temporary network failure'))
+      .mockRejectedValueOnce(error)
       .mockResolvedValueOnce({
         v: 1,
         sessionId: session.sessionId,
@@ -24461,15 +24785,17 @@ describe('DaemonSessionProvider', () => {
       historyPageSize: 25,
     });
     await act(async () => {
-      await expect(history?.loadMore()).rejects.toThrow(
-        'temporary network failure',
-      );
+      await expect(history?.loadMore()).rejects.toThrow(error.message);
       await flushPromises();
     });
-    expect(history?.hasMore).toBe(true);
+    expect(history).toMatchObject({ hasMore: true, paginationError: true });
+    expect(
+      blocks.map((block) => ('text' in block ? block.text : undefined)),
+    ).toEqual(['recent prompt']);
 
     await act(async () => {
       await history?.loadMore();
+      await history?.loadMore({ force: true });
       await flushPromises();
     });
 
@@ -24496,6 +24822,115 @@ describe('DaemonSessionProvider', () => {
       blocks.map((block) => ('text' in block ? block.text : undefined)),
     ).toEqual(['older prompt', 'recent prompt']);
     expect(history?.hasMore).toBe(false);
+    expect(history?.paginationError).toBe(false);
+  });
+
+  it('retries the latest persisted page when a partial restore has no replay or anchor', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: ['session_transcript_pagination', 'session_turn_navigation'],
+    });
+    const sessionId = 'session-empty-replay';
+    const getTurnIndexPage = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId,
+      snapshot: 'snapshot-1',
+      totalTurns: 1,
+      start: 0,
+      turns: [
+        {
+          ordinal: 0,
+          turnId: 'persisted-record',
+          kind: 'prompt' as const,
+          label: 'Persisted prompt',
+        },
+      ],
+    }));
+    const initialPage = createDeferred<never>();
+    const session = createMockSession({
+      sessionId,
+      historyHasMore: true,
+      lastEventId: 50,
+      replayPartial: true,
+      getTurnIndexPage,
+      replaySnapshot: { compactedReplay: [], liveJournal: [] },
+    });
+    sdkMocks.sessions.push(session);
+    sdkMocks.getSessionTranscriptPage
+      .mockImplementationOnce(() => initialPage.promise)
+      .mockResolvedValueOnce({
+        v: 1,
+        sessionId: session.sessionId,
+        hasMore: false,
+        events: [
+          {
+            id: 50,
+            v: 1,
+            type: 'session_update',
+            data: {
+              update: {
+                sessionUpdate: 'user_message_chunk',
+                content: { type: 'text', text: 'persisted prompt' },
+                _meta: { 'qwen.session.recordId': 'persisted-record' },
+              },
+            },
+          },
+        ],
+      });
+    let history: ReturnType<typeof useDaemonTranscriptHistory> | undefined;
+    let navigation: ReturnType<typeof useDaemonTurnNavigationStore> | undefined;
+    let blocks: readonly DaemonTranscriptBlock[] = [];
+
+    function Harness() {
+      history = useDaemonTranscriptHistory();
+      navigation = useDaemonTurnNavigationStore();
+      blocks = useDaemonTranscriptBlocks();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      historyPageSize: 25,
+    });
+    expect(history?.loading).toBe(true);
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+    });
+    expect(getTurnIndexPage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      initialPage.reject(new DaemonHttpError(422, undefined, 'Read timed out'));
+    });
+    await vi.waitFor(() =>
+      expect(navigation?.getSnapshot()).toMatchObject({
+        mode: 'ready',
+        totalTurns: 1,
+      }),
+    );
+    expect(history).toMatchObject({ loading: false, paginationError: true });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledOnce();
+    expect(blocks).toEqual([]);
+    await act(async () => {
+      await history?.loadMore({ force: true });
+    });
+
+    const request = {
+      direction: 'backward',
+      limit: 25,
+      clientId: session.clientId,
+    };
+    expect(sdkMocks.getSessionTranscriptPage.mock.calls).toEqual([
+      [session.sessionId, request],
+      [session.sessionId, request],
+    ]);
+    expect(history).toMatchObject({ hasMore: false, paginationError: false });
+    expect(getTurnIndexPage).toHaveBeenCalledOnce();
+    expect(navigation?.getSnapshot().mode).toBe('ready');
+    expect(
+      blocks.map((block) => ('text' in block ? block.text : undefined)),
+    ).toEqual(['persisted prompt']);
   });
 
   it('latches a non-retryable transcript page failure', async () => {

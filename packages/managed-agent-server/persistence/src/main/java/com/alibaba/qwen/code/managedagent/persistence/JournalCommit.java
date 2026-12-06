@@ -65,6 +65,13 @@ final class JournalCommit {
 
     CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
+        return JournalFencing.normalizeDeadlock(
+                "Session journal commit transaction was selected as a deadlock victim.",
+                () -> doCommit(tenantId, sessionId, writerToken, request, authority));
+    }
+
+    private CommitReceipt doCommit(String tenantId, String sessionId, String writerToken,
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
                 writerToken);
