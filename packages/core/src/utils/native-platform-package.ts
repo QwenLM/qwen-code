@@ -13,7 +13,7 @@ export type NativeVendorTool = 'ripgrep' | 'session-scan' | 'landlock-run';
 const SUPPORTED_NATIVE_PLATFORMS: Readonly<Record<string, readonly string[]>> =
   {
     darwin: ['arm64', 'x64'],
-    linux: ['arm64', 'x64'],
+    linux: ['arm64', 'riscv64', 'x64'],
     win32: ['x64'],
   };
 

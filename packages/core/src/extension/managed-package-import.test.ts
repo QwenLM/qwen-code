@@ -601,3 +601,71 @@ it('emits subagentApprovalModes from prepareManagedPackageImport when agents dec
     'subagent-mode:reviewer': 'auto-edit',
   });
 });
+
+it('prepares extension packages declaring valid subagent maxTurns and rejects invalid values', async () => {
+  const validRoot = path.join(temporary, 'subagent-turns-valid');
+  await fs.mkdir(path.join(validRoot, 'agents'), { recursive: true });
+  await fs.writeFile(
+    path.join(validRoot, 'qwen-extension.json'),
+    JSON.stringify({ name: 'subagent-turns', version: '1.0.0' }),
+  );
+  await fs.writeFile(
+    path.join(validRoot, 'agents', 'bounded-review.md'),
+    [
+      '---',
+      'name: bounded-review',
+      'description: Review a workspace using read-only tools.',
+      'maxTurns: 2',
+      '---',
+      'Inspect the requested file and summarize it.',
+    ].join('\n'),
+  );
+  const validArchive = path.join(temporary, 'subagent-turns-valid.tar.gz');
+  await tar.c({ gzip: true, cwd: validRoot, file: validArchive }, [
+    'qwen-extension.json',
+    'agents/bounded-review.md',
+  ]);
+  const validSource = await input(await fs.readFile(validArchive), 'extension');
+  const validDestination = path.join(temporary, 'subagent-turns-valid-out');
+  await fs.mkdir(validDestination);
+  const prepared = await prepareManagedPackageImport(
+    validSource.file,
+    validSource.metadata,
+    { destination: validDestination },
+  );
+  expect(prepared.manifest.components).toContain('agents');
+
+  const invalidRoot = path.join(temporary, 'subagent-turns-invalid');
+  await fs.mkdir(path.join(invalidRoot, 'agents'), { recursive: true });
+  await fs.writeFile(
+    path.join(invalidRoot, 'qwen-extension.json'),
+    JSON.stringify({ name: 'subagent-turns-bad', version: '1.0.0' }),
+  );
+  await fs.writeFile(
+    path.join(invalidRoot, 'agents', 'bounded-review.md'),
+    [
+      '---',
+      'name: bounded-review',
+      'description: Review with invalid maxTurns.',
+      'maxTurns: 0',
+      '---',
+      'Inspect the requested file and summarize it.',
+    ].join('\n'),
+  );
+  const invalidArchive = path.join(temporary, 'subagent-turns-invalid.tar.gz');
+  await tar.c({ gzip: true, cwd: invalidRoot, file: invalidArchive }, [
+    'qwen-extension.json',
+    'agents/bounded-review.md',
+  ]);
+  const invalidSource = await input(
+    await fs.readFile(invalidArchive),
+    'extension',
+  );
+  const invalidDestination = path.join(temporary, 'subagent-turns-invalid-out');
+  await fs.mkdir(invalidDestination);
+  await expect(
+    prepareManagedPackageImport(invalidSource.file, invalidSource.metadata, {
+      destination: invalidDestination,
+    }),
+  ).rejects.toThrow('agents/bounded-review.md.maxTurns: invalid');
+});

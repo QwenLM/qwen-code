@@ -1275,6 +1275,7 @@ describe('package asset scripts', () => {
     //    rg files, session-scan, and landlock-run remain. Retry must recover
     //    COPYING from same-version dist-native and finish cleaning dist/vendor.
     for (const spec of NATIVE_PLATFORM_SPECS) {
+      if (!spec.requiredTools.includes('ripgrep')) continue;
       const rgLeaf = spec.os === 'win32' ? 'rg.exe' : 'rg';
       writeFile(
         rootDir,
@@ -1307,12 +1308,14 @@ describe('package asset scripts', () => {
         existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
         spec.id,
       ).toBe(true);
-      expect(
-        existsSync(
-          path.join(nativeOutDir, spec.id, 'vendor', 'ripgrep', 'COPYING'),
-        ),
-        `${spec.id} COPYING`,
-      ).toBe(true);
+      if (spec.requiredTools.includes('ripgrep')) {
+        expect(
+          existsSync(
+            path.join(nativeOutDir, spec.id, 'vendor', 'ripgrep', 'COPYING'),
+          ),
+          `${spec.id} COPYING`,
+        ).toBe(true);
+      }
     }
 
     // Missing COPYING across every valid same-version source must fail closed.
