@@ -62,11 +62,6 @@ export function SessionSearchDialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const id = useId();
-  const { entries, loading, failed, retry } = useSessionSearch({
-    ...options,
-    client: customContent === undefined ? options.client : undefined,
-    query,
-  });
   const trimmed = query.trim();
   // Name mode (#17142): a query that matches at least one workspace name
   // narrows the results to that workspace's sessions; a query that matches no
@@ -85,7 +80,17 @@ export function SessionSearchDialog({
       )
     : [];
   const narrowingByWorkspaceName = nameMatchedWorkspaces.length > 0;
-  const visibleEntries = narrowingByWorkspaceName
+  const { entries, loading, failed, retry } = useSessionSearch({
+    ...options,
+    client: customContent === undefined ? options.client : undefined,
+    query,
+    // A matched workspace's sessions must reach the list even when none of
+    // their text fields contain the query: the exemption keeps them through
+    // the hook's needle filter, and the narrowing below stays the only
+    // subtractor.
+    exemptCwds: nameMatchedWorkspaces.map((workspace) => workspace.cwd),
+  });
+  const narrowedEntries = narrowingByWorkspaceName
     ? entries.filter(
         (entry) =>
           entry.workspaceCwd !== undefined &&
@@ -94,6 +99,13 @@ export function SessionSearchDialog({
           ),
       )
     : entries;
+  // A name hit must not empty a result set the search did fill: when no
+  // entry belongs to a matched workspace, fall back to the searched rows
+  // instead of claiming the sessions do not exist.
+  const visibleEntries =
+    narrowingByWorkspaceName && narrowedEntries.length === 0
+      ? entries
+      : narrowedEntries;
   const activeIndex = Math.min(selected, visibleEntries.length - 1);
   const activeId = activeIndex >= 0 ? `${id}-${activeIndex}` : undefined;
 
