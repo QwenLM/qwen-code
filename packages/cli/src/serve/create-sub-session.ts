@@ -1279,14 +1279,20 @@ export function createSubSessionLauncher(
   ): Promise<void> => {
     if (typeof bridge.closeSession !== 'function') return;
     if (!timedOut) {
-      let activeWorkState: string | undefined;
+      let summary:
+        | ReturnType<AcpSessionBridge['getSessionSummary']>
+        | undefined;
       try {
-        activeWorkState =
-          bridge.getSessionSummary?.(sessionId)?.activeWorkState;
+        summary = bridge.getSessionSummary?.(sessionId);
       } catch {
         return;
       }
-      if (activeWorkState !== 'active') return;
+      if (
+        summary?.activeWorkState !== 'active' &&
+        summary?.hasRunningBackgroundTasks !== true
+      ) {
+        return;
+      }
     }
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
     try {

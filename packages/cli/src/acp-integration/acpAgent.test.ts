@@ -4048,6 +4048,60 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('does not abort transient work if close fails before final authorization', async () => {
+    await setupSessionMocks('sub-session-close-fails-before-remove');
+    const abortShells = vi.fn();
+    mockConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    await agent.initialize({ clientCapabilities: {} });
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const sessionConfig = (
+      lastSessionMock as unknown as {
+        getConfig: () => {
+          getBackgroundShellRegistry?: () => { abortAll: () => void };
+        };
+      }
+    ).getConfig();
+    sessionConfig.getBackgroundShellRegistry = vi
+      .fn()
+      .mockReturnValue({ abortAll: abortShells });
+    (
+      lastSessionMock as unknown as {
+        flushDeferredExternalRecords?: () => Promise<void>;
+      }
+    ).flushDeferredExternalRecords = vi
+      .fn()
+      .mockRejectedValue(new Error('flush failed'));
+    lastSessionMock?.collectActiveWorkHolds.mockReturnValue([
+      { category: 'shell', id: 'background-shells' },
+    ]);
+
+    await expect(
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: 'sub-session-close-fails-before-remove',
+        onlyIfUnheld: true,
+        abortTransientWork: true,
+      }),
+    ).rejects.toThrow('flush failed');
+    expect(abortShells).not.toHaveBeenCalled();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   describe('sessionFeedback ext method', () => {
     async function startFeedbackAgent(sessionId: string) {
       await setupSessionMocks(sessionId);

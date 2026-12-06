@@ -4965,5 +4965,25 @@ describe('Session', () => {
 
       expect(rejection).toBe(longErr);
     });
+
+    it('hasNonAbortedShellOrTurnWorkForClose reflects quiet, active turn, and queued shell notification state', () => {
+      expect(session.hasNonAbortedShellOrTurnWorkForClose()).toBe(false);
+
+      // Queued shell notification must fail closed.
+      const internal = session as unknown as {
+        notificationQueue: Array<{ kind: string }>;
+        cwdRestorePending: boolean;
+      };
+      internal.notificationQueue.push({ kind: 'shell' });
+      expect(session.hasNonAbortedShellOrTurnWorkForClose()).toBe(true);
+      internal.notificationQueue.pop();
+      expect(session.hasNonAbortedShellOrTurnWorkForClose()).toBe(false);
+
+      // Pending cwd restore must also fail closed.
+      internal.cwdRestorePending = true;
+      expect(session.hasNonAbortedShellOrTurnWorkForClose()).toBe(true);
+      internal.cwdRestorePending = false;
+      expect(session.hasNonAbortedShellOrTurnWorkForClose()).toBe(false);
+    });
   });
 });

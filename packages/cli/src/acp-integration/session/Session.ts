@@ -46,7 +46,6 @@ import {
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   TRUNCATION_EDIT_REJECTION,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
-  USER_MESSAGE_INTERRUPT_ABORT_REASON,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
@@ -627,13 +626,19 @@ import {
   DaemonTodoStopGuard,
   type TodoStopGuardContinuation,
 } from './daemon-todo-stop-guard.js';
+import {
+  getAbortAwareEndTurnStopReason,
+  isControlledPromptAbortReason,
+  isUnattendedRestorePermissionCancel,
+  MID_TURN_SEND_NOW_ABORT_REASON,
+  MOD_TURN_ABORT_REASON,
+  SESSION_DISPOSE_ABORT_REASON,
+} from './session-abort-reasons.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
 const MAX_EXTERNAL_RECORD_KEYS = 1_024;
 const NEW_PROMPT_ABORT_REASON = 'qwen:new-prompt';
-const SESSION_DISPOSE_ABORT_REASON = 'qwen:session-dispose';
-const MOD_TURN_ABORT_REASON = 'qwen:mod-turn-abort';
 // Cuts a streaming model response short so queued user input the user asked
 // to send now reaches the model; the turn itself goes on (see
 // `#openResponseInterrupt`).
@@ -642,11 +647,6 @@ const MID_TURN_INPUT_ABORT_REASON = 'qwen:mid-turn-input';
 // the turn to the session, which goes on to answer the input the round took
 // (see `#openResponseInterrupt`).
 const MID_TURN_INPUT_KEPT_ABORT_REASON = 'qwen:mid-turn-input-kept';
-// Ends a turn whose tool calls keep queued user input the user asked to send
-// now from reaching the model; the host then sends the input as the next
-// prompt. Unlike a user cancel, it leaves cron jobs, background notifications
-// and the Goal running.
-const MID_TURN_SEND_NOW_ABORT_REASON = USER_MESSAGE_INTERRUPT_ABORT_REASON;
 
 interface MovableShell {
   /** The turn whose tool batch runs the shell. */
@@ -807,27 +807,6 @@ type AutoCompressionSendResult =
       stopReason?: never;
     }
   | { responseStream: null; stopReason: PromptResponse['stopReason'] };
-
-function isControlledPromptAbortReason(reason: unknown): boolean {
-  return (
-    reason === USER_CANCEL_ABORT_REASON ||
-    reason === MOD_TURN_ABORT_REASON ||
-    reason === SESSION_DISPOSE_ABORT_REASON ||
-    reason === INTERRUPTED_PROMPT_ABORT_REASON ||
-    reason === MID_TURN_SEND_NOW_ABORT_REASON
-  );
-}
-
-function getAbortAwareEndTurnStopReason(
-  signal: AbortSignal,
-): PromptResponse['stopReason'] {
-  // Parent cancellation wins over a simultaneous terminal path.
-  return signal.aborted ? 'cancelled' : 'end_turn';
-}
-
-function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
-  return reason === 'timeout' || reason === 'session_closed';
-}
 
 type RunToolResult = {
   isCodeModeShell?: true;

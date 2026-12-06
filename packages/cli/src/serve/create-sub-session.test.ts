@@ -5492,4 +5492,51 @@ describe('unattached sub-session post-turn cleanup (#19252)', () => {
     expect(res.stopReason).toBe('timeout');
     expect(closeCalls).toEqual([]);
   });
+
+  it('closes a monitor-only unattached sub-session when hasRunningBackgroundTasks is true even if activeWorkState is idle', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const closeCalls: Array<{ sessionId: string; opts: unknown }> = [];
+    const origGetSummary = fake.bridge.getSessionSummary.bind(fake.bridge);
+    fake.bridge.getSessionSummary = (id: string) => ({
+      ...origGetSummary(id),
+      ...(id.startsWith('sub-')
+        ? {
+            activeWorkState: 'idle' as const,
+            hasRunningBackgroundTasks: true,
+          }
+        : {}),
+    });
+    fake.bridge.closeSession = (async (
+      sessionId: string,
+      _ctx?: unknown,
+      opts?: unknown,
+    ) => {
+      closeCalls.push({ sessionId, opts });
+    }) as AcpSessionBridge['closeSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const res = await launcher.launch({
+      prompt: 'watch monitor',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(res.result).toBe('done');
+    await vi.waitFor(() =>
+      expect(closeCalls).toEqual([
+        {
+          sessionId: 'sub-1',
+          opts: expect.objectContaining({
+            reason: 'sub_session_settled',
+            closeIfUnheld: true,
+            requireZeroAttaches: true,
+          }),
+        },
+      ]),
+    );
+  });
 });

@@ -44,7 +44,6 @@ import {
   findProviderById,
   getAllMemoryFilenames,
   getAutoMemoryRoot,
-  getUserAutoMemoryRoot,
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
   getScopedEnvContents,
@@ -353,6 +352,7 @@ import {
   inactiveExtensionSkillRefs,
   isInactiveExtensionSkill,
 } from './extension-skills.js';
+import { buildAcpLocalReadRoots } from './acp-local-read-roots.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
@@ -726,8 +726,6 @@ async function startSessionOwnedWorkflow(
 }
 
 const debugLogger = createDebugLogger('ACP_AGENT');
-const QWEN_ACP_LOCAL_READ_ROOTS_ENV = 'QWEN_ACP_LOCAL_READ_ROOTS';
-const POSIX_TMP_LOCAL_READ_ROOT = '/tmp';
 // Must be less than SESSION_BTW_TIMEOUT_MS (60s) in bridge.ts so the child
 // aborts before the bridge's backstop timer fires.
 const BTW_CHILD_TIMEOUT_MS = 55_000;
@@ -1082,46 +1080,6 @@ async function beginSessionCloseAfterCurrentGate(
 
 const logWorkspaceMemoryExtractionError =
   createWorkspaceMemoryExtractionErrorLogger(debugLogger);
-
-function parseAcpLocalReadRootsEnv(
-  raw = process.env[QWEN_ACP_LOCAL_READ_ROOTS_ENV],
-): string[] {
-  if (!raw) return [];
-
-  return raw
-    .split(path.delimiter)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0 && path.isAbsolute(entry));
-}
-
-function defaultAcpOnlyLocalReadRoots(): string[] {
-  return process.platform === 'win32' ? [] : [POSIX_TMP_LOCAL_READ_ROOT];
-}
-
-function buildAcpLocalReadRoots(config: Config): string[] {
-  return [
-    // SYNC: The first group mirrors ReadFileTool's default allowed local roots,
-    // including auto-memory roots. The ACP-only additions below expand only
-    // local read fallback, not read_file's default permission.
-    config.storage.getProjectTempDir(),
-    path.join(config.storage.getProjectDir(), 'subagents'),
-    path.join(config.getSessionRuntimeBaseDir(), 'tmp'),
-    config.getProjectAutoMemoryRoot?.() ??
-      getAutoMemoryRoot(config.getTargetDir()),
-    getUserAutoMemoryRoot(),
-    ...config.storage.getUserSkillsDirs(),
-    Storage.getUserExtensionsDir(),
-    // Saved plan files (see ReadFileTool.getDefaultPermission for why the
-    // plans dir must be readable without a confirmation prompt).
-    config.getPlansDir(),
-    Storage.getUserWorkflowsDir(),
-    // Workflow run artifacts: resume journals, run snapshots, and persisted
-    // inline scripts named by workflow results and notifications.
-    config.storage.getWorkflowRunsDir(),
-    ...defaultAcpOnlyLocalReadRoots(),
-    ...parseAcpLocalReadRootsEnv(),
-  ];
-}
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -5307,9 +5265,6 @@ class QwenAgent implements Agent {
         if (blockingHolds(holds).length > 0) {
           return { closed: false, holds };
         }
-        if (opts.abortTransientWork) {
-          abortTransientSessionWork();
-        }
       }
 
       const abortReason = getPromptCancelAbortReason({
@@ -5401,9 +5356,6 @@ class QwenAgent implements Agent {
             if (blockingHolds(holds).length > 0) {
               return { closed: false, holds };
             }
-            if (opts.abortTransientWork) {
-              abortTransientSessionWork();
-            }
           }
 
           // A Managed session's Runtime worker stops before its log is
@@ -5439,6 +5391,9 @@ class QwenAgent implements Agent {
           if (opts?.retirement && closeError !== undefined) throw closeError;
           if (recorder?.hasWriteOwnership()) {
             throw closeError ?? new SessionWriterUnavailableError();
+          }
+          if (opts?.onlyIfUnheld && opts.abortTransientWork) {
+            abortTransientSessionWork();
           }
 
           const cleanupErrors: unknown[] = [];

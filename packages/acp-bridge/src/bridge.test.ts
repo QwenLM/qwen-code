@@ -48953,14 +48953,31 @@ describe('unattached sub-session cleanup (#19252)', () => {
       sessionId: nonEphemeralParented.sessionId,
       workspaceCwd: WS_A,
     });
-    // First report shell holds so detaching the synthetic spawn clientIds
-    // leaves all three sessions retained with clientIds.size === 0 and
-    // attachCount === 0, then verify only the ephemeral sub-session auto-closes.
+    // Drive one completed prompt on `ephemeral` so `lastTurnEndedAtMs` is set,
+    // keeping its synthetic spawn clientId registered (just like
+    // createSubSessionLauncher). Meanwhile, attach and detach on
+    // `attachedThenDetachedEphemeral` so `ephemeralSubSession` is cleared.
+    await bridge.sendPrompt(ephemeral.sessionId, {
+      sessionId: ephemeral.sessionId,
+      prompt: [{ type: 'text', text: 'hello' }],
+    });
+    const attachedThenDetachedEphemeral = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+      ephemeralSubSession: true,
+    });
+    const followUpClient = await bridge.resumeSession({
+      sessionId: attachedThenDetachedEphemeral.sessionId,
+      workspaceCwd: WS_A,
+    });
+    await bridge.detachClient(
+      attachedThenDetachedEphemeral.sessionId,
+      followUpClient.clientId,
+    );
+    // Stamp shell holds BEFORE detaching parentless & nonEphemeralParented so
+    // they stay retained with clientIds.size === 0 and attachCount === 0.
     await sendActiveWorkSnapshot(handle, 1, [
-      {
-        sessionId: ephemeral.sessionId,
-        holds: [{ category: 'shell', id: 'background-shells' }],
-      },
       {
         sessionId: parentless.sessionId,
         holds: [{ category: 'shell', id: 'background-shells' }],
@@ -48970,7 +48987,6 @@ describe('unattached sub-session cleanup (#19252)', () => {
         holds: [{ category: 'shell', id: 'background-shells' }],
       },
     ]);
-    await bridge.detachClient(ephemeral.sessionId, ephemeral.clientId);
     await bridge.detachClient(parentless.sessionId, parentless.clientId);
     await bridge.detachClient(
       nonEphemeralParented.sessionId,
@@ -48984,6 +49000,10 @@ describe('unattached sub-session cleanup (#19252)', () => {
     await sendActiveWorkSnapshot(handle, 2, [
       {
         sessionId: ephemeral.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+      },
+      {
+        sessionId: attachedThenDetachedEphemeral.sessionId,
         holds: [{ category: 'shell', id: 'background-shells' }],
       },
       {
@@ -49011,6 +49031,10 @@ describe('unattached sub-session cleanup (#19252)', () => {
     expect(
       closeParams.every((p) => p['sessionId'] === ephemeral.sessionId),
     ).toBe(true);
+    expect(
+      bridge.getSessionSummary(attachedThenDetachedEphemeral.sessionId)
+        .sessionId,
+    ).toBe(attachedThenDetachedEphemeral.sessionId);
     expect(bridge.getSessionSummary(parentless.sessionId).sessionId).toBe(
       parentless.sessionId,
     );

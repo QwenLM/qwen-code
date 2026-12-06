@@ -257,11 +257,9 @@ import type {
   BridgeConversationDirectoryExpectation,
   ChangeSessionCwdRequest,
   ChangeSessionCwdResult,
-  BridgeAutoMemoryTopic,
   BridgeWorkspaceMemoryDreamResult,
   BridgeWorkspaceMemoryForgetRequest,
   BridgeWorkspaceMemoryForgetResult,
-  BridgeWorkspaceMemoryForgetMatch,
   BridgeWorkspaceMemoryRememberRequest,
   BridgeWorkspaceMemoryRememberResult,
   BridgeSessionTranscriptPage,
@@ -304,6 +302,11 @@ import type {
 import { MCP_RESTART_SERVER_DEADLINE_MS } from './mcpTimeouts.js';
 import { defaultSpawnChannelFactory } from './spawnChannel.js';
 import { writeStderrLine } from './internal/stderrLine.js';
+import {
+  parseWorkspaceMemoryDreamResult,
+  parseWorkspaceMemoryForgetResult,
+  parseWorkspaceMemoryRememberResult,
+} from './workspace-memory-parsers.js';
 import {
   BridgeClient,
   clearGoalTurn,
@@ -1194,154 +1197,6 @@ function extractPermissionResponseMetadata(
     metadata['expectedPlanExecutionMode'] = expectedPlanExecutionMode;
   }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
-}
-
-function parseWorkspaceMemoryRememberResult(
-  response: unknown,
-): BridgeWorkspaceMemoryRememberResult {
-  if (
-    response === null ||
-    typeof response !== 'object' ||
-    Array.isArray(response)
-  ) {
-    throw new Error('Malformed workspace memory remember response');
-  }
-  const record = response as Record<string, unknown>;
-  const summary = record['summary'];
-  const filesTouched = record['filesTouched'];
-  const touchedScopes = record['touchedScopes'];
-  if (
-    (summary !== undefined && typeof summary !== 'string') ||
-    !Array.isArray(filesTouched) ||
-    !filesTouched.every((file) => typeof file === 'string') ||
-    !Array.isArray(touchedScopes) ||
-    !touchedScopes.every((scope) => scope === 'user' || scope === 'project')
-  ) {
-    throw new Error('Malformed workspace memory remember response');
-  }
-  return {
-    ...(summary === undefined ? {} : { summary }),
-    filesTouched: filesTouched as string[],
-    touchedScopes: touchedScopes as Array<'user' | 'project'>,
-  };
-}
-
-function isBridgeAutoMemoryTopic(
-  value: unknown,
-): value is BridgeAutoMemoryTopic {
-  return (
-    value === 'user' ||
-    value === 'feedback' ||
-    value === 'project' ||
-    value === 'reference'
-  );
-}
-
-function touchedScopesFromTopics(
-  topics: BridgeAutoMemoryTopic[],
-): Array<'user' | 'project'> {
-  const scopes = new Set<'user' | 'project'>();
-  for (const topic of topics) {
-    scopes.add(topic === 'user' || topic === 'feedback' ? 'user' : 'project');
-  }
-  return (['user', 'project'] as const).filter((scope) => scopes.has(scope));
-}
-
-function isBridgeMemoryScope(value: unknown): value is 'user' | 'project' {
-  return value === 'user' || value === 'project';
-}
-
-function parseWorkspaceMemoryForgetMatch(
-  value: unknown,
-): BridgeWorkspaceMemoryForgetMatch | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (
-    !isBridgeAutoMemoryTopic(record['topic']) ||
-    typeof record['summary'] !== 'string' ||
-    typeof record['filePath'] !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    topic: record['topic'],
-    summary: record['summary'],
-    filePath: record['filePath'],
-  };
-}
-
-function parseWorkspaceMemoryForgetResult(
-  response: unknown,
-): BridgeWorkspaceMemoryForgetResult {
-  if (
-    response === null ||
-    typeof response !== 'object' ||
-    Array.isArray(response)
-  ) {
-    throw new Error('Malformed workspace memory forget response');
-  }
-  const record = response as Record<string, unknown>;
-  const summary = record['summary'];
-  const removedEntries = record['removedEntries'];
-  const touchedTopics = record['touchedTopics'];
-  const touchedScopes = record['touchedScopes'];
-  const parsedRemovedEntries = Array.isArray(removedEntries)
-    ? removedEntries.map(parseWorkspaceMemoryForgetMatch)
-    : [];
-  if (
-    (summary !== undefined && typeof summary !== 'string') ||
-    !Array.isArray(removedEntries) ||
-    parsedRemovedEntries.some((entry) => entry === null) ||
-    !Array.isArray(touchedTopics) ||
-    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
-    (touchedScopes !== undefined &&
-      (!Array.isArray(touchedScopes) ||
-        !touchedScopes.every(isBridgeMemoryScope)))
-  ) {
-    throw new Error('Malformed workspace memory forget response');
-  }
-  const parsedTouchedTopics = touchedTopics as BridgeAutoMemoryTopic[];
-  return {
-    ...(summary === undefined ? {} : { summary }),
-    removedEntries: parsedRemovedEntries as BridgeWorkspaceMemoryForgetMatch[],
-    touchedTopics: parsedTouchedTopics,
-    touchedScopes:
-      touchedScopes === undefined
-        ? touchedScopesFromTopics(parsedTouchedTopics)
-        : (touchedScopes as Array<'user' | 'project'>),
-  };
-}
-
-function parseWorkspaceMemoryDreamResult(
-  response: unknown,
-): BridgeWorkspaceMemoryDreamResult {
-  if (
-    response === null ||
-    typeof response !== 'object' ||
-    Array.isArray(response)
-  ) {
-    throw new Error('Malformed workspace memory dream response');
-  }
-  const record = response as Record<string, unknown>;
-  const summary = record['summary'];
-  const touchedTopics = record['touchedTopics'];
-  const dedupedEntries = record['dedupedEntries'];
-  if (
-    (summary !== undefined && typeof summary !== 'string') ||
-    !Array.isArray(touchedTopics) ||
-    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
-    typeof dedupedEntries !== 'number' ||
-    !Number.isFinite(dedupedEntries)
-  ) {
-    throw new Error('Malformed workspace memory dream response');
-  }
-  return {
-    ...(summary === undefined ? {} : { summary }),
-    touchedTopics: touchedTopics as BridgeAutoMemoryTopic[],
-    dedupedEntries,
-  };
 }
 
 function pickUserInputEchoMeta(meta: unknown): Record<string, unknown> {
@@ -3743,9 +3598,15 @@ export function createSessionControlPlane(
         entry.activeWorkCloseRetryAt = null;
         if (
           isEphemeralUnattachedSubSession(entry) &&
+          entry.lastTurnEndedAtMs !== undefined &&
+          entryIsAutoCloseCandidate(entry) &&
           !childReportsNonTransientHeldWork(entry)
         ) {
-          void maybeCloseIdleSession(entry, 'child_transient_only');
+          void closeIfChildUnheld(entry, {
+            trigger: 'child_transient_only',
+            closeReason: 'sub_session_settled',
+            allowCondemnedOwnerClose: true,
+          });
         }
       }
     }
@@ -9091,6 +8952,7 @@ export function createSessionControlPlane(
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
+      delete existing.ephemeralSubSession;
       const clientId = registerClient(existing, req.clientId);
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
@@ -9835,6 +9697,7 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
+        delete racedEntry.ephemeralSubSession;
         const clientId = registerClient(racedEntry, req.clientId);
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
@@ -11526,6 +11389,7 @@ export function createSessionControlPlane(
           // race is "bump runs before any await inside this
           // microtask," which is what we get here.
           existing.attachCount++;
+          delete existing.ephemeralSubSession;
           const clientId = registerClient(existing, req.clientId);
           recordAttachRef(existing, clientId);
           // If the caller passed a modelServiceId on attach, the session
@@ -11633,6 +11497,7 @@ export function createSessionControlPlane(
           }
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
+          delete attachedEntry.ephemeralSubSession;
           const clientId = registerClient(attachedEntry, req.clientId);
           recordAttachRef(attachedEntry, clientId);
           if (req.modelServiceId) {
