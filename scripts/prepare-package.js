@@ -10,7 +10,6 @@
  * All runtime assets (cli.js, vendor/, *.sb) are already in dist/ from the bundle step
  */
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -63,54 +62,64 @@ const NATIVE_LOCK_TIMEOUT_MS = 30_000;
 const NATIVE_LOCK_TMP_PRUNE_AGE_MS = 5 * 60_000;
 const NATIVE_LOCK_POLL_MS = 25;
 const NATIVE_STAGING_TICKET_RE = /^\.dist-native-staging-(\d+)-/;
-// Same-process worker thread holding an OS-kernel-released socket (Unix domain
-// socket on POSIX, named pipe on Windows). Because the socket fd lives in the
-// exact same OS process that mutates dist-native, there is no separate helper
-// process that can be killed independently to cause split-brain: SIGKILL tears
-// down both the mutator and the socket atomically, while live/SIGSTOPped
-// holders remain bound. Successor-only probing with bounded exponential backoff
-// avoids overflowing macOS's 128-entry AF_UNIX listen backlog during long pauses.
+// Same-process worker thread holding an OS-kernel-released socket inside the
+// shared workspace (<rootDir>/.dist-native-locks/.s-<pid>-<rand> on POSIX,
+// named pipe on Windows). Never touches /tmp or TMPDIR so isolated or read-only
+// /tmp environments cannot diverge or fail. When a POSIX workspace path exceeds
+// the 96-byte sun_path safety margin, an ephemeral binder with cwd=lockRoot
+// binds the 22-byte relative socket, transfers the listening net.Server handle
+// via SCM_RIGHTS IPC, and exits before ticket acquisition; deep-path probes
+// likewise connect using a relative path with cwd=lockRoot. Successor-only
+// probing with bounded exponential backoff avoids exhausting macOS's 128-entry
+// AF_UNIX listen backlog during long SIGSTOP pauses.
 const NATIVE_LOCK_WORKER_SCRIPT = `
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { workerData } = require('node:worker_threads');
 
-const { lockRoot, workspaceId, timeoutMs, port, signal } = workerData;
+const { lockRoot, timeoutMs, port, signal } = workerData;
 const deadline = Date.now() + (Number(timeoutMs) || 30000);
 const isWin = process.platform === 'win32';
 const rand = crypto.randomBytes(6).toString('hex');
-const tmpPrefix = '/tmp/qnl-' + workspaceId.slice(0, 12) + '-';
+const lockHash = crypto.createHash('sha256').update(lockRoot).digest('hex').slice(0, 16);
 const shortRel = '.s-' + process.pid + '-' + rand;
 const inLockRootPath = path.join(lockRoot, shortRel);
 
-let canUseTmp = false;
-if (!isWin) {
-  try {
-    fs.accessSync('/tmp', fs.constants.W_OK | fs.constants.X_OK);
-    canUseTmp = true;
-  } catch {}
-}
+const endpoint = isWin
+  ? '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' + lockHash + '-' + process.pid + '-' + rand
+  : shortRel;
+const listenPath = isWin ? endpoint : inLockRootPath;
 
-let endpoint;
-let listenPath;
-if (isWin) {
-  endpoint = '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' + workspaceId + '-' + process.pid + '-' + rand;
-  listenPath = endpoint;
-} else if (canUseTmp) {
-  endpoint = tmpPrefix + process.pid + '-' + rand + '.s';
-  listenPath = endpoint;
-} else {
-  endpoint = shortRel;
-  listenPath = inLockRootPath;
-}
+const BINDER_SCRIPT = [
+  "const net = require('node:net');",
+  'const ep = process.argv[1];',
+  "process.on('disconnect', () => process.exit(1));",
+  'const s = net.createServer();',
+  "s.once('error', (e) => { try { process.send({ ok: false, err: e.message }, () => process.exit(1)); } catch { process.exit(1); } });",
+  's.listen(ep, () => {',
+  '  process.send({ ok: true }, s, { keepOpen: true }, () => process.exit(0));',
+  '});',
+].join('\\n');
+
+const PROBER_SCRIPT = [
+  "const net = require('node:net');",
+  'const sock = net.connect(process.argv[1]);',
+  'sock.setTimeout(500);',
+  "sock.once('connect', () => { sock.destroy(); process.exit(0); });",
+  "sock.once('timeout', () => { sock.destroy(); process.exit(2); });",
+  "sock.once('error', (e) => { sock.destroy(); process.exit(e && (e.code === 'ECONNREFUSED' || e.code === 'ENOENT') ? 42 : 3); });",
+].join('\\n');
 
 const pad = (n) => String(n).padStart(15, '0');
 let mySeq = null;
 let exiting = false;
 let replied = false;
 let bound = false;
+let server = null;
+let activeChild = null;
 
 function sendReply(payload) {
   if (replied) return;
@@ -130,12 +139,6 @@ function resolveEndpointPath(targetEndpoint) {
   if (/^\\.s-[a-zA-Z0-9-]+$/.test(targetEndpoint)) {
     return path.join(lockRoot, targetEndpoint);
   }
-  if (
-    targetEndpoint.startsWith(tmpPrefix) &&
-    /^[a-zA-Z0-9-]+\\.s$/.test(targetEndpoint.slice(tmpPrefix.length))
-  ) {
-    return targetEndpoint;
-  }
   return null;
 }
 
@@ -150,15 +153,19 @@ function unlinkDeadSocket(targetEndpoint) {
   } catch {}
 }
 
-const server = net.createServer((sock) => {
+function onConnection(sock) {
   sock.on('error', () => {});
   sock.end();
   sock.destroy();
-});
+}
 
 function cleanupAndExit(code) {
   if (exiting) return;
   exiting = true;
+  if (activeChild) {
+    try { activeChild.kill('SIGKILL'); } catch {}
+    activeChild = null;
+  }
   if (mySeq !== null) {
     try {
       const donePath = path.join(lockRoot, pad(mySeq) + '.done');
@@ -177,8 +184,12 @@ function cleanupAndExit(code) {
     try { port.close(); } catch {}
     process.exit(code);
   };
-  try { server.close(finish); } catch { finish(); }
-  setTimeout(finish, 150).unref();
+  if (server) {
+    try { server.close(finish); } catch { finish(); }
+    setTimeout(finish, 150).unref();
+  } else {
+    finish();
+  }
 }
 
 port.on('message', () => cleanupAndExit(0));
@@ -229,6 +240,38 @@ function claimTicket() {
   }
 }
 
+function probeRelativeSocketDead(targetEndpoint) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (dead) => {
+      if (settled) return;
+      settled = true;
+      resolve(dead);
+    };
+    const child = spawn(process.execPath, ['-e', PROBER_SCRIPT, targetEndpoint], {
+      cwd: lockRoot,
+      env: process.env,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    activeChild = child;
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      done(false);
+    }, 1500);
+    timer.unref();
+    child.once('error', () => {
+      clearTimeout(timer);
+      if (activeChild === child) activeChild = null;
+      done(false);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      if (activeChild === child) activeChild = null;
+      done(code === 42);
+    });
+  });
+}
+
 function probeEndpointDead(targetEndpoint) {
   return new Promise((resolve) => {
     const resolved = resolveEndpointPath(targetEndpoint);
@@ -246,6 +289,10 @@ function probeEndpointDead(targetEndpoint) {
       }
       if (!stat.isSocket()) {
         resolve(false);
+        return;
+      }
+      if (Buffer.byteLength(resolved) > 96) {
+        probeRelativeSocketDead(targetEndpoint).then(resolve);
         return;
       }
     }
@@ -324,17 +371,7 @@ async function waitTurn() {
   }
 }
 
-server.once('error', (err) => {
-  sendReply({
-    ok: false,
-    error: err && err.message ? err.message : String(err),
-  });
-  cleanupAndExit(1);
-});
-
-server.listen(listenPath, () => {
-  bound = true;
-  server.on('error', () => {});
+function startQueue() {
   try {
     mySeq = claimTicket();
   } catch (err) {
@@ -352,7 +389,59 @@ server.listen(listenPath, () => {
     });
     cleanupAndExit(1);
   });
-});
+}
+
+if (!isWin && Buffer.byteLength(listenPath) > 96) {
+  const binder = spawn(process.execPath, ['-e', BINDER_SCRIPT, endpoint], {
+    cwd: lockRoot,
+    env: process.env,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  activeChild = binder;
+  let bindErr = null;
+  binder.on('message', (msg, handle) => {
+    if (msg && msg.ok && handle) {
+      server = handle;
+      bound = true;
+      server.on('connection', onConnection);
+      server.on('error', () => {});
+    } else if (msg && msg.err) {
+      bindErr = msg.err;
+    }
+  });
+  binder.once('error', (err) => {
+    if (activeChild === binder) activeChild = null;
+    sendReply({ ok: false, error: err && err.message ? err.message : String(err) });
+    cleanupAndExit(1);
+  });
+  binder.once('close', (code) => {
+    if (activeChild === binder) activeChild = null;
+    if (exiting) return;
+    if (!bound) {
+      sendReply({
+        ok: false,
+        error: bindErr || 'Native staging lock socket binder exited with code ' + code,
+      });
+      cleanupAndExit(1);
+      return;
+    }
+    startQueue();
+  });
+} else {
+  server = net.createServer(onConnection);
+  server.once('error', (err) => {
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
+    cleanupAndExit(1);
+  });
+  server.listen(listenPath, () => {
+    bound = true;
+    server.on('error', () => {});
+    startQueue();
+  });
+}
 `;
 
 export function preparePackage({
@@ -884,63 +973,10 @@ function pruneStaleTicketTemps(lockRoot) {
   }
 }
 
-function ensureWorkspaceLockId(lockRoot) {
-  const idPath = path.join(lockRoot, '.workspace-id');
-  const validRe = /^[a-f0-9]{16}$/;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    let exists = false;
-    try {
-      const stat = fs.lstatSync(idPath);
-      if (!stat.isFile()) {
-        throw new Error(
-          `Native package staging lock workspace id is not a regular file: ${idPath}`,
-        );
-      }
-      exists = true;
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-    if (exists) {
-      const existing = fs.readFileSync(idPath, 'utf8').trim();
-      if (validRe.test(existing)) {
-        return existing;
-      }
-      throw new Error(
-        `Invalid native package staging lock workspace id in ${idPath}`,
-      );
-    }
-    const generated = crypto.randomBytes(8).toString('hex');
-    const tmpPath = path.join(
-      lockRoot,
-      `.tmp-wsid-${process.pid}-${crypto.randomBytes(6).toString('hex')}`,
-    );
-    try {
-      fs.writeFileSync(tmpPath, `${generated}\n`, { flag: 'wx' });
-      fs.linkSync(tmpPath, idPath);
-      return generated;
-    } catch (err) {
-      if (err?.code === 'EEXIST') {
-        continue;
-      }
-      throw err;
-    } finally {
-      try {
-        fs.rmSync(tmpPath, { force: true });
-      } catch {
-        // Already removed.
-      }
-    }
-  }
-  throw new Error(
-    `Failed to initialize native package staging lock workspace id in ${idPath}`,
-  );
-}
-
 function withNativeStageLock(rootDir, fn) {
   const lockRoot = nativeStageLockRoot(rootDir);
   fs.mkdirSync(lockRoot, { recursive: true });
   const canonicalLockRoot = fs.realpathSync(lockRoot);
-  const workspaceId = ensureWorkspaceLockId(canonicalLockRoot);
   const { port1, port2 } = new MessageChannel();
   // signal[0]: 0 = pending, 1 = worker posted acquire reply on port2
   // signal[1]: 0 = worker still active, 1 = worker released and exited
@@ -953,7 +989,6 @@ function withNativeStageLock(rootDir, fn) {
     env: workerEnv,
     workerData: {
       lockRoot: canonicalLockRoot,
-      workspaceId,
       timeoutMs: NATIVE_LOCK_TIMEOUT_MS,
       port: port2,
       signal,

@@ -1733,9 +1733,11 @@ describe('package asset scripts', () => {
         rmSync(futureStaging, { recursive: true, force: true });
       }
 
-      // 9c. Deep workspace path (> 96 UTF-8 bytes) falls back to a short
-      //     /tmp/qnl-<hash>-<pid>-<rand>.s Unix socket so macOS's 104-byte
-      //     sun_path limit is never exceeded, and unlinks the socket on exit.
+      // 9c. Deep workspace path (> 170 UTF-8 bytes, exceeding macOS 104-byte
+      //     and Linux 108-byte sun_path limits) binds a workspace-local
+      //     relative socket inside .dist-native-locks/ (never touching /tmp),
+      //     transfers the handle into the staging process via SCM_RIGHTS IPC,
+      //     and unlinks the socket on exit.
       const deepRoot = path.join(
         rootDir,
         'nested-workspace-segment-alpha-0123456789',
@@ -1771,12 +1773,12 @@ describe('package asset scripts', () => {
         'dir',
       );
       const deepLockRoot = nativeStageLockRoot(deepRoot);
+      expect(Buffer.byteLength(deepLockRoot)).toBeGreaterThan(170);
       mkdirSync(deepLockRoot, { recursive: true });
       writeFileSync(
         path.join(deepLockRoot, '000000000000001.lock'),
         JSON.stringify({ endpoint: '.s-dead-deep-path' }) + '\n',
       );
-      let deadMoveSocket;
       try {
         preparePackage({ rootDir: deepRoot, requireNativeAudioCapture: false });
         expect(
@@ -1785,15 +1787,14 @@ describe('package asset scripts', () => {
         const deepTicket2 = JSON.parse(
           readFileSync(path.join(deepLockRoot, '000000000000002.lock'), 'utf8'),
         );
-        expect(deepTicket2.endpoint).toMatch(
-          /^\/tmp\/qnl-[a-f0-9]{12}-\d+-[a-f0-9]+\.s$/,
+        expect(deepTicket2.endpoint).toMatch(/^\.s-\d+-[a-f0-9]+$/);
+        expect(existsSync(path.join(deepLockRoot, deepTicket2.endpoint))).toBe(
+          false,
         );
-        expect(Buffer.byteLength(deepTicket2.endpoint)).toBeLessThanOrEqual(96);
-        expect(existsSync(deepTicket2.endpoint)).toBe(false);
 
-        // 9d. Moving/renaming a deep workspace after mid-swap SIGKILL must
-        //     still validate and reclaim the dead /tmp/qnl-<wsId>-... socket
-        //     via the workspace-stored .workspace-id and restore dist-native.
+        // 9d. Moving/renaming a > 170-byte deep workspace after mid-swap
+        //     SIGKILL must still probe the workspace-local relative socket
+        //     (ECONNREFUSED), unlink it, and restore dist-native from backup.
         const moveMidSwap = path.join(deepRoot, '.move-mid-swap');
         const moveRelease = path.join(deepRoot, '.move-release');
         const moveChild = spawn(
@@ -1821,6 +1822,7 @@ describe('package asset scripts', () => {
           ],
           { stdio: ['ignore', 'pipe', 'pipe'] },
         );
+        let deadMoveEndpoint;
         try {
           const moveDeadline = Date.now() + 10_000;
           while (!existsSync(moveMidSwap) && Date.now() < moveDeadline) {
@@ -1833,10 +1835,15 @@ describe('package asset scripts', () => {
               'utf8',
             ),
           );
-          deadMoveSocket = ticket3.endpoint;
+          deadMoveEndpoint = ticket3.endpoint;
+          expect(deadMoveEndpoint).toMatch(
+            new RegExp(`^\\.s-${moveChild.pid}-[a-f0-9]+$`),
+          );
           process.kill(moveChild.pid, 'SIGKILL');
           await new Promise((resolve) => moveChild.on('close', resolve));
-          expect(existsSync(deadMoveSocket)).toBe(true);
+          expect(existsSync(path.join(deepLockRoot, deadMoveEndpoint))).toBe(
+            true,
+          );
         } finally {
           try {
             process.kill(moveChild.pid, 'SIGKILL');
@@ -1849,6 +1856,7 @@ describe('package asset scripts', () => {
           'nested-workspace-segment-gamma-renamed-9876543210',
         );
         fs.renameSync(deepRoot, renamedDeepRoot);
+        const renamedLockRoot = nativeStageLockRoot(renamedDeepRoot);
         expect(existsSync(path.join(renamedDeepRoot, 'dist-native'))).toBe(
           false,
         );
@@ -1860,14 +1868,11 @@ describe('package asset scripts', () => {
           requireNativeAudioCapture: false,
         });
         expect(
-          existsSync(
-            path.join(
-              nativeStageLockRoot(renamedDeepRoot),
-              '000000000000003.done',
-            ),
-          ),
+          existsSync(path.join(renamedLockRoot, '000000000000003.done')),
         ).toBe(true);
-        expect(existsSync(deadMoveSocket)).toBe(false);
+        expect(existsSync(path.join(renamedLockRoot, deadMoveEndpoint))).toBe(
+          false,
+        );
         expect(
           existsSync(path.join(renamedDeepRoot, '.dist-native-backup')),
         ).toBe(false);
@@ -1885,9 +1890,6 @@ describe('package asset scripts', () => {
           ).toBe(true);
         }
       } finally {
-        if (deadMoveSocket) {
-          rmSync(deadMoveSocket, { force: true });
-        }
         rmSync(
           path.join(rootDir, 'nested-workspace-segment-alpha-0123456789'),
           {
