@@ -12,6 +12,8 @@ on:
       - 'packages/core/src/services/session-search-scanner.test.ts'
       - 'packages/core/src/services/usage-scanner.ts'
       - 'packages/core/src/services/usage-scanner.test.ts'
+      - 'packages/core/src/services/tokenUsageService.ts'
+      - 'packages/core/src/services/usageHistoryService.ts'
   push:
     branches:
       - 'main'
@@ -25,6 +27,8 @@ on:
       - 'packages/core/src/services/session-search-scanner.test.ts'
       - 'packages/core/src/services/usage-scanner.ts'
       - 'packages/core/src/services/usage-scanner.test.ts'
+      - 'packages/core/src/services/tokenUsageService.ts'
+      - 'packages/core/src/services/usageHistoryService.ts'
   workflow_dispatch:
 
 permissions:

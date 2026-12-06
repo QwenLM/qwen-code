@@ -41,6 +41,7 @@ function retireUsageBinary(binary: string, reason: string): void {
 
 export type UsageScannerSpawn = typeof spawn;
 let spawnImpl: UsageScannerSpawn = spawn;
+let resolveBinaryImpl: () => string | undefined = resolveSessionScanner;
 
 export function setUsageScannerSpawnForTesting(
   fn: UsageScannerSpawn | undefined,
@@ -48,9 +49,16 @@ export function setUsageScannerSpawnForTesting(
   spawnImpl = fn ?? spawn;
 }
 
+export function setUsageScannerBinaryResolverForTesting(
+  fn: (() => string | undefined) | undefined,
+): void {
+  resolveBinaryImpl = fn ?? resolveSessionScanner;
+}
+
 export function resetUsageScannerForTesting(): void {
   failedUsageBinaryPaths.clear();
   spawnImpl = spawn;
+  resolveBinaryImpl = resolveSessionScanner;
 }
 
 export function isRustUsageScanDisabled(): boolean {
@@ -88,7 +96,7 @@ export function getRustTokenLedgerMinBytes(): number {
 
 function resolveUsageScannerBinary(): string | null {
   if (isRustUsageScanDisabled()) return null;
-  const binary = resolveSessionScanner();
+  const binary = resolveBinaryImpl();
   if (!binary || failedUsageBinaryPaths.has(binary)) return null;
   return binary;
 }
@@ -882,7 +890,6 @@ function parseLedgerRecord(v: unknown): TokenUsageRecord | null {
     !isFiniteNumber(o['schemaVersion']) ||
     !Number.isInteger(o['schemaVersion']) ||
     o['schemaVersion'] < 1 ||
-    o['schemaVersion'] > 1 ||
     typeof o['id'] !== 'string' ||
     (o['executionId'] !== undefined && typeof o['executionId'] !== 'string') ||
     typeof o['timestamp'] !== 'string' ||

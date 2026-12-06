@@ -53,7 +53,7 @@ qwen-session-scan summarize-usage --files-stdin [--threads N]
     - 完成哨兵：`{"type":"done"}`
 - **文件安全与严格 fail-closed 回退**：
   - 复用 `open_regular_nofollow`（`O_NOFOLLOW | O_NONBLOCK` + `fstat().is_file()` + Unix `dev/ino` 校验）：软链、FIFO、目录与 `ENOENT` 返回 `"skip"`；其余 I/O 错误返回 `"fallback"`，确保 TypeScript 保留“读错抛异常、不误缓存为无用量”的精确语义。
-  - 256 KiB 分块物理行切分完全对齐 Node `readline`（`crlfDelay: Infinity`，切分 `\n`、`\r\n` 与独立 `\r`），单行上限 `64 MiB`（超限即 `"fallback"`）。若行内含未转义原始 UTF-8 `U+2028`（行分隔符）或 `U+2029`（段分隔符）也返回 `"fallback"`——因为新版 Node.js 运行时（在 Node v26.12.1 实测为 3 行）会在 `readline` 中按 `U+2028`/`U+2029` 切行，而 Node v22 保持单行，回退 JS 可确保跨 Node 版本完全一致（实测 5,240 个真实会话中仅 1 个触发此守卫，其余 24 个回退均为分叉或语法损坏文件）。
+  - 256 KiB 分块物理行切分完全对齐 Node `readline`（`crlfDelay: Infinity`，切分 `\n`、`\r\n` 与独立 `\r`），单行上限 `64 MiB`（超限即 `"fallback"`）。若行内含未转义原始 UTF-8 `U+2028`（行分隔符）或 `U+2029`（段分隔符）也返回 `"fallback"`——因为新版 Node.js 运行时（在 Node v26.12.1 实测为 3 行）会在 `readline` 中按 `U+2028`/`U+2029` 切行，而 Node v22 保持单行，回退 JS 可确保跨 Node 版本完全一致（35 天窗口 5,240 个真实会话中，共 25 个回退：1 个命中 `U+2028` 守卫 + 24 个分叉或语法损坏文件）。
   - 凡遇到 `"forkedFrom"`、顶层粘连对象（`}{` 或闭合 `}` 后存在尾随字符）、转义顶层关键键（如 `"timest\u0061mp"`）、非对象/损坏 JSON、孤立 UTF-16 代理对、关键键重复、非严格 ISO-8601 时间戳（不匹配 `YYYY-MM-DDTHH:MM:SS(.d{1,3})?(Z|[+-]HH:MM)`）、缺失或非有限数值字段、或 `Object.prototype` 模型/工具名，均对该单文件返回 `"fallback"` 交由 TypeScript 执行 `summarizeTranscriptFile`。
 - **双层单行高速通道**：
   - **非 telemetry 行（占 90%+ 字节，含数 MB 的 `tool_result`）**：单遍 SWAR 加速扫描（`find_quote_or_backslash`）验证单个顶层 JSON 对象无粘连尾、无 `"forkedFrom"` 且无前置嵌套 `"timestamp"`，零 DOM 分配直接提取顶层 `"timestamp"`。
@@ -73,13 +73,13 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 - **Unix 多线程按字节分块并行**：
   - Unix 上使用 `O_NONBLOCK` 打开账本（不加 `O_NOFOLLOW`，既对齐 `fs.createReadStream` 跟随符号链接的行为，又绝不在 FIFO 上阻塞），非常规文件立即返回 `{"version":1,"status":"fallback"}`。
-  - 小于 `1 MiB`（或非 Unix）单线程流式扫描；更大 Unix 文件按 `\n` 边界切分为 `T` 块，通过 `pread`（`FileExt::read_at`）并行扫描，再严格按块顺序 `0..T-1` 确定性归并。若并行分块遇到非整数浮点数值，Rust 自动退回单线程顺序重算，确保 IEEE-754 浮点求和在任意 CPU 核数下均与 JS 逐位一致。
-  - 遇到顶层粘连行（`}{`）、原始 `U+2028`/`U+2029`、孤立代理对、非 ASCII `localDate`、重复关键键、未来版本 `schemaVersion > LEDGER_SCHEMA_VERSION` 或超过 `16 MiB` 的超长行，立即置原子 fallback 标志并输出 `{"version":1,"status":"fallback"}` 交回 TypeScript `accumulateMonthByDay`。
-  - 非粘连的截断/语法损坏行以及非对象 JSON 原始值/数组（`null`、`12345`、`[1,2]`）与 `jsonl.parseLineTolerant` 一致静默跳过（不计入 `dropped`）；语法合法但不满足 `isTokenUsageRecord` 的对象（如 `{}` 或 `executionId: null`）精确计入 `dropped`。
+  - 小于 `1 MiB`（或非 Unix）单线程流式扫描；更大 Unix 文件按 `\n` 边界切分为 `T` 块，通过 `pread`（`FileExt::read_at`）并行扫描，再严格按块顺序 `0..T-1` 确定性归并。若并行分块遇到非整数浮点数值或归并桶累加离开 `2^53` 安全整数区间，Rust 自动退回单线程顺序重算，确保 IEEE-754 浮点求和在任意 CPU 核数下均与 JS 逐位一致。
+  - 遇到顶层粘连行（`}{`）、非 `{` 开头但含可恢复 `{` 对象的行、原始 `U+2028`/`U+2029`、孤立代理对、非 ASCII `localDate`、重复关键键、未来版本 `schemaVersion > LEDGER_SCHEMA_VERSION` 或超过 `16 MiB` 的超长行，立即置原子 fallback 标志并输出 `{"version":1,"status":"fallback"}` 交回 TypeScript `accumulateMonthByDay`。
+  - 非粘连的截断/语法损坏行（且不含可恢复 `{` 对象）以及非对象 JSON 原始值/数组（`null`、`12345`、`[1,2]`）与 `jsonl.parseLineTolerant` 一致静默跳过（不计入 `dropped`）；语法合法但不满足 `isTokenUsageRecord` 的对象（如 `{}` 或 `executionId: null`）精确计入 `dropped`。
 - **精确记账与有界证据**：
-  - 完整镜像 `isTokenUsageRecord`（`1..=LEDGER_SCHEMA_VERSION`，并在 CI 中与 `tokenUsageService.ts` 的 `SCHEMA_VERSION` 双向钉死）、`normalizedOutputTokens` / `outputIncludesThoughts`（`openai`、`openai-responses`、`qwen-oauth`、`qwen-subscription`）与 `componentTotal || record.totalTokens`。
+  - 完整镜像 `isTokenUsageRecord`（`1..=LEDGER_SCHEMA_VERSION`，并在 `usage-scanner.test.ts` 与 CI 中双向钉死与 `tokenUsageService.ts` 的 `SCHEMA_VERSION` 一致）、`normalizedOutputTokens` / `outputIncludesThoughts`（`openai`、`openai-responses`、`qwen-oauth`、`qwen-subscription`）与 `componentTotal || record.totalTokens`。
   - 聚合按 `(localDate, model)` 计数器、`sessionIds`、`unidentifiedSessionIds`（缺失或空串 `executionId`）、`validCount` + `executionRecords`（通过跨 chunk 共享计数在越过 `10_000` 后立刻停止保留并置 `incompleteEvidence: true`，控制多线程峰值内存）、以及 `latestDay` + `latestDayRecords`（当日记录数越过 `10_000` 时省略明细数组）。保留的证据记录原样输出经校验的原始 JSON 对象，完整保留未知字段与键序。
-  - 对于高活跃月账本（>10,000 行），stdout 仅数十 KiB（按日/模型汇总桶与会话 ID 集合，不含逐行数组）。
+  - 对于高活跃月账本（>10,000 行），`executionRecords` 省略；当最新日也超 10,000 行时 stdout 仅数十 KiB，若最新日 `<= 10,000` 行则保留该日明细数组用于 `reusableLatestDayEvidence`（例如 186.4 MiB 的 `2026-11` 账本保留 6,019 条最新日记录，stdout 约 2.9 MiB）。
 
 ### 3. TypeScript 编排模块（`usage-scanner.ts`）
 
@@ -119,9 +119,9 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 ## 验证计划与验收标准
 
 1. **单元测试与双轨对拍（`usage-scanner.test.ts`）**：
-   - 在强制 Rust（`MIN_FILES=0`、`MIN_BYTES=0`）与强制 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`）双模式下断言 `deepStrictEqual`，覆盖：多模型 `api_response`/`api_error`（含 `errorLatencyMs`）、`tool_call` + `model_added_lines`/`model_removed_lines`、`MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出、生命周期事件跳过、未知非生命周期事件时间戳、超大 `tool_result` 行、嵌套与顶层 `timestamp`、`forkedFrom` 回退、`}{` 粘连行回退、损坏/非标时间戳回退、孤立代理对回退、软链/FIFO 拒绝、文件名与内部 header `sessionId` 不一致命中边界表回退、全部 `AuthType` 的 `outputIncludesThoughts` 分支、`MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` 精确临界点（`10_000` 保留 vs `10_001` 丢弃）、`latestLedgerDayEvidence` 复用、截断语法损坏行跳过 vs 字段非法计入 `dropped`、多月 `table` 累加、紧急开关、小输入旁路及崩溃/截断/退出码 2 淘汰。
+   - 在强制 Rust（`MIN_FILES=0`、`MIN_BYTES=0`）与强制 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`）双模式下断言 `deepStrictEqual`，覆盖：多模型 `api_response`/`api_error`（含 `errorLatencyMs`）、`tool_call` + `model_added_lines`/`model_removed_lines`（含字面量 `null`）、模型与工具首次出现插入顺序、`MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出、生命周期事件跳过、超大 `tool_result` 行、转义顶层 `"timest\u0061mp"`、`forkedFrom` 回退、`}{` 粘连行回退、`U+2028`/`U+2029` 回退、非标时间戳回退、孤立代理对回退、`Object.prototype` 工具名回退、软链/FIFO 拒绝、`afterMs` 过滤与 `/cd` worktree 路径分离、热缓存重写 header `cwd`、全部 `AuthType` 的 `outputIncludesThoughts` 分支、`MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` 精确临界点（`10_000` 保留 vs `10_001` 丢弃）、浮点多线程逐位一致、原样未知字段与键序保留、截断语法损坏行跳过 vs 非法对象计入 `dropped` vs 非对象行跳过、非 `{` 开头含可恢复 `{` 的账本行回退、闭合残头粘连行回退、未来 `schemaVersion` 回退、多月 `table` 累加，以及无二进制依赖的客户端容错套件（紧急开关、小输入旁路、`exit 1`/`exit 2` 淘汰、截断输出与跨语言 `SCHEMA_VERSION` 钉死）。
 2. **既有测试套件**：
-   - `usageHistoryService.test.ts`、`tokenUsageService.test.ts`、`usage-dashboard-service.test.ts` 全部无修改通过。
+   - `usageHistoryService.test.ts`（仅在单个 JS 大尾行 `JSON.parse` 守卫用例中显式固定 `QWEN_DISABLE_RUST_USAGE_SCAN=1`，确保存在 helper 二进制时仍验证 JS 大尾行守卫）、`tokenUsageService.test.ts` 与 `usage-dashboard-service.test.ts` 全部通过。
 3. **真实语料 A/B 对拍与基准**：
    - 在本机真实 `~/.qwen/usage/token-usage-2026-{10,11,12}.jsonl`（233.4 MiB）和 `~/.qwen/projects` 真实会话上对比 Rust 与 `QWEN_DISABLE_RUST_USAGE_SCAN=1` 的输出，断言 100% 深度相等并记录实测加速比。
 4. **仓库与 CI 门禁**：
@@ -129,16 +129,16 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 ## 验证结果
 
-在 Linux `x64`（`source sha256: e6ca0bd1641c`）真实 `~/.qwen` 生产语料上的实测结果：
+在 Linux `x64`（`source sha256: e9e6e11c4afb`）真实 `~/.qwen` 生产语料上的实测结果：
 
-| 负载场景                                                                                                      | 纯 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`） |                                          Rust 双轨 |    加速比 | 一致性（`deepStrictEqual`） |
-| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------: | -------------------------------------------------: | --------: | --------------------------- |
-| 原始 `summarize-usage` 扫 5,240 个会话（35 天，**12.26 GiB**）                                                |              67,976 ms（仅扫描+解析基线） | **4,179.7 ms**（5,214 ok / 2 empty / 24 fallback） | **16.3x** | 快速路径命中率 99.54%       |
-| 端到端 `loadUsageHistoryWithLive`（默认 35 天，**12.26 GiB**，含 25 个约 1.85 GiB 损坏/分叉/U+2028 回退文件） |                               85,500.6 ms |               **15,563.5 ms** 冷 / **492.5 ms** 热 |  **5.5x** | 所有静止会话 100% 精确一致  |
-| 端到端 `loadUsageHistoryWithLive`（3 天窗口，核验 3,111 条静止会话）                                          |                               11,509.4 ms |                                     **5,500.4 ms** |  **2.1x** | **0 差异**（100% 精确一致） |
-| 端到端 `loadTokenUsageDailyByModel('2026-10-01')`（3 个月，**233.4 MiB**）                                    |                                1,820.9 ms |                                       **426.0 ms** |  **4.3x** | **0 差异**（100% 精确一致） |
-| 端到端 `loadTokenUsageDailyByModel('2026-11-25')`（**205.9 MiB**）                                            |                                1,275.9 ms |                                       **305.0 ms** |  **4.2x** | **0 差异**（100% 精确一致） |
-| 端到端 `loadTokenUsageDailyByModel('2026-12-06')`（**19.5 MiB**，`complete=true`）                            |                                  118.8 ms |                                        **46.0 ms** |  **2.6x** | **0 差异**（100% 精确一致） |
-| 单月 `aggregate-token-ledger`（`2026-11`，**186.4 MiB**，487,682 行）                                         |                                1,211.7 ms |                                       **229.9 ms** |  **5.3x** | **0 差异**（0 fallback）    |
+| 负载场景                                                                                                      | 纯 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`） |                                                                     Rust 双轨 |    加速比 | 一致性（`deepStrictEqual`） |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------: | ----------------------------------------------------------------------------: | --------: | --------------------------- |
+| 原始 `summarize-usage` 扫 5,240 个会话（35 天，**12.26 GiB**）                                                |              67,976 ms（仅扫描+解析基线） | **4,179.7 ms**（5,213 ok / 2 empty / 25 fallback：1 `U+2028` + 24 分叉/损坏） | **16.3x** | 快速路径命中率 99.52%       |
+| 端到端 `loadUsageHistoryWithLive`（默认 35 天，**12.26 GiB**，含 25 个约 1.85 GiB 损坏/分叉/U+2028 回退文件） |                               85,500.6 ms |                                          **15,563.5 ms** 冷 / **492.5 ms** 热 |  **5.5x** | 所有静止会话 100% 精确一致  |
+| 端到端 `loadUsageHistoryWithLive`（3 天窗口，核验 3,111 条静止会话）                                          |                               11,509.4 ms |                                                                **5,500.4 ms** |  **2.1x** | **0 差异**（100% 精确一致） |
+| 端到端 `loadTokenUsageDailyByModel('2026-10-01')`（3 个月，**233.4 MiB**）                                    |                                1,799.3 ms |                                                                  **264.6 ms** |  **6.8x** | **0 差异**（100% 精确一致） |
+| 端到端 `loadTokenUsageDailyByModel('2026-11-25')`（**205.9 MiB**）                                            |                                1,275.9 ms |                                                                  **305.0 ms** |  **4.2x** | **0 差异**（100% 精确一致） |
+| 端到端 `loadTokenUsageDailyByModel('2026-12-06')`（**19.5 MiB**，`complete=true`）                            |                                  126.8 ms |                                                                   **45.7 ms** |  **2.8x** | **0 差异**（100% 精确一致） |
+| 单月 `aggregate-token-ledger`（`2026-11`，**186.4 MiB**，487,682 行）                                         |                                1,211.7 ms |                                                                  **229.9 ms** |  **5.3x** | **0 差异**（0 fallback）    |
 
-单元测试：`usage-scanner.test.ts`（12）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `355 / 355` 全部通过。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `e6ca0bd1641c`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
+单元测试：`usage-scanner.test.ts`（13：11 项依赖二进制 + 2 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `356 / 356` 全部通过。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `e9e6e11c4afb`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。

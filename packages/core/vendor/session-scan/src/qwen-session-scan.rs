@@ -5886,7 +5886,12 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
             }
             return LedgerLineOutcome::Fallback;
         }
-        if contains_bytes_anchored(trimmed, b"\\u", 0) {
+        // JS `recoverObjectsFromLine` recovers balanced top-level `{...}`
+        // fragments starting at any `{` on the line; fall back whenever `{`
+        // or `\u` escapes appear so we never silently drop a recoverable row.
+        if contains_bytes_anchored(trimmed, b"{", 0)
+            || contains_bytes_anchored(trimmed, b"\\u", 0)
+        {
             return LedgerLineOutcome::Fallback;
         }
         return LedgerLineOutcome::SyntaxError;
@@ -6467,11 +6472,24 @@ fn cmd_aggregate_token_ledger(
                             None => {}
                         }
                     }
+                    let bucket_left_safe_int = merged.days.values().any(|models| {
+                        models.values().any(|b| {
+                            !(is_exact_safe_int(b.requests)
+                                && is_exact_safe_int(b.input_tokens)
+                                && is_exact_safe_int(b.output_tokens)
+                                && is_exact_safe_int(b.cached_tokens)
+                                && is_exact_safe_int(b.thoughts_tokens)
+                                && is_exact_safe_int(b.total_tokens)
+                                && is_exact_safe_int(b.api_duration_ms))
+                        })
+                    });
                     match io_err {
                         Some(e) => Some(Err(e)),
-                        None if merged.has_non_int && !fallback_flag.load(Ordering::Relaxed) => {
-                            // Re-sum sequentially so fractional f64 addition is bit-identical
-                            // to single-threaded JS regardless of core count.
+                        None if (merged.has_non_int || bucket_left_safe_int)
+                            && !fallback_flag.load(Ordering::Relaxed) =>
+                        {
+                            // Re-sum sequentially so fractional f64 or >2^53 integer sums
+                            // are bit-identical to single-threaded JS regardless of core count.
                             file.seek(SeekFrom::Start(0))?;
                             let seq_shared = SharedLedgerBudgets::new();
                             Some(scan_ledger_streaming(

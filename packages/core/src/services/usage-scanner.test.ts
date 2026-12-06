@@ -34,6 +34,7 @@ import {
   aggregateTokenUsageMonthWithRust,
   buildTranscriptSummaryFromRustData,
   resetUsageScannerForTesting,
+  setUsageScannerBinaryResolverForTesting,
   setUsageScannerSpawnForTesting,
   summarizeUsageTranscriptsWithRust,
 } from './usage-scanner.js';
@@ -602,8 +603,63 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       }).replace('"m1"', '"m1-\\ud800"'),
     ]);
 
+    // 6. Literal UTF-8 U+2029 (Paragraph Separator)
+    const sU2029 = '33333333-3333-4333-8333-333333333306';
+    const u2029Line = makeToolCallLine({
+      sessionId: sU2029,
+      cwd: project,
+      timestamp: '2026-12-01T10:00:03.000Z',
+      functionName: 'run_shell_command',
+      durationMs: 120,
+      success: false,
+    }).replace('"run_shell_command"', '"run_shell_command","error":"a\u2029b"');
+    const u2029Path = writeSessionTranscript(project, sU2029, [
+      makeTranscriptHeader(sU2029, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sU2029,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      u2029Line,
+    ]);
+
+    // 7. Object.prototype tool name (`toString`)
+    const sProto = '33333333-3333-4333-8333-333333333307';
+    const protoPath = writeSessionTranscript(project, sProto, [
+      makeTranscriptHeader(sProto, project, '2026-12-01T10:00:00.000Z'),
+      makeToolCallLine({
+        sessionId: sProto,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:02.000Z',
+        functionName: 'toString',
+        durationMs: 15,
+        success: true,
+      }),
+      makeApiResponseLine({
+        sessionId: sProto,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:03.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+    ]);
+
     const direct = await summarizeUsageTranscriptsWithRust(
-      [gluedPath, forkPath, u2028Path, rfcPath, surrPath].map((p) => ({
+      [
+        gluedPath,
+        forkPath,
+        u2028Path,
+        rfcPath,
+        surrPath,
+        u2029Path,
+        protoPath,
+      ].map((p) => ({
         filePath: p,
         size: fs.statSync(p).size,
       })),
@@ -613,9 +669,11 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(direct?.get(u2028Path)?.status).toBe('fallback');
     expect(direct?.get(rfcPath)?.status).toBe('fallback');
     expect(direct?.get(surrPath)?.status).toBe('fallback');
+    expect(direct?.get(u2029Path)?.status).toBe('fallback');
+    expect(direct?.get(protoPath)?.status).toBe('fallback');
 
     const recs = await runUsageHistoryParity();
-    expect(recs).toHaveLength(5);
+    expect(recs).toHaveLength(7);
   });
 
   it('matches JS at the exact MAX_TRACKED_EXECUTION_IDS = 10_000 overflow boundary', async () => {
@@ -808,7 +866,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
 
     // Case B: Main-repo transcript whose persisted runScoped record was saved after /cd into a worktree
     const sidCd = '55555555-5555-4555-8555-555555555502';
-    writeSessionTranscript(mainProject, sidCd, [
+    const cdFile = writeSessionTranscript(mainProject, sidCd, [
       makeTranscriptHeader(sidCd, mainProject, '2026-12-01T11:00:00.000Z'),
       makeApiResponseLine({
         sessionId: sidCd,
@@ -819,6 +877,16 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
         durationMs: 150,
         input: 80,
         output: 20,
+      }),
+      // Tool call AFTER worktreeProject's 11:02 endTime: must stay intact on
+      // the mainProject transcript and NOT trigger a JS fallback re-scan.
+      makeToolCallLine({
+        sessionId: sidCd,
+        cwd: mainProject,
+        timestamp: '2026-12-01T11:03:00.000Z',
+        functionName: 'read_file',
+        durationMs: 15,
+        success: true,
       }),
     ]);
     writeRunScoped({
@@ -848,13 +916,51 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       runScoped: true,
     });
 
-    // Verify the Rust helper actually spawns during the end-to-end load
+    // Verify the Rust helper actually spawns once AND handles the /cd main-repo
+    // transcript on the first pass without falling back to fs.promises.open.
     const spawnSpy = vi.fn(spawn);
     setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    const openedPaths: string[] = [];
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const trackedOpenSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation((...args: Parameters<typeof fs.promises.open>) => {
+        openedPaths.push(String(args[0]));
+        return realOpen(...args);
+      });
     const readAt = Date.parse('2026-12-02T00:00:00.000Z');
-    await runUsageHistoryParity({ sinceMs: 0, readAt });
-    expect(spawnSpy).toHaveBeenCalledTimes(1);
-    setUsageScannerSpawnForTesting(undefined);
+    try {
+      _resetReplayCacheForTest();
+      delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+      const rustRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+      expect(spawnSpy).toHaveBeenCalledTimes(1);
+      // Keying afterMs by expected path means the main-repo transcript is not
+      // sent the worktree's afterMs and therefore never re-scanned via JS open().
+      expect(openedPaths).not.toContain(cdFile);
+
+      const mainCdRec = rustRecs.find(
+        (r) => r.sessionId === sidCd && r.project === mainProject,
+      );
+      expect(mainCdRec?.models['qwen-max']).toMatchObject({
+        requests: 1,
+        totalTokens: 100,
+      });
+      expect(mainCdRec?.tools.totalCalls).toBe(1);
+      const wtCdRec = rustRecs.find(
+        (r) => r.sessionId === sidCd && r.project === worktreeProject,
+      );
+      expect(wtCdRec?.runScoped).toBe(true);
+      expect(wtCdRec?.tools.totalCalls).toBe(0);
+
+      _resetReplayCacheForTest();
+      process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+      const jsRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+      delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+      expect(rustRecs).toEqual(jsRecs);
+    } finally {
+      trackedOpenSpy.mockRestore();
+      setUsageScannerSpawnForTesting(undefined);
+    }
   });
 
   it('skips symlinks and FIFOs without hanging and returns empty for headerless transcripts', async () => {
@@ -1090,7 +1196,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     const capSize = fs.statSync(capFile).size;
     expect(capSize).toBeGreaterThan(1024 * 1024);
 
-    // Explicitly prove the Rust parallel path actually ran (not silent JS fallback)
+    // Explicitly prove both direct and end-to-end loader hit the Rust parallel helper
     const directCap = await aggregateTokenUsageMonthWithRust(
       capFile,
       '2026-08-01',
@@ -1100,8 +1206,12 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(directCap?.validCount).toBe(MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS);
     expect(directCap?.incompleteEvidence).toBe(false);
 
+    const loaderSpawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(loaderSpawnSpy as unknown as typeof spawn);
     delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
     const rsCap = await loadTokenUsageDailyByModel('2026-08-01');
+    expect(loaderSpawnSpy).toHaveBeenCalledTimes(1);
+    setUsageScannerSpawnForTesting(undefined);
     process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
     const jsCap = await loadTokenUsageDailyByModel('2026-08-01');
     delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
@@ -1157,89 +1267,6 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(rsTable.get('2026-12-01')?.get('qwen3-coder-plus')?.requests).toBe(
       2,
     );
-  });
-
-  it('bypasses Rust below thresholds, honors kill switches, retires exit-2 binaries, and tolerates transient exit-1 / truncated output', async () => {
-    const project = path.join(tmpHome, 'repo-resilience');
-    const sid = '77777777-7777-4777-8777-777777777777';
-    const filePath = writeSessionTranscript(project, sid, [
-      makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
-      makeApiResponseLine({
-        sessionId: sid,
-        cwd: project,
-        timestamp: '2026-12-01T10:00:05.000Z',
-        model: 'm1',
-        durationMs: 100,
-        input: 50,
-        output: 25,
-      }),
-    ]);
-
-    // 1. Small-input default threshold bypasses spawn
-    delete process.env['QWEN_USAGE_REPLAY_MIN_FILES'];
-    delete process.env['QWEN_USAGE_REPLAY_MIN_BYTES'];
-    const bypassSpy = vi.fn(spawn);
-    setUsageScannerSpawnForTesting(bypassSpy as unknown as typeof spawn);
-    expect(
-      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
-    ).toBeNull();
-    expect(bypassSpy).not.toHaveBeenCalled();
-
-    // 2. Kill switches bypass spawn even at threshold 0
-    process.env['QWEN_USAGE_REPLAY_MIN_FILES'] = '0';
-    process.env['QWEN_USAGE_REPLAY_MIN_BYTES'] = '0';
-    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
-    expect(
-      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
-    ).toBeNull();
-    expect(bypassSpy).not.toHaveBeenCalled();
-    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
-
-    // 3. Transient exit code 1 falls back without retiring the binary
-    const exit1Spy = createFakeSpawn((c) => {
-      c.stderr.end('transient io error\n');
-      c.stdout.end();
-      c.emit('close', 1, null);
-    });
-    setUsageScannerSpawnForTesting(exit1Spy as unknown as typeof spawn);
-    expect(
-      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
-    ).toBeNull();
-    expect(
-      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
-    ).toBeNull();
-    expect(exit1Spy).toHaveBeenCalledTimes(2);
-
-    // 4. Truncated stream (missing done sentinel) falls back safely
-    const truncSpy = createFakeSpawn((c) => {
-      c.stdout.end('{"version":1,"type":"header"}\n');
-      c.emit('close', 0, null);
-    });
-    setUsageScannerSpawnForTesting(truncSpy as unknown as typeof spawn);
-    expect(
-      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
-    ).toBeNull();
-    expect(truncSpy).toHaveBeenCalledTimes(1);
-
-    // 5. Exit code 2 retires the binary for subsequent calls, while JS fallback still succeeds
-    const exit2Spy = createFakeSpawn((c) => {
-      c.stderr.end('unknown subcommand: summarize-usage\n');
-      c.stdout.end();
-      c.emit('close', 2, null);
-    });
-    setUsageScannerSpawnForTesting(exit2Spy as unknown as typeof spawn);
-    expect(
-      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
-    ).toBeNull();
-    expect(
-      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
-    ).toBeNull();
-    expect(exit2Spy).toHaveBeenCalledTimes(1);
-
-    // End-to-end loadUsageHistoryWithLive still returns the exact JS fallback record
-    const recs = await loadUsageHistoryWithLive({ sinceMs: 0 });
-    expect(recs).toHaveLength(1);
-    expect(recs[0]?.models['m1']?.totalTokens).toBe(75);
   });
 
   it('matches JS warm-cache transition when a rewritten transcript changes its header cwd', async () => {
@@ -1388,6 +1415,30 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
         input: 10,
         output: 5,
       }),
+      makeToolCallLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:04:00.000Z',
+        functionName: 'zed-tool',
+        durationMs: 10,
+        success: true,
+      }),
+      makeToolCallLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:05:00.000Z',
+        functionName: 'alpha-tool',
+        durationMs: 10,
+        success: true,
+      }),
+      makeToolCallLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:06:00.000Z',
+        functionName: 'mid-tool',
+        durationMs: 10,
+        success: true,
+      }),
     ]);
 
     // 3. R1-18: Literal null in tool metadata line counts stays on Rust fast path (`status: 'ok'`, linesAdded: 0)
@@ -1436,12 +1487,18 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       'alpha-model',
       'middle-model',
     ]);
-    const rsDash = buildUsageDashboard(recs, { range: 'month' });
+    expect(Object.keys(orderRec?.tools.byName ?? {})).toEqual([
+      'zed-tool',
+      'alpha-tool',
+      'mid-tool',
+    ]);
+    const rsDash = buildUsageDashboard(recs, { range: 'all' });
     expect(
       rsDash.models.map((m) => m.model).filter((m) => m.endsWith('-model')),
     ).toEqual(['zeta-model', 'alpha-model', 'middle-model']);
 
-    // 4. R1-26: Unparseable-but-closed first fragment glued to a valid ledger row hits `has_trailing_after_first_object`
+    // 4. R1-26 & R2-1: Unparseable-but-closed head fragment glued to valid row AND
+    // non-`{` prefixed line containing a recoverable `{...}` row must both fall back to JS.
     const glueFile = getTokenUsageFilePath('2026-07');
     fs.mkdirSync(path.dirname(glueFile), { recursive: true });
     const validRow = JSON.stringify(
@@ -1471,6 +1528,35 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
     expect(serializeLedgerTable(rsGlue)).toEqual(serializeLedgerTable(jsGlue));
     expect(rsGlue.get('2026-07-10')?.get('qwen3-coder-plus')?.requests).toBe(1);
+
+    const prefixedFile = getTokenUsageFilePath('2026-04');
+    const prefixedRow = JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'after-x-prefix',
+        localDate: '2026-04-12',
+        localMonth: '2026-04',
+        executionId: 'ep1',
+      }),
+    );
+    fs.writeFileSync(prefixedFile, `x${prefixedRow}\n`, 'utf8');
+    expect(
+      await aggregateTokenUsageMonthWithRust(
+        prefixedFile,
+        '2026-04-01',
+        fs.statSync(prefixedFile).size,
+      ),
+    ).toBeNull();
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsPrefixed = await loadTokenUsageDailyByModel('2026-04-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsPrefixed = await loadTokenUsageDailyByModel('2026-04-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(serializeLedgerTable(rsPrefixed)).toEqual(
+      serializeLedgerTable(jsPrefixed),
+    );
+    expect(
+      rsPrefixed.get('2026-04-12')?.get('qwen3-coder-plus')?.requests,
+    ).toBe(1);
 
     // 5. R1-25: Future schemaVersion (> LEDGER_SCHEMA_VERSION) triggers fallback rather than silent drop
     const futureSchemaFile = getTokenUsageFilePath('2026-06');
@@ -1536,5 +1622,206 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       expect(fifoRes).toBeNull();
       expect(Date.now() - t0).toBeLessThan(5000);
     }
+  });
+});
+
+// Binary-independent resilience & cross-language schema invariants: always runs
+// on every platform lane (including Windows and x64-darwin without a vendored helper).
+describe('usage-scanner client resilience & schema invariants (binary-independent)', () => {
+  let tmpHome: string;
+  let savedEnv: Record<string, string | undefined>;
+  let globalDirSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-client-'));
+    const qwenDir = path.join(tmpHome, '.qwen');
+    fs.mkdirSync(qwenDir, { recursive: true });
+    globalDirSpy = vi
+      .spyOn(Storage, 'getGlobalQwenDir')
+      .mockReturnValue(qwenDir);
+    savedEnv = {
+      QWEN_DISABLE_RUST_USAGE_SCAN: process.env['QWEN_DISABLE_RUST_USAGE_SCAN'],
+      QWEN_DISABLE_RUST_SESSION_SCAN:
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'],
+      QWEN_USAGE_REPLAY_MIN_FILES: process.env['QWEN_USAGE_REPLAY_MIN_FILES'],
+      QWEN_USAGE_REPLAY_MIN_BYTES: process.env['QWEN_USAGE_REPLAY_MIN_BYTES'],
+      QWEN_TOKEN_LEDGER_MIN_BYTES: process.env['QWEN_TOKEN_LEDGER_MIN_BYTES'],
+    };
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    process.env['QWEN_USAGE_REPLAY_MIN_FILES'] = '0';
+    process.env['QWEN_USAGE_REPLAY_MIN_BYTES'] = '0';
+    process.env['QWEN_TOKEN_LEDGER_MIN_BYTES'] = '0';
+    _resetReplayCacheForTest();
+    resetUsageScannerForTesting();
+    setUsageScannerBinaryResolverForTesting(() => '/fake/qwen-session-scan');
+  });
+
+  afterEach(() => {
+    globalDirSpy.mockRestore();
+    resetUsageScannerForTesting();
+    _resetReplayCacheForTest();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it('bypasses Rust below thresholds, honors kill switches, retires exit-2 binaries, and tolerates transient exit-1 / truncated output', async () => {
+    const project = path.join(tmpHome, 'repo-resilience');
+    const sid = '77777777-7777-4777-8777-777777777777';
+    const chatsDir = path.join(new Storage(project).getProjectDir(), 'chats');
+    fs.mkdirSync(chatsDir, { recursive: true });
+    const filePath = path.join(chatsDir, `${sid}.jsonl`);
+    fs.writeFileSync(
+      filePath,
+      `${[
+        makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
+        makeApiResponseLine({
+          sessionId: sid,
+          cwd: project,
+          timestamp: '2026-12-01T10:00:05.000Z',
+          model: 'm1',
+          durationMs: 100,
+          input: 50,
+          output: 25,
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+
+    // 1. Small-input default threshold bypasses spawn
+    delete process.env['QWEN_USAGE_REPLAY_MIN_FILES'];
+    delete process.env['QWEN_USAGE_REPLAY_MIN_BYTES'];
+    const bypassSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(bypassSpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(bypassSpy).not.toHaveBeenCalled();
+
+    // 2. Kill switches bypass spawn even at threshold 0
+    process.env['QWEN_USAGE_REPLAY_MIN_FILES'] = '0';
+    process.env['QWEN_USAGE_REPLAY_MIN_BYTES'] = '0';
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(bypassSpy).not.toHaveBeenCalled();
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    // 3. Transient exit code 1 falls back without retiring the binary
+    const exit1Spy = createFakeSpawn((c) => {
+      c.stderr.end('transient io error\n');
+      c.stdout.end();
+      c.emit('close', 1, null);
+    });
+    setUsageScannerSpawnForTesting(exit1Spy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(exit1Spy).toHaveBeenCalledTimes(2);
+
+    // 4. Truncated stream (missing done sentinel) falls back safely
+    const truncSpy = createFakeSpawn((c) => {
+      c.stdout.end('{"version":1,"type":"header"}\n');
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(truncSpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(truncSpy).toHaveBeenCalledTimes(1);
+
+    // 5. Exit code 2 retires the binary for subsequent calls, while JS fallback still succeeds
+    const exit2Spy = createFakeSpawn((c) => {
+      c.stderr.end('unknown subcommand: summarize-usage\n');
+      c.stdout.end();
+      c.emit('close', 2, null);
+    });
+    setUsageScannerSpawnForTesting(exit2Spy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(exit2Spy).toHaveBeenCalledTimes(1);
+
+    // End-to-end loadUsageHistoryWithLive still returns the exact JS fallback record
+    const recs = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(recs).toHaveLength(1);
+    expect(recs[0]?.models['m1']?.totalTokens).toBe(75);
+  });
+
+  it('pins Rust LEDGER_SCHEMA_VERSION to TS SCHEMA_VERSION and accepts forward-bumped records from helper', async () => {
+    const coreRoot = path.resolve(import.meta.dirname, '../..');
+    const tsSrc = fs.readFileSync(
+      path.join(coreRoot, 'src/services/tokenUsageService.ts'),
+      'utf8',
+    );
+    const rsSrc = fs.readFileSync(
+      path.join(coreRoot, 'vendor/session-scan/src/qwen-session-scan.rs'),
+      'utf8',
+    );
+    const tsMatch = tsSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
+    const rsMatch = rsSrc.match(
+      /const LEDGER_SCHEMA_VERSION:\s*f64\s*=\s*(\d+)\.0;/,
+    );
+    expect(tsMatch).not.toBeNull();
+    expect(rsMatch).not.toBeNull();
+    expect(Number(rsMatch![1])).toBe(Number(tsMatch![1]));
+
+    // Verify parseRustTokenLedgerResponse does not hardcode an upper bound
+    // separate from Rust's LEDGER_SCHEMA_VERSION / TS's SCHEMA_VERSION.
+    const bumpedRec = {
+      ...makeTokenLedgerRow({
+        id: 'v2-rec',
+        localDate: '2026-12-01',
+        localMonth: '2026-12',
+        executionId: 'e-v2',
+      }),
+      schemaVersion: 2,
+    };
+    const v2Payload = JSON.stringify({
+      version: 1,
+      status: 'ok',
+      dropped: 0,
+      validCount: 1,
+      incompleteEvidence: false,
+      days: [
+        [
+          '2026-12-01',
+          [
+            [
+              'qwen3-coder-plus',
+              [1, 100, 40, 20, 10, 140, 250],
+              ['sess-1'],
+              null,
+            ],
+          ],
+        ],
+      ],
+      executionRecords: [bumpedRec],
+      latestDay: '2026-12-01',
+      latestDayRecords: [bumpedRec],
+    });
+    const fakeV2 = createFakeSpawn((c) => {
+      c.stdout.end(`${v2Payload}\n`);
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(fakeV2 as unknown as typeof spawn);
+    const parsed = await aggregateTokenUsageMonthWithRust(
+      '/fake/token-usage-2026-12.jsonl',
+      '2026-12-01',
+      1024,
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed?.executionRecords).toHaveLength(1);
+    expect(parsed?.executionRecords[0]?.schemaVersion).toBe(2);
   });
 });
