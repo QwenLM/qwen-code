@@ -1,5 +1,7 @@
 # Unattended Sub-Session Permission Timeout
 
+[English](2026-12-06-unattached-sub-session-permission-timeout.md) | [简体中文](2026-12-06-unattached-sub-session-permission-timeout.zh-CN.md)
+
 ## Background
 
 When a parent session delegates work through `create_sub_session`, the child session normally starts with no interactive client attached (`attachCount === 0`). Because daemon-wide `permissionResponseTimeoutMs` defaults to `0` (wait indefinitely), any tool confirmation requested by that unattached child blocks the ACP `requestPermission` RPC until the launcher's outer wait expires, leaving the child turn wedged even though no user is viewing the sub-session.

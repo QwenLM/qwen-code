@@ -1,5 +1,7 @@
 # 无人值守子会话权限超时设计
 
+[English](2026-12-06-unattached-sub-session-permission-timeout.md) | [简体中文](2026-12-06-unattached-sub-session-permission-timeout.zh-CN.md)
+
 ## 背景
 
 父会话通过 `create_sub_session` 委派子任务时，子会话通常在没有交互式客户端挂载（`attachCount === 0`）的情况下运行。由于守护进程全局 `permissionResponseTimeoutMs` 默认为 `0`（无限期等待），子会话一旦发起工具权限确认，`requestPermission` RPC 会一直挂起，导致子会话长期卡死。
