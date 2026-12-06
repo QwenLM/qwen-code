@@ -17,7 +17,10 @@ import {
   readDaemonOccupancy,
   startDaemonOccupancyPublisher,
 } from './daemon-occupancy.js';
-import type { StreamOccupancySnapshot } from './sse-occupancy.js';
+import {
+  getSseOccupancy,
+  type StreamOccupancySnapshot,
+} from './sse-occupancy.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -25,18 +28,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 function occupancy(restEvents: number): StreamOccupancySnapshot {
+  const { bySurface, byListener } = getSseOccupancy();
   return {
     total: restEvents,
-    bySurface: {
-      restEvents,
-      agentEvents: 0,
-      generation: 0,
-      artifactLibrary: 0,
-      hostedEvents: 0,
-      acpSse: 0,
-      acpWs: 0,
-    },
-    byListener: { primary: restEvents, 'local-control': 0, 'remote-access': 0 },
+    bySurface: { ...bySurface, restEvents },
+    byListener: { ...byListener, primary: restEvents },
   };
 }
 

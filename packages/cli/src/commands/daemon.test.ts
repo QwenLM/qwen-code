@@ -927,26 +927,15 @@ describe('qwen daemon command', () => {
         record,
         path: writeDaemonDiscovery(record),
       }));
+      const { bySurface, byListener } = getSseOccupancy();
       for (const item of entries.slice(0, 2)) {
         stopPublishers.push(
           startDaemonOccupancyPublisher(
             item,
             () => ({
               total: 1,
-              bySurface: {
-                restEvents: 1,
-                agentEvents: 0,
-                generation: 0,
-                artifactLibrary: 0,
-                hostedEvents: 0,
-                acpSse: 0,
-                acpWs: 0,
-              },
-              byListener: {
-                primary: 1,
-                'local-control': 0,
-                'remote-access': 0,
-              },
+              bySurface: { ...bySurface, restEvents: 1 },
+              byListener: { ...byListener, primary: 1 },
             }),
             () => {},
           ),

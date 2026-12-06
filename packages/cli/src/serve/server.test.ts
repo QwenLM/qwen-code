@@ -59,9 +59,9 @@ import {
   ChannelWorkerControlError,
   type ChannelWorkerControlState,
 } from './channel-worker-manager.js';
-import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import { readDaemonDiscoveries } from './daemon-discovery.js';
 import { readDaemonOccupancy } from './daemon-occupancy.js';
+import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import {
   getServeAppLifecycle,
   type ServeAppLifecycle,

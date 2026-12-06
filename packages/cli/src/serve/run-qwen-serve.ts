@@ -316,7 +316,7 @@ import {
   daemonDiscoveryUrl,
   removeDaemonDiscovery,
   removeDaemonToken,
-  writeDaemonDiscovery,
+  writeDaemonDiscovery as writeDiscoveryRecord,
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
 import { startDaemonOccupancyPublisher } from './daemon-occupancy.js';
@@ -4856,7 +4856,8 @@ async function runQwenServeImpl(
     if (!discoveryRecordPath) return;
     const dir = path.dirname(discoveryRecordPath);
     discoveryRecordPath = undefined;
-    process.off('exit', removeDiscoveryRecordOnExit);
+    process.off('exit', removeDiscoveryRecord);
+    void stopOccupancyPublisher?.();
     try {
       removeDaemonDiscovery(actualPort, { dir, expectedPid: process.pid });
       removeDaemonToken(actualPort, process.pid, dir);
@@ -4864,9 +4865,18 @@ async function runQwenServeImpl(
       // Best-effort: a stale record is pruned by `qwen daemon status`.
     }
   };
-  const removeDiscoveryRecordOnExit = (): void => {
-    void stopOccupancyPublisher?.();
-    removeDiscoveryRecord();
+  const writeDaemonDiscovery = (record: DaemonDiscoveryRecord): string => {
+    const recordPath = writeDiscoveryRecord(record);
+    stopOccupancyPublisher = startDaemonOccupancyPublisher(
+      { record, path: recordPath },
+      getSseOccupancy,
+      (error) => {
+        daemonLog.warn('could not update the daemon occupancy snapshot', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+    return recordPath;
   };
 
   // Resolve the built Web Shell SPA so createServeApp can mount the UI at the
@@ -10953,7 +10963,7 @@ async function runQwenServeImpl(
           // dangling stdin/stdout pipes — visible as orphan
           // `qwen` processes in the operator's `ps` output.
           daemonLog.warn(`received ${signal} during drain — forcing exit`);
-          removeDiscoveryRecordOnExit();
+          removeDiscoveryRecord();
           try {
             managedProcessRegistry?.killAllSync();
             channelWorkerManager?.killAllSync();
@@ -11466,7 +11476,7 @@ async function runQwenServeImpl(
       );
       try {
         const discoveryLogPath = daemonLog.getLogPath();
-        const record: DaemonDiscoveryRecord = {
+        discoveryRecordPath = writeDaemonDiscovery({
           v: DAEMON_DISCOVERY_VERSION,
           pid: process.pid,
           port: actualPort,
@@ -11485,18 +11495,8 @@ async function runQwenServeImpl(
           requireAuth: opts.requireAuth === true,
           ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
           pidNamespace: currentPidNamespace(),
-        };
-        discoveryRecordPath = writeDaemonDiscovery(record);
-        process.once('exit', removeDiscoveryRecordOnExit);
-        stopOccupancyPublisher = startDaemonOccupancyPublisher(
-          { record, path: discoveryRecordPath },
-          getSseOccupancy,
-          (error) => {
-            daemonLog.warn('could not update the daemon occupancy snapshot', {
-              error: error instanceof Error ? error.message : String(error),
-            });
-          },
-        );
+        });
+        process.once('exit', removeDiscoveryRecord);
       } catch (err) {
         writeStderrLine(
           `qwen serve: could not write the daemon discovery record: ${
