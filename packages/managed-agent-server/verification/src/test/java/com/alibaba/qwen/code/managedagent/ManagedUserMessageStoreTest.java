@@ -603,8 +603,18 @@ class ManagedUserMessageStoreTest {
 
         HarnessConnector harness = mock(HarnessConnector.class);
         when(harness.isAvailable()).thenReturn(true);
-        new UserMessageDispatcher(messages, agents, harness).dispatch();
+        UserMessageDispatcher repairing = new UserMessageDispatcher(messages, agents, harness);
+        repairing.dispatch();
         assertThat(state(queued)).isEqualTo("withdrawn");
+
+        // retireClosed() alone produces the withdrawn row above; also pin the dispatch loop the
+        // repair replica exists to run: an ACTIVE session's queued message must be attempted.
+        session = agents.createSession(TENANT, ACTOR, "repair-dispatch-" + UUID.randomUUID(),
+                "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
+        command("dispatchable", submit("dispatchable"));
+        repairing.dispatch();
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isNotZero();
     }
 
     @Test
