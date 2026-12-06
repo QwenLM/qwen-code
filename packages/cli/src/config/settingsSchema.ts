@@ -41,7 +41,7 @@ import type { CustomTheme } from '../ui/themes/theme.js';
 import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
-import { CHAT_COMPRESSION_SETTING } from './chatCompressionSettings.js';
+import { CHAT_COMPRESSION_SETTING } from './chat-compression-settings.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';

@@ -5,6 +5,7 @@
  */
 
 import type { ChatCompressionSettings } from '@qwen-code/qwen-code-core';
+import type { SettingDefinition } from './settingsSchema.js';
 import {
   DEFAULT_MAX_RECENT_FILES,
   DEFAULT_MAX_RECENT_IMAGES,
@@ -93,4 +94,4 @@ export const CHAT_COMPRESSION_SETTING = {
       showInDialog: false,
     },
   },
-};
+} as const satisfies SettingDefinition;
