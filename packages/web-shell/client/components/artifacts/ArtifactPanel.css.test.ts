@@ -13,8 +13,10 @@ import { describe, expect, it } from 'vitest';
 // instead. A turn with many edits renders one DiffView block per edit inside
 // .diffPreview: each block must keep its natural height and the panel must
 // scroll, otherwise the default flex-shrink: 1 squeezes every block into a
-// few-pixel sliver. .codeMirrorDiffWrap (full-content case) must keep its own
-// flex sizing, which requires the > * rule to precede it in file order.
+// few-pixel sliver. A write-then-edit turn renders the full-content block
+// (.codeMirrorDiffWrap) first, then the per-edit blocks: the CodeMirror
+// content contributes no natural height, so the block must carry its own
+// real-height floor or it collapses while the pinned siblings overflow.
 const css = readFileSync(
   fileURLToPath(new URL('./ArtifactPanel.module.css', import.meta.url)),
   'utf8',
@@ -57,18 +59,25 @@ describe('ArtifactPanel review diff preview', () => {
     ]);
   });
 
-  it('pins direct children at natural height with a single dedicated rule', () => {
-    const rules = find('.diffPreview > *');
+  it('pins the per-edit blocks at natural height, excluding the full-content block', () => {
+    const rules = find('.diffPreview > :not(.codeMirrorDiffWrap)');
     expect(rules).toHaveLength(1);
     expect(declarations(rules[0]!)).toEqual(['flex-shrink: 0']);
   });
 
-  it('declares the > * rule before .codeMirrorDiffWrap so its flex sizing wins', () => {
-    const childRule = find('.diffPreview > *')[0]!;
-    const cmRules = find('.codeMirrorDiffWrap');
-    expect(cmRules).toHaveLength(1);
-    expect(childRule.source?.line ?? -1).toBeLessThan(
-      cmRules[0]!.source?.line ?? Number.POSITIVE_INFINITY,
-    );
+  it('gives the full-content block a real height for the write-then-edit mixed list', () => {
+    // The block renders first in a mixed list, then the pinned per-edit
+    // blocks: on a zero basis it would absorb their overflow and collapse,
+    // so it needs a basis and a floor; grow keeps a full-content-only panel
+    // filling the box.
+    const rules = find('.codeMirrorDiffWrap');
+    expect(rules).toHaveLength(1);
+    expect(declarations(rules[0]!)).toEqual([
+      'min-width: 0',
+      'min-height: 320px',
+      'flex: 1 1 320px',
+      'display: flex',
+      'flex-direction: column',
+    ]);
   });
 });

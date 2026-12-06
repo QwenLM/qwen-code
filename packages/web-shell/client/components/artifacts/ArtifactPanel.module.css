@@ -880,9 +880,10 @@
 /* Per-edit diff blocks (DiffView) have no flex sizing of their own, so the
    default flex-shrink: 1 squeezes each of them into a few-pixel sliver when a
    turn contains many edits. Pin each child at its natural height and let the
-   panel scroll. Declared before .codeMirrorDiffWrap so that rule's own flex
-   sizing still wins for the full-content case. */
-.diffPreview > * {
+   panel scroll. The full-content block is excluded in the selector: its
+   CodeMirror content is laid out to its box and contributes no natural
+   height, so it sizes by its own rule instead. */
+.diffPreview > :not(.codeMirrorDiffWrap) {
   flex-shrink: 0;
 }
 
@@ -894,10 +895,15 @@
   background: var(--background);
 }
 
+/* A write-then-edit turn renders this block first, then the per-edit ones:
+   on a zero basis it would absorb the pinned siblings' overflow and collapse
+   to ~0px, hiding the full-file diff. The 320px basis and floor give it a
+   real height in that mixed list; grow still lets a full-content-only panel
+   fill the box. */
 .codeMirrorDiffWrap {
   min-width: 0;
-  min-height: 0;
-  flex: 1 1 0;
+  min-height: 320px;
+  flex: 1 1 320px;
   display: flex;
   flex-direction: column;
 }
