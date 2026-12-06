@@ -58,6 +58,17 @@ const OPEN_SAFE_FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
 ))]
 const OPEN_SAFE_FLAGS: i32 = 0;
 
+// Platform-specific O_NONBLOCK without O_NOFOLLOW (for ledger reads that follow symlinks
+// like fs.createReadStream while refusing to block on FIFOs).
+#[cfg(target_os = "linux")]
+const OPEN_NONBLOCK_FLAGS: i32 = 0x800;
+
+#[cfg(target_os = "macos")]
+const OPEN_NONBLOCK_FLAGS: i32 = 0x0004;
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+const OPEN_NONBLOCK_FLAGS: i32 = 0;
+
 // ---------- Platform file opening & metadata identity ----------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4357,13 +4368,16 @@ fn parse_usage_header_line(trimmed: &[u8]) -> Result<Option<UsageHeader>, ()> {
     let mut seen_timestamp = false;
 
     loop {
+        p.skip_ws();
+        let key_start = p.i;
         let key = p.parse_key()?;
+        let key_escaped = trimmed[key_start..p.i].contains(&b'\\');
         p.expect_byte(b':')?;
         p.skip_ws();
         match key.as_str() {
             "forkedFrom" => return Err(()),
             "sessionId" => {
-                if seen_session_id {
+                if seen_session_id || key_escaped {
                     return Err(());
                 }
                 seen_session_id = true;
@@ -4377,7 +4391,7 @@ fn parse_usage_header_line(trimmed: &[u8]) -> Result<Option<UsageHeader>, ()> {
                 }
             }
             "cwd" => {
-                if seen_cwd {
+                if seen_cwd || key_escaped {
                     return Err(());
                 }
                 seen_cwd = true;
@@ -4388,7 +4402,7 @@ fn parse_usage_header_line(trimmed: &[u8]) -> Result<Option<UsageHeader>, ()> {
                 }
             }
             "timestamp" => {
-                if seen_timestamp {
+                if seen_timestamp || key_escaped {
                     return Err(());
                 }
                 seen_timestamp = true;
@@ -4471,10 +4485,12 @@ struct FileUsageAccum {
     max_observed_time: Option<i64>,
     first_event_time: Option<i64>,
     latest_event_time: Option<i64>,
+    model_order: Vec<String>,
     models: BTreeMap<String, UsageModelCounters>,
     tool_total_calls: f64,
     tool_total_success: f64,
     tool_total_fail: f64,
+    tool_order: Vec<String>,
     tools_by_name: BTreeMap<String, UsageToolCounters>,
     lines_added: f64,
     lines_removed: f64,
@@ -4569,14 +4585,22 @@ fn parse_tool_metadata_lines(p: &mut JsonParser<'_>) -> Result<(Option<f64>, Opt
                     return Err(());
                 }
                 seen_added = true;
-                added = Some(p.parse_number_f64()?);
+                if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    added = Some(p.parse_number_f64()?);
+                }
             }
             "model_removed_lines" => {
                 if seen_removed {
                     return Err(());
                 }
                 seen_removed = true;
-                removed = Some(p.parse_number_f64()?);
+                if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    removed = Some(p.parse_number_f64()?);
+                }
             }
             _ => p.skip_value(4)?,
         }
@@ -4773,12 +4797,13 @@ fn parse_usage_telemetry_line(
         p.skip_ws();
         let key_start = p.i;
         let key = p.parse_key()?;
+        let key_escaped = trimmed[key_start..p.i].contains(&b'\\');
         p.expect_byte(b':')?;
         p.skip_ws();
         match key.as_str() {
             "forkedFrom" => return Err(()),
             "type" => {
-                if seen_type {
+                if seen_type || key_escaped {
                     return Err(());
                 }
                 seen_type = true;
@@ -4789,7 +4814,7 @@ fn parse_usage_telemetry_line(
                 }
             }
             "subtype" => {
-                if seen_subtype {
+                if seen_subtype || key_escaped {
                     return Err(());
                 }
                 seen_subtype = true;
@@ -4800,7 +4825,7 @@ fn parse_usage_telemetry_line(
                 }
             }
             "timestamp" => {
-                if seen_timestamp {
+                if seen_timestamp || key_escaped {
                     return Err(());
                 }
                 seen_timestamp = true;
@@ -4812,7 +4837,7 @@ fn parse_usage_telemetry_line(
                 }
             }
             "systemPayload" => {
-                if seen_payload {
+                if seen_payload || key_escaped {
                     return Err(());
                 }
                 seen_payload = true;
@@ -4926,6 +4951,9 @@ fn apply_ui_telemetry_event(
     match event_name {
         "qwen-code.api_response" => {
             let model = ev.model.ok_or(())?;
+            if is_js_object_prototype_prop(&model) {
+                return Err(());
+            }
             let duration_ms = ev.duration_ms.ok_or(())?;
             let input = ev.input_token_count.ok_or(())?;
             let output = ev.output_token_count.ok_or(())?;
@@ -4956,6 +4984,9 @@ fn apply_ui_telemetry_event(
             }
 
             accum.record_execution_id(ev.execution_id.as_deref(), true);
+            if !accum.models.contains_key(&model) {
+                accum.model_order.push(model.clone());
+            }
             let m = accum.models.entry(model).or_default();
             m.requests += 1.0;
             m.total_latency_ms += duration_ms;
@@ -4972,6 +5003,9 @@ fn apply_ui_telemetry_event(
         }
         "qwen-code.api_error" => {
             let model = ev.model.ok_or(())?;
+            if is_js_object_prototype_prop(&model) {
+                return Err(());
+            }
             let duration_ms = ev.duration_ms.ok_or(())?;
 
             if let (Some(after), Some(et), Some(eid)) =
@@ -4997,6 +5031,9 @@ fn apply_ui_telemetry_event(
             }
 
             accum.record_execution_id(ev.execution_id.as_deref(), false);
+            if !accum.models.contains_key(&model) {
+                accum.model_order.push(model.clone());
+            }
             let m = accum.models.entry(model).or_default();
             m.requests += 1.0;
             m.errors += 1.0;
@@ -5026,6 +5063,9 @@ fn apply_ui_telemetry_event(
                 accum.tool_total_success += 1.0;
             } else {
                 accum.tool_total_fail += 1.0;
+            }
+            if !accum.tools_by_name.contains_key(&fn_name) {
+                accum.tool_order.push(fn_name.clone());
             }
             let tstats = accum.tools_by_name.entry(fn_name).or_default();
             tstats.count += 1.0;
@@ -5291,7 +5331,8 @@ fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Re
                 None => w.write_all(b"null")?,
             }
             w.write_all(b",\"models\":[")?;
-            for (mi, (name, m)) in accum.models.iter().enumerate() {
+            for (mi, name) in accum.model_order.iter().enumerate() {
+                let m = &accum.models[name];
                 if mi > 0 {
                     w.write_all(b",")?;
                 }
@@ -5324,7 +5365,8 @@ fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Re
             w.write_all(b",")?;
             write_json_f64(w, accum.tool_total_fail)?;
             w.write_all(b",[")?;
-            for (ti, (name, t)) in accum.tools_by_name.iter().enumerate() {
+            for (ti, name) in accum.tool_order.iter().enumerate() {
+                let t = &accum.tools_by_name[name];
                 if ti > 0 {
                     w.write_all(b",")?;
                 }
@@ -5513,24 +5555,22 @@ fn cmd_summarize_usage(threads: usize, files_stdin: bool) -> io::Result<()> {
 
 // ---------- Token usage monthly ledger aggregation ----------
 
-#[derive(Clone)]
-struct LedgerRecord {
-    schema_version: i64,
-    id: String,
+// Must stay aligned with `SCHEMA_VERSION` in `packages/core/src/services/tokenUsageService.ts`.
+const LEDGER_SCHEMA_VERSION: f64 = 1.0;
+
+struct LedgerParsedRow {
     execution_id: Option<String>,
-    timestamp: String,
     local_date: String,
-    local_month: String,
     session_id: String,
     model: String,
     auth_type: String,
-    source: String,
     input_tokens: f64,
     output_tokens: f64,
     cached_tokens: f64,
     thoughts_tokens: f64,
     total_tokens: f64,
     api_duration_ms: f64,
+    has_non_int: bool,
 }
 
 #[derive(Default)]
@@ -5551,12 +5591,19 @@ struct LedgerBucket {
 struct LedgerChunkAccum {
     dropped: usize,
     valid_count: usize,
+    has_non_int: bool,
     incomplete_evidence: bool,
     days: BTreeMap<String, BTreeMap<String, LedgerBucket>>,
-    execution_records: Vec<LedgerRecord>,
+    execution_records: Vec<String>,
     latest_day: Option<String>,
     latest_day_count: usize,
-    latest_day_records: Option<Vec<LedgerRecord>>,
+    latest_day_records: Option<Vec<String>>,
+    latest_day_unflushed: usize,
+}
+
+#[inline]
+fn is_exact_safe_int(v: f64) -> bool {
+    v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_991.0
 }
 
 fn output_includes_thoughts(auth_type: &str) -> bool {
@@ -5566,7 +5613,7 @@ fn output_includes_thoughts(auth_type: &str) -> bool {
     )
 }
 
-fn normalized_output_tokens(rec: &LedgerRecord) -> f64 {
+fn normalized_output_tokens(rec: &LedgerParsedRow) -> f64 {
     if output_includes_thoughts(&rec.auth_type) {
         rec.output_tokens
     } else {
@@ -5574,9 +5621,38 @@ fn normalized_output_tokens(rec: &LedgerRecord) -> f64 {
     }
 }
 
+struct SharedLedgerBudgets {
+    valid_count: AtomicUsize,
+    day_counts: Mutex<BTreeMap<String, usize>>,
+}
+
+impl SharedLedgerBudgets {
+    fn new() -> Self {
+        Self {
+            valid_count: AtomicUsize::new(0),
+            day_counts: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn flush_day_count(&self, day: &str, delta: usize) -> usize {
+        let mut map = self.day_counts.lock().unwrap();
+        let entry = map.entry(day.to_string()).or_insert(0);
+        *entry += delta;
+        *entry
+    }
+}
+
 impl LedgerChunkAccum {
-    fn add_record(&mut self, rec: LedgerRecord) {
+    fn add_record(
+        &mut self,
+        rec: LedgerParsedRow,
+        raw_trimmed: &[u8],
+        shared: &SharedLedgerBudgets,
+    ) {
         self.valid_count += 1;
+        if rec.has_non_int {
+            self.has_non_int = true;
+        }
 
         let by_model = self.days.entry(rec.local_date.clone()).or_default();
         let bucket = by_model.entry(rec.model.clone()).or_default();
@@ -5611,39 +5687,73 @@ impl LedgerChunkAccum {
             }
         }
 
+        let mut raw_owned: Option<String> = None;
+
         // Latest-day evidence retention (up to MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS).
         let is_newer_day = match self.latest_day.as_deref() {
             None => true,
             Some(prev) => rec.local_date.as_str() > prev,
         };
         if is_newer_day {
+            if let (Some(prev_day), true) = (
+                self.latest_day.as_deref(),
+                self.latest_day_unflushed > 0,
+            ) {
+                shared.flush_day_count(prev_day, self.latest_day_unflushed);
+            }
             self.latest_day = Some(rec.local_date.clone());
             self.latest_day_count = 1;
-            self.latest_day_records = Some(vec![rec.clone()]);
+            self.latest_day_unflushed = 1;
+            let raw_str = std::str::from_utf8(raw_trimmed).unwrap().to_string();
+            raw_owned = Some(raw_str.clone());
+            self.latest_day_records = Some(vec![raw_str]);
         } else if self.latest_day.as_deref() == Some(rec.local_date.as_str()) {
             self.latest_day_count += 1;
-            if let Some(ref mut rows) = self.latest_day_records {
-                if rows.len() >= MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS {
+            self.latest_day_unflushed += 1;
+            if self.latest_day_records.is_some() {
+                let mut exceeded =
+                    self.latest_day_count > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS;
+                if !exceeded && self.latest_day_unflushed >= 256 {
+                    let global_day =
+                        shared.flush_day_count(&rec.local_date, self.latest_day_unflushed);
+                    self.latest_day_unflushed = 0;
+                    if global_day > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS {
+                        exceeded = true;
+                    }
+                }
+                if exceeded {
                     self.latest_day_records = None;
-                } else {
-                    rows.push(rec.clone());
+                } else if let Some(ref mut rows) = self.latest_day_records {
+                    let raw_str = std::str::from_utf8(raw_trimmed).unwrap().to_string();
+                    raw_owned = Some(raw_str.clone());
+                    rows.push(raw_str);
                 }
             }
         }
 
-        // Execution evidence budget counts every valid in-window record (with or without executionId).
-        if !self.incomplete_evidence {
-            if self.valid_count > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS {
+        // Shared execution-evidence budget across all chunks so parallel runs
+        // drop retained records as soon as the global 10,000 cap is crossed.
+        let global_valid = shared.valid_count.fetch_add(1, Ordering::Relaxed) + 1;
+        if global_valid > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS {
+            if !self.incomplete_evidence {
                 self.incomplete_evidence = true;
                 self.execution_records.clear();
-            } else if has_exec_id {
-                self.execution_records.push(rec);
+                self.execution_records.shrink_to_fit();
             }
+        } else if !self.incomplete_evidence && has_exec_id {
+            let raw_str = match raw_owned {
+                Some(s) => s,
+                None => std::str::from_utf8(raw_trimmed).unwrap().to_string(),
+            };
+            self.execution_records.push(raw_str);
         }
     }
 
     fn merge_from(&mut self, other: LedgerChunkAccum) {
         self.dropped += other.dropped;
+        if other.has_non_int {
+            self.has_non_int = true;
+        }
         let combined_valid = self.valid_count + other.valid_count;
         for (day, models) in other.days {
             let dst_models = self.days.entry(day).or_default();
@@ -5754,7 +5864,7 @@ fn has_trailing_after_first_object(trimmed: &[u8]) -> bool {
 }
 
 enum LedgerLineOutcome {
-    Valid(LedgerRecord),
+    Valid(LedgerParsedRow),
     BeforeSince,
     InvalidRecord,
     SyntaxError,
@@ -5770,7 +5880,9 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
     if p.peek() != Some(b'{') {
         if p.skip_value(0).is_ok() {
             if p.ensure_eof().is_ok() {
-                return LedgerLineOutcome::InvalidRecord;
+                // Matches `jsonl.parseLineTolerant`, which drops non-object JSON
+                // primitives/arrays before `isTokenUsageRecord` counts `dropped`.
+                return LedgerLineOutcome::SyntaxError;
             }
             return LedgerLineOutcome::Fallback;
         }
@@ -5793,15 +5905,15 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
     let mut seen_mask: u32 = 0;
     let mut invalid = false;
     let mut schema_version: Option<i64> = None;
-    let mut id: Option<String> = None;
+    let mut has_id = false;
     let mut execution_id: Option<String> = None;
-    let mut timestamp: Option<String> = None;
+    let mut has_timestamp = false;
     let mut local_date: Option<String> = None;
-    let mut local_month: Option<String> = None;
+    let mut has_local_month = false;
     let mut session_id: Option<String> = None;
     let mut model: Option<String> = None;
     let mut auth_type: Option<String> = None;
-    let mut source: Option<String> = None;
+    let mut has_source = false;
     let mut input_tokens: Option<f64> = None;
     let mut output_tokens: Option<f64> = None;
     let mut cached_tokens: Option<f64> = None;
@@ -5844,8 +5956,11 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
                 "schemaVersion" => {
                     if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
                         let v = p.parse_number_f64()?;
-                        if v.fract() == 0.0 && v == 1.0 {
-                            schema_version = Some(1);
+                        if v.fract() == 0.0 && v >= 1.0 && v <= LEDGER_SCHEMA_VERSION {
+                            schema_version = Some(v as i64);
+                        } else if v.fract() == 0.0 && v > LEDGER_SCHEMA_VERSION {
+                            // Future schema version bump — fall back to TS rather than dropping.
+                            return Err(());
                         } else {
                             invalid = true;
                         }
@@ -5856,7 +5971,8 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
                 }
                 "id" => {
                     if p.peek() == Some(b'"') {
-                        id = Some(p.parse_string()?);
+                        p.skip_string()?;
+                        has_id = true;
                     } else {
                         p.skip_value(1)?;
                         invalid = true;
@@ -5872,7 +5988,8 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
                 }
                 "timestamp" => {
                     if p.peek() == Some(b'"') {
-                        timestamp = Some(p.parse_string()?);
+                        p.skip_string()?;
+                        has_timestamp = true;
                     } else {
                         p.skip_value(1)?;
                         invalid = true;
@@ -5888,7 +6005,8 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
                 }
                 "localMonth" => {
                     if p.peek() == Some(b'"') {
-                        local_month = Some(p.parse_string()?);
+                        p.skip_string()?;
+                        has_local_month = true;
                     } else {
                         p.skip_value(1)?;
                         invalid = true;
@@ -5920,7 +6038,8 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
                 }
                 "source" => {
                     if p.peek() == Some(b'"') {
-                        source = Some(p.parse_string()?);
+                        p.skip_string()?;
+                        has_source = true;
                     } else {
                         p.skip_value(1)?;
                         invalid = true;
@@ -6003,20 +6122,16 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         return LedgerLineOutcome::Fallback;
     }
 
-    if invalid {
+    if invalid || !has_id || !has_timestamp || !has_local_month || !has_source {
         return LedgerLineOutcome::InvalidRecord;
     }
 
     let (
-        Some(sv),
-        Some(id),
-        Some(timestamp),
+        Some(_sv),
         Some(local_date),
-        Some(local_month),
         Some(session_id),
         Some(model),
         Some(auth_type),
-        Some(source),
         Some(input_tokens),
         Some(output_tokens),
         Some(cached_tokens),
@@ -6025,14 +6140,10 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         Some(api_duration_ms),
     ) = (
         schema_version,
-        id,
-        timestamp,
         local_date,
-        local_month,
         session_id,
         model,
         auth_type,
-        source,
         input_tokens,
         output_tokens,
         cached_tokens,
@@ -6044,6 +6155,10 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         return LedgerLineOutcome::InvalidRecord;
     };
 
+    if std::str::from_utf8(trimmed).is_err() {
+        return LedgerLineOutcome::Fallback;
+    }
+
     if !local_date.is_ascii() {
         return LedgerLineOutcome::Fallback;
     }
@@ -6051,23 +6166,26 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         return LedgerLineOutcome::BeforeSince;
     }
 
-    LedgerLineOutcome::Valid(LedgerRecord {
-        schema_version: sv,
-        id,
+    let has_non_int = !(is_exact_safe_int(input_tokens)
+        && is_exact_safe_int(output_tokens)
+        && is_exact_safe_int(cached_tokens)
+        && is_exact_safe_int(thoughts_tokens)
+        && is_exact_safe_int(total_tokens)
+        && is_exact_safe_int(api_duration_ms));
+
+    LedgerLineOutcome::Valid(LedgerParsedRow {
         execution_id,
-        timestamp,
         local_date,
-        local_month,
         session_id,
         model,
         auth_type,
-        source,
         input_tokens,
         output_tokens,
         cached_tokens,
         thoughts_tokens,
         total_tokens,
         api_duration_ms,
+        has_non_int,
     })
 }
 
@@ -6083,6 +6201,7 @@ fn process_ledger_line(
     line_bytes: &[u8],
     since: &str,
     accum: &mut LedgerChunkAccum,
+    shared: &SharedLedgerBudgets,
     fallback_flag: &AtomicBool,
 ) -> bool {
     if has_unicode_line_sep(line_bytes) {
@@ -6094,7 +6213,7 @@ fn process_ledger_line(
     };
     match parse_token_usage_line(trimmed, since) {
         LedgerLineOutcome::Valid(rec) => {
-            accum.add_record(rec);
+            accum.add_record(rec, trimmed, shared);
             true
         }
         LedgerLineOutcome::BeforeSince | LedgerLineOutcome::SyntaxError => true,
@@ -6115,6 +6234,7 @@ fn scan_ledger_chunk_unix(
     start: u64,
     end: u64,
     since: &str,
+    shared: &SharedLedgerBudgets,
     fallback_flag: &AtomicBool,
 ) -> io::Result<LedgerChunkAccum> {
     let mut accum = LedgerChunkAccum::default();
@@ -6157,7 +6277,7 @@ fn scan_ledger_chunk_unix(
                     line_buf.extend_from_slice(seg);
                     line_buf.as_slice()
                 };
-                if !process_ledger_line(slice, since, &mut accum, fallback_flag) {
+                if !process_ledger_line(slice, since, &mut accum, shared, fallback_flag) {
                     return Ok(accum);
                 }
                 line_buf.clear();
@@ -6178,7 +6298,7 @@ fn scan_ledger_chunk_unix(
         }
     }
     if !line_buf.is_empty() && !fallback_flag.load(Ordering::Relaxed) {
-        let _ = process_ledger_line(&line_buf, since, &mut accum, fallback_flag);
+        let _ = process_ledger_line(&line_buf, since, &mut accum, shared, fallback_flag);
     }
     Ok(accum)
 }
@@ -6186,6 +6306,7 @@ fn scan_ledger_chunk_unix(
 fn scan_ledger_streaming(
     file: &mut File,
     since: &str,
+    shared: &SharedLedgerBudgets,
     fallback_flag: &AtomicBool,
 ) -> io::Result<LedgerChunkAccum> {
     let mut accum = LedgerChunkAccum::default();
@@ -6226,7 +6347,7 @@ fn scan_ledger_streaming(
                     line_buf.extend_from_slice(seg);
                     line_buf.as_slice()
                 };
-                if !process_ledger_line(slice, since, &mut accum, fallback_flag) {
+                if !process_ledger_line(slice, since, &mut accum, shared, fallback_flag) {
                     return Ok(accum);
                 }
                 line_buf.clear();
@@ -6247,45 +6368,24 @@ fn scan_ledger_streaming(
         }
     }
     if !line_buf.is_empty() && !fallback_flag.load(Ordering::Relaxed) {
-        let _ = process_ledger_line(&line_buf, since, &mut accum, fallback_flag);
+        let _ = process_ledger_line(&line_buf, since, &mut accum, shared, fallback_flag);
     }
     Ok(accum)
 }
 
-fn write_ledger_record<W: Write>(w: &mut W, r: &LedgerRecord) -> io::Result<()> {
-    write!(w, "{{\"schemaVersion\":{},\"id\":", r.schema_version)?;
-    write_json_str(w, &r.id)?;
-    if let Some(ref eid) = r.execution_id {
-        w.write_all(b",\"executionId\":")?;
-        write_json_str(w, eid)?;
+fn open_nonblock_following_symlinks(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(OPEN_NONBLOCK_FLAGS)
+            .open(path)
     }
-    w.write_all(b",\"timestamp\":")?;
-    write_json_str(w, &r.timestamp)?;
-    w.write_all(b",\"localDate\":")?;
-    write_json_str(w, &r.local_date)?;
-    w.write_all(b",\"localMonth\":")?;
-    write_json_str(w, &r.local_month)?;
-    w.write_all(b",\"sessionId\":")?;
-    write_json_str(w, &r.session_id)?;
-    w.write_all(b",\"model\":")?;
-    write_json_str(w, &r.model)?;
-    w.write_all(b",\"authType\":")?;
-    write_json_str(w, &r.auth_type)?;
-    w.write_all(b",\"source\":")?;
-    write_json_str(w, &r.source)?;
-    w.write_all(b",\"inputTokens\":")?;
-    write_json_f64(w, r.input_tokens)?;
-    w.write_all(b",\"outputTokens\":")?;
-    write_json_f64(w, r.output_tokens)?;
-    w.write_all(b",\"cachedTokens\":")?;
-    write_json_f64(w, r.cached_tokens)?;
-    w.write_all(b",\"thoughtsTokens\":")?;
-    write_json_f64(w, r.thoughts_tokens)?;
-    w.write_all(b",\"totalTokens\":")?;
-    write_json_f64(w, r.total_tokens)?;
-    w.write_all(b",\"apiDurationMs\":")?;
-    write_json_f64(w, r.api_duration_ms)?;
-    w.write_all(b"}")
+    #[cfg(not(unix))]
+    {
+        File::open(path)
+    }
 }
 
 fn cmd_aggregate_token_ledger(
@@ -6300,7 +6400,7 @@ fn cmd_aggregate_token_ledger(
         return Ok(());
     }
 
-    let mut file = File::open(file_path)?;
+    let mut file = open_nonblock_following_symlinks(Path::new(file_path))?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         out.write_all(b"{\"version\":1,\"status\":\"fallback\"}\n")?;
@@ -6333,6 +6433,7 @@ fn cmd_aggregate_token_ledger(
                 bounds.push(file_size);
                 if bounds.len() > 2 {
                     let chunk_count = bounds.len() - 1;
+                    let shared = SharedLedgerBudgets::new();
                     let mut results: Vec<Option<io::Result<LedgerChunkAccum>>> =
                         (0..chunk_count).map(|_| None).collect();
                     let results_mutex: Vec<Mutex<Option<io::Result<LedgerChunkAccum>>>> =
@@ -6342,10 +6443,13 @@ fn cmd_aggregate_token_ledger(
                             let f_ref = &file;
                             let start = bounds[ci];
                             let end = bounds[ci + 1];
+                            let sh_ref = &shared;
                             let fb_ref = &fallback_flag;
                             let slot = &results_mutex[ci];
                             s.spawn(move || {
-                                let r = scan_ledger_chunk_unix(f_ref, start, end, since, fb_ref);
+                                let r = scan_ledger_chunk_unix(
+                                    f_ref, start, end, since, sh_ref, fb_ref,
+                                );
                                 *slot.lock().unwrap() = Some(r);
                             });
                         }
@@ -6363,10 +6467,22 @@ fn cmd_aggregate_token_ledger(
                             None => {}
                         }
                     }
-                    Some(match io_err {
-                        Some(e) => Err(e),
-                        None => Ok(merged),
-                    })
+                    match io_err {
+                        Some(e) => Some(Err(e)),
+                        None if merged.has_non_int && !fallback_flag.load(Ordering::Relaxed) => {
+                            // Re-sum sequentially so fractional f64 addition is bit-identical
+                            // to single-threaded JS regardless of core count.
+                            file.seek(SeekFrom::Start(0))?;
+                            let seq_shared = SharedLedgerBudgets::new();
+                            Some(scan_ledger_streaming(
+                                &mut file,
+                                since,
+                                &seq_shared,
+                                &fallback_flag,
+                            ))
+                        }
+                        None => Some(Ok(merged)),
+                    }
                 } else {
                     None
                 }
@@ -6379,7 +6495,10 @@ fn cmd_aggregate_token_ledger(
 
         match parallel_accum {
             Some(res) => res?,
-            None => scan_ledger_streaming(&mut file, since, &fallback_flag)?,
+            None => {
+                let seq_shared = SharedLedgerBudgets::new();
+                scan_ledger_streaming(&mut file, since, &seq_shared, &fallback_flag)?
+            }
         }
     };
 
@@ -6453,11 +6572,11 @@ fn cmd_aggregate_token_ledger(
     }
     out.write_all(b"],\"executionRecords\":[")?;
     if !accum.incomplete_evidence {
-        for (ri, rec) in accum.execution_records.iter().enumerate() {
+        for (ri, raw_rec) in accum.execution_records.iter().enumerate() {
             if ri > 0 {
                 out.write_all(b",")?;
             }
-            write_ledger_record(&mut out, rec)?;
+            out.write_all(raw_rec.as_bytes())?;
         }
     }
     out.write_all(b"],\"latestDay\":")?;
@@ -6469,11 +6588,11 @@ fn cmd_aggregate_token_ledger(
     match &accum.latest_day_records {
         Some(rows) => {
             out.write_all(b"[")?;
-            for (ri, rec) in rows.iter().enumerate() {
+            for (ri, raw_rec) in rows.iter().enumerate() {
                 if ri > 0 {
                     out.write_all(b",")?;
                 }
-                write_ledger_record(&mut out, rec)?;
+                out.write_all(raw_rec.as_bytes())?;
             }
             out.write_all(b"]")?;
         }

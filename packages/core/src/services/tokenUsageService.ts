@@ -649,15 +649,16 @@ function applyRustTokenLedgerResult(
   result: RustTokenLedgerResult,
   filePath: string,
 ): void {
-  const sessionMetadata = mutableLedgerSessionIds(table);
+  const monthTable: TokenUsageDailyByModel = new Map();
+  const monthSessionIds = mutableLedgerSessionIds(monthTable);
   for (const { day, models } of result.days) {
     let byModel = table.get(day);
     if (!byModel) {
       byModel = new Map();
       table.set(day, byModel);
     }
-    const daySessionModels = sessionMetadata.get(day) ?? new Map();
-    sessionMetadata.set(day, daySessionModels);
+    const daySessionModels = monthSessionIds.get(day) ?? new Map();
+    monthSessionIds.set(day, daySessionModels);
     for (const bucket of models) {
       const existing = byModel.get(bucket.model);
       if (existing) {
@@ -679,77 +680,54 @@ function applyRustTokenLedgerResult(
           apiDurationMs: bucket.apiDurationMs,
         });
       }
-      const sessionIds =
-        daySessionModels.get(bucket.model) ?? new Set<string>();
-      for (const sid of bucket.sessionIds) sessionIds.add(sid);
-      daySessionModels.set(bucket.model, sessionIds);
+      daySessionModels.set(bucket.model, new Set<string>(bucket.sessionIds));
 
       if (bucket.unidentifiedSessionIds !== null) {
-        let unidentified = unidentifiedLedgerSessionIds.get(table);
+        let unidentified = unidentifiedLedgerSessionIds.get(monthTable);
         if (!unidentified) {
           unidentified = new Map();
-          unidentifiedLedgerSessionIds.set(table, unidentified);
+          unidentifiedLedgerSessionIds.set(monthTable, unidentified);
         }
         const unidentifiedModels = unidentified.get(day) ?? new Map();
         unidentified.set(day, unidentifiedModels);
-        const unidentifiedIds =
-          unidentifiedModels.get(bucket.model) ?? new Set<string>();
-        for (const sid of bucket.unidentifiedSessionIds) {
-          unidentifiedIds.add(sid);
-        }
-        unidentifiedModels.set(bucket.model, unidentifiedIds);
+        unidentifiedModels.set(
+          bucket.model,
+          new Set<string>(bucket.unidentifiedSessionIds),
+        );
       }
     }
   }
+
+  if (result.incompleteEvidence) {
+    discardLedgerExecutionEvidence(monthTable);
+  } else if (result.validCount > 0) {
+    if (result.executionRecords.length > 0) {
+      const rowsByDate: LedgerExecutionRows = new Map();
+      for (const record of result.executionRecords) {
+        const models = rowsByDate.get(record.localDate) ?? new Map();
+        rowsByDate.set(record.localDate, models);
+        const list = models.get(record.model) ?? [];
+        list.push(record);
+        models.set(record.model, list);
+      }
+      ledgerExecutionRows.set(monthTable, rowsByDate);
+    }
+    ledgerExecutionCounts.set(monthTable, result.validCount);
+  }
+
+  mergeTokenUsageSessionIds(table, monthTable);
+  mergeLedgerExecutionRows(table, monthTable);
 
   if (result.latestDay !== null) {
-    const previous = latestLedgerDayEvidence.get(table);
-    if (!previous || result.latestDay > previous.day) {
-      latestLedgerDayEvidence.set(
-        table,
-        result.latestDayRecords !== null
-          ? { day: result.latestDay, records: [...result.latestDayRecords] }
-          : { day: result.latestDay },
-      );
-    } else if (result.latestDay === previous.day && previous.records) {
-      if (
-        result.latestDayRecords === null ||
-        previous.records.length + result.latestDayRecords.length >
-          MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS
-      ) {
-        latestLedgerDayEvidence.set(table, { day: previous.day });
-      } else {
-        for (const record of result.latestDayRecords) {
-          previous.records.push(record);
-        }
+    if (result.latestDayRecords !== null) {
+      for (const record of result.latestDayRecords) {
+        rememberLatestLedgerDay(table, record);
       }
-    }
-  }
-
-  if (result.incompleteEvidence || incompleteLedgerEvidence.has(table)) {
-    discardLedgerExecutionEvidence(table);
-  } else if (result.validCount > 0) {
-    const nextCount =
-      (ledgerExecutionCounts.get(table) ?? 0) + result.validCount;
-    if (nextCount > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS) {
-      discardLedgerExecutionEvidence(table);
     } else {
-      if (result.executionRecords.length > 0) {
-        let recordsByDate = ledgerExecutionRows.get(table);
-        if (!recordsByDate) {
-          recordsByDate = new Map();
-          ledgerExecutionRows.set(table, recordsByDate);
-        }
-        for (const record of result.executionRecords) {
-          const executionModels =
-            recordsByDate.get(record.localDate) ?? new Map();
-          recordsByDate.set(record.localDate, executionModels);
-          const records = executionModels.get(record.model) ?? [];
-          records.push(record);
-          executionModels.set(record.model, records);
-        }
+      const previous = latestLedgerDayEvidence.get(table);
+      if (!previous || result.latestDay >= previous.day) {
+        latestLedgerDayEvidence.set(table, { day: result.latestDay });
       }
-      ledgerExecutionCounts.set(table, nextCount);
     }
   }
 

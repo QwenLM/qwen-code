@@ -879,7 +879,10 @@ function parseLedgerRecord(v: unknown): TokenUsageRecord | null {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
   if (
-    o['schemaVersion'] !== 1 ||
+    !isFiniteNumber(o['schemaVersion']) ||
+    !Number.isInteger(o['schemaVersion']) ||
+    o['schemaVersion'] < 1 ||
+    o['schemaVersion'] > 1 ||
     typeof o['id'] !== 'string' ||
     (o['executionId'] !== undefined && typeof o['executionId'] !== 'string') ||
     typeof o['timestamp'] !== 'string' ||
@@ -898,26 +901,9 @@ function parseLedgerRecord(v: unknown): TokenUsageRecord | null {
   ) {
     return null;
   }
-  return {
-    schemaVersion: o['schemaVersion'],
-    id: o['id'],
-    ...(o['executionId'] !== undefined
-      ? { executionId: o['executionId'] }
-      : {}),
-    timestamp: o['timestamp'],
-    localDate: o['localDate'],
-    localMonth: o['localMonth'],
-    sessionId: o['sessionId'],
-    model: o['model'],
-    authType: o['authType'],
-    source: o['source'],
-    inputTokens: o['inputTokens'],
-    outputTokens: o['outputTokens'],
-    cachedTokens: o['cachedTokens'],
-    thoughtsTokens: o['thoughtsTokens'],
-    totalTokens: o['totalTokens'],
-    apiDurationMs: o['apiDurationMs'],
-  };
+  // Return the parsed record object intact to preserve any unknown fields and
+  // original key order identically to JS `jsonl.parseLineTolerant`.
+  return v as TokenUsageRecord;
 }
 
 function parseRustTokenLedgerResponse(
