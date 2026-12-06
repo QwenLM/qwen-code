@@ -2649,6 +2649,7 @@ describe.runIf(hasLocalScanner)(
           createHash('sha256').update(payload).digest('hex'),
         );
         expect(meta4?.hash?.chunkRoot).toMatch(/^[0-9a-f]{64}$/);
+        expect(meta4?.hash?.snapshotStable).toBe(true);
 
         // Verify via verifyTranscriptPrefixWithRust (with >= 9 full 128 KiB chunks -> exercises AVX2 8-way + remainder + tail)
         const verified = await verifyTranscriptPrefixWithRust(filePath, {
@@ -2658,6 +2659,30 @@ describe.runIf(hasLocalScanner)(
           requireTrailingNewline: true,
         });
         expect(verified).toEqual({ matched: true });
+
+        // Mode B (--expected-sha256) parallel upgrade (--threads 4) must match --threads 1 and --emit-hash byte-for-byte
+        const upgrade1 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 1,
+        });
+        const upgrade4 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 4,
+        });
+        expect(upgrade4).toEqual(upgrade1);
+        expect(upgrade4?.matched).toBe(true);
+        expect(upgrade4?.chunkRoot).toBe(meta4!.hash!.chunkRoot);
+        expect(upgrade4?.linearMidstate).toBe(meta4!.hash!.linearMidstate);
+        expect(upgrade4?.tailMidstate).toBe(meta4!.hash!.tailMidstate);
+        expect(upgrade4?.fullChunkHashes).toBe(
+          meta4!.hash!.deltaFullChunkHashes,
+        );
 
         // Single-bit tamper inside AVX2 group, remainder full chunk, and tail chunk must fail
         for (const tamperOffset of [
@@ -2745,7 +2770,7 @@ describe.runIf(hasLocalScanner)(
             emitHash: false,
             lines: [
               '{"version":1,"bytesRead":14,"endsWithNewline":true}',
-              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
             ],
           },
           // Record line appearing AFTER #hash trailer
@@ -2753,8 +2778,16 @@ describe.runIf(hasLocalScanner)(
             emitHash: true,
             lines: [
               '{"version":1,"bytesRead":14,"endsWithNewline":true}',
-              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
               '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Missing required snapshotStable boolean
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
             ],
           },
           // Malformed #hash trailer (non-hex sha256)
@@ -2762,7 +2795,7 @@ describe.runIf(hasLocalScanner)(
             emitHash: true,
             lines: [
               '{"version":1,"bytesRead":14,"endsWithNewline":true}',
-              `#hash\t${JSON.stringify({ version: 1, sha256: 'Z'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'Z'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
             ],
           },
         ];

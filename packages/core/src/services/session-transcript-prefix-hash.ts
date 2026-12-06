@@ -425,9 +425,23 @@ export function estimatePrefixChunkStateBytes(
   state: PrefixChunkState | undefined,
 ): number {
   if (!state) return 0;
-  // fullChunkHashes buffer + fixed midstate (32B state + <=63B tail) + 64-char root + object headers.
+  // fullChunkHashes buffer + 32B tail state + <=63B tail buffer + 128B chunkRoot UTF-16 string + object headers.
   return (
-    256 + state.fullChunkHashes.byteLength + state.tailMidstate.tail.byteLength
+    256 +
+    32 +
+    128 +
+    state.fullChunkHashes.byteLength +
+    state.tailMidstate.tail.byteLength
+  );
+}
+
+export function estimatePrefixHashMetadataBytes(state: {
+  linearMidstate?: Sha256Midstate;
+  chunkState?: PrefixChunkState;
+}): number {
+  return (
+    (state.linearMidstate ? 128 : 0) +
+    estimatePrefixChunkStateBytes(state.chunkState)
   );
 }
 
@@ -916,6 +930,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
   snapshotSize: number;
   maxLineBytes: number;
   verifiedBase?: VerifiedIncrementalPrefix;
+  verifySnapshotStable: () => Promise<boolean>;
   signal?: AbortSignal;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
   onLine: (text: string, offset: number, length: number) => void;
@@ -982,10 +997,32 @@ export async function tryRunRustTranscriptIndexPass(params: {
     };
   }
 
+  // A missing or corrupt #hash trailer indicates a broken helper stream rather
+  // than a legitimate concurrent file edit; fail back to a clean JS pass rather
+  // than admitting records from an unverified stream.
   const rustHash = rustMeta.hash;
   if (!rustHash) {
     return undefined;
   }
+
+  // Fail closed on any concurrent file growth, rewrite, truncation, or inode
+  // swap detected either by the helper's pre/post fstat or the caller's strict
+  // snapshot-signature check (allowAppend = false): keep the scanned lines for
+  // the caller's verifiedSnapshotSize gate, but refuse to emit a digest or
+  // chunkState that could describe a torn mid-read snapshot.
+  const snapshotStable =
+    rustHash.snapshotStable && (await params.verifySnapshotStable());
+  if (!snapshotStable) {
+    debugLogger.debug(
+      `rust transcript index snapshot moved during scan; failing closed on prefix digest file=${params.filePath}`,
+    );
+    return {
+      bytesRead: rustMeta.bytesRead,
+      endsWithNewline: rustMeta.endsWithNewline,
+      prefixSha256: '',
+    };
+  }
+
   const linearMidstate = parseSha256Midstate(rustHash.linearMidstate);
   const chunkState = buildPrefixChunkStateFromRustHash(
     rustHash,

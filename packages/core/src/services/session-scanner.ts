@@ -476,6 +476,7 @@ export interface RustPrunedTranscriptHashMeta {
   deltaFullChunkHashes: string;
   tailMidstate: string;
   chunkRoot?: string;
+  snapshotStable: boolean;
 }
 
 export interface RustPrunedTranscriptMeta {
@@ -533,6 +534,7 @@ function parsePruneHashTrailer(
     const deltaFullChunkHashes = parsed['deltaFullChunkHashes'];
     const tailMidstate = parsed['tailMidstate'];
     const chunkRoot = parsed['chunkRoot'];
+    const snapshotStable = parsed['snapshotStable'];
     if (
       parsed['version'] !== 1 ||
       typeof sha256 !== 'string' ||
@@ -547,6 +549,7 @@ function parsePruneHashTrailer(
       !HEX_64_LIST_RE.test(deltaFullChunkHashes) ||
       typeof tailMidstate !== 'string' ||
       !MIDSTATE_SPEC_RE.test(tailMidstate) ||
+      typeof snapshotStable !== 'boolean' ||
       (chunkRoot !== undefined &&
         (typeof chunkRoot !== 'string' || !HEX_64_RE.test(chunkRoot)))
     ) {
@@ -558,6 +561,7 @@ function parsePruneHashTrailer(
       chunkSize,
       deltaFullChunkHashes,
       tailMidstate,
+      snapshotStable,
       ...(chunkRoot !== undefined ? { chunkRoot } : {}),
     };
   } catch {

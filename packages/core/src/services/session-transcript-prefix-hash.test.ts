@@ -159,6 +159,7 @@ describe('session-transcript-prefix-hash', () => {
         scanStartOffset: 0,
         snapshotSize: baseBuf.length,
         maxLineBytes: 32 * 1024 * 1024,
+        verifySnapshotStable: async () => true,
         afterUnit: async () => {},
         onLine: (text) => {
           seenBase.push(text);
@@ -210,6 +211,7 @@ describe('session-transcript-prefix-hash', () => {
         snapshotSize: fullBuf.length,
         maxLineBytes: 32 * 1024 * 1024,
         verifiedBase: verified,
+        verifySnapshotStable: async () => true,
         afterUnit: async () => {},
         onLine: () => {},
       });
@@ -252,6 +254,109 @@ describe('session-transcript-prefix-hash', () => {
         chunkState: pass2!.chunkState,
       });
       expect(verifiedTruncated).toBeUndefined();
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'fails closed on prefixSha256 and chunkState when the snapshot moves during or immediately after single-pass Rust pruning',
+    async () => {
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+
+      const file = path.join(tempDir, 'concurrent-move.jsonl');
+      const pad = 'M'.repeat(24 * 1024);
+      const lines: string[] = [];
+      for (let i = 0; i < 60; i += 1) {
+        lines.push(
+          JSON.stringify({
+            uuid: `cm-${i}`,
+            parentUuid: i === 0 ? null : `cm-${i - 1}`,
+            sessionId: '11111111-2222-4333-8444-555555555555',
+            timestamp: '2026-12-06T00:00:00.000Z',
+            type: i === 0 ? 'user' : 'assistant',
+            toolCallResult: { stdout: pad },
+            message: {
+              role: i === 0 ? 'user' : 'model',
+              parts: [{ text: `cm-${i}` }],
+            },
+          }),
+        );
+      }
+      const baseBuf = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+      fs.writeFileSync(file, baseBuf);
+
+      // 1) Caller post-scan snapshot check detects movement (e.g. concurrent
+      // growth, mtime rewrite, or inode replacement before admission) -> fails
+      // closed to '' with no chunkState/linearMidstate while returning scanned lines.
+      const seen1: string[] = [];
+      const unstableByCaller = await tryRunRustTranscriptIndexPass({
+        filePath: file,
+        scanStartOffset: 0,
+        snapshotSize: baseBuf.length,
+        maxLineBytes: 32 * 1024 * 1024,
+        verifySnapshotStable: async () => false,
+        afterUnit: async () => {},
+        onLine: (text) => {
+          seen1.push(text);
+        },
+      });
+      expect(seen1).toHaveLength(60);
+      expect(unstableByCaller).toBeDefined();
+      expect(unstableByCaller!.prefixSha256).toBe('');
+      expect(unstableByCaller!.linearMidstate).toBeUndefined();
+      expect(unstableByCaller!.chunkState).toBeUndefined();
+
+      // 2) File grows mid-scan while Rust is deterministically still in-flight:
+      // use >1 MiB of preserved user text so pruned stdout exceeds the 256 KiB
+      // BufWriter + OS pipe buffer, forcing Rust to block on stdout before its
+      // post-read fstat -> snapshotStable=false -> fails closed to '' even if
+      // the caller check were true.
+      const largeStreamFile = path.join(
+        tempDir,
+        'concurrent-move-stream.jsonl',
+      );
+      const userPad = 'U'.repeat(24 * 1024);
+      const userLines: string[] = [];
+      for (let i = 0; i < 60; i += 1) {
+        userLines.push(
+          JSON.stringify({
+            uuid: `cmu-${i}`,
+            parentUuid: i === 0 ? null : `cmu-${i - 1}`,
+            sessionId: '11111111-2222-4333-8444-555555555555',
+            timestamp: '2026-12-06T00:00:00.000Z',
+            type: 'user',
+            provenance: 'real_user',
+            message: { role: 'user', parts: [{ text: `${i}:${userPad}` }] },
+          }),
+        );
+      }
+      const userBuf = Buffer.from(`${userLines.join('\n')}\n`, 'utf8');
+      fs.writeFileSync(largeStreamFile, userBuf);
+
+      let appendedDuringScan = false;
+      const seen2: string[] = [];
+      const unstableByHelper = await tryRunRustTranscriptIndexPass({
+        filePath: largeStreamFile,
+        scanStartOffset: 0,
+        snapshotSize: userBuf.length,
+        maxLineBytes: 32 * 1024 * 1024,
+        verifySnapshotStable: async () => true,
+        afterUnit: async () => {
+          if (!appendedDuringScan) {
+            appendedDuringScan = true;
+            fs.appendFileSync(largeStreamFile, '{"uuid":"mid-append"}\n');
+          }
+        },
+        onLine: (text) => {
+          seen2.push(text);
+        },
+      });
+      expect(appendedDuringScan).toBe(true);
+      expect(seen2).toHaveLength(60);
+      expect(unstableByHelper).toBeDefined();
+      expect(unstableByHelper!.prefixSha256).toBe('');
+      expect(unstableByHelper!.linearMidstate).toBeUndefined();
+      expect(unstableByHelper!.chunkState).toBeUndefined();
     },
   );
 

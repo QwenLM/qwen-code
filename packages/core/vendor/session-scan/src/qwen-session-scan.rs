@@ -3125,6 +3125,162 @@ unsafe fn sha256_compress_avx2_8way(states: &mut [[u32; 8]; 8], lanes: [&[u8]; 8
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sha,sse4.1")]
+unsafe fn sha256_compress_shani(state: &mut [u32; 8], blocks: &[u8]) {
+    use std::arch::x86_64::*;
+
+    let bswap = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+
+    // Load [A,B,C,D] and [E,F,G,H] and pack into SHA-NI register layout:
+    // state0 = [A, B, E, F] (lanes 3..0), state1 = [C, D, G, H] (lanes 3..0).
+    let tmp = _mm_loadu_si128(state.as_ptr() as *const __m128i);
+    let mut state1 = _mm_loadu_si128(state.as_ptr().add(4) as *const __m128i);
+    let tmp = _mm_shuffle_epi32::<0xB1>(tmp);
+    state1 = _mm_shuffle_epi32::<0x1B>(state1);
+    let mut state0 = _mm_alignr_epi8::<8>(tmp, state1);
+    state1 = _mm_blend_epi16::<0xF0>(state1, tmp);
+
+    let mut offset = 0usize;
+    while offset + 64 <= blocks.len() {
+        let ptr = blocks.as_ptr().add(offset);
+        let abef_save = state0;
+        let cdgh_save = state1;
+
+        let mut msg0 = _mm_shuffle_epi8(_mm_loadu_si128(ptr as *const __m128i), bswap);
+        let mut msg = _mm_add_epi32(msg0, _mm_loadu_si128(SHA256_K.as_ptr() as *const __m128i));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32::<0x0E>(msg);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        let mut msg1 = _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(16) as *const __m128i), bswap);
+        msg = _mm_add_epi32(msg1, _mm_loadu_si128(SHA256_K.as_ptr().add(4) as *const __m128i));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32::<0x0E>(msg);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+        msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+        let mut msg2 = _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(32) as *const __m128i), bswap);
+        msg = _mm_add_epi32(msg2, _mm_loadu_si128(SHA256_K.as_ptr().add(8) as *const __m128i));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32::<0x0E>(msg);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+        msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+        let mut msg3 = _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(48) as *const __m128i), bswap);
+        msg = _mm_add_epi32(msg3, _mm_loadu_si128(SHA256_K.as_ptr().add(12) as *const __m128i));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg0 = _mm_add_epi32(msg0, _mm_alignr_epi8::<4>(msg3, msg2));
+        msg0 = _mm_sha256msg2_epu32(msg0, msg3);
+        msg = _mm_shuffle_epi32::<0x0E>(msg);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+        msg2 = _mm_sha256msg1_epu32(msg2, msg3);
+
+        // Rounds 16..51 (9 groups of 4 rounds with schedule updates)
+        let mut k_off = 16usize;
+        while k_off < 52 {
+            msg = _mm_add_epi32(msg0, _mm_loadu_si128(SHA256_K.as_ptr().add(k_off) as *const __m128i));
+            state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+            msg1 = _mm_add_epi32(msg1, _mm_alignr_epi8::<4>(msg0, msg3));
+            msg1 = _mm_sha256msg2_epu32(msg1, msg0);
+            msg = _mm_shuffle_epi32::<0x0E>(msg);
+            state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+            msg3 = _mm_sha256msg1_epu32(msg3, msg0);
+
+            let prev0 = msg0;
+            msg0 = msg1;
+            msg1 = msg2;
+            msg2 = msg3;
+            msg3 = prev0;
+            k_off += 4;
+        }
+
+        // Rounds 52..55
+        msg = _mm_add_epi32(msg0, _mm_loadu_si128(SHA256_K.as_ptr().add(52) as *const __m128i));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg1 = _mm_add_epi32(msg1, _mm_alignr_epi8::<4>(msg0, msg3));
+        msg1 = _mm_sha256msg2_epu32(msg1, msg0);
+        msg = _mm_shuffle_epi32::<0x0E>(msg);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        // Rounds 56..59
+        msg = _mm_add_epi32(msg1, _mm_loadu_si128(SHA256_K.as_ptr().add(56) as *const __m128i));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg2 = _mm_add_epi32(msg2, _mm_alignr_epi8::<4>(msg1, msg0));
+        msg2 = _mm_sha256msg2_epu32(msg2, msg1);
+        msg = _mm_shuffle_epi32::<0x0E>(msg);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        // Rounds 60..63
+        msg = _mm_add_epi32(msg2, _mm_loadu_si128(SHA256_K.as_ptr().add(60) as *const __m128i));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32::<0x0E>(msg);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        state0 = _mm_add_epi32(state0, abef_save);
+        state1 = _mm_add_epi32(state1, cdgh_save);
+        offset += 64;
+    }
+
+    let tmp = _mm_shuffle_epi32::<0x1B>(state0);
+    let state1 = _mm_shuffle_epi32::<0xB1>(state1);
+    let abcd = _mm_blend_epi16::<0xF0>(tmp, state1);
+    let efgh = _mm_alignr_epi8::<8>(state1, tmp);
+    _mm_storeu_si128(state.as_mut_ptr() as *mut __m128i, abcd);
+    _mm_storeu_si128(state.as_mut_ptr().add(4) as *mut __m128i, efgh);
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[target_feature(enable = "sha2")]
+unsafe fn sha256_compress_aarch64_sha2(state: &mut [u32; 8], blocks: &[u8]) {
+    use std::arch::aarch64::*;
+
+    let mut abcd = vld1q_u32(state.as_ptr());
+    let mut efgh = vld1q_u32(state.as_ptr().add(4));
+
+    let mut offset = 0usize;
+    while offset + 64 <= blocks.len() {
+        let ptr = blocks.as_ptr().add(offset);
+        let abcd_save = abcd;
+        let efgh_save = efgh;
+
+        let mut w0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(ptr)));
+        let mut w1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(ptr.add(16))));
+        let mut w2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(ptr.add(32))));
+        let mut w3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(ptr.add(48))));
+
+        // Rounds 0..47 (12 groups of 4 rounds + message schedule)
+        let mut k_off = 0usize;
+        while k_off < 48 {
+            let wk = vaddq_u32(w0, vld1q_u32(SHA256_K.as_ptr().add(k_off)));
+            let prev = abcd;
+            abcd = vsha256hq_u32(abcd, efgh, wk);
+            efgh = vsha256h2q_u32(efgh, prev, wk);
+            let next_w = vsha256su1q_u32(vsha256su0q_u32(w0, w1), w2, w3);
+            w0 = w1;
+            w1 = w2;
+            w2 = w3;
+            w3 = next_w;
+            k_off += 4;
+        }
+
+        // Rounds 48..63 (final 4 groups of 4 rounds)
+        for (w, k_idx) in [(w0, 48usize), (w1, 52), (w2, 56), (w3, 60)] {
+            let wk = vaddq_u32(w, vld1q_u32(SHA256_K.as_ptr().add(k_idx)));
+            let prev = abcd;
+            abcd = vsha256hq_u32(abcd, efgh, wk);
+            efgh = vsha256h2q_u32(efgh, prev, wk);
+        }
+
+        abcd = vaddq_u32(abcd, abcd_save);
+        efgh = vaddq_u32(efgh, efgh_save);
+        offset += 64;
+    }
+
+    vst1q_u32(state.as_mut_ptr(), abcd);
+    vst1q_u32(state.as_mut_ptr().add(4), efgh);
+}
+
 #[derive(Clone)]
 struct Sha256 {
     state: [u32; 8],
@@ -3146,6 +3302,10 @@ impl Sha256 {
     fn compress(&mut self, blocks: &[u8]) {
         #[cfg(target_arch = "x86_64")]
         {
+            if std::is_x86_feature_detected!("sha") && std::is_x86_feature_detected!("sse4.1") {
+                unsafe { sha256_compress_shani(&mut self.state, blocks) };
+                return;
+            }
             if blocks.len() >= 512
                 && std::is_x86_feature_detected!("avx2")
                 && std::is_x86_feature_detected!("bmi1")
@@ -3156,6 +3316,13 @@ impl Sha256 {
                 if aligned < blocks.len() {
                     sha256_compress_scalar(&mut self.state, &blocks[aligned..]);
                 }
+                return;
+            }
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        {
+            if std::arch::is_aarch64_feature_detected!("sha2") {
+                unsafe { sha256_compress_aarch64_sha2(&mut self.state, blocks) };
                 return;
             }
         }
@@ -3372,6 +3539,7 @@ fn write_prune_hash_trailer<W: Write>(
     tail_hasher: &Sha256,
     include_chunk_root: bool,
     total_prefix_size: u64,
+    snapshot_stable: bool,
 ) -> io::Result<()> {
     let sha256_hex = hex_encode(&linear.clone().finalize());
     let linear_mid = linear.export_midstate();
@@ -3391,14 +3559,14 @@ fn write_prune_hash_trailer<W: Write>(
         ));
         writeln!(
             out,
-            "#hash\t{{\"version\":1,\"sha256\":\"{}\",\"linearMidstate\":\"{}\",\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"chunkRoot\":\"{}\"}}",
-            sha256_hex, linear_mid, chunk_size, delta_hex, tail_mid, root_hex
+            "#hash\t{{\"version\":1,\"sha256\":\"{}\",\"linearMidstate\":\"{}\",\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"chunkRoot\":\"{}\",\"snapshotStable\":{}}}",
+            sha256_hex, linear_mid, chunk_size, delta_hex, tail_mid, root_hex, snapshot_stable
         )
     } else {
         writeln!(
             out,
-            "#hash\t{{\"version\":1,\"sha256\":\"{}\",\"linearMidstate\":\"{}\",\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\"}}",
-            sha256_hex, linear_mid, chunk_size, delta_hex, tail_mid
+            "#hash\t{{\"version\":1,\"sha256\":\"{}\",\"linearMidstate\":\"{}\",\"chunkSize\":{},\"deltaFullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"snapshotStable\":{}}}",
+            sha256_hex, linear_mid, chunk_size, delta_hex, tail_mid, snapshot_stable
         )
     }
 }
@@ -3988,9 +4156,23 @@ fn cmd_prune_transcript(
     };
 
     let file_len = meta.len();
+    let before_mtime = meta.modified().ok();
     let actual_end = opts.end_offset.min(file_len);
     let stdout = io::stdout();
     let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
+
+    let check_snapshot_stable = |f: &File| -> bool {
+        let Some(before_m) = before_mtime else {
+            return false;
+        };
+        f.metadata()
+            .ok()
+            .and_then(|after| {
+                let after_m = after.modified().ok()?;
+                Some(after.len() == file_len && after_m == before_m)
+            })
+            .unwrap_or(false)
+    };
 
     if actual_end <= opts.start_offset {
         writeln!(
@@ -3998,6 +4180,7 @@ fn cmd_prune_transcript(
             "{{\"version\":1,\"bytesRead\":0,\"endsWithNewline\":false}}"
         )?;
         if opts.emit_hash {
+            let stable = check_snapshot_stable(&file);
             write_prune_hash_trailer(
                 &mut out,
                 &initial_linear,
@@ -4006,6 +4189,7 @@ fn cmd_prune_transcript(
                 &initial_tail,
                 include_chunk_root,
                 actual_end,
+                stable,
             )?;
         }
         out.flush()?;
@@ -4049,6 +4233,7 @@ fn cmd_prune_transcript(
                     initial_tail,
                     &mut out,
                 )?;
+                let stable = check_snapshot_stable(&file);
                 write_prune_hash_trailer(
                     &mut out,
                     &linear,
@@ -4057,6 +4242,7 @@ fn cmd_prune_transcript(
                     &final_tail,
                     include_chunk_root,
                     actual_end,
+                    stable,
                 )?;
             } else {
                 let mut linear = initial_linear;
@@ -4069,6 +4255,7 @@ fn cmd_prune_transcript(
                     &mut out,
                     Some((&mut linear, &mut chunks)),
                 )?;
+                let stable = check_snapshot_stable(&file);
                 write_prune_hash_trailer(
                     &mut out,
                     &linear,
@@ -4077,6 +4264,7 @@ fn cmd_prune_transcript(
                     &chunks.current,
                     include_chunk_root,
                     actual_end,
+                    stable,
                 )?;
             }
             out.flush()?;
@@ -4202,6 +4390,7 @@ fn cmd_prune_transcript(
                 &mut out,
                 Some((&mut linear, &mut chunks)),
             )?;
+            let stable = check_snapshot_stable(&file);
             write_prune_hash_trailer(
                 &mut out,
                 &linear,
@@ -4210,6 +4399,7 @@ fn cmd_prune_transcript(
                 &chunks.current,
                 include_chunk_root,
                 actual_end,
+                stable,
             )?;
         } else {
             prune_sequential_streaming(
@@ -4317,7 +4507,9 @@ fn compute_all_chunk_hashes_parallel_unix(
     let io_failed_ref = &io_failed;
 
     #[cfg(target_arch = "x86_64")]
-    let use_avx2_8way = full_chunks >= 8 && std::is_x86_feature_detected!("avx2");
+    let use_avx2_8way = full_chunks >= 8
+        && !(std::is_x86_feature_detected!("sha") && std::is_x86_feature_detected!("sse4.1"))
+        && std::is_x86_feature_detected!("avx2");
     #[cfg(not(target_arch = "x86_64"))]
     let use_avx2_8way = false;
 
@@ -4598,40 +4790,233 @@ fn cmd_verify_prefix(
         return Ok(());
     }
 
-    // Mode B: linear SHA-256 verification that also returns upgrade chunk/midstate metadata
+    // Mode B: linear SHA-256 verification that also returns upgrade chunk/midstate metadata.
+    // On Unix with multiple threads, fan zero-copy chunk blocks to parallel chunk hashers
+    // alongside the linear SHA-256 thread so upgrading a legacy base avoids paying 2x single-core CPU.
     let expected_sha = expected_sha_bytes.unwrap();
-    file.seek(SeekFrom::Start(0))?;
-    let mut linear = Sha256::new();
-    let mut chunks = ChunkHashAccumulator::new(chunk_size, Sha256::new());
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut rem = prefix_size;
-    while rem > 0 {
-        let to_read = rem.min(buf.len() as u64) as usize;
-        let n = read_chunk_exact_or_eof(&mut file, &mut buf[..to_read])?;
-        if n != to_read {
+    #[cfg(unix)]
+    let upgrade_res: io::Result<(Sha256, Vec<[u8; 32]>, Sha256)> = if prefix_size >= chunk_size
+        && threads > 1
+        && chunk_size >= 64 * 1024
+        && chunk_size <= 4 * 1024 * 1024
+    {
+        let worker_count = threads.clamp(2, 8);
+        let queue_bound = (worker_count * 2).clamp(4, 16);
+        let linear_out: Mutex<Option<Sha256>> = Mutex::new(None);
+        let linear_out_ref = &linear_out;
+        let cancel = AtomicBool::new(false);
+        let cancel_ref = &cancel;
+        let mut full_chunks: Vec<[u8; 32]> = Vec::new();
+        let mut tail_hasher = Sha256::new();
+        let mut read_err: Option<io::Error> = None;
+
+        thread::scope(|s| {
+            let (linear_tx, linear_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(queue_bound);
+            let (order_tx, order_rx) =
+                mpsc::sync_channel::<mpsc::Receiver<io::Result<(Option<[u8; 32]>, Option<Sha256>)>>>(
+                    queue_bound,
+                );
+            let mut worker_txs = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                let (wtx, wrx) = mpsc::sync_channel::<(
+                    Arc<Vec<u8>>,
+                    bool,
+                    mpsc::SyncSender<io::Result<(Option<[u8; 32]>, Option<Sha256>)>>,
+                )>(2);
+                worker_txs.push(wtx);
+                s.spawn(move || {
+                    for (block, is_full, rtx) in wrx {
+                        if cancel_ref.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let mut h = Sha256::new();
+                        h.update(&block);
+                        let res = if is_full {
+                            Ok((Some(h.finalize()), None))
+                        } else {
+                            Ok((None, Some(h)))
+                        };
+                        let _ = rtx.send(res);
+                    }
+                });
+            }
+            s.spawn(move || {
+                let mut h = Sha256::new();
+                for block in linear_rx {
+                    if cancel_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    h.update(&block);
+                }
+                if !cancel_ref.load(Ordering::Relaxed) {
+                    if let Ok(mut guard) = linear_out_ref.lock() {
+                        *guard = Some(h);
+                    }
+                }
+            });
+            let file_ref = &file;
+            s.spawn(move || {
+                let mut pos = 0u64;
+                let mut idx = 0usize;
+                while pos < prefix_size && !cancel_ref.load(Ordering::Relaxed) {
+                    let to_read = (prefix_size - pos).min(chunk_size) as usize;
+                    let mut buf = vec![0u8; to_read];
+                    match pread_at_unix(file_ref, pos, &mut buf) {
+                        Ok(n) if n == to_read => {
+                            let arc = Arc::new(buf);
+                            if linear_tx.send(Arc::clone(&arc)).is_err() {
+                                break;
+                            }
+                            let is_full = to_read as u64 == chunk_size;
+                            let (rtx, rrx) = mpsc::sync_channel(1);
+                            let target_worker = idx % worker_txs.len();
+                            if worker_txs[target_worker].send((arc, is_full, rtx)).is_err() {
+                                break;
+                            }
+                            if order_tx.send(rrx).is_err() {
+                                break;
+                            }
+                            pos += n as u64;
+                            idx += 1;
+                        }
+                        Ok(_) => {
+                            let (rtx, rrx) = mpsc::sync_channel(1);
+                            let _ = rtx.send(Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "file truncated during prefix verification",
+                            )));
+                            let _ = order_tx.send(rrx);
+                            break;
+                        }
+                        Err(e) => {
+                            let (rtx, rrx) = mpsc::sync_channel(1);
+                            let _ = rtx.send(Err(e));
+                            let _ = order_tx.send(rrx);
+                            break;
+                        }
+                    }
+                }
+                drop(linear_tx);
+                drop(worker_txs);
+                drop(order_tx);
+            });
+
+            for rrx in order_rx {
+                match rrx.recv() {
+                    Ok(Ok((Some(d), _))) => {
+                        full_chunks.push(d);
+                        tail_hasher = Sha256::new();
+                    }
+                    Ok(Ok((None, Some(t)))) => {
+                        tail_hasher = t;
+                    }
+                    Ok(Ok((None, None))) => {}
+                    Ok(Err(e)) => {
+                        read_err = Some(e);
+                        cancel_ref.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    Err(_) => {
+                        read_err = Some(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "verify worker terminated unexpectedly",
+                        ));
+                        cancel_ref.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+        });
+
+        if let Some(e) = read_err {
+            Err(e)
+        } else if let Some(linear) = linear_out.into_inner().ok().flatten() {
+            Ok((linear, full_chunks, tail_hasher))
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Other,
+                "linear SHA-256 worker did not produce a digest",
+            ))
+        }
+    } else {
+        file.seek(SeekFrom::Start(0))?;
+        let mut linear = Sha256::new();
+        let mut chunks = ChunkHashAccumulator::new(chunk_size, Sha256::new());
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut rem = prefix_size;
+        let mut truncated = false;
+        while rem > 0 {
+            let to_read = rem.min(buf.len() as u64) as usize;
+            let n = read_chunk_exact_or_eof(&mut file, &mut buf[..to_read])?;
+            if n != to_read {
+                truncated = true;
+                break;
+            }
+            linear.update(&buf[..n]);
+            chunks.update(&buf[..n]);
+            rem -= n as u64;
+        }
+        if truncated {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated during prefix verification",
+            ))
+        } else {
+            Ok((linear, chunks.full_chunks, chunks.current))
+        }
+    };
+    #[cfg(not(unix))]
+    let upgrade_res: io::Result<(Sha256, Vec<[u8; 32]>, Sha256)> = {
+        file.seek(SeekFrom::Start(0))?;
+        let mut linear = Sha256::new();
+        let mut chunks = ChunkHashAccumulator::new(chunk_size, Sha256::new());
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut rem = prefix_size;
+        let mut truncated = false;
+        while rem > 0 {
+            let to_read = rem.min(buf.len() as u64) as usize;
+            let n = read_chunk_exact_or_eof(&mut file, &mut buf[..to_read])?;
+            if n != to_read {
+                truncated = true;
+                break;
+            }
+            linear.update(&buf[..n]);
+            chunks.update(&buf[..n]);
+            rem -= n as u64;
+        }
+        if truncated {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated during prefix verification",
+            ))
+        } else {
+            Ok((linear, chunks.full_chunks, chunks.current))
+        }
+    };
+
+    let (linear, full_chunks, tail_hasher) = match upgrade_res {
+        Ok(v) => v,
+        Err(_) => {
             writeln!(out, "{{\"version\":1,\"matched\":false}}")?;
             out.flush()?;
             return Ok(());
         }
-        linear.update(&buf[..n]);
-        chunks.update(&buf[..n]);
-        rem -= n as u64;
-    }
+    };
     let actual_sha = linear.clone().finalize();
     if !constant_time_eq(&actual_sha, &expected_sha) {
         writeln!(out, "{{\"version\":1,\"matched\":false}}")?;
         out.flush()?;
         return Ok(());
     }
-    let tail_digest = if chunks.current.total_len > 0 {
-        Some(chunks.current.clone().finalize())
+    let tail_digest = if tail_hasher.total_len > 0 {
+        Some(tail_hasher.clone().finalize())
     } else {
         None
     };
     let root_hex = hex_encode(&compute_chunk_root(
         chunk_size,
         prefix_size,
-        &chunks.full_chunks,
+        &full_chunks,
         tail_digest.as_ref(),
     ));
     writeln!(
@@ -4639,8 +5024,8 @@ fn cmd_verify_prefix(
         "{{\"version\":1,\"matched\":true,\"linearMidstate\":\"{}\",\"chunkSize\":{},\"fullChunkHashes\":\"{}\",\"tailMidstate\":\"{}\",\"chunkRoot\":\"{}\"}}",
         linear.export_midstate(),
         chunk_size,
-        encode_chunk_hashes_hex(&chunks.full_chunks),
-        chunks.current.export_midstate(),
+        encode_chunk_hashes_hex(&full_chunks),
+        tail_hasher.export_midstate(),
         root_hex
     )?;
     out.flush()

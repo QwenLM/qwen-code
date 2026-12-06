@@ -11215,4 +11215,124 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       }
     },
   );
+
+  it.runIf(hasScanner)(
+    'never persists a torn or stale sidecar digest when an in-place rewrite plus append lands between single-pass scan and cache admission',
+    async () => {
+      const sid = 'cccccccc-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const pad = 'Q'.repeat(16 * 1024);
+      const lines: string[] = [];
+      for (let i = 0; i < 40; i += 1) {
+        lines.push(
+          JSON.stringify({
+            uuid: `ad-${i}`,
+            parentUuid: i === 0 ? null : `ad-${i - 1}`,
+            sessionId: sid,
+            timestamp: '2026-12-06T01:00:00.000Z',
+            type: i === 0 ? 'user' : 'assistant',
+            provenance: i === 0 ? 'real_user' : undefined,
+            cwd: workspaceCwd,
+            toolCallResult: { big: pad },
+            message: {
+              role: i === 0 ? 'user' : 'model',
+              parts: [{ text: i === 0 ? 'initial-text' : `reply-${i}` }],
+            },
+          }),
+        );
+      }
+      const initialContent = `${lines.join('\n')}\n`;
+      const rewrittenContent = initialContent.replace(
+        'initial-text',
+        'mutated-text',
+      );
+      expect(Buffer.byteLength(rewrittenContent)).toBe(
+        Buffer.byteLength(initialContent),
+      );
+      const appendedTurn = `${JSON.stringify({
+        uuid: 'ad-tail',
+        parentUuid: 'ad-39',
+        sessionId: sid,
+        timestamp: '2026-12-06T02:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'after-rewrite' }] },
+      })}\n`;
+      await fs.writeFile(filePath, initialContent, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+
+      // Inject an equal-length in-place rewrite + append right as the Rust helper
+      // finishes streaming (between scan and post-scan snapshot verification /
+      // cache admission).
+      let injected = false;
+      setSessionScannerSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: SpawnOptions,
+      ) => {
+        const child = realSpawn(cmd, args, opts);
+        if (!injected && args[0] === 'prune-transcript') {
+          child.once('exit', () => {
+            if (!injected) {
+              injected = true;
+              const fd = fsSync.openSync(filePath, 'r+');
+              try {
+                const buf = Buffer.from(rewrittenContent, 'utf8');
+                fsSync.writeSync(fd, buf, 0, buf.length, 0);
+              } finally {
+                fsSync.closeSync(fd);
+              }
+              fsSync.appendFileSync(filePath, appendedTurn, 'utf8');
+            }
+          });
+        }
+        return child;
+      }) as unknown as SessionScannerSpawn);
+
+      try {
+        await reader.readTurnIndexPage(sid);
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
+      }
+      expect(injected).toBe(true);
+
+      // Because verifySnapshotStable failed closed to prefixSha256='', the
+      // follow-up read MUST NOT reuse the racy snapshot incrementally — it must
+      // perform a full rebuild and observe the rewritten + appended turns, and
+      // persist a sidecar matching the exact current disk bytes.
+      const buildModes: string[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => {
+        buildModes.push(e.mode);
+      });
+      const after = await reader.readTurnIndexPage(sid);
+      setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      expect(buildModes).toEqual(['full']);
+      expect(after.turns.map((t) => t.turnId)).toEqual(['ad-0', 'ad-tail']);
+      expect(after.turns[0]?.label).toContain('mutated-text');
+
+      await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+      const diskBytes = await fs.readFile(filePath);
+      expect(sidecar.prefixSha256).toBe(
+        createHash('sha256').update(diskBytes).digest('hex'),
+      );
+    },
+  );
 });

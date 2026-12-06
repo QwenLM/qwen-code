@@ -272,6 +272,7 @@ jobs:
               assert.ok(mtHashTrailer.startsWith("#hash\t"), "missing #hash trailer");
               assert.equal(mtHashLines.join("\n") + "\n", mtRebuilt4, "--emit-hash pruned lines must match legacy output");
               const mtHashMeta = JSON.parse(mtHashTrailer.slice("#hash\t".length));
+              assert.equal(mtHashMeta.snapshotStable, true, "--emit-hash must report snapshotStable: true on unmodified file");
               const mtBytes = fs.readFileSync(mtFile);
               const mtExpectedSha = crypto.createHash("sha256").update(mtBytes).digest("hex");
               assert.equal(mtHashMeta.sha256, mtExpectedSha, "--emit-hash sha256 must match OpenSSL");
@@ -279,9 +280,11 @@ jobs:
               const vpCommitted = JSON.parse(runHelper(committed, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
               assert.equal(vpRebuilt.matched, true, "rebuilt verify-prefix must match untouched file");
               assert.equal(vpCommitted.matched, true, "committed verify-prefix must match untouched file");
-              const vpUpgrade = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-sha256", mtExpectedSha, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
-              assert.equal(vpUpgrade.matched, true, "verify-prefix --expected-sha256 must match");
-              assert.equal(vpUpgrade.chunkRoot, mtHashMeta.chunkRoot, "upgrade chunkRoot must match --emit-hash");
+              const vpUpgrade1 = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-sha256", mtExpectedSha, "--require-trailing-newline", "--threads", "1"], { encoding: "utf8", timeout: helperTimeout }));
+              const vpUpgrade4 = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-sha256", mtExpectedSha, "--require-trailing-newline", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(vpUpgrade4, vpUpgrade1, "parallel verify-prefix --expected-sha256 must match --threads 1");
+              assert.equal(vpUpgrade4.matched, true, "verify-prefix --expected-sha256 must match");
+              assert.equal(vpUpgrade4.chunkRoot, mtHashMeta.chunkRoot, "upgrade chunkRoot must match --emit-hash");
               assert.ok(mtBytes.length > 131072 * 8 + 7, "mtFile must span >8 chunks");
               const mtTampered = Buffer.from(mtBytes);
               mtTampered[131072 * 8 + 7] ^= 0x01;

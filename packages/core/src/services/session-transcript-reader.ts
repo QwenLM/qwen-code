@@ -31,7 +31,7 @@ import {
   RustTranscriptLineTooLargeError,
 } from './session-scanner.js';
 import {
-  estimatePrefixChunkStateBytes,
+  estimatePrefixHashMetadataBytes,
   PREFIX_SHA256_HEX_LENGTH,
   PREFIX_SHA256_PLACEHOLDER,
   recordIndexCacheAdmissionForTest as noteAdmission,
@@ -42,8 +42,6 @@ import {
   verifyIncrementalBasePrefix,
   verifyPrefixSha256,
   type FinalizedPrefixHashState,
-  type PrefixChunkState,
-  type Sha256Midstate,
   type VerifiedIncrementalPrefix,
 } from './session-transcript-prefix-hash.js';
 import * as jsonl from '../utils/jsonl-utils.js';
@@ -800,15 +798,12 @@ function recordRestoreSelectionAttributes(
 
 const indexCache = new Map<string, CacheEntry>();
 
-interface IncrementalIndexState {
+interface IncrementalIndexState extends FinalizedPrefixHashState {
   branchPointRecords: Map<string, BranchPointRecord>;
   executionEngine: SessionExecutionEngineAccumulatorSnapshot;
   firstRecordTimestamp?: string;
   rawStartTime?: string;
   loopEstimatedBytes: number;
-  prefixSha256: string;
-  linearMidstate?: Sha256Midstate;
-  chunkState?: PrefixChunkState;
   endsWithNewline: boolean;
 }
 
@@ -2620,8 +2615,7 @@ function estimateIncrementalIndexStateBytes(
     estimateStringBytes(state.firstRecordTimestamp) +
     estimateStringBytes(state.rawStartTime) +
     estimateStringBytes(state.executionEngine.reason) +
-    (state.linearMidstate ? 128 : 0) +
-    estimatePrefixChunkStateBytes(state.chunkState);
+    estimatePrefixHashMetadataBytes(state);
   for (const record of state.branchPointRecords.values()) {
     total += estimateBranchPointRecordBytes(record);
   }
@@ -3371,6 +3365,13 @@ async function buildIndex(params: {
         snapshotSize,
         maxLineBytes: getSessionTranscriptMaxLineBytes(),
         verifiedBase,
+        verifySnapshotStable: () =>
+          hasSnapshotSignature(
+            filePath,
+            fileIdentity,
+            snapshotSize,
+            lastUpdated,
+          ),
         signal,
         afterUnit: (bytes, s) => rustScheduler.afterUnit(bytes, s),
         onLine: (text, offset, length) => {
@@ -3639,12 +3640,8 @@ async function buildIndex(params: {
       rawStartTime,
       loopEstimatedBytes: estimatedIndexBytes,
       prefixSha256: finalizedHash.prefixSha256,
-      ...(finalizedHash.linearMidstate
-        ? { linearMidstate: finalizedHash.linearMidstate }
-        : {}),
-      ...(finalizedHash.chunkState
-        ? { chunkState: finalizedHash.chunkState }
-        : {}),
+      linearMidstate: finalizedHash.linearMidstate,
+      chunkState: finalizedHash.chunkState,
       endsWithNewline: lastByte === 0x0a,
     };
     pendingIncrementalIndexStates.set(builtIndex, incrementalState);

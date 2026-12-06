@@ -37,8 +37,8 @@ PR #19011 解决会话目录列表扫描耗时后，本机真实 daemon 日志�
 
 - **Rust 侧零业务规则双写：** 将全部转录校验（`SessionExecutionEngineAccumulator`、`validateTranscriptRecord`）、索引条目派生（`newIndexEntry`、`navigationKindForRecord`、`userPromptTimestamp`、`getSessionTurnRecordHint`、`projectBranchPointRecord`）、分支链遍历与遥测删除记录 100% 保留在 TypeScript 单一真相中。
 - **直接复用已有 `qwen-session-scan` 二进制：** 在 `packages/core/vendor/session-scan/src/qwen-session-scan.rs` 中新增 `prune-transcript` 子命令，零新增二进制、零新增 `postinstall` 与发版 tarball 项。
-- **有界内存 + 单遍多线程流水线：** Rust 轨道对 `[startOffset, endOffset)` 仅顺序读盘 1 遍（彻底消除原有独立 Node `Worker` 的整文件二次读盘），通过有界通道将零拷贝 `1 MiB` `Arc<Vec<u8>>` 块分发给多个并行 JSON 裁剪 + 分块 SHA-256 工作线程及 1 个专用线性 SHA-256 线程（x86_64 下启用零依赖 AVX2+BMI 8 块向量调度，其余架构使用展开标量实现），峰值 RSS 有界且与文件总大小无关。
-- **100% 保持字面 `prefixSha256` 协议兼容并加速增量前缀校验：** 单遍同时输出标准线性 `prefixSha256`（附带可序列化的 112 字节 SHA-256 midstate 供后续 `O(|delta|)` 续算）与 `1 MiB` 分块 SHA-256 根摘要（`chunkRoot = SHA-256(H_0 || ... || H_{m-1} || le64(chunkSize) || le64(prefixSize))`）。增量追加时，`qwen-session-scan verify-prefix` 跨核并行校验 100% 前缀字节（x86_64 下使用 AVX2 8-way 多缓冲 SHA-256），将 250–450 MiB 会话的增量前缀校验耗时从 ~900–1,630 ms 压至 ~115–165 ms，同时完整保留截断与原地改写的密码学级失效安全性。
+- **有界内存 + 单遍多线程流水线：** Rust 轨道对 `[startOffset, endOffset)` 仅顺序读盘 1 遍（彻底消除原有独立 Node `Worker` 的整文件二次读盘），通过有界通道将零拷贝 `1 MiB` `Arc<Vec<u8>>` 块分发给多个并行 JSON 裁剪 + 分块 SHA-256 工作线程及 1 个专用线性 SHA-256 线程（通过零依赖运行时探测启用硬件 SHA-256 —— `x86_64` SHA-NI 与 `aarch64` ARMv8 Crypto `sha2` —— 并在无硬件 SHA 指令时回退至 `x86_64` AVX2+BMI 8 块向量调度或可移植展开标量实现），峰值 RSS 有界且与文件总大小无关。
+- **100% 保持字面 `prefixSha256` 协议兼容并加速增量前缀校验：** 单遍同时输出标准线性 `prefixSha256`（附带可序列化的 112 字节 SHA-256 midstate 供后续 `O(|delta|)` 续算）与 `1 MiB` 分块 SHA-256 根摘要（`chunkRoot = SHA-256(H_0 || ... || H_{m-1} || le64(chunkSize) || le64(prefixSize))`）。增量追加时，`qwen-session-scan verify-prefix` 跨核并行校验 100% 前缀字节（支持硬件 SHA-NI / ARMv8 Crypto，其余场景走 `x86_64` AVX2 8-way 多缓冲或展开标量 SHA-256），将 250–450 MiB 会话的增量前缀校验耗时从 ~900–1,630 ms 压至 ~115–165 ms，同时完整保留截断与原地改写的密码学级失效安全性。
 - **严格 fail-closed 与开关回退：** 任何畸形 JSON、单行多 JSON、顶层重复键、含转义的键名、非对象根或未识别结构均原文透传给 TypeScript；辅助进程缺失或异常时无缝回退至既有 JS `forEachLineInSnapshot`；支持 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1`（及 `QWEN_DISABLE_RUST_SESSION_SCAN=1`）一键回退。
 
 ### 非目标
@@ -79,15 +79,15 @@ qwen-session-scan verify-prefix <file_path> \
    - 计算精确的 `segment.offset`（绝对文件字节偏移）与 `segment.length`（**不含**尾部 `\n` 及紧邻其前的 `\r`，与 `forEachLineInSnapshot` 完全一致）。
    - 按全局 `start_offset + k * 64 KiB` 网格检查去掉 `\n` 前的原始行字节数（含 `\r`）是否超过 `max_line_bytes`：超限时以退出码 `3` 退出并在 `stderr` 输出 `{"code":"line_too_large","measuredBytes":N}`，TypeScript 据此抛出完全一致的 `SessionTranscriptPageTooLargeError`。
    - `stdout` 首行输出 JSON 头 `{"version":1,"bytesRead":N,"endsWithNewline":true|false}\n`，随后对每个 trim 后非空的物理行输出 `<offset>\t<length>\t<pruned_or_verbatim_json>\n`。
-   - 传入 `--emit-hash` 时，在所有裁剪行写完后追加单行 `#hash\t{"version":1,"sha256":"...","linearMidstate":"...","chunkSize":...,"deltaFullChunkHashes":"...","tailMidstate":"..."[,"chunkRoot":"..."]}\n` 尾帧，哈希完全基于本次裁剪读入内存的同一批字节计算。
+   - 传入 `--emit-hash` 时，在所有裁剪行写完后追加单行 `#hash\t{"version":1,"sha256":"...","linearMidstate":"...","chunkSize":...,"deltaFullChunkHashes":"...","tailMidstate":"..."[,"chunkRoot":"..."],"snapshotStable":true|false}\n` 尾帧，哈希完全基于本次裁剪读入内存的同一批字节计算，其中 `snapshotStable` 反映读前与读后 `fstat(fd)` 的文件长度和 `mtime` 是否一致。
 4. **单遍有界流水线（Unix 下的 `--emit-hash`）：**
    - 当待扫区间 ≥ `1 MiB`、`threads > 1` 且 `chunk_size ∈ [64 KiB, 4 MiB]` 时（较小区间、`threads == 1` 或 Windows 走单线程顺序流式路径），由 1 个顺序读盘线程按 `chunk_size`（`1 MiB`）对齐读入 `Arc<Vec<u8>>` 块，按精确 `64 KiB` 网格切分跨块行边界，再经有界通道将零拷贝 `Arc` 分发给 1 个线性 SHA-256 线程与 `threads.clamp(2, 8)` 个并行裁剪 + 分块 SHA-256 工作线程；主线程按块顺序实时将裁剪输出写入 `stdout`，全部写完后输出 `#hash\t...`。
    - 由于裁剪与哈希消费完全同一份 `Arc<Vec<u8>>` 字节，既彻底消除了全文件二次读盘，也从根本上消除了裁剪与哈希两次读盘之间的 TOCTOU 窗口。
    - 未传 `--emit-hash` 的既有 `prune-transcript` 调用保持原有输出格式逐字节不变。
 5. **并行前缀校验（`verify-prefix`）：**
    - 扫描前以 `O(1)` 校验 `meta.len() >= prefix_size` 以及（传入 `--require-trailing-newline` 时）`byte[prefix_size - 1] == '\n'`。
-   - 传入 `--expected-chunk-root` 时，跨核并行计算 `[0, prefix_size)` 中每个 `1 MiB` 块的 SHA-256（x86*64 下每 8 个完整块走 AVX2 8-way 多缓冲 SHA-256，其余块与非 x86_64 走展开标量 SHA-256），汇总计算 `SHA-256(H_0 || ... || H*{m-1} || le64(chunk_size) || le64(prefix_size))`并做常数时间比对；任意单比特改写或截断均 fail-closed 返回`matched: false`。
-   - 传入 `--expected-sha256` 时，用于校验仅含线性 `prefixSha256` 的既有基线（例如起初 `< 2 MiB` 走 JS 构建、后续追加跨过阈值的会话），校验通过时一并返回 `linearMidstate` 与 `chunkState`，自动升级进入并行分块快轨。
+   - 传入 `--expected-chunk-root` 时，跨核并行计算 `[0, prefix_size)` 中每个 `1 MiB` 块的 SHA-256（具备硬件指令时优先使用 SHA-NI / ARMv8 Crypto `sha2`，无 SHA-NI 的 `x86_64` 上每 8 个完整块走 AVX2 8-way 多缓冲 SHA-256，其余块与架构走展开标量 SHA-256），汇总计算 `SHA-256(H_0 || ... || H_{m-1} || le64(chunk_size) || le64(prefix_size))` 并做常数时间比对；任意单比特改写或截断均 fail-closed 返回 `matched: false`。
+   - 传入 `--expected-sha256` 时，用于校验仅含线性 `prefixSha256` 的既有基线（例如起初 `< 2 MiB` 走 JS 构建、后续追加跨过阈值的会话），Unix 下采用单遍并行流水线（1 个读盘线程向 1 个线性 SHA-256 线程与并行分块工作线程扇出零拷贝 `Arc<Vec<u8>>` 块，避免单核双倍计算），校验通过时一并返回 `linearMidstate` 与 `chunkState`，自动升级进入并行分块快轨。
 
 ### 3.2 无损字段裁剪契约
 
@@ -119,7 +119,10 @@ qwen-session-scan verify-prefix <file_path> \
    - 前缀校验通过后：
      - 小增量（`< 2 MiB`，由 JS 轨道解析）通过 `TranscriptDeltaHasher`（`Sha256Incremental` + `PrefixChunkAccumulator`）在内存中以 `O(|delta|)`（< 0.1 ms）同步推进 `linearMidstate` 与 `chunkState`，持续保持精确线性 `prefixSha256` 与 `chunkRoot` 供后续追加及 `.prompt-time.json` 侧车写入。
      - 大增量（`>= 2 MiB`，由 Rust 轨道解析）将 `--initial-linear-midstate` 与 `--initial-tail-midstate` 传入 `prune-transcript --emit-hash`，在同一次读盘中续算两套哈希。
-   - `IncrementalIndexState` 在 `estimateIncrementalIndexStateBytes` 中准确计入 `linearMidstate` 与 `chunkState` 内存占用（448 MiB 文件仅约 14.5 KiB）并直接保存已落定的 `prefixSha256`，彻底移除 `prefixSha256Promise` 及后台 Worker 生命周期管理。
+   - **并发改写/追加安全保证（双层 fail-closed 契约）：**
+     1. _同字节单遍读取 + 读前/读后严格快照校验（摘要准入 `allowAppend = false`）：_ 由于裁剪与哈希消费完全同一份 `Arc<Vec<u8>>` 读缓冲，索引构建与摘要计算之间不存在二次读盘窗口。为防止读取中途发生撕裂读（例如等长原地改写并同时追加）污染 `IncrementalIndexState` 或 `.prompt-time.json`，helper 在读前与读后各执行一次 `fstat(fd)` 比对长度与 `mtime` 输出 `snapshotStable`，`tryRunRustTranscriptIndexPass` 在流结束后还额外执行严格的 `hasSnapshotSignature(filePath, fileIdentity, snapshotSize, lastUpdated)`（`allowAppend = false`）。任一校验发现并发增长、改写、截断或 inode 替换，均不回退重读整文件，而是 fail-closed 返回 `prefixSha256 = ''`（且不附带 `linearMidstate` / `chunkState`），阻止撕裂摘要落盘 `.prompt-time.json` 并促使下次读取干净重建。
+     2. _缓存准入守卫 + 读后改写安全性：_ 在将构建好的索引写入 `indexCache` 前，`getCachedIndex` 执行 `verifiedSnapshotSize(..., allowAppend = true)`，拦下所有无追加的原地改写、截断或 inode 替换（抛出 `SessionTranscriptSnapshotUnavailableError`），既不进缓存也不写侧车。若等长改写 + 追加恰好发生在读后快照校验通过*之后*（意味着单遍读取已经完整读完未撕裂的旧字节 `[A, B]`），缓存条目与其 `prefixSha256` 严格对应真实存在过的旧字节 `[A, B]`（绝非未写入过的撕裂字节），且下一次增量读取在 `verifyIncrementalBasePrefix` 校验改写后的磁盘字节时立刻 fail-closed 并干净重建。
+   - `IncrementalIndexState` 在 `estimateIncrementalIndexStateBytes` 中准确计入 `linearMidstate` 与 `chunkState` 内存占用（448 MiB 文件约 14.7 KiB，含 `fullChunkHashes`、`tailMidstate.state`、`tailMidstate.tail` 与 `chunkRoot`）并直接保存已落定的 `prefixSha256`，彻底移除 `prefixSha256Promise` 及后台 Worker 生命周期管理。
 
 ---
 
