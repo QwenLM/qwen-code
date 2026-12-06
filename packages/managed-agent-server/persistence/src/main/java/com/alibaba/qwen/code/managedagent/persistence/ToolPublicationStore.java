@@ -223,7 +223,7 @@ public final class ToolPublicationStore {
                 && row.workspace().equals(text(key, "workspaceId"))
                 && row.session().equals(text(key, "sessionId")), "Publication scope conflicts");
         var head = jdbc.query(
-                                "SELECT workspace_id, state, writer_id, writer_generation, CASE WHEN writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS writer_live, recovery_status, activation_epoch, journal_revision, activation_id, activation_phase, activation_event_epoch, activation_expires_at, activation_head_revision FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                                "SELECT workspace_id, state, writer_id, writer_generation, writer_lease_until, CASE WHEN writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS writer_live, recovery_status, activation_epoch, journal_revision, activation_id, activation_phase, activation_event_epoch, activation_expires_at, activation_head_revision FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 row.tenant(), row.session()).getFirst();
         var current = jdbc.query(
                                 "SELECT token_hash, state, expires_at, binding_digest,"
@@ -272,9 +272,8 @@ public final class ToolPublicationStore {
                 ((Number) head.get("activation_expires_at")).longValue(), nowEpoch,
                 deferActivationLapse);
         nowEpoch = ToolPublicationRetentionStore.now(jdbc);
-        Integer writerLive = jdbc.queryForObject(
-                        "SELECT CASE WHEN writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE", Integer.class, row.tenant(), row.session());
-        if (writerLive == null || writerLive != 1) {
+        if (!(head.get("writer_lease_until") instanceof Number leaseUntil)
+                || leaseUntil.longValue() <= nowEpoch) {
             require(false, "Original Session or activation expired");
         }
         if (activationUntil <= nowEpoch) {
@@ -574,19 +573,19 @@ public final class ToolPublicationStore {
         return binding;
     }
 
-    /** Locks placement and verifies the finished binding; always returns false (CSI removed). */
-    boolean lockOriginalSettledResult(JsonNode key, String publicationId, JsonNode finished) {
-        PublicationTarget target = lockPublicationPlacement(key, publicationId, null, false);
-        require(target.binding().equals(finished.path("binding")), "Original finished binding conflicts");
-        return false;
+    boolean lockPublicationPlacementMatchingBinding(JsonNode key, String publicationId, JsonNode expectedBinding,
+            boolean requirePlacement) {
+        PublicationTarget target = lockPublicationPlacement(key, publicationId, null, requirePlacement);
+        require(target.binding().equals(expectedBinding), "Original finished binding conflicts");
+        return target.placement();
     }
 
     // The admission lanes' entry: placement or the Session root, then root
     // and head, as collection does (design 2026-11-04-managed-publication-placement).
     void lockAdmissionLane(JsonNode key, String publicationId, JsonNode original,
             String writerId, long writerGeneration, String writerToken) {
-        boolean placement = lockPublicationPlacement(key, publicationId, false);
-        lockOriginalSettledResult(key, publicationId, original);
+        boolean placement = lockPublicationPlacementMatchingBinding(
+                key, publicationId, original.path("binding"), false);
         sessions.lockPublicationWriter(text(key, "tenantId"), text(key, "workspaceId"),
                 text(key, "sessionId"), writerId, writerGeneration, writerToken, placement, false);
     }

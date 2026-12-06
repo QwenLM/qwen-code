@@ -787,6 +787,10 @@ describe('ShellExecutionService', () => {
         maxBufferedOutputBytes: 10,
       });
 
+      expect(result.capturePreview).toEqual({
+        output: '12345678ab',
+        notice: expect.stringContaining(CAP_NOTICE),
+      });
       expect(result.outputCaptureLimitExceeded).toBe(true);
       expect(result.rawOutput.length).toBe(10);
       expect(result.output).toContain('12345678ab');
@@ -819,6 +823,7 @@ describe('ShellExecutionService', () => {
       });
 
       expect(result.outputCaptureLimitExceeded).toBe(false);
+      expect(result.capturePreview).toBeUndefined();
       expect(result.rawOutput.length).toBe(10);
       expect(result.output).toBe('1234567890');
       expect(result.output).not.toContain(CAP_NOTICE);
@@ -2309,6 +2314,14 @@ describe('ShellExecutionService child_process fallback', () => {
     expect(result.output).toContain('HEAD');
     expect(result.output).toContain('TAIL');
     expect(result.output).toContain('[Recent stderr]\nERR: 42');
+    expect(result.capturePreview?.output).toContain('HEAD');
+    expect(result.capturePreview?.output).toMatch(/TAIL$/);
+    expect(result.capturePreview?.output).not.toContain('ERR: 42');
+    expect(result.capturePreview?.output).not.toContain('[Recent stderr]');
+    expect(result.capturePreview?.output).not.toContain(
+      'Middle output omitted',
+    );
+    expect(result.capturePreview?.notice).toContain('Middle output omitted');
     expect(capture.write).toHaveBeenCalledWith(
       'stderr',
       Buffer.from('ERR: 42\n'),
@@ -2432,6 +2445,7 @@ describe('ShellExecutionService child_process fallback', () => {
       });
 
       expect(result.outputCaptureLimitExceeded).toBe(false);
+      expect(result.capturePreview).toBeUndefined();
       expect(result.rawOutput.length).toBe(10);
       expect(result.output).toBe('1234567890');
       expect(result.output).not.toContain(CAP_NOTICE);
@@ -2718,6 +2732,25 @@ describe('ShellExecutionService child_process fallback', () => {
       expect(result.output).toMatch(
         /^\[Output exceeded the maximum captured size/,
       );
+      expect(result.capturePreview).toEqual({
+        output: '',
+        notice: result.output,
+      });
+    });
+
+    it('retains a capture notice printed by the process alongside the runner notice', async () => {
+      const notice =
+        '[Output exceeded the maximum captured size of 0.5 KB; captured the first 0.5 KB of 0.5 KB and discarded the rest to avoid constructing an oversized JavaScript string.]';
+      const { result } = await runChunks(
+        'printed notice',
+        [notice.padEnd(512), 'x'],
+        {
+          ...shellExecutionConfig,
+          maxBufferedOutputBytes: 512,
+        },
+      );
+      expect(result.output).toBe(`${notice}\n\n${notice}`);
+      expect(result.capturePreview).toEqual({ output: notice, notice });
     });
 
     it('should handle commands with no output', async () => {

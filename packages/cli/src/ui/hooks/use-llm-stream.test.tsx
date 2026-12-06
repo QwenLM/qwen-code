@@ -19,6 +19,7 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import type { Mock, MockInstance } from 'vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
+import { promises as fsPromises } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -113,8 +114,13 @@ const pendingToolPersistence = vi.hoisted(() => ({
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const { promises } = await vi.importActual<{ promises: typeof fsPromises }>(
+    'node:fs',
+  );
   return {
     ...actual,
+    writeFile: (...args: Parameters<typeof actual.writeFile>) =>
+      promises.writeFile(...args),
     mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
       if (args[0] === pendingToolPersistence.directory) {
         pendingToolPersistence.entered?.();
@@ -1489,6 +1495,85 @@ describe('useLlmStream', () => {
     expect(mockSendMessageStream.mock.calls[0]?.[3]).not.toHaveProperty(
       'onWorkflowIntentApplied',
     );
+  });
+
+  it('only exposes a restorable checkpoint after its JSON is complete', async () => {
+    const directory = await fs.mkdtemp(path.join(tmpdir(), 'ink-checkpoint-'));
+    const filePath = path.join(directory, 'edited.txt');
+    const request = {
+      callId: 'checkpoint-edit',
+      name: 'edit',
+      args: { file_path: filePath },
+      isClientInitiated: false,
+      prompt_id: 'checkpoint-prompt',
+    };
+    mockConfig.getFileCheckpointingEnabled = () => true;
+    mockConfig.storage = {
+      getProjectTempCheckpointsDir: () => directory,
+    } as Config['storage'];
+
+    const writeFile = fsPromises.writeFile;
+    const resume = Promise.withResolvers<void>();
+    let partialWrite: Promise<void> | undefined;
+    let fullWrite: Promise<void> | undefined;
+    const writeSpy = vi
+      .spyOn(fsPromises, 'writeFile')
+      .mockImplementation((file, data, options) => {
+        if (typeof file !== 'string' || path.dirname(file) !== directory) {
+          return writeFile(file, data, options);
+        }
+        partialWrite = writeFile(file, '{', options);
+        fullWrite = partialWrite.then(async () => {
+          await resume.promise;
+          await writeFile(file, data, options);
+        });
+        return fullWrite;
+      });
+    try {
+      const client = mockConfig.getLlmClient();
+      client.getHistoryShallow = () => [];
+      renderTestHook(
+        [
+          {
+            request,
+            status: 'awaiting_approval',
+            responseSubmittedToLlm: false,
+            tool: { name: 'edit', displayName: 'Edit' },
+          } as TrackedWaitingToolCall,
+        ],
+        client,
+      );
+      await waitFor(() => expect(partialWrite).toBeDefined());
+      await partialWrite;
+      expect(
+        (await fs.readdir(directory)).filter((name) => name.endsWith('.json')),
+      ).toEqual([]);
+
+      resume.resolve();
+      await vi.waitFor(async () => {
+        const names = (await fs.readdir(directory)).filter((name) =>
+          name.endsWith('.json'),
+        );
+        expect(names).toHaveLength(1);
+        const saved = JSON.parse(
+          await fs.readFile(path.join(directory, names[0]!), 'utf8'),
+        );
+        expect(saved).toMatchObject({
+          toolCall: {
+            callId: request.callId,
+            name: request.name,
+            args: request.args,
+          },
+          promptId: request.prompt_id,
+          filePath,
+        });
+      });
+    } finally {
+      resume.resolve();
+      await fullWrite;
+      writeSpy.mockRestore();
+      await fs.rm(directory, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -12917,12 +13002,16 @@ describe('useLlmStream', () => {
   });
 
   describe('Cancellation', () => {
-    it('buffers streamed content until the throttle interval elapses', async () => {
+    it('batches streamed content within one 60 Hz frame across successive updates', async () => {
       vi.useFakeTimers();
 
       let releaseStream!: () => void;
       const holdStream = new Promise<void>((resolve) => {
         releaseStream = resolve;
+      });
+      let releaseNextChunk!: () => void;
+      const nextChunk = new Promise<void>((resolve) => {
+        releaseNextChunk = resolve;
       });
 
       const mockStream = (async function* () {
@@ -12933,6 +13022,11 @@ describe('useLlmStream', () => {
         yield {
           type: ServerLlmEventType.Content,
           value: 'lo',
+        };
+        await nextChunk;
+        yield {
+          type: ServerLlmEventType.Content,
+          value: ' 世界',
         };
         await holdStream;
       })();
@@ -12957,7 +13051,13 @@ describe('useLlmStream', () => {
       expect(result.current.pendingHistoryItems).toEqual([]);
 
       await act(async () => {
-        vi.advanceTimersByTime(60);
+        vi.advanceTimersByTime(16);
+      });
+
+      expect(result.current.pendingHistoryItems).toEqual([]);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1);
       });
 
       expect(result.current.pendingHistoryItems).toEqual([
@@ -12965,6 +13065,27 @@ describe('useLlmStream', () => {
           type: 'gemini',
           text: 'Hello',
         }),
+      ]);
+
+      await act(async () => {
+        vi.advanceTimersByTime(8);
+      });
+
+      await act(async () => {
+        releaseNextChunk();
+        await vi.advanceTimersByTimeAsync(8);
+      });
+
+      expect(result.current.pendingHistoryItems).toEqual([
+        expect.objectContaining({ text: 'Hello' }),
+      ]);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+
+      expect(result.current.pendingHistoryItems).toEqual([
+        expect.objectContaining({ text: 'Hello 世界' }),
       ]);
 
       act(() => {
@@ -14015,7 +14136,7 @@ describe('useLlmStream', () => {
       });
     });
 
-    it('buffers streamed thoughts until the throttle interval elapses', async () => {
+    it('batches streamed thoughts within one 60 Hz frame', async () => {
       vi.useFakeTimers();
 
       let releaseStream!: () => void;
@@ -14053,7 +14174,13 @@ describe('useLlmStream', () => {
       expect(result.current.pendingHistoryItems).toEqual([]);
 
       await act(async () => {
-        vi.advanceTimersByTime(60);
+        vi.advanceTimersByTime(16);
+      });
+
+      expect(result.current.pendingHistoryItems).toEqual([]);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1);
       });
 
       expect(result.current.pendingHistoryItems).toEqual([

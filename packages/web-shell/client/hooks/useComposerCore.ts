@@ -78,10 +78,12 @@ import { subscribeSidechannelRemotePrompt } from '../utils/remote-prompt-sidecha
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
 import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
 import {
+  isBuiltinProviderEnabled,
   useAtMentionMenu,
   type AtMentionMenuState,
   type AtMentionWorkspaceActions,
 } from './useAtMentionMenu';
+import { SESSION_PROVIDER_ID } from './useAtMentionSources';
 import { useI18n } from '../i18n';
 import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import {
@@ -622,6 +624,7 @@ type InlineComposerTag = WebShellComposerTag & {
   tooltip?: ReactNode;
   tooltipText?: string;
   onClick?: ComposerTagClickHandler;
+  removeAriaLabel?: string;
 };
 
 function toPublicComposerTag(tag: InlineComposerTag): WebShellComposerTag {
@@ -631,6 +634,7 @@ function toPublicComposerTag(tag: InlineComposerTag): WebShellComposerTag {
   delete publicTag.tooltip;
   delete publicTag.tooltipText;
   delete publicTag.onClick;
+  delete publicTag.removeAriaLabel;
   return publicTag;
 }
 
@@ -641,6 +645,23 @@ export const removeInlineTagEffect = StateEffect.define<{
   predicate?: (tag: WebShellComposerTag) => boolean;
 }>();
 export const clearInlineTagsEffect = StateEffect.define<void>();
+const setInlineTagRemoveLabelEffect =
+  StateEffect.define<(name: string) => string>();
+
+const inlineTagRemoveLabelField = StateField.define<(name: string) => string>({
+  create() {
+    return (name: string) => `Remove ${name}`;
+  },
+  update(value, tr) {
+    let next = value;
+    for (const effect of tr.effects) {
+      if (effect.is(setInlineTagRemoveLabelEffect)) {
+        next = effect.value;
+      }
+    }
+    return next;
+  },
+});
 
 function normalizeInlineTagRemovalChanges(
   view: EditorView,
@@ -691,7 +712,8 @@ class ComposerTagWidget extends WidgetType {
       this.tag.renderContent === other.tag.renderContent &&
       this.tag.tooltip === other.tag.tooltip &&
       this.tag.tooltipText === other.tag.tooltipText &&
-      this.tag.onClick === other.tag.onClick
+      this.tag.onClick === other.tag.onClick &&
+      this.tag.removeAriaLabel === other.tag.removeAriaLabel
     );
   }
 
@@ -891,7 +913,7 @@ class ComposerTagWidget extends WidgetType {
     remove.type = 'button';
     remove.setAttribute(
       'aria-label',
-      `Remove ${getComposerTagDisplay(this.tag)}`,
+      this.tag.removeAriaLabel ?? `Remove ${getComposerTagDisplay(this.tag)}`,
     );
     remove.style.cssText =
       'flex:0 0 auto;width:22px;height:22px;padding:0;border:0;background:transparent;color:var(--muted-foreground);font:inherit;line-height:22px;cursor:pointer;';
@@ -968,9 +990,39 @@ const inlineComposerTagField = StateField.define<DecorationSet>({
   },
   update(tags, tr) {
     let next = tags.map(tr.changes);
+    const formatRemove = tr.state.field(inlineTagRemoveLabelField, false);
     for (const effect of tr.effects) {
       if (effect.is(addInlineTagEffect)) {
-        next = next.update({ add: [createInlineTagDecoration(effect.value)] });
+        const tag = effect.value.tag;
+        const localizedTag: InlineComposerTag =
+          tag.removeAriaLabel !== undefined || !formatRemove
+            ? tag
+            : {
+                ...tag,
+                removeAriaLabel: formatRemove(getComposerTagDisplay(tag)),
+              };
+        next = next.update({
+          add: [
+            createInlineTagDecoration({ ...effect.value, tag: localizedTag }),
+          ],
+        });
+      } else if (effect.is(setInlineTagRemoveLabelEffect)) {
+        const rebuilt: Array<ReturnType<typeof createInlineTagDecoration>> = [];
+        next.between(0, tr.state.doc.length, (from, to, value) => {
+          const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
+          if (!tag) return;
+          rebuilt.push(
+            createInlineTagDecoration({
+              from,
+              to,
+              tag: {
+                ...tag,
+                removeAriaLabel: effect.value(getComposerTagDisplay(tag)),
+              },
+            }),
+          );
+        });
+        next = Decoration.set(rebuilt, true);
       } else if (effect.is(removeInlineTagEffect)) {
         next = next.update({
           filter: (_from, _to, value) => {
@@ -1034,12 +1086,21 @@ function getInlineComposerTagPlacements(
 // ---- EditorHandle type (shared) ----
 
 export interface EditorHandle extends WebShellComposerApi {
+  retainDraftDuringSessionCreation<T>(
+    operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
+  ): Promise<T>;
   clearText(): void;
   focus(): void;
   getText(): string;
   hasAttachments(): boolean;
   hasInput(): boolean;
+  isShellMode(): boolean;
   retryLast(): void;
+  /**
+   * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
+   * once the host admits the prompt, unless the draft changed since the click.
+   */
+  selectFollowupChip(text: string, commitAccepted: () => void): void;
   restoreImages(images: readonly PromptImage[]): void;
   restoreFiles(files: readonly PromptFile[]): void;
   restoreInputAnnotations?(
@@ -1679,7 +1740,12 @@ export interface MobileComposerBackend {
   expandedTextareaRef: React.RefObject<HTMLTextAreaElement | null>;
   value: string;
   onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => void;
-  onBlur: () => void;
+  onSelect?: (event: React.SyntheticEvent<HTMLTextAreaElement>) => void;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onBlur: (
+    event?: React.FocusEvent<HTMLTextAreaElement>,
+    options?: { keepSlashMenu?: boolean },
+  ) => void;
   placeholder: string;
 }
 
@@ -1773,6 +1839,12 @@ export interface UseComposerCoreReturn {
   setComposing: (active: boolean) => void;
   setText: (text: string) => void;
   submit: (input?: WebShellComposerInput) => void;
+  /**
+   * Submit a follow-up chip's text through the host, with no attachments.
+   * `commitAccepted` runs once the host admits the prompt, and only when the
+   * user has not edited the draft since the click; the draft itself survives.
+   */
+  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
   clear: (options?: { text?: boolean; tags?: boolean }) => void;
   retryLast: () => void;
   replaceEditorText: (text: string) => void;
@@ -1908,6 +1980,12 @@ export function useComposerCore(
   );
   const mobileTextRef = useRef(mobileText);
   const mobileTextVersionRef = useRef(0);
+  const mobileSelectionRef = useRef<[number, number]>([
+    mobileText.length,
+    mobileText.length,
+  ]);
+  const pendingMobileCaretRef = useRef<number | null>(null);
+  const composingRef = useRef(false);
   const restoredInputAnnotationsRef = useRef<DaemonInputAnnotation[]>([]);
   const skipNextRestoredAnnotationMappingRef = useRef(false);
   const draftIdentityRef = useRef({
@@ -2123,8 +2201,25 @@ export function useComposerCore(
     workspaceActionsRef.current = undefined;
   } else if (workspace && atWorkspaceCwd) {
     const client = workspace.client.workspaceByCwd(atWorkspaceCwd);
+    const referenceWorkspace = workspace.capabilities?.workspaces?.find(
+      ({ cwd }) => cwd === atWorkspaceCwd,
+    );
     workspaceActionsRef.current = {
       ...workspace.actions,
+      ...(workspace.capabilities?.features?.includes('session_references') &&
+      isBuiltinProviderEnabled(SESSION_PROVIDER_ID, builtinAtProviders) &&
+      referenceWorkspace?.trusted &&
+      !referenceWorkspace.ssh &&
+      referenceWorkspace.kind !== 'live'
+        ? {
+            currentSessionId: sessionId,
+            listSessionReferences: () =>
+              client.listWorkspaceSessions({
+                archiveState: 'active',
+                pageSize: 20,
+              }),
+          }
+        : {}),
       async globWorkspace(pattern, options) {
         options?.signal?.throwIfAborted();
         const result = (await client.glob(pattern, {
@@ -2238,6 +2333,7 @@ export function useComposerCore(
     shellModeRef,
     workspaceActionsRef,
     workspaceKey: fileReferenceActions?.scopeKey ?? atWorkspaceCwd,
+    workspaceClient: workspace?.client,
     builtinProviders: builtinAtProviders,
     providers: atProviders,
     onUploadRequest: onFileUploadRequest,
@@ -2308,6 +2404,7 @@ export function useComposerCore(
   const sharedDraftRef = useRef<{
     session: ComposerDraftSession;
     unsubscribe: () => void;
+    showingMigratedHistory: boolean;
     listener: (change: ComposerDraftChange) => void;
   } | null>(null);
   const readDraftContentRef = useRef<() => ComposerDraftContent>(() => ({
@@ -2386,6 +2483,7 @@ export function useComposerCore(
     (
       key: string | undefined,
       switchedDraft?: StoredComposerReferenceDraft,
+      showingMigratedHistory = false,
     ): void => {
       activeDraftAttachmentRestoreRef.current = null;
       setDraftAttachmentsRestoring(false);
@@ -2438,13 +2536,20 @@ export function useComposerCore(
         sharedDraftRef.current = {
           session,
           listener,
+          showingMigratedHistory,
           unsubscribe: session.subscribe(listener),
         };
         session.setIngestionCount(
           listener,
           imageIngestionLaneRef.current.pendingBatches,
         );
-        applySharedDraftRef.current(session, 'content', Boolean(switchedDraft));
+        if (!showingMigratedHistory) {
+          applySharedDraftRef.current(
+            session,
+            'content',
+            Boolean(switchedDraft),
+          );
+        }
         if (!isTouchComposer && session.content.pendingCustomReferences) {
           // Let the browser paint the draft text before running the host parser.
           draftReferenceFrameRef.current = window.requestAnimationFrame(() => {
@@ -2457,7 +2562,10 @@ export function useComposerCore(
           });
         }
       }
-      if (attachmentsEnabledRef.current) session.restoreAttachments();
+      // A newly allocated session receives the staged attachments directly.
+      if (attachmentsEnabledRef.current && !showingMigratedHistory) {
+        session.restoreAttachments();
+      }
       applySharedDraftRef.current(session, 'attachments');
     },
     [
@@ -2994,24 +3102,23 @@ export function useComposerCore(
   );
   const [hasInlineTags, setHasInlineTags] = useState(false);
   const hasInlineTagsRef = useRef(false);
-  const historyDraftComposerTagsRef = useRef<WebShellComposerTag[] | null>(
-    null,
-  );
-  const rememberPromptHistoryDraftTags = useCallback(() => {
-    if (historyDraftComposerTagsRef.current !== null) return;
-    historyDraftComposerTagsRef.current = [...composerTagsRef.current];
+  const historyDraftComposerTagsRef = useRef<
+    Record<DaemonInputHistoryKind, WebShellComposerTag[] | null>
+  >({ prompt: null, shell: null });
+  const rememberHistoryDraftTags = useCallback(() => {
+    const kind = shellModeRef.current ? 'shell' : 'prompt';
+    if (historyDraftComposerTagsRef.current[kind] !== null) return;
+    historyDraftComposerTagsRef.current[kind] = [...composerTagsRef.current];
   }, []);
-  const restorePromptHistoryDraftTags = useCallback(() => {
-    const tags = historyDraftComposerTagsRef.current;
+  const restoreHistoryDraftTags = useCallback(() => {
+    const kind = shellModeRef.current ? 'shell' : 'prompt';
+    const tags = historyDraftComposerTagsRef.current[kind];
     if (tags === null) return;
-    historyDraftComposerTagsRef.current = null;
+    historyDraftComposerTagsRef.current[kind] = null;
     const restoredTags = [...tags];
     composerTagsRef.current = restoredTags;
     setComposerTags(restoredTags);
   }, [setComposerTags]);
-  const clearPromptHistoryDraftTags = useCallback(() => {
-    historyDraftComposerTagsRef.current = null;
-  }, []);
   const clearRestoredComposerTags = useCallback(() => {
     composerTagsRef.current = [];
     setComposerTags([]);
@@ -3092,11 +3199,13 @@ export function useComposerCore(
       // flag and re-arms persistence (handleMobileChange or a programmatic
       // write on touch, the CodeMirror update listener on desktop).
       historyBrowseActiveRef.current = true;
-      (shellModeRef.current
-        ? shellHistoryActionsRef.current
-        : historyActionsRef.current
-      ).reset();
-      if (!shellModeRef.current) clearPromptHistoryDraftTags();
+      const kind = shellModeRef.current ? 'shell' : 'prompt';
+      const history =
+        kind === 'shell'
+          ? shellHistoryActionsRef.current
+          : historyActionsRef.current;
+      history.reset();
+      historyDraftComposerTagsRef.current[kind] = null;
       if (!view) {
         if (isTouchComposer) {
           // Plain-text restore: inline tag chips are not recreated on the
@@ -3108,7 +3217,6 @@ export function useComposerCore(
       restoreHistoryEntry(view, text);
     },
     [
-      clearPromptHistoryDraftTags,
       isTouchComposer,
       restoreHistoryEntry,
       restoreDeferredDraftReferences,
@@ -3180,6 +3288,7 @@ export function useComposerCore(
   const [slashMenu, setSlashMenuState] = useState<SlashMenuState | null>(null);
   const slashMenuRef = useRef<SlashMenuState | null>(null);
   const dismissedSlashMenuRef = useRef<EditorState['doc'] | null>(null);
+  const dismissedMobileSlashVersionRef = useRef<number | null>(null);
 
   // True while the user is paging through input history with the arrow keys
   // and has not typed since. Unlike history.isNavigating() (which stays set
@@ -3294,15 +3403,164 @@ export function useComposerCore(
     closeAtMenuState();
   }, [clearAutoAtTriggerIfIntact, closeAtMenuState]);
 
+  const getMobileSelection = useCallback(
+    (el: HTMLTextAreaElement | null, text: string): [number, number] => {
+      if (el && el.value === text) {
+        const start = el.selectionStart ?? text.length;
+        const end = el.selectionEnd ?? start;
+        return [start, end];
+      }
+      const [start, end] = mobileSelectionRef.current;
+      return [
+        Math.max(0, Math.min(start, text.length)),
+        Math.max(0, Math.min(end, text.length)),
+      ];
+    },
+    [],
+  );
+
+  const refreshSlashMenuForLine = useCallback(
+    (
+      lineText: string,
+      lineFrom: number,
+      cursorInLine: number,
+      preferredIndex?: number,
+    ) => {
+      if (disabledRef.current || shellModeRef.current) {
+        setSlashMenu(null);
+        return;
+      }
+      // While browsing history, a recalled slash command (e.g. "/theme")
+      // should not pop its argument menu — the user is browsing, not composing.
+      // Editing the line re-arms it (historyBrowseActiveRef clears on edit).
+      if (historyBrowseActiveRef.current) {
+        setSlashMenu(null);
+        return;
+      }
+      if (!lineText.startsWith('/')) {
+        setSlashMenu(null);
+        return;
+      }
+      const relativeResult = getSlashCommandCompletionResult(
+        lineText,
+        cursorInLine,
+        commandsRef.current,
+        skillsRef.current,
+        languageRef.current,
+        (key) => tRef.current(key),
+        slashCommandCategoryOrderRef.current ?? DEFAULT_COMMAND_CATEGORY_ORDER,
+        allowEmptySlashMenuRef.current,
+        slashArgumentCompleterRef.current,
+      );
+      if (!relativeResult) {
+        setSlashMenu(null);
+        return;
+      }
+      const result = {
+        ...relativeResult,
+        from: lineFrom + relativeResult.from,
+        to: lineFrom + relativeResult.to,
+      };
+      closeAtMenu();
+      const currentIndex =
+        preferredIndex ?? slashMenuRef.current?.selectedIndex ?? 0;
+      const selectedIndex = Math.max(
+        0,
+        Math.min(currentIndex, result.items.length - 1),
+      );
+      setSlashMenu({ ...result, selectedIndex });
+    },
+    [closeAtMenu, setSlashMenu],
+  );
+
+  const refreshSlashMenuForMobile = useCallback(
+    (
+      text: string,
+      selectionStart: number,
+      selectionEnd: number,
+      preferredIndex?: number,
+    ) => {
+      if (
+        disabledRef.current ||
+        shellModeRef.current ||
+        historyBrowseActiveRef.current ||
+        expandedTextareaRef.current !== null ||
+        selectionStart !== selectionEnd
+      ) {
+        setSlashMenu(null);
+        return;
+      }
+      const safeCursor = Math.max(0, Math.min(selectionStart, text.length));
+      const lineStart =
+        safeCursor === 0 ? 0 : text.lastIndexOf('\n', safeCursor - 1) + 1;
+      const nextNewline = text.indexOf('\n', safeCursor);
+      const lineEnd = nextNewline === -1 ? text.length : nextNewline;
+      refreshSlashMenuForLine(
+        text.slice(lineStart, lineEnd),
+        lineStart,
+        safeCursor - lineStart,
+        preferredIndex,
+      );
+    },
+    [refreshSlashMenuForLine, setSlashMenu],
+  );
+
   const openSlashMenu = useCallback(() => {
     const view = viewRef.current;
     if (
-      !view ||
+      (!view && !isTouchComposer) ||
       disabledRef.current ||
       shellModeRef.current ||
       historyBrowseActiveRef.current
     ) {
       return false;
+    }
+    if (!view) {
+      if (expandedTextareaRef.current !== null) return false;
+      closeAtMenu();
+      const currentText = mobileTextRef.current;
+      const [, end] = getMobileSelection(
+        mobileTextareaRef.current,
+        currentText,
+      );
+      let cursor = end;
+      const lineStart =
+        cursor === 0 ? 0 : currentText.lastIndexOf('\n', cursor - 1) + 1;
+      const nextNewline = currentText.indexOf('\n', cursor);
+      const lineEnd = nextNewline === -1 ? currentText.length : nextNewline;
+      let lineText = currentText.slice(lineStart, lineEnd);
+      let activeLineStart = lineStart;
+      if (!lineText.startsWith('/')) {
+        if (currentText.length > 0) return false;
+        cursor = 1;
+        lineText = '/';
+        activeLineStart = 0;
+        mobileSelectionRef.current = [1, 1];
+        pendingMobileCaretRef.current = 1;
+        setMobileText('/');
+      }
+      const relativeResult = getSlashCommandCompletionResult(
+        lineText,
+        cursor - activeLineStart,
+        commandsRef.current,
+        skillsRef.current,
+        languageRef.current,
+        tRef.current,
+        slashCommandCategoryOrderRef.current ?? DEFAULT_COMMAND_CATEGORY_ORDER,
+        allowEmptySlashMenuRef.current,
+        slashArgumentCompleterRef.current,
+      );
+      if (!relativeResult) return false;
+      dismissedSlashMenuRef.current = null;
+      dismissedMobileSlashVersionRef.current = null;
+      setSlashMenu({
+        ...relativeResult,
+        from: activeLineStart + relativeResult.from,
+        to: activeLineStart + relativeResult.to,
+        selectedIndex: 0,
+      });
+      mobileTextareaRef.current?.focus();
+      return true;
     }
     closeAtMenu();
     let cursor = view.state.selection.main.head;
@@ -3329,13 +3587,20 @@ export function useComposerCore(
     );
     if (!result) return false;
     dismissedSlashMenuRef.current = null;
+    dismissedMobileSlashVersionRef.current = null;
     setSlashMenu({
       ...result,
       selectedIndex: 0,
     });
     view.focus();
     return true;
-  }, [closeAtMenu, setSlashMenu]);
+  }, [
+    closeAtMenu,
+    getMobileSelection,
+    isTouchComposer,
+    setMobileText,
+    setSlashMenu,
+  ]);
 
   const closeAtMenuIfOpenFn = atMenu.closeIfOpen;
   const closeAtMenuIfOpen = useCallback(() => {
@@ -3349,14 +3614,7 @@ export function useComposerCore(
 
   const refreshSlashMenuForView = useCallback(
     (view: EditorView | null, preferredIndex?: number) => {
-      if (!view || disabledRef.current || shellModeRef.current) {
-        setSlashMenu(null);
-        return;
-      }
-      // While browsing history, a recalled slash command (e.g. "/theme")
-      // should not pop its argument menu — the user is browsing, not composing.
-      // Editing the line re-arms it (historyBrowseActiveRef clears on edit).
-      if (historyBrowseActiveRef.current) {
+      if (!view) {
         setSlashMenu(null);
         return;
       }
@@ -3366,63 +3624,64 @@ export function useComposerCore(
         return;
       }
       const line = view.state.doc.lineAt(selection.head);
-      if (!line.text.startsWith('/')) {
-        setSlashMenu(null);
-        return;
-      }
-      const relativeResult = getSlashCommandCompletionResult(
+      refreshSlashMenuForLine(
         line.text,
+        line.from,
         selection.head - line.from,
-        commandsRef.current,
-        skillsRef.current,
-        languageRef.current,
-        (key) => tRef.current(key),
-        slashCommandCategoryOrderRef.current ?? DEFAULT_COMMAND_CATEGORY_ORDER,
-        allowEmptySlashMenuRef.current,
-        slashArgumentCompleterRef.current,
+        preferredIndex,
       );
-      if (!relativeResult) {
-        setSlashMenu(null);
-        return;
-      }
-      const result = {
-        ...relativeResult,
-        from: line.from + relativeResult.from,
-        to: line.from + relativeResult.to,
-      };
-      closeAtMenu();
-      const currentIndex =
-        preferredIndex ?? slashMenuRef.current?.selectedIndex ?? 0;
-      const selectedIndex = Math.max(
-        0,
-        Math.min(currentIndex, result.items.length - 1),
-      );
-      setSlashMenu({ ...result, selectedIndex });
     },
-    [closeAtMenu, setSlashMenu],
+    [refreshSlashMenuForLine, setSlashMenu],
   );
 
   // New argument data (a workspace's sessions arrived): recompute the menu
   // for a command being typed.
   useEffect(() => {
+    if (!slashArgumentCompleter) return;
     const view = viewRef.current;
-    if (
-      !view?.hasFocus ||
-      !slashArgumentCompleter ||
-      dismissedSlashMenuRef.current === view.state.doc
-    )
+    if (!view) {
+      if (
+        !isTouchComposer ||
+        expandedTextareaRef.current !== null ||
+        dismissedMobileSlashVersionRef.current === mobileTextVersionRef.current
+      ) {
+        return;
+      }
+      const el = mobileTextareaRef.current;
+      if (!el || el.ownerDocument.activeElement !== el) return;
+      const text = mobileTextRef.current;
+      const [start, end] = getMobileSelection(el, text);
+      if (start !== end) return;
+      const safeCursor = Math.max(0, Math.min(start, text.length));
+      const lineStart =
+        safeCursor === 0 ? 0 : text.lastIndexOf('\n', safeCursor - 1) + 1;
+      if (slashArgumentCompleter(text.slice(lineStart, safeCursor))) {
+        refreshSlashMenuForMobile(text, start, end);
+      }
+      return;
+    }
+    if (!view.hasFocus || dismissedSlashMenuRef.current === view.state.doc)
       return;
     const { head } = view.state.selection.main;
     const line = view.state.doc.lineAt(head);
     if (slashArgumentCompleter(line.text.slice(0, head - line.from))) {
       refreshSlashMenuForView(view);
     }
-  }, [refreshSlashMenuForView, slashArgumentCompleter]);
+  }, [
+    getMobileSelection,
+    isTouchComposer,
+    refreshSlashMenuForMobile,
+    refreshSlashMenuForView,
+    slashArgumentCompleter,
+  ]);
 
   const closeSlashMenu = useCallback(() => {
     dismissedSlashMenuRef.current = viewRef.current?.state.doc ?? null;
+    dismissedMobileSlashVersionRef.current = isTouchComposer
+      ? mobileTextVersionRef.current
+      : null;
     setSlashMenu(null);
-  }, [setSlashMenu]);
+  }, [isTouchComposer, setSlashMenu]);
 
   const selectSlashCompletion = useCallback(
     (index: number) => {
@@ -3457,9 +3716,40 @@ export function useComposerCore(
     (index?: number, submit = false) => {
       const view = viewRef.current;
       const current = slashMenuRef.current;
-      if (!view || !current) return false;
+      if ((!view && !isTouchComposer) || !current) return false;
       const item = current.items[index ?? current.selectedIndex];
       if (!item) return false;
+      if (!view) {
+        const currentText = mobileTextRef.current;
+        const from = Math.max(0, Math.min(current.from, currentText.length));
+        const to = Math.max(from, Math.min(current.to, currentText.length));
+        const commandReplacesEntireDraft =
+          from === 0 && to === currentText.length;
+        const nextText =
+          currentText.slice(0, from) + item.apply + currentText.slice(to);
+        const nextCaret = from + item.apply.length;
+        historyBrowseActiveRef.current = false;
+        dismissedMobileSlashVersionRef.current = null;
+        mobileSelectionRef.current = [nextCaret, nextCaret];
+        if (nextText !== currentText) {
+          pendingMobileCaretRef.current = nextCaret;
+          setMobileText(nextText);
+        } else {
+          pendingMobileCaretRef.current = null;
+          mobileTextareaRef.current?.setSelectionRange(nextCaret, nextCaret);
+        }
+        refreshSlashMenuForMobile(nextText, nextCaret, nextCaret, 0);
+        mobileTextareaRef.current?.focus();
+        if (
+          submit &&
+          autoSubmitSlashCommands &&
+          item.autoSubmit &&
+          commandReplacesEntireDraft
+        ) {
+          submitTextRef.current(null);
+        }
+        return true;
+      }
       const commandReplacesEntireDraft =
         current.from === 0 && current.to === view.state.doc.length;
       view.dispatch({
@@ -3478,7 +3768,12 @@ export function useComposerCore(
       }
       return true;
     },
-    [autoSubmitSlashCommands],
+    [
+      autoSubmitSlashCommands,
+      isTouchComposer,
+      refreshSlashMenuForMobile,
+      setMobileText,
+    ],
   );
 
   // Track whether editor has content for send button state
@@ -3503,10 +3798,12 @@ export function useComposerCore(
     if (
       applyingSharedDraftRef.current ||
       historyBrowseActiveRef.current ||
-      shared?.session.key !== draftIdentityRef.current.storageKey
+      !shared ||
+      shared.session.key !== draftIdentityRef.current.storageKey
     )
       return;
-    shared?.session.setContent(
+    shared.showingMigratedHistory = false;
+    shared.session.setContent(
       {
         ...readDraftContentRef.current(),
         pendingCustomReferences: shared.session.content.pendingCustomReferences,
@@ -3545,6 +3842,8 @@ export function useComposerCore(
       return;
     }
     if (change === 'content') {
+      const shared = sharedDraftRef.current;
+      if (shared) shared.showingMigratedHistory = false;
       const draft =
         isTouchComposer && persistFileReferencesRef.current
           ? {
@@ -3606,6 +3905,9 @@ export function useComposerCore(
           });
         } else if (isTouchComposer && mobileTextRef.current !== draft.text) {
           setMobileText(draft.text);
+          mobileSelectionRef.current = [draft.text.length, draft.text.length];
+          pendingMobileCaretRef.current = null;
+          setSlashMenu(null);
           restoredInputAnnotationsRef.current = draft.inputAnnotations;
         }
       } finally {
@@ -3985,10 +4287,120 @@ export function useComposerCore(
       // browsing so the draft starts persisting again. Programmatic restores
       // go through setMobileText, never this handler.
       historyBrowseActiveRef.current = false;
-      setMobileText(event.target.value);
+      dismissedMobileSlashVersionRef.current = null;
+      pendingMobileCaretRef.current = null;
+      const target = event.target;
+      const nextValue = target.value;
+      setMobileText(nextValue);
+      if (target === expandedTextareaRef.current) {
+        setSlashMenu(null);
+        return;
+      }
+      const start = target.selectionStart ?? nextValue.length;
+      const end = target.selectionEnd ?? start;
+      mobileSelectionRef.current = [start, end];
+      refreshSlashMenuForMobile(nextValue, start, end);
     },
-    [setMobileText],
+    [refreshSlashMenuForMobile, setMobileText, setSlashMenu],
   );
+
+  const handleMobileSelect = useCallback(
+    (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
+      const target = event.currentTarget;
+      if (target === expandedTextareaRef.current) return;
+      const start = target.selectionStart ?? target.value.length;
+      const end = target.selectionEnd ?? start;
+      const [prevStart, prevEnd] = mobileSelectionRef.current;
+      mobileSelectionRef.current = [start, end];
+      if (start === prevStart && end === prevEnd) return;
+      refreshSlashMenuForMobile(target.value, start, end);
+    },
+    [refreshSlashMenuForMobile],
+  );
+
+  const handleMobileKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.currentTarget === expandedTextareaRef.current) return;
+      if (
+        composingRef.current ||
+        event.nativeEvent.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
+      const current = slashMenuRef.current;
+      if (!current) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeSlashMenu();
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        moveSlashCompletionSelection('up');
+        return;
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        moveSlashCompletionSelection('down');
+        return;
+      }
+      if (event.key === 'Tab') {
+        if (acceptSlashCompletion()) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey
+      ) {
+        if (acceptSlashCompletion(undefined, true)) {
+          event.preventDefault();
+        } else if (current.items.length === 0) {
+          event.preventDefault();
+        }
+      }
+    },
+    [acceptSlashCompletion, closeSlashMenu, moveSlashCompletionSelection],
+  );
+
+  const handleMobileBlur = useCallback(
+    (
+      _event?: React.FocusEvent<HTMLTextAreaElement>,
+      options?: { keepSlashMenu?: boolean },
+    ) => {
+      saveCurrentDraftRef.current();
+      if (!options?.keepSlashMenu) {
+        closeSlashMenu();
+      }
+    },
+    [closeSlashMenu],
+  );
+
+  useLayoutEffect(() => {
+    if (!isTouchComposer) return;
+    const caret = pendingMobileCaretRef.current;
+    if (caret === null) return;
+    pendingMobileCaretRef.current = null;
+    const el = mobileTextareaRef.current;
+    if (!el || el.value !== mobileText) return;
+    el.setSelectionRange(caret, caret);
+  }, [isTouchComposer, mobileText]);
+
+  const mobileTextareaResizeObserverRef = useRef<{
+    el: HTMLTextAreaElement;
+    observer: ResizeObserver;
+  } | null>(null);
+  useEffect(() => {
+    return () => {
+      mobileTextareaResizeObserverRef.current?.observer.disconnect();
+      mobileTextareaResizeObserverRef.current = null;
+    };
+  }, []);
 
   // Grow to the content's height and let CSS max-height apply the cap,
   // including percentage bounds and host overrides. Parsing a CSS percentage
@@ -4004,10 +4416,34 @@ export function useComposerCore(
       el.style.height = '';
       return;
     }
-    el.style.height = 'auto';
-    if (el.scrollHeight > 0) {
-      el.style.height = `${el.scrollHeight}px`;
+    const syncHeight = () => {
+      if (el.clientWidth === 0 && el.scrollHeight === 0) return;
+      el.style.height = 'auto';
+      if (el.scrollHeight > 0) {
+        el.style.height = `${el.scrollHeight}px`;
+      }
+    };
+    syncHeight();
+    if (
+      typeof ResizeObserver === 'undefined' ||
+      mobileTextareaResizeObserverRef.current?.el === el
+    ) {
+      return;
     }
+    mobileTextareaResizeObserverRef.current?.observer.disconnect();
+    let lastWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const width = el.clientWidth;
+      if (width <= 0) {
+        lastWidth = 0;
+        return;
+      }
+      if (width === lastWidth) return;
+      lastWidth = width;
+      syncHeight();
+    });
+    observer.observe(el);
+    mobileTextareaResizeObserverRef.current = { el, observer };
   }, [isTouchComposer, mobileText]);
 
   const getFollowupCompletionForSubmit = (text: string) => {
@@ -4154,6 +4590,9 @@ export function useComposerCore(
       inputHistoryWorkspaceCwd: inputHistoryTargetRef.current?.workspaceCwd,
     };
     const draftTextAtSubmit = editorText;
+    const submittedMigratedHistory =
+      historyBrowseActiveRef.current &&
+      sharedDraftRef.current?.showingMigratedHistory;
     const editorDocAtSubmit = view?.state.doc;
     const mobileTextVersionAtSubmit = mobileTextVersionRef.current;
     const composerTagsAtSubmit = composerTagsRef.current;
@@ -4265,6 +4704,7 @@ export function useComposerCore(
         }
         const key = draftAssignment.storageKey;
         if (
+          !submittedMigratedHistory &&
           key &&
           (loadComposerDraft(key) ?? '') === draftTextAtSubmit &&
           composerDraftEdits.get(key) === draftAssignment.editsAtSubmit
@@ -4284,8 +4724,18 @@ export function useComposerCore(
         historyActionsRef.current.reset();
         recordSlashHistory();
       }
-      historyBrowseActiveRef.current = false;
+      historyDraftComposerTagsRef.current[isShellMode ? 'shell' : 'prompt'] =
+        null;
       if (!isComposerUnchanged()) return;
+      const shared = sharedDraftRef.current;
+      if (historyBrowseActiveRef.current && shared?.showingMigratedHistory) {
+        // Sending the recalled entry finishes browsing. Resume the parked
+        // draft so later editor saves and session switches also preserve it.
+        setSlashMenu(null);
+        applySharedDraftRef.current(shared.session, 'content', true);
+        return;
+      }
+      historyBrowseActiveRef.current = false;
 
       saveComposerDraft(submissionIdentity.draftStorageKey, '');
       if (draftAssignment.assignedSessionId)
@@ -4298,7 +4748,6 @@ export function useComposerCore(
         onAcceptFollowupRef.current?.('enter', { skipOnAccept: true });
       }
       onDismissFollowupRef.current?.();
-      clearPromptHistoryDraftTags();
       composerTagsRef.current = [];
       setComposerTags([]);
       pastedImagesRef.current = [];
@@ -4313,6 +4762,8 @@ export function useComposerCore(
         });
       } else {
         setMobileText('');
+        mobileSelectionRef.current = [0, 0];
+        pendingMobileCaretRef.current = null;
       }
     };
     const accepted = onSubmitRef.current(
@@ -4662,6 +5113,7 @@ export function useComposerCore(
             const prev = history.navigateUp(current);
             if (prev === null) return true;
             if (!isBrowsingHistory) restoreDeferredDraftReferences();
+            rememberHistoryDraftTags();
             historyBrowseActiveRef.current = true;
             restoreHistoryEntry(view, prev);
             return true;
@@ -4682,7 +5134,7 @@ export function useComposerCore(
           const prev = history.navigateUp(current);
           if (prev === null) return false;
           if (!isBrowsingHistory) restoreDeferredDraftReferences();
-          rememberPromptHistoryDraftTags();
+          rememberHistoryDraftTags();
           historyBrowseActiveRef.current = true;
           restoreHistoryEntry(view, prev);
           return true;
@@ -4727,8 +5179,12 @@ export function useComposerCore(
           if (shellModeRef.current) {
             const next = history.navigateDown();
             if (next === null) return true;
-            historyBrowseActiveRef.current = history.isNavigating();
+            const returningToShellDraft = !history.isNavigating();
+            historyBrowseActiveRef.current = !returningToShellDraft;
             restoreHistoryEntry(view, next);
+            if (returningToShellDraft) {
+              restoreHistoryDraftTags();
+            }
             return true;
           }
           const next = canRecallHistory ? history.navigateDown() : null;
@@ -4740,7 +5196,7 @@ export function useComposerCore(
           historyBrowseActiveRef.current = !returningToPromptDraft;
           restoreHistoryEntry(view, next);
           if (returningToPromptDraft) {
-            restorePromptHistoryDraftTags();
+            restoreHistoryDraftTags();
           }
           return true;
         },
@@ -4974,6 +5430,9 @@ export function useComposerCore(
           () => skillsRef.current ?? [],
         ),
         inputHighlightTheme,
+        inlineTagRemoveLabelField.init(
+          () => (name: string) => tRef.current('composer.removeTag', { name }),
+        ),
         inlineComposerTagField,
         composerUpdateListener,
         triggerCleanupListener,
@@ -5141,6 +5600,23 @@ export function useComposerCore(
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const prevInlineTagRemoveFormatterRef = useRef<{
+    language: typeof language;
+    t: typeof t;
+  }>({ language, t });
+  useEffect(() => {
+    const prev = prevInlineTagRemoveFormatterRef.current;
+    if (prev.language === language && prev.t === t) return;
+    prevInlineTagRemoveFormatterRef.current = { language, t };
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setInlineTagRemoveLabelEffect.of((name: string) =>
+        t('composer.removeTag', { name }),
+      ),
+    });
+  }, [language, t]);
+
   useEffect(() => {
     const previousDraftIdentity = draftIdentityRef.current;
     const view = viewRef.current;
@@ -5166,13 +5642,28 @@ export function useComposerCore(
       files: pastedFilesRef.current,
     };
 
+    const endBrowseAndSearch = () => {
+      restoredInputAnnotationsRef.current = [];
+      historyActionsRef.current.reset();
+      shellHistoryActionsRef.current.reset();
+      historyBrowseActiveRef.current = false;
+      historyDraftComposerTagsRef.current = { prompt: null, shell: null };
+      searchDraftRef.current = '';
+      setSearchMode(false);
+      setSearchQuery('');
+      setSearchMatches([]);
+      setSearchActiveIndex(0);
+    };
+
     const assignment = draftSessionAssignmentRef.current;
     if (
       assignment &&
       previousDraftIdentity.sessionId === undefined &&
       sessionId !== undefined &&
       sessionId === assignment.assignedSessionId &&
-      !workspaceChanged &&
+      // A fresh composer has no workspace scope until its first session
+      // exists; that allocation establishes one without changing workspaces.
+      (!workspaceChanged || previousDraftIdentity.workspaceCwd === undefined) &&
       previousDraftIdentity.storageKey === assignment.storageKey
     ) {
       draftIdentityRef.current = {
@@ -5180,6 +5671,38 @@ export function useComposerCore(
         workspaceCwd: storageScopeKey,
         storageKey: composerDraftStorageKey,
       };
+      // During history browse/search the document is a recalled entry, not the
+      // user's draft. Keep the flags set — they suppress both draft-save paths
+      // — while moving the stored draft to the new session. The recalled entry
+      // is never persisted.
+      if (wasBrowsingHistory || wasSearchingHistory) {
+        const pendingDraft: StoredComposerReferenceDraft =
+          loadComposerDraftData(assignment.storageKey) ?? {
+            text: '',
+            inlineTags: [],
+            tags: [],
+          };
+        restoreDraftAttachments(composerDraftStorageKey, pendingDraft, true);
+        if (composerDraftStorageKey)
+          enqueueDraftAttachments(composerDraftStorageKey, previousAttachments);
+        if (assignment.storageKey !== composerDraftStorageKey) {
+          if (composerDraftStorageKey)
+            saveComposerDraft(composerDraftStorageKey, pendingDraft.text, {
+              inlineTags: pendingDraft.inlineTags,
+              tags: pendingDraft.tags,
+              customInlineRanges: pendingDraft.customInlineRanges,
+            });
+          saveComposerDraft(assignment.storageKey, '');
+          forgetDraftAttachments(assignment.storageKey);
+        }
+        if (assignment.canMigrate()) {
+          assignment.storageKey = composerDraftStorageKey;
+          assignment.editsAtSubmit = composerDraftStorageKey
+            ? composerDraftEdits.get(composerDraftStorageKey)
+            : undefined;
+        }
+        return;
+      }
       saveComposerDraft(
         composerDraftStorageKey,
         view ? view.state.doc.toString() : mobileTextRef.current,
@@ -5204,16 +5727,7 @@ export function useComposerCore(
     }
 
     if (draftStorageChanged) resetImageIngestion();
-    restoredInputAnnotationsRef.current = [];
-    historyActionsRef.current.reset();
-    shellHistoryActionsRef.current.reset();
-    historyBrowseActiveRef.current = false;
-    clearPromptHistoryDraftTags();
-    searchDraftRef.current = '';
-    setSearchMode(false);
-    setSearchQuery('');
-    setSearchMatches([]);
-    setSearchActiveIndex(0);
+    endBrowseAndSearch();
 
     const currentText = view
       ? view.state.doc.toString()
@@ -5284,6 +5798,11 @@ export function useComposerCore(
         });
       } else if (!view) {
         setMobileText(nextText);
+        if (!adoptUnscopedInMemoryDraft) {
+          mobileSelectionRef.current = [nextText.length, nextText.length];
+          pendingMobileCaretRef.current = null;
+          setSlashMenu(null);
+        }
       }
       restoreDraftAttachments(composerDraftStorageKey);
     }
@@ -5306,7 +5825,6 @@ export function useComposerCore(
   }, [
     storageScopeKey,
     cancelDeferredDraftReferences,
-    clearPromptHistoryDraftTags,
     enqueueDraftAttachments,
     composerDraftStorageKey,
     isTouchComposer,
@@ -5314,6 +5832,7 @@ export function useComposerCore(
     sessionId,
     setComposerTags,
     setMobileText,
+    setSlashMenu,
     syncDraftAttachments,
     forgetDraftAttachments,
     restoreDraftAttachments,
@@ -5342,21 +5861,27 @@ export function useComposerCore(
       shellMode ||
       searchMode ||
       !historyBrowseActiveRef.current ||
-      !view
+      (!view && !isTouchComposer)
     ) {
       return;
     }
     const draft = endNavigation();
     if (draft === null) return;
     historyBrowseActiveRef.current = false;
-    restorePromptHistoryEntry(view, draft);
-    restorePromptHistoryDraftTags();
+    if (view) {
+      restorePromptHistoryEntry(view, draft);
+    } else {
+      setMobileText(draft);
+    }
+    restoreHistoryDraftTags();
   }, [
     arrowKeyHistoryEnabled,
     endNavigation,
-    restorePromptHistoryDraftTags,
+    isTouchComposer,
+    restoreHistoryDraftTags,
     restorePromptHistoryEntry,
     searchMode,
+    setMobileText,
     shellMode,
   ]);
 
@@ -5437,23 +5962,42 @@ export function useComposerCore(
 
   useEffect(() => {
     if (slashMenuRef.current) {
-      refreshSlashMenuForView(viewRef.current);
+      if (isTouchComposer) {
+        const text = mobileTextRef.current;
+        const [start, end] = getMobileSelection(
+          mobileTextareaRef.current,
+          text,
+        );
+        refreshSlashMenuForMobile(text, start, end);
+      } else {
+        refreshSlashMenuForView(viewRef.current);
+      }
     }
   }, [
+    isTouchComposer,
+    getMobileSelection,
     slashMenuDataKey,
     language,
+    refreshSlashMenuForMobile,
     refreshSlashMenuForView,
     allowEmptySlashMenu,
   ]);
 
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
+    if (disabled || shellMode) {
+      closeSlashMenu();
+    }
+  }, [closeSlashMenu, disabled, shellMode]);
+
+  useEffect(() => {
     if (dialogOpen) {
       closeSlashMenu();
       closeAtMenu();
-      view.contentDOM.blur();
-    } else if (!isCoarsePointerDevice()) {
+      viewRef.current?.contentDOM.blur();
+      return;
+    }
+    const view = viewRef.current;
+    if (view && !isCoarsePointerDevice()) {
       view.focus();
     }
   }, [closeAtMenu, dialogOpen, closeSlashMenu]);
@@ -5605,16 +6149,20 @@ export function useComposerCore(
         const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
         if (text) {
           historyBrowseActiveRef.current = false;
+          dismissedMobileSlashVersionRef.current = null;
+          let nextText: string;
+          let caret: number;
           if (options?.mode === 'replace') {
-            setMobileText(text);
+            nextText = text;
+            caret = text.length;
+            setMobileText(nextText);
           } else {
-            // No slash/at menus on the textarea backend: '/' and '@' are
-            // inserted literally and interpreted from the submitted text.
             const current = mobileTextRef.current;
             const start = el ? el.selectionStart : current.length;
             const end = el ? el.selectionEnd : current.length;
-            const caret = start + text.length;
-            setMobileText(current.slice(0, start) + text + current.slice(end));
+            caret = start + text.length;
+            nextText = current.slice(0, start) + text + current.slice(end);
+            setMobileText(nextText);
             // A controlled textarea resets the caret to the end when its
             // value changes; put it back after React re-renders, matching
             // the CodeMirror path's explicit selection anchor.
@@ -5626,6 +6174,15 @@ export function useComposerCore(
             } else {
               window.setTimeout(restoreCaret, 0);
             }
+          }
+          if (
+            expandedTextareaRef.current !== null &&
+            el === expandedTextareaRef.current
+          ) {
+            setSlashMenu(null);
+          } else {
+            mobileSelectionRef.current = [caret, caret];
+            refreshSlashMenuForMobile(nextText, caret, caret);
           }
         }
         el?.focus();
@@ -5712,22 +6269,22 @@ export function useComposerCore(
       closeSlashMenu,
       isTouchComposer,
       refreshAtMenuForView,
+      refreshSlashMenuForMobile,
       refreshSlashMenuForView,
       setMobileText,
+      setSlashMenu,
     ],
   );
 
-  const composingRef = useRef(false);
   const setComposing = useCallback((active: boolean) => {
     composingRef.current = active;
   }, []);
 
   // Touch editing-row keys. The direction keys stay live without a
-  // suggestion (caret navigation the soft keyboard lacks); Right doubles as
-  // the desktop ArrowRight follow-up accept, replacing the draft with the
-  // completion exactly like the CodeMirror keymap. Slash inserts literally:
-  // the textarea backend has no slash menu, so the key is a character
-  // convenience and command browsing stays in the add drawer.
+  // suggestion (caret navigation the soft keyboard lacks); Up/Down mirror
+  // desktop ArrowUp/ArrowDown for prompt/shell history recall at single-line
+  // or document-edge boundaries, and Right doubles as the desktop ArrowRight
+  // follow-up accept.
   const pressEditingKey = useCallback(
     (key: 'up' | 'down' | 'right' | 'slash') => {
       if (!isTouchComposer || composingRef.current) return;
@@ -5784,6 +6341,20 @@ export function useComposerCore(
         revealCaret(el, text, target);
         return;
       }
+      const canRecallHistory =
+        shellModeRef.current || arrowKeyHistoryEnabledRef.current;
+      const history = shellModeRef.current
+        ? shellHistoryActionsRef.current
+        : historyActionsRef.current;
+      const isBrowsingHistory =
+        canRecallHistory && historyBrowseActiveRef.current;
+      if (!isBrowsingHistory && slashMenuRef.current) {
+        moveSlashCompletionSelection(key);
+        return;
+      }
+      if (isBrowsingHistory) {
+        closeSlashMenu();
+      }
       // Up/down: only the visual lines around the caret are measured, and
       // the preferred column is written here alone — a horizontal or slash
       // move clears it above and must not write the pre-move column back.
@@ -5795,10 +6366,90 @@ export function useComposerCore(
           ? (verticalLineStartRef.current ?? caret)
           : caret;
       const lineStarts = visualLineStartsAround(el, text, anchor);
+      const currentIndex = lineIndexAt(lineStarts, anchor);
+      const hasPrevRow = currentIndex > 0;
+      const hasNextRow =
+        currentIndex + 1 < lineStarts.length &&
+        !(
+          currentIndex + 1 === lineStarts.length - 1 &&
+          lineStarts[currentIndex + 1] === text.length &&
+          text[text.length - 1] !== '\n'
+        );
+      const isSingleVisualLine = !hasPrevRow && !hasNextRow;
+      const isPagingHistory = isBrowsingHistory && history.isNavigating();
+      const atHistoryBoundary =
+        start === end &&
+        ((isPagingHistory && !text.includes('\n')) ||
+          isSingleVisualLine ||
+          (key === 'up'
+            ? !hasPrevRow && caret === 0
+            : !hasNextRow && caret === text.length));
+
+      if (atHistoryBoundary) {
+        const applyMobileHistoryEntry = (nextText: string) => {
+          verticalColumnRef.current = null;
+          verticalLineStartRef.current = null;
+          verticalLayoutKeyRef.current = null;
+          closeSlashMenu();
+          clearRestoredComposerTags();
+          setMobileText(nextText);
+          const restoreCaret = () => {
+            if (!el.isConnected) return;
+            programmaticSelectionRef.current = [
+              nextText.length,
+              nextText.length,
+            ];
+            el.setSelectionRange(nextText.length, nextText.length);
+            revealCaret(el, nextText, nextText.length);
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(restoreCaret);
+          } else {
+            window.setTimeout(restoreCaret, 0);
+          }
+          el.focus();
+        };
+
+        if (key === 'up') {
+          if (
+            !shellModeRef.current &&
+            queuedMessagesRef.current.length > 0 &&
+            onPopQueuedMessagesRef.current?.()
+          ) {
+            return;
+          }
+          if (canRecallHistory) {
+            if (!isBrowsingHistory) {
+              saveCurrentDraftRef.current();
+              void syncRemoteHistoryRef.current(
+                shellModeRef.current ? 'shell' : 'prompt',
+              );
+            }
+            const prev = history.navigateUp(text);
+            if (prev !== null) {
+              rememberHistoryDraftTags();
+              historyBrowseActiveRef.current = true;
+              applyMobileHistoryEntry(prev);
+              return;
+            }
+          }
+        } else if (canRecallHistory) {
+          const next = history.navigateDown();
+          if (next !== null) {
+            const returningToDraft = !history.isNavigating();
+            historyBrowseActiveRef.current = !returningToDraft;
+            applyMobileHistoryEntry(next);
+            if (returningToDraft) {
+              restoreHistoryDraftTags();
+            }
+            return;
+          }
+        }
+      }
+
       const column =
         verticalColumnRef.current ??
         caretGraphemeColumn(text, anchor, lineStarts);
-      const currentIndex = lineIndexAt(lineStarts, anchor);
       const targetIndex = Math.max(
         0,
         Math.min(lineStarts.length - 1, currentIndex + (key === 'up' ? -1 : 1)),
@@ -5823,7 +6474,16 @@ export function useComposerCore(
       // Reveal after focus: focus-linked styles can change the layout.
       revealCaret(el, text, target);
     },
-    [insertText, isTouchComposer, setMobileText],
+    [
+      clearRestoredComposerTags,
+      closeSlashMenu,
+      insertText,
+      isTouchComposer,
+      moveSlashCompletionSelection,
+      rememberHistoryDraftTags,
+      restoreHistoryDraftTags,
+      setMobileText,
+    ],
   );
 
   const resetVerticalColumn = useCallback(() => {
@@ -5876,7 +6536,11 @@ export function useComposerCore(
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
         historyBrowseActiveRef.current = false;
+        dismissedMobileSlashVersionRef.current = null;
+        mobileSelectionRef.current = [text.length, text.length];
+        pendingMobileCaretRef.current = null;
         setMobileText(text);
+        refreshSlashMenuForMobile(text, text.length, text.length);
         return;
       }
       const view = viewRef.current;
@@ -5901,7 +6565,7 @@ export function useComposerCore(
       });
       view.focus();
     },
-    [isTouchComposer, setMobileText],
+    [isTouchComposer, refreshSlashMenuForMobile, setMobileText],
   );
 
   const removeInlineTags = useCallback(
@@ -5942,6 +6606,9 @@ export function useComposerCore(
       }
       if (clearTextOpt && isTouchComposer) {
         setMobileText('');
+        mobileSelectionRef.current = [0, 0];
+        pendingMobileCaretRef.current = null;
+        setSlashMenu(null);
       }
       if (clearTextOpt) {
         restoredInputAnnotationsRef.current = [];
@@ -5964,6 +6631,7 @@ export function useComposerCore(
       resetImageIngestion,
       setComposerTags,
       setMobileText,
+      setSlashMenu,
     ],
   );
 
@@ -6115,6 +6783,58 @@ export function useComposerCore(
     [isTouchComposer, restoreDeferredDraftReferences],
   );
 
+  const selectFollowupChip = useCallback(
+    (text: string, commitAccepted: () => void): void => {
+      if (submitGuardsBlock() || submitPreparingRef.current) return;
+      // Only the touch/textarea backend needs the mobile mirror: it never has
+      // an EditorView, so reading `viewRef` alone would let a chip clicked
+      // after the user typed commit the stale suggestion. The CodeMirror path
+      // keeps its original view-only guard.
+      const readDraft = () =>
+        isTouchComposer
+          ? mobileTextRef.current
+          : viewRef.current?.state.doc.toString();
+      const draftAtSubmit = readDraft();
+      const submissionIdentity = composerIdentityRef.current;
+      let recordedHistory = false;
+      const recordHistory = () => {
+        if (recordedHistory) return;
+        recordedHistory = true;
+        if (
+          composerMountedRef.current &&
+          composerIdentityRef.current.promptHistoryStorageKey ===
+            submissionIdentity.promptHistoryStorageKey
+        ) {
+          historyActionsRef.current.push(text);
+        } else {
+          pushInputHistoryEntry(
+            submissionIdentity.promptHistoryStorageKey,
+            text,
+            submissionIdentity.promptHistoryFallbackStorageKey,
+          );
+        }
+      };
+      const accepted = onSubmitRef.current(text, undefined, undefined, () => {
+        recordHistory();
+        if (
+          !composerMountedRef.current ||
+          composerIdentityRef.current.promptHistoryStorageKey !==
+            submissionIdentity.promptHistoryStorageKey
+        ) {
+          return;
+        }
+        const currentDraft = readDraft();
+        if (currentDraft !== undefined && currentDraft !== draftAtSubmit)
+          return;
+        commitAccepted();
+      });
+      if (accepted !== false) {
+        recordHistory();
+      }
+    },
+    [isTouchComposer, submitGuardsBlock],
+  );
+
   const retryLast = useCallback(() => {
     if (
       disabledRef.current ||
@@ -6144,6 +6864,9 @@ export function useComposerCore(
     (text: string) => {
       if (isTouchComposer) {
         setMobileText(text);
+        mobileSelectionRef.current = [text.length, text.length];
+        pendingMobileCaretRef.current = null;
+        setSlashMenu(null);
         return;
       }
       const view = viewRef.current;
@@ -6154,7 +6877,7 @@ export function useComposerCore(
         scrollIntoView: true,
       });
     },
-    [isTouchComposer, setMobileText],
+    [isTouchComposer, setMobileText, setSlashMenu],
   );
 
   // ---- composerInput sync ----
@@ -6205,6 +6928,9 @@ export function useComposerCore(
       if (input.text !== undefined) {
         historyBrowseActiveRef.current = false;
         setMobileText(input.text);
+        mobileSelectionRef.current = [input.text.length, input.text.length];
+        pendingMobileCaretRef.current = null;
+        setSlashMenu(null);
       }
       let submitTimer: number | null = null;
       if (input.submit) {
@@ -6278,6 +7004,7 @@ export function useComposerCore(
     resolveComposerTagIcon,
     setComposerTags,
     setMobileText,
+    setSlashMenu,
     submit,
   ]);
 
@@ -6361,6 +7088,7 @@ export function useComposerCore(
       onDismissFollowupRef.current?.();
       shellHistoryActionsRef.current.push(text);
       shellHistoryActionsRef.current.reset();
+      historyDraftComposerTagsRef.current.shell = null;
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
       restoredInputAnnotationsRef.current = [];
@@ -6548,6 +7276,44 @@ export function useComposerCore(
     },
     [],
   );
+  const retainDraftDuringSessionCreation = useCallback(
+    async <T>(
+      operation: (
+        onSessionAllocated: (sessionId: string) => void,
+      ) => Promise<T>,
+    ): Promise<T> => {
+      const identity = { ...composerIdentityRef.current };
+      const existing = draftSessionAssignmentRef.current;
+      const assignment = existing ?? {
+        storageKey: identity.draftStorageKey,
+        editsAtSubmit: identity.draftStorageKey
+          ? composerDraftEdits.get(identity.draftStorageKey)
+          : undefined,
+        canMigrate: () => true,
+      };
+      if (!identity.sessionId && !existing)
+        draftSessionAssignmentRef.current = assignment;
+      try {
+        return await operation((sessionId) => {
+          const current = draftSessionAssignmentRef.current;
+          // A concurrent Send may own the same draft's assignment by now.
+          if (
+            current &&
+            composerMountedRef.current &&
+            composerIdentityRef.current.sessionId === undefined &&
+            composerIdentityRef.current.promptHistoryStorageKey ===
+              identity.promptHistoryStorageKey &&
+            current.storageKey === identity.draftStorageKey
+          )
+            current.assignedSessionId = sessionId;
+        });
+      } finally {
+        if (!existing && draftSessionAssignmentRef.current === assignment)
+          draftSessionAssignmentRef.current = undefined;
+      }
+    },
+    [],
+  );
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
@@ -6556,6 +7322,7 @@ export function useComposerCore(
       getText,
       hasAttachments,
       hasInput,
+      isShellMode: () => shellModeRef.current,
       setText,
       saveCurrentDraftToHistory,
       addTags,
@@ -6565,7 +7332,9 @@ export function useComposerCore(
       restoreImages,
       restoreFiles,
       restoreInputAnnotations,
+      retainDraftDuringSessionCreation,
       submit,
+      selectFollowupChip,
     };
   }, [
     addTags,
@@ -6580,8 +7349,10 @@ export function useComposerCore(
     restoreImages,
     restoreFiles,
     restoreInputAnnotations,
+    retainDraftDuringSessionCreation,
     retryLast,
     saveCurrentDraftToHistory,
+    selectFollowupChip,
     setText,
     submit,
   ]);
@@ -6596,7 +7367,9 @@ export function useComposerCore(
           expandedTextareaRef: expandedTextareaCallbackRef,
           value: mobileText,
           onChange: handleMobileChange,
-          onBlur: () => saveCurrentDraftRef.current(),
+          onSelect: handleMobileSelect,
+          onKeyDown: handleMobileKeyDown,
+          onBlur: handleMobileBlur,
           placeholder: composerPlaceholder,
         }
       : null,
@@ -6660,6 +7433,7 @@ export function useComposerCore(
     setComposing,
     setText,
     submit,
+    selectFollowupChip,
     clear,
     retryLast,
     replaceEditorText,

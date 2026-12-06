@@ -288,8 +288,13 @@ function makeFixture(
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: true,
     trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge: fake.bridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const app = express();
   app.use(express.json());
   // Registered before the routes so a case can hold the live response and

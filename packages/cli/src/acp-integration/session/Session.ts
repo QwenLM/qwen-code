@@ -5,17 +5,33 @@
  */
 
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
+import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
   createTranscriptHookLifecycleUpdate,
   createAgentRecordTranscriptUpdate,
   createTranscriptExecutionLifecycleUpdate,
 } from '@qwen-code/acp-bridge/transcriptReplay';
+import {
+  codeModeResultText,
+  getCodeModeResultProjection,
+  type ProjectCodeModeResult,
+  runWithCodeModeFields,
+  runWithToolCallSource,
+} from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
+import { clampSuggestionCount } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  CodeModeToolTiming,
+  getToolApiDurationOverlap,
+  PermissionNotificationTiming,
+  runWithToolApiTiming,
+  type ToolTimeRange,
+} from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
 import {
   WorkflowKeywordEvent,
   LoopReason,
@@ -34,6 +50,8 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
+import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
   runAgentLoop,
@@ -56,7 +74,12 @@ import {
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import { toolCallArgumentsWereIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 import { codeModeToolResultStamp } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
+import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
+import {
+  createTextAttachmentReference,
+  TEXT_ATTACHMENT_METADATA,
+} from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
   buildSessionHistoryFromConversation,
   cloneApiHistory,
@@ -95,7 +118,9 @@ import {
   isWrappedSystemReminderPart,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
-import { realpathSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import lockfile from 'proper-lockfile';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type {
@@ -381,6 +406,7 @@ import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
   IMAGE_ONLY_PROMPT_TEXT,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
   DAEMON_USER_PROMPT_META_KEY,
@@ -394,6 +420,7 @@ import {
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
+import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import type { SessionAttachmentReference } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
   SERVE_CONTROL_EXT_METHODS,
@@ -489,6 +516,14 @@ import {
   type NonInteractiveSlashCommandPolicy,
 } from '../../ui/commands/types.js';
 import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
+import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
+import { escapeJsonTagCharacters } from '@qwen-code/qwen-code-core/utils/formatters.js';
+import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
+import {
+  READ_SESSION_TOOL_NAME,
+  ReadSessionTool,
+  resolveSessionReferences,
+} from './session-references.js';
 import {
   startSharedLoopRound,
   type SharedLoopRound,
@@ -505,6 +540,10 @@ import {
   getPersistScopeForModelSelection,
   getWritableScopes,
 } from '../../config/modelProvidersScope.js';
+import {
+  persistSubscriptionModel,
+  prepareSubscriptionModelPersistence,
+} from '../../config/subscription-model-persistence.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
   deleteNestedPropertySafe,
@@ -801,6 +840,8 @@ function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
 }
 
 type RunToolResult = {
+  isCodeModeShell?: true;
+  projectCodeModeResult?: ProjectCodeModeResult;
   modelOverride?: string;
   parts: Part[];
   stopAfterPermissionCancel: boolean;
@@ -1550,6 +1591,21 @@ function truncateTurnText(text: string): {
   return { text: text.slice(0, end), truncated: true };
 }
 
+function storedTextAttachmentReferences(content: ContentBlock[]): Part[] {
+  return content.flatMap((block) => {
+    const absolutePath = block._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY];
+    if (
+      block.type !== 'resource' ||
+      !('text' in block.resource) ||
+      typeof absolutePath !== 'string' ||
+      !path.isAbsolute(absolutePath)
+    ) {
+      return [];
+    }
+    return [createTextAttachmentReference(block.resource.uri, absolutePath)];
+  });
+}
+
 function stripReferencedAttachmentDataParts(
   parts: Part[],
   content: ContentBlock[],
@@ -1859,6 +1915,7 @@ interface CronFire {
   /** A gated fire's task prompt; `prompt` is then the gate's delivered text. */
   taskPrompt?: string;
   delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
   todoWorkChainId?: string;
 }
 
@@ -1868,7 +1925,7 @@ interface CronQueueItem {
   taskId?: string;
   taskSessionId?: string | null;
   firedAt?: number;
-  delivery?: CronTaskDelivery;
+  deliveryTargets?: Array<CronTaskDelivery['target']>;
   todoWorkChainId?: string;
 }
 
@@ -2393,6 +2450,11 @@ export class Session implements SessionContext {
   private pendingPromptAdmissionSignal: AbortSignal | undefined;
   private readonly userPromptCancellations = new WeakMap<AbortSignal, number>();
   private activeGoalProposalTurn?: AgentResponseCapture['goalProposalTurn'];
+  private sessionReferenceScope?: {
+    signal: AbortSignal;
+    tool: ReadSessionTool;
+    ids: Set<string>;
+  };
   /**
    * Tracks the completion of the current prompt so that the next prompt
    * can await it.  This prevents a new prompt from reading chat history
@@ -2711,6 +2773,9 @@ export class Session implements SessionContext {
   /** The end of the session's Mods, which `dispose` starts. */
   modsClosed?: Promise<void>;
   private sessionReasoningSelection?: ReasoningSelection;
+  private pendingWorkspaceModelPreferences?: NonNullable<
+    LoadedSettings['merged']['model']
+  >;
   private readonly restoredHistoryGaps?: HistoryGap[];
   private historySnapshotBoundary?: { hash: string; prefixLength: number };
   /**
@@ -2751,6 +2816,9 @@ export class Session implements SessionContext {
     ) => void,
     /** The Mod row sites the client draws. */
     private readonly modRowSites: readonly ModRenderSite[] = [],
+    private readonly setCommandReasoningEffort?: (
+      effort: ReasoningEffort,
+    ) => Promise<void>,
   ) {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
@@ -3545,10 +3613,8 @@ export class Session implements SessionContext {
         : buildPermissionRequestContent(confirmationDetails);
     // Resolves against the parent session's registry; per-agent MCP tools
     // fall back to the bare tool name (the mcp details still carry serverName).
-    const { title, locations, kind } = this.toolCallEmitter.resolveToolMetadata(
-      approval.name,
-      rawArgs,
-    );
+    const { title, titleIsMachine, locations, kind } =
+      this.toolCallEmitter.resolveToolMetadata(approval.name, rawArgs);
     const params: RequestPermissionRequest = {
       sessionId: this.sessionId,
       options: permissionOptions,
@@ -3565,6 +3631,7 @@ export class Session implements SessionContext {
         rawInput: rawArgs,
         _meta: {
           toolName: approval.name,
+          ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
           workflowApproval: true,
           ...(isBackgrounded ? { backgroundWorkflowApproval: true } : {}),
           ...(isBackgrounded && channelWorkflowOrigin
@@ -6558,6 +6625,7 @@ export class Session implements SessionContext {
     let promptFailureMessage: string | undefined;
     if (turnRecording) turnRecording.startedAt = Date.now();
     try {
+      this.applyPendingWorkspaceModelPreferences();
       const reasoningMeta = (params as { _meta?: Record<string, unknown> })
         ._meta;
       if (
@@ -6667,7 +6735,11 @@ export class Session implements SessionContext {
       if (completedResult.stopReason === 'end_turn') {
         this.config.getLlmClient().captureCacheSafeParams();
       }
-      this.#maybeEmitFollowupSuggestion(completedResult, channelPromptTurn);
+      this.#maybeEmitFollowupSuggestion(
+        completedResult,
+        channelPromptTurn,
+        invocationContext?.promptId,
+      );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
         this.#scheduleChannelDelivery({
           sessionId: this.sessionId,
@@ -6963,6 +7035,7 @@ export class Session implements SessionContext {
   #maybeEmitFollowupSuggestion(
     result: PromptResponse,
     channelTurn: boolean,
+    daemonPromptId?: string,
   ): void {
     if (result.stopReason !== 'end_turn') return;
     // The turn answered a relayed message, not the person's prompt: a
@@ -6974,10 +7047,6 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    // Enabled by default — only an explicit `false` opts out. The schema
-    // `default: true` isn't applied at runtime by `mergeSettings`, so an unset
-    // value must be treated as enabled here.
-    if (this.settings.merged.ui?.enableFollowupSuggestions === false) return;
     if (this.config.getApprovalMode() === ApprovalMode.PLAN) return;
 
     const chat = this.config.getLlmClient()?.getChat();
@@ -6990,6 +7059,30 @@ export class Session implements SessionContext {
 
     void (async () => {
       try {
+        // Yield once so live settings I/O stays off the synchronous `prompt()`
+        // completion path. Re-read the live settings snapshot so Web Shell UI
+        // changes (toggling enableFollowupSuggestions or deleting
+        // followupSuggestionCount back to default) take effect on the next
+        // turn without restarting the session.
+        await Promise.resolve();
+        if (ac.signal.aborted) return;
+        let liveUiSettings = this.settings.merged.ui;
+        try {
+          const projectRoot = this.config.storage?.getProjectRoot?.();
+          if (projectRoot) {
+            liveUiSettings = readSettingsSnapshot(projectRoot, {
+              environment: process.env,
+              workspaceTrusted: this.config.isTrustedFolder(),
+            }).merged.ui;
+          }
+        } catch {
+          // Best-effort live reload; keep startup snapshot on disk errors.
+        }
+        // Enabled by default — only an explicit `false` opts out. The schema
+        // `default: true` isn't applied at runtime by `mergeSettings`, so an
+        // unset value must be treated as enabled here.
+        if (liveUiSettings?.enableFollowupSuggestions === false) return;
+
         const conversationHistory = chat.getHistoryTail(40, true);
         const lastEntry = conversationHistory[conversationHistory.length - 1];
         if (!lastEntry || lastEntry.role !== 'model') {
@@ -6999,34 +7092,52 @@ export class Session implements SessionContext {
           return;
         }
 
-        const r = await generatePromptSuggestion(
-          this.config,
-          conversationHistory,
-          ac.signal,
-          {
-            // On by default: the schema declares `default: true`, but
-            // `mergeSettings` doesn't apply schema defaults, so an unset value
-            // is `undefined` and a `=== true` gate left the cache-aware fork
-            // as dead code unless the flag was explicitly set (#9230). Mirrors
-            // AppContainer — only an explicit `false` opts out.
-            enableCacheSharing:
-              this.settings.merged.ui?.enableCacheSharing !== false,
-          },
+        // Only an explicit false opts out. Merged settings omit schema defaults.
+        const enableCacheSharing = liveUiSettings?.enableCacheSharing !== false;
+        // Clamp before deciding which face to generate: the schema permits
+        // fractional / out-of-range values, and the generator clamps too, so
+        // an unclamped `> 1` check here would request chips the generator then
+        // reduces to a single hint — one wasted generation and no chips.
+        const suggestionCount = clampSuggestionCount(
+          liveUiSettings?.followupSuggestionCount,
         );
+        // Both faces are alternatives for the same answer, so a turn produces
+        // exactly one of them: chips replace ghost text when the client opted
+        // in (`ui.followupSuggestionCount > 1`), which keeps the two from
+        // disagreeing and keeps the model cost at one call.
+        const r =
+          suggestionCount > 1
+            ? await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                { count: suggestionCount, enableCacheSharing },
+              )
+            : await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                { enableCacheSharing },
+              );
         if (ac.signal.aborted) return;
-        if (r.suggestion) {
+        const followupSuggestions =
+          suggestionCount > 1 ? (r.suggestions ?? []) : [];
+        if (r.suggestion || followupSuggestions.length > 0) {
           await this.client.extNotification(
             'qwen/notify/session/prompt-suggestion',
             {
               v: 1,
               sessionId: this.sessionId,
-              suggestion: r.suggestion,
+              suggestion: r.suggestion ?? '',
+              suggestions: followupSuggestions,
               promptId,
+              ...(daemonPromptId ? { daemonPromptId } : {}),
             },
           );
         } else if (r.filterReason) {
           // Mirror the CLI's suppression analytics path so server-side
-          // generations are observable in the same telemetry stream.
+          // generations are observable in the same telemetry stream — for
+          // both faces, since only one of them ran.
           logPromptSuggestion(
             this.config,
             new PromptSuggestionEvent({
@@ -7102,6 +7213,7 @@ export class Session implements SessionContext {
                 channelTurn,
               );
             } finally {
+              await this.#clearSessionReferenceTool(pendingSend.signal);
               await this.#keepUnsentEarlyMidTurnInput(pendingSend.signal);
             }
           }),
@@ -7512,14 +7624,19 @@ export class Session implements SessionContext {
               const resourceLinks = params.prompt
                 .filter((block) => block.type === 'resource_link')
                 .map((block) => structuredClone(block));
+              const storedReferences =
+                storedTextAttachmentReferences(modelPromptBlocks);
               recordUserTurn(this.config, {
                 kind: 'user',
-                message: promptText,
+                message: storedReferences.length
+                  ? [...storedReferences, { text: promptText }]
+                  : promptText,
                 goalPermit: goalTurn?.permit,
                 payload:
                   promptDisplayText !== undefined ||
                   inputAnnotations ||
                   attachmentReferences ||
+                  storedReferences.length > 0 ||
                   resourceLinks.length > 0
                     ? {
                         displayText: promptDisplayText ?? promptText,
@@ -7580,6 +7697,9 @@ export class Session implements SessionContext {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
                   },
+                  ...(!channelTurn && this.setCommandReasoningEffort
+                    ? { setReasoningEffort: this.setCommandReasoningEffort }
+                    : {}),
                   ...(!isRetry &&
                   !channelTurn &&
                   modelPrompt === undefined &&
@@ -7631,12 +7751,18 @@ export class Session implements SessionContext {
                 goalTurn?.origin !== 'runtime' &&
                 !isRetry
               ) {
+                const storedReferences =
+                  storedTextAttachmentReferences(modelPromptBlocks);
                 recordUserTurn(this.config, {
                   kind: 'user',
-                  message: promptText,
+                  message: storedReferences.length
+                    ? [...storedReferences, { text: promptText }]
+                    : promptText,
                   goalPermit: goalTurn?.permit,
                   payload:
-                    promptDisplayText !== undefined || inputAnnotations
+                    promptDisplayText !== undefined ||
+                    inputAnnotations ||
+                    storedReferences.length > 0
                       ? {
                           displayText: promptDisplayText ?? promptText,
                           hookContext: '',
@@ -7865,6 +7991,33 @@ export class Session implements SessionContext {
                   ];
                 }
               }
+            }
+
+            if (
+              (isNewUserPrompt ||
+                (isRetry &&
+                  promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false)) &&
+              !channelTurn &&
+              !delegatedPromptSource &&
+              !isSlashInput &&
+              modelPrompt === undefined &&
+              promptText.includes(`@${SESSION_MENTION_PREFIX}`)
+            ) {
+              const reference = await raceWithAbort(pendingSend.signal, () =>
+                this.#prepareSessionReferencePart(
+                  promptText,
+                  pendingSend.signal,
+                ),
+              ).catch((error: unknown) => {
+                if (
+                  error === NEW_PROMPT_ABORT_REASON &&
+                  error === pendingSend.signal.reason
+                ) {
+                  throw new DOMException(error, 'AbortError');
+                }
+                throw error;
+              });
+              if (reference) parts = [reference, ...parts];
             }
 
             // On the shared round `LlmClient` starts the recall itself.
@@ -9166,6 +9319,10 @@ export class Session implements SessionContext {
               deferRecording: false,
               useEventBus:
                 this.config.isEventBusAgentLoopEnabled?.('acp') === true,
+              // The next prompt waits for this one, so a cancelled batch's
+              // tools must stop first; a Managed session waits for its Runtime.
+              waitForCancelledToolBatch:
+                this.config.getSessionExecutionEngine?.() !== 'managed',
               onModelEvent: host.onModelEvent!,
             },
           );
@@ -10050,8 +10207,9 @@ export class Session implements SessionContext {
           await this.messageEmitter.emitAgentMessage(stopOutput.systemMessage);
         }
 
-        if (stopOutput?.isBlockingDecision()) {
-          externalReason = stopOutput.getEffectiveReason();
+        const stopContinuation = stopOutput?.getContinuationReason();
+        if (stopContinuation !== undefined) {
+          externalReason = stopContinuation;
           stopHookIterationCount++;
           stopHookReasons = [...stopHookReasons, externalReason];
           stopHookCount = response.stopHookCount ?? 1;
@@ -12718,6 +12876,12 @@ export class Session implements SessionContext {
     }
     const parts: Part[] = [];
     for (const [index, message] of messages.entries()) {
+      const userText =
+        message.kind === 'text'
+          ? message.message
+          : message.content
+              .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+              .join(' ');
       const displayText =
         message.kind === 'text' ? message.message : message.displayText;
       let rawParts: Part[];
@@ -12788,13 +12952,7 @@ export class Session implements SessionContext {
         try {
           decision = await runUserPromptSubmit(
             this.config,
-            message.kind === 'text'
-              ? message.message
-              : message.content
-                  .flatMap((block) =>
-                    block.type === 'text' ? [block.text] : [],
-                  )
-                  .join(' '),
+            userText,
             undefined,
             abortSignal,
           );
@@ -12825,6 +12983,18 @@ export class Session implements SessionContext {
             createUserPromptSubmitContextPart(decision.additionalContext),
           );
         }
+        if (
+          !this.servesChannel &&
+          userText.includes(`@${SESSION_MENTION_PREFIX}`)
+        ) {
+          const reference = await withTimeoutSignal(
+            abortSignal,
+            MID_TURN_QUEUE_RESOLVE_TIMEOUT_MS,
+            (signal) =>
+              this.#prepareSessionReferencePart(userText, abortSignal, signal),
+          ).catch(() => undefined);
+          if (reference) built.push(reference);
+        }
       }
       const recorder = this.config.getChatRecordingService();
       if (message.kind === 'structured' && message.attachmentReferences) {
@@ -12835,7 +13005,10 @@ export class Session implements SessionContext {
           ).length;
         if (everyAttachmentBlockHasAReference) {
           recorder?.recordMidTurnUserMessage(
-            stripReferencedAttachmentDataParts(built, message.content),
+            [
+              ...storedTextAttachmentReferences(message.content),
+              ...stripReferencedAttachmentDataParts(built, message.content),
+            ],
             displayText,
             undefined,
             message.attachmentReferences,
@@ -12849,6 +13022,102 @@ export class Session implements SessionContext {
       parts.push(...built);
     }
     return parts;
+  }
+
+  async #prepareSessionReferencePart(
+    text: string,
+    turnSignal: AbortSignal,
+    signal = turnSignal,
+  ): Promise<Part | undefined> {
+    const promptId = promptIdContext.getStore();
+    const ownsTurn = () =>
+      this.pendingPrompt?.signal === turnSignal && !turnSignal.aborted;
+    if (
+      promptId === undefined ||
+      !ownsTurn() ||
+      this.requiresManagedConversationBinding
+    )
+      return;
+
+    const references = await resolveSessionReferences(
+      text,
+      this.config,
+      signal,
+    );
+    if (references.length === 0 || !ownsTurn() || signal.aborted) return;
+
+    let scope = this.sessionReferenceScope;
+    if (!scope) {
+      const registry = this.config.getToolRegistry();
+      const permissions = this.config.getPermissionManager?.();
+      const status = await permissions?.getToolRegistrationStatus(
+        READ_SESSION_TOOL_NAME,
+      );
+      if (
+        status === 'disabled' ||
+        !ownsTurn() ||
+        signal.aborted ||
+        registry.getAllToolNames().includes(READ_SESSION_TOOL_NAME)
+      )
+        return;
+
+      const ids = new Set<string>();
+      const tool = new ReadSessionTool(
+        this.config,
+        // Background tool calls can run in the same Session during this turn.
+        (id) =>
+          ownsTurn() && promptIdContext.getStore() === promptId && ids.has(id),
+        status === 'deferred',
+      );
+      registry.registerTool(tool);
+      if (registry.getTool(tool.name) !== tool) return;
+      scope = { signal: turnSignal, tool, ids };
+      this.sessionReferenceScope = scope;
+      try {
+        await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
+      } catch (error) {
+        await this.#clearSessionReferenceTool(turnSignal);
+        debugLogger.warn(
+          'Failed to announce the session reference tool',
+          error,
+        );
+        return;
+      }
+    }
+
+    if (scope.signal !== turnSignal || !ownsTurn() || signal.aborted) return;
+    for (const { session_id } of references) scope.ids.add(session_id);
+    const tool =
+      this.config.getToolMode?.() === ToolMode.CodeModeOnly
+        ? 'tools.read_session via exec'
+        : READ_SESSION_TOOL_NAME;
+    return {
+      text: [
+        '<qwen:session-references>',
+        `These references are session identifiers. Use ${tool} with the session_id when you need the history.`,
+        escapeJsonTagCharacters(JSON.stringify(references)),
+        '</qwen:session-references>',
+      ].join('\n'),
+    };
+  }
+
+  async #clearSessionReferenceTool(signal: AbortSignal): Promise<void> {
+    const scope = this.sessionReferenceScope;
+    if (scope?.signal !== signal) return;
+    this.sessionReferenceScope = undefined;
+    scope.ids.clear();
+    const registry = this.config.getToolRegistry();
+    if (registry.getTool(scope.tool.name) === scope.tool) {
+      registry.unregisterTool(scope.tool.name);
+    }
+    try {
+      await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
+    } catch (error) {
+      debugLogger.warn(
+        'Failed to refresh tool declarations after a session reference',
+        error,
+      );
+    }
   }
 
   /**
@@ -12890,6 +13159,9 @@ export class Session implements SessionContext {
     scheduler.start((job: CronFire) => {
       if (this.cronDisabledByTokenLimit) return;
       if (job.missed && detectAutonomousSentinel(job.prompt)) return;
+      const deliveryTargets = getCronTaskDeliveries(job).map(
+        ({ target }) => target,
+      );
       // A missed one-shot arrives as a synthetic carrier whose prompt is the
       // confirm-first notification ("ask the user before running it"). It
       // inherits sessionMode from the task it stands for, so without this
@@ -12900,7 +13172,7 @@ export class Session implements SessionContext {
         !job.missed &&
         job.sessionMode === 'per_run' &&
         job.cronExpr !== '@wakeup' &&
-        !job.delivery &&
+        deliveryTargets.length === 0 &&
         !detectAutonomousSentinel(job.prompt)
       ) {
         void this.#dispatchCronToFreshSession(job);
@@ -12912,7 +13184,7 @@ export class Session implements SessionContext {
         ...(job.id ? { taskId: job.id } : {}),
         taskSessionId: job.boundSessionId ?? null,
         ...(job.lastFiredAt !== undefined ? { firedAt: job.lastFiredAt } : {}),
-        ...(job.delivery ? { delivery: job.delivery } : {}),
+        ...(deliveryTargets.length > 0 ? { deliveryTargets } : {}),
         ...(job.todoWorkChainId
           ? { todoWorkChainId: job.todoWorkChainId }
           : {}),
@@ -13309,7 +13581,9 @@ export class Session implements SessionContext {
         let cronHadError = false;
         let cronCompleted = false;
         const responseCapture: AgentResponseCapture = {
-          ...(item.delivery ? { channelDelivery: { finalText: '' } } : {}),
+          ...(item.deliveryTargets
+            ? { channelDelivery: { finalText: '' } }
+            : {}),
           agentOutput: new AgentOutputMessageCapture(this.config),
         };
         await withInteractionSpan(
@@ -13806,7 +14080,7 @@ export class Session implements SessionContext {
         );
         if (
           cronCompleted &&
-          item.delivery &&
+          item.deliveryTargets &&
           item.taskId &&
           item.firedAt !== undefined
         ) {
@@ -13814,7 +14088,9 @@ export class Session implements SessionContext {
             sessionId: this.sessionId,
             deliveryId: `${item.taskId}:${item.firedAt}`,
             source: 'scheduled',
-            target: item.delivery.target,
+            ...(item.deliveryTargets.length === 1
+              ? { target: item.deliveryTargets[0] }
+              : { targets: item.deliveryTargets }),
             text: normalizeChannelDeliveryText(
               responseCapture.channelDelivery?.finalText ?? '',
             ),
@@ -13893,6 +14169,9 @@ export class Session implements SessionContext {
       }
 
       const entry = monitorRegistry.get(meta.monitorId);
+      const monitorLabel = entry
+        ? truncateNotificationLabel(entry.description)
+        : undefined;
       this.#enqueueBackgroundNotification({
         displayText,
         modelText,
@@ -13906,10 +14185,11 @@ export class Session implements SessionContext {
             meta.ownerAgentId,
           ),
         toolUseId: meta.toolUseId,
+        label: monitorLabel,
         todoWorkChainId: meta.todoWorkChainId,
         structured: entry
           ? {
-              description: truncateNotificationLabel(entry.description),
+              description: monitorLabel,
               eventCount: meta.eventCount,
               droppedLines: entry.droppedLines || undefined,
             }
@@ -13924,6 +14204,9 @@ export class Session implements SessionContext {
     shellRegistry.setStatusChangeCallback(this.#shellStatusChangeCallback);
     shellRegistry.setNotificationCallback((displayText, modelText, meta) => {
       const entry = shellRegistry.get(meta.shellId);
+      const shellLabel = entry
+        ? truncateNotificationLabel(entry.description)
+        : undefined;
       this.#enqueueBackgroundNotification({
         displayText,
         modelText,
@@ -13933,10 +14216,10 @@ export class Session implements SessionContext {
         kind: 'shell',
         continuesTodoStopGuardWorkChain:
           !this.todoStopGuardBackgroundBaseline.shells.has(meta.shellId),
+        toolUseId: meta.toolUseId ?? entry?.toolUseId,
+        label: shellLabel,
         todoWorkChainId: meta.todoWorkChainId,
-        structured: entry
-          ? { commandLabel: truncateNotificationLabel(entry.description) }
-          : undefined,
+        structured: shellLabel ? { commandLabel: shellLabel } : undefined,
       });
     });
 
@@ -14696,13 +14979,14 @@ export class Session implements SessionContext {
           // leave the store, as #executePrompt does for every non-Goal turn,
           // or the notification's tool results would be stamped as evidence
           // for a turn that never made those calls.
+          const turnLabel = this.#backgroundNotificationLabel(item);
           const turn: BackgroundNotificationTurn = (item.turn ??= {
             turnId: `${this.sessionId}########notification${randomUUID()}`,
             taskId: item.taskId,
             kind: item.kind,
             ...(item.toolUseId ? { toolUseId: item.toolUseId } : {}),
             ...(item.sourceTurnId ? { sourceTurnId: item.sourceTurnId } : {}),
-            ...(item.label ? { label: item.label } : {}),
+            ...(turnLabel ? { label: turnLabel } : {}),
             startedAt: Date.now(),
           });
           const channelTask = item.todoWorkChainId
@@ -15329,6 +15613,12 @@ export class Session implements SessionContext {
     });
   }
 
+  #backgroundNotificationLabel(
+    item: Pick<QueuedBackgroundNotification, 'label'>,
+  ): string | undefined {
+    return item.label ? truncateNotificationLabel(item.label) : undefined;
+  }
+
   async #emitBackgroundNotificationResponse(
     item: QueuedBackgroundNotification,
     text: string,
@@ -15365,12 +15655,7 @@ export class Session implements SessionContext {
         channelTaskOutput = true;
       }
     }
-    const rawLabel =
-      item.label ??
-      (item.kind === 'agent'
-        ? undefined
-        : (item.structured?.description ?? item.structured?.commandLabel));
-    const label = rawLabel ? truncateNotificationLabel(rawLabel) : undefined;
+    const label = this.#backgroundNotificationLabel(item);
     if (text && !partial && !signal.aborted)
       this.mods?.rememberCompletedReply(text);
     const update: SessionUpdate = {
@@ -15758,6 +16043,10 @@ export class Session implements SessionContext {
     }
     const parsed = resolvedRoute ?? parseAcpModelOption(rawModelId);
     const previousAuthType = this.config.getAuthType?.();
+    const previousModelId =
+      this.config.getActiveRuntimeModelSnapshot?.()?.id ??
+      this.config.getModel();
+    const previousBaseUrl = this.config.getCurrentModelRegistryBaseUrl?.();
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
     if (!selectedAuthType) {
@@ -15778,12 +16067,7 @@ export class Session implements SessionContext {
       );
     }
 
-    if (
-      (this.requiresManagedConversationBinding ||
-        options.persistDefault === false) &&
-      selectedAuthType === AuthType.QWEN_SUBSCRIPTION &&
-      !resolvedRoute
-    ) {
+    if (selectedAuthType === AuthType.QWEN_SUBSCRIPTION && !resolvedRoute) {
       await this.config.refreshSubscriptionModels();
     }
 
@@ -15801,6 +16085,12 @@ export class Session implements SessionContext {
               : {}),
           }
         : undefined;
+    prepareSubscriptionModelPersistence(
+      this.settings,
+      this.config,
+      `${selectedAuthType}:${parsed.modelId}`,
+      getPersistScopeForModelSelection(this.settings),
+    );
     try {
       await this.config.switchModel(
         selectedAuthType,
@@ -15828,6 +16118,32 @@ export class Session implements SessionContext {
     const persistDefault =
       !this.requiresManagedConversationBinding &&
       (options.persistDefault ?? true);
+    try {
+      persistSubscriptionModel(
+        this.settings,
+        this.config,
+        `${effectiveAuthType}:${effectiveModelId}`,
+        getPersistScopeForModelSelection(this.settings),
+      );
+    } catch (error) {
+      if (previousAuthType && previousModelId) {
+        try {
+          await this.config.switchModel(
+            previousAuthType,
+            previousModelId,
+            typeof previousBaseUrl === 'string'
+              ? { baseUrl: previousBaseUrl }
+              : undefined,
+          );
+        } catch (rollbackError) {
+          debugLogger.warn(
+            'Model configuration save failed and model rollback failed',
+            rollbackError,
+          );
+        }
+      }
+      throw error;
+    }
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });
@@ -15941,6 +16257,26 @@ export class Session implements SessionContext {
     return getDefaultReasoningConfig(this.config, this.settings);
   }
 
+  reloadWorkspaceModelPreferences(
+    model: LoadedSettings['merged']['model'],
+  ): boolean {
+    this.pendingWorkspaceModelPreferences = model ?? {};
+    if (!this.isIdle()) return false;
+    this.applyPendingWorkspaceModelPreferences();
+    return true;
+  }
+
+  private applyPendingWorkspaceModelPreferences(): void {
+    const model = this.pendingWorkspaceModelPreferences;
+    if (!model) return;
+    this.pendingWorkspaceModelPreferences = undefined;
+    this.config.setWorkspaceModelPreferences?.(
+      copyModelPreferences(model.preferences),
+      model.reasoningEffort,
+      this.sessionReasoningSelection !== undefined,
+    );
+  }
+
   reloadReasoningSelection(): void {
     this.settings.reloadScopeFromDisk(SettingScope.User);
     this.settings.reloadScopeFromDisk(SettingScope.Workspace);
@@ -15957,6 +16293,54 @@ export class Session implements SessionContext {
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
     return this.sessionReasoningSelection;
+  }
+
+  seedReasoningDefault(effort: ReasoningEffort): boolean {
+    if (
+      this.requiresManagedConversationBinding ||
+      this.config.getSessionSourceType?.() === AGENT_HOST_SESSION_SOURCE_TYPE ||
+      this.config.getExecutionEnvironment?.()
+    ) {
+      return false;
+    }
+
+    try {
+      const userSettingsPath = this.settings.user.path;
+      mkdirSync(path.dirname(userSettingsPath), { recursive: true });
+      // Workspace daemons may share the same user default across processes.
+      const unlock = lockfile.lockSync(userSettingsPath, { realpath: false });
+      try {
+        if (
+          !this.settings.reloadScopesFromDiskAtomically([
+            SettingScope.User,
+            SettingScope.Workspace,
+          ])
+        ) {
+          return false;
+        }
+        const model = this.settings.merged.model;
+        const modelKey = this.config.getModelPreferenceKey({
+          includeInactive: true,
+        });
+        if (
+          model?.reasoningEffort !== undefined ||
+          (model?.generationConfig && 'reasoning' in model.generationConfig) ||
+          (modelKey && model?.preferences?.[modelKey]?.reasoning !== undefined)
+        ) {
+          return false;
+        }
+        this.writeReasoningSelection(
+          getPersistScopeForModelSelection(this.settings),
+          effort,
+        );
+        return true;
+      } finally {
+        unlock();
+      }
+    } catch (error) {
+      debugLogger.debug('Could not initialize the reasoning default:', error);
+      return false;
+    }
   }
 
   persistReasoningSelection(selection: ReasoningSelection): void {
@@ -16016,7 +16400,11 @@ export class Session implements SessionContext {
     modelId: string,
     options: { persist: boolean },
   ): void {
-    const rawSelection = this.settings.merged.model?.reasoningEffort;
+    const hasWorkspacePreference =
+      this.config.hasWorkspaceModelReasoningPreference?.();
+    const rawSelection = hasWorkspacePreference
+      ? undefined
+      : this.settings.merged.model?.reasoningEffort;
     let hasSessionSelection = this.sessionReasoningSelection !== undefined;
     if (!hasSessionSelection && rawSelection === undefined) return;
 
@@ -16048,6 +16436,7 @@ export class Session implements SessionContext {
       hasSessionSelection && selection === REASONING_EFFORT_DEFAULT;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
       this.sessionReasoningSelection = undefined;
+      if (hasWorkspacePreference) return;
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
       supported = supportsPreference(selection);
@@ -17422,6 +17811,7 @@ export class Session implements SessionContext {
     codeModeContext?: {
       parentCallId: string;
       source: 'code_mode';
+      parentTiming: CodeModeToolTiming;
     },
     finalizeCodeModeToolResult?: (
       callId: string,
@@ -17483,7 +17873,12 @@ export class Session implements SessionContext {
     let producerObserved = false;
     let terminalStatus: 'success' | 'error' | 'cancelled' | undefined;
     // Released when the call ends, however it ends, as the core scheduler does.
-    let builtInvocation: { release?: () => Promise<void> } | undefined;
+    let builtInvocation:
+      | Pick<
+          ToolInvocation<Record<string, unknown>, ToolResult>,
+          'release' | 'getAttributedDurationMs'
+        >
+      | undefined;
     let toolType: 'native' | 'mcp' = 'native';
     let mcpServerName: string | undefined = undefined;
     const guardContext: { policyToolName?: string } = {};
@@ -17545,6 +17940,45 @@ export class Session implements SessionContext {
     }
 
     const startTime = Date.now();
+    const apiRanges: ToolTimeRange[] = [];
+    let permissionNotificationTiming: PermissionNotificationTiming | undefined;
+    let codeModeTiming:
+      | { execution: ToolTimeRange; children: CodeModeToolTiming }
+      | undefined;
+    const durationFields = (durationMs: number, name: string) => {
+      const call: ToolTimeRange = [startTime, startTime + durationMs];
+      codeModeContext?.parentTiming.recordChild(
+        durationMs > 0 ? call : undefined,
+        apiRanges,
+        permissionNotificationTiming,
+      );
+      const attributed = builtInvocation?.getAttributedDurationMs?.();
+      const apiOverlap = getToolApiDurationOverlap(name, call, apiRanges);
+      permissionNotificationTiming?.finishTool(
+        name,
+        call,
+        apiRanges,
+        apiOverlap,
+      );
+      return {
+        duration_ms: durationMs,
+        started_at_ms: startTime,
+        ...(apiOverlap === undefined
+          ? {}
+          : { duration_overlap_ms: apiOverlap }),
+        ...(codeModeTiming
+          ? codeModeTiming.children.finish(
+              name,
+              call,
+              codeModeTiming.execution,
+              apiRanges,
+              permissionNotificationTiming,
+            )
+          : attributed === undefined
+            ? {}
+            : { duration_attributed_ms: attributed }),
+      };
+    };
     let spanError: string | undefined;
     let activeToolAbortSignal = abortSignal;
     let nestedPermissionCancelled = false;
@@ -17598,8 +18032,7 @@ export class Session implements SessionContext {
           prompt_id: promptId,
           function_name: toolName,
           function_args: args,
-          duration_ms: durationMs,
-          started_at_ms: startTime,
+          ...durationFields(durationMs, toolName),
           status,
           execution_status: executionStatus,
           success: false,
@@ -17890,8 +18323,19 @@ export class Session implements SessionContext {
       tool.description,
       promptId,
     );
+    const runInToolContext = <T>(
+      run: () => Promise<T>,
+      notification?: PermissionNotificationTiming,
+    ): Promise<T> =>
+      runWithToolApiTiming(
+        this.config.getSessionId(),
+        apiRanges,
+        { prompt_id: promptId, call_id: callId },
+        () => runInToolSpanContext(toolSpan, run),
+        notification,
+      );
     try {
-      return await runInToolSpanContext(toolSpan, async () => {
+      return await runInToolContext(async () => {
         const entryCancellation = cancelBeforeExecutionIfAborted(toolName);
         if (entryCancellation) return entryCancellation;
 
@@ -19190,12 +19634,18 @@ export class Session implements SessionContext {
               );
 
               if (hooksEnabled && messageBus) {
-                this.fireNotificationHookWithTerminalSequence(
-                  messageBus,
-                  `Qwen Code needs your permission to use ${toolName}`,
-                  NotificationType.PermissionPrompt,
-                  'Permission needed',
-                  hookOwner,
+                const notification = (permissionNotificationTiming ??=
+                  new PermissionNotificationTiming());
+                void runInToolContext(
+                  () =>
+                    this.fireNotificationHookWithTerminalSequence(
+                      messageBus,
+                      `Qwen Code needs your permission to use ${toolName}`,
+                      NotificationType.PermissionPrompt,
+                      'Permission needed',
+                      hookOwner,
+                    ),
+                  notification,
                 );
               }
 
@@ -19243,6 +19693,9 @@ export class Session implements SessionContext {
                   // frame already ships _meta.toolName; mirror it here.
                   _meta: {
                     toolName,
+                    ...(this.toolCallEmitter.isMachineTitleTool(toolName, args)
+                      ? { titleIsMachine: true }
+                      : {}),
                     ...interactionMetaFields(confirmationDetails),
                     ...(qwenTodoApproval ? { qwenTodoApproval } : {}),
                   },
@@ -19823,7 +20276,20 @@ export class Session implements SessionContext {
                           cancelExecution,
                           { once: true },
                         );
-                        void execute().then(resolve, reject);
+                        const execution =
+                          tool.codeModeResultKind ||
+                          'codeModeOutputSchema' in tool
+                            ? runWithToolCallSource(
+                                {
+                                  kind: 'code_mode',
+                                  signal: activeToolAbortSignal,
+                                },
+                                execute,
+                              )
+                            : tool.codeModeResultSignature
+                              ? runWithCodeModeFields(execute)
+                              : execute();
+                        void execution.then(resolve, reject);
                       },
                     );
                   } finally {
@@ -19838,6 +20304,7 @@ export class Session implements SessionContext {
                   toolResult = await execute();
                 }
               } else {
+                const childTimings = new CodeModeToolTiming();
                 let admissionTail = Promise.resolve();
                 const executing = new Set<Promise<void>>();
                 const nestedAbortController = new AbortController();
@@ -19886,7 +20353,11 @@ export class Session implements SessionContext {
                         queueToolResultRecord,
                         nestedCallId,
                         onFullTurnModel,
-                        { parentCallId: callId, source: 'code_mode' },
+                        {
+                          parentCallId: callId,
+                          source: 'code_mode',
+                          parentTiming: childTimings,
+                        },
                       ),
                     );
                     if (nested.stopAfterPermissionCancel) {
@@ -19917,7 +20388,9 @@ export class Session implements SessionContext {
                         : {}),
                       ...(nested.terminateTurn ? { terminateTurn: true } : {}),
                     });
-                    if (nestedError !== undefined) {
+                    const project = nested.projectCodeModeResult;
+                    const shell = nested.isCodeModeShell === true;
+                    if (nestedError !== undefined && !(shell && project)) {
                       throw new Error(
                         typeof nestedError === 'string'
                           ? nestedError
@@ -19925,24 +20398,48 @@ export class Session implements SessionContext {
                       );
                     }
                     const nestedOutput =
-                      response?.['output'] ?? response?.['content'] ?? '';
+                      nestedError ??
+                      response?.['output'] ??
+                      response?.['content'] ??
+                      '';
+                    const output =
+                      typeof nestedOutput === 'string'
+                        ? nestedOutput
+                        : JSON.stringify(nestedOutput);
+                    const settledText =
+                      shell && project
+                        ? [
+                            output,
+                            ...nestedParts.flatMap((part) =>
+                              part.text ? [part.text] : [],
+                            ),
+                          ]
+                            .filter(Boolean)
+                            .join('\n')
+                        : output;
                     const content = extractCodeModeImageContent(nestedParts);
                     return {
                       callId: nestedCallId,
                       name: nestedName,
                       status: 'success' as const,
-                      output:
-                        typeof nestedOutput === 'string'
-                          ? nestedOutput
-                          : JSON.stringify(nestedOutput),
+                      ...codeModeResultText(
+                        shell,
+                        settledText,
+                        nestedParts,
+                        project,
+                      ),
                       ...(content ? { content } : {}),
+                      ...(isToolOutputTruncated(nestedParts) && {
+                        truncated: true,
+                      }),
                     };
                   };
                   let result: Promise<CodeModeToolResult>;
                   const admitted = admissionTail.then(async () => {
-                    const kind = this.config
+                    const nestedTool = this.config
                       .getToolRegistry()
-                      .getTool(nestedName)?.kind;
+                      .getTool(nestedName);
+                    const kind = nestedTool?.kind;
                     const safe =
                       isToolCallConcurrencySafe(
                         nestedName,
@@ -19974,6 +20471,7 @@ export class Session implements SessionContext {
                   admissionTail = admitted.catch(() => undefined);
                   return admitted.then(() => result);
                 };
+                const executionStart = Date.now();
                 try {
                   toolResult = await runWithToolCallRuntime(
                     {
@@ -19986,6 +20484,10 @@ export class Session implements SessionContext {
                   nestedAbortController.abort();
                   await admissionTail;
                   await Promise.all(executing);
+                  codeModeTiming = {
+                    execution: [executionStart, Date.now()],
+                    children: childTimings,
+                  };
                 }
               }
               executeReturned = true;
@@ -20465,8 +20967,7 @@ export class Session implements SessionContext {
                 : {}),
               function_name: toolName,
               function_args: args,
-              duration_ms: durationMs,
-              started_at_ms: startTime,
+              ...durationFields(durationMs, toolName),
               status,
               execution_status: executionStatus,
               success: succeeded,
@@ -20528,8 +21029,17 @@ export class Session implements SessionContext {
           if (status === 'error') {
             spanError = resultErrorMessage;
           }
+          const project = succeeded
+            ? getCodeModeResultProjection(toolResult)
+            : status === 'error' &&
+                executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+              ? toolResult.projectCodeModeShell
+              : undefined;
           return {
             parts: modelResponseParts,
+            ...(codeModeContext &&
+              tool.codeModeResultKind === 'shell' && { isCodeModeShell: true }),
+            ...(project && { projectCodeModeResult: project }),
             ...nestedHookContextField(status),
             ...('modelOverride' in toolResult && succeeded
               ? { modelOverride: toolResult.modelOverride }
@@ -20634,7 +21144,7 @@ export class Session implements SessionContext {
             },
           );
         }
-      }); // end runInToolSpanContext
+      }); // end runInToolContext
     } catch (e) {
       // A Managed Runtime call without a known outcome has no result to
       // report: the prompt fails, and the session refuses to continue.
@@ -20913,7 +21423,10 @@ export class Session implements SessionContext {
     const FILE_URI_SCHEME = 'file://';
     const sshWorkspace = Boolean(this.config.getExecutionEnvironment?.());
 
-    const embeddedContext: EmbeddedResourceResource[] = [];
+    const embeddedContext: Array<{
+      resource: EmbeddedResourceResource;
+      absolutePath?: string;
+    }> = [];
     const attachmentParts: Part[] = [];
     const extensionMentions = new Map<string, string>();
     const mcpServerMentions = new Map<string, string>();
@@ -21013,7 +21526,14 @@ export class Session implements SessionContext {
           }
         }
         case 'resource': {
-          embeddedContext.push(part.resource);
+          const absolutePath = part._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY];
+          embeddedContext.push({
+            resource: part.resource,
+            ...(typeof absolutePath === 'string' &&
+            path.isAbsolute(absolutePath)
+              ? { absolutePath }
+              : {}),
+          });
           return { text: `@${part.resource.uri}` };
         }
         default: {
@@ -21171,11 +21691,21 @@ export class Session implements SessionContext {
     }
 
     // Process embedded context from resource blocks
-    for (const contextPart of embeddedContext) {
+    for (const { resource: contextPart, absolutePath } of embeddedContext) {
       // Type guard for text resources
       if ('text' in contextPart && contextPart.text) {
         referenceParts.push({
           text: `File: ${contextPart.uri}\n${contextPart.text}`,
+          ...(absolutePath
+            ? {
+                partMetadata: {
+                  [TEXT_ATTACHMENT_METADATA]: {
+                    uri: contextPart.uri,
+                    absolutePath,
+                  },
+                },
+              }
+            : {}),
         });
       }
       // Type guard for blob resources
@@ -21528,8 +22058,8 @@ export class Session implements SessionContext {
     notificationType: NotificationType,
     title?: string,
     owner?: HookExecutionOwner,
-  ): void {
-    void fireNotificationHook(
+  ): Promise<void> {
+    return fireNotificationHook(
       messageBus,
       message,
       notificationType,

@@ -1003,6 +1003,39 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
+  it('copies session-scan binaries without their Rust sources', () => {
+    const rootDir = createFixtureRoot();
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/src/qwen-session-scan.rs',
+      'fn main() {}\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
+      'binary\n',
+    );
+    stubConsole();
+
+    copyBundleAssets({ root: rootDir });
+
+    expect(
+      existsSync(
+        path.join(
+          rootDir,
+          'dist',
+          'vendor',
+          'session-scan',
+          'x64-linux',
+          'qwen-session-scan',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan', 'src')),
+    ).toBe(false);
+  });
+
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {
     const rootDir = createFixtureRoot();
     writeFile(
@@ -1463,12 +1496,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 160 MiB default unpacked size budget', () => {
+  it('enforces a 161 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 159 * 1024 * 1024);
+    truncateSync(largeFile, 160 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -1478,7 +1511,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 160 * 1024 * 1024);
+    truncateSync(largeFile, 161 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -1486,7 +1519,7 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 167772160 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 168820736 bytes/,
     );
   });
 

@@ -258,6 +258,17 @@ describe('BindSessionPrDialog', () => {
     expect(document.querySelector('[role="alert"]')).not.toBeNull();
   });
 
+  it('rejects leading-zero and over-cap bare numbers without fetching', async () => {
+    const { onSubmit } = await render();
+    for (const bad of ['0', '042', '1000000000']) {
+      await type(bad);
+      await submit();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(workspaceGitHubPullRequests).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    }
+  });
+
   it('rejects a URL whose number is not a safe integer', async () => {
     const { onSubmit } = await render();
     await type('https://github.com/o/r/pull/99999999999999999999');

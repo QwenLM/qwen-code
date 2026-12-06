@@ -68,12 +68,18 @@ const MAX_ORGANIZED_SESSIONS = 50_000;
 // travels as a query parameter, so it must stay well under URL/header limits.
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
+const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
+const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
 const persistedSessionListCache = new PersistedSessionListCache(
   PERSISTED_SESSION_LIST_CACHE_TTL_MS,
   MAX_ORGANIZED_SESSIONS,
+  { watchedTtlMs: PERSISTED_SESSION_LIST_WATCHED_TTL_MS },
 );
-// Each row is owned by one persisted snapshot. Its sidecars expire with it.
+// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the
+// short 2s TTL even when the parent catalog snapshot stays cached for up to
+// 30s, so updated sidecars refresh without rescanning every transcript.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
+  completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
 }
 
@@ -148,6 +154,8 @@ export interface ListWorkspaceSessionsReadOptions {
   includeGroups?: boolean;
   /** Runtime root owned by the selected managed workspace. */
   runtimeBaseDir?: string;
+  /** Resolved `worktree.root` setting (or fail-closed sentinel) for this workspace. */
+  worktreeRoot?: string;
   /** Aborts this caller's wait without cancelling other shared waiters. */
   signal?: AbortSignal;
   /** Optional retirement-fence probe for search results that lack a bridge parameter. */
@@ -160,6 +168,7 @@ interface ResolvedListWorkspaceSessionsReadOptions {
   paginateMerged?: boolean;
   includeGroups?: boolean;
   runtimeBaseDir: string;
+  worktreeRoot?: string;
   signal?: AbortSignal;
 }
 
@@ -179,6 +188,10 @@ export function invalidateWorkspaceSessionListCache(
       archiveState,
     });
   }
+}
+
+export function clearPersistedSessionListCacheForTest(): void {
+  persistedSessionListCache.clear();
 }
 
 export class InvalidCursorError extends Error {
@@ -595,7 +608,11 @@ export async function enrichWorktreeSidecars(
             sessionService,
             sessionId,
             sessionService.getProjectRoot(),
-            { quiet: true, runtimeRoots: await getRuntimeRoots() },
+            {
+              quiet: true,
+              runtimeRoots: await getRuntimeRoots(),
+              worktreeRoot: sessionService.getWorktreeRoot?.(),
+            },
           );
           if (
             candidate &&
@@ -645,7 +662,11 @@ export async function enrichWorktreeSidecars(
             sessionService,
             sessionId,
             sessionService.getProjectRoot(),
-            { quiet: true, runtimeRoots: await getRuntimeRoots() },
+            {
+              quiet: true,
+              runtimeRoots: await getRuntimeRoots(),
+              worktreeRoot: sessionService.getWorktreeRoot?.(),
+            },
           );
           if (
             candidate &&
@@ -999,8 +1020,8 @@ function mergeLiveSessionSummary(
   // fresher volatile data onto it. Positional concatenation (persisted-only
   // before live) breaks that order whenever a persisted-only binding is
   // NEWER than a live one — exactly what a shell-hook write lands after a
-  // GitDialog bind. For `state` the sidecar wins: the refresh timer rewrites
-  // it there, while the live entry is frozen at bind-time.
+  // GitDialog bind. For `state` and `activity` the sidecar wins: the refresh
+  // timer rewrites both there, while the live entry is frozen at bind-time.
   if (existing.prs || live.prs) {
     merged.prs = mergeSummaryPrs(existing.prs, live.prs);
   }
@@ -1027,8 +1048,8 @@ function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
  * merged order; the live entry overlays fresher volatile data onto it.
  * Positional concatenation (persisted-only before live) breaks that order
  * whenever a persisted-only binding is NEWER than a live one — exactly what
- * a shell-hook write lands after a GitDialog bind. For `state` and `issues`
- * the persisted sidecar wins: the refresh timer rewrites them there, while
+ * a shell-hook write lands after a GitDialog bind. For `state`, `issues` and
+ * `activity` the persisted sidecar wins: the refresh timer rewrites them there, while
  * the live entry is frozen at bind-time — and only for the same PR (same
  * canonical url), whose live spelling (a query, a trailing slash) is kept.
  * A same-numbered entry at a DIFFERENT canonical url is another PR: the
@@ -1076,6 +1097,7 @@ function mergeSummaryPrs(
         ? {
             ...liveEntry,
             ...(p.state ? { state: p.state } : {}),
+            ...(p.activity ? { activity: p.activity } : {}),
             ...(p.issues ? { issues: p.issues } : {}),
           }
         : p,
@@ -1157,11 +1179,17 @@ function readPersistedSidecars(
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
-  let load = cachedLoad;
+  const sidecarExpired =
+    cachedLoad !== undefined &&
+    cachedLoad.settled &&
+    cachedLoad.completedAt !== undefined &&
+    Date.now() - cachedLoad.completedAt >= PERSISTED_SIDECAR_TTL_MS;
+  let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.
   const revalidateCachedWorktree =
     revalidateWorktree &&
+    !sidecarExpired &&
     cachedLoad !== undefined &&
     !cachedLoad.controller.signal.aborted &&
     cachedLoad.settled;
@@ -1191,6 +1219,10 @@ function readPersistedSidecars(
       settled: false,
       promise: Promise.resolve()
         .then(read)
+        .then((result) => {
+          started.completedAt = Date.now();
+          return result;
+        })
         .catch((error: unknown) => {
           if (persistedSidecarLoads.get(session) === started) {
             persistedSidecarLoads.delete(session);
@@ -1381,7 +1413,10 @@ async function listAllPersistedSummaries(
     { runtimeBaseDir, workspaceCwd, archiveState },
     (loadSignal) =>
       loadAllPersistedSummaries(sessionService, archiveState, loadSignal),
-    { signal },
+    {
+      signal,
+      watchDir: sessionService.getChatsDirForArchiveState(archiveState),
+    },
   );
   addDaemonRequestAttribute(
     'qwen-code.daemon.session_list.cache_status',
@@ -1588,7 +1623,11 @@ async function listOrganizedWorkspaceSessionsForResponse(
   readOptions: ResolvedListWorkspaceSessionsReadOptions,
 ): Promise<ListWorkspaceSessionsResult> {
   const archiveState = options.archiveState ?? 'active';
-  const sessionService = new SessionService(workspaceCwd);
+  const sessionService = new SessionService(workspaceCwd, {
+    ...(readOptions.worktreeRoot !== undefined
+      ? { worktreeRoot: readOptions.worktreeRoot }
+      : {}),
+  });
   const organizationService = createSessionOrganizationService(workspaceCwd);
   readOptions.signal?.throwIfAborted();
   const snapshot = await organizationService.readSnapshot();
@@ -1847,7 +1886,11 @@ async function listWorkspaceSessionsByMetadataForResponse(
   readOptions: ResolvedListWorkspaceSessionsReadOptions,
 ): Promise<ListWorkspaceSessionsResult> {
   const archiveState = options.archiveState ?? 'active';
-  const sessionService = new SessionService(workspaceCwd);
+  const sessionService = new SessionService(workspaceCwd, {
+    ...(readOptions.worktreeRoot !== undefined
+      ? { worktreeRoot: readOptions.worktreeRoot }
+      : {}),
+  });
   const bySessionId = new Map<string, BridgeSessionSummary>();
   const persisted = await listAllPersistedSummaries(
     sessionService,
@@ -2094,6 +2137,9 @@ export async function listWorkspaceSessionsForResponse(
         ...(readOptions.includeGroups !== undefined
           ? { includeGroups: readOptions.includeGroups }
           : {}),
+        ...(readOptions.worktreeRoot !== undefined
+          ? { worktreeRoot: readOptions.worktreeRoot }
+          : {}),
         ...(readOptions.signal !== undefined
           ? { signal: readOptions.signal }
           : {}),
@@ -2104,7 +2150,12 @@ export async function listWorkspaceSessionsForResponse(
   if (options?.sortBy !== 'lastUserPromptAt') {
     await enrichPromptTimes(
       result.sessions,
-      new SessionService(workspaceCwd, { runtimeBaseDir }),
+      new SessionService(workspaceCwd, {
+        runtimeBaseDir,
+        ...(readOptions.worktreeRoot !== undefined
+          ? { worktreeRoot: readOptions.worktreeRoot }
+          : {}),
+      }),
       archiveState,
       readOptions,
     );
@@ -2239,7 +2290,11 @@ async function listWorkspaceSessionsForResponseInRuntime(
   }
   const isFirstPage = persistedCursor === undefined;
 
-  const sessionService = new SessionService(workspaceCwd);
+  const sessionService = new SessionService(workspaceCwd, {
+    ...(readOptions.worktreeRoot !== undefined
+      ? { worktreeRoot: readOptions.worktreeRoot }
+      : {}),
+  });
   const archiveState = options?.archiveState ?? 'active';
   const persisted = await sessionService.listSessions({
     cursor: persistedCursor,
@@ -2342,7 +2397,10 @@ export async function listLiveWorkspaceSessionsForResponse(
   bridge: AcpSessionBridge,
   workspaceCwd: string,
   options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size'>,
-  readOptions: { runtimeBaseDir?: string; signal?: AbortSignal } = {},
+  readOptions: {
+    runtimeBaseDir?: string;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<ListWorkspaceSessionsResult> {
   const runtimeBaseDir = new Storage(
     workspaceCwd,
@@ -2428,7 +2486,11 @@ export async function searchWorkspaceSessionsForResponse(
     readOptions.runtimeBaseDir,
   ).getRuntimeBaseDir();
   return Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, async () => {
-    const sessionService = new SessionService(workspaceCwd);
+    const sessionService = new SessionService(workspaceCwd, {
+      ...(readOptions.worktreeRoot !== undefined
+        ? { worktreeRoot: readOptions.worktreeRoot }
+        : {}),
+    });
     const hits = await sessionService.searchSessionContent(query, {
       ...(options.maxResults !== undefined
         ? { maxResults: options.maxResults }
@@ -2505,9 +2567,13 @@ export async function searchWorkspaceSessionsForResponse(
 export async function getWorkspaceSessionInfoForResponse(
   bridge: AcpSessionBridge,
   workspaceCwd: string,
-  options: { includeLive?: boolean } = {},
+  options: { includeLive?: boolean; worktreeRoot?: string } = {},
 ): Promise<WorkspaceSessionInfoResult> {
-  const counts = await new SessionService(workspaceCwd).getSessionInfoCounts({
+  const counts = await new SessionService(workspaceCwd, {
+    ...(options.worktreeRoot !== undefined
+      ? { worktreeRoot: options.worktreeRoot }
+      : {}),
+  }).getSessionInfoCounts({
     excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
   });
   return {

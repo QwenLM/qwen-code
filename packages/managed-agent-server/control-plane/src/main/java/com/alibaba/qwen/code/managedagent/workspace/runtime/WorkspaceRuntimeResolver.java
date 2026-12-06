@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -40,8 +41,10 @@ public final class WorkspaceRuntimeResolver {
     private final Map<Storage, Mount> mounts = new LinkedHashMap<>();
     private final String boundSessionIsolationClass;
     private final boolean local;
+    private final boolean privateRootEnabled;
     private final boolean measuredTools;
     private final boolean webTerminal;
+    private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
     // Optional: when wired, the capability hint also requires the Session's
     // recorded binding to already carry the terminal digest, so it never
@@ -69,6 +72,7 @@ public final class WorkspaceRuntimeResolver {
         this.ssh = ssh;
         this.externalRegistrations = externalRegistrations;
         this.managedExtensions = properties.getManagedExtensions();
+        this.externalExecutionConfigured = properties.isExternalWorkspaceExecutionConfigured();
         this.measuredTools = properties.getRuntimeBroker().isToolMeasurements();
         this.webTerminal = properties.getRuntimeBroker().isWebTerminal();
         if (managedExtensions.isEnabled() && !properties.getExtensions().isEnabled()) {
@@ -82,12 +86,16 @@ public final class WorkspaceRuntimeResolver {
         var broker = properties.getRuntimeBroker();
         this.local = RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner());
         this.boundSessionIsolationClass = broker.getBoundSessionIsolationClass();
-        if (WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(
+        this.privateRootEnabled = broker.privateRootfs() != null;
+        if (WorkspaceExecutionProfile.isConfined(properties.getHarness().getCapabilityDigest())
+                || WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(
                         properties.getHarness().getCapabilityDigest())
                 || WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
                         properties.getHarness().getCapabilityDigest())
                 || WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(
-                properties.getHarness().getCapabilityDigest())) {
+                properties.getHarness().getCapabilityDigest())
+                || WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST.equals(
+                        properties.getHarness().getCapabilityDigest())) {
             throw new IllegalStateException("Workspace execution profile is reserved");
         }
         if (!broker.getWorkspaceMounts().isEmpty()
@@ -121,6 +129,10 @@ public final class WorkspaceRuntimeResolver {
         }
     }
 
+    boolean privateRootEnabled() {
+        return privateRootEnabled;
+    }
+
     public Resolved resolve(String sessionId) {
         return resolve(sessionId, null);
     }
@@ -136,9 +148,17 @@ public final class WorkspaceRuntimeResolver {
     private Resolved resolve(String sessionId, RuntimeLifecycleAuthority lifecycle, boolean hook) {
         SessionRecord session = sessions.findSessionById(sessionId)
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
+        boolean confined = WorkspaceToolProfiles.CONFINED_SHELL.equals(session.toolProfile());
+        if (confined && (!privateRootEnabled || !local)) {
+            throw WorkspaceExecutionProfile.confinementUnavailable();
+        }
         if (authority.isExternal(session.workspace())) {
-            if (hook || managedExtensions.isEnabled() || externalRegistrations == null
-                    || !"session".equals(boundSessionIsolationClass)) {
+            if (confined) {
+                throw WorkspaceExecutionProfile.confinementDenied();
+            }
+            boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
+            if (executable && !externalExecutionConfigured || hook && !executable
+                    || externalRegistrations == null || !Set.of("session", "workspace").contains(boundSessionIsolationClass)) {
                 throw WorkspaceExecutionStore.unavailable();
             }
             authority.authorizeExternal(session, lifecycle);
@@ -150,7 +170,10 @@ public final class WorkspaceRuntimeResolver {
             }
             return new Resolved(saved, new RuntimeScope(session.tenantId(), saved.getWorkspaceId(),
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
-                    WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session").withLifecycleAuthority(lifecycle));
+                    executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                            : externalDigest(session.toolProfile()),
+                    boundSessionIsolationClass)
+                    .withLifecycleAuthority(lifecycle));
         }
         if (lifecycle == null && hook && "CLOSING".equals(session.status())) {
             authority.authorizeLegacyClose(session);
@@ -161,6 +184,9 @@ public final class WorkspaceRuntimeResolver {
         }
         ContextBinding binding = session.workspace();
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
+            if (confined) {
+                throw WorkspaceExecutionProfile.confinementDenied();
+            }
             if (hook && !managedExtensions.isEnabled()) {
                 throw WorkspaceExecutionStore.unavailable();
             }
@@ -174,7 +200,14 @@ public final class WorkspaceRuntimeResolver {
             throw WorkspaceExecutionStore.unavailable();
         }
         verifyMountIntact(mount);
-        String digest = extensionDigest(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac") ? "darwin" : System.getProperty("os.name", "").toLowerCase(Locale.ROOT));
+        if (privateRootEnabled && (!confined || hook || !".".equals(binding.getCwdRelative())
+                || !"session".equals(boundSessionIsolationClass) || !"qwen-code".equals(session.agentId())
+                || session.agentDefinitionDigest() != null || session.publicChildAgentsVersion() != 0)) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
+        String digest = confined ? WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST
+                : extensionDigest(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac")
+                        ? "darwin" : System.getProperty("os.name", "").toLowerCase(Locale.ROOT));
         if (webTerminal && WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(digest)) {
             digest = WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST;
         }
@@ -251,6 +284,19 @@ public final class WorkspaceRuntimeResolver {
         } catch (RuntimeException error) {
             return false;
         }
+    }
+
+    /**
+     * The capability digest of a registered external placement, chosen from
+     * the Session's pinned tool profile. A Session pinned to files keeps the
+     * files digest for its whole life even after Shell is enabled, so its
+     * saved binding, handle and admission never change shape.
+     */
+    private static String externalDigest(String toolProfile) {
+        return com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
+                .isExternalShell(toolProfile)
+                ? WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
     }
 
     private String extensionDigest(String platform) {
