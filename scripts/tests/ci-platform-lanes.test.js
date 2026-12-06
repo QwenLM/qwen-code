@@ -1662,10 +1662,6 @@ describe('post-merge push lane', () => {
     );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
-    const CACHE_HELPERS = new Set([
-      'Restore Prettier cache',
-      'Report Prettier cache',
-    ]);
     // Order and completeness in one shot: the full-gated steps that are not
     // part of the shared prelude must be exactly this list, in this order.
     expect(
@@ -1673,62 +1669,33 @@ describe('post-merge push lane', () => {
         .filter(
           (x) =>
             String(x.if ?? '').includes("ci_profile == 'full'") &&
-            !prelude.has(x.name) &&
-            !CACHE_HELPERS.has(x.name),
+            !prelude.has(x.name),
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
-    const stepNames = steps.map((x) => x.name);
-    const restorePrettier = stepByName.get('Restore Prettier cache');
-    const savePrettier = stepByName.get('Save Prettier cache');
-    expect(restorePrettier?.uses).toContain('actions/cache/restore@');
-    // The report step names this id; without it the cache-hit report is
-    // empty and a cold cache stays green.
-    expect(restorePrettier?.id).toBe('prettier_cache');
-    expect(restorePrettier?.['continue-on-error']).toBe(true);
-    expect(restorePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
-    const prettierKey = String(restorePrettier?.with?.key ?? '');
-    expect(prettierKey).not.toContain('github.sha');
-    // The key must rotate on every input Prettier hashes into its store
-    // bucket, or a restored entry stays stale (nested Prettier configs) or
-    // cold (root .editorconfig/.gitignore) with both steps green.
-    expect(prettierKey).toContain("hashFiles('**/.prettierrc*'");
-    expect(prettierKey).toContain("'.editorconfig'");
-    expect(prettierKey).toContain("'.gitignore'");
-    expect(prettierKey).toContain("'pnpm-lock.yaml'");
-    expect(prettierKey).toContain("'**/.prettierignore'");
-    expect(prettierKey).toContain("'**/prettier.config.*'");
-    expect(String(restorePrettier?.with?.['restore-keys'] ?? '')).toBe(
-      `${prettierKey}-`,
+    // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
+    // cross-runner restores miss prettier --experimental-cli's absolute-path
+    // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
+    expect(stepByName.has('Restore Prettier cache')).toBe(false);
+    expect(stepByName.has('Save Prettier cache')).toBe(false);
+    expect(stepByName.has('Report Prettier cache')).toBe(false);
+    const runPrettierBody = String(stepByName.get('Run Prettier')?.run ?? '');
+    expect(runPrettierBody).toContain(`cache_dst="${PRETTIER_CACHE_LOCATION}"`);
+    expect(runPrettierBody).toContain(
+      'cache_src="${XDG_CACHE_HOME:-}/prettier-cli-cache.json"',
     );
-    expect(stepNames.indexOf('Restore Prettier cache')).toBe(
-      stepNames.indexOf('Run Prettier') - 1,
+    expect(runPrettierBody).toContain('"${GITHUB_EVENT_NAME:-}" = "push"');
+    expect(runPrettierBody).toContain('mv -f "$tmp_cache" "$cache_src"');
+    const copyInIdx = runPrettierBody.indexOf(
+      'cp -f "$cache_src" "$cache_dst"',
     );
-    // actions/cache entries are immutable, so the save key must carry a
-    // per-run component; otherwise the first push wins and later runs never
-    // refresh the entry.
-    expect(String(savePrettier?.with?.key)).toBe(
-      `${prettierKey}-` + '${{ github.run_id }}',
+    const lintRunIdx = runPrettierBody.indexOf(
+      'node scripts/lint.js --prettier',
     );
-    expect(savePrettier?.uses).toContain('actions/cache/save@');
-    expect(savePrettier?.['continue-on-error']).toBe(true);
-    expect(savePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
-    expect(String(savePrettier?.if)).toContain(
-      "steps.run_prettier.outcome == 'success'",
-    );
-    // The guard above is only meaningful if the step it names actually
-    // carries that id: a rename leaves `steps.run_prettier.outcome` empty and
-    // the save step silently never runs.
-    expect(stepByName.get('Run Prettier')?.id).toBe('run_prettier');
-    expect(String(savePrettier?.if)).toContain("github.event_name == 'push'");
-    // The save guard's path must match the constant, or a one-sided rename
-    // silently stops persisting the cache while both suites stay green.
-    expect(String(savePrettier?.if)).toContain(
-      `hashFiles('${PRETTIER_CACHE_LOCATION}') != ''`,
-    );
-    expect(stepNames.indexOf('Save Prettier cache')).toBe(
-      stepNames.indexOf('Run Prettier') + 1,
-    );
+    const saveIdx = runPrettierBody.indexOf('mv -f "$tmp_cache" "$cache_src"');
+    expect(copyInIdx).toBeGreaterThan(-1);
+    expect(lintRunIdx).toBeGreaterThan(copyInIdx);
+    expect(saveIdx).toBeGreaterThan(lintRunIdx);
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;
@@ -1804,24 +1771,6 @@ describe('post-merge push lane', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
-    // The restore runs wherever Run Prettier does. The incremental PR lane
-    // restores a ~1.6 MB entry nobody opens, but a full-scope PR run (lint
-    // config or dependency change) opens the store and needs the warm entry.
-    expect(String(restorePrettier?.if)).toBe(PRETTIER_GATE);
-    // A restore miss and a hit are indistinguishable at the step level, so
-    // the report step is the only observable signal for a cold cache.
-    const reportPrettier = stepByName.get('Report Prettier cache');
-    expect(String(reportPrettier?.if)).toBe(PRETTIER_GATE);
-    expect(String(reportPrettier?.run)).toContain(
-      'steps.prettier_cache.outputs.cache-matched-key',
-    );
-    expect(String(reportPrettier?.run)).toContain('$GITHUB_STEP_SUMMARY');
-    // The report step reads the restore step's output, so it must follow it:
-    // a reorder resolves `cache-matched-key` empty and the summary prints a
-    // bare `Prettier cache matched=` on every run while the suite stays green.
-    expect(stepNames.indexOf('Report Prettier cache')).toBeGreaterThan(
-      stepNames.indexOf('Restore Prettier cache'),
-    );
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const WIDENED_GATES = {

@@ -195,7 +195,7 @@ final class HarnessRequestChannel extends HttpClient {
         String requestId = UUID.randomUUID().toString();
         requests.enqueue(placement, requestId, exchange, timeout.toMillis());
         queued.run();
-        Wait wait = await(placement.tenantId(), requestId, timeout, negotiation, deadlineNanos, leased);
+        Wait wait = await(placement.tenantId(), sessionId, requestId, timeout, negotiation, deadlineNanos, leased);
         if (wait.document() != null) {
             return response(request, new HarnessRequestStore.Reply(200,
                     Map.of("content-type", "application/json"), wait.document()), handler);
@@ -218,10 +218,10 @@ final class HarnessRequestChannel extends HttpClient {
 
     /**
      * Waits for the answer, never giving up before the item's stored deadline: its queued bound, which a leased
-     * caller renews, and from its delivery the holder's time to answer. A hand-off still stops at its dispatch
-     * deadline. On timeout the item is closed, so no later poll delivers it.
+     * caller renews while the holder stays live, and from its delivery the holder's time to answer. A hand-off still
+     * stops at its dispatch deadline. On timeout the item is closed, so no later poll delivers it.
      */
-    private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation,
+    private Wait await(String tenant, String sessionId, String requestId, Duration timeout, boolean negotiation,
             Long dispatchDeadline, BooleanSupplier leased) throws InterruptedException {
         long timeoutNanos = timeout.toNanos();
         long deadline = System.nanoTime() + timeoutNanos;
@@ -254,18 +254,22 @@ final class HarnessRequestChannel extends HttpClient {
                 }
                 boolean renewing = !delivered && leased.getAsBoolean();
                 if (renewing && deadline - now < timeoutNanos / 2) {
-                    if (requests.extendQueued(tenant, requestId)) {
+                    if (!placements.holder(tenant, sessionId).live()) {
+                        // A holder whose writer lease lapsed polls no more, and only a new selection records the demand
+                        // a successor claims: end now rather than renew until some other call does.
+                        deadline = now;
+                    } else if (requests.extendQueued(tenant, requestId)) {
                         deadline = System.nanoTime() + timeoutNanos;
                         refused = false;
                         continue;
-                    }
-                    if (!refused) {
+                    } else if (!refused) {
                         // A poll took the item and may have returned it since, or it lapsed; the next read tells.
                         refused = true;
                         continue;
+                    } else {
+                        // Refused again while it is still pending: it lapsed.
+                        deadline = now;
                     }
-                    // Refused again while it is still pending: it lapsed.
-                    deadline = now;
                 }
                 long end = dispatchDeadline == null ? deadline : Math.min(deadline, dispatchDeadline);
                 long remaining = end - System.nanoTime();

@@ -4282,11 +4282,27 @@ function decodeRecords(bytes: Buffer): unknown[] {
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {
-  const parsed = parseManagedSessionRecordJson(
-    JSON.stringify(value),
-    MANAGED_SESSION_LIMITS.maxEventBytes,
-  );
+  const text = JSON.stringify(value);
+  if (Buffer.byteLength(text, 'utf8') > MANAGED_SESSION_LIMITS.maxEventBytes) {
+    throw new ManagedSessionRecordError(
+      `record exceeds ${MANAGED_SESSION_LIMITS.maxEventBytes} UTF-8 bytes.`,
+    );
+  }
+  const parsed: unknown = JSON.parse(text);
+  // JSON.stringify writes no duplicate keys and JSON.parse returns only plain
+  // JSON values, so depth is the one record rule this copy can still break.
+  assertRecordDepth(parsed);
   return asRecord(parsed, label);
+}
+
+function assertRecordDepth(value: unknown, depth = 1): void {
+  if (value === null || typeof value !== 'object') return;
+  if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) {
+    throw new ManagedSessionRecordError(
+      `record exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+    );
+  }
+  for (const child of Object.values(value)) assertRecordDepth(child, depth + 1);
 }
 
 export interface StoredTransaction {
