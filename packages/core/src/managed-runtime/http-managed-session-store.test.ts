@@ -993,6 +993,76 @@ describe('HTTP Managed Session store', () => {
     },
   );
 
+  it('commits the declared nested refs of a staged resource without parsing it', async () => {
+    const server = new FakeManagedSessionStore();
+    const open = await createSessionOpener(server);
+    const session = await open('harness-a', TOKEN_A);
+    const { definitionRef, rootSnapshotRef } = session.authority.sessionHeader;
+    const unparsable = Buffer.from('not json');
+    await expect(
+      session.resources.publish('hosted-model-request', unparsable, undefined, [
+        { ...definitionRef, extra: true } as ManagedSessionDurableRef,
+      ]),
+    ).rejects.toThrow(/nested resource/);
+    const recoveryRef = await session.resources.publish(
+      'hosted-model-request',
+      unparsable,
+      undefined,
+      [definitionRef, rootSnapshotRef],
+    );
+    expect(() => collectNestedResourceRefs(recoveryRef, unparsable)).toThrow(
+      /not valid JSON/,
+    );
+    const routeRef = await session.resources.publish(
+      'managed-hosted-model-route',
+      Buffer.from('{}'),
+    );
+    await session.authority.appendExecutionEvent(
+      {
+        operation: 'model.attempt',
+        commandId: 'model-1',
+        sessionKey: SESSION_KEY,
+        contentDigest: 'e'.repeat(64),
+      },
+      (sequence) => ({
+        v: 1,
+        sequence,
+        eventId: 'model-1',
+        sessionKey: SESSION_KEY,
+        kind: 'model.attempt',
+        occurredAt: Date.now(),
+        subject: {
+          type: 'activation',
+          scopeId: session.activation.activationId,
+          ...session.activation,
+        },
+        payload: {
+          attemptId: 'prompt:main:0',
+          routeRef,
+          inputCheckpointRef: null,
+          state: 'started',
+          usageRef: null,
+          recoveryRef,
+        },
+      }),
+      { class: 'harness', activation: session.activation },
+    );
+    const resources = server.commits.at(-1)?.['resources'];
+    expect(resources).toHaveLength(4);
+    expect(resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ...recoveryRef,
+          bytesBase64: unparsable.toString('base64'),
+        }),
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+    await session.close();
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     await Promise.all(

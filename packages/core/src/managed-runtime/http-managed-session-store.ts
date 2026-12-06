@@ -908,7 +908,12 @@ const LEGACY_EXTENSION_CLOSURE_KINDS = new Set([
 class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   private readonly staged = new Map<
     string,
-    { ref: ManagedSessionDurableRef; bytes: Buffer; external?: boolean }
+    {
+      ref: ManagedSessionDurableRef;
+      bytes: Buffer;
+      external?: boolean;
+      nested?: ManagedSessionDurableRef[];
+    }
   >();
   private client: ManagedSessionStoreHttpClient | undefined;
 
@@ -920,8 +925,15 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     kind: string,
     source: Buffer,
     resourceId?: string,
+    nestedRefs?: readonly ManagedSessionDurableRef[],
   ): Promise<ManagedSessionDurableRef> {
     const safeKind = assertManagedSessionStableId(kind, 'resource kind');
+    const nested = nestedRefs?.map((nestedRef) =>
+      assertManagedSessionDurableRef(
+        nestedRef as unknown as ManagedSessionJsonValue,
+        'nested resource',
+      ),
+    );
     const maxBytes = managedSessionInlineResourceBytes(safeKind);
     const bytes = Buffer.from(source);
     const ref: ManagedSessionDurableRef = {
@@ -938,10 +950,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         );
       }
       await this.client.externalizeResource(ref, bytes);
-      this.staged.set(ref.resourceId, { ref, bytes, external: true });
+      this.staged.set(ref.resourceId, { ref, bytes, external: true, nested });
       return ref;
     }
-    this.staged.set(ref.resourceId, { ref, bytes });
+    this.staged.set(ref.resourceId, { ref, bytes, nested });
     return ref;
   }
 
@@ -1031,7 +1043,8 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       const staged = this.staged.get(ref.resourceId);
       if (staged !== undefined) {
         requireSameRef(staged.ref, ref);
-        const nested = collectNestedResourceRefs(ref, staged.bytes);
+        const nested =
+          staged.nested ?? collectNestedResourceRefs(ref, staged.bytes);
         const children =
           ref.kind === CHECKPOINT_HISTORY_KIND
             ? nested.filter((child) => this.staged.has(child.resourceId))
