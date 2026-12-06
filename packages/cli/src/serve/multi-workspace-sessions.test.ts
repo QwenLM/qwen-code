@@ -412,7 +412,13 @@ async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(runtimeDir, { recursive: true, force: true });
+    // A cron scheduler leaked by an earlier test can recreate
+    // <runtime>/tmp/<project-hash> while this delete walks the tree.
+    await fsp.rm(runtimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+    });
   }
 }
 
@@ -1313,7 +1319,13 @@ describe('multi-workspace session dispatch', () => {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(testRuntimeDir, { recursive: true, force: true });
+    // A cron scheduler leaked by an earlier test can recreate
+    // <runtime>/tmp/<project-hash> while this delete walks the tree.
+    await fsp.rm(testRuntimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+    });
   });
 
   it('advertises workspaces and multi_workspace_sessions only when multiple runtimes are registered', async () => {
