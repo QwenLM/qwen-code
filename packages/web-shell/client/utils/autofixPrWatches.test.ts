@@ -20,6 +20,7 @@ import {
   normalizePrUrlKey,
   parseAutofixPrInput,
   parseAutofixPrTick,
+  resolveSessionAutofixPrAction,
   resumeCommand,
   stopCommand,
   summarizeAutofixPrWatches,
@@ -519,5 +520,202 @@ describe('indexAutofixPrWatches and helpers', () => {
         { url: 'https://GITHUB.com/O/R/pull/12/', state: 'open' },
       ]),
     ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
+  });
+
+  it('resolves session-owned autofix actions consistently across fresh start, resume, restart, ownership, and unavailable rows', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    const emptyList = { available: true, watches: [] };
+    const emptyIndex = indexAutofixPrWatches(new Map([['', emptyList]]));
+
+    // Fresh start on an open PR sends --in-place --watch.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: `${url}/files?w=1`,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'start',
+      prompt: `/autofix-pr ${url} --in-place --watch`,
+    });
+
+    // Empty / whitespace sessionId fails closed instead of letting dispatch
+    // fall back to whichever chat is active.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: '   ',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // Unready watch state or unavailable workspace withholds fresh start.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: false,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: false,
+      }),
+    ).toBeNull();
+
+    // Unavailable session (archived or worktreeRemoved) withholds start/resume,
+    // keeps active status jump for a different live owner, and hides active
+    // status jump when this unavailable session itself owns the watch.
+    const activeOther = watch({ session: 'sess-live-owner' });
+    const activeOtherList = { available: true, watches: [activeOther] };
+    const activeOtherIndex = indexAutofixPrWatches(
+      new Map([['', activeOtherList]]),
+    );
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-unavailable',
+        sessionUnavailable: true,
+        watchIndex: activeOtherIndex,
+        sessionWatchList: activeOtherList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeOther } });
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-live-owner',
+        sessionUnavailable: true,
+        watchIndex: activeOtherIndex,
+        sessionWatchList: activeOtherList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-unavailable',
+        sessionUnavailable: true,
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // Idle watch: owner gets resume; sibling / moved session gets null.
+    const idleOwn = watch({ session: 'sess-own', checkedRecently: false });
+    const idleList = { available: true, watches: [idleOwn] };
+    const idleIndex = indexAutofixPrWatches(new Map([['', idleList]]));
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: idleIndex,
+        sessionWatchList: idleList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'resume',
+      watch: idleOwn,
+      prompt: '/autofix-pr resume 12',
+    });
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-sibling',
+        watchIndex: idleIndex,
+        sessionWatchList: idleList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    // Moved session: index holds the watch in clone A, but this session's new
+    // workspace list does not have it -> withheld.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: idleIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // Ended worktree watch preserves worktree mode & options on restart (never
+    // forces --in-place); ended inPlace watch keeps --in-place --watch.
+    const endedWorktree = watch({
+      session: 'sess-own',
+      inPlace: false,
+      checkedRecently: false,
+      ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
+      watch: { every: 5, reply: false, instructions: 'keep api', task: null },
+    });
+    const endedWorktreeList = { available: true, watches: [endedWorktree] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: indexAutofixPrWatches(new Map([['', endedWorktreeList]])),
+        sessionWatchList: endedWorktreeList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'start',
+      prompt: `/autofix-pr ${url} --every 5 --no-reply keep api`,
+    });
+
+    const endedInPlace = watch({
+      session: 'sess-own',
+      inPlace: true,
+      checkedRecently: false,
+      watch: null,
+      ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
+    });
+    const endedInPlaceList = { available: true, watches: [endedInPlace] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: indexAutofixPrWatches(new Map([['', endedInPlaceList]])),
+        sessionWatchList: endedInPlaceList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'start',
+      prompt: `/autofix-pr ${url} --in-place --watch`,
+    });
   });
 });

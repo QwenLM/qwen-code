@@ -2381,6 +2381,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.action.start': 'Autofix',
   'autofixPr.action.startHint': (v) =>
     `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Start /autofix-pr for PR #${v?.number ?? ''} in this session`,
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,

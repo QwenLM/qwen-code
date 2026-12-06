@@ -410,6 +410,96 @@ export function findOwnAutofixPrWatch(
   return best;
 }
 
+export type SessionAutofixPrActionDecision =
+  | { kind: 'open'; entry: IndexedAutofixPrWatch }
+  | { kind: 'resume'; watch: DaemonAutofixPrWatch; prompt: string }
+  | { kind: 'start'; prompt: string };
+
+export interface ResolveSessionAutofixPrActionInput {
+  prUrl: string;
+  prState?: string;
+  sessionId: string;
+  /** True when active-route load of this session would fail (archived or worktree removed). */
+  sessionUnavailable?: boolean;
+  watchIndex: ReadonlyMap<string, IndexedAutofixPrWatch>;
+  sessionWatchList: DaemonAutofixPrWatchList | undefined;
+  watchStateReady: boolean;
+  canStartInWorkspace: boolean;
+}
+
+/**
+ * Shared decision for session-owned `/autofix-pr` surfaces (session hover
+ * details, chat header details, action sheet details, and session overflow
+ * menu). Actionable items dispatch into the target session in place for fresh
+ * starts and keep the recorded mode when restarting an existing watch; active
+ * watches open the owning session (even from an unavailable row, unless that
+ * row itself is the owner).
+ */
+export function resolveSessionAutofixPrAction({
+  prUrl,
+  prState,
+  sessionId,
+  sessionUnavailable = false,
+  watchIndex,
+  sessionWatchList,
+  watchStateReady,
+  canStartInWorkspace,
+}: ResolveSessionAutofixPrActionInput): SessionAutofixPrActionDecision | null {
+  if (!isPrOpenForAutofix(prState)) return null;
+  const parsedPrUrl = parseAutofixPrInput(prUrl);
+  if (!parsedPrUrl || parsedPrUrl.kind !== 'url') return null;
+  // Fail closed when sessionId is absent so callers never fall back to an
+  // unbound run against whichever chat happens to be active.
+  const normalizedSessionId = sessionId.trim();
+  if (!normalizedSessionId) return null;
+  const canonicalPrUrl = parsedPrUrl.url;
+  const entry = findWatchForPr(watchIndex, canonicalPrUrl);
+  // Ownership must come from THIS session's watch in THIS session's workspace
+  // list, not from the clone the index elected.
+  const ownEntry = findOwnAutofixPrWatch(
+    sessionWatchList,
+    canonicalPrUrl,
+    normalizedSessionId,
+  );
+  if (entry && isWatchActivePhase(entry.phase)) {
+    if (sessionUnavailable && entry.watch.session === normalizedSessionId) {
+      return null;
+    }
+    return { kind: 'open', entry };
+  }
+  if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
+    return null;
+  }
+  if (sessionUnavailable) return null;
+  // Somebody else's watch cannot be resumed or restarted from this session.
+  // Do not fall back to the index-elected entry.
+  if (entry && !ownEntry) return null;
+  if (!ownEntry && !watchStateReady) return null;
+  if (!canStartInWorkspace) return null;
+  if (ownEntry && ownEntry.phase === 'idle') {
+    return {
+      kind: 'resume',
+      watch: ownEntry.watch,
+      prompt: resumeCommand(ownEntry.watch),
+    };
+  }
+  // A fresh start fixes this session's own checkout in place. Restarting an
+  // existing watch keeps its recorded mode: an in-place prepare refuses to
+  // convert a worktree watch, so forcing it would dead-end.
+  const prompt = ownEntry
+    ? buildAutofixPrRestartCommand({
+        pr: ownEntry.watch.pr,
+        url: ownEntry.watch.url || canonicalPrUrl,
+        inPlace: ownEntry.watch.inPlace === true,
+        watch: ownEntry.watch.watch,
+      })
+    : buildAutofixPrStartCommand({
+        pr: canonicalPrUrl,
+        inPlaceWatch: true,
+      });
+  return { kind: 'start', prompt };
+}
+
 export type AutofixPrActiveStatus =
   | 'needsHuman'
   | 'fixing'
