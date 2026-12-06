@@ -453,6 +453,17 @@
   -webkit-line-clamp: 2;
 }
 
+/* The compact popover is capped at 360px, so model IDs that share a long
+   prefix (dated snapshots of one family) all ellipsize to the same visible
+   text. Wrap the label instead so the distinguishing suffix stays readable;
+   the full name remains in the row tooltip and the picker's search text. */
+:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
+  .dropdownItem[data-model-id]
+  .dropdownItemLabel {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 :global(
   [data-web-shell-toolbar-popover][data-web-shell-mode-popover]:not(
       [data-web-shell-compact-overlay]
