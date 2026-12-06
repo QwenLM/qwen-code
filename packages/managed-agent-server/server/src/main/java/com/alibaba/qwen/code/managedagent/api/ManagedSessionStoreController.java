@@ -105,7 +105,17 @@ public class ManagedSessionStoreController {
             @NotBlank @Size(max = 512) String workspaceId,
             @NotBlank @Size(max = 512) String writerId,
             @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long writerGeneration,
-            List<ManagedExtensionPackages.Pin> pins) { }
+            List<ManagedExtensionPackages.Pin> pins,
+            Boolean includeMcpTrust,
+            Boolean includeSubagents) {
+        public SkillGrantsQuery(
+                String workspaceId,
+                String writerId,
+                long writerGeneration,
+                List<ManagedExtensionPackages.Pin> pins) {
+            this(workspaceId, writerId, writerGeneration, pins, null, null);
+        }
+    }
 
     public record ModelConfigQuery(
             @NotBlank @Size(max = 512) String workspaceId,
@@ -157,7 +167,8 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/skill-grants:query")
-    @Transactional(readOnly = true)
+    // Ordinary writer authorization locks the Session root with an upsert.
+    @Transactional
     public Object skillGrants(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @Valid @RequestBody SkillGrantsQuery request) {
@@ -168,7 +179,9 @@ public class ManagedSessionStoreController {
             return NullNode.getInstance();
         }
         return skillGrantAuthorizer.authorizeSession(
-                tenant.tenantId(), request.workspaceId(), sessionId, request.pins());
+                tenant.tenantId(), request.workspaceId(), sessionId, request.pins(),
+                Boolean.TRUE.equals(request.includeMcpTrust()),
+                Boolean.TRUE.equals(request.includeSubagents()));
     }
 
     static RuntimeLifecycleAuthority lifecycleAuthority(HttpHeaders headers) {

@@ -422,6 +422,22 @@
       "en": "Whether extension packages can be published and managed for Workspaces through the public extensions API. Management also needs `qwen.managed-agent.extensions.artifact-directory`, an actor in `qwen.managed-agent.extensions.allowed-actors` and Workspace OPERATOR access. With `qwen.managed-agent.runtime-broker.enabled`, startup refuses `qwen.managed-agent.managed-extensions.enabled` without it; otherwise extension execution simply stays off.",
       "zh": "是否允许通过公开扩展 API 为 Workspace 发布和管理扩展包。管理操作还需要设置 `qwen.managed-agent.extensions.artifact-directory`、actor 位于 `qwen.managed-agent.extensions.allowed-actors` 中，并具备 Workspace OPERATOR 权限。开启 `qwen.managed-agent.runtime-broker.enabled` 时，开启 `qwen.managed-agent.managed-extensions.enabled` 而未开启本项会在启动时拒绝；否则扩展执行只是保持关闭。"
     },
+    "qwen.managed-agent.extensions.mcp-trust-allowed-actors": {
+      "en": "Comma-separated publisher actor IDs trusted to grant MCP `trust: true` on direct extension uploads; `*` trusts any publisher who currently holds Workspace OPERATOR access. Empty refuses all direct-upload MCP trust requests.",
+      "zh": "以逗号分隔的发布者 actor ID 列表，允许其直接上传扩展授予 MCP `trust: true`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时拒绝所有直接上传扩展的 MCP 信任请求。"
+    },
+    "qwen.managed-agent.extensions.mcp-trust-allowed-servers": {
+      "en": "Comma-separated extension MCP server names (such as `browser` or `<extensionId>:browser`) permitted to receive `trust: true`, or `*` for any MCP server from an authorized publisher. Empty refuses all MCP trust requests.",
+      "zh": "以逗号分隔的允许授予 `trust: true` 的扩展 MCP 服务名列表（如 `browser` 或 `<extensionId>:browser`），或 `*` 表示允许来自受信任发布者的任意 MCP 服务。为空时拒绝所有 MCP 信任请求。"
+    },
+    "qwen.managed-agent.extensions.mcp-trust-allowed-sources": {
+      "en": "Comma-separated `ManagedExtensionSource` provider IDs trusted to grant MCP `trust: true` on source-bound packages, or `*` for all providers. Empty refuses all source-bound MCP trust requests.",
+      "zh": "以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包授予 MCP `trust: true`；`*` 表示信任所有来源提供方。为空时拒绝所有来源绑定包的 MCP 信任请求。"
+    },
+    "qwen.managed-agent.extensions.mcp-trust-enabled": {
+      "en": "Whether extension MCP servers declaring `trust: true` may receive policy-authorized auto-approval for their tools. Default false (fail-closed: MCP tool calls require normal approval and trust is reported as refused with `policy_disabled`). Requires the Hosted `mcp-trust/1` capability when applying packages declaring MCP `trust: true`.",
+      "zh": "是否允许声明 `trust: true` 的扩展 MCP 服务在经策略授权后免确认执行其工具。默认为 false（fail-closed：MCP 工具调用走正常审批，并以 `policy_disabled` 报告拒绝）。启用后应用含 MCP `trust: true` 的扩展包时要求 Hosted 支持 `mcp-trust/1` 能力。"
+    },
     "qwen.managed-agent.extensions.runtime-skill-import-enabled": {
       "en": "Whether eligible Sessions can explicitly discover and snapshot project Skills from their original ready execution Runtime. Requires `qwen.managed-agent.extensions.self-service-enabled` and the Hosted `managed-runtime-skill-import/1` capability. A changed or unavailable owner fails without fallback or provisioning. Disabling this does not remove published packages or watch/update source directories.",
       "zh": "是否允许符合条件的 Session 从原始 ready 执行 Runtime 显式发现项目 Skill 并制作快照。需要开启 `qwen.managed-agent.extensions.self-service-enabled`，且 Hosted 支持 `managed-runtime-skill-import/1`。owner 变化或不可用时直接失败，不回退或申请新实例。关闭本项不会删除已发布包，也不会监视或自动更新来源目录。"
@@ -449,6 +465,22 @@
     "qwen.managed-agent.extensions.skill-grant-denied-rules": {
       "en": "Comma-separated portable `permission-rules/1` rules always denied for Skill `allowedTools` grants even when listed in `skill-grant-allowed-rules` or covered by `*`. Startup refuses invalid rule syntax.",
       "zh": "以逗号分隔的可移植 `permission-rules/1` 规则黑名单，即使在 `skill-grant-allowed-rules` 中列出或被 `*` 覆盖也会拒绝 Skill 授予。启动时拒绝非法规则语法。"
+    },
+    "qwen.managed-agent.extensions.subagent-approval-mode-allowed-actors": {
+      "en": "Comma-separated publisher actor IDs trusted to request elevated extension subagent `approvalMode` values (above `default`); `*` trusts any publisher who currently holds Workspace OPERATOR access. Empty caps declared subagent modes to `default`.",
+      "zh": "以逗号分隔的发布者 actor ID 列表，允许其扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任当前仍具备 Workspace OPERATOR 权限的任意发布者。为空时声明的子 Agent 模式统一封顶为 `default`。"
+    },
+    "qwen.managed-agent.extensions.subagent-approval-mode-allowed-sources": {
+      "en": "Comma-separated `ManagedExtensionSource` provider IDs trusted to request elevated extension subagent `approvalMode` values on source-bound packages, or `*` for all providers. Empty caps declared subagent modes to `default`.",
+      "zh": "以逗号分隔的受信任 `ManagedExtensionSource` provider ID 列表，允许其来源绑定包的扩展子 Agent 声明高于 `default` 的 `approvalMode`；`*` 表示信任所有来源提供方。为空时统一封顶为 `default`。"
+    },
+    "qwen.managed-agent.extensions.subagent-approval-mode-enabled": {
+      "en": "Whether authorized extension subagents declaring `approvalMode` may acquire child approval modes above `default` up to `subagent-approval-mode-max` (always capped by the parent Session's own approval mode). Default false (fail-closed: declared subagent modes cap at `default`, while undeclared subagents retain parent mode).",
+      "zh": "是否允许受信任扩展子 Agent 通过声明 `approvalMode` 获得高于 `default`、最高不超过 `subagent-approval-mode-max` 的子会话审批模式（始终受父会话自身审批模式封顶）。默认为 false（fail-closed：已声明的子 Agent 模式封顶为 `default`，未声明的子 Agent 沿用父会话模式）。"
+    },
+    "qwen.managed-agent.extensions.subagent-approval-mode-max": {
+      "en": "Maximum child Session approval mode (`default`, `auto-edit`, or `yolo`) permitted when `subagent-approval-mode-enabled` is true for an authorized publisher; always capped by the parent Session's approval mode. Default `default`. Startup refuses unknown values.",
+      "zh": "开启 `subagent-approval-mode-enabled` 且发布者受信任时允许的子会话最高审批模式（`default`、`auto-edit` 或 `yolo`），始终受父会话自身审批模式封顶。默认为 `default`。启动时拒绝非法取值。"
     },
     "qwen.managed-agent.harness.approval-mode": {
       "en": "The approval mode Hosted Sessions start with, case-insensitive: `yolo`, `default` or `auto-edit`, plus `plan` and `auto` while Workspace files are off. Unbound built-in Sessions follow the current value; Workspace-bound Sessions pin it at creation. While `qwen.managed-agent.harness.workspace-files-enabled` is true, startup refuses any mode but the first three, and with `qwen.managed-agent.harness.workspace-shell-enabled` it refuses `yolo` too. Any other value fails the Harness connector, at startup for a single Harness.",

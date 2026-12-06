@@ -11,6 +11,7 @@ import type { ChildProcess } from 'node:child_process';
 import fsPromises from 'node:fs/promises';
 import { resolveBundleDir } from './bundlePaths.js';
 import { fileExists } from './fileUtils.js';
+import { resolveNativePlatformBinary } from './native-platform-package.js';
 import { execCommand, isCommandAvailable } from './shell-utils.js';
 import { createDebugLogger } from './debugLogger.js';
 
@@ -172,10 +173,25 @@ export function getBuiltinRipgrep(): string | null {
   const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';
 
   // Determine levels to traverse up to reach package root where vendor/ lives:
-  // - Bundle (dist/index.js): vendor copied into dist/, 0 levels
+  // - Bundle (dist/index.js): prefer platform optionalDependency, else vendor copied into dist/, 0 levels
   // - Source (src/utils/*.ts): 2 levels up
   // - Transpiled (dist/src/utils/*.js): 3 levels up
-  const inSrcUtils = __filename.includes(path.join('src', 'utils'));
+  const inSrcUtils =
+    ['ripgrepUtils.ts', 'ripgrepUtils.js'].includes(
+      path.basename(__filename),
+    ) && __dirname.endsWith(`${path.sep}src${path.sep}utils`);
+  if (!inSrcUtils) {
+    const nativeBinary = resolveNativePlatformBinary(
+      __dirname,
+      'ripgrep',
+      binaryName,
+      platform,
+      arch,
+    );
+    if (nativeBinary) {
+      return nativeBinary;
+    }
+  }
   const levelsUp = !inSrcUtils ? 0 : __filename.endsWith('.ts') ? 2 : 3;
 
   return path.join(

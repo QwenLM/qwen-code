@@ -38,6 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
@@ -363,13 +364,13 @@ public class HarnessPlacementStoreTest {
         var requests = new JdbcHarnessRequestStore(jdbc);
         var exchange = new Exchange("POST", "/session/" + SESSION + "/cancel", Map.of(), null);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "delivered", exchange, 60_000));
-        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(beforeRelease).hasSize(1);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "pending", exchange, 60_000));
         var receipt = tx.execute(status -> store.releaseOwnership(TENANT, SESSION, token, release));
         assertThat(receipt.path("state").asText()).isEqualTo("RELEASED");
         assertThat(placements.get(TENANT, SESSION).state()).isEqualTo("RELEASED");
-        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(afterRelease).isEmpty();
         assertThat(tx.<Boolean>execute(status ->
                 requests.reply(TENANT, "delivered", "boot-a", new Reply(200, Map.of(), null)))).isFalse();
@@ -964,6 +965,47 @@ public class HarnessPlacementStoreTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    // H2 does not bound a lock wait by the statement timeout, so only the MySQL subclass runs this.
+    protected void requireBoundedLifecycleGuardWait(boolean placementGuard) throws Exception {
+        var owner = place("pod-a", "boot-a");
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        pendingLifecycle(OperationKind.CLOSE, "CLOSING");
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 1 WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
+        var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> holder = pool.submit(() -> tx.executeWithoutResult(status -> {
+                if (placementGuard) {
+                    JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, TENANT);
+                } else {
+                    ToolPublicationRetentionStore.lockTenant(jdbc, TENANT);
+                }
+                held.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            long before = System.nanoTime();
+            assertThatThrownBy(() -> tx.execute(status ->
+                    placements.claimForLifecycle(owner, lifecycle, "pod-b", "boot-b")))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("tenant_guard_contended");
+            assertThat(Duration.ofNanos(System.nanoTime() - before)).isLessThan(Duration.ofSeconds(20));
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(tx.execute(status -> placements.claimForLifecycle(owner, lifecycle, "pod-b", "boot-b"))
+                .placement().instanceId()).isEqualTo("pod-b");
     }
 
     @Test

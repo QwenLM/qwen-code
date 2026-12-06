@@ -46,6 +46,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -638,6 +639,15 @@ public class HarnessPoolConnector implements HarnessConnector {
         waits.answered(tenant, requestId);
     }
 
+    @Override
+    public void observeTerminal(String tenant, String session, String boot, String prompt) {
+        channels.forEach((owner, channel) -> {
+            if (owner.bootId().equals(boot)) {
+                channel.connector().observeTerminal(tenant, session, boot, prompt);
+            }
+        });
+    }
+
     private static ManagedAgentException unavailable() {
         return new ManagedAgentException(503, "harness_pool_unavailable", "No compatible Harness owner is available");
     }
@@ -864,6 +874,16 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsSkillAllowedTools() {
         return feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
     }
 
     @Override
@@ -1109,8 +1129,10 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
-            String digest, String ingestTurn) {
-        return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn));
+            String digest, String ingestTurn, BooleanSupplier dispatchLeased) {
+        Selected selected = select(tenant, session, true);
+        return selected.channel().transport().whileLeased(dispatchLeased, () -> call(selected,
+                leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn, dispatchLeased)));
     }
 
     @Override

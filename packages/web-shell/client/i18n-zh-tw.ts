@@ -2195,6 +2195,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.action.start': '自動修復',
   'autofixPr.action.startHint': (v) =>
     `在新會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
   'autofixPr.action.resume': '恢復監視',
   'autofixPr.action.resumeHint': (v) =>
     `恢復對 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
@@ -3137,7 +3139,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'skilldesc.extensionCreator': '建立、測試和定製 Qwen Code 擴充',
   'skilldesc.goalDraft': '將模糊意圖改寫為可驗證的 /goal 目標',
   'skilldesc.loop': '按計劃或自定節奏迴圈執行提示詞',
-  'skilldesc.newApp': '從零構建新應用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相關問題',
   'skilldesc.review': '審查程式碼變更的正確性、安全、品質與效能',
   'skilldesc.simplify': '清理近期程式碼變更（複用與精簡）',

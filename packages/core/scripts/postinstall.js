@@ -111,19 +111,34 @@ function setupLandlockBinary() {
   }
 }
 
-function setupSessionScanBinary() {
-  if (process.platform !== 'linux' && process.platform !== 'darwin') return;
-  if (process.arch !== 'x64' && process.arch !== 'arm64') return;
+export function isSessionScanPlatformSupported(
+  platform = process.platform,
+  arch = process.arch,
+) {
+  if (platform !== 'linux' && platform !== 'darwin') return false;
+  return (
+    arch === 'x64' ||
+    arch === 'arm64' ||
+    (platform === 'linux' && arch === 'riscv64')
+  );
+}
+
+export function setupSessionScanBinary({
+  platform = process.platform,
+  arch = process.arch,
+  vendorDir: targetVendorDir = sessionScanVendorDir,
+} = {}) {
+  if (!isSessionScanPlatformSupported(platform, arch)) return false;
   const binary = path.join(
-    sessionScanVendorDir,
-    `${process.arch}-${process.platform}`,
+    targetVendorDir,
+    `${arch}-${platform}`,
     'qwen-session-scan',
   );
-  if (!fs.existsSync(binary)) return;
+  if (!fs.existsSync(binary)) return false;
   try {
     fs.chmodSync(binary, 0o755);
     console.log(`✓ Set executable permissions on ${binary}`);
-    if (process.platform === 'darwin') {
+    if (platform === 'darwin') {
       try {
         execSync(`xattr -d com.apple.quarantine "${binary}"`, {
           stdio: 'pipe',
@@ -132,20 +147,33 @@ function setupSessionScanBinary() {
         // Quarantine attribute may not exist.
       }
     }
+    return true;
   } catch (error) {
     console.log(
       `⚠ Could not set session-scan helper permissions: ${error.message || 'Unknown error'}`,
     );
+    return false;
+  }
+}
+
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename);
   }
 }
 
 // Wrap the entire execution to ensure no errors escape to npm
-try {
-  setupRipgrepBinaries();
-  setupLandlockBinary();
-  setupSessionScanBinary();
-} catch {
-  // Last resort catch - never let errors block npm
-  console.log('⚠ Postinstall script encountered an unexpected error');
-  console.log('  This will not affect the installation');
+if (isExecutedDirectly()) {
+  try {
+    setupRipgrepBinaries();
+    setupLandlockBinary();
+    setupSessionScanBinary();
+  } catch {
+    // Last resort catch - never let errors block npm
+    console.log('⚠ Postinstall script encountered an unexpected error');
+    console.log('  This will not affect the installation');
+  }
 }

@@ -286,7 +286,7 @@ describe('Core System Prompt (prompts.ts)', () => {
     [
       'headless',
       'a non-interactive CLI agent',
-      'Never ask the user a question',
+      'no reply can be received after your response',
     ],
     [
       'acp',
@@ -1998,29 +1998,6 @@ describe('resolvePathFromEnv helper function', () => {
         resolved(false, null),
       );
     });
-  });
-});
-
-describe('New Applications workflow deferred to skill', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.stubEnv('SANDBOX', undefined);
-  });
-
-  it('system prompt does not contain the full New Applications workflow', () => {
-    expectText(
-      getCoreSystemPrompt(),
-      [],
-      [
-        'Autonomously implement and deliver a visually appealing',
-        'Websites (Frontend):',
-        'npx create-react-app',
-      ],
-    );
-  });
-
-  it('system prompt references the new-app skill', () => {
-    expectText(getCoreSystemPrompt(), ['new-app', '## New Applications']);
   });
 });
 
