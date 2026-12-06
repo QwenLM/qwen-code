@@ -1286,6 +1286,15 @@ function testRpmDependencyVerification() {
     [
       {
         ...valid,
+        // A symbol version without its `libc.so.6(...)` wrapper is provided by
+        // no package, even though the floor matcher below ignores it.
+        dependencies: [...valid.dependencies, 'GLIBC_2.43()(64bit)'],
+      },
+      /requires names no package provides: GLIBC_2\.43\(\)\(64bit\)/,
+    ],
+    [
+      {
+        ...valid,
         dependencies: valid.dependencies.filter(
           (name) => !name.startsWith('libc.so.6(GLIBC_'),
         ),

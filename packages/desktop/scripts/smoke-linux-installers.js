@@ -319,11 +319,16 @@ export function verifyRpmDependencies(
     .filter(Boolean)
     .map((entry) => entry.split('\t')[0])
     .filter((name) => !name.startsWith('rpmlib('));
-  // A name carrying a comparison operator is never provided, and an
-  // unqualified soname is the verbatim `depends` form rpm's normal `()(64bit)`
-  // qualification never applied to; both are the broken metadata rejected here.
+  // A name carrying a comparison operator is never provided, an unqualified
+  // soname is the verbatim `depends` form rpm's normal `()(64bit)`
+  // qualification never applies to, and a bare `GLIBC_` symbol version is only
+  // provided inside a `libc.so.6(...)` name; all three are the broken metadata
+  // rejected here.
   const unprovidable = dependencies.filter(
-    (name) => /[\s<>=]/.test(name) || /\.so(?:\.\d+)*$/.test(name),
+    (name) =>
+      /[\s<>=]/.test(name) ||
+      /^GLIBC_/.test(name) ||
+      /\.so(?:\.\d+)*$/.test(name),
   );
   if (unprovidable.length > 0) {
     throw new Error(
