@@ -2091,7 +2091,7 @@ describe('llm.tsx main function', () => {
       processExitSpy.mockRestore();
     }
 
-    expect(vi.mocked(loadCliConfig).mock.calls[0]?.[12]).toBe(true);
+    expect(vi.mocked(loadCliConfig).mock.calls[0]?.[13]).toBe(true);
   });
 
   it('hands the workspace-only exemption to the main loadCliConfig call (R5-17)', async () => {
@@ -2152,7 +2152,7 @@ describe('llm.tsx main function', () => {
       processExitSpy.mockRestore();
     }
 
-    expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[12]).toBe(true);
+    expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[13]).toBe(true);
   });
 
   describe('registerLspHotReload', () => {

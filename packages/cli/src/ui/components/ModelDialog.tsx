@@ -56,7 +56,10 @@ import {
   persistSubscriptionModel,
   prepareSubscriptionModelPersistence,
 } from '../../config/subscription-model-persistence.js';
-import { formatAuxModelSelectorForDisplay } from '../../utils/aux-model-selector.js';
+import {
+  findUnregisteredAllowlistDrop,
+  formatAuxModelSelectorForDisplay,
+} from '../../utils/aux-model-selector.js';
 import {
   formatUnsupportedVoiceModelMessage,
   isSelectableVoiceModel,
@@ -69,8 +72,6 @@ import {
   checkAdvisorModelAvailability,
   isAdvisorModelEligible,
 } from '../../config/advisor-model.js';
-import { findUnregisteredAllowlistDrop } from '../../utils/aux-model-selector.js';
-
 function formatModalities(modalities?: InputModalities): string {
   if (!modalities) return t('text-only');
   const parts: string[] = [];
