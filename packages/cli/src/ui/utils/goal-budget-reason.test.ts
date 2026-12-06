@@ -40,10 +40,14 @@ function makeT(dict: TranslationDict): GoalT {
     if (Array.isArray(translation)) {
       return key;
     }
+    const template =
+      typeof translation === 'function'
+        ? translation(params ?? {})
+        : translation;
     if (!params) {
-      return translation;
+      return template;
     }
-    return translation.replace(
+    return template.replace(
       /\{\{(\w+)\}\}/g,
       (match, name) => params[name] ?? match,
     );
