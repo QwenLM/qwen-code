@@ -2,7 +2,7 @@
 
 [English](2026-12-07-rust-artifact-scanner.md) | [简体中文](2026-12-07-rust-artifact-scanner.zh-CN.md)
 
-- **状态：** 实现中（issue #19308；`x64-linux` 与 `riscv64-linux` 二进制已在本地重建，`arm64-linux` 与 `arm64-darwin` 将通过 `.github/workflows/verify-session-scan-helper.yml` CI 产物同步）
+- **状态：** 已在 PR #19318 实现（issue #19308；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均已同步至源码 SHA-256 `a99099a7be19`，由 `.github/workflows/verify-session-scan-helper.yml` 校验）
 - **日期：** 2026-12-07
 - **关联 PR / Issue：** Issue #19308；复用并扩展 PR #19011（`scan-catalog`）、PR #19163（`prune-transcript`）、PR #19167（`search-sessions`）的 `qwen-session-scan` 双轨基础设施以及 PR #19268 的按平台原生二进制分发体系
 
@@ -99,7 +99,7 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 
 ## 约束与风险
 
-- **跨平台预编译二进制同步：** `x64-linux` 与 `riscv64-linux` 已在本地重建；`arm64-linux` 与 `arm64-darwin` 二进制在 PR 合入前需从 `.github/workflows/verify-session-scan-helper.yml` CI 产物同步，以确保四个平台的提交二进制均匹配 `qwen-session-scan.rs` 的 SHA-256。
+- **跨平台预编译二进制同步：** 全部四个平台二进制（`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin`）均已对齐 `qwen-session-scan.rs` SHA-256 `a99099a7be19`（其中 `arm64-linux` 与 `arm64-darwin` 同步自 `.github/workflows/verify-session-scan-helper.yml` CI 产物）。
 - **`transcript-records.ts` 与 `ArtifactRecordRole` 的同步约束：** 若未来在 `packages/core/src/utils/transcript-records.ts` 新增非会话或非阻塞 `system` subtype，须同步更新 `qwen-session-scan.rs` 中的 `ArtifactRecordRole` 分类（由双轨等价单测守卫）。
 - **多产物会话的 stdout 缓冲：** 单文件返回的产物记录受 `maxRetainedEstimateBytes`（默认 `128 MiB`）与 TS 单行缓冲上限双重约束；异常大输出行自动 fail-closed 回退至 JS。
 
@@ -110,4 +110,4 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 - [x] CLI 既有与新增单测（`workspace-artifact-cache.test.ts`、`session-artifact-library.test.ts`、`routes/session-artifact-library.test.ts`、`process-env-guard.test.ts`）全部通过，含 `WorkspaceArtifactCache.runBatchRead` 单次 spawn 断言。
 - [x] 真实语料 100 个最大冷会话（`2.54 GiB`）与 202 个混合活跃/归档会话 A/B 深度等价校验 100% 通过，端到端批量加速 **20.2x**（`18.8 s -> 0.93 s`）。
 - [x] `.github/workflows/verify-session-scan-helper.yml` 已补充 `scan-artifacts` 跨平台自检并同步 `.github/workflows/.size-baseline`。
-- [ ] PR 合入前从 CI `Verify Session Scan helper` 产物同步 `arm64-linux` 与 `arm64-darwin` 二进制。
+- [x] `arm64-linux` 与 `arm64-darwin` 二进制已从 CI `Verify Session Scan helper`（run `47676665237`）产物同步并核验对齐源码 SHA-256 `a99099a7be19`。

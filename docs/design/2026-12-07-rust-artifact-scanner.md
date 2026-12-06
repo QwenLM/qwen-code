@@ -2,7 +2,7 @@
 
 [English](2026-12-07-rust-artifact-scanner.md) | [简体中文](2026-12-07-rust-artifact-scanner.zh-CN.md)
 
-- **Status:** In Implementation (issue #19308; `x64-linux` and `riscv64-linux` binaries rebuilt locally, `arm64-linux` and `arm64-darwin` synced via `.github/workflows/verify-session-scan-helper.yml`)
+- **Status:** Implemented in PR #19318 (issue #19308; all four platform binaries `x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin` synced to source SHA-256 `a99099a7be19` and verified by `.github/workflows/verify-session-scan-helper.yml`)
 - **Date:** 2026-12-07
 - **Related Issues / PRs:** Issue #19308; extends the `qwen-session-scan` dual-track infrastructure from PR #19011 (`scan-catalog`), PR #19163 (`prune-transcript`), PR #19167 (`search-sessions`), and per-platform native distribution from PR #19268
 
@@ -99,7 +99,7 @@ Measured on Linux x86_64 against real `qwen-code` transcripts (`origin/main` `4a
 
 ## Constraints & Risks
 
-- **Prebuilt cross-platform binaries:** `x64-linux` and `riscv64-linux` are rebuilt locally; `arm64-linux` and `arm64-darwin` binaries must be synced from `.github/workflows/verify-session-scan-helper.yml` CI artifacts before merging so every committed binary matches `qwen-session-scan.rs` SHA-256.
+- **Prebuilt cross-platform binaries:** All four platform binaries (`x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin`) match `qwen-session-scan.rs` SHA-256 `a99099a7be19` (`arm64-linux` and `arm64-darwin` synced from `.github/workflows/verify-session-scan-helper.yml` CI artifacts).
 - **Any drift between `transcript-records.ts` and `ArtifactRecordRole`:** If a new non-conversation or non-blocking system subtype is added in `packages/core/src/utils/transcript-records.ts`, `qwen-session-scan.rs` must be updated in lockstep (pinned by dual-track parity unit tests).
 - **Stdout buffering for artifact-heavy sessions:** Each result line's artifact records are bounded by `maxRetainedEstimateBytes` (`128 MiB` default) and a TS per-line cap; pathological lines fail closed to JS.
 
@@ -110,4 +110,4 @@ Measured on Linux x86_64 against real `qwen-code` transcripts (`origin/main` `4a
 - [x] Existing and new CLI tests (`workspace-artifact-cache.test.ts`, `session-artifact-library.test.ts`, `routes/session-artifact-library.test.ts`, `process-env-guard.test.ts`) green, including single-spawn verification for `WorkspaceArtifactCache.runBatchRead`.
 - [x] Real-corpus A/B `deepStrictEqual` parity verified across 100 largest sessions (`2.54 GiB`) and 202 mixed active/archived sessions with `> 20x` batch speedup (`18.8 s -> 0.93 s`).
 - [x] `.github/workflows/verify-session-scan-helper.yml` extended with `scan-artifacts` cross-platform verification and `.github/workflows/.size-baseline` synchronized.
-- [ ] `arm64-linux` and `arm64-darwin` vendored binaries synced from CI `Verify Session Scan helper` artifacts before PR merge.
+- [x] `arm64-linux` and `arm64-darwin` vendored binaries synced from CI `Verify Session Scan helper` artifacts (run `47676665237`) and verified against source SHA-256 `a99099a7be19`.

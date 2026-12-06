@@ -604,6 +604,27 @@ describe.skipIf(!hasRealBinary)(
             ),
         },
         {
+          name: 'glued artifact event recovered by JS after Rust fallback',
+          build: (id) =>
+            Buffer.from(
+              baseRecord(id, 'u1') +
+                JSON.stringify(
+                  makeArtifactEventRecord(id, cwd, {
+                    uuid: 'art-glued',
+                    parentUuid: 'u1',
+                    sequence: 1,
+                    workspacePath: 'glued.md',
+                  }),
+                ) +
+                '\n',
+            ),
+        },
+        {
+          name: 'unterminated trailing partial line',
+          build: (id) =>
+            Buffer.from(`${baseRecord(id, 'u1')}\n{"uuid":"b","type":"sys`),
+        },
+        {
           name: 'truncated JSON line',
           build: (id) => Buffer.from(baseRecord(id) + '\n{broken\n'),
         },
@@ -771,8 +792,63 @@ describe.skipIf(!hasRealBinary)(
         await expect(
           service.readSessionArtifactSnapshot(fifoId),
         ).rejects.toThrow(SessionStorageEntryError);
+
+        process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
+        await expect(
+          service.readSessionArtifactSnapshot(targetId),
+        ).rejects.toThrow(SessionStorageEntryError);
+        await expect(
+          service.readSessionArtifactSnapshot(fifoId),
+        ).rejects.toThrow(SessionStorageEntryError);
       },
     );
+
+    it('classifies unicode-escaped subtype values identically on both Rust and JS paths', async () => {
+      const id = randomUUID();
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      const u1 = JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: id,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      });
+      const art = JSON.stringify(
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-esc',
+          parentUuid: 'u1',
+          sequence: 1,
+          workspacePath: 'escaped.md',
+        }),
+      ).replace(
+        '"subtype":"session_artifact_event"',
+        '"subtype":"\\u0073ession_artifact_event"',
+      );
+      await fs.writeFile(filePath, `${u1}\n${art}\n`);
+      const st = await fs.lstat(filePath);
+      const raw = await scanSessionArtifactsBatchWithRust([
+        {
+          key: filePath,
+          filePath,
+          expectedSessionId: id,
+          expectedSize: st.size,
+        },
+      ]);
+      expect(raw?.get(filePath)?.status).toBe('ok');
+      const outcome = await assertSingleParity(id);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) {
+        const snap = outcome.value as {
+          artifacts: Array<{ workspacePath?: string }>;
+        };
+        expect(snap.artifacts.map((a) => a.workspacePath)).toEqual([
+          'escaped.md',
+        ]);
+      }
+    });
 
     it('matches JS exact line_too_large and retained_too_large budgets (including >= 4 MiB multi-threaded partition path)', async () => {
       // 1. Line too large (terminated + unterminated)
