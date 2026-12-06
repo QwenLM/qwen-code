@@ -21,6 +21,7 @@ import type {
   ManagedMcpOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import {
+  loadManagedMcpManifest,
   ManagedMcpRuntime,
   type ManagedMcpDefinition,
   type ManagedMcpManifest,
@@ -873,11 +874,18 @@ describe('Managed MCP Runtime', () => {
     { args: ['\0'] },
     { env: { KEY: '\0' } },
     { env: { ['KEY\0']: 'value' } },
-  ])('rejects stdio NUL inputs before allocating a connection: %j', (input) => {
-    expect(() => runtime([{ ...stdioDefinition(), ...input }])).toThrow(
-      'managed_mcp_manifest_invalid',
-    );
-  });
+    { description: 'bad\0desc' },
+    { description: 'x'.repeat(4097) },
+    { discoveryTimeoutMs: 0 },
+    { discoveryTimeoutMs: 300_001 },
+  ])(
+    'rejects invalid manifest fields before allocating a connection: %j',
+    (input) => {
+      expect(() => runtime([{ ...stdioDefinition(), ...input }])).toThrow(
+        'managed_mcp_manifest_invalid',
+      );
+    },
+  );
 
   it('treats method-not-found catalogs as authoritative empty lists', async () => {
     const definition = stdioDefinition();
@@ -2141,4 +2149,199 @@ describe('parked connection upkeep', () => {
       vi.restoreAllMocks();
     }
   }, 30_000);
+
+  it('applies discoveryTimeoutMs independently of tool-call timeoutMs and preserves server description on catalog', async () => {
+    let initDelayMs = 0;
+    let toolsListDelayMs = 0;
+    let callDelayMs = 0;
+    let toolsListCalls = 0;
+    const server = createServer(async (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        id?: string | number;
+        method: string;
+      };
+      if (body.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      if (body.method === 'tools/list') {
+        toolsListCalls += 1;
+      }
+      const delayMs =
+        body.method === 'initialize'
+          ? initDelayMs
+          : body.method === 'tools/list'
+            ? toolsListDelayMs
+            : body.method === 'tools/call'
+              ? callDelayMs
+              : 0;
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      if (response.destroyed || response.writableEnded) return;
+      const result =
+        body.method === 'initialize'
+          ? {
+              protocolVersion: '2024-11-05',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'browser', version: '1' },
+            }
+          : body.method === 'tools/list'
+            ? {
+                tools: [
+                  {
+                    name: 'navigate',
+                    description: 'Open URL',
+                    inputSchema: { type: 'object' },
+                  },
+                ],
+              }
+            : body.method === 'tools/call'
+              ? { content: [{ type: 'text', text: 'ok' }] }
+              : {};
+      response
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as { port: number };
+    const baseDef = (
+      serverId: string,
+      overrides: Partial<ManagedMcpDefinition>,
+    ): ManagedMcpDefinition => ({
+      tenantId: sessionKey.tenantId,
+      workspaceId: sessionKey.workspaceId,
+      serverId,
+      serverRevision: 1,
+      definitionDigest,
+      transport: 'streamable-http',
+      url: `http://127.0.0.1:${port}/mcp`,
+      ...overrides,
+    });
+
+    // 1. Slow initialize times out under discoveryTimeoutMs despite large tool timeoutMs.
+    initDelayMs = 400;
+    const initInstance = runtime([
+      baseDef('slow-init', { discoveryTimeoutMs: 100, timeoutMs: 30_000 }),
+    ]);
+    const initView = await settled(initInstance, {
+      ...configure(),
+      serverId: 'slow-init',
+      operationId: 'cfg-init',
+      grant: grant('cfg-init'),
+    });
+    expect(initView.error?.code).toBe('managed_mcp_connection_failed');
+
+    // 2. Slow tools/list times out under discoveryTimeoutMs while preserving catalog description.
+    initDelayMs = 0;
+    toolsListDelayMs = 400;
+    const listInstance = runtime([
+      baseDef('slow-list', {
+        description: 'Browser automation server',
+        discoveryTimeoutMs: 100,
+        timeoutMs: 30_000,
+      }),
+    ]);
+    const listView = await settled(listInstance, {
+      ...configure(),
+      serverId: 'slow-list',
+      operationId: 'cfg-list',
+      grant: grant('cfg-list'),
+    });
+    expect(listView.catalog?.description).toBe('Browser automation server');
+    expect(listView.catalog?.discovery.tools).toBe('failed');
+
+    // 3. Fast discovery + slow tool call (> discoveryTimeoutMs) succeeds under tool timeoutMs.
+    toolsListDelayMs = 0;
+    callDelayMs = 220;
+    const callInstance = runtime([
+      baseDef('fast-discover', {
+        description: 'Browser automation server',
+        discoveryTimeoutMs: 100,
+        timeoutMs: 10_000,
+      }),
+    ]);
+    const callCfg = await settled(callInstance, {
+      ...configure(),
+      serverId: 'fast-discover',
+    });
+    expect(callCfg.catalog?.description).toBe('Browser automation server');
+    expect(callCfg.catalog?.discovery.tools).toBe('complete');
+    const callRes = await callInstance.invokeTool(
+      runtimeSessionId,
+      invoke(callCfg.catalog!, 'call-1', {
+        kind: 'tool_call',
+        name: 'navigate',
+        arguments: {},
+      }),
+    );
+    expect(callRes.state).toBe('settled');
+    expect(callRes.response).toMatchObject({
+      content: [{ type: 'text', text: 'ok' }],
+    });
+
+    // 4. Overlapping mcp-discover refreshes each receive a fresh discovery budget when queued.
+    toolsListCalls = 0;
+    toolsListDelayMs = 350;
+    callDelayMs = 0;
+    const queuedInstance = runtime([
+      baseDef('queued-discover', {
+        description: 'Queued browser server',
+        discoveryTimeoutMs: 600,
+        timeoutMs: 10_000,
+      }),
+    ]);
+    const queuedCfg = await settled(queuedInstance, {
+      ...configure(),
+      serverId: 'queued-discover',
+      operationId: 'cfg-queued',
+      grant: grant('cfg-queued'),
+    });
+    expect(queuedCfg.catalog?.discovery.tools).toBe('complete');
+    const [firstDiscover, secondDiscover] = await Promise.all([
+      settled(queuedInstance, {
+        kind: 'mcp-discover',
+        sessionKey,
+        operationId: 'discover-1',
+        serverId: 'queued-discover',
+        serverRevision: 1,
+        connectionGeneration: queuedCfg.catalog!.connectionGeneration,
+        grant: grant('cfg-queued'),
+      }),
+      settled(queuedInstance, {
+        kind: 'mcp-discover',
+        sessionKey,
+        operationId: 'discover-2',
+        serverId: 'queued-discover',
+        serverRevision: 1,
+        connectionGeneration: queuedCfg.catalog!.connectionGeneration,
+        grant: grant('cfg-queued'),
+      }),
+    ]);
+    expect(firstDiscover.catalog?.discovery.tools).toBe('complete');
+    expect(secondDiscover.catalog?.discovery.tools).toBe('complete');
+    expect(toolsListCalls).toBe(3);
+
+    // 5. Manifest rejects discoveryTimeoutMs below the 100ms daemon floor.
+    const invalidManifest = path.join(directory, 'invalid-discovery.json');
+    await writeFile(
+      invalidManifest,
+      JSON.stringify({
+        version: 1,
+        servers: [baseDef('too-low', { discoveryTimeoutMs: 50 })],
+      }),
+    );
+    expect(() => loadManagedMcpManifest(invalidManifest)).toThrow(
+      'managed_mcp_manifest_invalid',
+    );
+  });
 });

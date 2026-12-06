@@ -1499,7 +1499,9 @@ export const ZH: Messages = {
   'askUser.askDetails': '问细节',
   'askUser.askDetailsHint': '打开侧边任务，在作答前解释这个问题',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 主会话正在等我回答上面的问题。我想先了解细节，再作答。请先阅读相关代码与上下文。结论以你核实到的事实为准，未核实的内容要标注。
 
@@ -3188,7 +3190,6 @@ export const ZH: Messages = {
   'skilldesc.extensionCreator': '创建、测试和定制 Qwen Code 扩展',
   'skilldesc.goalDraft': '将模糊意图改写为可验证的 /goal 目标',
   'skilldesc.loop': '按计划或自定节奏循环运行提示词',
-  'skilldesc.newApp': '从零构建新应用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相关问题',
   'skilldesc.review': '审查代码变更的正确性、安全、质量与性能',
   'skilldesc.simplify': '清理近期代码变更（复用与精简）',

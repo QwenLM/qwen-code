@@ -126,9 +126,10 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
         return transactions.execute(status -> {
             long nowMs = databaseNowMillis();
             long leaseUntilMs = nowMs + Math.max(1_000L, leaseDuration.toMillis());
-            List<PullerClaim> rows = jdbc.query(
+            record Candidate(long currentGen, PullerClaim claim) {}
+            List<Candidate> rows = jdbc.query(
                     "SELECT binding_state, observation_owner, observation_lease_until, observation_generation"
-                            + " FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ? FOR UPDATE",
+                            + " FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ?",
                     (rs, index) -> {
                         if (!"READY".equals(rs.getString("binding_state"))) {
                             return null;
@@ -139,36 +140,31 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         long currentLease = rs.getLong("observation_lease_until");
                         boolean leaseNull = rs.wasNull();
                         long currentGen = rs.getLong("observation_generation");
-                        if (currentOwner != null
-                                && !currentOwner.equals(ownerId)
-                                && !leaseNull
-                                && currentLease > nowMs) {
+                        if (currentOwner != null && !currentOwner.equals(ownerId)
+                                && !leaseNull && currentLease > nowMs) {
                             return null;
                         }
                         long nextGen = currentOwner != null && currentOwner.equals(ownerId)
                                 ? Math.max(1L, currentGen) : currentGen + 1L;
-                        return new PullerClaim(
-                                bindingId,
-                                runtimeGeneration,
-                                ownerId,
-                                nextGen,
-                                Instant.ofEpochMilli(leaseUntilMs));
+                        return new Candidate(currentGen, new PullerClaim(bindingId, runtimeGeneration,
+                                ownerId, nextGen, Instant.ofEpochMilli(leaseUntilMs)));
                     },
-                    bindingId,
-                    runtimeGeneration);
+                    bindingId, runtimeGeneration);
             if (rows.isEmpty() || rows.getFirst() == null) {
                 return null;
             }
-            PullerClaim claimed = rows.getFirst();
-            jdbc.update(
+            Candidate candidate = rows.getFirst();
+            byte[] ownerBytes = bytes(ownerId);
+            int updated = jdbc.update(
                     "UPDATE ma_runtime_binding SET observation_owner = ?, observation_lease_until = ?,"
-                            + " observation_generation = ? WHERE binding_id = ? AND runtime_generation = ?",
-                    bytes(ownerId),
-                    claimed.leaseUntil().toEpochMilli(),
-                    claimed.pullerGeneration(),
-                    bindingId,
-                    runtimeGeneration);
-            return claimed;
+                            + " observation_generation = ? WHERE binding_id = ? AND runtime_generation = ?"
+                            + " AND binding_state = 'READY' AND observation_generation = ?"
+                            + " AND (observation_owner IS NULL OR observation_owner = ?"
+                            + " OR observation_lease_until IS NULL OR observation_lease_until <= ?)",
+                    ownerBytes, candidate.claim().leaseUntil().toEpochMilli(),
+                    candidate.claim().pullerGeneration(), bindingId, runtimeGeneration,
+                    candidate.currentGen(), ownerBytes, nowMs);
+            return updated == 1 ? candidate.claim() : null;
         });
     }
 
@@ -181,20 +177,13 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     "UPDATE ma_runtime_binding SET observation_lease_until = ?"
                             + " WHERE binding_id = ? AND runtime_generation = ? AND binding_state = 'READY'"
                             + " AND observation_owner = ? AND observation_generation = ?",
-                    leaseUntilMs,
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    bytes(claim.ownerId()),
-                    claim.pullerGeneration());
+                    leaseUntilMs, claim.bindingId(), claim.runtimeGeneration(),
+                    bytes(claim.ownerId()), claim.pullerGeneration());
             if (updated == 0) {
                 return null;
             }
-            return new PullerClaim(
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    claim.ownerId(),
-                    claim.pullerGeneration(),
-                    Instant.ofEpochMilli(leaseUntilMs));
+            return new PullerClaim(claim.bindingId(), claim.runtimeGeneration(),
+                    claim.ownerId(), claim.pullerGeneration(), Instant.ofEpochMilli(leaseUntilMs));
         });
     }
 

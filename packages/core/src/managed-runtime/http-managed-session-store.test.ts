@@ -721,6 +721,92 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
+  it('queries session skill grant authorization and falls back cleanly on null or unmapped 404', async () => {
+    const server = new FakeManagedSessionStore();
+    const authorization = {
+      policyVersion: 'v1:abc',
+      skills: [
+        {
+          skillName: 'ops:diag',
+          extensionId: 'ops',
+          packageRevision: 2,
+          packageDigest: 'a'.repeat(64),
+          permittedRules: ['Read', 'Bash(git status)'],
+          refusedGrants: [
+            { rule: 'Edit(src/**)', reason: 'rule_unsupported' as const },
+          ],
+        },
+      ],
+    };
+    const pins = [
+      {
+        extensionId: 'ops',
+        packageRevision: 2,
+        packageDigest: 'a'.repeat(64),
+      },
+    ];
+    let responseFactory: () => Response = () => jsonResponse(authorization);
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) =>
+      requestUrl(input).endsWith('/skill-grants:query')
+        ? responseFactory()
+        : server.fetch(input, init),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:8080',
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      await expect(stores.skillGrants(pins)).resolves.toEqual(authorization);
+      const [, init] = fetchFn.mock.calls.find(([input]) =>
+        requestUrl(input).endsWith('/skill-grants:query'),
+      )!;
+      expect(JSON.parse(String(init?.body))).toEqual({
+        workspaceId: SESSION_KEY.workspaceId,
+        writerId: 'harness-a',
+        writerGeneration: 1,
+        pins,
+        includeMcpTrust: true,
+        includeSubagents: true,
+      });
+
+      responseFactory = () => jsonResponse(null);
+      await expect(stores.skillGrants(pins)).resolves.toBeUndefined();
+
+      responseFactory = () =>
+        jsonResponse(
+          { error: { code: 'not_found', message: 'unmapped' } },
+          404,
+        );
+      await expect(stores.skillGrants(pins)).resolves.toBeUndefined();
+
+      responseFactory = () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'managed_session_not_found',
+              message: 'missing session',
+            },
+          },
+          404,
+        );
+      await expect(stores.skillGrants(pins)).rejects.toMatchObject({
+        status: 404,
+        remoteCode: 'managed_session_not_found',
+      });
+
+      responseFactory = () => jsonResponse({ policyVersion: 123, skills: [] });
+      await expect(stores.skillGrants(pins)).rejects.toThrow(
+        /skill grant authorization is invalid/,
+      );
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
   async function createSessionOpener(server: FakeManagedSessionStore) {
     const runtimeBaseDir = await mkdtemp(
       path.join(tmpdir(), 'managed-http-store-'),
@@ -906,6 +992,101 @@ describe('HTTP Managed Session store', () => {
         );
     },
   );
+
+  it('commits the declared nested refs of a resource without parsing or reading it back', async () => {
+    const server = new FakeManagedSessionStore();
+    const open = await createSessionOpener(server);
+    const session = await open('harness-a', TOKEN_A);
+    const { definitionRef, rootSnapshotRef } = session.authority.sessionHeader;
+    const unparsable = Buffer.from('not json');
+    await expect(
+      session.resources.publish('hosted-model-request', unparsable, undefined, [
+        { ...definitionRef, extra: true } as ManagedSessionDurableRef,
+      ]),
+    ).rejects.toThrow(/nested resource/);
+    const recoveryRef = await session.resources.publish(
+      'hosted-model-request',
+      unparsable,
+      undefined,
+      [definitionRef, rootSnapshotRef],
+    );
+    expect(() => collectNestedResourceRefs(recoveryRef, unparsable)).toThrow(
+      /not valid JSON/,
+    );
+    const routeRef = await session.resources.publish(
+      'managed-hosted-model-route',
+      Buffer.from('{}'),
+    );
+    const commitAttempt = (state: 'started' | 'output_committed') =>
+      session.authority.appendExecutionEvent(
+        {
+          operation: 'model.attempt',
+          commandId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          contentDigest: 'e'.repeat(64),
+        },
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          kind: 'model.attempt',
+          occurredAt: Date.now(),
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          payload: {
+            attemptId: 'prompt:main:0',
+            routeRef,
+            inputCheckpointRef: null,
+            state,
+            usageRef: null,
+            recoveryRef,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+    await commitAttempt('started');
+    const resources = server.commits.at(-1)?.['resources'];
+    expect(resources).toHaveLength(4);
+    expect(resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ...recoveryRef,
+          bytesBase64: unparsable.toString('base64'),
+        }),
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+
+    await commitAttempt('output_committed');
+    const terminal = server.commits.at(-1)?.['resources'] as Array<
+      Record<string, unknown>
+    >;
+    expect(terminal).toHaveLength(4);
+    expect(terminal).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+    expect(
+      terminal.find(
+        (resource) => resource['resourceId'] === recoveryRef.resourceId,
+      ),
+    ).toEqual(recoveryRef);
+    expect(
+      server.fetch.mock.calls.filter(([url]) =>
+        requestUrl(url).includes(`/resources/${recoveryRef.resourceId}`),
+      ),
+    ).toHaveLength(0);
+    await session.close();
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();

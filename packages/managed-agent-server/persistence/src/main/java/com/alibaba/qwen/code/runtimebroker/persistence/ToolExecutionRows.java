@@ -100,6 +100,18 @@ final class ToolExecutionRows {
 
     static void updateExecution(Connection connection,
             ToolExecutionRecord record) throws SQLException {
+        if (!updateExecution(connection, record, null)) {
+            throw new SQLException("Tool execution update failed");
+        }
+    }
+
+    static boolean updateExecutionIfVersion(Connection connection,
+            ToolExecutionRecord record, long expectedVersion) throws SQLException {
+        return updateExecution(connection, record, expectedVersion);
+    }
+
+    private static boolean updateExecution(Connection connection,
+            ToolExecutionRecord record, Long expectedVersion) throws SQLException {
         String sql = "UPDATE ma_tool_execution SET execution_state = ?, "
                 + "execution_status = ?, result_json = ?, "
                 + "last_sequence = ?, is_cancel_requested = ?, "
@@ -107,7 +119,8 @@ final class ToolExecutionRows {
                 + "dispatch_generation = ?, record_version = ?, "
                 + "settled_at = ?, abandoned_at = ?, loss_evidence_id = ?, "
                 + "authorized_dispatch_generation = ?, authorized_binding_version = ? "
-                + "WHERE execution_call_id = ?";
+                + "WHERE execution_call_id = ?"
+                + (expectedVersion == null ? "" : " AND record_version = ?");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, record.getState().name());
             statement.setString(2, record.getExecutionStatus());
@@ -126,9 +139,10 @@ final class ToolExecutionRows {
             statement.setObject(13, record.getAuthorizedDispatchGeneration(), java.sql.Types.BIGINT);
             statement.setObject(14, record.getAuthorizedBindingVersion(), java.sql.Types.BIGINT);
             JdbcRepositorySupport.setIdentity(statement, 15, record.getExecutionCallId());
-            if (statement.executeUpdate() != 1) {
-                throw new SQLException("Tool execution update failed");
+            if (expectedVersion != null) {
+                statement.setLong(16, expectedVersion);
             }
+            return statement.executeUpdate() == 1;
         }
     }
 

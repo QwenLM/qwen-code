@@ -1609,6 +1609,7 @@ export class SessionAgentOrchestrator {
     delete live.author.runtimeId;
     // The Host never ran it: nothing it streamed belongs to the next attempt.
     delete live.frame.permission;
+    delete live.frame.remoteSession;
     delete live.frame.outputText;
     delete live.frame.thoughtText;
     delete live.frame.steps;
@@ -2363,6 +2364,12 @@ export class SessionAgentOrchestrator {
     switch (event.type) {
       case 'native_session':
         live.nativeSessionId = event.nativeSessionId;
+        if (live.remote?.program === 'qwen' && event.hostWorkspace) {
+          frame.remoteSession = {
+            ...event.hostWorkspace,
+            nativeSessionId: event.nativeSessionId,
+          };
+        }
         break;
       case 'text_delta':
         frame.outputText = ((frame.outputText ?? '') + event.text).slice(

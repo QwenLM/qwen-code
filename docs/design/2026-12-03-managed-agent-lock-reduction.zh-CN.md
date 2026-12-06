@@ -4,7 +4,7 @@
 
 ## 状态与范围
 
-- **状态**：已设计并在 `main`（`c7d73149246`）上拆分为三个可独立评审、可独立回滚的 PR 实现，关联追踪 Issue [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075)。
+- **状态**：已实施 —— Batch 1–3 及后续加固已分别合入 `#19102`（`d775674d632`）、`#19103`（`b630844e150`）、`#19104`（`0e76d723e1f`）与 `#19140`（`380535ad424`），追踪 Issue [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075) 已关闭。
 - **日期**：2026-12-03。
 - **范围**：`packages/managed-agent-server`（`contracts`、`persistence`、`control-plane`、`runtime-broker`、`runtime-local`、`runtime-ssh`、`adapters`、`server`、`verification`），覆盖 MySQL/H2 SQL 行锁、间隙锁、租户守卫锁以及 Java 内存同步/并发锁。
 - **相关设计**：[锁盘点](2026-11-12-managed-agent-lock-inventory.zh-CN.md)、[锁作用域](2026-11-04-managed-lock-scope.zh-CN.md)、[其余锁优化](2026-11-05-managed-remaining-lock-optimization.zh-CN.md)、[binding control 租户守卫](2026-11-06-managed-binding-control-tenant-guards.zh-CN.md)、[publication 租户守卫](2026-11-04-managed-publication-tenant-guards.zh-CN.md)、`#19063`（无监听器的 pull 模式 Hosted Harness）及 `#19074`（并发 Session 写入切 `READ_COMMITTED` 与死锁受害者重试）。
@@ -92,9 +92,9 @@
 3. **`AgentStoreRows` 延迟 `ma_event_stream` 锁**：
    - 将 `requireSessionForUpdate`（只锁 `ma_session`，无锁读取 `ma_event_stream`）与 `requireSessionWithStreamForUpdate`（同时锁 `ma_session` 与 `ma_event_stream`）分离；仅实际变更流或依赖 `["root","stream","turn"]` 契约的路径调用 `requireSessionWithStreamForUpdate`（`requireSessionTurnForUpdate`、`AgentSessionCommands.beginSessionMutation`、`AgentMessageProjection.advanceReplayFloor`/`materializeNextBatch`），避免其余 30+ 调用点预锁 `ma_event_stream`。
 4. **乐观 CAS `UPDATE`、`SKIP LOCKED` 与先探测再插入**：
-   - 单条条件 `UPDATE` CAS（去掉前置 `SELECT FOR UPDATE`）：`JdbcRuntimeSessionRepository.compareAndSet`（0 行时无锁查区分终态重激活异常）、`JdbcToolExecutionRepository`（`compareAndSet` 非授权路径、`renewDispatch`、`requestCancel`、`settlePrepared`）、`JdbcToolExecutionObservations`、`JdbcRuntimeStageStore.claimBindingPuller`（针对同毫秒同代续约 `useAffectedRows=true` 返回 0 行补充 `FOR SHARE` 确认）及 `JdbcHarnessPlacementStore.recordDemand`。
+   - 单条条件 `UPDATE` CAS（去掉前置 `SELECT FOR UPDATE`）：`JdbcRuntimeSessionRepository.compareAndSet`（0 行时无锁查区分终态重激活异常）、`JdbcToolExecutionRepository`（`compareAndSet` 非授权路径、`renewDispatch`、`requestCancel`、`settlePrepared`）、`JdbcToolExecutionObservations`、`JdbcRuntimeStageStore.claimBindingPuller` / `renewBindingPuller` 及 `JdbcHarnessPlacementStore.recordDemand`。
    - `READ_COMMITTED` + `FOR UPDATE SKIP LOCKED`：`JdbcHarnessRequestStore.sweep` 与 `JdbcManagedUserMessageStore.startNext`；`JdbcManagedUserMessageStore.queryMessages` 新增无锁读快路径 `tryReadSnapshot`。
-   - 先无锁探测 + 捕获 `DuplicateKeyException` 后按 `FOR UPDATE` 当前读核对校验（保证 MySQL `REPEATABLE READ` 下不读陈旧 `ReadView`）：`JournalStoreRows.storedResource`、`JournalResourceReads.readResource`、`JournalWriterLifecycle.releaseOwnership`、`JournalResourceWrites.publishAgentResource`、`WorkspaceEvidenceResources.publish` 及 `ManagedReceipts.find` 探测点（`ExternalStorageRegistrationStore`、`ExternalWorkspaceMaterializationStore`、`AgentLifecycleOperations.unarchiveWorkspaceSession`）。
+   - 先无锁探测 + 捕获 `DuplicateKeyException` 后按 `FOR SHARE` 当前读（H2 回退 `FOR UPDATE`）核对校验（保证 MySQL `REPEATABLE READ` 下不读陈旧 `ReadView` 且避免并发只读校验互斥）：`JournalStoreRows.storedResource`、`JournalResourceReads.readResource`、`JournalWriterLifecycle.releaseOwnership`、`JournalResourceWrites`（`publishAgentResource`、`publishToolResult`、`insertResource`）、`WorkspaceEvidenceResources.publish` 及 `ManagedReceipts.find` 探测点（`ExternalStorageRegistrationStore`、`ExternalWorkspaceMaterializationStore`、`AgentLifecycleOperations.unarchiveWorkspaceSession`）。
 
 ## 保留契约与显式跳过点
 
@@ -107,7 +107,7 @@
 
 ## 风险与回滚方案
 
-- **MySQL 8.4 `REPEATABLE READ` / `FOR SHARE` / `useAffectedRows` 实库行为**：H2 无原生 `FOR SHARE` 语法，本地验证时共享锁回退为 `FOR UPDATE`；MySQL 8.4 并发抢锁、`SKIP LOCKED`、`EXPLAIN` 索引使用及 `useAffectedRows` 边界必须通过 CI `mysql-integration` 验证。
+- **MySQL 8.4 `REPEATABLE READ` / `FOR SHARE` 实库行为**：H2 无原生 `FOR SHARE` 语法，本地验证时共享锁回退为 `FOR UPDATE`；MySQL 8.4 并发抢锁、`SKIP LOCKED` 与 `EXPLAIN` 索引使用通过 CI `mysql-integration` 验证；`claimBindingPuller` 与 `renewBindingPuller` 等单行 CAS `UPDATE` 依赖 Connector/J 默认 found-rows 语义。
 - **独立拆分与回滚**：
   - PR 1（`Batch 1 + 设计文档`）不改表结构与锁契约；
   - PR 2（`Batch 2`）隔离索引、OSS I/O 移出与 collector/publication 缩锁；

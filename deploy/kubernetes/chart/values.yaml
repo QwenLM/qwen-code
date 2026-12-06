@@ -11,6 +11,9 @@ server:
 harness:
   image: ''
   replicas: 2
+  # Sessions each Harness Pod may hold or be opening before it claims no more.
+  # Empty sets no limit beyond its eight concurrent cold opens; see the README.
+  maxSessions: ''
   resources:
     requests:
       cpu: '250m'

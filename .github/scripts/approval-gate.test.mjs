@@ -1051,6 +1051,8 @@ describe('workflow wiring', () => {
   });
 
   it('pins approval-gate.yml permissions, concurrency structure, job if, checkout, and env contract', () => {
+    assert.match(gateYml, /^ {2}workflow_call:\s*$/m);
+    assert.doesNotMatch(gateYml, /^ {2}pull_request_target:/m);
     assert.match(gateYml, /- 'Approval gate signal'/);
     assert.match(gateYml, /^\s*merge_group:\s*$/m);
     assert.deepEqual(extractIndentedMap(gateYml, /^permissions:\s*$/), {
@@ -1068,7 +1070,7 @@ describe('workflow wiring', () => {
     assert.match(gateYml, /cancel-in-progress: false/);
 
     assert.equal(
-      extractFoldedScalar(gateYml, /^ {2}group:\s*>-\s*$/),
+      extractFoldedScalar(gateYml, /^ {6}group:\s*>-\s*$/),
       `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || (github.event_name == 'pull_request_target' && format('Approval gate #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('Approval gate #{0}', github.event.inputs.pr) || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') && github.event.workflow_run.display_title || (github.event.workflow_run.pull_requests[0].number != null && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number))) || format('approval-gate-ignored-{0}', github.run_id)))) }}`,
     );
     assert.equal(
