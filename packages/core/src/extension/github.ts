@@ -10,7 +10,6 @@ import * as os from 'node:os';
 import * as https from 'node:https';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import * as tar from 'tar';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -1374,20 +1373,23 @@ export async function extractFile(
   if (file.endsWith('.tar.gz')) {
     await assertTarArchiveLinksAreSafe(file, signal, options);
     signal?.throwIfAborted();
+    const stream = fs.createReadStream(file);
+    const onAbort = () => stream.destroy();
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await pipeline(
-        fs.createReadStream(file),
-        tar.x({
-          cwd: dest,
-          // The opt-in fallback intentionally treats every tar warning as a
-          // failure; see docs/design/safe-archive-symlinks.md.
-          strict: options.allowContainedSymlinks === true,
-        }),
-        { signal },
-      );
+      await tar.x({
+        input: stream,
+        cwd: dest,
+        // The opt-in fallback intentionally treats every tar warning as a
+        // failure; see docs/design/safe-archive-symlinks.md.
+        strict: options.allowContainedSymlinks === true,
+      });
     } catch (error) {
       signal?.throwIfAborted();
       throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      stream.destroy();
     }
   } else if (file.endsWith('.zip')) {
     await extractZipArchive(file, dest, signal, options);

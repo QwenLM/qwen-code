@@ -1089,9 +1089,9 @@ describe('worktreeSnapshotService (P6 U1)', () => {
     await tar.t({
       file: result.snapshotPath,
       strict: true,
-      onReadEntry: (entry) => {
+      onEntry: async (entry) => {
         if (entry.path.replace(/^\.\//, '') === '000-target.txt') {
-          entry.on('data', (chunk: Buffer) => chunks.push(chunk));
+          chunks.push(Buffer.from(await entry.bytes()));
         }
       },
     });
