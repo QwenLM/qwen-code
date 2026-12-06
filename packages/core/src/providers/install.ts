@@ -14,6 +14,7 @@ import {
   tryResolveModelProtocol,
   resolveModelSelectionAuthType,
 } from '../models/modelRegistry.js';
+import { ModelsConfig } from '../models/modelsConfig.js';
 import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,
