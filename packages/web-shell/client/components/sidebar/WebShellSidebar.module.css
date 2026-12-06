@@ -23,32 +23,27 @@
     min-width 180ms ease;
 }
 
-/* On tablet widths (761px–1024px) the docked rail sidebar shares the screen
-   with the chat pane. Capping the default dock to 38% of the container (with a
-   310px floor so the 56px rail + brand header row stay untruncated) stops the
-   sidebar from taking nearly half the tablet viewport while keeping full
-   356px+ widths on desktop and honoring smaller drag-resized widths. */
-@media (max-width: 1024px) {
-  .sidebar.railLayout:not(.collapsed):not(.mobileOpen):not(.homePopover) {
-    width: min(
-      var(--web-shell-sidebar-width, 300px),
-      max(
-        var(--web-shell-sidebar-min-width, 276px),
-        310px,
-        calc(var(--web-shell-sidebar-container-width, 100vw) * 0.38)
-      ),
-      calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
-    );
-    min-width: min(
-      var(--web-shell-sidebar-width, 300px),
-      max(
-        var(--web-shell-sidebar-min-width, 276px),
-        310px,
-        calc(var(--web-shell-sidebar-container-width, 100vw) * 0.38)
-      ),
-      calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
-    );
-  }
+/* On tablet container widths (761px–1024px) the docked rail sidebar shares the
+   shell with the chat pane. Capping the dock to 38% of the container (with a
+   310px floor so the 56px rail + brand header stay untruncated) keeps the
+   sidebar from taking nearly half the tablet shell while preserving full
+   desktop widths and honoring smaller drag-resized widths. Keyed on the
+   container-derived `data-docked-tablet` marker so embedded 761–1024px shells
+   inside wider viewports behave identically to tablet viewports, matching the
+   drag clamp in `getSidebarDragMaxWidth`. */
+.sidebar.railLayout[data-docked-tablet]:not(.collapsed):not(.mobileOpen):not(
+    .homePopover
+  ) {
+  width: min(
+    var(--web-shell-sidebar-width, 300px),
+    max(310px, calc(var(--web-shell-sidebar-container-width, 100vw) * 0.38)),
+    calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
+  );
+  min-width: min(
+    var(--web-shell-sidebar-width, 300px),
+    max(310px, calc(var(--web-shell-sidebar-container-width, 100vw) * 0.38)),
+    calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
+  );
 }
 
 .resizing {

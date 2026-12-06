@@ -291,6 +291,9 @@ export const SIDEBAR_RAIL_WIDTH = 56;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
 const SIDEBAR_MAX_WIDTH_WINDOW_RATIO = 0.5;
+const SIDEBAR_DOCKED_TABLET_MAX_CONTAINER_WIDTH = 1024;
+const SIDEBAR_DOCKED_TABLET_WIDTH_RATIO = 0.38;
+const SIDEBAR_DOCKED_TABLET_MIN_WIDTH = 310;
 const SIDEBAR_FOOTER_COMPACT_WIDTH = 344;
 const SIDEBAR_DRAG_VISUAL_MIN_WIDTH = 200;
 const SIDEBAR_COLLAPSE_DRAG_THRESHOLD = 56;
@@ -1034,28 +1037,55 @@ function clampSidebarWidth(width: number, minWidth: number): number {
 }
 
 // The sidebar never renders wider than half its container (the CSS width
-// cap), so the drag paths clamp to the container-aware cap: persisting a width
+// cap), and docked rail sidebars in the tablet band (761px–1024px) are
+// capped at 38% of the container (floor 310px so the rail + brand header stay
+// untruncated). Keep the drag paths aligned with that cap: persisting a width
 // beyond it would store a value the user never saw. The stored preference
 // keeps the window-derived cap (`clampSidebarWidth`), so a temporarily narrow
 // host cannot shrink it.
-function getSidebarDragMaxWidth(containerWidth?: number): number {
+function isDockedTabletContainer(
+  containerWidth: number | undefined,
+  railLayout: boolean,
+): boolean {
+  return (
+    railLayout &&
+    containerWidth !== undefined &&
+    containerWidth > 760 &&
+    containerWidth <= SIDEBAR_DOCKED_TABLET_MAX_CONTAINER_WIDTH
+  );
+}
+
+function getSidebarDragMaxWidth(
+  containerWidth?: number,
+  railLayout = false,
+): number {
   const windowMax = getSidebarMaxWidth();
   if (typeof window === 'undefined') return windowMax;
-  return Math.min(
-    windowMax,
-    Math.floor(
-      Math.min(window.innerWidth, containerWidth ?? window.innerWidth) / 2,
-    ),
+  const effectiveWidth = Math.min(
+    window.innerWidth,
+    containerWidth ?? window.innerWidth,
   );
+  const halfContainer = Math.floor(effectiveWidth / 2);
+  const containerCap = isDockedTabletContainer(containerWidth, railLayout)
+    ? Math.min(
+        halfContainer,
+        Math.max(
+          SIDEBAR_DOCKED_TABLET_MIN_WIDTH,
+          Math.floor(effectiveWidth * SIDEBAR_DOCKED_TABLET_WIDTH_RATIO),
+        ),
+      )
+    : halfContainer;
+  return Math.min(windowMax, containerCap);
 }
 
 function clampSidebarVisualWidth(
   width: number,
   minWidth: number,
   containerWidth?: number,
+  railLayout = false,
 ): number {
   return Math.min(
-    getSidebarDragMaxWidth(containerWidth),
+    getSidebarDragMaxWidth(containerWidth, railLayout),
     Math.max(minWidth, width),
   );
 }
@@ -2439,13 +2469,42 @@ export function WebShellSidebar({
     if (!selectionMode || bulkWorking || bulkDeleteCandidate) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      event.preventDefault();
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
+        return;
+      const target = (event.composedPath()[0] ?? event.target) as Node | null;
+      if (
+        target instanceof Element &&
+        target.closest('[data-web-terminal]') !== null
+      )
+        return;
+      // When the sidebar is docked alongside the chat/terminal/panels, only
+      // intercept Escape originating inside the sidebar (or unfocused body) so
+      // Escape inside the composer, web terminal, or modal dialogs keeps
+      // reaching its owner. Inside an open compact drawer, the drawer is modal
+      // and App's drawer Escape handler yields on
+      // [data-web-shell-sidebar-selection-mode] so the first Escape exits
+      // selection without closing the drawer.
+      const insideSidebar =
+        target instanceof Element &&
+        (sidebarRef.current?.contains(target) ||
+          target.closest('[data-sidebar-shell]') !== null);
+      const onDocumentRoot =
+        target === null ||
+        target === document ||
+        target === document.body ||
+        target === document.documentElement;
+      if (!mobileOpen && !insideSidebar && !onDocumentRoot) return;
       exitSelection();
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [selectionMode, bulkWorking, bulkDeleteCandidate, exitSelection]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    selectionMode,
+    bulkWorking,
+    bulkDeleteCandidate,
+    mobileOpen,
+    exitSelection,
+  ]);
   const [actionSheetTarget, setActionSheetTarget] =
     useState<ActionSheetTarget | null>(null);
   const [actionSheetGroupsLoading, setActionSheetGroupsLoading] =
@@ -6663,7 +6722,12 @@ export function WebShellSidebar({
           return;
         }
         setSidebarWidth(
-          clampSidebarVisualWidth(rawWidth, sidebarMinWidth, containerWidth),
+          clampSidebarVisualWidth(
+            rawWidth,
+            sidebarMinWidth,
+            containerWidth,
+            railLayout,
+          ),
         );
       }
       teardown = function resizeTeardown(updateState: boolean) {
@@ -6696,13 +6760,14 @@ export function WebShellSidebar({
           rawWidth,
           sidebarMinWidth,
           containerWidth,
+          railLayout,
         );
         // A drag that ends past the container cap while the cap already
         // bound the start width could never move the visible edge. Storing
         // the capped width would let a temporarily narrow host shrink the
         // user's preference, so keep the pre-drag (window-capped) width.
         const cappedByContainer =
-          rawWidth >= getSidebarDragMaxWidth(containerWidth) &&
+          rawWidth >= getSidebarDragMaxWidth(containerWidth, railLayout) &&
           startStateWidth > nextWidth;
         // While the cap binds, the rendered edge cannot follow the pointer,
         // so the rect-based delta is container-scoped in *both* directions:
@@ -6738,6 +6803,7 @@ export function WebShellSidebar({
       isRtl,
       mobileOpen,
       onCollapsedChange,
+      railLayout,
       sidebarWidth,
       sidebarMinWidth,
       containerWidth,
@@ -9931,6 +9997,12 @@ export function WebShellSidebar({
         aria-label={t('sidebar.label')}
         data-compact={
           containerWidth !== undefined && containerWidth <= 760 ? '' : undefined
+        }
+        data-docked-tablet={
+          containerWidth !== undefined &&
+          isDockedTabletContainer(containerWidth, railLayout)
+            ? ''
+            : undefined
         }
         data-narrow={isNarrowSidebar ? '' : undefined}
         data-web-shell-sidebar-selection-mode={selectionMode ? '' : undefined}

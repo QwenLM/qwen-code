@@ -2908,11 +2908,44 @@ describe('WebShellSidebar rail navigation', () => {
       );
     });
 
-    // The CSS caps the rendered width at container/2, so the persisted value
-    // must not record a width the user never saw.
+    // At containerWidth=800 (docked tablet band 761-1024px), the rendered
+    // sidebar is capped at max(310, floor(800 * 0.38)) = 310px, which is
+    // below the default 356px preference — so a drag that cannot move the
+    // visible edge preserves the stored/default 356px preference instead of
+    // shrinking it or persisting an unseen width.
     expect(
       window.localStorage.getItem('qwen-code-web-shell-sidebar-width'),
-    ).toBe('400');
+    ).toBe('356');
+  });
+
+  it('never persists a drag width beyond half the container outside the docked tablet band', async () => {
+    window.localStorage.setItem('qwen-code-web-shell-sidebar-width', '300');
+    renderSidebar(false, { layout: 'rail', containerWidth: 700 });
+    await flushSidebar();
+    const sidebar = container.querySelector<HTMLElement>('aside')!;
+    vi.spyOn(sidebar, 'getBoundingClientRect').mockReturnValue({
+      width: 300,
+    } as DOMRect);
+    const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
+    act(() => {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          clientX: 300,
+          pointerId: 1,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { clientX: 700, pointerId: 1 }),
+      );
+    });
+
+    // Outside the docked tablet band (containerWidth=700 <= 760), the CSS cap
+    // is container/2 = 350px, so dragging past it must not record a width
+    // beyond 350px.
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-sidebar-width'),
+    ).toBe('350');
   });
 
   it('keeps the wider stored width when a capped drag cannot move the edge', async () => {
@@ -2992,13 +3025,16 @@ describe('WebShellSidebar rail navigation', () => {
         home.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
       });
       await flushSidebar();
+      expect(matchesSpy).toHaveBeenCalledWith(':focus-visible');
       expect(document.querySelector('[role="tooltip"]')).toBeNull();
 
+      matchesSpy.mockClear();
       matchesSpy.mockReturnValue(true);
       act(() => {
         home.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
       });
       await flushSidebar();
+      expect(matchesSpy).toHaveBeenCalledWith(':focus-visible');
       expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
         'Home',
       );
@@ -3015,7 +3051,9 @@ describe('WebShellSidebar rail navigation', () => {
     }
   });
 
-  it('suppresses synthetic rail hover tooltips right after mobileOpen until the pointer moves', async () => {
+  it('suppresses synthetic rail hover tooltips right after mobileOpen transitions false to true until the pointer moves', async () => {
+    renderSidebar(false, { layout: 'rail', mobileOpen: false });
+    await flushSidebar();
     renderSidebar(false, { layout: 'rail', mobileOpen: true });
     await flushSidebar();
     const home = container.querySelector<HTMLButtonElement>(
@@ -3038,6 +3076,119 @@ describe('WebShellSidebar rail navigation', () => {
     expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
       'Home',
     );
+  });
+
+  it('toggles data-web-shell-sidebar-selection-mode and leaves external Escape consumers intact when docked', async () => {
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const sidebar = container.querySelector<HTMLElement>('aside')!;
+    expect(sidebar.hasAttribute('data-web-shell-sidebar-selection-mode')).toBe(
+      false,
+    );
+
+    const selectButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    )!;
+    act(() => {
+      click(selectButton);
+    });
+    await flushSidebar();
+    expect(sidebar.hasAttribute('data-web-shell-sidebar-selection-mode')).toBe(
+      true,
+    );
+
+    // An Escape dispatched from an input outside the sidebar (e.g. composer or
+    // terminal) must reach document/window listeners without defaultPrevented
+    // and must leave selection mode active.
+    const externalInput = document.createElement('textarea');
+    document.body.appendChild(externalInput);
+    const seenByDocument = vi.fn();
+    const seenByWindow = vi.fn();
+    document.addEventListener('keydown', seenByDocument, true);
+    window.addEventListener('keydown', seenByWindow);
+    try {
+      const externalEscape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        externalInput.dispatchEvent(externalEscape);
+      });
+      await flushSidebar();
+      expect(seenByDocument).toHaveBeenCalledOnce();
+      expect(seenByWindow).toHaveBeenCalledOnce();
+      expect(externalEscape.defaultPrevented).toBe(false);
+      expect(
+        sidebar.hasAttribute('data-web-shell-sidebar-selection-mode'),
+      ).toBe(true);
+
+      // Escape dispatched inside the sidebar exits selection without calling
+      // preventDefault or blocking other listeners.
+      const sidebarEscape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        sidebar.dispatchEvent(sidebarEscape);
+      });
+      await flushSidebar();
+      expect(sidebarEscape.defaultPrevented).toBe(false);
+      expect(
+        sidebar.hasAttribute('data-web-shell-sidebar-selection-mode'),
+      ).toBe(false);
+    } finally {
+      document.removeEventListener('keydown', seenByDocument, true);
+      window.removeEventListener('keydown', seenByWindow);
+      externalInput.remove();
+    }
+  });
+
+  it('marks docked tablet containers (761-1024px) and aligns drag-resize clamp with the tablet width cap', async () => {
+    window.localStorage.setItem('qwen-code-web-shell-sidebar-width', '310');
+    renderSidebar(false, { layout: 'rail', containerWidth: 900 });
+    await flushSidebar();
+    const sidebar = container.querySelector<HTMLElement>('aside')!;
+    expect(sidebar.hasAttribute('data-docked-tablet')).toBe(true);
+
+    // At containerWidth=900, the docked tablet cap is max(310, floor(900 * 0.38)) = 342px.
+    // Dragging rightward from a 310px preference past the cap must clamp to 342px
+    // so localStorage never stores an unseen width.
+    vi.spyOn(sidebar, 'getBoundingClientRect').mockReturnValue({
+      width: 310,
+    } as DOMRect);
+    const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
+    act(() => {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          clientX: 310,
+          pointerId: 1,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 460, pointerId: 1 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { clientX: 460, pointerId: 1 }),
+      );
+    });
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-sidebar-width'),
+    ).toBe('342');
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '342px',
+    );
+
+    // Desktop (>1024px) and compact drawer (<=760px) containers must not carry the marker.
+    renderSidebar(false, { layout: 'rail', containerWidth: 1280 });
+    await flushSidebar();
+    expect(sidebar.hasAttribute('data-docked-tablet')).toBe(false);
+
+    renderSidebar(false, { layout: 'rail', containerWidth: 760 });
+    await flushSidebar();
+    expect(sidebar.hasAttribute('data-docked-tablet')).toBe(false);
   });
 
   it('drops the rail tooltip when the rail unmounts under it', async () => {

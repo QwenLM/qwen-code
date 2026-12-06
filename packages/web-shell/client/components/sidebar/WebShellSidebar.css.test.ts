@@ -293,10 +293,12 @@ it('scopes custom active styles and excludes disabled rail buttons from hover', 
 });
 
 describe('WebShellSidebar rail & tablet navigation stylesheet', () => {
-  it('caps docked rail sidebar width to 38% (min 276px) on tablet viewports without shrinking desktop', () => {
-    const tabletMedia = mediaText(/max-width:\s*1024px/);
-    expect(tabletMedia).toMatch(
-      /\.sidebar\.railLayout:not\(\.collapsed\):not\(\.mobileOpen\):not\(\.homePopover\)\s*\{[^}]*calc\(var\(--web-shell-sidebar-container-width, 100vw\) \* 0\.38\)/,
+  it('caps docked rail sidebar width via container-derived data-docked-tablet marker with min(width, max(310px, 38%), container/2)', () => {
+    expect(sidebarCss).not.toMatch(
+      /@media\s*\(max-width:\s*1024px\)\s*\{\s*\.sidebar\.railLayout/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.railLayout\[data-docked-tablet\]:not\(\.collapsed\):not\(\.mobileOpen\):not\(\s*\.homePopover\s*\)\s*\{\s*width:\s*min\(\s*var\(--web-shell-sidebar-width, 300px\),\s*max\(310px, calc\(var\(--web-shell-sidebar-container-width, 100vw\) \* 0\.38\)\),\s*calc\(var\(--web-shell-sidebar-container-width, 100vw\) \/ 2\)\s*\);/,
     );
   });
 
