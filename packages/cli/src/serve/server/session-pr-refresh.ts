@@ -606,14 +606,20 @@ export async function refreshWorkspaceSessionPrStates(
   let repoKey: string | undefined;
   const isForeign = (url: string): boolean =>
     repoKey !== undefined && pullRequestKey(url)?.repo !== repoKey;
-  // The repository the closing-issues lookup itself resolved. Attestation must
-  // come from that source, not from `origin`: in a fork checkout gh answers
-  // about the PARENT (forks host no PRs), so an origin-derived key would filter
-  // the workspace's own bindings out of the lookup and attest a repo the query
-  // never covered. Resolved lazily — only a marked merged binding needs it.
+  // The repository the closing-issues lookup answered about. In a fork
+  // checkout gh resolves the PARENT (forks host no PRs), so this is the
+  // fork-parent key when there is one — `resolved` names the checkout's own
+  // repo, which no PR query covers. Resolved lazily: only a marked merged
+  // binding needs it.
   let lookupRepoKey: string | undefined;
-  const isAttestedSameRepo = (url: string): boolean =>
-    lookupRepoKey !== undefined && pullRequestKey(url)?.repo === lookupRepoKey;
+  // Repo identity alone cannot authorize a terminal stamp: the number must
+  // also have been part of the query that answered. An entry filtered out as
+  // foreign was never asked about, whatever its repo matches.
+  let queriedIssueNumbers: ReadonlySet<number> = new Set<number>();
+  const isAttestedSameRepo = (url: string, number: number): boolean =>
+    lookupRepoKey !== undefined &&
+    queriedIssueNumbers.has(number) &&
+    pullRequestKey(url)?.repo === lookupRepoKey;
   const aoneRepo = await resolveAoneWorkspaceRepo(
     runtime.workspaceCwd,
     runtime.env.effectiveEnv,
@@ -759,12 +765,12 @@ export async function refreshWorkspaceSessionPrStates(
             target.issueEntries.some((e) => e.merged && e.issuesDropped),
           )
         ) {
-          lookupRepoKey = (
-            await fetchAttributionRepoKeys(
-              runtime.workspaceCwd,
-              runtime.env.effectiveEnv,
-            )
-          ).resolved;
+          const keys = await fetchAttributionRepoKeys(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+          );
+          lookupRepoKey = keys.parent ?? keys.resolved;
+          queriedIssueNumbers = new Set(issueNumbers);
         }
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
           // Both queries resolve the same repository, so a number present
@@ -848,7 +854,7 @@ export async function refreshWorkspaceSessionPrStates(
           // Aone has no closing-issues lookup at all; its converge branch
           // exists to retire merged bindings, so the marker must not veto it.
           aoneRepo === undefined &&
-          (!lookupAnswered || !isAttestedSameRepo(entry.url))
+          (!lookupAnswered || !isAttestedSameRepo(entry.url, entry.number))
         )
       ) {
         // No lookup will ever snapshot this merged binding; an empty

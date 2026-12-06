@@ -1737,7 +1737,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       stdio: 'pipe',
     });
     attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
-      resolved: 'github.com/org/r',
+      resolved: 'github.com/me/fork',
       parent: 'github.com/org/r',
     });
     await seedSession(SESSION_A);
@@ -1795,7 +1795,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       stdio: 'pipe',
     });
     attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
-      resolved: 'github.com/org/r',
+      resolved: 'github.com/me/fork',
       parent: 'github.com/org/r',
     });
     await seedSession(SESSION_A);
@@ -1827,6 +1827,65 @@ describe('refreshWorkspaceSessionPrStates', () => {
     await refreshWorkspaceSessionPrStates(runtime);
 
     expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('never stamps a fork-repo binding the lookup did not cover', async () => {
+    // Mirror direction: the listing resolves the parent, so a binding in the
+    // fork itself is filtered out of the query. The checkout's own key must
+    // not attest it just because the checkout lives there.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/me/fork',
+      parent: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 47,
+            url: 'https://github.com/org/r/pull/47',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+            // Already current, so this sweep writes nothing and the fork
+            // entry's on-disk bytes are the ones under test.
+            issues: [],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [
+        { ...pr(47, 'open'), url: 'https://github.com/org/r/pull/47' },
+      ],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown }>;
+    };
+    expect(raw.prs.find((p) => p.number === 44)?.issues).toEqual(overCapIssues);
   });
 
   it('does not retire a marked merged binding when gh cannot resolve the repo', async () => {
