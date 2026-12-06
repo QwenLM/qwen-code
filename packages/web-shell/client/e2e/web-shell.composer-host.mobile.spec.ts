@@ -217,6 +217,15 @@ test('without Add, repeat history activation retains history focus and retained 
   await history.tap();
   await expect(search).toBeFocused();
   await search.fill('abc');
+  // This fixture pins the composer to the top of the viewport, so the panel
+  // has no room above and overlaps the editing row (measured shift 74px).
+  // The entry is behind it while open; the panel's own close button is the
+  // way out, and the second activation goes through it.
+  await page
+    .locator('[data-web-shell-composer-surface]')
+    .getByRole('button', { name: 'close', exact: true })
+    .tap();
+  await expect(search).toHaveCount(0);
   await page.evaluate(() => {
     const state = window as unknown as { draftFocusins: number };
     state.draftFocusins = 0;

@@ -6,20 +6,36 @@
 
 import type { Application, Response } from 'express';
 import { execFile } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { access, lstat, open, readdir, realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { z } from 'zod';
 import {
   runStatus,
+  STATE_FILE_RE,
   type StatusOutcome,
   type WatchStatus,
 } from '../../commands/autofix-pr/status.js';
-import { parseWorktreePaths } from '../../commands/autofix-pr/state.js';
+import * as autofixPrState from '../../commands/autofix-pr/state.js';
 import { sanitizedGitEnv } from '../../commands/review/lib/worktree.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
+  WorkspaceGenerationClosedError,
+  type WorkspaceEntry,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  captureWorkspaceEntryCurrency,
+  failedBatchMember,
+  isGenerationClosedError,
+  MAX_SELECTOR_CHARS,
   requireTrustedWorkspaceRuntime,
+  resolveWorkspaceEntryBySelector,
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
   sendUntrustedWorkspaceResponse,
+  type BatchMemberFailure,
 } from '../workspace-route-runtime.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { applyReadHeaders } from './workspace-file-read.js';
@@ -28,6 +44,87 @@ const execFileAsync = promisify(execFile);
 
 /** One `git worktree list`: a hang must not hold the page. */
 const GIT_TIMEOUT_MS = 10_000;
+const WORKTREE_SCAN_CONCURRENCY = 16;
+const BATCH_CLONE_CONCURRENCY = 4;
+const MAX_GIT_POINTER_BYTES = 4096;
+
+/**
+ * Maximum workspaces accepted by `POST /autofix-pr/watches`. Higher than the
+ * session-catalog batch cap because shared git clones are deduplicated into a
+ * single `clones` entry per repository.
+ */
+export const MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES = 100;
+
+const autofixPrWatchesBatchRequestSchema = z
+  .object({
+    workspaces: z
+      // Shares `MAX_SELECTOR_CHARS` with the sibling `/sessions/catalog` and
+      // `/sessions/live-state` batch routes so workspace selectors accept the
+      // same path/ID length across all batch endpoints.
+      .array(z.string().min(1).max(MAX_SELECTOR_CHARS))
+      .min(1)
+      .max(MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES),
+  })
+  .strict();
+
+// Single-flight coalescing across concurrent requests for workspaces sharing
+// the same git clone: no post-settlement TTL cache (so sequential callers
+// always observe fresh disk state), while simultaneous polls coalesce into one
+// async scan.
+const inFlightCloneScans = new Map<string, Promise<StatusOutcome>>();
+
+async function scanCloneWatchesAsync(
+  worktrees: string[],
+): Promise<StatusOutcome> {
+  const scanRoots = await autofixPrState.vouchedScanRootsAsync(worktrees);
+  if (scanRoots.length === 0) {
+    return { now: new Date().toISOString(), watches: [] };
+  }
+  const primary = scanRoots[0]!;
+  const siblings = scanRoots.slice(1);
+  const hasWatch = new Array<boolean>(siblings.length).fill(false);
+  let nextIndex = 0;
+  const workerCount = Math.min(WORKTREE_SCAN_CONCURRENCY, siblings.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < siblings.length) {
+        const idx = nextIndex++;
+        const root = siblings[idx]!;
+        try {
+          const entries = await readdir(join(root, '.qwen', 'tmp'));
+          hasWatch[idx] = entries.some((name) => STATE_FILE_RE.test(name));
+        } catch {
+          hasWatch[idx] = false;
+        }
+      }
+    }),
+  );
+  // Always include `primary` first so a primary `.qwen/tmp` read failure still
+  // surfaces from `runStatus` identically to the synchronous path.
+  const candidateRoots = [
+    primary,
+    ...siblings.filter((_, idx) => hasWatch[idx]),
+  ];
+  return runStatus({
+    roots: candidateRoots,
+    git: false,
+    session: null,
+    preVouched: true,
+  });
+}
+
+function coalesceCloneScan(worktrees: string[]): Promise<StatusOutcome> {
+  const key = worktrees.join('\0');
+  const existing = inFlightCloneScans.get(key);
+  if (existing) return existing;
+  const pending = scanCloneWatchesAsync(worktrees).finally(() => {
+    if (inFlightCloneScans.get(key) === pending) {
+      inFlightCloneScans.delete(key);
+    }
+  });
+  inFlightCloneScans.set(key, pending);
+  return pending;
+}
 
 /**
  * A watch as the Web Shell sees it: what `status` lists but `thisSession`
@@ -54,6 +151,233 @@ export interface AutofixPrWatchesView {
   unreadable?: StatusOutcome['unreadable'];
 }
 
+export type AutofixPrWatchesBatchMember =
+  | {
+      workspace: string;
+      workspaceId: string;
+      cwd: string;
+      available: true;
+      cloneKey: string;
+    }
+  | {
+      workspace: string;
+      workspaceId: string;
+      cwd: string;
+      available: false;
+    }
+  | BatchMemberFailure;
+
+export interface AutofixPrWatchesBatchResponse {
+  v: 1;
+  /** Deduplicated clone watch listings keyed by clone `root`. */
+  clones: Record<string, AutofixPrWatchesView>;
+  /** Per-selector results in request order. */
+  workspaces: AutofixPrWatchesBatchMember[];
+}
+
+function isPathWithinOrEqual(candidate: string, ancestor: string): boolean {
+  const rel = relative(ancestor, candidate);
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
+}
+
+async function readSmallRegularFileAsync(
+  filePath: string,
+  maxBytes = MAX_GIT_POINTER_BYTES,
+): Promise<
+  { found: true; text: string } | { found: false; notFound: boolean }
+> {
+  const flags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0);
+  let handle;
+  try {
+    handle = await open(filePath, flags);
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > maxBytes) {
+      return { found: false, notFound: false };
+    }
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes + 1, 0);
+    if (bytesRead > maxBytes) {
+      return { found: false, notFound: false };
+    }
+    return { found: true, text: buf.subarray(0, bytesRead).toString('utf8') };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+    return { found: false, notFound: code === 'ENOENT' || code === 'ENOTDIR' };
+  } finally {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+  }
+}
+
+async function isBareGitDirAsync(dir: string): Promise<boolean> {
+  try {
+    const [headStat, objectsStat, refsStat] = await Promise.all([
+      lstat(join(dir, 'HEAD')),
+      lstat(join(dir, 'objects')),
+      lstat(join(dir, 'refs')),
+    ]);
+    return (
+      headStat.isFile() && objectsStat.isDirectory() && refsStat.isDirectory()
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function resolveCommonDirFromGitDirAsync(
+  gitDir: string,
+): Promise<string | undefined> {
+  const commonFile = await readSmallRegularFileAsync(join(gitDir, 'commondir'));
+  if (commonFile.found) {
+    const commonPtr = (commonFile.text.split(/\r?\n/, 1)[0] ?? '').trim();
+    if (!commonPtr) return undefined;
+    try {
+      return await realpath(
+        isAbsolute(commonPtr) ? commonPtr : resolve(gitDir, commonPtr),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  if (commonFile.notFound) {
+    return gitDir;
+  }
+  return undefined;
+}
+
+/**
+ * Best-effort async git common-dir resolution without spawning `git`, used to
+ * group workspaces that belong to the same git clone before running
+ * `git worktree list`. Returns `commonDir: undefined` whenever discovery is
+ * ambiguous so callers fall back to an independent `cloneWorktreesOf` call.
+ */
+export async function resolveGitCommonDirAsync(
+  cwd: string,
+): Promise<{ realCwd: string; commonDir?: string } | undefined> {
+  let realCwd: string;
+  let startDev: number | bigint;
+  try {
+    realCwd = await realpath(cwd);
+    startDev = (await stat(realCwd)).dev;
+  } catch {
+    return undefined;
+  }
+
+  let dir = realCwd;
+  while (true) {
+    const dotGit = join(dir, '.git');
+    let st;
+    try {
+      st = await lstat(dotGit);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return { realCwd };
+      }
+      // A bare repository (or a directory inside one) is itself the git dir
+      // and has no `.git` child; stop here so a bare clone nested inside an
+      // outer worktree is never grouped into the outer clone.
+      if (await isBareGitDirAsync(dir)) {
+        const commonDir = await resolveCommonDirFromGitDirAsync(dir);
+        return commonDir ? { realCwd, commonDir } : { realCwd };
+      }
+      const parent = dirname(dir);
+      if (parent === dir) return { realCwd };
+      try {
+        if ((await stat(parent)).dev !== startDev) {
+          return { realCwd };
+        }
+      } catch {
+        return { realCwd };
+      }
+      dir = parent;
+      continue;
+    }
+
+    if (st.isDirectory()) {
+      try {
+        await access(join(dotGit, 'HEAD'));
+        return { realCwd, commonDir: await realpath(dotGit) };
+      } catch {
+        return { realCwd };
+      }
+    }
+
+    if (st.isFile()) {
+      const pointerFile = await readSmallRegularFileAsync(dotGit);
+      if (!pointerFile.found) return { realCwd };
+      const firstLine = pointerFile.text.split(/\r?\n/, 1)[0] ?? '';
+      const match = /^gitdir:[ \t]+(.+?)[ \t]*$/.exec(firstLine);
+      if (!match?.[1]) return { realCwd };
+      const rawGitDir = match[1];
+      let gitDir: string;
+      try {
+        gitDir = await realpath(
+          isAbsolute(rawGitDir) ? rawGitDir : resolve(dir, rawGitDir),
+        );
+      } catch {
+        return { realCwd };
+      }
+      const commonDir = await resolveCommonDirFromGitDirAsync(gitDir);
+      return commonDir ? { realCwd, commonDir } : { realCwd };
+    }
+
+    return { realCwd };
+  }
+}
+
+function buildWatchesView(
+  worktrees: string[],
+  outcome: StatusOutcome,
+): AutofixPrWatchesView {
+  // The main worktree names the clone for display; the scan covers every
+  // worktree, so a watch prepared from any of them is listed.
+  const root = worktrees[0]!;
+  // The CLI prints `unreadable[].error` with the full state-file path; this
+  // view crosses the workspace boundary, so a sibling checkout's absolute
+  // path and state-file name are redacted (the remedy names only the PR).
+  const redactError = (error: string): string => {
+    let redacted = error;
+    for (const worktree of worktrees) {
+      redacted = redacted.split(worktree).join('<worktree>');
+    }
+    return redacted.replace(/autofix-pr-\d+-state\.json/g, '<state-file>');
+  };
+  return {
+    v: 1,
+    available: true,
+    root,
+    now: outcome.now,
+    watches: outcome.watches.map(
+      ({
+        thisSession: _session,
+        worktreePath: _path,
+        gitTrusted: _trusted,
+        worktreeWork: _work,
+        pushTarget: _target,
+        ...watch
+      }) => watch,
+    ),
+    ...(outcome.unreadable
+      ? {
+          unreadable: outcome.unreadable.map(({ pr, error }) => ({
+            pr,
+            error: redactError(error),
+          })),
+        }
+      : {}),
+  };
+}
+
 /**
  * Every worktree of the clone of `cwd`, main first; empty when the directory
  * is in no git repository. A watch keeps its files (`.qwen/tmp`) under the
@@ -66,8 +390,9 @@ export async function cloneWorktreesOf(cwd: string): Promise<string[]> {
     timeout: GIT_TIMEOUT_MS,
     windowsHide: true,
     // As the helpers run git: an exported `GIT_DIR` or `GIT_CONFIG_*` would
-    // point it at another repository.
-    env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+    // point it at another repository, and `LC_ALL: 'C'` keeps the non-repo
+    // diagnostic stable across localized daemons.
+    env: { ...sanitizedGitEnv(), LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
   };
   try {
     // NUL-delimited so a worktree path holding a newline cannot fabricate an
@@ -77,8 +402,18 @@ export async function cloneWorktreesOf(cwd: string): Promise<string[]> {
       ['-C', cwd, 'worktree', 'list', '--porcelain', '-z'],
       opts,
     );
-    return parseWorktreePaths(stdout);
-  } catch {
+    return autofixPrState.parseWorktreePaths(stdout);
+  } catch (err) {
+    const stderr =
+      err &&
+      typeof err === 'object' &&
+      'stderr' in err &&
+      typeof err.stderr === 'string'
+        ? err.stderr
+        : '';
+    if (/not a git repository/i.test(stderr)) {
+      return [];
+    }
     // git before 2.36 has no `-z`, and the line form cannot safely list a
     // path that holds a newline, so fall back to the main worktree alone
     // (always the first record) rather than risk a fabricated root.
@@ -115,44 +450,9 @@ export async function listAutofixPrWatches(
   const worktrees = await cloneWorktreesOf(cwd);
   assertGenerationOpen?.();
   if (worktrees.length === 0) return { v: 1, available: false, watches: [] };
-  // The main worktree names the clone for display; the scan covers every
-  // worktree, so a watch prepared from any of them is listed.
-  const root = worktrees[0]!;
-  const outcome = runStatus({ roots: worktrees, git: false, session: null });
-  // The CLI prints `unreadable[].error` with the full state-file path; this
-  // view crosses the workspace boundary, so a sibling checkout's absolute
-  // path and state-file name are redacted (the remedy names only the PR).
-  const redactError = (error: string): string => {
-    let redacted = error;
-    for (const worktree of worktrees) {
-      redacted = redacted.split(worktree).join('<worktree>');
-    }
-    return redacted.replace(/autofix-pr-\d+-state\.json/g, '<state-file>');
-  };
-  return {
-    v: 1,
-    available: true,
-    root,
-    now: outcome.now,
-    watches: outcome.watches.map(
-      ({
-        thisSession: _session,
-        worktreePath: _path,
-        gitTrusted: _trusted,
-        worktreeWork: _work,
-        pushTarget: _target,
-        ...watch
-      }) => watch,
-    ),
-    ...(outcome.unreadable
-      ? {
-          unreadable: outcome.unreadable.map(({ pr, error }) => ({
-            pr,
-            error: redactError(error),
-          })),
-        }
-      : {}),
-  };
+  const outcome = await coalesceCloneScan(worktrees);
+  assertGenerationOpen?.();
+  return buildWatchesView(worktrees, outcome);
 }
 
 async function respond(
@@ -200,7 +500,19 @@ export function registerAutofixPrWatchesRoutes(
   });
 }
 
-/** `GET /workspaces/:workspace/autofix-pr/watches`: a registered one's. */
+interface BatchActiveTarget {
+  index: number;
+  workspace: string;
+  entry: WorkspaceEntry;
+  runtime: WorkspaceRuntime;
+  isCurrent: () => boolean;
+  realCwd?: string;
+}
+
+/**
+ * `GET /workspaces/:workspace/autofix-pr/watches` and `POST /autofix-pr/watches`:
+ * registered workspace watches, single or batched with per-clone deduplication.
+ */
 export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
   app: Application,
   deps: { workspaceRegistry: WorkspaceRegistry },
@@ -216,5 +528,335 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
     await respond(res, runtime.workspaceCwd, () =>
       runtime.generationGuard?.assertOpen(),
     );
+  });
+
+  app.post('/autofix-pr/watches', async (req, res) => {
+    const parsed = autofixPrWatchesBatchRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        code: 'invalid_autofix_pr_watches_batch_request',
+        error: 'Invalid autofix-pr watches batch request.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const onClose = () => {
+      if (!res.writableEnded) abort();
+    };
+    req.once('aborted', abort);
+    res.once('close', onClose);
+    if (req.aborted || res.destroyed) abort();
+
+    try {
+      const selectors = parsed.data.workspaces;
+      const results = new Array<AutofixPrWatchesBatchMember>(selectors.length);
+      const activeTargets: BatchActiveTarget[] = [];
+
+      const unavailable = (
+        workspace: string,
+        entry: WorkspaceEntry,
+      ): BatchMemberFailure =>
+        failedBatchMember(
+          workspace,
+          entry,
+          503,
+          'workspace_runtime_unavailable',
+          'Workspace runtime is not active.',
+        );
+
+      for (let index = 0; index < selectors.length; index += 1) {
+        const selector = selectors[index]!;
+        const entry = resolveWorkspaceEntryBySelector(
+          deps.workspaceRegistry,
+          selector,
+        );
+        if (!entry) {
+          results[index] = failedBatchMember(
+            selector,
+            undefined,
+            404,
+            'workspace_not_found',
+            'Workspace is not registered with this daemon.',
+          );
+          continue;
+        }
+        const { generation, isCurrent } = captureWorkspaceEntryCurrency(
+          deps.workspaceRegistry,
+          entry,
+        );
+        if (!generation || !isCurrent()) {
+          results[index] = unavailable(selector, entry);
+          continue;
+        }
+        const runtime = generation.runtime;
+        if (!runtime.trusted) {
+          results[index] = failedBatchMember(
+            selector,
+            entry,
+            403,
+            'untrusted_workspace',
+            'Workspace is not trusted.',
+          );
+          continue;
+        }
+        activeTargets.push({
+          index,
+          workspace: selector,
+          entry,
+          runtime,
+          isCurrent,
+        });
+      }
+
+      const clones: Record<string, AutofixPrWatchesView> = Object.create(
+        null,
+      ) as Record<string, AutofixPrWatchesView>;
+
+      const recordAvailable = (
+        target: BatchActiveTarget,
+        view: AutofixPrWatchesView,
+      ): void => {
+        if (!target.isCurrent()) {
+          results[target.index] = unavailable(target.workspace, target.entry);
+          return;
+        }
+        if (!view.available || !view.root) {
+          results[target.index] = {
+            workspace: target.workspace,
+            workspaceId: target.runtime.workspaceId,
+            cwd: target.runtime.workspaceCwd,
+            available: false,
+          };
+          return;
+        }
+        if (!Object.hasOwn(clones, view.root)) {
+          clones[view.root] = view;
+        }
+        results[target.index] = {
+          workspace: target.workspace,
+          workspaceId: target.runtime.workspaceId,
+          cwd: target.runtime.workspaceCwd,
+          available: true,
+          cloneKey: view.root,
+        };
+      };
+
+      const runIndividual = async (
+        target: BatchActiveTarget,
+      ): Promise<void> => {
+        if (controller.signal.aborted) return;
+        if (!target.isCurrent()) {
+          results[target.index] = unavailable(target.workspace, target.entry);
+          return;
+        }
+        try {
+          const view = await listAutofixPrWatches(
+            target.runtime.workspaceCwd,
+            () => {
+              if (!target.isCurrent()) {
+                throw new WorkspaceGenerationClosedError();
+              }
+            },
+          );
+          recordAvailable(target, view);
+        } catch (err) {
+          if (isGenerationClosedError(err) || !target.isCurrent()) {
+            results[target.index] = unavailable(target.workspace, target.entry);
+            return;
+          }
+          writeStderrLine(
+            `autofix-pr watches of ${target.runtime.workspaceCwd}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          results[target.index] = failedBatchMember(
+            target.workspace,
+            target.entry,
+            500,
+            'autofix_pr_watches_failed',
+            'Could not read the autofix-pr watches of this workspace',
+          );
+        }
+      };
+
+      const cloneGroups = new Map<string, BatchActiveTarget[]>();
+      const ungrouped: BatchActiveTarget[] = [];
+
+      const resolutions = await Promise.all(
+        activeTargets.map((target) =>
+          resolveGitCommonDirAsync(target.runtime.workspaceCwd),
+        ),
+      );
+      if (controller.signal.aborted) return;
+
+      for (let i = 0; i < activeTargets.length; i += 1) {
+        const target = activeTargets[i]!;
+        const resolved = resolutions[i];
+        if (resolved?.commonDir) {
+          target.realCwd = resolved.realCwd;
+          const group = cloneGroups.get(resolved.commonDir);
+          if (group) {
+            group.push(target);
+          } else {
+            cloneGroups.set(resolved.commonDir, [target]);
+          }
+        } else {
+          ungrouped.push(target);
+        }
+      }
+
+      const workUnits: Array<() => Promise<void>> = [];
+
+      for (const members of cloneGroups.values()) {
+        workUnits.push(async () => {
+          if (controller.signal.aborted) return;
+          const live: BatchActiveTarget[] = [];
+          for (const member of members) {
+            if (!member.isCurrent()) {
+              results[member.index] = unavailable(
+                member.workspace,
+                member.entry,
+              );
+            } else {
+              live.push(member);
+            }
+          }
+          if (live.length === 0) return;
+
+          const rep = live[0]!;
+          const worktrees = await cloneWorktreesOf(rep.runtime.workspaceCwd);
+          if (controller.signal.aborted) return;
+          if (worktrees.length === 0) {
+            recordAvailable(rep, { v: 1, available: false, watches: [] });
+            for (const other of live.slice(1)) {
+              await runIndividual(other);
+            }
+            return;
+          }
+
+          const stillLive: BatchActiveTarget[] = [];
+          for (const member of live) {
+            if (!member.isCurrent()) {
+              results[member.index] = unavailable(
+                member.workspace,
+                member.entry,
+              );
+            } else {
+              stillLive.push(member);
+            }
+          }
+          if (stillLive.length === 0) return;
+
+          const realWorktrees = (
+            await Promise.all(
+              worktrees.map((wt) => realpath(wt).catch(() => undefined)),
+            )
+          ).filter((wt): wt is string => wt !== undefined);
+
+          const verified: BatchActiveTarget[] = [];
+          const unverified: BatchActiveTarget[] = [];
+          for (const member of stillLive) {
+            if (
+              member.realCwd &&
+              realWorktrees.some((wt) =>
+                isPathWithinOrEqual(member.realCwd!, wt),
+              )
+            ) {
+              verified.push(member);
+            } else {
+              unverified.push(member);
+            }
+          }
+
+          if (verified.length > 0 && !controller.signal.aborted) {
+            try {
+              const outcome = await coalesceCloneScan(worktrees);
+              if (!controller.signal.aborted) {
+                const view = buildWatchesView(worktrees, outcome);
+                for (const member of verified) {
+                  recordAvailable(member, view);
+                }
+              }
+            } catch (err) {
+              writeStderrLine(
+                `autofix-pr watches of ${rep.runtime.workspaceCwd}: ${err instanceof Error ? err.message : String(err)}`,
+              );
+              for (const member of verified) {
+                if (!member.isCurrent()) {
+                  results[member.index] = unavailable(
+                    member.workspace,
+                    member.entry,
+                  );
+                } else {
+                  results[member.index] = failedBatchMember(
+                    member.workspace,
+                    member.entry,
+                    500,
+                    'autofix_pr_watches_failed',
+                    'Could not read the autofix-pr watches of this workspace',
+                  );
+                }
+              }
+            }
+          }
+
+          for (const member of unverified) {
+            await runIndividual(member);
+          }
+        });
+      }
+
+      for (const target of ungrouped) {
+        workUnits.push(() => runIndividual(target));
+      }
+
+      let nextUnit = 0;
+      const workerCount = Math.min(BATCH_CLONE_CONCURRENCY, workUnits.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (nextUnit < workUnits.length && !controller.signal.aborted) {
+            const unit = workUnits[nextUnit++]!;
+            await unit();
+          }
+        }),
+      );
+
+      if (controller.signal.aborted || res.writableEnded) return;
+
+      // Re-validate every surviving member's currency after all concurrent
+      // clone groups finish, so a workspace closed while another group was
+      // still scanning cannot be serialized as available, and prune any clone
+      // entry that is no longer referenced.
+      for (const target of activeTargets) {
+        const current = results[target.index];
+        if (current && !('error' in current) && !target.isCurrent()) {
+          results[target.index] = unavailable(target.workspace, target.entry);
+        }
+      }
+
+      const referencedClones: Record<string, AutofixPrWatchesView> =
+        Object.create(null) as Record<string, AutofixPrWatchesView>;
+      for (const member of results) {
+        if (
+          member &&
+          !('error' in member) &&
+          member.available &&
+          Object.hasOwn(clones, member.cloneKey) &&
+          !Object.hasOwn(referencedClones, member.cloneKey)
+        ) {
+          referencedClones[member.cloneKey] = clones[member.cloneKey]!;
+        }
+      }
+
+      applyReadHeaders(res);
+      res.status(200).json({
+        v: 1,
+        clones: referencedClones,
+        workspaces: results,
+      } satisfies AutofixPrWatchesBatchResponse);
+    } finally {
+      req.off('aborted', abort);
+      res.off('close', onClose);
+    }
   });
 }
