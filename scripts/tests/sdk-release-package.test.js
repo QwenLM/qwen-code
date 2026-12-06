@@ -806,6 +806,26 @@ it.skipIf(process.platform === 'win32')(
     expect(() =>
       detectRequiredSdkNativeBinaries(fakeSdk, '0.29.5', ''),
     ).toThrow();
+
+    // Non-object manifest (array) and non-object optionalDependencies (array)
+    // must fail closed in collectSplitManifestBinaries instead of falling back
+    // to legacy ripgrep-only detection.
+    writeFileSync(join(fakeRepo, 'dist', 'package.json'), JSON.stringify([]));
+    expect(() =>
+      detectRequiredSdkNativeBinaries(fakeSdk, '0.29.5', ''),
+    ).toThrow(/must be a JSON object/);
+
+    writeFileSync(
+      join(fakeRepo, 'dist', 'package.json'),
+      JSON.stringify({
+        name: '@qwen-code/qwen-code',
+        version: '0.29.5',
+        optionalDependencies: ['@qwen-code/native-linux-x64'],
+      }),
+    );
+    expect(() =>
+      detectRequiredSdkNativeBinaries(fakeSdk, '0.29.5', ''),
+    ).toThrow(/optionalDependencies must be an object/);
   },
 );
 
