@@ -2147,7 +2147,7 @@ describe('App session callbacks', () => {
     );
   });
 
-  it('opens a plain draft from New task in a Live chat when no draft target exists', async () => {
+  it('starts the post-Live draft in the workspace the picker displays when no primary is trusted', async () => {
     mockConnection.sessionContext = { kind: 'live' };
     mockConnection.workspaceCwd = '';
     mockWorkspace.capabilities = {
@@ -2201,10 +2201,14 @@ describe('App session callbacks', () => {
         expect(mockSessionActions.createSession).toHaveBeenCalled();
       });
     });
+    // R1-1: with standalone sessions unsupported and no explicit pick, the
+    // picker displays the primary entry for the unset selection even while
+    // its trust is still settling, so the first prompt registers the draft
+    // under it instead of leaving the session without a target.
     expect(mockSessionActions.createSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        workspaceCwd: undefined,
-        sessionContext: undefined,
+        workspaceCwd: '/workspace',
+        sessionContext: { kind: 'workspace', cwd: '/workspace' },
       }),
     );
   });

@@ -798,10 +798,14 @@ describe('App session callbacks', () => {
       features: ['voice_transcribe'],
     } as typeof mockWorkspace.capabilities;
     const workspaceGit = vi.fn().mockResolvedValue({ branch: 'main' });
-    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
-      workspaceGit,
-      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
-    }));
+    const fetchedWorkspaces: string[] = [];
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => {
+      fetchedWorkspaces.push(cwd);
+      return {
+        workspaceGit,
+        workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      };
+    });
 
     renderApp();
     await flush();
@@ -811,7 +815,11 @@ describe('App session callbacks', () => {
       cwd: '/workspace',
       streamPath: 'voice/stream',
     });
-    expect(workspaceGit).not.toHaveBeenCalled();
+    // The draft-scoped chip resolves the daemon home as its workspace even
+    // before the Voice session exists; it must never fetch the stale
+    // connection workspace.
+    expect(fetchedWorkspaces).toContain('/workspace');
+    expect(fetchedWorkspaces).not.toContain('/tmp/project');
   });
 
   it('uses qualified voice status and workspace settings for secondary Voice models', async () => {

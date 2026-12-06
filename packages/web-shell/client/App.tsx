@@ -5584,22 +5584,44 @@ export function App({
     sessionHasActivePrompt,
     workspace.client,
   ]);
+  // The workspace a session-less draft's surfaces start in (#16992, R1-1):
+  // the pending pick, else the maintenance target (trusted primary, legacy
+  // daemon home). A leftover connection workspace is never the draft target,
+  // and an untrusted primary is never auto-targeted by the surfaces — the
+  // create path is the only place that names it for an unset selection (the
+  // picker displays it there, so the created session registers under it).
+  // Attached sessions keep following connection.workspaceCwd and get
+  // undefined here.
+  const draftStartWorkspaceCwd = useMemo(() => {
+    if (connection.sessionId !== undefined) return undefined;
+    const draftContext = resolveDraftSessionContext(
+      pendingSessionContext,
+      connection.sessionContext,
+      connection.sessionId,
+    );
+    if (draftContext)
+      return draftContext.kind === 'workspace' ? draftContext.cwd : undefined;
+    return resolveWorkspaceMaintenanceTargetCwd();
+  }, [
+    connection.sessionContext,
+    connection.sessionId,
+    pendingSessionContext,
+    resolveWorkspaceMaintenanceTargetCwd,
+  ]);
   // Active workspace: the connected workspace session's workspace, else the
   // workspace picked for the next workspace session. Maintenance views resolve
   // their target separately and standalone sessions never borrow that repo.
+  // The pending pick wins while the previous session is still attached, so a
+  // switch (e.g. into a just-created scratch) shows its target instead of
+  // holding the outgoing session's workspace.
   const activeWorkspaceCwd = useMemo(() => {
     if (!workspaceContextActive) return undefined;
-    // A session-less draft does not inherit the leftover workspace context
-    // of a terminated session (see ensureSessionForPrompt): it resolves to
-    // the pending selection or the primary like the picker does.
     const explicitContext = resolveDraftSessionContext(
       pendingSessionContext,
       connection.sessionContext,
       connection.sessionId,
     );
-    if (explicitContext?.kind === 'workspace') {
-      return explicitContext.cwd;
-    }
+    if (explicitContext?.kind === 'workspace') return explicitContext.cwd;
     return connection.sessionId
       ? connection.workspaceCwd
       : resolveWorkspaceMaintenanceTargetCwd();
@@ -5611,33 +5633,7 @@ export function App({
     resolveWorkspaceMaintenanceTargetCwd,
     workspaceContextActive,
   ]);
-  // The workspace a session-less draft starts in — the same resolution
-  // ensureSessionForPrompt runs on the first prompt, owned by
-  // resolveDraftSessionContext so the draft-scoped surfaces below (skills
-  // catalog, attachment panel, welcome header, sidebar removal reset) stop
-  // keying on the leftover connection workspace. Attached sessions keep
-  // following connection.workspaceCwd and get undefined here.
-  const draftWorkspaceCwd = useMemo(() => {
-    if (connection.sessionId !== undefined) return undefined;
-    const draftContext = resolveDraftSessionContext(
-      pendingSessionContext,
-      connection.sessionContext,
-      connection.sessionId,
-    );
-    if (draftContext)
-      return draftContext.kind === 'workspace' ? draftContext.cwd : undefined;
-    // A cold draft whose maintenance chain resolves nothing (no catalog,
-    // no daemon home) still starts in the connection workspace via the
-    // creation fallback — the draft's surfaces follow where the session
-    // actually lands.
-    return resolveWorkspaceMaintenanceTargetCwd() ?? connection.workspaceCwd;
-  }, [
-    connection.sessionContext,
-    connection.sessionId,
-    connection.workspaceCwd,
-    pendingSessionContext,
-    resolveWorkspaceMaintenanceTargetCwd,
-  ]);
+  const draftWorkspaceCwd = draftStartWorkspaceCwd;
   const composerWorkspaceCwd = workspaceContextActive
     ? (ordinaryWorkspaces.find((entry) => entry.cwd === lockedWorkspaceCwd)
         ?.cwd ??
@@ -14263,11 +14259,15 @@ export function App({
                 // A legacy single-project daemon exposes no workspaces
                 // catalog: name its own cwd explicitly so the session
                 // registers in the catalog instead of inheriting the
-                // connection (R3-1). A catalog present (even with an
-                // untrusted primary) keeps the old "no target" behavior.
+                // connection (R3-1). With a catalog the primary entry is
+                // the draft target even while its trust is still settling:
+                // the picker displays it for an unset selection, so the
+                // created session and its catalog entry agree with it
+                // (R1-1) instead of the leftover connection workspace
+                // taking the first prompt inside the SDK fallback.
                 (workspaceCapabilitiesRef.current?.workspaces === undefined
                   ? workspaceCapabilitiesRef.current?.workspaceCwd
-                  : undefined));
+                  : availableWorkspaces.find((entry) => entry.primary)?.cwd));
         if (
           requestedSessionContext?.kind === 'workspace' &&
           !targetWorkspaceCwd

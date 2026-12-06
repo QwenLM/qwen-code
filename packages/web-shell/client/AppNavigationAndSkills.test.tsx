@@ -471,7 +471,11 @@ describe('App session callbacks', () => {
 
   it('retries a resolved runtime Skill preparation error on reopening', async () => {
     mockConnection.sessionId = undefined;
+    // A cold draft resolves the legacy daemon home, not the connection
+    // leftover (R3-1), so the home must be advertised for the catalog to
+    // have a target.
     mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
       features: ['workspace_skills_config_runtime'],
     };
     const workspaceConfigSkills = vi.fn().mockResolvedValue({
@@ -606,9 +610,30 @@ describe('App session callbacks', () => {
     mockWorkspace.capabilities = {
       workspaceCwd: '/different-primary',
       features: ['workspace_acp_preheat'],
-    };
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/different-primary',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'other',
+          cwd: '/tmp/project',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
     mockWorkspace.client.workspaceAcpPreheat.mockClear();
     renderApp();
+    await flush();
+    // R3-6: the draft's catalog follows its resolved start workspace, which
+    // for a cold draft is the primary (the daemon home) — selecting the
+    // non-primary is what makes the read below target another workspace.
+    await act(async () => {
+      testState.latestChatEditorProps?.onSelectWorkspace?.('/tmp/project');
+    });
     await flush();
     await openComposerSkills();
     expect(mockWorkspace.client.workspaceAcpPreheat).not.toHaveBeenCalled();
@@ -644,9 +669,12 @@ describe('App session callbacks', () => {
   it('loads new-session Skills from the selected config then current runtime', async () => {
     mockConnection.sessionId = undefined;
     mockConnection.workspaceCwd = '/work/secondary';
+    // A cold draft resolves the trusted primary, not the connection leftover
+    // (R1-1), so the catalog's sole workspace is its primary for the draft to
+    // target.
     mockWorkspace.capabilities = {
       features: ['workspace_skills_config_runtime'],
-      workspaces: [{ id: 'secondary', cwd: '/work/secondary', primary: false }],
+      workspaces: [{ id: 'primary', cwd: '/work/secondary', primary: true }],
     };
     let resolveEnsure!: (status: {
       state: 'idle';
