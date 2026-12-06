@@ -17,6 +17,15 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return { ...actual, realpathSync: realpathSyncMock };
 });
+// Every case below stubs `process.platform` to the platform under test, so the
+// resolver must see that platform's path semantics rather than the host's. A
+// Windows host otherwise splits PATH on ';' and joins directories with
+// backslashes, producing candidates such as `\old\bin:\new\bin\node` that no
+// Linux `node` path ever matches.
+vi.mock('node:path', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:path')>();
+  return { ...actual, delimiter: ':', join: actual.posix.join };
+});
 
 import {
   getCliNodeExecutable,
