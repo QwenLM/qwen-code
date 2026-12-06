@@ -1,0 +1,284 @@
+name: 'Verify Session Scan helper'
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verify-session-scan-helper.yml'
+      - 'packages/core/vendor/session-scan/**'
+      - 'scripts/build_session_scan.mjs'
+      - 'packages/core/src/services/session-scanner.ts'
+      - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-search-scanner.ts'
+      - 'packages/core/src/services/session-search-scanner.test.ts'
+  push:
+    branches:
+      - 'main'
+    paths:
+      - '.github/workflows/verify-session-scan-helper.yml'
+      - 'packages/core/vendor/session-scan/**'
+      - 'scripts/build_session_scan.mjs'
+      - 'packages/core/src/services/session-scanner.ts'
+      - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-search-scanner.ts'
+      - 'packages/core/src/services/session-search-scanner.test.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: 'read'
+
+jobs:
+  verify:
+    name: '${{ matrix.target }}'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: 'x64-linux'
+            runner: 'ubuntu-24.04'
+          - target: 'arm64-linux'
+            runner: 'ubuntu-24.04-arm'
+          - target: 'arm64-darwin'
+            runner: 'macos-15'
+    runs-on: '${{ matrix.runner }}'
+    timeout-minutes: 10
+    steps:
+      - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
+
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+
+      - uses: 'dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4' # stable
+
+      - name: 'Rebuild helper from committed Rust source'
+        env:
+          TARGET: '${{ matrix.target }}'
+        run: |-
+          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
+          node scripts/build_session_scan.mjs "${TARGET}" "${rebuilt}"
+          file "${rebuilt}"
+
+      - name: 'Upload rebuilt helper artifact'
+        if: 'always()'
+        uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
+        with:
+          name: 'qwen-session-scan-${{ matrix.target }}'
+          path: '${{ runner.temp }}/qwen-session-scan-${{ matrix.target }}'
+          if-no-files-found: 'ignore'
+
+      - name: 'Verify committed binary matches source digest and rebuilt behavior'
+        env:
+          TARGET: '${{ matrix.target }}'
+        run: |-
+          committed="packages/core/vendor/session-scan/${TARGET}/qwen-session-scan"
+          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
+          test -x "${committed}"
+          node -e '
+            const assert = require("node:assert/strict");
+            const crypto = require("node:crypto");
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+
+            const committed = process.argv[1];
+            const rebuilt = process.argv[2];
+            const srcPath = "packages/core/vendor/session-scan/src/qwen-session-scan.rs";
+            const expectedSha = crypto.createHash("sha256").update(fs.readFileSync(srcPath)).digest("hex");
+
+            const rebuiltSha = execFileSync(rebuilt, ["--source-sha256"], { encoding: "utf8" }).trim();
+            assert.equal(rebuiltSha, expectedSha, "rebuilt binary source sha256 mismatch");
+
+            const committedSha = execFileSync(committed, ["--source-sha256"], { encoding: "utf8" }).trim();
+            assert.equal(
+              committedSha,
+              expectedSha,
+              `committed ${committed} is stale (${committedSha} !== ${expectedSha}); rebuild via node scripts/build_session_scan.mjs ${process.env.TARGET}`,
+            );
+
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-session-scan-ci-"));
+            try {
+              const chats = path.join(tmp, "chats");
+              fs.mkdirSync(chats);
+              const write = (id, body) => fs.writeFileSync(path.join(chats, `${id}.jsonl`), body);
+
+              // Normal session with 55 KiB memory_catalog_snapshot + custom title
+              const id1 = "11111111-1111-4111-8111-111111111101";
+              write(id1, [
+                JSON.stringify({ type: "system", subtype: "session_source", cwd: tmp, sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", systemPayload: { sourceType: "default" } }),
+                JSON.stringify({ type: "user", cwd: tmp, sessionId: id1, timestamp: "2026-12-03T00:00:01.000Z", message: { role: "user", parts: [{ text: "hello 🚀" }] } }),
+                JSON.stringify({ type: "system", subtype: "memory_catalog_snapshot", cwd: tmp, sessionId: id1, timestamp: "2026-12-03T00:00:02.000Z", padding: "m".repeat(55 * 1024) }),
+                JSON.stringify({ type: "system", subtype: "custom_title", cwd: tmp, sessionId: id1, timestamp: "2026-12-03T00:00:03.000Z", systemPayload: { customTitle: "标题", titleSource: "manual" } }),
+              ].join("\n") + "\n");
+
+              // Zero-byte file -> skipped cleanly
+              write("11111111-1111-4111-8111-111111111102", "");
+
+              // Symlinked .title.json pointing outside chats -> must NOT disclose outside title
+              const id3 = "11111111-1111-4111-8111-111111111103";
+              const outsideTitle = path.join(tmp, "outside.title.json");
+              fs.writeFileSync(outsideTitle, JSON.stringify({ version: 1, displayName: "OUTSIDE TITLE", source: "manual" }));
+              write(id3, JSON.stringify({ type: "assistant", cwd: tmp, sessionId: id3, timestamp: "2026-12-03T00:00:00.000Z" }) + "\n");
+              fs.symlinkSync(outsideTitle, path.join(chats, `${id3}.title.json`));
+
+              // FIFO .title.json -> must NOT hang
+              const id4 = "11111111-1111-4111-8111-111111111104";
+              write(id4, JSON.stringify({ type: "assistant", cwd: tmp, sessionId: id4, timestamp: "2026-12-03T00:00:00.000Z" }) + "\n");
+              execFileSync("mkfifo", [path.join(chats, `${id4}.title.json`)]);
+
+              // Tail lone surrogate custom_title -> must escalate to fallback
+              const id5 = "11111111-1111-4111-8111-111111111105";
+              write(id5, JSON.stringify({ type: "user", cwd: tmp, sessionId: id5, timestamp: "2026-12-03T00:00:00.000Z", message: { role: "user", parts: [{ text: "surrogate" }] } }) + "\n" + `{"type":"system","subtype":"custom_title","cwd":${JSON.stringify(tmp)},"sessionId":"${id5}","timestamp":"2026-12-03T00:00:01.000Z","systemPayload":{"customTitle":"bad\\uD800title","titleSource":"manual"}}\n`);
+
+              const outCommitted = execFileSync(committed, ["scan-catalog", chats], { encoding: "utf8", timeout: 10000 });
+              const outRebuilt = execFileSync(rebuilt, ["scan-catalog", chats], { encoding: "utf8", timeout: 10000 });
+              assert.equal(outCommitted, outRebuilt, "committed and rebuilt scan-catalog outputs differ");
+
+              const parsed = JSON.parse(outCommitted);
+              const byName = new Map(parsed.entries.map((e) => [e.name, e]));
+              assert.equal(byName.get(`${id1}.jsonl`)?.status, "ok");
+              assert.equal(byName.get(`${id1}.jsonl`)?.customTitle, "标题");
+              assert.equal(byName.get("11111111-1111-4111-8111-111111111102.jsonl")?.status, "skip");
+              assert.equal(byName.get(`${id3}.jsonl`)?.titleSidecar, undefined, "symlinked .title.json must be refused");
+              assert.equal(byName.get(`${id4}.jsonl`)?.titleSidecar, undefined, "FIFO .title.json must not block");
+              assert.equal(byName.get(`${id5}.jsonl`)?.status, "fallback", "tail lone surrogate must escalate to fallback");
+
+              const idsCommitted = execFileSync(committed, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
+              const idsRebuilt = execFileSync(rebuilt, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
+              assert.equal(idsCommitted, idsRebuilt, "committed and rebuilt scan-project-ids outputs differ");
+
+              // prune-transcript parity: CRLF/LF framing, provenance, hook_lifecycle, malformed dropped key, slice, line_too_large, symlink refusal
+              const ptFile = path.join(tmp, "transcript.jsonl");
+              const l1 = JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", type: "user", provenance: "real_user", message: { role: "user", parts: [{ text: "hi" }, { inlineData: { mimeType: "image/png", data: "A".repeat(200) } }] }, toolCallResult: { big: "x".repeat(500) } });
+              const l2 = JSON.stringify({ uuid: "u2", parentUuid: "u1", sessionId: id1, timestamp: "2026-12-03T00:00:01.000Z", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "hook_lifecycle", status: "ok", extra: "keep" } } });
+              const l3 = "{\"uuid\":\"u3\",\"toolCallResult\":NaN}";
+              fs.writeFileSync(ptFile, l1 + "\r\n" + l2 + "\n" + l3 + "\n");
+
+              const ptCommitted = execFileSync(committed, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              const ptRebuilt = execFileSync(rebuilt, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              assert.equal(ptCommitted, ptRebuilt, "committed and rebuilt prune-transcript outputs differ");
+
+              const ptLines = ptCommitted.trimEnd().split("\n");
+              assert.equal(ptLines.length, 4);
+              const header = JSON.parse(ptLines[0]);
+              assert.equal(header.version, 1);
+              assert.equal(header.bytesRead, fs.statSync(ptFile).size);
+              assert.equal(header.endsWithNewline, true);
+
+              const [o1, len1, body1] = ptLines[1].split("\t");
+              assert.equal(Number(o1), 0);
+              assert.equal(Number(len1), Buffer.byteLength(l1));
+              const rec1 = JSON.parse(body1);
+              assert.equal(rec1.provenance, "real_user");
+              assert.equal(rec1.toolCallResult, undefined);
+              assert.equal(rec1.message.parts[1].inlineData.mimeType, "image/png");
+              assert.equal(rec1.message.parts[1].inlineData.data, "");
+
+              const [o2, len2, body2] = ptLines[2].split("\t");
+              assert.equal(Number(o2), Buffer.byteLength(l1 + "\r\n"));
+              assert.equal(Number(len2), Buffer.byteLength(l2));
+              assert.equal(JSON.parse(body2).systemPayload.uiEvent.extra, "keep");
+
+              const [o3, len3, body3] = ptLines[3].split("\t");
+              assert.equal(Number(o3), Buffer.byteLength(l1 + "\r\n" + l2 + "\n"));
+              assert.equal(Number(len3), Buffer.byteLength(l3));
+              assert.equal(body3, l3, "malformed JSON inside dropped key must be emitted verbatim");
+
+              const sliceStart = Buffer.byteLength(l1 + "\r\n");
+              const sliceLen = Buffer.byteLength(l2 + "\n");
+              const sliceOut = execFileSync(rebuilt, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              const sliceCommitted = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              assert.equal(sliceOut, sliceCommitted, "rebuilt and committed slice outputs differ");
+              const sliceLines = sliceOut.trimEnd().split("\n");
+              assert.equal(sliceLines.length, 2);
+              const sliceHeader = JSON.parse(sliceLines[0]);
+              assert.equal(sliceHeader.bytesRead, sliceLen);
+              assert.equal(sliceHeader.endsWithNewline, true);
+              const [so, slen, sbody] = sliceLines[1].split("\t");
+              assert.equal(Number(so), sliceStart);
+              assert.equal(Number(slen), Buffer.byteLength(l2));
+              assert.equal(JSON.parse(sbody).uuid, "u2");
+
+              // No-trailing-newline fixture must report endsWithNewline: false and emit final line
+              const noNlFile = path.join(tmp, "no-nl.jsonl");
+              const noNlContent = l1 + "\n" + l2;
+              fs.writeFileSync(noNlFile, noNlContent);
+              const noNlRebuilt = execFileSync(rebuilt, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              const noNlCommitted = execFileSync(committed, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              assert.equal(noNlRebuilt, noNlCommitted, "rebuilt and committed no-trailing-newline outputs differ");
+              const noNlLines = noNlRebuilt.trimEnd().split("\n");
+              assert.equal(noNlLines.length, 3);
+              const noNlHeader = JSON.parse(noNlLines[0]);
+              assert.equal(noNlHeader.bytesRead, Buffer.byteLength(noNlContent));
+              assert.equal(noNlHeader.endsWithNewline, false);
+
+              // Multi-threaded (>1 MiB, >=2 workers) parity across both rebuilt and committed
+              const mtFile = path.join(tmp, "mt-transcript.jsonl");
+              const mtPad = "Z".repeat(2048);
+              const mtLines = [];
+              for (let i = 0; i < 600; i += 1) {
+                mtLines.push(JSON.stringify({ uuid: "m-" + i, parentUuid: i === 0 ? null : "m-" + (i - 1), sessionId: id1, timestamp: "2026-12-03T00:00:00.000Z", type: "assistant", toolCallResult: { big: mtPad }, message: { role: "model", parts: [{ text: "ok-" + i }] } }));
+              }
+              fs.writeFileSync(mtFile, mtLines.join("\n") + "\n");
+              assert.ok(fs.statSync(mtFile).size > 1024 * 1024, "multi-threaded fixture must exceed 1 MiB");
+              const mtRebuilt1 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtRebuilt4 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtCommitted4 = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              assert.equal(mtRebuilt4, mtRebuilt1, "rebuilt multi-threaded output must match --threads 1 byte-for-byte");
+              assert.equal(mtRebuilt4, mtCommitted4, "rebuilt and committed multi-threaded outputs differ");
+
+              for (const binPath of [rebuilt, committed]) {
+                let overflowCode = 0;
+                try {
+                  execFileSync(binPath, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
+                } catch (e) {
+                  overflowCode = e.status;
+                  assert.equal(JSON.parse(String(e.stderr)).code, "line_too_large");
+                }
+                assert.equal(overflowCode, 3, "line overflow must exit with code 3");
+
+                const symPt = path.join(tmp, "sym-transcript-" + path.basename(binPath) + ".jsonl");
+                if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
+                let symFailed = false;
+                try {
+                  execFileSync(binPath, ["prune-transcript", symPt], { stdio: "pipe", timeout: 10000 });
+                } catch {
+                  symFailed = true;
+                }
+                assert.equal(symFailed, true, "symlinked transcript must be refused");
+              }
+
+              // Symlinked .jsonl pointing outside chats + FIFO .jsonl -> search-sessions must refuse both
+              const id6 = "11111111-1111-4111-8111-111111111106";
+              const outsideSession = path.join(tmp, "outside.jsonl");
+              fs.writeFileSync(outsideSession, JSON.stringify({ type: "user", cwd: tmp, sessionId: id6, timestamp: "2026-12-03T00:00:00.000Z", message: { role: "user", parts: [{ text: "hello 🚀" }] } }) + "\n");
+              fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
+              const id7 = "11111111-1111-4111-8111-111111111107";
+              execFileSync("mkfifo", [path.join(chats, `${id7}.jsonl`)]);
+
+              const searchCommitted = execFileSync(committed, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
+              const searchRebuilt = execFileSync(rebuilt, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
+              assert.equal(searchCommitted, searchRebuilt, "committed and rebuilt search-sessions outputs differ");
+              const searchEvents = searchCommitted.trim().split("\n").map((line) => JSON.parse(line));
+              assert.equal(searchEvents[0]?.type, "header");
+              assert.equal(searchEvents[searchEvents.length - 1]?.type, "done");
+              const matchedNames = searchEvents.filter((e) => e.type === "match").map((e) => e.name);
+              assert.deepEqual(matchedNames, [`${id1}.jsonl`], "search-sessions must match regular file only and refuse symlink/FIFO");
+
+              // Equal-mtime tie-breaking must pick the lexicographically smallest filename deterministically
+              const tieDir = path.join(tmp, "tie-chats");
+              fs.mkdirSync(tieDir);
+              const tieTime = new Date("2026-12-04T00:00:00.000Z");
+              for (const tid of ["ffffffff-1111-4111-8111-111111111111", "00000001-1111-4111-8111-111111111111", "55555555-1111-4111-8111-111111111111"]) {
+                const tp = path.join(tieDir, `${tid}.jsonl`);
+                fs.writeFileSync(tp, JSON.stringify({ type: "user", cwd: tmp, sessionId: tid, timestamp: "2026-12-04T00:00:00.000Z", message: { role: "user", parts: [{ text: "tie-token" }] } }) + "\n");
+                fs.utimesSync(tp, tieTime, tieTime);
+              }
+              const tieOut = execFileSync(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: 10000 });
+              const tieMatches = tieOut.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "match").map((e) => e.name);
+              assert.deepEqual(tieMatches, ["00000001-1111-4111-8111-111111111111.jsonl"], "search-sessions must break equal-mtime ties by filename asc");
+            } finally {
+              fs.rmSync(tmp, { recursive: true, force: true });
+            }
+          ' "${committed}" "${rebuilt}"

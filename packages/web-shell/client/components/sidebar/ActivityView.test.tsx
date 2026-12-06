@@ -8,6 +8,7 @@ import {
   type ActivityViewProps,
 } from './ActivityView';
 import { ACTIVITY_MESSAGES_EN } from './activity-messages';
+import { ActivityPreviewTooLargeError } from './activity-preview';
 import type { ActivityEntry } from './activity-model';
 import { installSidebarDomShims } from '../../test/sidebarHarness';
 
@@ -467,6 +468,30 @@ describe('ActivityView', () => {
     ).toEqual(['a', 'b']);
   });
 
+  it('warns that background-only work will stop when archiving', async () => {
+    // Nothing else about this entry is busy: no turn, and the daemon grades it
+    // idle, so only the background flag can produce the warning and the
+    // stop-and-archive label.
+    const base = makeEntry('a');
+    props.entries = [
+      {
+        ...base,
+        session: {
+          ...base.session,
+          hasRunningBackgroundTasks: true,
+          activeWorkState: 'idle',
+        },
+      },
+    ];
+    await render();
+    await menuClick('Archive chats');
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain(
+      'Running work in these conversations will stop.',
+    );
+    expect(dialog?.textContent).toContain('Stop and archive');
+  });
+
   it('excludes separate pinned and recent sections from bulk operations', async () => {
     const recentStamp = new Date().toISOString();
     props.entries = [
@@ -541,6 +566,18 @@ describe('ActivityView', () => {
     await click('Archive');
     expect(container.textContent).toContain('The action failed.');
     expect(container.querySelectorAll('[data-activity-key]')).toHaveLength(2);
+  });
+
+  it('shows a non-retryable state when the transcript is too large to preview', async () => {
+    props.loadPreview = vi
+      .fn()
+      .mockRejectedValue(new ActivityPreviewTooLargeError());
+    await render();
+    expect(container.textContent).toContain(
+      'Preview unavailable: transcript too large',
+    );
+    expect(container.textContent).not.toContain('Retry preview');
+    expect(container.querySelector('button[class*="retry"]')).toBeNull();
   });
 
   it('distinguishes partial failure and loading from an empty queue', async () => {

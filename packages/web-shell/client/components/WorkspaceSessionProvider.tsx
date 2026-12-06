@@ -24,8 +24,9 @@ import {
   WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
 } from '../constants/sessions';
 import {
-  getTranslator,
+  languageDirection,
   normalizeLanguage,
+  useTranslator,
   type WebShellLanguage,
 } from '../i18n';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
@@ -36,6 +37,7 @@ import {
   hasManagedLocalTarget,
   managedSelectionFromRoute,
 } from './managed/managed-session-storage';
+import type { WebShellSessionAdapter } from '../daemon/session/session-adapter.js';
 
 function surfaceTheme(theme: WebShellTheme | undefined): WebShellTheme {
   return theme ?? WebShellThemeId.Dark;
@@ -66,6 +68,7 @@ interface WorkspaceSessionProviderProps {
   workspaceId?: string;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
+  sessionAdapter?: WebShellSessionAdapter;
   lockWorkspaceCwd?: string;
   clientId?: string;
   restartSseOnPrompt?: boolean;
@@ -154,7 +157,8 @@ function ResolvedWorkspaceSessionProvider(
   ) {
     standaloneGateActiveRef.current = true;
   }
-  const t = getTranslator(surfaceLanguage(webShellProps.language));
+  const resolvedLanguage = surfaceLanguage(webShellProps.language);
+  const t = useTranslator(resolvedLanguage);
   const contextConflictsWithWorkspace =
     sessionContext?.kind !== undefined &&
     sessionContext.kind !== 'workspace' &&
@@ -166,6 +170,7 @@ function ResolvedWorkspaceSessionProvider(
         title={t('session.loadFailed')}
         description={t('session.contextConflict')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
       />
     );
@@ -197,6 +202,7 @@ function WorkspaceSessionProviderWorkspace({
   workspaceId,
   workspaceCwd,
   sessionContext,
+  sessionAdapter,
   lockWorkspaceCwd,
   clientId,
   restartSseOnPrompt,
@@ -265,10 +271,9 @@ function WorkspaceSessionProviderWorkspace({
     : workspace.capabilities?.workspaces?.find(
         (entry) => entry.id === effectiveWorkspaceId,
       );
-  const t = useMemo(
-    () => getTranslator(surfaceLanguage(webShellProps.language)),
-    [webShellProps.language],
-  );
+  const resolvedLanguage = surfaceLanguage(webShellProps.language);
+  const resolvedDir = languageDirection(resolvedLanguage);
+  const t = useTranslator(resolvedLanguage);
 
   useEffect(() => {
     if (!lockWorkspaceCwd || !workspace.capabilities || pathWorkspace) return;
@@ -356,6 +361,7 @@ function WorkspaceSessionProviderWorkspace({
         }
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => {
           if (availability && availability.getSnapshot() !== 'available') {
@@ -376,6 +382,8 @@ function WorkspaceSessionProviderWorkspace({
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -396,6 +404,7 @@ function WorkspaceSessionProviderWorkspace({
         description={t('workspace.loadFailedDescription')}
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => {
           registrationRef.current = undefined;
@@ -409,6 +418,8 @@ function WorkspaceSessionProviderWorkspace({
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -431,6 +442,7 @@ function WorkspaceSessionProviderWorkspace({
         description={t('workspace.notFoundDescription')}
         actionLabel={t('session.new')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         onAction={() => {
           navigation?.beginSessionNavigation();
           setUsePrimaryNewSession(true);
@@ -452,6 +464,11 @@ function WorkspaceSessionProviderWorkspace({
             (targetWorkspace
               ? { kind: 'workspace', cwd: targetWorkspace.cwd }
               : undefined))
+      }
+      sessionAdapter={
+        !usePrimaryNewSession && sessionContext?.kind === 'standalone'
+          ? sessionAdapter
+          : undefined
       }
       workspaceCwd={
         sessionContext?.kind === 'workspace' || !sessionContext
@@ -502,6 +519,7 @@ type StandaloneResolution =
 function StandaloneSessionGate({
   sessionId,
   sessionContext,
+  sessionAdapter,
   attachedSessionId,
   chromeTheme,
   chromeLanguage,
@@ -520,10 +538,9 @@ function StandaloneSessionGate({
   );
   const [resolutionSessionId, setResolutionSessionId] = useState(sessionId);
   const resolutionGenerationRef = useRef(0);
-  const t = useMemo(
-    () => getTranslator(surfaceLanguage(webShellProps.language)),
-    [webShellProps.language],
-  );
+  const resolvedLanguage = surfaceLanguage(webShellProps.language);
+  const resolvedDir = languageDirection(resolvedLanguage);
+  const t = useTranslator(resolvedLanguage);
 
   const standaloneSupported =
     workspace.capabilities?.features?.includes(
@@ -545,11 +562,13 @@ function StandaloneSessionGate({
       }),
     ).open;
 
+  const hasSessionAdapter = sessionAdapter !== undefined;
   useEffect(() => {
     if (
       sessionContext?.kind !== 'standalone' ||
       !standaloneSupported ||
-      managedProvided
+      managedProvided ||
+      hasSessionAdapter
     )
       return;
     const generation = resolutionGenerationRef.current + 1;
@@ -622,6 +641,7 @@ function StandaloneSessionGate({
     sessionContext?.kind,
     standaloneSupported,
     managedProvided,
+    hasSessionAdapter,
     workspace.client,
   ]);
 
@@ -629,6 +649,7 @@ function StandaloneSessionGate({
     ...workspaceProviderProps,
     sessionId,
     sessionContext,
+    sessionAdapter,
     chromeTheme,
     chromeLanguage,
     webShellProps: appProps,
@@ -646,6 +667,7 @@ function StandaloneSessionGate({
         description={t('session.capabilitiesFailed')}
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => {
           if (availability && availability.getSnapshot() !== 'available') {
@@ -662,6 +684,8 @@ function StandaloneSessionGate({
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -671,12 +695,13 @@ function StandaloneSessionGate({
       </div>
     );
   }
-  if (!managedProvided && !standaloneSupported) {
+  if (!managedProvided && !hasSessionAdapter && !standaloneSupported) {
     return (
       <WorkspaceUnavailableState
         title={t('session.standaloneUnavailable')}
         description={t('session.standaloneUpgradeRequired')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
       />
     );
@@ -692,7 +717,7 @@ function StandaloneSessionGate({
   if (managedProvided) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
-  if (attachedSessionId === sessionId) {
+  if (sessionAdapter || attachedSessionId === sessionId) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
   if (resolutionSessionId !== sessionId || resolution.status === 'loading') {
@@ -700,6 +725,8 @@ function StandaloneSessionGate({
       <div
         data-web-shell-root
         data-web-shell-shadcn
+        lang={resolvedLanguage}
+        dir={resolvedDir}
         className={`flex min-h-32 w-full items-center justify-center gap-2 text-sm text-muted-foreground ${surfaceTheme(webShellProps.theme) === 'dark' ? 'dark' : ''}`}
         role="status"
         aria-live="polite"
@@ -718,6 +745,7 @@ function StandaloneSessionGate({
           webShellProps.onSessionIdChange ? t('session.new') : undefined
         }
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={
           webShellProps.onSessionIdChange
@@ -746,6 +774,7 @@ function StandaloneSessionGate({
         }
         actionLabel={t('common.retry')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         icon={<WifiOffIcon />}
         onAction={() => setAttempt((current) => current + 1)}
       />
@@ -758,6 +787,7 @@ function StandaloneSessionGate({
         description={t('session.archivedDescription')}
         actionLabel={t('session.unarchive')}
         theme={surfaceTheme(webShellProps.theme)}
+        language={resolvedLanguage}
         onAction={() => {
           const requestedSessionId = sessionId!;
           const normalizedSessionId = requestedSessionId.toLowerCase();

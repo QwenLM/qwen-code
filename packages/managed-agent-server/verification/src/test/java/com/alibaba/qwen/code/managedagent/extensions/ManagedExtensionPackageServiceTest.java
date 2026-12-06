@@ -2,19 +2,24 @@ package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.ImportMetadata;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.SettingsCommand;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.SourceImport;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.StandaloneSkill;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionSource;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedSkillCatalogSource;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcExtensionPackageRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -32,10 +37,15 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +54,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -87,6 +99,110 @@ class ManagedExtensionPackageServiceTest {
     protected javax.sql.DataSource dataSource() {
         return new DriverManagerDataSource("jdbc:h2:mem:extensions-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+    }
+
+    @Test
+    void findsLatestPublishedListedPackageWithinScope() throws Exception {
+        String id = "ext_" + UUID.randomUUID();
+        insertPackage("tenant", "workspace", id, 1, "PUBLISHED", true);
+        var latest = insertPackage("tenant", "workspace", id, 2, "PUBLISHED", true);
+        insertPackage("tenant", "workspace", id, 3, "PREPARING", true);
+        insertPackage("tenant", "workspace", id, 4, "PUBLISHED", false);
+        var otherTenant = insertPackage("other-tenant", "workspace", id, 5, "PUBLISHED", true);
+        var otherWorkspace = insertPackage("tenant", "other-workspace", id, 6, "PUBLISHED", true);
+        var repository = repository();
+        var selected = repository.findLatestCatalogPackage("tenant", "workspace", id).orElseThrow();
+        assertThat(selected.pin()).isEqualTo(latest);
+        assertThat(selected.manifest().version()).isEqualTo("2");
+        assertThat(selected.byteLength()).isEqualTo(bytes.length);
+        assertThat(selected.source()).isNull();
+        assertThat(repository.list("tenant", "workspace")).containsExactly(selected);
+        assertThat(repository.findLatestCatalogPackage("other-tenant", "workspace", id).orElseThrow().pin()).isEqualTo(otherTenant);
+        assertThat(repository.findLatestCatalogPackage("tenant", "other-workspace", id).orElseThrow().pin()).isEqualTo(otherWorkspace);
+    }
+
+    @Test
+    void missingCatalogPackageKeepsNotFoundAndScopeIsolation() throws Exception {
+        String id = "ext_" + UUID.randomUUID();
+        var repository = repository();
+        assertThat(repository.findLatestCatalogPackage("tenant", "workspace", id)).isEmpty();
+        insertPackage("tenant", "workspace", id, 1, "PREPARING", true);
+        insertPackage("tenant", "workspace", id, 2, "PUBLISHED", false);
+        assertThat(repository.findLatestCatalogPackage("tenant", "workspace", id)).isEmpty();
+        assertThatThrownBy(() -> service.settings("tenant", "reader", "workspace", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(404);
+                    assertThat(error.getCode()).isEqualTo("extension_package_not_found");
+                });
+        insertPackage("tenant", "workspace", id, 3, "PUBLISHED", true);
+        assertThat(repository.findLatestCatalogPackage("other-tenant", "workspace", id)).isEmpty();
+        assertThat(repository.findLatestCatalogPackage("tenant", "other-workspace", id)).isEmpty();
+        when(workspaces.accessOf("other-tenant", "reader", "workspace")).thenReturn(WorkspaceAccess.READER);
+        when(workspaces.accessOf("tenant", "reader", "other-workspace")).thenReturn(WorkspaceAccess.READER);
+        assertThatThrownBy(() -> service.settings("other-tenant", "reader", "workspace", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_package_not_found"));
+        assertThatThrownBy(() -> service.settings("tenant", "reader", "other-workspace", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_package_not_found"));
+    }
+
+    @Test
+    void singlePackageLookupRetainsCatalogLimit() throws Exception {
+        String id = "ext_" + UUID.randomUUID();
+        insertPackage("tenant", "workspace", id, 1, "PUBLISHED", true);
+        var latest = insertPackage("tenant", "workspace", id, 2, "PUBLISHED", true);
+        for (int index = 1; index < 256; index++) {
+            insertPackage("tenant", "workspace", "ext_" + UUID.randomUUID(), 1, "PUBLISHED", true);
+        }
+        insertPackage("tenant", "workspace", "ext_" + UUID.randomUUID(), 1, "PREPARING", true);
+        insertPackage("tenant", "workspace", "ext_" + UUID.randomUUID(), 1, "PUBLISHED", false);
+        insertPackage("other-tenant", "workspace", id, 1, "PUBLISHED", true);
+        insertPackage("tenant", "other-workspace", id, 1, "PUBLISHED", true);
+        var repository = repository();
+        assertThat(repository.list("tenant", "workspace")).hasSize(256);
+        assertThat(repository.findLatestCatalogPackage("tenant", "workspace", id).orElseThrow().pin()).isEqualTo(latest);
+        assertThat(service.settings("tenant", "reader", "workspace", id).settingsRevision()).isZero();
+        String missing = "ext_" + UUID.randomUUID();
+        assertThat(repository.findLatestCatalogPackage("tenant", "workspace", missing)).isEmpty();
+        var overflow = insertPackage("tenant", "workspace", "ext_" + UUID.randomUUID(), 1, "PUBLISHED", true);
+        assertThatThrownBy(() -> repository.list("tenant", "workspace"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_catalog_too_large"));
+        jdbc.update("UPDATE ma_extension_package SET manifest_json = 'invalid' WHERE tenant_id = ? AND workspace_id = ? AND extension_id = ?",
+                "tenant", "workspace", overflow.extensionId());
+        for (String selected : List.of(id, missing)) {
+            assertThatThrownBy(() -> repository.findLatestCatalogPackage("tenant", "workspace", selected))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("extension_catalog_too_large");
+                    });
+            assertThatThrownBy(() -> service.settings("tenant", "reader", "workspace", selected))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_catalog_too_large"));
+        }
+    }
+
+    @Test
+    void singlePackageOperationsDoNotReadOtherCatalogBodies() throws Exception {
+        var unrelated = insertPackage("tenant", "workspace", "ext_" + UUID.randomUUID(), 1, "PUBLISHED", true);
+        jdbc.update("UPDATE ma_extension_package SET manifest_json = 'invalid', source_json = 'invalid' WHERE tenant_id = ? AND workspace_id = ? AND extension_id = ?",
+                "tenant", "workspace", unrelated.extensionId());
+        String digest = DigestUtils.sha256Hex(bytes);
+        var first = service.publish("tenant", "operator", "workspace", null, digest, "create", manifest, new ByteArrayInputStream(bytes));
+        assertThat(service.settings("tenant", "reader", "workspace", first.extensionId()).settingsRevision()).isZero();
+        assertThat(service.saveSettings("tenant", "operator", "workspace", first.extensionId(), "settings", new SettingsCommand(0, Map.of())).revision())
+                .isEqualTo(1);
+        assertThat(service.publish("tenant", "operator", "workspace", first.extensionId(), digest, "update", manifest, new ByteArrayInputStream(bytes)).revision())
+                .isEqualTo(2);
+        sourceProvider();
+        String metadata = json.writeValueAsString(new ImportMetadata("extension", manifest.target(), digest, 1, null));
+        assertThat(service.importPackage("tenant", "operator", "workspace", first.extensionId(), "import-update", metadata,
+                new ByteArrayInputStream(bytes), bytes.length).revision()).isEqualTo(3);
+        var imported = service.importSource("tenant", "operator", "workspace", "source-1",
+                new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target()));
+        var updated = service.importSource("tenant", "operator", "workspace", "source-2",
+                new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "2"), manifest.target()));
+        assertThat(updated.pin().extensionId()).isEqualTo(imported.pin().extensionId());
+        assertThat(updated.pin().packageRevision()).isEqualTo(2);
+        assertThat(repository().findLatestCatalogPackage("tenant", "workspace", updated.pin().extensionId()).orElseThrow().source()).isEqualTo(updated.source());
+        assertThatThrownBy(() -> service.list("tenant", "reader", "workspace")).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -159,6 +275,68 @@ class ManagedExtensionPackageServiceTest {
     }
 
     @Test
+    void compiledSkillMetadataUsesHostedUtf8Limits() {
+        assertThat(new StandaloneSkill("review:review", "界".repeat(1365) + "x", true, 4300).description()).hasSize(1366);
+        assertThatThrownBy(() -> new StandaloneSkill("review:review", "界".repeat(1366), true, 4300))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void compiledSkillMetadataFollowsTheExactPublishedPinAfterRestart() throws Exception {
+        var provider = sourceProvider();
+        var preparer = mock(HarnessConnector.class);
+        when(preparer.supportsPackagePreparation()).thenReturn(true);
+        when(preparer.preparePackage(anyMap(), any())).thenAnswer(call -> {
+            InputStream stream = call.getArgument(1);
+            byte[] content = stream.readAllBytes();
+            String description = new String(content, StandardCharsets.UTF_8);
+            return new HarnessConnector.PreparedPackage(Map.of("manifest", manifest, "packageDigest", DigestUtils.sha256Hex(content),
+                    "standaloneSkill", new StandaloneSkill("complete:review", description, true, 4300)), new ByteArrayInputStream(content));
+        });
+        service.configurePreparation(preparer);
+        var first = service.importSource("tenant", "operator", "workspace", "first", new SourceImport(
+                new ManagedExtensionSource.Reference("business", "skill", "review", "1"), manifest.target())).pin();
+        var second = service.importSource("tenant", "operator", "workspace", "second", new SourceImport(
+                new ManagedExtensionSource.Reference("business", "skill", "review", "2"), manifest.target())).pin();
+        var reloaded = repository();
+        assertThat(second.extensionId()).isEqualTo(first.extensionId());
+        assertThat(second.packageRevision()).isGreaterThan(first.packageRevision());
+        assertThat(reloaded.standaloneSkill("tenant", "workspace", first)).isEqualTo(new StandaloneSkill("complete:review", "source-1", true, 4300));
+        assertThat(reloaded.standaloneSkill("tenant", "workspace", second)).isEqualTo(new StandaloneSkill("complete:review", "source-2", true, 4300));
+        var catalog = mock(ManagedSkillCatalogSource.class,
+                org.mockito.AdditionalAnswers.delegatesTo(provider));
+        var entry = new ManagedSkillCatalogSource.Entry(
+                new ManagedExtensionSource.Reference("business", "skill", "review", "1"), manifest.target(), "review", "Review", true);
+        org.mockito.Mockito.doReturn(List.of(entry)).when(catalog).catalog(any());
+        service.configureSources(List.of(catalog));
+        when(workspaces.accessOf("tenant", "peer", "workspace")).thenReturn(WorkspaceAccess.OPERATOR);
+        properties.getExtensions().setAllowedActors(List.of("operator", "peer"));
+        assertThat(service.defaultSkillPins("tenant", "peer", "workspace", "old-default")).containsExactly(first);
+        var unseen = new ManagedExtensionSource.Reference("business", "skill", "review", "0");
+        org.mockito.Mockito.doReturn(List.of(new ManagedSkillCatalogSource.Entry(
+                unseen, manifest.target(), "review", "Review", true))).when(catalog).catalog(any());
+        var command = new SourceImport(unseen, manifest.target());
+        String requestDigest = DigestUtils.sha256Hex(json.writeValueAsBytes(command));
+        String sourceDigest = DigestUtils.sha256Hex("source-0");
+        var pending = reloaded.preparePublish("tenant", "operator", "workspace", second.extensionId(), second.extensionId(),
+                sourceDigest, "explicit-pending", requestDigest, json.writeValueAsString(manifest),
+                new com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.SourceOrigin(unseen, sourceDigest, requestDigest),
+                new StandaloneSkill("complete:review", "source-0", true, 4300), false, write -> {});
+        assertThat(pending.state()).isEqualTo("pending");
+        var older = service.defaultSkillPins("tenant", "peer", "workspace", "unseen-default").getFirst();
+        assertThat(older.packageRevision()).isNotEqualTo(pending.revision());
+        assertThat(service.defaultSkillPins("tenant", "operator", "workspace", "same-default")).containsExactly(older);
+        assertThat(reloaded.list("tenant", "workspace")).extracting(p -> p.pin()).containsExactly(second);
+        assertThat(reloaded.get("tenant", "workspace", older).source().reference()).isEqualTo(unseen);
+        var explicit = service.importSource("tenant", "operator", "workspace", "explicit-older",
+                new SourceImport(unseen, manifest.target())).pin();
+        assertThat(reloaded.list("tenant", "workspace")).extracting(p -> p.pin()).containsExactly(explicit);
+        assertThat(reloaded.standaloneSkill("another-tenant", "workspace", first)).isNull();
+        assertThat(reloaded.standaloneSkill("tenant", "workspace", new Pin(
+                first.extensionId(), first.packageRevision(), second.packageDigest(), null))).isNull();
+    }
+
+    @Test
     void retainsIntentBeforeSourceFailureAndRejectsChangedKeysAndRevisionBytes() throws Exception {
         var provider = sourceProvider();
         var reference = new ManagedExtensionSource.Reference("business", "extension", "suite_1", "1");
@@ -217,6 +395,150 @@ class ManagedExtensionPackageServiceTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isZero();
     }
 
+    @Test
+    void callerDeadlineBoundsPreparationAndPreservesRetryAndSettledReceiptSemantics() throws Exception {
+        var provider = sourceProvider();
+        var seenSourceDeadline = new AtomicReference<Instant>();
+        org.mockito.Mockito.doAnswer(call -> {
+            ManagedExtensionSource.Context context = call.getArgument(0);
+            seenSourceDeadline.set(context.deadline());
+            return new ManagedExtensionSource.Resolved(call.getArgument(1), "private/object", null);
+        }).when(provider).resolve(any(), any());
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        var seenHarnessDeadline = new AtomicReference<Instant>();
+        var attempts = new AtomicInteger();
+        when(harness.preparePackage(anyMap(), any(), any(Instant.class))).thenAnswer(call -> {
+            Instant deadline = call.getArgument(2);
+            seenHarnessDeadline.set(deadline);
+            if (attempts.incrementAndGet() == 1) {
+                throw new ManagedAgentException(504, "extension_import_deadline_exceeded",
+                        "Extension source import exceeded the caller deadline.");
+            }
+            return new HarnessConnector.PreparedPackage(
+                    Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", DigestUtils.sha256Hex(bytes)),
+                    new ByteArrayInputStream(bytes));
+        });
+        service.configurePreparation(harness);
+
+        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target());
+        Instant shortDeadline = Instant.now().plusSeconds(5);
+        assertThatThrownBy(() -> service.importSource("tenant", "operator", "workspace", "bounded-key", command, shortDeadline))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(504);
+                    assertThat(error.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(seenSourceDeadline.get()).isEqualTo(shortDeadline);
+        assertThat(seenHarnessDeadline.get()).isEqualTo(shortDeadline);
+        var pending = service.lookupSourceImport("tenant", "operator", "workspace", "bounded-key");
+        assertThat(pending.state()).isEqualTo("pending");
+        assertThat(pending.pin()).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isZero();
+
+        Instant retryDeadline = Instant.now().plusSeconds(600);
+        Instant beforeRetry = Instant.now();
+        var settled = service.importSource("tenant", "operator", "workspace", "bounded-key", command, retryDeadline);
+        assertThat(seenSourceDeadline.get()).isBeforeOrEqualTo(beforeRetry.plusSeconds(121));
+        assertThat(seenHarnessDeadline.get()).isEqualTo(retryDeadline);
+        assertThat(settled.state()).isEqualTo("settled");
+        assertThat(settled.pin().packageDigest()).isEqualTo(DigestUtils.sha256Hex(bytes));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
+
+        clearInvocations(provider, harness);
+        var replayed = service.importSource("tenant", "operator", "workspace", "bounded-key", command,
+                Instant.now().minusSeconds(5));
+        assertThat(replayed).isEqualTo(settled);
+        verifyNoInteractions(provider);
+        verify(harness, never()).preparePackage(anyMap(), any(), any());
+        verify(harness, never()).preparePackage(anyMap(), any());
+    }
+
+    @Test
+    void twoUncachedPackagesExceedingPageBudgetBoundSecondImportAndSettleOnRetry() throws Exception {
+        sourceProvider();
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        when(harness.preparePackage(anyMap(), any(), any(Instant.class))).thenAnswer(call -> {
+            Instant deadline = call.getArgument(2);
+            long remainingMs = Duration.between(Instant.now(), deadline).toMillis();
+            if (remainingMs < 350) {
+                if (remainingMs > 0) {
+                    Thread.sleep(remainingMs);
+                }
+                throw new ManagedAgentException(504, "extension_import_deadline_exceeded",
+                        "Extension source import exceeded the caller deadline.");
+            }
+            Thread.sleep(350);
+            InputStream source = call.getArgument(1);
+            byte[] content = source.readAllBytes();
+            return new HarnessConnector.PreparedPackage(
+                    Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", DigestUtils.sha256Hex(content)),
+                    new ByteArrayInputStream(content));
+        });
+        service.configurePreparation(harness);
+
+        var firstCommand = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_a", "1"), manifest.target());
+        var secondCommand = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_b", "1"), manifest.target());
+        Instant pageDeadline = Instant.now().plusMillis(600);
+
+        var first = service.importSource("tenant", "operator", "workspace", "page-pkg-1", firstCommand, pageDeadline);
+        assertThat(first.state()).isEqualTo("settled");
+        assertThatThrownBy(() -> service.importSource("tenant", "operator", "workspace", "page-pkg-2", secondCommand, pageDeadline))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(504);
+                    assertThat(error.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
+
+        var retried = service.importSource("tenant", "operator", "workspace", "page-pkg-2", secondCommand,
+                Instant.now().plusSeconds(5));
+        assertThat(retried.state()).isEqualTo("settled");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void callerDeadlineExpiredDuringSourceReadFailsWithDeadlineExceeded() throws Exception {
+        var provider = sourceProvider();
+        var readEntered = new AtomicBoolean();
+        org.mockito.Mockito.doAnswer(call -> {
+            ManagedExtensionSource.Context context = call.getArgument(0);
+            return new InputStream() {
+                private boolean readOnce;
+
+                @Override
+                public int read() throws IOException {
+                    if (!readOnce) {
+                        readOnce = true;
+                        readEntered.set(true);
+                        long waitMs = Math.max(0L, Duration.between(Instant.now(), context.deadline()).toMillis()) + 20L;
+                        try {
+                            Thread.sleep(waitMs);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(interrupted);
+                        }
+                        return 'a';
+                    }
+                    return -1;
+                }
+            };
+        }).when(provider).open(any(), any());
+
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        service.configurePreparation(harness);
+        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "slow_skill", "1"), manifest.target());
+        assertThatThrownBy(() -> service.importSource("tenant", "operator", "workspace", "slow-source", command,
+                Instant.now().plusMillis(300)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(504);
+                    assertThat(error.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(readEntered.get()).isTrue();
+        verify(harness, never()).preparePackage(anyMap(), any(), any());
+        verify(harness, never()).preparePackage(anyMap(), any());
+    }
+
     private ManagedExtensionSource sourceProvider() throws Exception {
         var provider = mock(ManagedExtensionSource.class);
         when(provider.id()).thenReturn("business");
@@ -246,13 +568,17 @@ class ManagedExtensionPackageServiceTest {
         var harness = mock(HarnessConnector.class);
         when(harness.supportsPackagePreparation()).thenReturn(true);
         String digest = DigestUtils.sha256Hex(bytes);
+        var skill = new StandaloneSkill("complete:review", "Uploaded Skill", false, 4300);
         when(harness.preparePackage(anyMap(), any())).thenAnswer(call -> new HarnessConnector.PreparedPackage(
-                Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", digest), new ByteArrayInputStream(bytes)));
+                Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", digest, "standaloneSkill", skill),
+                new ByteArrayInputStream(bytes)));
         service.configurePreparation(harness);
         String metadata = "{\"sourceKind\":\"skill\",\"target\":{\"platform\":\"linux\",\"arch\":\"any\"},"
                 + "\"sourceDigest\":\"" + digest + "\",\"compilerVersion\":1}";
         var imported = service.importPackage("tenant", "operator", "workspace", null, "install", metadata,
                 new ByteArrayInputStream(bytes), bytes.length);
+        var pin = new Pin(imported.extensionId(), imported.revision(), imported.packageDigest(), null);
+        assertThat(repository().standaloneSkill("tenant", "workspace", pin)).isEqualTo(skill);
         assertThat(service.lookup("tenant", "operator", "workspace", "publish", "install")).isEqualTo(imported);
         assertThat(service.importPackage("tenant", "operator", "workspace", null, "install", metadata,
                 new ByteArrayInputStream(bytes), bytes.length)).isEqualTo(imported);
@@ -429,8 +755,20 @@ class ManagedExtensionPackageServiceTest {
         assertThat(new SettingsCommand(0, Map.of("API_KEY", "private-value")).toString()).doesNotContain("private-value");
     }
 
+    private Pin insertPackage(String tenant, String workspace, String id, long revision, String state, boolean listed) throws Exception {
+        String digest = DigestUtils.sha256Hex(ManagedSchemaKeys.key(tenant, workspace, id, Long.toString(revision)));
+        var version = new Manifest(1, 1, manifest.name(), Long.toString(revision), manifest.target(), manifest.components());
+        jdbc.update("INSERT INTO ma_extension_package (tenant_id, workspace_id, extension_id, package_revision,"
+                        + " package_digest, manifest_json, byte_length, state, is_catalog_listed, gmt_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", tenant, workspace,
+                id, revision, digest, json.writeValueAsString(version), bytes.length, state, listed);
+        return new Pin(id, revision, digest, null);
+    }
+
     private ManagedExtensionPackageService service() {
-        return new ManagedExtensionPackageService(new com.alibaba.qwen.code.managedagent.persistence.JdbcExtensionPackageRepository(
-                jdbc, manager, json, beans.getBeanProvider(SecretProtector.class)), workspaces, properties, archives, json);
+        return new ManagedExtensionPackageService(repository(), workspaces, properties, archives, json);
+    }
+
+    private JdbcExtensionPackageRepository repository() {
+        return new JdbcExtensionPackageRepository(jdbc, manager, json, beans.getBeanProvider(SecretProtector.class));
     }
 }

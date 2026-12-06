@@ -28,12 +28,21 @@ describe('minimaxProvider', () => {
     expect(urls).toContain('https://api.minimaxi.com/v1');
   });
 
-  it('includes MiniMax-M3 with official model metadata', () => {
+  it('includes MiniMax-M4 first with official model metadata', () => {
     expect(minimaxProvider.models?.[0]).toMatchObject({
-      id: 'MiniMax-M3',
+      id: 'MiniMax-M4',
       contextWindowSize: 1000000,
       modalities: { image: true, video: true },
     });
+    expect(minimaxProvider.models).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'MiniMax-M3',
+          contextWindowSize: 1000000,
+          modalities: { image: true, video: true },
+        }),
+      ]),
+    );
   });
 
   it('includes image generation models as image-only entries', () => {

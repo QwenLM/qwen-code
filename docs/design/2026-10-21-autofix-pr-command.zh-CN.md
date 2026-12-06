@@ -2,7 +2,7 @@
 
 [English](2026-10-21-autofix-pr-command.md) | [简体中文](2026-10-21-autofix-pr-command.zh-CN.md)
 
-状态：进行中。2026-10-21，同日在定时任务闸门（[2026-10-21-scheduled-task-gate.md](2026-10-21-scheduled-task-gate.md)，PR #15069）取代模型驱动的 tick 之后修订：触发层是定时任务上的 `gate`，本命令的探针——作者侧的 `snapshot --gate` 和评审者侧的 `review watch-repo`——已实现，与之一起实现的还有 `prepare`、`ci-log` 和 `cleanup` 辅助命令。交付第 3 步（2026-10-24）加上了反应层：`push`、`sync`、`reply`、`rerun` 辅助命令，以及带 `--once` 和 watch 模式的 bundled `/autofix-pr` skill。第 4 步已开始（2026-10-25）：`status`、`schedule` 辅助命令、`/autofix-pr resume`，以及运行这些辅助命令的 `autofix_pr` 工具。评审者监视、第 4 步的其余部分和第 5 步的后续工作仍是提案。[已定决策](#11-已定决策)中的四项产品决策于 2026-10-21 确定；第四项在该节中修订。
+状态：进行中。2026-10-21，同日在定时任务闸门（[2026-10-21-scheduled-task-gate.md](2026-10-21-scheduled-task-gate.md)，PR #15069）取代模型驱动的 tick 之后修订：触发层是定时任务上的 `gate`，本命令的探针——作者侧的 `snapshot --gate` 和评审者侧的 `review watch-repo`——已实现，与之一起实现的还有 `prepare`、`ci-log` 和 `cleanup` 辅助命令。交付第 3 步（2026-10-24）加上了反应层：`push`、`sync`、`reply`、`rerun` 辅助命令，以及带 `--once` 和 watch 模式的 bundled `/autofix-pr` skill。第 4 步已开始（2026-10-25）：`status`、`schedule` 辅助命令、`/autofix-pr resume`，以及运行这些辅助命令的 `autofix_pr` 工具。评审者监视、第 4 步的其余部分和第 5 步的后续工作仍是提案。[已定决策](#11-已定决策)中的四项产品决策于 2026-10-21 确定；第四项在该节中修订。后续扩展（2026-11-28，见 [`2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md`](2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md)）新增默认内建的无方向/对抗审计与本地真实环境验证、主动 `--audit` 模式、`reply` 中的 fail-closed 评审线程 resolve（`--no-resolve`），并将预算调整为 20 次推送及 240/250/255 分钟后台修复尝试时限。
 
 ## 1. 问题
 
@@ -41,7 +41,7 @@ PR 提交之后，作者还得一直盯着：CI 在没测过的平台上失败�
 
 - 没有打开 Qwen Code 会话时也能运行（没有云端执行器，没有 webhook）。
 - 本地没有匹配 remote 的仓库里的 PR。
-- resolve review thread。这个决定留给 reviewer。
+- unresolve review thread，或在 `autofix-pr reply` 经推送验证的 fail-closed 路径之外直接 resolve review thread（v1 原先由 reviewer 决定，2026-11-28 扩展见 [`2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md`](2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md)）。
 - 新开 PR，或改写 PR 标题和描述。
 - approve、合并或关闭 PR，改变它的评审状态，或开启 auto-merge。把 PR 修到可合就是它的全部职责；其余由仓库自身的要求和人决定。
 
@@ -187,11 +187,11 @@ watch-repo` 是 clone 级探针，不是按会话的 watch
 - 评论 id 是 GraphQL node id，在评论、review 和 thread 之间都唯一。`replyTo` 是 thread 第一条评论的 `databaseId`，这是 REST 回复接口唯一接受的 id；它单独读取，所以超过 100 条评论的 thread 也能拿到。
 - 只看当前 `headRefOid` 上的检查；旧提交的汇总会被忽略。check run 在 `FAILURE`、`TIMED_OUT` 或 `STARTUP_FAILURE` 时算失败；commit status 在 `FAILURE` 或 `ERROR` 时算失败。`CANCELLED` 不算失败。`runId` 从 Actions URL 中解析，否则为 null。
 - 只有 CI 还在跑时，动作是 `wait`。CI 在跑的同时仍然可以修可信评论，因为下一次推送反正会重新触发 CI。
-- 评论 id 既不在 `handledCommentIds` 也不在 `postedCommentIds` 里、且不是工具自己的回复——即当前用户发的、正文以回复标记（第 9 节）结尾的评论——时，才算新评论。标记出现在别处（有人引用了一条回复）不会让评论被忽略。已 resolve 的 thread、空的或 pending 的 review、批准（它的正文表示接受这个 PR；其中的行内评论仍以 thread 的形式到达），以及被 dismiss 的 review（它已被撤回）会被跳过；outdated 的 thread 会保留，并带上 `outdated: true`。
+- 评论 id 既不在 `handledCommentIds` 也不在 `postedCommentIds` 里、且不是工具自己的回复——即当前用户发的、正文以回复标记（第 9 节）结尾的评论——时，才算新评论。标记出现在别处（有人引用了一条回复）不会让评论被忽略。已 resolve 的 thread、空的或 pending 的 review、普通批准（它的正文表示接受这个 PR；其中的行内评论仍以 thread 的形式到达，而携带 deferred 清单的批准会以 `deferredOnly: true` 的 `review` 事件透出），以及被 dismiss 的 review（它已被撤回）会被跳过；outdated 的 thread 会保留，并带上 `outdated: true`。
 - head SHA 和 `lastKnownHeadSha` 不同时，如果分支本身（对推送目标执行 `git ls-remote`）也已离开已知 head——包括回退到本监视早先推送过的 head——记为 `head_moved_externally`；分支仍在已知 head 上时，是 API 滞后（上文的 `lagging`）。读不到分支时，`pushedShas` 里的 head 视为本监视自己的。
 - `title` 是 PR 的标题，这一轮的总结使用它的语言。
 - GitHub 没能启动的 workflow（`STARTUP_FAILURE`，常见原因是 workflow 文件无效）在 rollup 里没有任何 check run——它是唯一的 workflow 时根本没有 rollup——只留下它的 check suite。在读到的 suite 里（如上所述向前翻页），每个 workflow 和触发事件只看最近一次运行，而且只看由 PR 代码触发的（`pull_request`、`pull_request_target`、`push`）：为每条 review 评论触发的运行在 GitHub 出问题时也会启动失败，与代码无关。它被报告为带 `startupFailure: true` 和 run id 的 `ci_failed`，每个 head 只报一次（`<workflow>@<head>@#startup:<workflow id>:<event>`），没有日志也没有可重跑的 job，所以 skill 把它答复为需要人工处理。
-- 每个失败检查的修复推送预算（第 10 节）是 prepared 快照唯一保存的记录，存在状态文件的 `failingChecks` 里：每个被某一轮看到失败、此后还没看到通过的检查（按上文的检查身份）一条，记着它最后一次失败所在的 head、它在监视之后的几次推送上失败，以及计数截至的那次推送（`lastPush`）。它数的是推送而不是修复：为评审评论做的推送、检查在上面失败的，也计入。通过（`SUCCESS` 或 `NEUTRAL`；status 的 `SUCCESS`）结束这一条。别人的推送让每一条都拿回推送次数，从监视最近的推送重新计起：`sync` 和 `prepare` 采纳别人的推送时就这样做，不论之后有没有哪一轮读到它；读取这样的 head 也一样。回到监视更早的推送不消耗。只有读到监视已知的 head（`sync` 或 `push` 记下的那个）才计数：其他的要么是 API 落后于分支，要么是这一轮会同步过去再读一次的推送。head 的 rollup 被截断的读取（在页数上限处、到了时限，或翻页期间 head 移动）也不改变任何一条：某个检查更晚的一次运行可能在没读到的页上。闸门不会因为通过而唤醒任何一轮，所以通过可能没有哪一轮读到：监视可能在修复的检查结束前又推送了一次（为评审评论），重跑也可能在这一轮继续往下走之后才通过。因此检查在监视之后的推送上失败时，快照会向 GitHub 询问它在中间这些尚未计入的监视推送上的结果，以及——某一轮在它最后失败的 head 上重跑过时（只为仍在进行的 run 延后的重跑不算，它只在自己的 head 上发起）——在那个 head 上的结果（`commitCheckResults`：读一次该提交的 rollup，与 PR 的 rollup 一样翻页，在页数上限处被截断的 rollup 按没有回应处理；每次读取最多问 4 个提交，由所有检查共用，每个只问一次：先问各条的重跑，再从最新的问起问它的中间推送，最后才问需要再问的 head）。那里通过，就像某一轮读到通过一样结束这一条，这次失败重新算作第一次；中间某次推送上失败则消耗一次（在最后失败的 head 上重跑后又失败，不再多消耗）。没有结果的 head 不消耗。之后还可能有结果的——仍在运行、GitHub 还没列出的重跑（被重跑的那次 check run 之后还没有新的）、该提交其他检查仍在运行时尚未列出的（依赖别的 job 的 job、CI 结束后才发的 status），或 GitHub 没有回应、超出一次读取的 4 个提交——留在这一条上（`unanswered`，最多 10 个，与一个监视的推送数相同），在它的下一次推送时再问：那时查到通过，则只保留某一轮此后再次看到检查失败以来计入的次数；查到失败则不消耗——只有计入某次推送时已知的结果才消耗。已经结束却没有结果的（被取消、被跳过，或该提交的检查全部结束后仍未列出）被丢弃；回到某个 head 时这一轮看到它失败，那个 head 也被丢弃。只有改变了某一条的读取才会加监视的锁，重新读取状态后写入；被读取改变的条目排在最后，最多保留 100 条。3 次推送都没让检查变绿后，它的 `ci_failed` 带上 `exhausted: true`，skill 把它作为需要人工处理来回答，而不再修复——像其他不经推送处理的失败一样，每个 head 一次——直到一次通过结束这一条，或别人的推送把次数还给它。只在监视已计入的 head 上被人看到的通过（有人在那里手动重跑）不会被查询。接管、resume 和重建 worktree 都保留这条记录；新的启动不带它，与推送预算一样；每次 `--in-place` 启动（每次一轮）也不带。
+- 每个失败检查的修复推送预算（第 10 节）是 prepared 快照唯一保存的记录，存在状态文件的 `failingChecks` 里：每个被某一轮看到失败、此后还没看到通过的检查（按上文的检查身份）一条，记着它最后一次失败所在的 head、它在监视之后的几次推送上失败，以及计数截至的那次推送（`lastPush`）。它数的是推送而不是修复：为评审评论做的推送、检查在上面失败的，也计入。通过（`SUCCESS` 或 `NEUTRAL`；status 的 `SUCCESS`）结束这一条。别人的推送让每一条都拿回推送次数，从监视最近的推送重新计起：`sync` 和 `prepare` 采纳别人的推送时就这样做，不论之后有没有哪一轮读到它；读取这样的 head 也一样。回到监视更早的推送不消耗。只有读到监视已知的 head（`sync` 或 `push` 记下的那个）才计数：其他的要么是 API 落后于分支，要么是这一轮会同步过去再读一次的推送。head 的 rollup 被截断的读取（在页数上限处、到了时限，或翻页期间 head 移动）也不改变任何一条：某个检查更晚的一次运行可能在没读到的页上。闸门不会因为通过而唤醒任何一轮，所以通过可能没有哪一轮读到：监视可能在修复的检查结束前又推送了一次（为评审评论），重跑也可能在这一轮继续往下走之后才通过。因此检查在监视之后的推送上失败时，快照会向 GitHub 询问它在中间这些尚未计入的监视推送上的结果，以及——某一轮在它最后失败的 head 上重跑过时（只为仍在进行的 run 延后的重跑不算，它只在自己的 head 上发起）——在那个 head 上的结果（`commitCheckResults`：读一次该提交的 rollup，与 PR 的 rollup 一样翻页，在页数上限处被截断的 rollup 按没有回应处理；每次读取最多问 4 个提交，由所有检查共用，每个只问一次：先问各条的重跑，再从最新的问起问它的中间推送，最后才问需要再问的 head）。那里通过，就像某一轮读到通过一样结束这一条，这次失败重新算作第一次；中间某次推送上失败则消耗一次（在最后失败的 head 上重跑后又失败，不再多消耗）。没有结果的 head 不消耗。之后还可能有结果的——仍在运行、GitHub 还没列出的重跑（被重跑的那次 check run 之后还没有新的）、该提交其他检查仍在运行时尚未列出的（依赖别的 job 的 job、CI 结束后才发的 status），或 GitHub 没有回应、超出一次读取的 4 个提交——留在这一条上（`unanswered`，最多 20 个，与一个监视的推送数相同），在它的下一次推送时再问：那时查到通过，则只保留某一轮此后再次看到检查失败以来计入的次数；查到失败则不消耗——只有计入某次推送时已知的结果才消耗。已经结束却没有结果的（被取消、被跳过，或该提交的检查全部结束后仍未列出）被丢弃；回到某个 head 时这一轮看到它失败，那个 head 也被丢弃。只有改变了某一条的读取才会加监视的锁，重新读取状态后写入；被读取改变的条目排在最后，最多保留 100 条。3 次推送都没让检查变绿后，它的 `ci_failed` 带上 `exhausted: true`，skill 把它作为需要人工处理来回答，而不再修复——像其他不经推送处理的失败一样，每个 head 一次——直到一次通过结束这一条，或别人的推送把次数还给它。只在监视已计入的 head 上被人看到的通过（有人在那里手动重跑）不会被查询。接管、resume 和重建 worktree 都保留这条记录；新的启动不带它，与推送预算一样；全新的 `--in-place` 启动也不带（in-place watch 的恢复与接管保留它）。
 - 尚未提交的 review 里的评论（`PENDING`）是只有作者能看到的草稿，会被跳过。bot 在开启 thread 的评论（以及 review）里提要求；它在 thread 里的回复是在回答某人，不算请求。被回复的评论删除后，GraphQL 会丢掉回复的 `replyTo`，并把它列为 thread 的第一条，所以看起来像是开启了 thread、又尚未见过的 bot 评论，会通过 REST 逐条查询（`in_reply_to_id` 仍保留在这条评论上），只针对打开的 PR 上未解决的 thread，而且每条只问一次：答案保存在 `.qwen/tmp/autofix-pr-<n>-replies.json`，闸门、已准备快照和 `reply` 共用。期间被删除的评论不算请求。每条答案一拿到就保存。闸门每次触发最多问 20 条、不超出闸门的读取时限，遇到第一次失败就停，剩下的留到下一次触发，这次既不算请求也不记为已看过；一轮的快照则问完所有条目，GitHub 没有回应时直接失败，绝不丢掉闸门已经报告过的请求（`reply` 按闸门的方式询问：它的计划只会点名快照问过的 thread）；问了八分钟仍未问完时就停下，保留已有答案，并提示再运行一次。闸门也把 bot 的回复记为已看过。否则，会回复每条回复的评审 bot 会让每次都多跑一轮，不受信任的评论者也能借 bot 之口提要求，删掉自己的评论之后也一样。
 - 失败的检查只有在它是 PR 所在仓库的 GitHub Actions job 时才带 `runId`（它的 suite 有 workflow run，URL 位于 `https://<host>/<owner>/<repo>/actions/runs/` 之下）：commit status 或其他应用的检查可以链接任意 run，`ci-log` 会去读它。
 - 已合并或已关闭的 PR 只读第一次调用：它的结果就是停止，不需要再翻检查、suite 或 thread 的后续页。
@@ -235,18 +235,23 @@ watch-repo` 是 clone 级探针，不是按会话的 watch
 - `lastKnownHeadSha` 是 `HEAD` 的祖先（只允许 fast-forward，不改写历史）；
 - 目标分支不是 base 仓库的默认分支。
 
-推送时向 GitHub 现查，而不是沿用 `prepare` 时的结果：期间已合并或关闭的 PR 回答 `stop`；默认分支也重新读取，因为监视期间它可能被改名。推送的分支和目的地按 `prepare` 的方式从 GitHub 和 clone 的 remote 重新得出，必须与状态文件记录的一致，所以改过的状态文件无法改变推送去向。状态文件里会交给 git 的值——remote、推送目标、head ref、各个 SHA——在读取时都会检查，以 `-` 开头的值会被当成选项。推送次数已用完（10 次，第 10 节）的监视直接回答 `stop`，不再询问任何东西。`HEAD` 等于已知 head 时没有可推送的内容。
+推送时向 GitHub 现查，而不是沿用 `prepare` 时的结果：期间已合并或关闭的 PR 回答 `stop`；默认分支也重新读取，因为监视期间它可能被改名。推送的分支和目的地按 `prepare` 的方式从 GitHub 和 clone 的 remote 重新得出，必须与状态文件记录的一致，所以改过的状态文件无法改变推送去向。状态文件里会交给 git 的值——remote、推送目标、head ref、各个 SHA——在读取时都会检查，以 `-` 开头的值会被当成选项。推送次数已用完（20 次，第 10 节）的监视直接回答 `stop`，不再询问任何东西。`HEAD` 等于已知 head 时没有可推送的内容。
 
 然后在 worktree 里执行 `git push --porcelain <target> <sha>:refs/heads/<headRef> --force-with-lease=refs/heads/<headRef>:<lastKnownHeadSha>`，给 pre-push hook 留九分钟（skill 给这次 shell 调用设置工具允许的最长超时，十分钟，所以辅助命令仍能记录结果）。`<sha>` 是通过上述检查的那个提交，而不是 `HEAD`——询问 GitHub 期间 `HEAD` 可能会动。hook 照常运行，不使用 `--force` 或 `--no-verify`。会访问远端的命令——这次推送、`sync` 和 `prepare` 的 fetch、`ls-remote`——保留用户自己的传输设置（`GIT_SSH_COMMAND`、`GIT_SSH`、`GIT_ASKPASS`、`GIT_PROXY_COMMAND`、`GIT_CONFIG_GLOBAL`、`XDG_CONFIG_HOME`），其他 git 调用都会去掉这些设置，所以它们和用户自己的 `git push` 一样连接和认证。只推送这一个 ref：`--no-follow-tags` 和 `--recurse-submodules=no` 让 `push.followTags`、`push.recurseSubmodules` 不会顺带推送标签或子模块分支。成功后把新 SHA 记入 `pushedShas` 和 `lastKnownHeadSha`，推送计数加一。lease 被拒（`[rejected] (stale info)`，或者 `git ls-remote` 看到远端分支已不在已知 head 上——不依赖 git 输出的语言）说明别人推送过，结果是 `resync` 而不是重试，什么都不记录。响应丢失但远端已经收下提交的推送，按已推送记录。推送前远端就已持有的提交——别人推送的，或者之前某次推送没有被记录——不计为这一次推送：回答 `resync`，由 `sync` 接纳为已知 head，下一次 `push` 便无可推送。skill 随后把这一轮的提交视为已在该 head 上推送，因为该 head 包含它们。其他拒绝——hook、分支保护、凭据——都是错误，附上 git 的最后几行。输出是一行 JSON：`{"pushed": true, "sha", "pushes", "maxPushes"}`；`{"pushed": false, "action": "resync" | "stop", "reason"}`；或者在 `HEAD` 就是已知 head、无可推送时，回答不带 `action` 的 `{"pushed": false, "reason"}`——skill 把没有 `action` 理解为"修复没有留下提交"。和 `sync` 一样，推送时也会记下 GitHub 此刻给出的 PR base 分支：监视期间 PR 可能被改到别的 base，而这一轮的修复说明合并的是记录下的 base。
 
-### 6.5 `reply <pr> <plan.json> [--no-post]`
+### 6.5 `reply <pr> <plan.json> [--no-post] [--no-resolve]`
 
-按 skill 写好的回复计划（第 9 节）发出回复，并记录这一轮处理了什么。计划格式：
+按 skill 写好的回复计划（第 9 节）发出回复，并在开启发评与 resolve 时对标记 `"resolve": true` 的线程执行 fail-closed resolve（返回 `resolvedThreads` 与 `resolveSkipped`；`--no-post`/`--no-reply` 优先于 `--no-resolve` 跳过 resolve；见 [`2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md`](2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md)），并记录这一轮处理了什么。计划格式：
 
 ```json
 {
   "replies": [
-    { "replyTo": 1001, "body": "Fixed in 3f2a1c0: ...", "handled": ["PRRC_x"] }
+    {
+      "replyTo": 1001,
+      "body": "Fixed in 3f2a1c0: ...",
+      "handled": ["PRRC_x"],
+      "resolve": true
+    }
   ],
   "summary": { "body": "...", "handled": ["IC_y"] },
   "handled": ["PRR_z"],
@@ -358,7 +363,7 @@ GitHub 只在 run 结束后才能重跑它，而 `snapshot` 在 job 一失败就
 - 一次调用最长十分钟，这是辅助命令最长需要的时间（`push` 给 pre-push hook 九分钟），回合被取消时随之停止。同一工作目录下的调用逐个执行——但不取锁的 `status` 不等任何调用，等待中被取消的调用会立即返回；其他进程由辅助命令自己的锁来管。
 - 结果是辅助命令输出的那一行 JSON。非零退出就是辅助命令的拒绝，返回时把带码的那一行放在最前面（第 6.16 节）。
 - 不提供 `snapshot --gate` 和 `cleanup --force`：闸门在模型之外运行，丢弃 worktree 里的工作只能由用户来做。
-- 只有主会话有这个工具：子 agent、fork、teammate 和 workspace agent 都没有，code mode 的 `exec` 也调用不了它。
+- 只有主会话有这个工具，并且仅在 bundled `/autofix-pr` skill 激活时按需注册（会话切换时注销），普通会话的工具列表里不会出现它：子 agent、fork、teammate 和 workspace agent 都没有，code mode 的 `exec` 也调用不了它。
 - 在 worktree 里运行任何 git 命令之前，`push`、`sync`、`status` 和 `cleanup` 都会直接读文件检查它的 `.git`：它必须指向本 clone 自己为某个 worktree 建的 admin 条目，而该条目也必须指回它。这个文件按 git 的方式读取（`gitdir: ` 加其余部分），路径按内核的方式解析，没有这个文件的 worktree 也会被拒绝。一轮运行的代码可以改写这个文件；它自己搭出来的 git 目录会把它的 config 交给那里的每一条 git 命令——`core.fsmonitor` 里的命令会在下一次 `git status` 时运行。
 - 用户为 shell 工具配置的 PreToolUse 或 PostToolUse hook 看不到这些调用；为 `autofix_pr` 配置的才看得到。
 - plan 模式下除 `status` 外它什么都不运行：规则会让一轮里的辅助命令绕过 plan 模式本会拦下的弹窗，而它们每个都会写东西。
@@ -395,13 +400,13 @@ skill 的 `allowedTools` 以 `watch:confirmed` 放行一轮里运行的命令—
 
 后台修复 agent 运行期间不接受 `send_message`（它的注册表条目带着一个拒绝它的原因，但它自己启动的 Monitor 的事件仍会送达），并且永远不会被继续：它结束后，`send_message`、复活它的 transcript、重启后的恢复都会被拒绝，依据是它保存的记录里写着的原因，以及它结束后注册表条目上的原因（运行期间条目不带，否则它自己启动的 Monitor 的事件也会被拒绝），它也从不常驻，所以之后的任何回合都不会在尝试之外——或在会话自己的目录里，复活的 agent 会在那里运行——再给这个 agent 派活。它保存的记录里留下的是没有授权时它会用的审批模式。
 
-**尝试。** 会话把尝试记在内存里，与授权放在一起，并带上本会话自己的 `schedule` 打印出的监视的 `--no-reply` 和 instructions。这份记录在本会话内说了算：agent 运行期间，`autofix_pr` 工具拒绝该 PR 除 `status` 和 `cleanup`（它会停止 agent，见下文）以外的每个辅助命令，agent 结束之前也拒绝 `fix-end`——它的注册表条目到达终态，被停止的 agent 在它的工具都结束、或取消的宽限期用完时到达；之后认领还会最多再等 15 秒，让 agent 的主体真正结束。agent 启动期间要求的停止，会在它注册时生效。标记是给闸门和其他会话、其他进程看的：尝试存活期间，只要标记仍写着这次尝试，会话每 30 秒刷新一次它的修改时间（打开时不跟随链接、不阻塞，且只在它是普通文件时）；标记不再写着它、它写着的尝试开始时间比时钟超前一分钟以上（时钟被调回过，辅助命令会把标记读成过期的），或者某次刷新晚了一分钟以上（进程被挂起过，期间可能有别的会话接手了 worktree），会话就停止 agent。工具或 agent 工具查找这次尝试时也会发现刷新迟到：笔记本休眠醒来后，闸门可能在会话的计时器再次运行之前就发现标记过期，它启动的那一轮不能因为一个其实已经结束的尝试而被拒绝。接下来要动 worktree 的一方——通过工具运行的辅助命令、agent 工具的启动、teammate 或 workflow agent 的启动，无论是固定到那里，还是在会话自己位于其中的目录里启动——会先等待：从尝试被丢弃（刷新迟到、到期或授权被收回）时起最多 15 秒，让被停止的 agent 结束；停止和认领自己也会这样等，会话自己对 worktree 的写入在此之前也会询问。心跳启动之前，不会把任何刷新算作迟到。辅助命令认为标记新鲜的条件是：最近 90 秒内刷新过，且尝试的开始时间既不比时钟晚一分钟以上，也不早于 45 分钟之前。标记新鲜时：
+**尝试。** 会话把尝试记在内存里，与授权放在一起，并带上本会话自己的 `schedule` 打印出的监视的 `--no-reply` 和 instructions。这份记录在本会话内说了算：agent 运行期间，`autofix_pr` 工具拒绝该 PR 除 `status` 和 `cleanup`（它会停止 agent，见下文）以外的每个辅助命令，agent 结束之前也拒绝 `fix-end`——它的注册表条目到达终态，被停止的 agent 在它的工具都结束、或取消的宽限期用完时到达；之后认领还会最多再等 15 秒，让 agent 的主体真正结束。agent 启动期间要求的停止，会在它注册时生效。标记是给闸门和其他会话、其他进程看的：尝试存活期间，只要标记仍写着这次尝试，会话每 30 秒刷新一次它的修改时间（打开时不跟随链接、不阻塞，且只在它是普通文件时）；标记不再写着它、它写着的尝试开始时间比时钟超前一分钟以上（时钟被调回过，辅助命令会把标记读成过期的），或者某次刷新晚了一分钟以上（进程被挂起过，期间可能有别的会话接手了 worktree），会话就停止 agent。工具或 agent 工具查找这次尝试时也会发现刷新迟到：笔记本休眠醒来后，闸门可能在会话的计时器再次运行之前就发现标记过期，它启动的那一轮不能因为一个其实已经结束的尝试而被拒绝。接下来要动 worktree 的一方——通过工具运行的辅助命令、agent 工具的启动、teammate 或 workflow agent 的启动，无论是固定到那里，还是在会话自己位于其中的目录里启动——会先等待：从尝试被丢弃（刷新迟到、到期或授权被收回）时起最多 15 秒，让被停止的 agent 结束；停止和认领自己也会这样等，会话自己对 worktree 的写入在此之前也会询问。心跳启动之前，不会把任何刷新算作迟到。辅助命令认为标记新鲜的条件是：最近 90 秒内刷新过，且尝试的开始时间既不比时钟晚一分钟以上，也不早于 255 分钟之前。标记新鲜时：
 
 - `sync`（包括 `--discard`）、prepared `snapshot`、`ci-log`、`push`、`reply`、`rerun`、`schedule`、`cleanup`（包括 `--force`）和 `prepare` 会拒绝，并说明是哪次尝试、何时开始：此时重置、推送、回复或删除，都会作用在做了一半的工作上；
 - 闸门什么都不打印，不问 GitHub，也不移动游标，所以一次触发不花费回合，期间的变化留给尝试之后的那一轮；它仍会记下这次检查，所以 `status` 不会把监视看成被遗留的；
 - `status` 显示它（`fix`），以及它是否新鲜；`status` 显示有新鲜尝试的定时一轮不发消息就结束。
 
-agent 超过尝试时限（第 10 节，从尝试打开起 30 分钟）时，会话会停止它；这样的尝试仍然归这一轮认领，相当于 agent 被停止了。授权结束时（第 6.13 节：`attended`、启动检查未通过），会话停止 agent 并丢弃这次尝试：下一轮按用户现在的选择，在前台重做修复。本会话里的 `/autofix-pr stop`——通过工具运行的 `cleanup`——会在不发通知的情况下停止 agent，最多等 15 秒让它的主体结束（在辅助命令的队列之外等；agent 已经结束时也等，因为宽限期可能先让它结束），结束这次尝试，然后再清理；结束尝试的辅助命令被拒绝时，尝试留给下一次停止。尝试打开后 40 分钟内没有认领（通知要等会话空闲才送达，所以期限不从 agent 结束时算起），以及会话或它的进程结束、或它的对话被重置（`/clear`、`/resume`）时，会话会丢弃这次尝试，随之停止刷新标记；对话被重置时停止 agent 不发通知，否则通知会落进下一段对话。被丢弃尝试的标记在被停止的 agent 结束后（最多 15 秒）、只要它仍写着这次尝试，就会被设为过期，于是辅助命令那时就放下一轮进来，而不是 90 秒之后。另一个会话无法停止这个 agent：标记新鲜时，它的 `cleanup`、`prepare --take-over` 和 `resume` 都会拒绝，并说明拥有该监视的会话的修复正在那里运行。不再新鲜的标记就是被它的会话遗留下来的：闸门会为它打印一次 `abandoned_fix` 事件，所以即使没有别的变化也会运行一轮；那一轮的 `sync` 在给出答复之后移除它并报告 `abandonedFix`（失败的 `sync` 把它留给下一次），这一轮像对待任何没有结束的一轮那样丢弃 worktree 里的东西，并以前台修复重新处理这次尝试的事项——否则一个通知到不了模型的会话会一次又一次地放弃后台尝试。移除监视的 `cleanup` 和 `prepare --take-over` 也会移除这样的标记（保留 worktree 的 `cleanup` 把它留给下一次 `sync`）。
+agent 超过尝试时限（第 10 节，从尝试打开起 240 分钟）时，会话会停止它；这样的尝试仍然归这一轮认领，相当于 agent 被停止了。授权结束时（第 6.13 节：`attended`、启动检查未通过），会话停止 agent 并丢弃这次尝试：下一轮按用户现在的选择，在前台重做修复。本会话里的 `/autofix-pr stop`——通过工具运行的 `cleanup`——会在不发通知的情况下停止 agent，最多等 15 秒让它的主体结束（在辅助命令的队列之外等；agent 已经结束时也等，因为宽限期可能先让它结束），结束这次尝试，然后再清理；结束尝试的辅助命令被拒绝时，尝试留给下一次停止。尝试打开后 250 分钟内没有认领（通知要等会话空闲才送达，所以期限不从 agent 结束时算起），以及会话或它的进程结束、或它的对话被重置（`/clear`、`/resume`）时，会话会丢弃这次尝试，随之停止刷新标记；对话被重置时停止 agent 不发通知，否则通知会落进下一段对话。被丢弃尝试的标记在被停止的 agent 结束后（最多 15 秒）、只要它仍写着这次尝试，就会被设为过期，于是辅助命令那时就放下一轮进来，而不是 90 秒之后。另一个会话无法停止这个 agent：标记新鲜时，它的 `cleanup`、`prepare --take-over` 和 `resume` 都会拒绝，并说明拥有该监视的会话的修复正在那里运行。不再新鲜的标记就是被它的会话遗留下来的：闸门会为它打印一次 `abandoned_fix` 事件，所以即使没有别的变化也会运行一轮；那一轮的 `sync` 在给出答复之后移除它并报告 `abandonedFix`（失败的 `sync` 把它留给下一次），这一轮像对待任何没有结束的一轮那样丢弃 worktree 里的东西，并以前台修复重新处理这次尝试的事项——否则一个通知到不了模型的会话会一次又一次地放弃后台尝试。移除监视的 `cleanup` 和 `prepare --take-over` 也会移除这样的标记（保留 worktree 的 `cleanup` 把它留给下一次 `sync`）。
 
 **续接。** 这一轮以 `run_in_background: true` 和 `description` = `autofix-pr <owner>/<repo>#<n> round` 启动 agent。定时的一轮随后用一行消息结束回合；启动或恢复则回到运行这一轮的那一步，所以监视在它的修复结束之前就排好了程。agent 结束时，只要这次尝试还归这一轮认领，它的完成通知就会带上一个由会话（而不是 agent）写的 `<follow-up>` 元素，放在 agent 已转义的 `<result>` 旁边：以 `after-fix <owner>/<repo>#<n> --task <task> --attempt <id>` 调用 skill，再加上记录里的 `--no-reply` 和 instructions。那个回合会重新进入 skill，不论对话里还留着这一轮的多少内容，并运行 `fix-end <n> --task <task> --attempt <id>`：它只移除那次尝试的标记，打印这次尝试取走的快照、它的修复说明和开始时的 head；工具再从内存里补上 agent 的结束方式、它的报告和监视的选项，这个回合以这些选项为准，不论 follow-up 里写的是什么。辅助命令拒绝时，这次尝试还可以再认领；若拒绝说的是这一轮的快照已不在，则丢弃它，任其过期。工具把辅助命令带码的拒绝原样转交（第 6.16 节）。修复说明里除了 agent 的事项，还列出这一轮自己的事项——修复之前就定下的重跑和需要人工决定的事项——所以这个回合也会回答它们。然后它像前台 agent 返回后那样继续第 7 节的重跑、推送和回复。失败或被停止的 agent 做的东西一律不推送：这个回合运行 `sync --discard`，把修复说明里的事项回答为需要人工决定——PR 上用固定的一句话，agent 的报告只留在会话里——和没通过验证的修复一样，所以它们会被记录下来，不会因为闸门已经报告过而丢失。辅助命令拒绝的认领——尝试已被丢弃，或被某一轮丢弃了——以一行消息结束。在 plan 模式下工具会拒绝 `fix-end`；这个回合会说明这一点，这次尝试按没有认领的尝试结束。一直没来、或来得太晚的通知，会把这次尝试留给 `abandoned_fix` 那一轮。
 
@@ -413,7 +418,7 @@ agent 超过尝试时限（第 10 节，从尝试打开起 30 分钟）时，会
 
 Web Shell 在监视的主人本来就会看的地方显示它——它的定时任务卡片——并另有一页 **PR 监视**，列出它能访问的各工作区的全部监视。
 
-**daemon 提供什么。** `GET /autofix-pr/watches`（主工作区）和 `GET /workspaces/:workspace/autofix-pr/watches`（已注册且受信任的工作区），以 `autofix_pr_watches` 声明，返回 `status` 为该工作区的 clone 列出的内容。用一次 `git worktree list` 找到 clone 的全部 worktree，所以工作区是 linked worktree 或子目录时，读到的也是这个 clone 的监视；答复里的 `root` 仍是主 worktree（用于展示）。`runStatus` 接收这组 worktree（`roots`）、不带会话，而不是用 daemon 自己的目录和环境，并且不运行任何 git 命令（`git: false`）：daemon 在自己的线程上列出监视，一条卡住的 git 命令会拖住所有请求。它只读文件，每个文件都以不跟随链接、不阻塞的方式打开，所以有人把某个文件换成 FIFO 也拖不住 daemon（辅助命令也这样读）。不取锁、不询问 GitHub，所以辅助命令运行期间也能回答。不返回的有：`thisSession`（daemon 不是会话）、worktree 的路径，以及只有 git 才能给出的 `gitTrusted`、`worktreeWork`。找不到该工作区的 git 仓库、或那里无法运行 git 时，`available` 为 false。这些路由不修改任何东西。
+**daemon 提供什么。** `GET /autofix-pr/watches`（主工作区）和 `GET /workspaces/:workspace/autofix-pr/watches`（已注册且受信任的工作区），以 `autofix_pr_watches` 声明，返回 `status` 为该工作区的 clone 列出的内容；`POST /autofix-pr/watches`（以 `autofix_pr_watches_batch` 声明、按只读限流档计费）接收一组显式工作区选择器，先逐个独立校验注册状态、运行时可用性与信任边界，再用异步无子进程的 `.git` / `commondir` 解析把共享同一 git clone 的受信任工作区归为一组，每组仅运行一次 `git worktree list` 与一次扫描（并核对每个成员确实落在该 clone 的 worktree 列表内，未通过者独立回退），以 `{ clones, workspaces }` 去重返回，避免多个 linked worktree 重复触发 `git` 子进程或重复序列化同一份监视列表。用一次 `git worktree list` 找到 clone 的全部 worktree，所以工作区是 linked worktree 或子目录时，读到的也是这个 clone 的监视；答复里的 `root` 仍是主 worktree（用于展示）。`runStatus` 接收这组 worktree（`roots`）、不带会话，而不是用 daemon 自己的目录和环境，并且不运行任何 git 命令（`git: false`）：daemon 在自己的线程上列出监视，一条卡住的 git 命令会拖住所有请求。它只读文件，每个文件都以不跟随链接、不阻塞的方式打开，所以有人把某个文件换成 FIFO 也拖不住 daemon（辅助命令也这样读）。不取锁、不询问 GitHub，所以辅助命令运行期间也能回答。不返回的有：`thisSession`（daemon 不是会话）、worktree 的路径，以及只有 git 才能给出的 `gitTrusted`、`worktreeWork`。找不到该工作区的 git 仓库、或那里无法运行 git 时，`available` 为 false。这些路由不修改任何东西。
 
 **哪个监视属于哪个任务。** 定时任务没有类型字段：监视的任务按 `schedule` 写的提示词识别——`Run /autofix-pr tick <owner>/<repo>#<n> [--task <id>]…`——与任务所在工作区里同仓库、同编号的监视对应。任务是否过时，按它的闸门的判断：监视已结束、任务带 id 而监视没有记录任务，监视记录的是另一个任务（之后的 `schedule` 替换了它；早于任务 id 的任务也不算记录的那个），或监视已属于另一个会话（被接管了）。过时的任务会被它的闸门在下次触发时停止，卡片上也会说明。
 
@@ -438,7 +443,7 @@ Web Shell 在监视的主人本来就会看的地方显示它——它的定时�
 
 没有本 Web Shell 会话在运行、但闸门两个间隔内检查过的监视，运行在其他进程里（终端会话），要在那里停止，页面会说明。其余的——已结束、没有任务，或最近没有任何检查——在其工作区的会话里用 `/autofix-pr stop <n>` 或 `resume <n>` 清理或重新开始，页面会写明命令。
 
-**刷新。** 页面和卡片显示期间每 15 秒重读一次监视；卡片只在列表里有监视的任务、且 daemon 声明了该能力时才读取。
+**刷新。** PR 监视页或定时任务页显示期间每 15 秒重读一次监视，留在其他对话视图时降频为每 60 秒刷新一次徽标，浏览器标签页隐藏（`document.hidden`）期间暂停轮询并在切回可见时按需补刷；当多工作区且 daemon 声明 `autofix_pr_watches_batch` 时按每最多 100 个工作区一次 `POST /autofix-pr/watches`（常规多工作区 daemon 为单次批量请求）拉取，否则回退为逐工作区 `GET`。卡片只在列表里有监视的任务、且 daemon 声明了该能力时才读取；同一 clone 的不可读状态文件提示在页面中按 clone 去重显示。
 
 ### 6.16 拒绝
 
@@ -530,7 +535,7 @@ resync 时如果新 head 不包含 worktree 的 `HEAD`（作者 rebase 或 force
 - 什么都没推送、但留下了需要人处理事项的一轮也发一条：它尝试了什么、被什么卡住、需要人决定什么。每个 head 一条，只有当这一轮点名了该 head 上任何已送达总结都没报告过的事项时才再发（第 6.5 节）。POST 从未到达 PR 的那一条仍然欠着，所以重跑同一份计划会把它发出去。
 - 回复使用被回复评论的语言；总结使用 PR 标题的语言（`snapshot` 报告的 `title`）。
 - 每条正文末尾都带 `<!-- qwen-autofix-pr:v1 -->`。
-- 工具从不 resolve review thread。
+- 评审线程仅由 `autofix-pr reply` 在本轮推送验证后以 fail-closed 门禁自动 resolve（在 `--no-post`/`--no-reply` 或 `--no-resolve` 下跳过），且工具从不 unresolve（重新打开）评审线程（见 [`2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md`](2026-11-28-autofix-pr-audit-and-resolve.zh-CN.md)）。
 
 ## 10. 调度、预算与生命周期
 
@@ -546,9 +551,9 @@ resync 时如果新 head 不包含 worktree 的 `HEAD`（作者 rebase 或 force
 | 同一个失败检查在变绿之前的修复推送次数 | 3      | 留给人处理，直到它通过或别人推送 |
 | 每个检查在每个 head SHA 上的重跑次数   | 1      | 下一次失败按真实失败处理         |
 | 每条 review 评论的修复次数             | 1      | 不再提供                         |
-| 每次启动的推送次数                     | 10     | 停止循环                         |
+| 每次启动的推送次数                     | 20     | 停止循环                         |
 | 连续被别人移动 head 的次数             | 2      | 停止循环                         |
-| 一次后台修复可运行的分钟数             | 30     | 停止它的 agent，丢弃它           |
+| 一次后台修复可运行的分钟数             | 240    | 停止它的 agent，丢弃它           |
 
 停止条件：PR 已合并或关闭；执行 `/autofix-pr stop`；上表中某项预算要求停止；cron 任务过期。除了定时任务过期（默认 7 天：`experimental.cronRecurringMaxAgeDays` 或 `QWEN_CODE_CRON_MAX_AGE_DAYS`）会不经过任何一轮就结束监视之外，每次停止都会执行 `cleanup`，并输出原因、已做的推送和所有 `needsHuman` 项。
 
@@ -594,7 +599,7 @@ resync 时如果新 head 不包含 worktree 的 `HEAD`（作者 rebase 或 force
 3. 辅助命令 `push` 和 `reply`，带测试；以及 skill：支持 `--once` 的 `/autofix-pr`，然后是作为带闸门任务的 watch 模式，以及对每个事件运行 `/qreview` 或一次验证的评审者监视。状态文件记录已处理过的失败检查 attempt，键与闸门游标相同（检查，head，attempt），这样 agent 已放弃的失败不会被再次派发，而重跑后再次失败的会。
    除评审者监视外已交付（2026-10-24）：`push`、`sync`（第 6.8 节）、`reply`、`rerun`（第 6.9 节），以及支持 `--once`、watch 模式、`stop` 和简单 `status` 的 bundled skill。这一步里修复 agent 在前台运行：会话等它结束，所以不会有触发再启动第二次尝试（第 4 步的后台修复加上了第 6.14 节的尝试标记）。它执行的预算是每次启动的推送次数（`push`）、每个检查每个 head 一次重跑（`rerun`），以及每条 review 评论一次尝试（一轮处理过的评论无论结果如何都会被记录；最后一次推送所在的那一轮是监视的最后一轮）；同一轮内两次 resync 会停止监视；一轮没能推送的工作以 `sync --discard` 结束，下一轮不会建立在它之上。第 8 节的沙箱规则在启动时执行，每一轮都先运行 `sync`，所以 GitHub API 尚未显示的推送或回退也会被跟上；推送之前还会再 sync 一次，把修复 agent 的合并留在原处的子模块移过去。skill 的 `allowedTools` 只放行读取它的 `.qwen/tmp` 文件、写它的修复说明、回复计划和用户的附加指令（最后一项由第 4 步加上），以及 `cron_list`——不放行任何 shell 命令。权限匹配器把开头的 `"${QWEN_CODE_CLI:-qwen}"` 读成空词，没有规则能只放行这些辅助命令；而即使是 `gh pr view *` 这样只读命令的放行规则，也会连带放行其后的命令替换、重定向和环境变量前缀。所以在默认审批模式下，每次辅助命令调用——包括推送——都会先询问；第 4 步的 `autofix_pr` 工具改变了这一点（第 6.12 节）。
 4. 循环状态：`status`、`stop`、预算，以及由之后的会话接管状态文件。
-   已开始（2026-10-25）：`status`（第 6.10 节）从文件列出每个监视，包括留给人处理的事项（回复计划里的 `needsHuman`，第 6.5 节）；`schedule`（第 6.11 节）记录监视的任务；`/autofix-pr resume` 接管监视并重新排程该任务。`autofix_pr` 工具（第 6.12 节）运行这些辅助命令，所以 skill 的 `allowedTools` 可以点名一轮里的辅助命令，它们运行时不再询问；`unattended`（第 6.13 节）让已确认监视的修复 agent 运行命令时也不再询问。这类监视的修复 agent 在后台运行（第 6.14 节），到第 10 节的 30 分钟时限即被停止。Web Shell 在任务卡片和 PR 监视页上显示每个监视，并在所属会话里停止它（第 6.15 节）。之后交付（2026-10-31）：第 10 节中每个失败检查的修复推送预算。用完时该检查作为需要人工处理来回答，监视继续运行而不是停止：它仍然处理评审反馈和其他检查。
+   已开始（2026-10-25）：`status`（第 6.10 节）从文件列出每个监视，包括留给人处理的事项（回复计划里的 `needsHuman`，第 6.5 节）；`schedule`（第 6.11 节）记录监视的任务；`/autofix-pr resume` 接管监视并重新排程该任务。`autofix_pr` 工具（第 6.12 节）运行这些辅助命令，所以 skill 的 `allowedTools` 可以点名一轮里的辅助命令，它们运行时不再询问；`unattended`（第 6.13 节）让已确认监视的修复 agent 运行命令时也不再询问。这类监视的修复 agent 在后台运行（第 6.14 节），到第 10 节的 240 分钟时限即被停止。Web Shell 在任务卡片和 PR 监视页上显示每个监视，并在所属会话里停止它（第 6.15 节）。之后交付（2026-10-31）：第 10 节中每个失败检查的修复推送预算。用完时该检查作为需要人工处理来回答，监视继续运行而不是停止：它仍然处理评审反馈和其他检查。
 5. 后续工作：可配置的 bot 允许名单。
 
 待定问题：

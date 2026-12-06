@@ -24,6 +24,13 @@ import {
   runAcpToolBatch,
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
+import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
+
+// The emitter's own predicate: a hand-listed copy would only pin the mock.
+const machineTitleEmitter = new ToolCallEmitter({
+  sessionId: 'session',
+  sendUpdate: vi.fn(),
+});
 
 type SchedulerOptions = {
   onToolCallsUpdate: (calls: unknown[]) => void;
@@ -87,6 +94,24 @@ const invocation = {
   getDescription: () => 'Writing to a.txt',
   toolLocations: () => [],
 };
+const shell: ToolCallRequestInfo = {
+  callId: 'call_shell',
+  name: 'run_shell_command',
+  args: { command: 'npm test', timeout: 60000 },
+  isClientInitiated: false,
+  prompt_id: 'prompt',
+};
+const shellInvocation = {
+  getDescription: () => 'npm test [timeout: 60000ms]',
+  toolLocations: () => [],
+};
+const execDetails = (onConfirm = vi.fn().mockResolvedValue(undefined)) => ({
+  type: 'exec' as const,
+  title: 'Shell',
+  command: 'npm test',
+  rootCommand: 'npm',
+  onConfirm,
+});
 const editDetails = (onConfirm = vi.fn().mockResolvedValue(undefined)) => ({
   type: 'edit' as const,
   title: 'Edit',
@@ -180,6 +205,8 @@ describe('runAcpToolBatch', () => {
         emitError: record('error'),
         emitLifecycle: record('lifecycle'),
         mapToolKind: () => 'edit',
+        isMachineTitleTool: (name: string, args?: Record<string, unknown>) =>
+          machineTitleEmitter.isMachineTitleTool(name, args),
       },
       messageEmitter: { emitAgentMessage: record('message') },
       sendUpdate: record('update'),
@@ -481,6 +508,120 @@ describe('runAcpToolBatch', () => {
     expect(result.stopAfterPermissionCancel).toBe(false);
   });
 
+  it('reports promotion and settlement only for top-level calls', async () => {
+    const shell: ToolCallRequestInfo = {
+      ...read,
+      callId: 'call_shell',
+      name: 'run_shell_command',
+      args: { command: 'npm test' },
+    };
+    const promote = new AbortController();
+    const nestedShell = {
+      ...shell,
+      callId: 'call_exec:code:1',
+      parentCallId: 'call_exec',
+    };
+    const onShellMovable = vi.fn();
+    const onCallSettled = vi.fn();
+    batch.run = async (shared) => {
+      const { onToolCallsUpdate } = batch.options;
+      onToolCallsUpdate([
+        { status: 'executing', request: read, invocation },
+        { status: 'executing', request: shell, invocation },
+      ]);
+      expect(onShellMovable.mock.calls).toEqual([[shell.callId, undefined]]);
+      onToolCallsUpdate([
+        { status: 'executing', request: read, invocation },
+        {
+          status: 'executing',
+          request: shell,
+          invocation,
+          promoteAbortController: promote,
+        },
+        {
+          status: 'executing',
+          request: nestedShell,
+          invocation,
+          promoteAbortController: new AbortController(),
+        },
+      ]);
+      expect(onShellMovable.mock.calls).toEqual([
+        [shell.callId, undefined],
+        [shell.callId, promote],
+      ]);
+      expect(onCallSettled).not.toHaveBeenCalled();
+      onToolCallsUpdate([
+        { status: 'executing', request: shell, invocation },
+        {
+          status: 'success',
+          request: nestedShell,
+          response: response(nestedShell),
+        },
+      ]);
+      expect(onShellMovable).toHaveBeenLastCalledWith(shell.callId, undefined);
+      expect(onCallSettled).not.toHaveBeenCalled();
+      onToolCallsUpdate([
+        { status: 'success', request: read, response: response(read) },
+        { status: 'success', request: shell, response: response(shell) },
+      ]);
+      shared.onToolResult(executed(read));
+      shared.onToolResult(executed(shell));
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [read, shell],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+      onShellMovable,
+      onCallSettled,
+    });
+
+    expect(onCallSettled.mock.calls).toEqual([
+      [read.callId, 'success'],
+      [shell.callId, 'success'],
+    ]);
+  });
+
+  it('reports the status each call settles with', async () => {
+    const shell: ToolCallRequestInfo = {
+      ...read,
+      callId: 'call_shell',
+      name: 'run_shell_command',
+      args: { command: 'npm test' },
+    };
+    const onCallSettled = vi.fn();
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'error',
+          request: read,
+          response: response(read, { error: new Error('Rejected.') }),
+        },
+        {
+          status: 'cancelled',
+          request: shell,
+          response: response(shell, { responseParts: [] }),
+        },
+      ]);
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [read, shell],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+      onCallSettled,
+    });
+
+    expect(onCallSettled.mock.calls).toEqual([
+      [read.callId, 'error'],
+      [shell.callId, 'cancelled'],
+    ]);
+  });
+
   it('asks the client for an approval and answers the scheduler', async () => {
     const onConfirm = vi.fn().mockResolvedValue(undefined);
     batch.run = async () => {
@@ -513,7 +654,10 @@ describe('runAcpToolBatch', () => {
           status: 'pending',
           title: 'Writing to a.txt',
           rawInput: write.args,
-          _meta: expect.objectContaining({ toolName: 'write_file' }),
+          _meta: expect.objectContaining({
+            toolName: 'write_file',
+            titleIsMachine: true,
+          }),
         }),
       }),
     ]);
@@ -523,6 +667,78 @@ describe('runAcpToolBatch', () => {
         answers: undefined,
       },
     );
+  });
+
+  it('stamps machine provenance on a decorated shell approval', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: shell,
+          tool: { kind: 'execute' },
+          invocation: shellInvocation,
+          confirmationDetails: execDetails(onConfirm),
+        },
+      ]);
+      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [shell],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(log[0]).toEqual([
+      'permission',
+      expect.objectContaining({
+        toolCall: expect.objectContaining({
+          toolCallId: 'call_shell',
+          title: 'npm test [timeout: 60000ms]',
+          _meta: expect.objectContaining({
+            toolName: 'run_shell_command',
+            titleIsMachine: true,
+          }),
+        }),
+      }),
+    ]);
+  });
+
+  it('leaves a shell approval carrying model prose without machine provenance', async () => {
+    const proseShell: ToolCallRequestInfo = {
+      ...shell,
+      args: { command: 'npm test', description: 'شغّل الاختبارات' },
+    };
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: proseShell,
+          tool: { kind: 'execute' },
+          invocation: {
+            getDescription: () => 'npm test (شغّل الاختبارات)',
+            toolLocations: () => [],
+          },
+          confirmationDetails: execDetails(onConfirm),
+        },
+      ]);
+      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [proseShell],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    const [, request] = log[0] as [string, { toolCall: { _meta: object } }];
+    expect(request.toolCall._meta).not.toHaveProperty('titleIsMachine');
   });
 
   it('stops the rest of the batch when the user cancels an approval', async () => {
@@ -689,6 +905,7 @@ describe('runAcpToolBatch', () => {
   });
 
   it('reports a replayed call as failed', async () => {
+    const onCallSettled = vi.fn();
     batch.run = async (shared) => {
       shared.onToolResult({
         ...executed(read),
@@ -703,9 +920,11 @@ describe('runAcpToolBatch', () => {
       loop,
       signal: new AbortController().signal,
       duplicates: { handled: new Map(), responded: new Set() },
+      onCallSettled,
     });
 
     expect(events()).toEqual([['result', false]]);
+    expect(onCallSettled).toHaveBeenCalledExactlyOnceWith(read.callId, 'error');
   });
 
   it('forwards shell heartbeats of a running call', async () => {
