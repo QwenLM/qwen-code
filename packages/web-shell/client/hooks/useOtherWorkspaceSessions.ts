@@ -56,6 +56,7 @@ const EMPTY: DaemonSessionSummary[] = [];
 export function useOtherWorkspaceSessions(
   enabled = true,
   pollIntervalMs?: number,
+  sortBy?: 'updatedAt' | 'lastUserPromptAt',
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -75,9 +76,10 @@ export function useOtherWorkspaceSessions(
           pageSize: SESSION_LIST_PAGE_SIZE,
           archiveState: 'active',
           sourceType: WEB_SHELL_SESSION_SOURCE_TYPE,
+          ...(sortBy !== undefined ? { sortBy } : {}),
         },
       })),
-    [targetsKey],
+    [targetsKey, sortBy],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,

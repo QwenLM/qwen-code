@@ -1359,6 +1359,62 @@ describe('SplitView', () => {
     expect(pickerOptions()).toEqual(['Six']);
   });
 
+  it('orders the picker by the sidebar sort mode', async () => {
+    const sortKey = `web-shell:session-sort:${window.location.origin}`;
+    localStorage.setItem(sortKey, 'lastUserPromptAt');
+    sessionsState = [
+      {
+        sessionId: 's1',
+        workspaceCwd: '/w',
+        displayName: 'One',
+        updatedAt: '2026-01-04T00:00:00Z',
+        lastUserPromptAt: '2026-01-04T00:00:00Z',
+      },
+      {
+        sessionId: 's2',
+        workspaceCwd: '/w',
+        displayName: 'Two',
+        updatedAt: '2026-01-03T00:00:00Z',
+        lastUserPromptAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        sessionId: 's3',
+        workspaceCwd: '/w',
+        displayName: 'Three',
+        updatedAt: '2026-01-01T00:00:00Z',
+        lastUserPromptAt: '2026-01-03T00:00:00Z',
+      },
+      {
+        sessionId: 's4',
+        workspaceCwd: '/w',
+        displayName: 'Four',
+        updatedAt: '2026-01-02T00:00:00Z',
+        lastUserPromptAt: '2026-01-02T00:00:00Z',
+      },
+    ];
+    try {
+      render({ sessionIds: ['s1'] });
+      await flushAsync();
+      openPicker();
+      // Last question wins over the daemon's update-time order.
+      expect(pickerOptions()).toEqual(['Three', 'Four', 'Two']);
+
+      // The mode can change while the picker is closed; the next open
+      // re-reads it instead of serving the entry snapshot.
+      act(() =>
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        ),
+      );
+      localStorage.setItem(sortKey, 'updatedAt');
+      openPicker();
+      await flushAsync();
+      expect(pickerOptions()).toEqual(['Two', 'Four', 'Three']);
+    } finally {
+      localStorage.removeItem(sortKey);
+    }
+  });
+
   it('reloads the session list when the picker opens (never a stale list)', () => {
     render({ sessionIds: ['s1'] });
     // `useSessions` only fetches on mount; nothing reloads until the user acts.

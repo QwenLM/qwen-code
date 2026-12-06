@@ -53,6 +53,7 @@ import {
 import { isSessionArchivedHttpError } from '../daemon/session/DaemonSessionProvider';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
+import { readSessionSort, type SessionSort } from './sidebar/SessionSortMenu';
 import {
   hasMultipleWorkspaces,
   mergeSessionsById,
@@ -64,6 +65,32 @@ import type { WebShellAssistantTurnSettledEvent } from '../customization';
 import styles from './SplitView.module.css';
 
 const MAX_PANES = MAX_SPLIT_PANES;
+
+// Stable newest-first order for the picker. A missing timestamp keeps its
+// place instead of being pushed to the end, so the daemon's order survives
+// when the catalog predates the sort field.
+function compareAvailableSessions(
+  a: DaemonSessionSummary,
+  b: DaemonSessionSummary,
+  sort: SessionSort,
+): number {
+  const aMs = Date.parse(
+    (sort === 'lastUserPromptAt'
+      ? a.lastUserPromptAt
+      : (a.updatedAt ?? a.createdAt)) ?? '',
+  );
+  const bMs = Date.parse(
+    (sort === 'lastUserPromptAt'
+      ? b.lastUserPromptAt
+      : (b.updatedAt ?? b.createdAt)) ?? '',
+  );
+  const aValid = Number.isFinite(aMs);
+  const bValid = Number.isFinite(bMs);
+  if (!aValid && !bValid) return 0;
+  if (!aValid) return 1;
+  if (!bValid) return -1;
+  return bMs - aMs;
+}
 
 // A deterministic 409 that is not the not-found answer: the daemon knows the
 // id but refuses to serve it as a standalone session (a session-id case
@@ -236,6 +263,9 @@ export function SplitView({
     connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE) ??
     false;
   const workspace = useWorkspace();
+  const [sessionSort, setSessionSort] = useState<SessionSort>(() =>
+    readSessionSort(window.location.origin),
+  );
   const {
     sessions,
     reload,
@@ -257,6 +287,7 @@ export function SplitView({
     autoLoad: true,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
+    sortBy: sessionSort,
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
       : {}),
@@ -276,7 +307,11 @@ export function SplitView({
     // must not be pruned on catalog absence.
     notReadyCwds: otherNotReadyCwds,
     reload: reloadOther,
-  } = useOtherWorkspaceSessions(includeOtherWorkspaces && !workspaceCwd);
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    undefined,
+    sessionSort,
+  );
   const allSessions = useMemo(
     () => mergeSessionsById(sessions, otherSessions),
     [sessions, otherSessions],
@@ -486,6 +521,9 @@ export function SplitView({
   // created since the split was first entered.
   useEffect(() => {
     if (pickerOpen) {
+      // The mode can change while the picker is closed; re-read it so the
+      // request and the rows both match what the sidebar currently shows.
+      setSessionSort(readSessionSort(window.location.origin));
       void reload().catch(() => undefined);
       void reloadOther().catch(() => undefined);
     }
@@ -833,8 +871,11 @@ export function SplitView({
   }, [maximizedPaneId, pickerOpen]);
 
   const available = useMemo(
-    () => allSessions.filter((session) => !paneIds.includes(session.sessionId)),
-    [allSessions, paneIds],
+    () =>
+      allSessions
+        .filter((session) => !paneIds.includes(session.sessionId))
+        .sort((a, b) => compareAvailableSessions(a, b, sessionSort)),
+    [allSessions, paneIds, sessionSort],
   );
   // The cached catalog may lag behind sessions created elsewhere, so the button
   // must stay clickable whenever another pane fits. The picker reloads on open
