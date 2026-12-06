@@ -2729,6 +2729,28 @@ describe('DiscoveredMCPTool', () => {
       },
     );
 
+    // App invocations must fail safe on replay *by structure*, not only by
+    // caller graph: every other replay precondition may hold (trusted tool,
+    // trusted folder, idempotent hint), and an App invocation still must not
+    // replay, because the executor-boundary guard authorizes exactly one
+    // execution attempt (issue #18667).
+    it('fails safe on replay for App invocations even when every other precondition holds', () => {
+      const access = (t: unknown) =>
+        (t as { canSafelyReplay(): boolean }).canSafelyReplay();
+      const appTool = safeTool({
+        appUri: 'ui://demo/dashboard',
+        config: {
+          isTrustedFolder: () => true,
+        } as unknown as Config,
+      });
+      // Control: the same trusted, idempotent tool reached through the CLI
+      // boundary (no `onAppResult`) stays replayable.
+      expect(access(appTool.build({ param: 'test' }))).toBe(true);
+      expect(
+        access(appTool.buildForApp({ param: 'test' }, () => {})),
+      ).toBe(false);
+    });
+
     it('does not reconnect a guarded invocation after an ambiguous connection error', async () => {
       const mockMcpClient = failing(new Error('Connection closed'));
       const { config, discoverToolsForServer, ensureTool } = registry({

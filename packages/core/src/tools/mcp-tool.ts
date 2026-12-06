@@ -544,6 +544,15 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   }
 
   private canSafelyReplay(): boolean {
+    // App-boundary invocations never replay — not only because the current
+    // caller graph keeps them out of `handleReconnectOnError` (the App branch
+    // of `executeWithDirectClient` repairs and rethrows), but by structure:
+    // the executor-boundary guard authorizes exactly one execution attempt,
+    // so an App invocation must fail safe here even if a future caller wires
+    // App invocations into the reconnect path (issue #18667).
+    if (this.onAppResult !== undefined) {
+      return false;
+    }
     if (
       this.trust !== true ||
       this.cliConfig?.isTrustedFolder() !== true ||
