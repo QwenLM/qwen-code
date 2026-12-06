@@ -1210,23 +1210,32 @@ function rpmOverlayFloors() {
     'utf8',
   );
   const pairs = [];
-  for (const [, body] of workflow.matchAll(
-    /^ {10}- name: '[^']+'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
+  for (const [, name, body] of workflow.matchAll(
+    /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
   )) {
     const field = (key) =>
       body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
+    if (field('rpm') !== 'true') continue;
     const overlay = field('tauri_config');
-    if (!overlay) continue;
+    assert.ok(
+      overlay,
+      `${name} builds an rpm but declares no tauri_config overlay`,
+    );
     const glibcFloor = field('glibc_floor');
     const config = JSON.parse(
       fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
     );
-    const symbol = config.bundle.linux.rpm.depends.find((name) =>
-      /^libc\.so\.6\(GLIBC_\d+\.\d+(?:\.\d+)?\)\(64bit\)$/.test(name),
-    );
-    const declaredFloor = symbol?.match(
-      /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
-    )?.[1];
+    const declaredFloor = config.bundle.linux.rpm.depends
+      .flatMap((dep) => {
+        const symbol = dep.match(
+          /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
+        )?.[1];
+        return symbol ? [symbol] : [];
+      })
+      .sort((left, right) =>
+        left.localeCompare(right, undefined, { numeric: true }),
+      )
+      .at(-1);
     assert.equal(
       declaredFloor,
       glibcFloor,
