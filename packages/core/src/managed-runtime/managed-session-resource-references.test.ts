@@ -172,3 +172,68 @@ it('preserves inline and paged checkpoint references without walking message con
     ),
   ).toEqual([]);
 });
+
+it('retains MCP grant catalog refs on definition and launch edges', () => {
+  const catalogRef = ref('managed-mcp-catalog');
+  const grant = {
+    configurationId: 'config',
+    serverName: 'server',
+    operationName: 'op',
+    definitionDigest: 'a'.repeat(64),
+    inputSchemaDigest: 'a'.repeat(64),
+    catalogRef,
+  };
+  expect(
+    managedSessionNestedResourceRefs(
+      ref('managed-definition'),
+      json({
+        publicChildExtensionAgent: {
+          extensionAgent: { mcpGrants: [grant] },
+        },
+      }),
+    ),
+  ).toEqual([catalogRef]);
+
+  const skillsRef = ref('managed-agent-skills');
+  const bundleRef = ref('managed-extension-config-bundle');
+  const contributionsRef = ref('managed-extension-contributions');
+  const bytes = encodeChildLaunchEnvelope({
+    description: 'child',
+    prompt: 'work',
+    definition: {
+      definitionId: 'agent',
+      definitionRevision: 1,
+      definitionDigest: 'a'.repeat(64),
+    },
+    publicLaunch: {
+      version: 2,
+      sourcePromptId: 'prompt',
+      approvalMode: 'yolo',
+      approvalRevision: 0,
+      modelId: 'model',
+      modelRevision: 0,
+      modelRoute: {
+        authType: 'openai',
+        endpointDigest: 'a'.repeat(64),
+        providerPin: 'b'.repeat(64),
+      },
+      skillsRef,
+      extensionAgent: {
+        configRevision: 1,
+        bundleRef,
+        contributionsRef,
+        pin: {
+          extensionId: 'extension',
+          packageRevision: 1,
+          packageDigest: 'a'.repeat(64),
+        },
+        agentName: 'agent',
+        toolNames: ['read_file'],
+        mcpGrants: [grant],
+      },
+    },
+  });
+  expect(managedSessionNestedResourceRefs(ref('managed-input'), bytes)).toEqual(
+    [skillsRef, bundleRef, contributionsRef, catalogRef],
+  );
+});

@@ -5,9 +5,15 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.BindingContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 import org.junit.jupiter.api.Test;
@@ -18,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -47,6 +54,61 @@ class RuntimeBindingRegistryTest {
     private final RuntimeBindingRegistry registry = new RuntimeBindingRegistry(bindings, provisioner,
             mock(com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository.class),
             mock(com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver.class), "broker", LEASE_DURATION, Clock.fixed(NOW, ZoneOffset.UTC));
+
+    @Test
+    void privateWarmFallbackRequiresTheOnlyTurnAndTheOriginalBindingGeneration() {
+        var first = binding(1, RuntimeBindingRecord.State.READY, LEASE);
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2)).thenReturn(java.util.List.of(first));
+        assertSame(first, registry.findChildDispatchBinding("tenant", "harness", "original", true, false, true));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, false, false));
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(binding(2, RuntimeBindingRecord.State.READY, LEASE)));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(binding(1, RuntimeBindingRecord.State.FAILED, LEASE)));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(binding(1, RuntimeBindingRecord.State.PROVISIONING, LEASE)));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        var blockedUnattested = binding(1, RuntimeBindingRecord.State.RECOVERY_BLOCKED, null);
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(blockedUnattested));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        var blockedOnceLive = binding(1, RuntimeBindingRecord.State.RECOVERY_BLOCKED, LEASE);
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(blockedOnceLive));
+        assertSame(blockedOnceLive,
+                registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+    }
+
+    @Test
+    void sharedWorkerNeedsTheOriginalDispatchedPromptMemberEvenAfterRelease() {
+        var members = mock(RuntimeSessionRepository.class);
+        var lookup = new RuntimeBindingRegistry(bindings, provisioner, members, null, "broker", LEASE_DURATION,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null, "local-process", "storage");
+        var binding = sharedBinding(request, 7);
+        when(bindings.findById("shared")).thenReturn(binding);
+        var released = new RuntimeSessionRecord(new RuntimeSession("child", "prompt", "bootstrap", scope), "shared", 7,
+                RuntimeSessionRecord.State.RELEASED, 2, NOW);
+        when(members.findHistorical("tenant", "child", "prompt")).thenReturn(released);
+        assertNull(lookup.findChildDispatchBinding("tenant", "sibling", "prompt", true, true, true));
+        assertNull(lookup.findChildDispatchBinding("tenant", "child", "other-prompt", true, true, true));
+        assertNull(lookup.findChildDispatchBinding("tenant", "child", "prompt", false, true, true));
+        assertSame(binding, lookup.findChildDispatchBinding("tenant", "child", "prompt", true, false, true));
+        assertSame(binding, lookup.findChildDispatchBinding("tenant", "child", "prompt", true, true, true));
+        when(bindings.findById("shared")).thenReturn(sharedBinding(request, 8));
+        assertThrows(RuntimeBrokerException.class, () -> lookup.findChildDispatchBinding("tenant", "child", "prompt", true, true, true));
+    }
+
+    private static RuntimeBindingRecord sharedBinding(RuntimeProvisionRequest request, long generation) {
+        var seed = RuntimeProvisionSeed.create("shared", generation);
+        var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), LEASE.getEndpoint(), seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+        var handle = new RuntimeResourceHandle(request.getProvisionerKind(), 1, Map.of("worker", "fixture"));
+        return new RuntimeBindingRecord("shared", request, seed, generation, RuntimeBindingRecord.State.READY, lease, handle,
+                1, false, "broker", NOW.plus(LEASE_DURATION), 9, 1, NOW, NOW, NOW);
+    }
 
     @Test
     void routingRequiresTheExactLocallyAttestedGenerationAndLease() {

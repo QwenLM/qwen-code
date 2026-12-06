@@ -691,7 +691,7 @@ describe('Managed Runtime attestation worker', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
-    'serves Shell and Monitor and degrades package agents on the external extension worker',
+    'serves Shell and Monitor and projects external package agents per Session',
     async () => {
       const directory = await realpath(
         await mkdtemp(path.join(tmpdir(), 'qwen-external-routes-')),
@@ -706,7 +706,14 @@ describe('Managed Runtime attestation worker', () => {
       await mkdir(path.join(source, 'agents'), { recursive: true });
       await writeFile(
         path.join(source, 'qwen-extension.json'),
-        JSON.stringify({ name: 'agents-fixture', version: '1.0.0' }),
+        JSON.stringify({
+          name: 'agents-fixture',
+          version: '1.0.0',
+          mcpServers: {
+            selected: { httpUrl: 'https://selected.example.test/mcp' },
+            unselected: { httpUrl: 'https://unselected.example.test/mcp' },
+          },
+        }),
       );
       await writeFile(
         path.join(source, 'agents', 'reviewer.md'),
@@ -738,6 +745,7 @@ describe('Managed Runtime attestation worker', () => {
       };
       const contextBoot: ManagedContextBoot = {
         ...contextFixtures.boot,
+        isolationClass: 'workspace',
         mountRoot: workspace,
         capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
         managedExtensions: {
@@ -842,10 +850,62 @@ describe('Managed Runtime attestation worker', () => {
           }>;
         };
       };
-      // developer-process-group cannot launch package agents on the external
-      // worker: prepare must report them degraded, not silently enable them.
+      // A legacy prepare from the same deployment still gets Skills only.
       expect(body.result.packages[0]!.degradedComponents).toEqual(['agents']);
       expect(body.result.packages[0]!.contributions.agents).toEqual([]);
+      const authorized = prepareRequest(randomUUID(), contextBoot.workspaceId);
+      authorized.sessionKey.sessionId = randomUUID();
+      const prepareAuthorized = (toolProfile: string) =>
+        post('/internal/managed-runtime/v3/extensions', {
+          ...authorized,
+          operation: {
+            ...authorized.operation,
+            toolProfile,
+            externalPackageChildren: true,
+          },
+        });
+      expect(
+        (await prepareAuthorized('hosted-workspace-external-files/1')).status,
+      ).toBe(409);
+      const admitted = await prepareAuthorized('hosted-workspace-shell/1');
+      expect(admitted.status).toBe(200);
+      const active = (await admitted.json()).result;
+      expect(active.externalPackageChildren).toBe(true);
+      expect(active.packages[0].contributions.agents).toHaveLength(1);
+      expect(active.packages[0].degradedComponents).toBeUndefined();
+      const downgraded = await post(
+        '/internal/managed-runtime/v3/extensions',
+        authorized,
+      );
+      expect(downgraded.status).toBe(409);
+      const childPrepare = prepareRequest(
+        randomUUID(),
+        contextBoot.workspaceId,
+      );
+      childPrepare.sessionKey.sessionId = randomUUID();
+      const prepareDirectChild = (servers: string[]) =>
+        post('/internal/managed-runtime/v3/extensions', {
+          ...childPrepare,
+          operation: {
+            ...childPrepare.operation,
+            externalPackageChildren: true,
+            externalPackageChildMcpServers: servers,
+          },
+        });
+      const childResponse = await prepareDirectChild(['selected']);
+      expect(childResponse.status).toBe(200);
+      const childResult = (await childResponse.json()).result;
+      expect(childResult.externalPackageChildMcpServers).toEqual(['selected']);
+      expect(childResult.packages[0].contributions.agents).toEqual([]);
+      expect(
+        Object.keys(childResult.packages[0].contributions.mcpServers),
+      ).toEqual(['selected']);
+      expect(
+        childResult.mcpServers.map(
+          (server: { serverId: string }) => server.serverId,
+        ),
+      ).toEqual(['one:selected']);
+      expect((await prepareDirectChild(['unselected'])).status).toBe(409);
 
       const exited = new Promise<number | null>((resolve) =>
         child.once('exit', resolve),

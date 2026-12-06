@@ -13662,6 +13662,28 @@
             "type": "string",
             "format": "uuid"
           },
+          "package_child": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "parent_session_id",
+              "parent_turn_id",
+              "parent_child_run_id"
+            ],
+            "properties": {
+              "parent_session_id": { "type": "string", "format": "uuid" },
+              "parent_turn_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "parent_child_run_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          },
           "kind": {
             "const": "permission"
           },

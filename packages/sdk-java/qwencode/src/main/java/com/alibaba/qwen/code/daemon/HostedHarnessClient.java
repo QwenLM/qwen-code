@@ -464,10 +464,11 @@ public final class HostedHarnessClient implements AutoCloseable {
             throw new IllegalArgumentException("request must not be null");
         }
         ensureOpen();
-        requireSessionConfigurationCapabilities(request.toJson());
+        Map<String, Object> body = request.toJson();
+        requireSessionConfigurationCapabilities(body);
         HttpResponse<HttpSupport.Body> raw;
         try {
-            raw = send("/session", "POST", request.toJson(), null);
+            raw = send("/session", "POST", body, null);
         } catch (IOException | InterruptedException e) {
             restoreInterrupt(e);
             throw new SessionCreationOutcomeUnknownException(e);
@@ -520,6 +521,13 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (request.containsKey("modelConfigDigest")
                 && !capabilities.getFeatures().contains("session-model-config/1")) {
             throw new DaemonProtocolException("Hosted Session model configuration capability is required");
+        }
+        if (Boolean.TRUE.equals(request.get("externalPackageChildren"))
+                && (!capabilities.getFeatures().contains("external-workspace-package-children/1")
+                        || !capabilities.getFeatures().contains("public-child-agents/1")
+                        || !capabilities.getFeatures().contains("approval-selection/1")
+                        || !capabilities.getLifecycleV2Profiles().contains("hosted-workspace-shell/1"))) {
+            throw new DaemonProtocolException("Hosted external package child capability is required");
         }
     }
 

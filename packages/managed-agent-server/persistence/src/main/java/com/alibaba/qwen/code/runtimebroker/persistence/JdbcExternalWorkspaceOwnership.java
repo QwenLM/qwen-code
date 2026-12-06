@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceAttachmentAuthorizer;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
@@ -21,6 +23,7 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -243,7 +246,6 @@ public final class JdbcExternalWorkspaceOwnership {
                         || !admitsDeletedState(row.getString("status"), deletedAt, row.getObject("retired_at"),
                                 row.getObject("harness_boot_id"), row.getObject("harness_event_epoch"), deletedAllowed)
                         || !WorkspaceToolProfiles.hasAgentIdentity(row.getString("agent_id"), row.getString("agent_definition_digest"))
-                        || row.getObject("parent_session_id") != null
                         || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
                                 || WorkspaceToolProfiles.isPublicShell(row.getString("tool_profile"))
                                         && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(scope.getCapabilityDigest()))
@@ -260,6 +262,14 @@ public final class JdbcExternalWorkspaceOwnership {
                 saved = new ContextBinding(scope.getTenantId(), scope.getWorkspaceId(), row.getLong("workspace_generation"),
                         row.getString("workspace_storage_id"), row.getString("cwd_relative"),
                         row.getString("context_config_ref"), row.getLong("context_revision"));
+                if (row.getObject("parent_session_id") != null && (!isExternalWorkspaceRequest(binding.getRequest())
+                        || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        || !ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                        || !WorkspaceAttachmentAuthorizer.packageChildOwner(
+                                new ManagedSchemaJdbcTemplate(new SingleConnectionDataSource(connection, true)),
+                                saved, harness, binding, !acquiring))) {
+                    throw unavailable();
+                }
             }
         }
         if (deleted) {

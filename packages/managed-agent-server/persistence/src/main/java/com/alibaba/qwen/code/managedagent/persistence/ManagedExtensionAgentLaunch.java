@@ -32,8 +32,12 @@ public final class ManagedExtensionAgentLaunch {
         try {
             ManagedExtensionRecords.closed(launch, Set.of("version", "sourcePromptId", "approvalMode", "approvalRevision",
                     "modelId", "modelRevision", "modelRoute", "skillsRef", "extensionAgent"), "Package agent launch");
+            boolean packageOnly = ManagedReceipts.hasExternalPackageChildAdmission(jdbc, parent.tenantId(), parent.sessionId());
             JsonNode agent = launch.get("extensionAgent");
-            ManagedExtensionRecords.closed(agent, Set.of("configRevision", "bundleRef", "pin", "contributionsRef", "agentName", "toolNames"), "Package agent binding");
+            boolean hasMcpGrants = packageOnly && agent != null && agent.has("mcpGrants");
+            ManagedExtensionRecords.closed(agent, hasMcpGrants
+                    ? Set.of("configRevision", "bundleRef", "pin", "contributionsRef", "agentName", "toolNames", "mcpGrants")
+                    : Set.of("configRevision", "bundleRef", "pin", "contributionsRef", "agentName", "toolNames"), "Package agent binding");
             ManagedConfigStore.requireOpen(jdbc, parent.tenantId(), parent.sessionId());
             JsonNode current = ManagedMcpSettings.find(jdbc, parent.tenantId(), parent.sessionId());
             for (int step = 0; ManagedConfigInstall.isPackageConfig(current) && !"active".equals(current.path("phase").asText()); step++) {
@@ -50,7 +54,8 @@ public final class ManagedExtensionAgentLaunch {
             if (!"managed-extension-root".equals(ownerRef.path("kind").asText()) || ownerRef.path("schemaVersion").asInt() != 1) {
                 throw refused();
             }
-            requireRuntimeOwner(jdbc, parent, records.readRecordResource(parent.tenantId(), parent.sessionId(), ownerRef));
+            JsonNode owner = records.readRecordResource(parent.tenantId(), parent.sessionId(), ownerRef);
+            requireRuntimeOwner(jdbc, parent, owner);
             JsonNode bundle = records.readRecordResource(parent.tenantId(), parent.sessionId(), agent.get("bundleRef"));
             JsonNode selected = null;
             for (JsonNode entry : bundle.path("packages")) {
@@ -71,6 +76,10 @@ public final class ManagedExtensionAgentLaunch {
             if (descriptor == null || !descriptor.path("systemPrompt").isTextual() || descriptor.path("systemPrompt").asText().isBlank()) {
                 throw refused();
             }
+            if (packageOnly && descriptor.hasNonNull("model") && !"inherit".equals(descriptor.path("model").textValue())
+                    && !descriptor.path("model").equals(launch.path("modelId"))) {
+                throw refused();
+            }
             JsonNode tools = agent.get("toolNames");
             if (tools == null || !tools.isArray() || tools.size() > 256) {
                 throw refused();
@@ -81,9 +90,13 @@ public final class ManagedExtensionAgentLaunch {
             for (JsonNode tool : tools) {
                 String name = tool.asText();
                 if (!tool.isTextual() || !seen.add(name) || !profileTool(parent.toolProfile(), name)
-                        || !allow.isEmpty() && !allow.contains(name) || deny.contains(name)) {
+                        || packageOnly && name.startsWith("mcp")
+                        || (packageOnly || !allow.isEmpty()) && !allow.contains(name) || deny.contains(name)) {
                     throw refused();
                 }
+            }
+            if (hasMcpGrants) {
+                ExternalPackageMcpGrants.require(jdbc, records, parent, owner, bundle, contributions, agent, allow, deny);
             }
             var policies = jdbc.queryForList("SELECT COALESCE(selected_approval_mode, approval_mode) AS mode, approval_revision"
                     + " FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE", parent.tenantId(), parent.sessionId());
@@ -176,6 +189,10 @@ public final class ManagedExtensionAgentLaunch {
     }
 
     static void requireRuntimeOwner(JdbcTemplate jdbc, SessionRecord parent, JsonNode owner) {
+        requireRuntimeOwner(jdbc, parent, owner, owner.path("runtimeSessionId").textValue());
+    }
+
+    static void requireRuntimeOwner(JdbcTemplate jdbc, SessionRecord parent, JsonNode owner, String memberId) {
         JsonNode runtime = owner.path("runtime");
         String generation = runtime.path("generation").asText();
         if (parent.workspace() == null || !runtime.path("bindingId").isTextual()
@@ -194,11 +211,16 @@ public final class ManagedExtensionAgentLaunch {
                 + " JOIN ma_runtime_slot s ON s.request_id=b.request_id AND s.active_binding_id=b.binding_id"
                 + " AND s.last_generation=b.runtime_generation WHERE b.binding_id=? AND b.runtime_generation=?"
                 + " AND b.tenant_id=? AND b.workspace_id=? AND b.workspace_generation=? AND b.storage_id=?"
-                + " AND b.isolation_class='session' AND b.isolation_key=? AND b.binding_state='READY'"
+                + " AND ((b.provisioner_kind<>'external-workspace' AND b.isolation_class='session' AND b.isolation_key=?)"
+                + " OR (" + WorkspaceAttachmentAuthorizer.SHARED_PACKAGE_OWNER
+                + " AND EXISTS (SELECT 1 FROM ma_request_receipt r WHERE r.tenant_id=b.tenant_id AND r.session_id=?"
+                + " AND r.namespace='SESSION_CREATE_ACTOR' AND r.operation=? AND r.state='COMPLETED'))) AND b.binding_state='READY'"
                 + " AND b.is_drain_requested=FALSE AND b.runtime_instance_id IS NOT NULL AND b.runtime_lease_id IS NOT NULL FOR UPDATE",
                 String.class, runtime.path("bindingId").asText(), selectedGeneration, parent.tenantId(),
                 parent.workspace().getWorkspaceId(), Long.toString(parent.workspace().getWorkspaceGeneration()),
-                parent.workspace().getStorageId(), parent.sessionId());
+                parent.workspace().getStorageId(), parent.sessionId(), ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
+                parent.sessionId(), memberId, parent.sessionId(),
+                com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
         if (capabilities.size() != 1) {
             throw refused();
         }

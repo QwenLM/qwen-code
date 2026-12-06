@@ -741,6 +741,7 @@ public class ManagedAgentProperties
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
         private boolean externalWorkspaceShellEnabled;
+        private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
         private String token = "";
         private String capabilityDigest = "";

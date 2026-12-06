@@ -33,6 +33,7 @@ import java.util.Set;
  * Transactional entries stay declared on the facade so Spring resolves them directly.
  */
 class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
+    private final AgentSessionAdmissions sessionAdmissions;
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
     private final AgentEventJournal eventJournal;
@@ -45,12 +46,17 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
             AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff) {
         super(sessionAdmissions, sessionCommands, sessionQueries);
+        this.sessionAdmissions = sessionAdmissions;
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.eventJournal = eventJournal;
         this.messageProjection = messageProjection;
         this.turnExecution = turnExecution;
         this.turnHandOff = turnHandOff;
+    }
+
+    public Optional<Admission> findWorkspaceCreateReplay(String tenantId, String actorId, String idempotencyKey, String requestDigest) {
+        return sessionAdmissions.findWorkspaceCreateReplay(tenantId, actorId, idempotencyKey, requestDigest);
     }
 
     public Admission replayCommand(String tenantId, String operation,
@@ -61,6 +67,10 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
     public Optional<CommandRecord> findCommand(String tenantId,
             String operation, String idempotencyKey) {
         return sessionCommands.findCommand(tenantId, operation, idempotencyKey);
+    }
+
+    public boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return sessionQueries.hasExternalPackageChildAdmission(tenantId, sessionId);
     }
 
     public Optional<SessionRecord> findSession(String tenantId, String sessionId) {

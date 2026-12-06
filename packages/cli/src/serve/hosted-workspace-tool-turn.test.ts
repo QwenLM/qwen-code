@@ -6937,24 +6937,54 @@ it('commits only refusals when every asked call is denied', async () => {
   expect(broker.release).toHaveBeenCalledOnce();
 });
 
-it.each(['allow', 'deny'])(
-  'honors %s approval for an MCP call while retaining its shared owner',
-  async (optionId) => {
+it.each([
+  { optionId: 'allow', packageChild: false },
+  { optionId: 'deny', packageChild: false },
+  { optionId: 'allow', packageChild: true },
+])(
+  'honors $optionId for an MCP call with packageChild=$packageChild',
+  async ({ optionId, packageChild }) => {
+    const alias = `mcp_${'a'.repeat(32)}`;
+    const ref = await session.resources.publish(
+      'managed-mcp-catalog',
+      Buffer.from('{}'),
+    );
+    const grant = {
+      serverName: 'demo',
+      operationName: 'echo',
+      configurationId: 'configuration',
+      definitionDigest: 'a'.repeat(64),
+      inputSchemaDigest: 'b'.repeat(64),
+      catalogRef: ref,
+    };
     const input = {
       toolName: 'managed_mcp_call',
-      input: { pinned: 'original' },
+      input: {
+        serverId: 'review:demo',
+        serverRevision: 1,
+        catalogRevision: 1,
+        connectionGeneration: 1,
+        request: {
+          kind: 'tool_call',
+          name: 'echo',
+          arguments: { text: 'hello' },
+        },
+      },
     };
     let expiresAt = 1;
+    const invocationGrant = () => ({
+      expiresAt,
+      resourceScope: { recordRef: ref },
+    });
     const mcp = {
       broker,
       ensureReady: async () => undefined,
       refresh: async () => undefined,
-      tools: () => [
-        { name: 'mcp_echo', parametersJsonSchema: { type: 'object' } },
-      ],
+      tools: () => [{ name: alias, parametersJsonSchema: { type: 'object' } }],
+      packageTool: () => ({ alias, configurationRefDigest: ref.digest, grant }),
       toolInput: () => ({
         ...input,
-        input: { ...input.input, grant: { expiresAt } },
+        input: { ...input.input, grant: invocationGrant() },
       }),
     };
     turn = new HostedWorkspaceToolTurn(
@@ -6969,9 +6999,34 @@ it.each(['allow', 'deny'])(
       { settings: { mode: 'default', timeoutMs: 60_000 }, waiters },
       {
         mcp: mcp as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
+        ...(packageChild
+          ? {
+              childDepth: 1,
+              allowedToolNames: [],
+              extensionChild: {
+                configRevision: 1,
+                agentName: 'reviewer',
+                toolNames: [],
+                mcpGrants: [grant],
+                pin: {
+                  extensionId: 'review',
+                  packageRevision: 1,
+                  packageDigest: 'c'.repeat(64),
+                },
+                bundleRef: await session.resources.publish(
+                  'managed-extension-config-bundle',
+                  Buffer.from('{}'),
+                ),
+                contributionsRef: await session.resources.publish(
+                  'managed-extension-contributions',
+                  Buffer.from('{}'),
+                ),
+              },
+            }
+          : {}),
       },
     );
-    const call = { ...calls[0], name: 'mcp_echo', args: { text: 'hello' } };
+    const call = { ...calls[0], name: alias, args: { text: 'hello' } };
     const running = turn.execute(
       [call],
       [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
@@ -6989,8 +7044,10 @@ it.each(['allow', 'deny'])(
       ).toString(),
     );
     expect(options.v).toBe(3);
-    expect(options).not.toHaveProperty('inputRef');
+    expect(options.toolName).toBe(alias);
     const approvedRef = (await checkpoint()).approval!.invocationRef!;
+    if (packageChild) expect(options.inputRef).toEqual(approvedRef);
+    else expect(options).not.toHaveProperty('inputRef');
     const approved = (await session.resources.read(approvedRef)).toString();
     expiresAt = 2;
     await resolveHostedAction(session, waiters, requestId, answer(optionId));
@@ -7001,7 +7058,7 @@ it.each(['allow', 'deny'])(
       const payload = broker.execute.mock.calls[0][1];
       expect(JSON.parse(payload)).toEqual({
         ...input,
-        input: { ...input.input, grant: { expiresAt: 2 } },
+        input: { ...input.input, grant: invocationGrant() },
       });
       expect(broker.prepare.mock.calls[0][1]).toBe(
         `sha256:${createHash('sha256').update(payload).digest('hex')}`,

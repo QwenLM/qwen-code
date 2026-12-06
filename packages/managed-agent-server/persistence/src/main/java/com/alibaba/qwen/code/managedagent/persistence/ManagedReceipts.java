@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -252,6 +253,21 @@ final class ManagedReceipts {
         Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection ->
                 "H2".equals(connection.getMetaData().getDatabaseProductName()));
         return Boolean.TRUE.equals(h2) ? " FOR UPDATE" : " FOR SHARE";
+    }
+
+    static void pinExternalPackageChildAdmission(JdbcTemplate jdbc, String tenant, String session) {
+        if (jdbc.update("UPDATE ma_request_receipt SET operation=? WHERE namespace='SESSION_CREATE_ACTOR'"
+                        + " AND tenant_id=? AND session_id=? AND state='COMPLETED' AND operation IS NULL",
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION, tenant, session) != 1) {
+            throw new IllegalStateException("Expected one new Session creation receipt");
+        }
+    }
+
+    static boolean hasExternalPackageChildAdmission(JdbcTemplate jdbc, String tenant, String session) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT COUNT(*)=1 FROM ma_request_receipt"
+                        + " WHERE namespace='SESSION_CREATE_ACTOR' AND tenant_id=? AND session_id=?"
+                        + " AND state='COMPLETED' AND operation=?", Boolean.class, tenant, session,
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION));
     }
 
     static void insertCreation(

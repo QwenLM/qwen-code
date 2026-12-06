@@ -92,6 +92,7 @@ qwen:
       workspace-files-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED:false}'
       workspace-shell-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED:false}'
       external-workspace-shell-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED:false}'
+      external-workspace-package-child-agents-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_PACKAGE_CHILD_AGENTS_ENABLED:false}'
       workspace-child-agents-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED:true}'
       token: '${QWEN_MANAGED_AGENT_HARNESS_TOKEN:}'
       capability-digest: '${QWEN_MANAGED_AGENT_CAPABILITY_DIGEST:}'

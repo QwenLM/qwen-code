@@ -144,6 +144,23 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void externalPackageChildrenRequireTheirOwnNegotiatedToken(boolean supported) {
+        var features = new ArrayList<>(List.of("event-ingest/1", "approval-selection/1", "public-child-agents/1"));
+        if (supported) {
+            features.add("external-workspace-package-children/1");
+        }
+        String boot = UUID.randomUUID().toString();
+        try (var pool = pool(placementStore())) {
+            var boundary = new SdkHarnessBoundary(pool);
+            assertThat(boundary.supportsExternalPackageChildAgents()).isFalse();
+            pool.recordHolderPoller("a", boot,
+                    capabilities("a", boot, features, List.of("hosted-workspace-shell/1")));
+            assertThat(boundary.supportsExternalPackageChildAgents()).isEqualTo(supported);
+        }
+    }
+
     @Test
     void publicChildAgentsRequireApprovalSelectionAndShellLifecycleV2() {
         String boot = UUID.randomUUID().toString();

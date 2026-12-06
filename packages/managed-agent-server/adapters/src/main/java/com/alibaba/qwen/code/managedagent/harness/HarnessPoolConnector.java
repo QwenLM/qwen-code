@@ -1047,6 +1047,13 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsExternalPackageChildAgents() {
+        HarnessContract negotiated = activeContract();
+        return negotiated != null && HarnessFeature.EXTERNAL_PACKAGE_CHILDREN.in(negotiated.features())
+                && negotiated.lifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
+    }
+
+    @Override
     public List<AttachedSession> attachedSessions() {
         List<AttachedSession> attached = new ArrayList<>();
         for (Channel channel : channels.values()) {

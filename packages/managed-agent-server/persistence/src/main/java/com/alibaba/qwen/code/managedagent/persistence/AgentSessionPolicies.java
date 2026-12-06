@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
@@ -25,7 +26,6 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -274,7 +275,7 @@ final class AgentSessionPolicies {
         JsonNode current = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
         boolean same = ManagedConfigInstall.isPackageConfig(current) && operationId != null
                 && operationId.equals(current.path("operationId").asText());
-        if (mutation && (lineage != null && (!same || !childExtensionBootstrapCommand(session, lineage).equals(current.path("command")))
+        if (mutation && (lineage != null && (!same || !ExternalPackageChildAdmission.childExtensionBootstrapCommand(jdbc, configRecords, objectMapper, session, lineage).equals(current.path("command")))
                 || !workspaceFilesEnabled
                 || !EXTENSION_APPLY_PROFILES.contains(session.toolProfile()))) {
             throw new ManagedAgentException(409, "unsupported_feature", "Extension management is unavailable.");
@@ -333,7 +334,7 @@ final class AgentSessionPolicies {
     }
 
     void requireChildExtensionBootstrap(SessionRecord child, StoreModels.SessionLineage lineage, JsonNode body) {
-        JsonNode command = childExtensionBootstrapCommand(child, lineage);
+        JsonNode command = ExternalPackageChildAdmission.childExtensionBootstrapCommand(jdbc, configRecords, objectMapper, child, lineage);
         boolean onlyInitialTurn = jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?", Integer.class,
                 child.tenantId(), child.sessionId()) <= 1
                 && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1 FOR UPDATE",
@@ -350,26 +351,9 @@ final class AgentSessionPolicies {
                 && body.path("configRevision").asLong(-1) == 2;
     }
 
-    JsonNode childExtensionBootstrapCommand(SessionRecord child, StoreModels.SessionLineage lineage) {
-        if (configRecords == null) {
-            throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");
-        }
-        var run = configRecords.findRecord(child.tenantId(), lineage.parentSessionId(), "child_run", lineage.parentChildRunId()).orElseThrow();
-        var envelope = configRecords.readRecordResource(child.tenantId(), lineage.parentSessionId(), run.required("inputRef"));
-        var launch = envelope.path("publicLaunch");
-        if (launch.path("version").asInt() != 2) {
-            throw new ManagedAgentException(409, "unsupported_feature", "Child extension updates are unavailable");
-        }
-        var ref = launch.required("extensionAgent").required("bundleRef");
-        var bundle = configRecords.readRecordResource(child.tenantId(), lineage.parentSessionId(), ref);
-        var pins = objectMapper.createArrayNode();
-        for (var entry : bundle.required("packages")) {
-            pins.add(entry.required("pin"));
-        }
-        String operation = ManagedConfigInstall.derivedOperationId("managed-extension-child:", child.sessionId() + ":" + ref.required("digest").asText());
-        return objectMapper.createObjectNode().put("operationId", operation)
-                .put("actorKey", DigestUtils.sha256Hex("managed-extension-child:" + child.sessionId()))
-                .put("expectedRevision", 0).set("extensions", pins);
+    Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
+            List<Map<String, Object>> packages) {
+        return ExternalPackageChildAdmission.mcpServers(sessionQueries, jdbc, objectMapper, session, binding, packages);
     }
 
     void requireMcpManagementIdle(SessionRecord session) {

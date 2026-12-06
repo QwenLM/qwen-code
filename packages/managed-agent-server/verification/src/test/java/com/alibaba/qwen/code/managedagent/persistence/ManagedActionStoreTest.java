@@ -695,6 +695,55 @@ class ManagedActionStoreTest {
         assertThat(actions.find(TENANT, SESSION, id).orElseThrow().options()).isEqualTo(options);
     }
 
+    @Test
+    void packageChildRequiresItsOwnersActiveLaunchEvenOnDecisionReplay() {
+        String child = "child";
+        var principal = com.alibaba.qwen.code.managedagent.model.SessionPrincipal.of(TENANT, "owner", "subject");
+        var lineage = new com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage(SESSION, SESSION, "run", 1);
+        when(agents.findChildLineage(TENANT, child)).thenReturn(lineage);
+        jdbc.update("UPDATE ma_session SET owner_actor_key='owner' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
+        jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,owner_actor_key,gmt_create,gmt_modified)"
+                + " VALUES (?,?,'agent','ACTIVE','owner',0,0)", TENANT, child);
+        for (String session : java.util.List.of(SESSION, child)) {
+            ManagedReceipts.insertCreation(jdbc, TENANT, ManagedWorkspaceRegistry.actorKey(TENANT, "owner"), "create-" + session,
+                    "digest", session, null, 0);
+            jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,status,gmt_create,gmt_modified)"
+                    + " VALUES (?,?,?,?, '[]','digest','RUNNING',0,0)", TENANT, session, session + "-turn", session.equals(child) ? "turn" : "parent-prompt");
+        }
+        ManagedReceipts.pinExternalPackageChildAdmission(jdbc, TENANT, SESSION);
+        ObjectNode envelope = JSON.createObjectNode();
+        envelope.putObject("publicLaunch").put("version", 2).put("sourcePromptId", "parent-prompt").putObject("extensionAgent");
+        ObjectNode run = JSON.createObjectNode().put("kind", "child_agent").put("childSessionId", child).put("stopRequested", false);
+        run.putObject("run").put("execution", "running_attached");
+        run.set("inputRef", storeBody("child-input", "managed-child-input", envelope));
+        storeBody("child-run", "managed-child-run", run);
+        jdbc.update("INSERT INTO ma_session_record (record_kind,tenant_id,workspace_id,session_id,domain,record_id,revision,record_resource_id,"
+                + "gmt_create,first_sequence) VALUES ('DOMAIN',?,'workspace',?,'child_run','run',1,'child-run',0,1)", TENANT, SESSION);
+        assertThat(actions.packageChildGrant(principal, SESSION, child)).isEmpty();
+        ManagedReceipts.pinExternalPackageChildAdmission(jdbc, TENANT, child);
+        assertThat(actions.packageChildGrant(principal, SESSION, child)).hasValueSatisfying(grant -> {
+            assertThat(grant.parentTurnId()).isEqualTo("session-turn");
+            assertThat(grant.parentChildRunId()).isEqualTo("run");
+        });
+        assertThat(actions.packageChildGrant(principal, "another-root", child)).isEmpty();
+        assertThat(actions.packageChildGrant(com.alibaba.qwen.code.managedagent.model.SessionPrincipal.of(TENANT, "other", null), SESSION, child)).isEmpty();
+        project("requested", null, 1, 1000);
+        jdbc.update("UPDATE ma_session_record SET session_id=? WHERE record_kind='ACTION' AND tenant_id=? AND session_id=?", child, TENANT, SESSION);
+        java.util.function.Supplier<OperationAdmission> decide = () -> transactions.execute(status -> actions.admit(TENANT, child, principal,
+                "owner", "actor", "key", "digest", ACTION, response("allow"), 10));
+        assertThat(decide.get().replayed()).isFalse();
+        assertThat(decide.get().replayed()).isTrue();
+        jdbc.update("UPDATE ma_turn SET status='CANCELLED' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
+        assertThatThrownBy(decide::get).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("child_action_unavailable"));
+        jdbc.update("UPDATE ma_turn SET status='RUNNING' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
+        storeBody("stopped-run", "managed-child-run", run.put("stopRequested", true));
+        jdbc.update("UPDATE ma_session_record SET record_resource_id='stopped-run' WHERE tenant_id=? AND session_id=? AND domain='child_run'", TENANT, SESSION);
+        assertThat(actions.packageChildGrant(principal, SESSION, child)).isEmpty();
+        assertThatThrownBy(decide::get).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("child_action_unavailable"));
+    }
+
     private OperationAdmission admitAs(String actor, String key, String digest, JsonNode body, long now) {
         return transactions.execute(status -> actions.admit(TENANT, SESSION, null, actor,
                 actor == null ? "anonymous" : actor + "-digest", key, digest, ACTION, body, now));
