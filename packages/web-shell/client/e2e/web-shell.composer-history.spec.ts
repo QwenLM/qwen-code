@@ -152,7 +152,6 @@ test('settings can turn off arrow-key prompt history across reloads @smoke', asy
     exact: true,
   });
   const openUiSettings = async () => {
-    await page.getByRole('button', { name: 'More', exact: true }).click();
     await page
       .getByRole('button', { name: 'Settings', exact: true })
       .first()

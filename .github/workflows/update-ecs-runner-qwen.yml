@@ -54,15 +54,28 @@ jobs:
           deadline=$(( SECONDS + RESOLVE_TIMEOUT_SECONDS ))
           while :; do
             version="$(npm view "${specifier}" version 2>"${err_log}" | tail -n 1)" || true
+            # A resolvable version does not mean the tarball is downloadable:
+            # the packument can list the new version while the .tgz is still
+            # in flight, so an install leg starting now 404s on the tarball.
+            # Gate on a fetchable tarball, not the version string alone.
             if [[ -n "${version}" ]]; then
-              break
+              # Query the tarball for the resolved version (not the specifier)
+              # so the `@latest` path cannot certify one version's tarball
+              # while it emits another when the dist-tag moves between the two
+              # reads. Only query it after a version resolved: npm treats an
+              # empty version as `latest`, so an unguarded lookup would
+              # succeed and truncate the version 404 the timeout replays.
+              tarball="$(npm view "@qwen-code/qwen-code@${version}" dist.tarball 2>>"${err_log}" | tail -n 1)" || true
+              if [[ -n "${tarball}" ]] && curl -fsSL -o /dev/null -r 0-0 "${tarball}" 2>>"${err_log}"; then
+                break
+              fi
             fi
             if (( SECONDS >= deadline )); then
               cat "${err_log}" >&2
-              echo "::error::No published qwen version matches '${INPUT_VERSION:-latest}' after ${RESOLVE_TIMEOUT_SECONDS}s."
+              echo "::error::No downloadable qwen package matches '${INPUT_VERSION:-latest}' after ${RESOLVE_TIMEOUT_SECONDS}s."
               exit 1
             fi
-            echo "'${specifier}' is not on the registry yet; retrying in ${RESOLVE_INTERVAL_SECONDS}s."
+            echo "'${specifier}' is not downloadable yet; retrying in ${RESOLVE_INTERVAL_SECONDS}s."
             sleep "${RESOLVE_INTERVAL_SECONDS}"
           done
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
@@ -80,7 +93,8 @@ jobs:
         # dedicated ecs-update-hz-N label on one of its runners (added via
         # the labels API — no re-registration, pool labels intact). The
         # static array keeps every label visible to actionlint. The fleet
-        # is hz7-hz13; the former hk and hz1-hz6 hosts have no registered
+        # is hz7-hz16 (hz7-hz13 general/review/release + hz14-hz16 dedicated
+        # ecs-verify-pr); the former hk and hz1-hz6 hosts have no registered
         # runners left. A leg whose label matches no registered runner
         # never runs and is never reported — every leg of the 0.29.0
         # dispatch (run 46133058496) stuck queued exactly that way.
@@ -92,10 +106,15 @@ jobs:
           - 'ecs-update-hz-11'
           - 'ecs-update-hz-12'
           - 'ecs-update-hz-13'
+          - 'ecs-update-hz-14'
+          - 'ecs-update-hz-15'
+          - 'ecs-update-hz-16'
       fail-fast: false
-    # No arch label: the dedicated per-host label already pins the machine
-    # (the hz7-hz13 fleet is arm64).
-    runs-on: ['self-hosted', 'linux', '${{ matrix.runner }}']
+    # Single-label routing: the dedicated per-host label already pins the
+    # exact machine, and the hz14-hz16 verify pool runners were registered
+    # without the default self-hosted/Linux/X64 labels (so requiring
+    # `self-hosted` or `linux` here would leave hz14-hz16 legs queued forever).
+    runs-on: ['${{ matrix.runner }}']
     concurrency:
       group: 'update-ecs-runner-qwen-${{ matrix.runner }}'
       cancel-in-progress: false

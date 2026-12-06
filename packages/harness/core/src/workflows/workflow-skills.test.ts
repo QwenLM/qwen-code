@@ -12,6 +12,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Config } from '../config/config.js';
+import {
+  PLUGIN_SKILL_OVERRIDES_ENV,
+  WORKFLOWS_DISABLE_ENV,
+} from '../config/feature-flags.js';
+import { assertSkillCanActivate } from '../skills/skillActivationState.js';
+import { isWorkflowAuthoringAvailable } from './workflow-authoring.js';
 import { setConfigHomeDirOverride } from '../utils/paths.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { WorkflowTool } from './workflow-tool.js';
@@ -50,6 +56,8 @@ describe('saved Workflow discovery through Skill', () => {
     await fs.writeFile(path.join(dir, name + '.js'), script(name, description));
   };
   beforeEach(async () => {
+    vi.stubEnv(WORKFLOWS_DISABLE_ENV, undefined);
+    vi.stubEnv(PLUGIN_SKILL_OVERRIDES_ENV, undefined);
     directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workflow-skills-'));
     setConfigHomeDirOverride(path.join(directory, 'config'));
     config = new Config({
@@ -70,9 +78,124 @@ describe('saved Workflow discovery through Skill', () => {
       .setEnabledBuiltinSkills(['workflow-authoring', 'deep-research']);
   });
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     setConfigHomeDirOverride(undefined);
     await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  it.each([undefined, 'true'])(
+    'controls plugin overrides independently when workflow disable is %s',
+    async (disabled) => {
+      vi.stubEnv(WORKFLOWS_DISABLE_ENV, disabled);
+      await write(getProjectWorkflowsDir(directory), 'audit');
+      const manager = config.getSkillManager();
+      const pluginSkill = {
+        name: 'example:inspect',
+        source: 'plugin' as const,
+        description: 'Inspect files',
+        body: 'Inspect carefully.',
+        location: path.join(directory, 'SKILL.md'),
+        skillRoot: directory,
+      };
+      await manager.discoverSkills({ config, resourceSkills: [pluginSkill] });
+      expect(manager.getSkill('audit') !== null).toBe(!disabled);
+      expect(manager.getSkill('workflow-authoring') !== null).toBe(!disabled);
+      expect(isWorkflowAuthoringAvailable(config, names)).toBe(!disabled);
+      expect(config.isWorkflowToolAvailable()).toBe(!disabled);
+
+      // Disabling Workflow alone must not change ordinary plugin visibility.
+      manager.setSkillVisibilityOverrides({
+        'example:inspect': 'user-invocable-only',
+      });
+      expect(manager.getSkillVisibilityOverride(pluginSkill.name)).toBe('on');
+      expect(
+        manager.getModelVisibleSkills().map((skill) => skill.name),
+      ).toContain(pluginSkill.name);
+
+      vi.stubEnv(PLUGIN_SKILL_OVERRIDES_ENV, 'true');
+      for (const key of ['example:inspect', 'inspect']) {
+        for (const state of [
+          'on',
+          'name-only',
+          'user-invocable-only',
+          'off',
+        ] as const) {
+          manager.setSkillVisibilityOverrides({ [key]: state });
+          expect(manager.getSkillVisibilityOverride(pluginSkill.name)).toBe(
+            state,
+          );
+          expect(manager.getSkillState(pluginSkill.name).state).toBe(state);
+          const visible = manager.getModelVisibleSkills();
+          const modelAllowed = state === 'on' || state === 'name-only';
+          expect(visible.some((skill) => skill.name === pluginSkill.name)).toBe(
+            modelAllowed,
+          );
+          expect(
+            manager
+              .getDisplayableSkills()
+              .some((skill) => skill.name === pluginSkill.name),
+          ).toBe(state !== 'off');
+          if (modelAllowed) {
+            const [listing] = await getSkillListingAttachments(
+              createAttachmentContext(directory),
+              visible,
+              true,
+              await getSkillListingConfig(config),
+            );
+            expect(listing.content.split('\n')).toContain(
+              state === 'name-only'
+                ? '- example:inspect'
+                : '- example:inspect: Inspect files',
+            );
+          }
+          const result = await registry
+            .getTool('Skill')!
+            .build({ skill: pluginSkill.name })
+            .execute(new AbortController().signal);
+          expect(result.error === undefined).toBe(modelAllowed);
+          const invokeAsUser = () =>
+            assertSkillCanActivate(config, pluginSkill.name, {
+              source: 'user',
+            });
+          if (state === 'off') expect(invokeAsUser).toThrow('unavailable');
+          else expect(invokeAsUser).not.toThrow();
+        }
+      }
+      manager.setSkillVisibilityOverrides({});
+      expect(manager.getSkillState(pluginSkill.name).state).toBe('on');
+      expect(
+        manager.getModelVisibleSkills().map((skill) => skill.name),
+      ).toContain(pluginSkill.name);
+    },
+  );
+
+  it('applies plugin overrides to saved plugin workflows', async () => {
+    vi.stubEnv(PLUGIN_SKILL_OVERRIDES_ENV, 'true');
+    const manager = config.getSkillManager();
+    const workflow = workflowToSkill(
+      {
+        name: 'example:audit',
+        description: 'Audit workflow',
+        source: 'plugin',
+      },
+      config,
+    );
+    await manager.discoverSkills({ config, resourceSkills: [workflow] });
+    manager.setSkillVisibilityOverrides({
+      'example:audit': 'user-invocable-only',
+    });
+    expect(
+      manager.getModelVisibleSkills().map((skill) => skill.name),
+    ).not.toContain(workflow.name);
+    expect(() =>
+      assertSkillCanActivate(config, workflow.name, { source: 'user' }),
+    ).not.toThrow();
+    const result = await registry
+      .getTool('Skill')!
+      .build({ skill: workflow.name })
+      .execute(new AbortController().signal);
+    expect(result.error).toBeDefined();
   });
 
   it('anchors Workflow Skill resources to the original project while running in a Worktree', () => {
@@ -263,7 +386,9 @@ describe('saved Workflow discovery through Skill', () => {
     expect(manager.getDisplayableSkills().map((s) => s.name)).toContain(
       'audit',
     );
-    manager.setDisabledSkills(['audit']);
+    manager.setSkillOverrideLayers({
+      legacyDisabled: { user: { audit: true } },
+    });
     expect(manager.getModelVisibleSkills().map((s) => s.name)).not.toContain(
       'audit',
     );
@@ -324,6 +449,7 @@ describe('saved Workflow discovery through Skill', () => {
       expect(manager.getSkillVisibilityOverride('example:audit')).toBe('on');
       expect(manager.getSkillVisibilityOverride('example:inspect')).toBe('on');
       expect(manager.getSkillVisibilityOverride('inspect')).toBe(override);
+      const lookup = vi.spyOn(manager, 'getSkill');
       const visible = getModelVisibleSkillsForTools(config, names)!.filter(
         (skill) => resourceSkills.some((entry) => entry.name === skill.name),
       );
@@ -340,6 +466,7 @@ describe('saved Workflow discovery through Skill', () => {
       );
       expect(listing.content).toContain('- example:audit: Audit workflow');
       expect(listing.content).toContain('- example:inspect: Inspect files');
+      expect(lookup).not.toHaveBeenCalled();
       if (override === 'name-only') {
         expect(listing.content.split('\n')).toContain('- inspect');
       }
@@ -381,14 +508,16 @@ describe('saved Workflow discovery through Skill', () => {
       getModelVisibleSkillsForTools(config, names, { isMainSession: false }),
     ).toContainEqual(expect.objectContaining({ name: skill.name }));
     manager.setSessionSkillAllowlist(undefined);
-    manager.setDisabledSkills([skill.name]);
+    await manager.discoverSkills({
+      config,
+      resourceSkills: [{ ...skill, disabled: true }],
+    });
     expect(visible()).not.toContain(skill.name);
     const disabledResult = await registry
       .getTool('Skill')!
       .build({ skill: skill.name })
       .execute(new AbortController().signal);
     expect(disabledResult.error).toBeDefined();
-    manager.setDisabledSkills([]);
     await manager.discoverSkills({
       config,
       resourceSkills: [{ ...skill, disableModelInvocation: true }],

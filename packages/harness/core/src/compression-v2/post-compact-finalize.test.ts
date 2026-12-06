@@ -20,9 +20,18 @@ import type {
 } from '../protocol/transcript/message.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import { createAttachmentContext } from '../attachments/get-attachments.js';
+import { getSkillListingAttachments } from '../attachments/generators/skill-generators.js';
 import { SkillManager } from '../skills/skillManager.js';
 import type { Config } from '../config/config.js';
 import { emptySnapshotSource } from '../test-utils/listed-model.js';
+import { TaskRegistry } from '../tasks/task-registry.js';
+import type {
+  AgentUnifiedTask,
+  BashUnifiedTask,
+} from '../tasks/unified-task.js';
+import { normalizeMessagesForAPI } from '../protocol/provider/request-converter.js';
+import { applyPostCompact } from './apply-post-compact.js';
+import { drainPendingPostCompactDeltaAttachments } from '../attachments/generators/restore-generators.js';
 
 // ---------------------------------------------------------------------------
 // CTX64: Post-compact file restoration candidate collection
@@ -121,6 +130,125 @@ function assistantText(text: string): AssistantMessage {
 }
 
 describe('finalizePostCompact attachment state', () => {
+  it('restores background task status across compactions and refreshes deferred snapshots on drain', async () => {
+    const registry = new TaskRegistry();
+    const config = {
+      taskRegistry: registry,
+      getSessionId: () => 'session',
+      getApprovedPlanPath: () => null,
+      isPlanMode: () => false,
+      getToolRegistry: () => ({ hasToolEnabled: () => false }),
+      getModelProviderManager: emptySnapshotSource.getModelProviderManager,
+    } as unknown as Config;
+    const toolRegistry = { hasToolEnabled: () => true };
+    const ctx = createAttachmentContext('/tmp/proj', 'session', {
+      config,
+      isMainAgent: true,
+    });
+    const compact = (next: Message[], prior: readonly Message[] = []) =>
+      applyPostCompact(prior, next, {
+        config,
+        attachmentCtx: ctx,
+        externalContext: { toolRegistry },
+        replaceMessages: () => {},
+        pushAttachments: () => {},
+        transcriptParentUuid: () => null,
+        setTranscriptParentUuid: () => {},
+      });
+
+    const agent: AgentUnifiedTask = {
+      type: 'local_agent',
+      id: 'a-worker',
+      agentId: 'worker',
+      taskId: 'run-1',
+      agentName: 'reviewer',
+      agentType: 'reviewer',
+      sessionId: 'session',
+      description: 'Review login',
+      status: 'running',
+      isBackgrounded: true,
+      startTime: Date.now(),
+      executionId: 1,
+      notified: false,
+      completionBehavior: 'notify',
+      prompt: 'private prompt',
+      outputPath: '/tmp/worker.jsonl',
+    };
+    const shell: BashUnifiedTask = {
+      type: 'local_bash',
+      id: 'b-shell',
+      publicId: 'shell-public',
+      sessionId: 'session',
+      command: 'npm run targeted',
+      description: 'unit tests',
+      status: 'running',
+      startTime: Date.now(),
+      executionId: 2,
+      notified: false,
+      completionBehavior: 'notify',
+      isBackgrounded: true,
+      toolUseId: 'tu-shell',
+      output: 'private output',
+    };
+    registry.register(agent);
+    registry.register(shell);
+
+    const summary = userText('Summary omits all background tasks');
+    const first = await compact([summary]);
+    const second = await compact([summary], first);
+    for (const messages of [first, second]) {
+      const statuses = messages.filter(
+        (m) =>
+          m.type === 'attachment' &&
+          m.attachment.type === 'background_task_status',
+      );
+      expect(statuses).toHaveLength(2);
+      const payload = JSON.stringify(normalizeMessagesForAPI([...messages]));
+      expect(payload).toContain('worker');
+      expect(payload).toContain('shell-public');
+      expect(payload).not.toContain('private prompt');
+      expect(payload).not.toContain('private output');
+    }
+
+    // Mid-tool compaction defers the attachment; draining re-snapshots live state.
+    const pendingTool = assistantToolUse('tu-pending', { file_path: 'a.ts' });
+    const deferred = await compact([summary, pendingTool], second);
+    expect(
+      deferred.some(
+        (m) =>
+          m.type === 'attachment' &&
+          m.attachment.type === 'background_task_status',
+      ),
+    ).toBe(false);
+
+    registry.update(agent.id, {
+      status: 'completed',
+      endTime: Date.now(),
+      notified: false,
+      result: 'completed body not inlined',
+    });
+    registry.update(shell.id, {
+      status: 'completed',
+      endTime: Date.now(),
+      notified: true,
+    });
+
+    const drained = drainPendingPostCompactDeltaAttachments(ctx, toolRegistry);
+    const drainedStatuses = drained.filter(
+      (a) => a.type === 'background_task_status',
+    );
+    expect(drainedStatuses).toHaveLength(1);
+    expect(drainedStatuses[0]).toMatchObject({
+      kind: 'agent',
+      taskId: 'worker',
+      status: 'completed',
+      outputPath: '/tmp/worker.jsonl',
+    });
+    expect(JSON.stringify(drainedStatuses[0].toUserMessages())).not.toContain(
+      'completed body not inlined',
+    );
+  });
+
   it.each([true, false])(
     'deduplicates a truncated skill across compactions in the executing agent cache (main=%s)',
     async (isMainAgent) => {
@@ -189,8 +317,14 @@ describe('finalizePostCompact attachment state', () => {
     'uses interactive discovery after resetting only the compacted scope: %s',
     async (state) => {
       const ctx = createAttachmentContext('/tmp/proj');
-      ctx.sentSkillNames.set('main', new Set(['example:inspect']));
-      ctx.sentSkillNames.set('child', new Set(['child-skill']));
+      ctx.sentSkillFingerprints.set(
+        'main',
+        new Map([['example:inspect', 'old-digest']]),
+      );
+      ctx.sentSkillFingerprints.set(
+        'child',
+        new Map([['child-skill', 'child-digest']]),
+      );
       const skill = {
         name: 'example:inspect',
         description: 'x'.repeat(400),
@@ -240,22 +374,29 @@ describe('finalizePostCompact attachment state', () => {
             ]
           : [],
       );
-      expect([...(ctx.sentSkillNames.get('main') ?? [])]).toEqual(
-        state === 'available' ? [skill.name] : [],
-      );
-      expect([...ctx.sentSkillNames.get('child')!]).toEqual(['child-skill']);
+      expect([
+        ...(ctx.sentSkillFingerprints.get('main')?.keys() ?? []),
+      ]).toEqual(state === 'available' ? [skill.name] : []);
+      expect([...ctx.sentSkillFingerprints.get('child')!]).toEqual([
+        ['child-skill', 'child-digest'],
+      ]);
     },
   );
 
   it('re-emits the complete model-visible skill listing after compaction', async () => {
     const ctx = createAttachmentContext('/tmp/proj', 'session');
-    ctx.sentSkillNames.set('session', new Set(['inspect']));
     const skill = {
       name: 'inspect',
       description: 'Inspect a repository',
       location: '/tmp/skills/inspect',
+      skillRoot: '/tmp/skills/inspect',
       body: 'Inspect carefully.',
     };
+    const skills = [
+      skill,
+      { ...skill, name: 'review', description: 'Review a repository' },
+    ];
+    const [beforeCompact] = await getSkillListingAttachments(ctx, skills, true);
     const config = {
       isWorkflowsEnabled: () => false,
       getModel: () => 'test-model',
@@ -264,7 +405,7 @@ describe('finalizePostCompact attachment state', () => {
       getToolRegistry: () => ({ hasToolEnabled: () => true }),
       getSkillManager: () => ({
         getActiveSkillsWithTimestamp: () => [],
-        getModelVisibleSkills: () => [skill],
+        getModelVisibleSkills: () => skills,
         getRenderedBody: () => skill.body,
         isAdminEnabled: () => true,
         getUsageScore: () => 0,
@@ -290,9 +431,11 @@ describe('finalizePostCompact attachment state', () => {
       )?.attachment,
     ).toMatchObject({
       type: 'skill_listing',
-      names: ['inspect'],
+      names: ['inspect', 'review'],
+      fingerprints: beforeCompact.fingerprints,
       isInitial: true,
     });
+    expect(await getSkillListingAttachments(ctx, skills)).toEqual([]);
   });
 });
 

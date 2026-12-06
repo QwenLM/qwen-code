@@ -86,6 +86,18 @@ export async function activityFormReplay(
   return { content: 'Noted.' };
 }
 
+/** The newest card id a tool result in the conversation named. */
+function latestCardId(request: RecordedRequest): string | undefined {
+  for (const message of [...request.messages].reverse()) {
+    if (message.role !== 'tool') continue;
+    const match = /cardId\\?"\s*:\s*\\?"(gc_[A-Za-z0-9_-]{16,64})/.exec(
+      JSON.stringify(message.content ?? ''),
+    );
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
 const COMPARATOR_INITIAL = {
   seats: 10,
   billing: 'monthly',
@@ -105,9 +117,8 @@ export function comparatorReplay(request: RecordedRequest): FakeOpenAIResponse {
     const inputs = parseSubmittedInputs(request.lastUserText);
     const checked = (prefix: string, values: string[], fallback: string) =>
       values.find((value) => inputs[`${prefix}-${value}`]?.checked) ?? fallback;
-    return show(
-      request,
-      comparatorDocument({
+    return show(request, {
+      ...comparatorDocument({
         seats: Number(inputs['seats']?.value ?? COMPARATOR_INITIAL.seats),
         billing: checked(
           'billing',
@@ -121,13 +132,14 @@ export function comparatorReplay(request: RecordedRequest): FakeOpenAIResponse {
         ) as 'basic' | 'pro' | 'team',
         withSupport: true,
       }),
-    );
+      revises: latestCardId(request),
+    });
   }
   if (request.lastUserText.includes(COMPARATOR_RESET_PROMPT.slice(0, 12))) {
-    return show(
-      request,
-      comparatorDocument({ ...COMPARATOR_INITIAL, withSupport: false }),
-    );
+    return show(request, {
+      ...comparatorDocument({ ...COMPARATOR_INITIAL, withSupport: false }),
+      revises: latestCardId(request),
+    });
   }
   return { content: 'Noted.' };
 }

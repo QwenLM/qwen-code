@@ -16,8 +16,474 @@ import {
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { ModelConfig, ModelProvidersConfig } from './types.js';
 import type { ConfigSource, ConfigSources } from '../utils/configResolver.js';
+import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
 
 describe('ModelsConfig', () => {
+  it.each(['models', 'scenes'] as const)(
+    'keeps the existing %s directory when a background picker refresh is cancelled',
+    async (catalog) => {
+      const config = new ModelsConfig();
+      const controller = new AbortController();
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getIdentity',
+      ).mockReturnValue('account');
+      const fetch = vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        catalog === 'models' ? 'getModels' : 'getScenes',
+      );
+      const refresh = (signal?: AbortSignal) =>
+        catalog === 'models'
+          ? config.refreshSubscriptionModels(signal)
+          : config.refreshSubscriptionScenes(signal);
+      try {
+        fetch.mockResolvedValueOnce({
+          models: ['cached'],
+          scenes: { voice: [{ id: 'cached' }] },
+          cached: false,
+        });
+        await refresh();
+        fetch.mockImplementationOnce(
+          (...args) =>
+            new Promise<never>((_resolve, reject) => {
+              const signal = args[0]!;
+              signal.addEventListener('abort', () => reject(signal.reason), {
+                once: true,
+              });
+            }),
+        );
+        const pending = refresh(controller.signal);
+        controller.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        const scene = catalog === 'models' ? undefined : 'voice';
+        expect(config.hasSubscriptionCatalog(scene)).toBe(true);
+        expect(config.getSubscriptionModelIds(scene)).toEqual(['cached']);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  describe('subscription directory runtime reconciliation', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const runtime = (
+      authType = AuthType.QWEN_SUBSCRIPTION,
+      baseUrl = QWEN_SUBSCRIPTION_BASE_URL,
+    ) => {
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getIdentity',
+      ).mockReturnValue('account');
+      const config = new ModelsConfig({
+        initialAuthType: authType,
+        generationConfig: {
+          model: 'current-model',
+          apiKey: 'fixture-key',
+          baseUrl,
+          samplingParams: { temperature: 0.3 },
+        },
+      });
+      expect(config.detectAndCaptureRuntimeModel()).toBeDefined();
+      return config;
+    };
+
+    it.each(['primary', 'copied', 'scenes'] as const)(
+      'replaces the matching runtime entry after a successful %s directory update without switching the model',
+      async (catalog) => {
+        const config = runtime();
+        const generation = structuredClone(config.getGenerationConfig());
+        const sources = structuredClone(config.getGenerationConfigSources());
+        const onChange = vi.fn(async () => {});
+        config.setOnModelChange(onChange);
+        const metadata = [{ id: 'current-model', name: 'Catalog model' }];
+        if (catalog === 'primary') {
+          vi.spyOn(
+            QwenSubscriptionSession.prototype,
+            'getModels',
+          ).mockResolvedValue({
+            models: ['current-model'],
+            modelMetadata: metadata,
+            cached: false,
+          });
+          await config.refreshSubscriptionModels();
+        } else if (catalog === 'copied') {
+          config.setSubscriptionModels(['current-model'], metadata);
+        } else {
+          config.reloadModelProvidersConfig({
+            [AuthType.QWEN_SUBSCRIPTION]: [
+              {
+                id: 'current-model',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+            ],
+          });
+          vi.spyOn(
+            QwenSubscriptionSession.prototype,
+            'getScenes',
+          ).mockResolvedValue({
+            scenes: {
+              vision: [{ id: 'current-model', display_name: 'Catalog model' }],
+            },
+            cached: false,
+          });
+          await config.refreshSubscriptionScenes();
+        }
+        expect(config.getActiveRuntimeModelSnapshot()).toBeUndefined();
+        expect(
+          config.getAllConfiguredModels([AuthType.QWEN_SUBSCRIPTION]),
+        ).toEqual([
+          expect.objectContaining({
+            id: 'current-model',
+            label: 'Catalog model',
+          }),
+        ]);
+        expect(config.getGenerationConfig()).toEqual(generation);
+        expect(config.getGenerationConfigSources()).toEqual(sources);
+        expect(config.getCurrentAuthType()).toBe(AuthType.QWEN_SUBSCRIPTION);
+        expect(onChange).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      'different-id',
+      'endpoint',
+      'auth',
+      'scene-only',
+      'failure',
+      'empty',
+      'saved-only',
+    ])('preserves the runtime snapshot for %s', async (scenario) => {
+      const config = runtime(
+        scenario === 'auth' ? AuthType.USE_OPENAI : AuthType.QWEN_SUBSCRIPTION,
+        scenario === 'endpoint'
+          ? 'https://custom.example/v1'
+          : QWEN_SUBSCRIPTION_BASE_URL,
+      );
+      const snapshot = structuredClone(config.getActiveRuntimeModelSnapshot());
+      if (scenario === 'saved-only')
+        config.reloadModelProvidersConfig({
+          [AuthType.QWEN_SUBSCRIPTION]: [
+            {
+              id: 'current-model',
+              baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+              subscriptionChatModel: true,
+            },
+          ],
+        });
+      if (scenario === 'scene-only') {
+        vi.spyOn(
+          QwenSubscriptionSession.prototype,
+          'getScenes',
+        ).mockResolvedValue({
+          scenes: { voice: [{ id: 'current-model' }] },
+          cached: false,
+        });
+        await config.refreshSubscriptionScenes();
+      } else if (scenario === 'failure') {
+        vi.spyOn(
+          QwenSubscriptionSession.prototype,
+          'getModels',
+        ).mockRejectedValue(new Error('unavailable'));
+        await expect(config.refreshSubscriptionModels()).rejects.toThrow(
+          'unavailable',
+        );
+      } else {
+        config.setSubscriptionModels(
+          scenario === 'empty'
+            ? []
+            : [
+                scenario === 'different-id' || scenario === 'saved-only'
+                  ? 'other-model'
+                  : 'current-model',
+              ],
+        );
+      }
+      expect(config.getActiveRuntimeModelSnapshot()).toEqual(snapshot);
+    });
+  });
+
+  it('preserves a saved primary route when the first account discovery is a shared scene model', async () => {
+    const config = new ModelsConfig({
+      initialAuthType: AuthType.QWEN_SUBSCRIPTION,
+      modelProvidersConfig: {
+        [AuthType.QWEN_SUBSCRIPTION]: [
+          {
+            id: 'shared',
+            baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+            subscriptionChatModel: true,
+          },
+        ],
+      },
+    });
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'account',
+    );
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getScenes',
+    ).mockResolvedValueOnce({
+      scenes: { fast: [{ id: 'shared' }] },
+      cached: false,
+    });
+    try {
+      await config.refreshSubscriptionScenes();
+      expect(config.getAvailableModels().map((model) => model.id)).toEqual([
+        'shared',
+      ]);
+      expect(config.getSubscriptionModelIds()).toEqual([]);
+      await expect(
+        config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'shared'),
+      ).resolves.toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('hides failed discovery without changing a saved primary shared with a fast scene', async () => {
+    const config = new ModelsConfig({
+      initialAuthType: AuthType.QWEN_SUBSCRIPTION,
+      modelProvidersConfig: {
+        [AuthType.QWEN_SUBSCRIPTION]: [
+          {
+            id: 'shared',
+            baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+            subscriptionChatModel: true,
+          },
+        ],
+      },
+    });
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'account',
+    );
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getScenes',
+    ).mockResolvedValueOnce({
+      scenes: { fast: [{ id: 'shared' }] },
+      cached: false,
+    });
+    try {
+      await config.refreshSubscriptionScenes();
+      config.invalidateSubscriptionModels();
+      expect(config.getSubscriptionModelIds()).toEqual([]);
+      expect(config.getSubscriptionModelIds('fast')).toEqual(['shared']);
+      expect(config.getAvailableModels().map((model) => model.id)).toEqual([
+        'shared',
+      ]);
+      await expect(
+        config.switchModel(AuthType.QWEN_SUBSCRIPTION, 'shared'),
+      ).resolves.toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(['models', 'scenes'] as const)(
+    'keeps the newest %s directory when an older request fails or succeeds late',
+    async (catalog) => {
+      const config = new ModelsConfig();
+      const data = (id: string) => ({
+        models: [id],
+        scenes: { image: [{ id }] },
+        cached: false,
+      });
+      let rejectOld!: (error: Error) => void;
+      let resolveOld!: (value: ReturnType<typeof data>) => void;
+      const pending = new Promise<ReturnType<typeof data>>(
+        (resolve, reject) => {
+          resolveOld = resolve;
+          rejectOld = reject;
+        },
+      );
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getIdentity',
+      ).mockReturnValue('account');
+      const fetch = vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        catalog === 'models' ? 'getModels' : 'getScenes',
+      );
+      fetch.mockReturnValueOnce(pending).mockResolvedValueOnce(data('fresh'));
+      const refresh = () =>
+        catalog === 'models'
+          ? config.refreshSubscriptionModels()
+          : config.refreshSubscriptionScenes();
+      const ids = () =>
+        config.getSubscriptionModelIds(
+          catalog === 'models' ? undefined : 'image',
+        );
+      try {
+        const old = refresh().catch((error) => error);
+        await refresh();
+        rejectOld(new Error('old failure'));
+        expect(await old).toMatchObject({ name: 'AbortError' });
+        expect(ids()).toEqual(['fresh']);
+        const pendingSuccess = new Promise<ReturnType<typeof data>>(
+          (resolve) => {
+            resolveOld = resolve;
+          },
+        );
+        fetch
+          .mockReturnValueOnce(pendingSuccess)
+          .mockResolvedValueOnce(data('newest'));
+        const late = refresh().catch((error) => error);
+        await refresh();
+        resolveOld(data('stale'));
+        expect(await late).toMatchObject({ name: 'AbortError' });
+        expect(ids()).toEqual(['newest']);
+        fetch.mockRejectedValueOnce(new Error('newest failure'));
+        await expect(refresh()).rejects.toThrow('newest failure');
+        expect(ids()).toEqual([]);
+        expect(
+          config.hasSubscriptionCatalog(
+            catalog === 'models' ? undefined : 'image',
+          ),
+        ).toBe(false);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('does not let an old account request clear a new account scene directory', async () => {
+    const config = new ModelsConfig();
+    let identity = 'old-account';
+    let rejectOld!: (error: Error) => void;
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getIdentity',
+    ).mockImplementation(() => identity);
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getModels',
+    ).mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectOld = reject;
+      }),
+    );
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getScenes',
+    ).mockResolvedValueOnce({
+      scenes: { image: [{ id: 'new-image' }] },
+      cached: false,
+    });
+    try {
+      const old = config.refreshSubscriptionModels().catch((error) => error);
+      identity = 'new-account';
+      await config.refreshSubscriptionScenes();
+      rejectOld(new Error('old request failed'));
+      expect(await old).toMatchObject({ name: 'AbortError' });
+      expect(config.getSubscriptionModelIds('image')).toEqual(['new-image']);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(['clearAuth', 'invalidateSubscriptionModels'] as const)(
+    'discards a pending catalog request after %s',
+    async (action) => {
+      const config = new ModelsConfig();
+      let resolveOld!: (value: { models: string[]; cached: boolean }) => void;
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getIdentity',
+      ).mockReturnValue('account');
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getModels',
+      ).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+      );
+      try {
+        const old = config.refreshSubscriptionModels().catch((error) => error);
+        config[action]();
+        resolveOld({ models: ['old'], cached: false });
+        expect(await old).toMatchObject({ name: 'AbortError' });
+        expect(config.getSubscriptionModelIds()).toEqual([]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it.each(['models', 'scenes'] as const)(
+    'rejects a late %s refresh after account identity changes',
+    async (catalog) => {
+      const config = new ModelsConfig();
+      vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+        .mockReturnValueOnce('old-account')
+        .mockReturnValue('new-account');
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getModels',
+      ).mockResolvedValue({ models: ['old-chat'], cached: false });
+      vi.spyOn(
+        QwenSubscriptionSession.prototype,
+        'getScenes',
+      ).mockResolvedValue({
+        scenes: { image: [{ id: 'old-image' }] },
+        cached: false,
+      });
+      try {
+        const pending =
+          catalog === 'models'
+            ? config.refreshSubscriptionModels()
+            : config.refreshSubscriptionScenes();
+        await expect(pending).rejects.toMatchObject({
+          code: 'session_changed',
+        });
+        expect(
+          config.getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION),
+        ).toEqual([]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+  it('keeps scene-only subscription models out of primary selection and auth activation', async () => {
+    const models = new ModelsConfig({
+      initialAuthType: AuthType.QWEN_SUBSCRIPTION,
+    });
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getModels',
+    ).mockResolvedValueOnce({ models: ['chat-model'], cached: false });
+    vi.spyOn(
+      QwenSubscriptionSession.prototype,
+      'getScenes',
+    ).mockResolvedValueOnce({
+      scenes: {
+        fast: [{ id: 'aux-model' }],
+        compaction: [{ id: 'aux-model' }],
+        voice: [{ id: 'asr' }],
+      },
+      cached: false,
+    });
+    await models.refreshSubscriptionModels();
+    await models.refreshSubscriptionScenes();
+    vi.restoreAllMocks();
+    expect(
+      models.getAllConfiguredModels().some((model) => model.id === 'aux-model'),
+    ).toBe(true);
+    expect(models.getAvailableModels().map((model) => model.id)).toEqual([
+      'chat-model',
+    ]);
+    await expect(
+      models.switchModel(AuthType.QWEN_SUBSCRIPTION, 'aux-model'),
+    ).rejects.toThrow('not found');
+    expect(() =>
+      models.syncAfterAuthRefresh(AuthType.QWEN_SUBSCRIPTION, 'aux-model'),
+    ).toThrow('not found');
+    models.clearAuth();
+    expect(
+      models.getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION),
+    ).toEqual([]);
+  });
   function deepClone<T>(value: T): T {
     if (value === null || typeof value !== 'object') return value;
     if (Array.isArray(value)) return value.map((v) => deepClone(v)) as T;
@@ -2192,6 +2658,11 @@ describe('Qwen Subscription model selection', () => {
         modalities: { image: true },
       },
       onModelChange: changed,
+      modelProvidersConfig: {
+        [AuthType.QWEN_SUBSCRIPTION]: [
+          { id: QWEN_SUBSCRIPTION_MODEL, baseUrl: QWEN_SUBSCRIPTION_BASE_URL },
+        ],
+      },
     });
     await config.switchModel(
       AuthType.QWEN_SUBSCRIPTION,
@@ -2218,6 +2689,11 @@ describe('Qwen Subscription model selection', () => {
     process.env['DEV'] = 'true';
     const config = new ModelsConfig({
       initialAuthType: AuthType.QWEN_SUBSCRIPTION,
+      modelProvidersConfig: {
+        [AuthType.QWEN_SUBSCRIPTION]: [
+          { id: QWEN_SUBSCRIPTION_MODEL, baseUrl: QWEN_SUBSCRIPTION_BASE_URL },
+        ],
+      },
     });
     config.syncAfterAuthRefresh(
       AuthType.QWEN_SUBSCRIPTION,
@@ -2230,8 +2706,3 @@ describe('Qwen Subscription model selection', () => {
     });
   });
 });
-
-vi.mock('../qwen/subscription-models.js', async (original) => ({
-  ...(await original<typeof import('../qwen/subscription-models.js')>()),
-  readCachedSubscriptionCatalog: vi.fn(() => ({ models: ['qwen3.8-max'] })),
-}));
