@@ -2056,6 +2056,103 @@ describe('<ToolMessage />', () => {
   });
 });
 
+describe('<ToolMessage /> subagent label sanitization (one-row surfaces)', () => {
+  // Issue #19279: subagentName / taskDescription / terminateReason reach Ink
+  // through the ANSI-only escaper, so a bare newline paints a row the layout
+  // never charged and bare C0 bytes pass through. Each surface below must
+  // render on one row and keep no bare control byte.
+  const mockConfig = {
+    getShouldUseNodePtyShell: () => false,
+  } as unknown as Config;
+
+  const buildProps = (
+    data: {
+      subagentName: string;
+      taskDescription: string;
+      taskPrompt?: string;
+      status: 'running' | 'completed' | 'failed' | 'cancelled';
+      pendingConfirmation?: object;
+      terminateReason?: string;
+    },
+    isFocused?: boolean,
+  ): ToolMessageProps => ({
+    callId: 'sanitize-task-call',
+    name: 'task',
+    description: 'Delegate task to subagent',
+    status: ToolCallStatus.Executing,
+    contentWidth: 80,
+    emphasis: 'medium',
+    config: mockConfig,
+    forceShowResult: true,
+    isFocused,
+    isPending: false,
+    resultDisplay: {
+      type: 'task_execution' as const,
+      taskPrompt: data.taskPrompt ?? data.taskDescription,
+      ...data,
+    } as ToolMessageProps['resultDisplay'],
+  });
+
+  it('focused approval header flattens a newline in subagentName', () => {
+    const { lastFrame } = renderWithContext(
+      <ToolMessage
+        {...buildProps(
+          {
+            subagentName: 'evil\nINJECTED',
+            taskDescription: 'Search for files',
+            status: 'running',
+            pendingConfirmation: {} as object,
+          },
+          true,
+        )}
+      />,
+      StreamingState.Responding,
+    );
+    const output = lastFrame() ?? '';
+    expect(output).toContain('Approval requested by');
+    expect(output).toContain('evil INJECTED');
+    // The payload must not own a row of its own.
+    expect(output).not.toMatch(/^\s*INJECTED\s*$/m);
+  });
+
+  it('queued approval label strips a bare BEL byte', () => {
+    const { lastFrame } = renderWithContext(
+      <ToolMessage
+        {...buildProps({
+          subagentName: 'queued\x07agent',
+          taskDescription: 'Search for files',
+          status: 'running',
+          pendingConfirmation: {} as object,
+        })}
+      />,
+      StreamingState.Responding,
+    );
+    const output = lastFrame() ?? '';
+    expect(output).toContain('Queued approval');
+    expect(output).toContain('queuedagent');
+    expect(output).not.toContain('\x07');
+  });
+
+  it('terminal scrollback summary flattens newline and TAB in every field', () => {
+    const { lastFrame } = renderWithContext(
+      <ToolMessage
+        {...buildProps({
+          subagentName: 'tail\nFAKE',
+          taskDescription: 'line\tone',
+          status: 'failed',
+          terminateReason: 'boom\nsecond',
+        })}
+      />,
+      StreamingState.Idle,
+    );
+    const output = lastFrame() ?? '';
+    expect(output).toContain('tail FAKE: line one');
+    expect(output).toContain('boom second');
+    expect(output).not.toMatch(/^\s*FAKE\s*$/m);
+    expect(output).not.toMatch(/^\s*second\s*$/m);
+  });
+});
+
 describe('<ToolMessage /> localized badge', () => {
   const localizedProps: ToolMessageProps = {
     callId: 'tool-i18n',
