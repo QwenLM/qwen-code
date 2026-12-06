@@ -27,6 +27,11 @@ let cachedNodeExecutable: string | undefined;
  * the host binary is used only when no suitable Node exists.
  */
 export function getCliNodeExecutable(): string {
+  // A Node uninstalled mid-session (an nvm switch) would otherwise be spawned
+  // until the window reloads; drop a stale cache entry without re-probing.
+  if (cachedNodeExecutable !== undefined && !toRealPath(cachedNodeExecutable)) {
+    cachedNodeExecutable = undefined;
+  }
   cachedNodeExecutable ??= resolveCliNodeExecutable();
   return cachedNodeExecutable;
 }
@@ -51,10 +56,13 @@ function resolveCliNodeExecutable(): string {
     }
     const version = probeNodeVersion(candidate);
     if (version && Number.parseInt(version, 10) >= MIN_NODE_MAJOR) {
+      // Return the absolute path that was validated, not the raw candidate:
+      // a relative PATH entry would otherwise reach the spawn sites and be
+      // resolved against the workspace cwd instead of the host cwd.
       logger.log(
-        `[runtime] Running the bundled CLI with ${candidate} (Node ${version})`,
+        `[runtime] Running the bundled CLI with ${realPath} (Node ${version})`,
       );
-      return candidate;
+      return realPath;
     }
   }
 
@@ -68,7 +76,10 @@ function nodeCandidates(): string[] {
   const fromPath = (process.env['PATH'] ?? '')
     .split(path.delimiter)
     .filter(Boolean)
-    .map((dir) => path.join(dir, 'node'));
+    .map((dir) => path.join(dir, 'node'))
+    // A relative entry (e.g. `.`) would produce a bare `node` that the spawn
+    // sites resolve against the workspace, not the validated host-cwd file.
+    .filter((file) => path.isAbsolute(file));
   return [...new Set([...fromPath, ...FALLBACK_NODE_PATHS])];
 }
 
@@ -76,6 +87,9 @@ function probeNodeVersion(executable: string): string | undefined {
   try {
     const stdout = execFileSync(executable, ['--version'], {
       timeout: PROBE_TIMEOUT_MS,
+      // SIGTERM can be trapped, so the default would let a stubborn wrapper
+      // hang the extension host past the timeout.
+      killSignal: 'SIGKILL',
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });

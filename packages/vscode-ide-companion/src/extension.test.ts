@@ -258,11 +258,13 @@ describe('activate', () => {
   it.skipIf(process.platform === 'win32')(
     'runs the terminal CLI with the resolved Node runtime',
     async () => {
-      getCliNodeExecutableMock.mockReturnValueOnce('/usr/bin/node');
+      getCliNodeExecutableMock.mockReturnValueOnce('/opt/node/bin/node');
 
       const sent = await runTerminalCommand(context);
 
-      expect(sent).toBe("'/usr/bin/node' '/extension/dist/qwen-cli/cli.js'");
+      expect(sent).toBe(
+        "'/opt/node/bin/node' '/extension/dist/qwen-cli/cli.js'",
+      );
     },
   );
 

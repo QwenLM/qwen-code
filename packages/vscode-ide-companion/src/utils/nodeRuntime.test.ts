@@ -186,4 +186,71 @@ describe('getCliNodeExecutable', () => {
     expect(getCliNodeExecutable()).toBe('/new/bin/node');
     expect(execFileSyncMock).toHaveBeenCalledTimes(1);
   });
+
+  it('never resolves a relative PATH entry to a relative executable', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '.');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/usr/local/bin/node': '/usr/local/bin/node',
+    });
+    execFileSyncMock.mockImplementation((executable: string) =>
+      executable === 'node' ? 'v24.15.0\n' : 'v22.12.0\n',
+    );
+
+    expect(getCliNodeExecutable()).toBe('/usr/local/bin/node');
+    expect(execFileSyncMock.mock.calls.some((call) => call[0] === 'node')).toBe(
+      false,
+    );
+  });
+
+  it('returns the resolved real path rather than the raw PATH candidate', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/symlink/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/symlink/bin/node': '/real/bin/node',
+    });
+    execFileSyncMock.mockReturnValue('v24.15.0');
+
+    expect(getCliNodeExecutable()).toBe('/real/bin/node');
+  });
+
+  it('probes with a hard kill so a SIGTERM-ignoring wrapper cannot hang the host', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/new/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/new/bin/node': '/new/bin/node',
+    });
+    execFileSyncMock.mockReturnValue('v24.15.0');
+
+    getCliNodeExecutable();
+
+    expect(execFileSyncMock.mock.calls[0]?.[2]).toMatchObject({
+      timeout: 3_000,
+      killSignal: 'SIGKILL',
+    });
+  });
+
+  it('re-resolves when the cached runtime disappears', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/old/bin:/new/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/old/bin/node': '/old/bin/node',
+    });
+    execFileSyncMock.mockImplementation((executable: string) =>
+      executable === '/old/bin/node' ? 'v24.15.0\n' : 'v22.12.0\n',
+    );
+
+    expect(getCliNodeExecutable()).toBe('/old/bin/node');
+
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/new/bin/node': '/new/bin/node',
+    });
+
+    expect(getCliNodeExecutable()).toBe('/new/bin/node');
+  });
 });
