@@ -46,6 +46,11 @@ import {
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isEntryPoint } from './lib/entry-point.js';
+import {
+  hasBlockingLabel,
+  htmlBlocks,
+  visibleText,
+} from './lib/verify-pr-markdown.mjs';
 
 export const VERDICTS = ['merge-ready', 'findings', 'blocked', 'inconclusive'];
 
@@ -104,70 +109,6 @@ const PR_URL_COORDINATES_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
 const REVIEW_URL_ANCHOR_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)#(discussion_r\d+|issuecomment-\d+|pullrequestreview-\d+)$/i;
-const BRACKET_BLOCKING_TAG_RE =
-  /(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)(?!\()/i;
-// A label is discharged only by a complete zero-count or resolution assertion.
-// A description that merely opens with one of those tokens (`0-click RCE`,
-// `fixed-width overread`, `无法启动`) stays blocking, and a resolution claim
-// carrying an open cue (`fixed in abc1234 but still crashes`) is not a discharge.
-const ZERO_COUNT_TOKEN = '0\\b|none\\b|n\\/a\\b|无(?:缺陷|问题|阻塞项)?';
-const ZERO_COUNT_NOUN =
-  'issues?|findings?|items?|defects?|bugs?|problems?|crash(?:es)?|regressions?|occurrences?|errors?|failures?|hits?|cases?|缺陷|问题|阻塞项?';
-const OPEN_CUE_GUARD =
-  '(?![^\\n]*(?:\\bbut\\b|\\bhowever\\b|\\byet\\b|\\bstill\\b|但|仍|却))';
-const ZERO_COUNT_ASSERTION =
-  '(?:[(（][ \\t]*(?:' +
-  ZERO_COUNT_TOKEN +
-  ')(?:[ \\t]+(?:' +
-  ZERO_COUNT_NOUN +
-  '))?[ \\t]*[)）]|(?:' +
-  ZERO_COUNT_TOKEN +
-  ')(?:[ \\t]+(?:' +
-  ZERO_COUNT_NOUN +
-  '))?)[*_ \\t。.!！]*$';
-const RESOLVED_ASSERTION =
-  '(?:(?:fixed|closed|resolved|verified|done|addressed|handled|merged|released)(?:[ \\t]+(?:in|by|at|via|as|on|of)\\b' +
-  OPEN_CUE_GUARD +
-  '[^\\n]*)?|(?:已修复|已解决|已关闭|已处理)(?:[ \\t]*(?:于|在|由)' +
-  OPEN_CUE_GUARD +
-  '[^\\n]*)?)[*_ \\t。.!！]*$';
-// `[*_ \t]*` is the linear spelling of the ambiguous `(?:[*_]+[ \t]*)*`: the
-// star-of-stars enumerates every partition of an emphasis run, so a 36-character
-// `## P1 ` + 30 asterisks comment hung the publish-lane verdict check.
-// Maintainers decorate labels (`## 🔴 P1 leaking fd`) and file them as task-list
-// items (`- [ ] P1: worker leak`); both are the same label, not a different one.
-// Each repetition must start with a decoration character: a leading `[ \t]*`
-// inside the star overlaps the marker's own `[ \t]+` and made a 20k-space line
-// take seconds, which is the super-linear behaviour this classifier must not have.
-const LABEL_DECORATION =
-  '(?:(?:\\p{Extended_Pictographic}|\\uFE0F|\\u200D)[ \\t]*)*';
-const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
-  '^[ \\t]*(?:>[ \\t]*)*(?:[-*+][ \\t]+(?:\\[[ xX]\\][ \\t]+)?|\\d+[.)][ \\t]+|#{1,6}[ \\t]+)?' +
-    LABEL_DECORATION +
-    '(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)' +
-    '(?:[:：—–](?:\\*\\*|__)|(?:\\*\\*|__)[ \\t]*[:：—–]|[ \\t]*[:：—–]|[ \\t]+-|(?:\\*\\*|__)[ \\t]+)' +
-    '(?![*_ \\t]*(?:' +
-    ZERO_COUNT_ASSERTION +
-    '))' +
-    '(?![*_ \\t]*(?:' +
-    RESOLVED_ASSERTION +
-    '))' +
-    '(?=[*_ \\t]*[^*_\\s])',
-  'imu',
-);
-const HEADING_BLOCKING_TAG_RE = new RegExp(
-  '^[ \\t]*(?:>[ \\t]*)*#{1,6}[ \\t]+' +
-    LABEL_DECORATION +
-    '(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)(?:\\*\\*|__)?' +
-    '(?=$|[ \\t]+(?![:：—–-])' +
-    '(?![*_ \\t]*(?:' +
-    ZERO_COUNT_ASSERTION +
-    '))' +
-    '(?![*_ \\t]*(?:' +
-    RESOLVED_ASSERTION +
-    ')))',
-  'imu',
-);
 const REVIEW_LEDGER_COMMENT_RE =
   /^[ \t]*<!--\s*qwen-review-ledger\s+([\s\S]*?)\s*-->[ \t]*$/gim;
 const LEDGER_BLOCKING_SEV_RE = /^(?:c|critical|blocker|p0|p1)$/i;
@@ -2394,11 +2335,6 @@ function scanMarkdownVisibility(body, { keepHtmlComments = false } = {}) {
   return { lines, fenced };
 }
 
-function visibleProse(text) {
-  const { lines, fenced } = scanMarkdownVisibility(text);
-  return lines.filter((_, i) => !fenced[i]).join('\n');
-}
-
 function parseReviewUrl(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -2473,7 +2409,7 @@ function isVerifyOrIgnoredBotComment(body, author = undefined) {
     ) {
       return true;
     }
-    const visibleLead = visibleProse(trimmed)
+    const visibleLead = visibleText(trimmed)
       .split('\n')
       .map((l) => l.trim().replace(/[*_`]/g, ''))
       .filter(Boolean)
@@ -2485,42 +2421,11 @@ function isVerifyOrIgnoredBotComment(body, author = undefined) {
   return false;
 }
 
-const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
-const BARE_OR_PAREN_BLOCKING_CELL_RE =
-  /^(?:p0|p1|critical|blocker)(?:\s*[(（](?!\s*(?:0(?![0-9A-Za-z_-])|none\b|n\/a\b|无))[^)）]{1,32}[)）])?$/i;
-// Every severity word takes the same qualified form in any column: an allowlist
-// of "finding nouns" after `Critical` left `Critical overflow` / `Critical race`
-// invisible while `P1 overflow` blocked. A two-column row whose other cell is a
-// numeric measurement *with a unit* is the positive evidence that the row
-// reports a metric, not a finding (`| Critical path | 120ms |`); a count column
-// does not discharge, whether bare (`| Critical overflow | 3 |`) or spelled out
-// (`| Critical regression | 1 regression |`).
-const QUALIFIED_BLOCKING_CELL_RE = new RegExp(
-  '^(?:p0|p1|critical|blocker)\\s*[:：—–]?\\s+(?!(?:' +
-    ZERO_COUNT_ASSERTION +
-    '))\\S[^\\n]*$',
-  'i',
-);
-const MEASUREMENT_CELL_RE = new RegExp(
-  '^\\d[\\d.,]*\\s*(?!(?:' + ZERO_COUNT_NOUN + ')$)[a-z%µ]+$',
-  'i',
-);
-const ZERO_COUNT_CELL_RE = new RegExp(
-  '^(?:0(?:\\s+(?:' +
-    ZERO_COUNT_NOUN +
-    '))?|none|n\\/a|无(?:缺陷|问题|阻塞项)?)$',
-  'i',
-);
-const EDGE_EMOJI_RE =
-  /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+|(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+$/gu;
-
 function hasBlockingReviewLedger(body) {
   if (typeof body !== 'string' || !body.includes('qwen-review-ledger')) {
     return false;
   }
-  const codeStripped = scanMarkdownVisibility(body, {
-    keepHtmlComments: true,
-  }).lines.join('\n');
+  const codeStripped = htmlBlocks(body).join('\n');
   REVIEW_LEDGER_COMMENT_RE.lastIndex = 0;
   let match;
   while ((match = REVIEW_LEDGER_COMMENT_RE.exec(codeStripped)) !== null) {
@@ -2545,146 +2450,15 @@ function hasBlockingReviewLedger(body) {
   return false;
 }
 
-function splitPipeCells(line) {
-  const stripped = line.replace(/^[ \t]*(?:>[ \t]*)+/, '').trim();
-  if (!stripped.includes('|')) return null;
-  const cells = [];
-  let current = '';
-  for (let i = 0; i < stripped.length; i++) {
-    if (stripped[i] === '\\' && stripped[i + 1] === '|') {
-      current += '|';
-      i++;
-      continue;
-    }
-    if (stripped[i] === '|') {
-      cells.push(current.trim());
-      current = '';
-      continue;
-    }
-    current += stripped[i];
-  }
-  cells.push(current.trim());
-  if (stripped.startsWith('|') && cells[0] === '') cells.shift();
-  if (stripped.endsWith('|') && cells[cells.length - 1] === '') cells.pop();
-  return cells.length > 0 ? cells : null;
-}
-
-function hasBlockingTableSeverityCell(prose) {
-  const lines = prose.split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    const sepCells = splitPipeCells(lines[i]);
-    const headerCells = i > 0 ? splitPipeCells(lines[i - 1]) : null;
-    const isSep =
-      sepCells !== null &&
-      headerCells !== null &&
-      headerCells.length === sepCells.length &&
-      sepCells.every((c) => TABLE_SEPARATOR_CELL_RE.test(c));
-    if (!isSep) {
-      i++;
-      continue;
-    }
-    const isBlockingCell = (cell) =>
-      BARE_OR_PAREN_BLOCKING_CELL_RE.test(cell) ||
-      QUALIFIED_BLOCKING_CELL_RE.test(cell);
-    i++;
-    while (i < lines.length) {
-      const rowCells = splitPipeCells(lines[i]);
-      if (!rowCells) break;
-      const normalized = rowCells.map((cell) =>
-        cell
-          .replace(EDGE_EMOJI_RE, '')
-          .replace(/^[*_]+|[*_]+$/g, '')
-          .replace(/([:：—–])[*_]+/g, '$1')
-          .replace(/[*_]+([:：—–])/g, '$1')
-          .replace(EDGE_EMOJI_RE, '')
-          .trim(),
-      );
-      if (normalized.some((c) => isBlockingCell(c))) {
-        const isDischargedRow =
-          rowCells.length === 2 &&
-          normalized.every(
-            (c) =>
-              isBlockingCell(c) ||
-              ZERO_COUNT_CELL_RE.test(c) ||
-              MEASUREMENT_CELL_RE.test(c),
-          ) &&
-          normalized.some(
-            (c) => ZERO_COUNT_CELL_RE.test(c) || MEASUREMENT_CELL_RE.test(c),
-          );
-        if (!isDischargedRow) return true;
-      }
-      i++;
-    }
-  }
-  return false;
-}
-
-/**
- * Pure structural severity tag check: checks machine-readable
- * `<!-- qwen-review-ledger -->` JSON (outside code blocks) and runs on
- * comment-, fenced/indented-code-, and inline-code-stripped prose looking for
- * explicit `[P0]` / `[P1]` / `[Critical]` / `[Blocker]` markers, non-zero
- * line-leading or heading severity labels, or standalone Markdown pipe-table
- * severity cells (excluding 2-column zero-count summary rows).
- */
-// A Setext underline makes the preceding line a heading, and a label may put
-// its description on the following line. Both reuse the existing label rules
-// (including every discharge) rather than adding a second grammar.
-function hasSetextBlockingHeading(prose) {
-  const lines = prose.split('\n');
-  for (let i = 0; i + 1 < lines.length; i++) {
-    if (lines[i].trim() === '') continue;
-    if (!/^(?:={2,}|-{2,})\s*$/.test(lines[i + 1].trim())) continue;
-    if (HEADING_BLOCKING_TAG_RE.test(`# ${lines[i]}`)) return true;
-  }
-  return false;
-}
-
-function hasLabelWithDescriptionOnNextLine(prose) {
-  const lines = prose.split('\n');
-  for (let i = 0; i + 1 < lines.length; i++) {
-    if (!/(?:[:：—–]|\*\*|__)[ \t]*$/.test(lines[i])) continue;
-    const next = lines.slice(i + 1).find((l) => l.trim() !== '');
-    if (next === undefined) continue;
-    // A following line that is itself a label is a separate entry, not this
-    // label's description (`**Critical:**` then `**P0:** none`).
-    if (
-      /^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker)\b/i.test(
-        next,
-      )
-    ) {
-      continue;
-    }
-    if (LINE_LEADING_BLOCKING_TAG_RE.test(`${lines[i]} ${next.trim()}`)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
   if (typeof body !== 'string' || body.trim() === '') return false;
   if (isVerifyOrIgnoredBotComment(body, author)) return false;
   if (hasBlockingReviewLedger(body)) return true;
-  const prose = normalizeFullwidthSeverity(
-    visibleProse(body)
-      .split('\n')
-      .map((line) => stripInlineCodeSpans(line))
-      .join('\n'),
-  );
-  return (
-    BRACKET_BLOCKING_TAG_RE.test(prose) ||
-    LINE_LEADING_BLOCKING_TAG_RE.test(prose) ||
-    HEADING_BLOCKING_TAG_RE.test(prose) ||
-    hasSetextBlockingHeading(prose) ||
-    hasLabelWithDescriptionOnNextLine(prose) ||
-    hasBlockingTableSeverityCell(prose)
-  );
+  return hasBlockingLabel(body);
 }
 
 function firstNonEmptyLine(body) {
-  const prose = visibleProse(body);
+  const prose = visibleText(body);
   const line = prose
     .split('\n')
     .map((l) => l.trim())
@@ -2960,7 +2734,7 @@ export function checkReviewThreads(
  */
 export function reportMentionsReviewUrl(reportText, url) {
   if (typeof reportText !== 'string' || reportText.trim() === '') return false;
-  const prose = visibleProse(reportText).toLowerCase();
+  const prose = visibleText(reportText).toLowerCase();
   const parsed = parseReviewUrl(url);
   if (parsed) {
     const escapedUrl = parsed.canonical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -8257,12 +8257,16 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       ).toBe(false);
 
       // CommonMark §4.4 indented code blocks (Verify-14 F3) are masked, while nested
-      // bullet items, list continuations, paragraph continuations, and over-indented fences (Verify-17 M5) remain visible.
+      // bullet items, list continuations and paragraph continuations remain visible.
+      // An over-indented fence after a paragraph is NOT a fence: the two ``` runs
+      // form a cross-line inline code span, so the label inside is code, not prose.
+      // Both vendored markdown-it and marked render it as <code>, which the
+      // hand-rolled scanner previously got wrong.
       expect(
         hasBlockingSeverityTag(
           'Paragraph\n    ```\n    [P1] inside over-indented fence\n    ```',
         ),
-      ).toBe(true);
+      ).toBe(false);
       expect(
         hasBlockingSeverityTag(
           'Recommend holding merge.\n\n    [P1] ERROR pasted log line',
