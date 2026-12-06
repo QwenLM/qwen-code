@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -38,6 +39,7 @@ import {
   parseArgs,
   reapStaleStagingDirs,
   REPACK_PACK_THRESHOLD,
+  swapIntoDestination,
   validateTargetPaths,
   withCacheLock,
 } from '../verify-pr-clone.mjs';
@@ -328,7 +330,8 @@ describe('verify-pr-clone path & cache safety', () => {
     mkdirSync(cwd, { recursive: true });
     const home = join(root, 'users', 'dev');
     mkdirSync(home, { recursive: true });
-    const fakeTmp = join(root, 'tmp-root');
+    const fakeTmpParent = join(root, 'var-folders', 'xx');
+    const fakeTmp = join(fakeTmpParent, 'T');
     mkdirSync(fakeTmp, { recursive: true });
 
     expect(
@@ -373,8 +376,28 @@ describe('verify-pr-clone path & cache safety', () => {
     ).toMatch(/protected directory as --dest/);
     expect(
       validateTargetPaths({
+        dest: fakeTmpParent,
+        cache: null,
+        force: true,
+        cwd,
+        home,
+        tmp: fakeTmp,
+      }),
+    ).toMatch(/protected directory as --dest/);
+    expect(
+      validateTargetPaths({
         dest: join(root, 'ok-dest'),
         cache: fakeTmp,
+        force: true,
+        cwd,
+        home,
+        tmp: fakeTmp,
+      }),
+    ).toMatch(/protected directory as --cache/);
+    expect(
+      validateTargetPaths({
+        dest: join(root, 'ok-dest'),
+        cache: fakeTmpParent,
         force: true,
         cwd,
         home,
@@ -631,6 +654,20 @@ describe('verify-pr-clone path & cache safety', () => {
       );
     }
 
+    // commondir / gitdir redirection must be refused fail-closed.
+    const redirectTarget = join(root, 'redirect-target.git');
+    mkdirSync(redirectTarget, { recursive: true });
+    git(redirectTarget, ['init', '-q', '--bare']);
+    for (const redirectFile of ['commondir', 'gitdir']) {
+      const decoy = join(root, `redirect-${redirectFile}.git`);
+      mkdirSync(decoy, { recursive: true });
+      git(decoy, ['init', '-q', '--bare']);
+      writeFileSync(join(decoy, redirectFile), `${redirectTarget}\n`);
+      expect(() => assertCleanBareCache(decoy)).toThrow(
+        new RegExp(`${redirectFile} redirection`),
+      );
+    }
+
     if (!IS_WIN) {
       const symlinkCache = join(root, 'symlink-obj.git');
       mkdirSync(symlinkCache, { recursive: true });
@@ -653,6 +690,14 @@ describe('verify-pr-clone path & cache safety', () => {
       symlinkSync('/etc/hosts', join(symlinkRefsCache, 'refs', 'escape'));
       expect(() => assertCleanBareCache(symlinkRefsCache)).toThrow(
         /symlinks under refs/,
+      );
+
+      const symlinkPackedRefs = join(root, 'symlink-packed-refs.git');
+      mkdirSync(symlinkPackedRefs, { recursive: true });
+      git(symlinkPackedRefs, ['init', '-q', '--bare']);
+      symlinkSync('/etc/hosts', join(symlinkPackedRefs, 'packed-refs'));
+      expect(() => assertCleanBareCache(symlinkPackedRefs)).toThrow(
+        /refusing symlink in cache/,
       );
     }
   });
@@ -779,6 +824,44 @@ describe('verify-pr-clone withCacheLock & staging reaper', () => {
     ).toBe('recovered-pidless');
   });
 
+  it('exercises real defaultIsPidAlive against an exited child PID and current live PID', () => {
+    const root = makeTempRoot();
+    const lockPath = join(root, 'real-pid.lock');
+
+    // Spawn a real short-lived child, wait for exit, and write its exited PID
+    // without overriding isPidAlive so defaultIsPidAlive's ESRCH branch runs.
+    const exited = spawnSync(process.execPath, ['-e', 'process.exit(0)'], {
+      encoding: 'utf8',
+    });
+    expect(exited.status).toBe(0);
+    expect(exited.pid).toBeGreaterThan(0);
+
+    writeFileSync(
+      lockPath,
+      `${JSON.stringify({ pid: exited.pid, token: 'exited-child', at: Date.now() })}\n`,
+    );
+    const reclaimed = withCacheLock(lockPath, () => 'reclaimed-real-dead', {
+      timeoutMs: 1_000,
+    });
+    expect(reclaimed).toBe('reclaimed-real-dead');
+    expect(existsSync(lockPath)).toBe(false);
+    expect(
+      readdirSync(root).filter((entry) => entry.includes('.reclaim-')),
+    ).toEqual([]);
+
+    // Real current PID must be detected as live and cause timeout without override.
+    writeFileSync(
+      lockPath,
+      `${JSON.stringify({ pid: process.pid, token: 'real-live', at: Date.now() })}\n`,
+    );
+    expect(() =>
+      withCacheLock(lockPath, () => 'never', {
+        timeoutMs: 50,
+        pollMs: 10,
+      }),
+    ).toThrow(/timed out waiting for cache lock/);
+  });
+
   it('reaps only stale staging directories while preserving fresh ones and unrelated entries', () => {
     const root = makeTempRoot();
     const staleClone = join(root, '.verify-pr-clone-oldorphan');
@@ -802,26 +885,64 @@ describe('verify-pr-clone withCacheLock & staging reaper', () => {
   });
 });
 
-describe('verify-pr-clone maybeCompactCache', () => {
-  it('runs git gc only when pack count exceeds REPACK_PACK_THRESHOLD', () => {
+describe('verify-pr-clone maybeCompactCache & swapIntoDestination', () => {
+  it('runs git gc --auto --quiet only when pack count exceeds REPACK_PACK_THRESHOLD', () => {
     const root = makeTempRoot();
     const cacheDir = join(root, 'gc-cache.git');
     mkdirSync(join(cacheDir, 'objects', 'pack'), { recursive: true });
-    let gcCalls = 0;
+    const gcArgs = [];
+    let gcStatus = 0;
     const spyRun = (_cmd, args) => {
-      if (args.includes('gc')) gcCalls += 1;
-      return { status: 0, stdout: '', stderr: '' };
+      if (args.includes('gc')) gcArgs.push(args);
+      return { status: gcStatus, stdout: '', stderr: gcStatus ? 'ENOSPC' : '' };
     };
 
     for (let i = 0; i < REPACK_PACK_THRESHOLD; i += 1) {
       writeFileSync(join(cacheDir, 'objects', 'pack', `pack-${i}.pack`), 'x');
     }
     expect(maybeCompactCache(cacheDir, spyRun)).toBe(false);
-    expect(gcCalls).toBe(0);
+    expect(gcArgs).toHaveLength(0);
 
     writeFileSync(join(cacheDir, 'objects', 'pack', 'pack-extra.pack'), 'x');
     expect(maybeCompactCache(cacheDir, spyRun)).toBe(true);
-    expect(gcCalls).toBe(1);
+    expect(gcArgs).toHaveLength(1);
+    expect(gcArgs[0]).toContain('--auto');
+
+    gcStatus = 128;
+    expect(maybeCompactCache(cacheDir, spyRun)).toBe(false);
+  });
+
+  it('restores the existing destination when the second rename fails during swap', () => {
+    const root = makeTempRoot();
+    const dest = join(root, 'existing-dest');
+    const tmpDest = join(root, '.verify-pr-clone-stage');
+    mkdirSync(dest, { recursive: true });
+    writeFakeOwnershipMarker(dest);
+    writeFileSync(join(dest, 'sentinel.txt'), 'original-dest');
+    mkdirSync(tmpDest, { recursive: true });
+    writeFakeOwnershipMarker(tmpDest);
+    writeFileSync(join(tmpDest, 'sentinel.txt'), 'new-dest');
+
+    let renameCount = 0;
+    const failingSecondRename = (from, to) => {
+      renameCount += 1;
+      if (renameCount === 2) {
+        throw Object.assign(new Error('simulated EIO'), { code: 'EIO' });
+      }
+      renameSync(from, to);
+    };
+
+    expect(() =>
+      swapIntoDestination(tmpDest, dest, true, { rename: failingSecondRename }),
+    ).toThrow(/simulated EIO/);
+    expect(readFileSync(join(dest, 'sentinel.txt'), 'utf8')).toBe(
+      'original-dest',
+    );
+    expect(
+      readdirSync(root).filter((entry) =>
+        entry.startsWith('.verify-pr-clone-old-'),
+      ),
+    ).toEqual([]);
   });
 });
 

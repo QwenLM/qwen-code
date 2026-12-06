@@ -449,7 +449,8 @@ export function validateTargetPaths({
   if (isSameOrAncestor(canonDest, canonHome)) {
     return `refusing home directory or its ancestor as --dest: ${absDest}`;
   }
-  if (canonDest === canonicalizePath(tmp)) {
+  const canonTmp = canonicalizePath(tmp);
+  if (isSameOrAncestor(canonDest, canonTmp)) {
     return `refusing protected directory as --dest: ${absDest}`;
   }
   const canonCwd = canonicalizePath(cwd);
@@ -478,7 +479,7 @@ export function validateTargetPaths({
     if (isSameOrAncestor(canonCache, canonHome)) {
       return `refusing home directory or its ancestor as --cache: ${absCache}`;
     }
-    if (canonCache === canonicalizePath(tmp)) {
+    if (isSameOrAncestor(canonCache, canonTmp)) {
       return `refusing protected directory as --cache: ${absCache}`;
     }
     if (isSameOrAncestor(canonCache, canonCwd)) {
@@ -634,11 +635,19 @@ export function withCacheLock(
         const corruptOld = !holder && ageMs > 5_000;
         const expiredWithoutPid = !hasValidPid && ageMs > staleMs;
         if (deadHolder || corruptOld || expiredWithoutPid) {
+          // Atomically claim the stale lock via rename so two concurrent
+          // waiters can never unlink a fresh lock created by the winning racer.
+          const reclaimPath = `${lockPath}.reclaim-${process.pid}-${randomBytes(6).toString('hex')}`;
           try {
-            unlinkSync(lockPath);
+            renameSync(lockPath, reclaimPath);
             reclaimed = true;
-          } catch (unlinkErr) {
-            if (unlinkErr.code === 'ENOENT') reclaimed = true;
+            try {
+              unlinkSync(reclaimPath);
+            } catch {
+              // Best-effort cleanup of claimed stale lock file.
+            }
+          } catch (renameErr) {
+            if (renameErr.code === 'ENOENT') reclaimed = true;
           }
         }
       } catch (statErr) {
@@ -752,11 +761,24 @@ export function assertCleanBareCache(cacheDir, run = defaultRun) {
   if (lstatSync(cacheDir).isSymbolicLink()) {
     throw new Error(`refusing symlink cache directory: ${cacheDir}`);
   }
+  for (const redirectFile of ['commondir', 'gitdir']) {
+    const redirectPath = join(cacheDir, redirectFile);
+    try {
+      lstatSync(redirectPath);
+      throw new Error(
+        `cache repository must not contain ${redirectFile} redirection: ${redirectPath}`,
+      );
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
   for (const topEntry of [
     'config',
     'HEAD',
     'refs',
     'info',
+    'packed-refs',
+    'logs',
     CACHE_DEPTH_META_NAME,
   ]) {
     const entryPath = join(cacheDir, topEntry);
@@ -784,6 +806,24 @@ export function assertCleanBareCache(cacheDir, run = defaultRun) {
   if (bare.status !== 0 || bare.stdout.trim() !== 'true') {
     throw new Error(
       `cache directory is not a clean bare git repository: ${cacheDir}`,
+    );
+  }
+  const commonDirRes = run('git', [
+    ...GIT_LOCAL_HARDENING,
+    '-C',
+    cacheDir,
+    'rev-parse',
+    '--git-common-dir',
+  ]);
+  if (commonDirRes.status !== 0) {
+    throw new Error(`could not resolve cache git-common-dir: ${cacheDir}`);
+  }
+  const resolvedCommon = canonicalizePath(
+    resolve(cacheDir, commonDirRes.stdout.trim()),
+  );
+  if (resolvedCommon !== canonicalizePath(cacheDir)) {
+    throw new Error(
+      `cache repository git-common-dir (${resolvedCommon}) does not match cache root (${cacheDir})`,
     );
   }
   const alternates = join(cacheDir, 'objects', 'info', 'alternates');
@@ -1113,10 +1153,17 @@ export function maybeCompactCache(cacheDir, run = defaultRun) {
     '-C',
     cacheDir,
     'gc',
+    '--auto',
     '--quiet',
   ]);
   throwIfSignaled(res);
-  return res.status === 0;
+  if (res.status !== 0) {
+    process.stderr.write(
+      `verify-pr clone: cache gc warning (${cacheDir}): ${summarizeError(res)}\n`,
+    );
+    return false;
+  }
+  return true;
 }
 
 function initFreshStandaloneDir(dir, remoteUrl, run) {
@@ -1320,7 +1367,12 @@ function checkoutAndVerify(dir, head, base, run) {
   }
 }
 
-function swapIntoDestination(tmpDest, dest, force) {
+export function swapIntoDestination(
+  tmpDest,
+  dest,
+  force,
+  { rename = renameSync } = {},
+) {
   const parent = dirname(dest);
   let backup = null;
   let existingStat = null;
@@ -1351,14 +1403,14 @@ function swapIntoDestination(tmpDest, dest, force) {
       parent,
       `.verify-pr-clone-old-${process.pid}-${randomBytes(6).toString('hex')}`,
     );
-    renameSync(dest, backup);
+    rename(dest, backup);
   }
   try {
-    renameSync(tmpDest, dest);
+    rename(tmpDest, dest);
   } catch (error) {
     if (backup && existsSync(backup) && !existsSync(dest)) {
       try {
-        renameSync(backup, dest);
+        rename(backup, dest);
       } catch {
         // Preserve original rename error.
       }
@@ -1525,7 +1577,11 @@ export function clonePr(options, deps = {}) {
               renameSync(tmpCache, cacheDir);
               activeTmpCache = null;
             } catch (error) {
-              rmSync(tmpCache, { recursive: true, force: true });
+              try {
+                rmSync(tmpCache, { recursive: true, force: true });
+              } catch {
+                // Best-effort cleanup; never mask the primary init error.
+              }
               activeTmpCache = null;
               throw error;
             }
