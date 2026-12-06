@@ -49,8 +49,11 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -608,13 +611,22 @@ class ManagedUserMessageStoreTest {
         assertThat(state(queued)).isEqualTo("withdrawn");
 
         // retireClosed() alone produces the withdrawn row above; also pin the dispatch loop the
-        // repair replica exists to run: an ACTIVE session's queued message must be attempted.
+        // repair replica exists to run: an ACTIVE session's queued message must reach
+        // submitQueuedTurn, not just collect the attempted() stamp from the dispatcher's finally.
         session = agents.createSession(TENANT, ACTOR, "repair-dispatch-" + UUID.randomUUID(),
                 "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
-        command("dispatchable", submit("dispatchable"));
-        repairing.dispatch();
-        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
-                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isNotZero();
+        Message dispatchable = command("dispatchable", submit("dispatchable")).messages().getFirst();
+        ManagedAgentService dispatchAgents = mock(ManagedAgentService.class);
+        when(dispatchAgents.submitQueuedTurn(any(), any(), any(), any(), any(), anyList())).thenAnswer(call -> {
+            String target = call.getArgument(4);
+            var admission = store.insertTurnCommand(TENANT, "queue-test", call.getArgument(3), "digest",
+                    target, dispatchable.input(), "sha256:" + "0".repeat(64), ACTOR);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        new UserMessageDispatcher(messages, dispatchAgents, harness).dispatch();
+        assertThat(state(dispatchable)).isEqualTo("claimed");
+        verify(dispatchAgents).submitQueuedTurn(any(), any(), any(), any(), eq(session), anyList());
     }
 
     @Test
