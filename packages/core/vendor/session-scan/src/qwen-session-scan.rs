@@ -1768,14 +1768,43 @@ fn p_skip_ws(b: &[u8], mut i: usize) -> usize {
     i
 }
 
-// Strict RFC 8259 JSON string scanner. Returns `(end_index, has_escape)`.
+// Strict RFC 8259 JSON string scanner with 8-byte SWAR acceleration.
+// Returns `(end_index_after_closing_quote, has_escape)`.
+#[inline]
 fn p_scan_str_strict(b: &[u8], mut i: usize) -> Option<(usize, bool)> {
-    if i >= b.len() || b[i] != b'"' {
+    const QUOTE_MASK: u64 = 0x2222_2222_2222_2222; // b'"'
+    const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C; // b'\\'
+    const CTRL_MASK: u64 = 0xE0E0_E0E0_E0E0_E0E0; // (b & 0xE0) == 0 iff b < 0x20
+
+    let len = b.len();
+    if i >= len || b[i] != b'"' {
         return None;
     }
     i += 1;
     let mut has_escape = false;
-    while i < b.len() {
+    while i < len {
+        while i + 8 <= len {
+            let chunk = u64::from_ne_bytes([
+                b[i],
+                b[i + 1],
+                b[i + 2],
+                b[i + 3],
+                b[i + 4],
+                b[i + 5],
+                b[i + 6],
+                b[i + 7],
+            ]);
+            if has_zero_byte(chunk ^ QUOTE_MASK)
+                || has_zero_byte(chunk ^ SLASH_MASK)
+                || has_zero_byte(chunk & CTRL_MASK)
+            {
+                break;
+            }
+            i += 8;
+        }
+        if i >= len {
+            return None;
+        }
         let c = b[i];
         if c == b'"' {
             return Some((i + 1, has_escape));
@@ -1783,13 +1812,13 @@ fn p_scan_str_strict(b: &[u8], mut i: usize) -> Option<(usize, bool)> {
         if c == b'\\' {
             has_escape = true;
             i += 1;
-            if i >= b.len() {
+            if i >= len {
                 return None;
             }
             match b[i] {
                 b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 1,
                 b'u' => {
-                    if i + 4 >= b.len() {
+                    if i + 4 >= len {
                         return None;
                     }
                     for k in 1..=4 {
@@ -1851,14 +1880,14 @@ fn p_scan_number_strict(b: &[u8], mut i: usize) -> Option<usize> {
     Some(i)
 }
 
-// Strict iterative JSON value validator (bounded depth to avoid stack overflow).
-fn p_skip_val_strict(b: &[u8], start: usize) -> Option<usize> {
+// Strict iterative JSON value validator reusing `stack` (bounded depth 256).
+fn p_skip_val_strict_with_stack(b: &[u8], start: usize, stack: &mut Vec<bool>) -> Option<usize> {
+    stack.clear();
     let mut i = p_skip_ws(b, start);
     if i >= b.len() {
         return None;
     }
     // Stack entries: true = object, false = array.
-    let mut stack: Vec<bool> = Vec::new();
     let mut expect_val = true;
     loop {
         i = p_skip_ws(b, i);
@@ -1980,10 +2009,16 @@ fn p_skip_val_strict(b: &[u8], start: usize) -> Option<usize> {
     }
 }
 
+fn p_skip_val_strict(b: &[u8], start: usize) -> Option<usize> {
+    let mut stack: Vec<bool> = Vec::new();
+    p_skip_val_strict_with_stack(b, start, &mut stack)
+}
+
 // Parses a JSON object's direct members strictly, rejecting duplicate or escaped keys.
-fn p_parse_object_members<'a>(
+fn p_parse_object_members_with_stack<'a>(
     obj: &'a [u8],
     members: &mut Vec<(&'a [u8], &'a [u8])>,
+    stack: &mut Vec<bool>,
 ) -> Option<()> {
     members.clear();
     let mut i = p_skip_ws(obj, 0);
@@ -2029,7 +2064,7 @@ fn p_parse_object_members<'a>(
             return None;
         }
         let vs = p_skip_ws(obj, c + 1);
-        let ve = p_skip_val_strict(obj, vs)?;
+        let ve = p_skip_val_strict_with_stack(obj, vs, stack)?;
         members.push((key, &obj[vs..ve]));
         i = p_skip_ws(obj, ve);
         if i >= obj.len() {
@@ -2049,6 +2084,14 @@ fn p_parse_object_members<'a>(
             _ => return None,
         }
     }
+}
+
+fn p_parse_object_members<'a>(
+    obj: &'a [u8],
+    members: &mut Vec<(&'a [u8], &'a [u8])>,
+) -> Option<()> {
+    let mut stack: Vec<bool> = Vec::new();
+    p_parse_object_members_with_stack(obj, members, &mut stack)
 }
 
 fn p_emit_kv(out: &mut Vec<u8>, first: &mut bool, key: &[u8], val: &[u8]) {
@@ -4050,18 +4093,68 @@ enum FileArtifactOutcome {
     RetainedTooLarge(usize),
     Changed,
     Fallback,
+    // Internal batch-worker signal: global live retained estimate exceeded the
+    // shared budget while other workers were active; re-run sequentially later.
+    Deferred,
 }
 
+#[cfg(unix)]
 enum ArtifactPartitionStop {
     None,
     LineTooLarge(usize),
     Fallback,
 }
 
+#[cfg(unix)]
 struct ArtifactPartitionResult {
     records: Vec<ArtifactLeanRecord>,
     first_meta: Option<ArtifactFirstMeta>,
     stop: ArtifactPartitionStop,
+    truncated: bool,
+}
+
+struct BatchMemoryBudget<'a> {
+    global_retained: &'a AtomicUsize,
+    active_workers: &'a AtomicUsize,
+}
+
+struct BatchWorkerGuard<'a> {
+    budget: &'a BatchMemoryBudget<'a>,
+    held_bytes: usize,
+}
+
+impl<'a> BatchWorkerGuard<'a> {
+    fn enter(budget: &'a BatchMemoryBudget<'a>) -> Self {
+        budget.active_workers.fetch_add(1, Ordering::Relaxed);
+        Self {
+            budget,
+            held_bytes: 0,
+        }
+    }
+
+    fn try_reserve(&mut self, delta: usize, max_retained_bytes: usize) -> bool {
+        let prev = self
+            .budget
+            .global_retained
+            .fetch_add(delta, Ordering::Relaxed);
+        self.held_bytes += delta;
+        let after = prev.saturating_add(delta);
+        if after > max_retained_bytes && self.budget.active_workers.load(Ordering::Relaxed) > 1 {
+            return false;
+        }
+        true
+    }
+}
+
+impl<'a> Drop for BatchWorkerGuard<'a> {
+    fn drop(&mut self) {
+        if self.held_bytes > 0 {
+            self.budget
+                .global_retained
+                .fetch_sub(self.held_bytes, Ordering::Relaxed);
+        }
+        self.budget.active_workers.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 enum ParsedArtifactLine {
@@ -4073,278 +4166,6 @@ enum ParsedArtifactLine {
 enum ArtifactScanError {
     Usage(String),
     Io(io::Error),
-}
-
-// Strict RFC 8259 JSON string scanner with 8-byte SWAR acceleration.
-// Returns `(end_index_after_closing_quote, has_escape)`.
-#[inline]
-fn a_scan_str_strict(b: &[u8], mut i: usize) -> Option<(usize, bool)> {
-    const QUOTE_MASK: u64 = 0x2222_2222_2222_2222; // b'"'
-    const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C; // b'\\'
-    const CTRL_MASK: u64 = 0xE0E0_E0E0_E0E0_E0E0; // (b & 0xE0) == 0 iff b < 0x20
-
-    let len = b.len();
-    if i >= len || b[i] != b'"' {
-        return None;
-    }
-    i += 1;
-    let mut has_escape = false;
-    while i < len {
-        while i + 8 <= len {
-            let chunk = u64::from_ne_bytes([
-                b[i],
-                b[i + 1],
-                b[i + 2],
-                b[i + 3],
-                b[i + 4],
-                b[i + 5],
-                b[i + 6],
-                b[i + 7],
-            ]);
-            if has_zero_byte(chunk ^ QUOTE_MASK)
-                || has_zero_byte(chunk ^ SLASH_MASK)
-                || has_zero_byte(chunk & CTRL_MASK)
-            {
-                break;
-            }
-            i += 8;
-        }
-        if i >= len {
-            return None;
-        }
-        let c = b[i];
-        if c == b'"' {
-            return Some((i + 1, has_escape));
-        }
-        if c == b'\\' {
-            has_escape = true;
-            i += 1;
-            if i >= len {
-                return None;
-            }
-            match b[i] {
-                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 1,
-                b'u' => {
-                    if i + 4 >= len {
-                        return None;
-                    }
-                    for k in 1..=4 {
-                        if !b[i + k].is_ascii_hexdigit() {
-                            return None;
-                        }
-                    }
-                    i += 5;
-                }
-                _ => return None,
-            }
-            continue;
-        }
-        if c < 0x20 {
-            return None;
-        }
-        i += 1;
-    }
-    None
-}
-
-// Strict iterative JSON value validator reusing `stack` (bounded depth 256).
-fn a_skip_val_strict(b: &[u8], start: usize, stack: &mut Vec<bool>) -> Option<usize> {
-    stack.clear();
-    let mut i = p_skip_ws(b, start);
-    if i >= b.len() {
-        return None;
-    }
-    let mut expect_val = true;
-    loop {
-        i = p_skip_ws(b, i);
-        if i >= b.len() {
-            return None;
-        }
-        if expect_val {
-            match b[i] {
-                b'"' => {
-                    let (end, _) = a_scan_str_strict(b, i)?;
-                    i = end;
-                    expect_val = false;
-                }
-                b'{' => {
-                    if stack.len() >= 256 {
-                        return None;
-                    }
-                    i = p_skip_ws(b, i + 1);
-                    if i < b.len() && b[i] == b'}' {
-                        i += 1;
-                        expect_val = false;
-                    } else {
-                        stack.push(true);
-                        let (ke, _) = a_scan_str_strict(b, i)?;
-                        let c = p_skip_ws(b, ke);
-                        if c >= b.len() || b[c] != b':' {
-                            return None;
-                        }
-                        i = c + 1;
-                        expect_val = true;
-                        continue;
-                    }
-                }
-                b'[' => {
-                    if stack.len() >= 256 {
-                        return None;
-                    }
-                    i = p_skip_ws(b, i + 1);
-                    if i < b.len() && b[i] == b']' {
-                        i += 1;
-                        expect_val = false;
-                    } else {
-                        stack.push(false);
-                        expect_val = true;
-                        continue;
-                    }
-                }
-                b't' => {
-                    if b.get(i..i + 4) == Some(b"true") {
-                        i += 4;
-                        expect_val = false;
-                    } else {
-                        return None;
-                    }
-                }
-                b'f' => {
-                    if b.get(i..i + 5) == Some(b"false") {
-                        i += 5;
-                        expect_val = false;
-                    } else {
-                        return None;
-                    }
-                }
-                b'n' => {
-                    if b.get(i..i + 4) == Some(b"null") {
-                        i += 4;
-                        expect_val = false;
-                    } else {
-                        return None;
-                    }
-                }
-                b'-' | b'0'..=b'9' => {
-                    i = p_scan_number_strict(b, i)?;
-                    expect_val = false;
-                }
-                _ => return None,
-            }
-        }
-        while !expect_val {
-            let Some(&is_obj) = stack.last() else {
-                return Some(i);
-            };
-            i = p_skip_ws(b, i);
-            if i >= b.len() {
-                return None;
-            }
-            if is_obj {
-                match b[i] {
-                    b'}' => {
-                        stack.pop();
-                        i += 1;
-                    }
-                    b',' => {
-                        let kstart = p_skip_ws(b, i + 1);
-                        let (ke, _) = a_scan_str_strict(b, kstart)?;
-                        let c = p_skip_ws(b, ke);
-                        if c >= b.len() || b[c] != b':' {
-                            return None;
-                        }
-                        i = c + 1;
-                        expect_val = true;
-                    }
-                    _ => return None,
-                }
-            } else {
-                match b[i] {
-                    b']' => {
-                        stack.pop();
-                        i += 1;
-                    }
-                    b',' => {
-                        i += 1;
-                        expect_val = true;
-                    }
-                    _ => return None,
-                }
-            }
-        }
-    }
-}
-
-// Parses a JSON object's direct members strictly, rejecting duplicate or escaped keys.
-fn a_parse_object_members<'a>(
-    obj: &'a [u8],
-    members: &mut Vec<(&'a [u8], &'a [u8])>,
-    stack: &mut Vec<bool>,
-) -> Option<()> {
-    members.clear();
-    let mut i = p_skip_ws(obj, 0);
-    if i >= obj.len() || obj[i] != b'{' {
-        return None;
-    }
-    i = p_skip_ws(obj, i + 1);
-    if i >= obj.len() {
-        return None;
-    }
-    if obj[i] == b'}' {
-        return if p_skip_ws(obj, i + 1) == obj.len() {
-            Some(())
-        } else {
-            None
-        };
-    }
-    let mut seen: Option<HashSet<&'a [u8]>> = None;
-    loop {
-        let (ke, has_esc) = a_scan_str_strict(obj, i)?;
-        if has_esc {
-            return None;
-        }
-        let key = &obj[i + 1..ke - 1];
-        if let Some(ref mut set) = seen {
-            if !set.insert(key) {
-                return None;
-            }
-        } else if members.len() >= 16 {
-            let mut set = HashSet::with_capacity(members.len() * 2);
-            for (k, _) in members.iter() {
-                set.insert(*k);
-            }
-            if !set.insert(key) {
-                return None;
-            }
-            seen = Some(set);
-        } else if members.iter().any(|(k, _)| *k == key) {
-            return None;
-        }
-        let c = p_skip_ws(obj, ke);
-        if c >= obj.len() || obj[c] != b':' {
-            return None;
-        }
-        let vs = p_skip_ws(obj, c + 1);
-        let ve = a_skip_val_strict(obj, vs, stack)?;
-        members.push((key, &obj[vs..ve]));
-        i = p_skip_ws(obj, ve);
-        if i >= obj.len() {
-            return None;
-        }
-        match obj[i] {
-            b',' => {
-                i = p_skip_ws(obj, i + 1);
-            }
-            b'}' => {
-                return if p_skip_ws(obj, i + 1) == obj.len() {
-                    Some(())
-                } else {
-                    None
-                };
-            }
-            _ => return None,
-        }
-    }
 }
 
 #[inline(always)]
@@ -4413,7 +4234,7 @@ fn a_parse_u64_val(raw: &[u8]) -> Option<u64> {
 fn parse_artifact_scan_request_line(line: &[u8]) -> Result<ArtifactScanRequest, String> {
     let mut members = Vec::with_capacity(8);
     let mut stack = Vec::with_capacity(8);
-    if a_parse_object_members(line, &mut members, &mut stack).is_none() {
+    if p_parse_object_members_with_stack(line, &mut members, &mut stack).is_none() {
         return Err("invalid request JSON object".to_string());
     }
     let mut key: Option<String> = None;
@@ -4480,7 +4301,7 @@ fn parse_artifact_physical_line(
     }
 
     let mut local_members: Vec<(&[u8], &[u8])> = Vec::with_capacity(16);
-    if a_parse_object_members(trimmed_cr, &mut local_members, stack).is_none() {
+    if p_parse_object_members_with_stack(trimmed_cr, &mut local_members, stack).is_none() {
         return ParsedArtifactLine::Fallback;
     }
 
@@ -4672,10 +4493,12 @@ fn scan_artifact_range_sequential(
     max_line_bytes: usize,
     max_retained_bytes: usize,
     stop: &AtomicBool,
+    batch_budget: Option<&BatchMemoryBudget<'_>>,
 ) -> Result<(Vec<ArtifactLeanRecord>, Option<ArtifactFirstMeta>), FileArtifactOutcome> {
     if file.seek(SeekFrom::Start(0)).is_err() {
         return Err(FileArtifactOutcome::Fallback);
     }
+    let mut worker_guard = batch_budget.map(BatchWorkerGuard::enter);
     let sid_u16 = a_utf16_len(expected_session_id);
     let mut buf = vec![0u8; ARTIFACT_READ_BUF_SIZE];
     let mut pending: Vec<u8> = Vec::new();
@@ -4736,6 +4559,11 @@ fn scan_artifact_range_sequential(
                     if retained_bytes > max_retained_bytes {
                         return Err(FileArtifactOutcome::RetainedTooLarge(retained_bytes));
                     }
+                    if let Some(ref mut guard) = worker_guard {
+                        if !guard.try_reserve(rec.retained_delta, max_retained_bytes) {
+                            return Err(FileArtifactOutcome::Deferred);
+                        }
+                    }
                     records.push(rec);
                 }
             }
@@ -4775,6 +4603,11 @@ fn scan_artifact_range_sequential(
                 if retained_bytes > max_retained_bytes {
                     return Err(FileArtifactOutcome::RetainedTooLarge(retained_bytes));
                 }
+                if let Some(ref mut guard) = worker_guard {
+                    if !guard.try_reserve(rec.retained_delta, max_retained_bytes) {
+                        return Err(FileArtifactOutcome::Deferred);
+                    }
+                }
                 records.push(rec);
             }
         }
@@ -4812,17 +4645,18 @@ fn scan_artifact_partition_unix(
     file: &File,
     part_start: u64,
     part_end: u64,
+    is_first_partition: bool,
     expected_session_id: &str,
     sid_u16: usize,
     max_line_bytes: usize,
     max_retained_bytes: usize,
+    shared_retained: &AtomicUsize,
     stop: &AtomicBool,
 ) -> ArtifactPartitionResult {
     let mut buf = vec![0u8; ARTIFACT_READ_BUF_SIZE];
     let mut pending: Vec<u8> = Vec::new();
     let mut records: Vec<ArtifactLeanRecord> = Vec::new();
     let mut first_meta: Option<ArtifactFirstMeta> = None;
-    let mut part_retained: usize = 0;
     let mut pos = part_start;
     let mut stack: Vec<bool> = Vec::with_capacity(32);
 
@@ -4832,6 +4666,15 @@ fn scan_artifact_partition_unix(
                 records,
                 first_meta,
                 stop: ArtifactPartitionStop::Fallback,
+                truncated: false,
+            };
+        }
+        if shared_retained.load(Ordering::Relaxed) > max_retained_bytes {
+            return ArtifactPartitionResult {
+                records,
+                first_meta,
+                stop: ArtifactPartitionStop::None,
+                truncated: true,
             };
         }
         // Align chunk reads to the global 64 KiB grid so cross-chunk max_line_bytes
@@ -4844,6 +4687,7 @@ fn scan_artifact_partition_unix(
                     records,
                     first_meta,
                     stop: ArtifactPartitionStop::Fallback,
+                    truncated: false,
                 };
             }
             Ok(n) => n,
@@ -4852,6 +4696,7 @@ fn scan_artifact_partition_unix(
                     records,
                     first_meta,
                     stop: ArtifactPartitionStop::Fallback,
+                    truncated: false,
                 };
             }
         };
@@ -4870,6 +4715,7 @@ fn scan_artifact_partition_unix(
                     records,
                     first_meta,
                     stop: ArtifactPartitionStop::LineTooLarge(total_line_len),
+                    truncated: false,
                 };
             }
             let raw_line: &[u8] = if !pending.is_empty() {
@@ -4887,7 +4733,7 @@ fn scan_artifact_partition_unix(
                 trimmed_cr,
                 expected_session_id,
                 sid_u16,
-                first_meta.is_none(),
+                is_first_partition && first_meta.is_none(),
                 &mut stack,
             ) {
                 ParsedArtifactLine::Blank => {}
@@ -4896,20 +4742,23 @@ fn scan_artifact_partition_unix(
                         records,
                         first_meta,
                         stop: ArtifactPartitionStop::Fallback,
+                        truncated: false,
                     };
                 }
                 ParsedArtifactLine::Record(rec, fm) => {
-                    if first_meta.is_none() {
+                    if is_first_partition && first_meta.is_none() {
                         first_meta = fm;
                     }
-                    part_retained = part_retained.saturating_add(rec.retained_delta);
+                    let delta = rec.retained_delta;
+                    let prev_shared = shared_retained.fetch_add(delta, Ordering::Relaxed);
                     records.push(rec);
-                    if part_retained > max_retained_bytes {
-                        // Partition alone already exceeds budget; no need to scan more lines.
+                    if prev_shared.saturating_add(delta) > max_retained_bytes {
+                        // Global shared budget exceeded; stop immediately to cap RSS.
                         return ArtifactPartitionResult {
                             records,
                             first_meta,
                             stop: ArtifactPartitionStop::None,
+                            truncated: true,
                         };
                     }
                 }
@@ -4925,6 +4774,7 @@ fn scan_artifact_partition_unix(
                     records,
                     first_meta,
                     stop: ArtifactPartitionStop::LineTooLarge(next_pending),
+                    truncated: false,
                 };
             }
             pending.extend_from_slice(tail);
@@ -4941,7 +4791,7 @@ fn scan_artifact_partition_unix(
             trimmed_cr,
             expected_session_id,
             sid_u16,
-            first_meta.is_none(),
+            is_first_partition && first_meta.is_none(),
             &mut stack,
         ) {
             ParsedArtifactLine::Blank => {}
@@ -4950,13 +4800,24 @@ fn scan_artifact_partition_unix(
                     records,
                     first_meta,
                     stop: ArtifactPartitionStop::Fallback,
+                    truncated: false,
                 };
             }
             ParsedArtifactLine::Record(rec, fm) => {
-                if first_meta.is_none() {
+                if is_first_partition && first_meta.is_none() {
                     first_meta = fm;
                 }
+                let delta = rec.retained_delta;
+                let prev_shared = shared_retained.fetch_add(delta, Ordering::Relaxed);
                 records.push(rec);
+                if prev_shared.saturating_add(delta) > max_retained_bytes {
+                    return ArtifactPartitionResult {
+                        records,
+                        first_meta,
+                        stop: ArtifactPartitionStop::None,
+                        truncated: true,
+                    };
+                }
             }
         }
     }
@@ -4965,6 +4826,7 @@ fn scan_artifact_partition_unix(
         records,
         first_meta,
         stop: ArtifactPartitionStop::None,
+        truncated: false,
     }
 }
 
@@ -5009,6 +4871,7 @@ fn scan_artifact_single_file_mt_unix(
     }
 
     let sid_u16 = a_utf16_len(expected_session_id);
+    let shared_retained = AtomicUsize::new(0);
     let mut part_results: Vec<Option<ArtifactPartitionResult>> =
         (0..part_count).map(|_| None).collect();
     let results_mutex = Mutex::new(&mut part_results);
@@ -5017,16 +4880,20 @@ fn scan_artifact_single_file_mt_unix(
         for p in 0..part_count {
             let p_start = boundaries[p];
             let p_end = boundaries[p + 1];
+            let is_first = p == 0;
             let res_ref = &results_mutex;
+            let shared_ref = &shared_retained;
             s.spawn(move || {
                 let res = scan_artifact_partition_unix(
                     file,
                     p_start,
                     p_end,
+                    is_first,
                     expected_session_id,
                     sid_u16,
                     max_line_bytes,
                     max_retained_bytes,
+                    shared_ref,
                     stop,
                 );
                 let mut guard = res_ref.lock().unwrap();
@@ -5034,6 +4901,17 @@ fn scan_artifact_single_file_mt_unix(
             });
         }
     });
+
+    // If partition 0 produced no records cleanly (e.g. leading blank lines), fall
+    // back to sequential scan so the file's true first record captures first_meta.
+    if let Some(first_part) = part_results.first().and_then(|o| o.as_ref()) {
+        if first_part.records.is_empty()
+            && matches!(first_part.stop, ArtifactPartitionStop::None)
+            && !first_part.truncated
+        {
+            return None;
+        }
+    }
 
     let mut total_records = 0usize;
     for pr in part_results.iter().flatten() {
@@ -5043,11 +4921,11 @@ fn scan_artifact_single_file_mt_unix(
     let mut first_meta: Option<ArtifactFirstMeta> = None;
     let mut retained_bytes: usize = 0;
 
-    for opt_pr in part_results {
+    for (idx, opt_pr) in part_results.into_iter().enumerate() {
         let Some(pr) = opt_pr else {
             return Some(Err(FileArtifactOutcome::Fallback));
         };
-        if first_meta.is_none() && !pr.records.is_empty() {
+        if idx == 0 {
             first_meta = pr.first_meta;
         }
         for rec in pr.records {
@@ -5065,6 +4943,12 @@ fn scan_artifact_single_file_mt_unix(
             ArtifactPartitionStop::Fallback => {
                 return Some(Err(FileArtifactOutcome::Fallback));
             }
+        }
+        if pr.truncated {
+            // Shared multi-partition budget stopped scanning early; drop all
+            // partition buffers and fall back to sequential 1x-memory scan so
+            // exact error ordering and measuredBytes match JS byte-for-byte.
+            return None;
         }
     }
 
@@ -5256,6 +5140,7 @@ fn scan_one_artifact_file(
     max_retained_bytes: usize,
     single_file_threads: usize,
     stop: &AtomicBool,
+    batch_budget: Option<&BatchMemoryBudget<'_>>,
 ) -> FileArtifactOutcome {
     let (mut file, fmeta) = match open_regular_nofollow(Path::new(&req.path)) {
         SafeOpen::Opened(f, m) => (f, m),
@@ -5309,6 +5194,7 @@ fn scan_one_artifact_file(
                 max_line_bytes,
                 max_retained_bytes,
                 stop,
+                batch_budget,
             ),
         }
     } else {
@@ -5319,6 +5205,7 @@ fn scan_one_artifact_file(
             max_line_bytes,
             max_retained_bytes,
             stop,
+            batch_budget,
         )
     };
 
@@ -5330,7 +5217,12 @@ fn scan_one_artifact_file(
         max_line_bytes,
         max_retained_bytes,
         stop,
+        batch_budget,
     );
+
+    if matches!(scanned, Err(FileArtifactOutcome::Deferred)) {
+        return FileArtifactOutcome::Deferred;
+    }
 
     match file.metadata() {
         Ok(after_meta) if file_stamp(&after_meta) == before_stamp => {}
@@ -5397,7 +5289,7 @@ fn write_artifact_result_line(
         FileArtifactOutcome::Changed => {
             out.write_all(b",\"status\":\"changed\"}\n")?;
         }
-        FileArtifactOutcome::Fallback => {
+        FileArtifactOutcome::Fallback | FileArtifactOutcome::Deferred => {
             out.write_all(b",\"status\":\"fallback\"}\n")?;
         }
     }
@@ -5459,8 +5351,14 @@ fn cmd_scan_artifacts(
 
     if requests.len() == 1 {
         let req = &requests[0];
-        let outcome =
-            scan_one_artifact_file(req, max_line_bytes, max_retained_bytes, threads, &stop);
+        let outcome = scan_one_artifact_file(
+            req,
+            max_line_bytes,
+            max_retained_bytes,
+            threads,
+            &stop,
+            None,
+        );
         if let Err(e) = write_artifact_result_line(&mut writer, &req.key, &outcome)
             .and_then(|()| writer.write_all(b"{\"type\":\"done\"}\n"))
             .and_then(|()| writer.flush())
@@ -5480,6 +5378,13 @@ fn cmd_scan_artifacts(
     let total = requests.len();
     let worker_count = threads.clamp(1, 32).min(total);
     let next_idx = AtomicUsize::new(0);
+    let global_retained = AtomicUsize::new(0);
+    let active_workers = AtomicUsize::new(0);
+    let batch_budget = BatchMemoryBudget {
+        global_retained: &global_retained,
+        active_workers: &active_workers,
+    };
+    let deferred: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     let out_mutex = Mutex::new(writer);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
 
@@ -5488,6 +5393,8 @@ fn cmd_scan_artifacts(
             let reqs_ref = &requests;
             let next_ref = &next_idx;
             let stop_ref = &stop;
+            let budget_ref = &batch_budget;
+            let deferred_ref = &deferred;
             let out_ref = &out_mutex;
             let err_ref = &write_error;
             s.spawn(move || loop {
@@ -5499,10 +5406,20 @@ fn cmd_scan_artifacts(
                     break;
                 }
                 let req = &reqs_ref[idx];
-                let outcome =
-                    scan_one_artifact_file(req, max_line_bytes, max_retained_bytes, 1, stop_ref);
+                let outcome = scan_one_artifact_file(
+                    req,
+                    max_line_bytes,
+                    max_retained_bytes,
+                    1,
+                    stop_ref,
+                    Some(budget_ref),
+                );
                 if stop_ref.load(Ordering::Relaxed) {
                     break;
+                }
+                if matches!(outcome, FileArtifactOutcome::Deferred) {
+                    deferred_ref.lock().unwrap().push(idx);
+                    continue;
                 }
                 let mut guard = out_ref.lock().unwrap();
                 if let Err(e) = write_artifact_result_line(&mut *guard, &req.key, &outcome)
@@ -5529,6 +5446,24 @@ fn cmd_scan_artifacts(
     }
 
     let mut writer = out_mutex.into_inner().unwrap();
+    let deferred_indices = deferred.into_inner().unwrap();
+    for idx in deferred_indices {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let req = &requests[idx];
+        let outcome =
+            scan_one_artifact_file(req, max_line_bytes, max_retained_bytes, 1, &stop, None);
+        if let Err(e) = write_artifact_result_line(&mut writer, &req.key, &outcome)
+            .and_then(|()| writer.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(ArtifactScanError::Io(e));
+        }
+    }
+
     if let Err(e) = writer
         .write_all(b"{\"type\":\"done\"}\n")
         .and_then(|()| writer.flush())

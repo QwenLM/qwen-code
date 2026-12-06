@@ -167,7 +167,6 @@ export class WorkspaceArtifactCache {
     sessionIds: readonly string[],
     fn: () => Promise<T>,
     options: {
-      signal?: AbortSignal;
       cancelOnClose?: {
         once(event: 'close', listener: () => void): unknown;
         off(event: 'close', listener: () => void): unknown;
@@ -178,7 +177,6 @@ export class WorkspaceArtifactCache {
   ): Promise<T> {
     if (
       sessionIds.length < 2 ||
-      options.signal?.aborted ||
       (options.cancelOnClose?.destroyed &&
         !options.cancelOnClose.writableEnded) ||
       isRustArtifactScanDisabled() ||
@@ -199,10 +197,7 @@ export class WorkspaceArtifactCache {
     if (options.cancelOnClose && onClose) {
       options.cancelOnClose.once('close', onClose);
     }
-    const batchSignal =
-      options.signal && closeController
-        ? AbortSignal.any([options.signal, closeController.signal])
-        : (options.signal ?? closeController?.signal);
+    const batchSignal = closeController?.signal;
 
     try {
       const liveIds = new Set(

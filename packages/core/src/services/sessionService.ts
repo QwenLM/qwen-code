@@ -13,13 +13,10 @@ import {
 import { searchSessionContentInDir } from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
-  collectArtifactScanBatchCandidates,
   getArtifactLibraryRetainedRecordsHookForTest,
-  runWithArtifactScanBatch,
   scanArtifactLibraryRecordsDualTrack,
   setArtifactLibraryMaxRetainedEstimateBytesForTest,
   setArtifactLibraryRetainedRecordsHookForTest,
-  startArtifactScanBatch,
 } from './session-artifact-scanner.js';
 import {
   restoreSessionSources,
@@ -4176,68 +4173,6 @@ export class SessionService {
         warnings: [],
       } satisfies RebuiltSessionArtifactSnapshot)
     );
-  }
-
-  async readSessionArtifactSnapshots(
-    sessionIds: readonly string[],
-    options: { signal?: AbortSignal; concurrency?: number } = {},
-  ): Promise<
-    Map<
-      string,
-      | { status: 'ok'; snapshot: RebuiltSessionArtifactSnapshot | undefined }
-      | { status: 'error'; error: unknown }
-    >
-  > {
-    options.signal?.throwIfAborted();
-    const uniqueIds = [...new Set(sessionIds)];
-    const results = new Map<
-      string,
-      | { status: 'ok'; snapshot: RebuiltSessionArtifactSnapshot | undefined }
-      | { status: 'error'; error: unknown }
-    >();
-    if (uniqueIds.length === 0) return results;
-
-    const candidates = await collectArtifactScanBatchCandidates(
-      this.getChatsDir(),
-      uniqueIds,
-    );
-    options.signal?.throwIfAborted();
-    const batch = startArtifactScanBatch(candidates, {
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-
-    const run = async () => {
-      const workerCount = Math.max(
-        1,
-        Math.min(options.concurrency ?? 4, uniqueIds.length),
-      );
-      let nextIndex = 0;
-      const worker = async () => {
-        while (nextIndex < uniqueIds.length) {
-          options.signal?.throwIfAborted();
-          const current = uniqueIds[nextIndex++]!;
-          try {
-            const snapshot = await this.readSessionArtifactSnapshot(current);
-            results.set(current, { status: 'ok', snapshot });
-          } catch (error) {
-            results.set(current, { status: 'error', error });
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: workerCount }, worker));
-    };
-
-    if (!batch) {
-      await run();
-      return results;
-    }
-
-    try {
-      await runWithArtifactScanBatch(batch.lookup, run);
-    } finally {
-      batch.dispose();
-    }
-    return results;
   }
 
   async removeSessionArtifactForLibrary(

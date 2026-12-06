@@ -631,16 +631,12 @@ export interface ActiveArtifactScanBatch {
 export function startArtifactScanBatch(
   entries: readonly PrefetchedArtifactScanIdentity[],
   options: {
-    maxLineBytes?: number;
-    maxRetainedBytes?: number;
-    threads?: number;
     signal?: AbortSignal;
-    binaryPath?: string;
   } = {},
 ): ActiveArtifactScanBatch | undefined {
   if (options.signal?.aborted) return undefined;
   if (isRustArtifactScanDisabled()) return undefined;
-  if (!hasArtifactScanHelper(options.binaryPath)) return undefined;
+  if (!hasArtifactScanHelper()) return undefined;
   if (artifactLibraryRetainedRecordsHookForTest !== undefined) {
     return undefined;
   }
@@ -671,10 +667,8 @@ export function startArtifactScanBatch(
     return undefined;
   }
 
-  const maxLineBytes =
-    options.maxLineBytes ?? getSessionTranscriptMaxLineBytes();
-  const maxRetainedBytes =
-    options.maxRetainedBytes ?? getArtifactLibraryMaxRetainedEstimateBytes();
+  const maxLineBytes = getSessionTranscriptMaxLineBytes();
+  const maxRetainedBytes = getArtifactLibraryMaxRetainedEstimateBytes();
 
   const pendingByPath = new Map<string, PendingBatchEntry>();
   const wireTargets: RustArtifactScanTarget[] = [];
@@ -741,11 +735,7 @@ export function startArtifactScanBatch(
   void scanSessionArtifactsBatchWithRust(wireTargets, {
     maxLineBytes,
     maxRetainedBytes,
-    ...(options.threads !== undefined ? { threads: options.threads } : {}),
     signal: controller.signal,
-    ...(options.binaryPath !== undefined
-      ? { binaryPath: options.binaryPath }
-      : {}),
     onResult: (result) => {
       resolveEntry(result.key, result);
     },
@@ -1090,6 +1080,7 @@ export async function scanArtifactLibraryRecordsDualTrack(params: {
       });
     }
     if (
+      !activeBatch &&
       rustResult === undefined &&
       identity.size >= getRustArtifactScanMinBytes()
     ) {

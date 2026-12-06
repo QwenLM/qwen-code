@@ -14,20 +14,28 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { Storage } from '../config/storage.js';
 import {
+  ARTIFACT_RECORD_SUBTYPES,
+  MANAGED_SESSION_RECORD_SUBTYPES,
+  NON_CONVERSATION_RECORD_SUBTYPES,
+} from '../utils/transcript-records.js';
+import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
 import {
   RUST_ARTIFACT_SCAN_DEFAULT_MIN_BYTES,
   RUST_ARTIFACT_SCAN_DEFAULT_MIN_FILES,
+  collectArtifactScanBatchCandidates,
   getRustArtifactScanMinBytes,
   getRustArtifactScanMinFiles,
   hasArtifactScanHelper,
   isRustArtifactScanDisabled,
   resetSessionArtifactScannerForTesting,
+  runWithArtifactScanBatch,
   scanSessionArtifactsBatchWithRust,
   setArtifactLibraryMaxRetainedEstimateBytesForTest,
   setSessionArtifactScanSpawnForTesting,
+  startArtifactScanBatch,
 } from './session-artifact-scanner.js';
 import { resolveSessionScanner } from './session-scanner.js';
 import {
@@ -42,6 +50,26 @@ import {
 
 const STAMP = '2026-10-20T00:00:00.000Z';
 
+function makeWorkspaceArtifact(
+  sessionId: string,
+  workspacePath: string,
+  title = 'Report',
+) {
+  return {
+    id: stableSessionArtifactId(sessionId, `workspace:${workspacePath}`),
+    title,
+    kind: 'file',
+    storage: 'workspace',
+    workspacePath,
+    source: 'tool',
+    status: 'available',
+    retention: 'restorable',
+    clientRetained: false,
+    createdAt: STAMP,
+    updatedAt: STAMP,
+  };
+}
+
 function makeArtifactEventRecord(
   sessionId: string,
   cwd: string,
@@ -51,12 +79,13 @@ function makeArtifactEventRecord(
     sequence: number;
     workspacePath: string;
     title?: string;
-    action?: 'created' | 'removed';
+    action?: 'created' | 'updated' | 'removed';
   },
 ) {
-  const artifactId = stableSessionArtifactId(
+  const artifact = makeWorkspaceArtifact(
     sessionId,
-    `workspace:${opts.workspacePath}`,
+    opts.workspacePath,
+    opts.title,
   );
   return {
     uuid: opts.uuid,
@@ -76,27 +105,51 @@ function makeArtifactEventRecord(
         opts.action === 'removed'
           ? {
               action: 'removed',
-              artifactId,
+              artifactId: artifact.id,
               reason: 'explicit',
             }
           : {
-              action: 'created',
-              artifactId,
-              artifact: {
-                id: artifactId,
-                title: opts.title ?? 'Report',
-                kind: 'file',
-                storage: 'workspace',
-                workspacePath: opts.workspacePath,
-                source: 'tool',
-                status: 'available',
-                retention: 'restorable',
-                clientRetained: false,
-                createdAt: STAMP,
-                updatedAt: STAMP,
-              },
+              action: opts.action ?? 'created',
+              artifactId: artifact.id,
+              artifact,
             },
       ],
+    },
+  };
+}
+
+function makeArtifactSnapshotRecord(
+  sessionId: string,
+  cwd: string,
+  opts: {
+    uuid: string;
+    parentUuid: string | null;
+    sequence: number;
+    workspacePaths: readonly string[];
+    tombstonedPaths?: readonly string[];
+  },
+) {
+  return {
+    uuid: opts.uuid,
+    parentUuid: opts.parentUuid,
+    sessionId,
+    cwd,
+    timestamp: STAMP,
+    version: '0.29.5',
+    type: 'system',
+    subtype: 'session_artifact_snapshot',
+    systemPayload: {
+      v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
+      sessionId,
+      sequence: opts.sequence,
+      recordedAt: STAMP,
+      artifacts: opts.workspacePaths.map((wp) =>
+        makeWorkspaceArtifact(sessionId, wp, `Snap ${wp}`),
+      ),
+      tombstonedIds: (opts.tombstonedPaths ?? []).map((wp) =>
+        stableSessionArtifactId(sessionId, `workspace:${wp}`),
+      ),
+      stickyEphemeralIds: [],
     },
   };
 }
@@ -179,12 +232,24 @@ describe('session-artifact-scanner env controls', () => {
   });
 });
 
-describe('session-artifact-scanner process lifecycle & fail-closed behavior', () => {
+describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavior (always-run)', () => {
+  const envKeys = [
+    'QWEN_DISABLE_RUST_SESSION_SCAN',
+    'QWEN_DISABLE_RUST_ARTIFACT_SCAN',
+    'QWEN_ARTIFACT_SCAN_MIN_BYTES',
+    'QWEN_ARTIFACT_SCAN_MIN_FILES',
+  ] as const;
+  const savedEnv: Record<string, string | undefined> = {};
+
   let tempDir: string;
   let sampleFile: string;
   let sampleId: string;
 
   beforeEach(async () => {
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
     resetSessionArtifactScannerForTesting();
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-art-scan-life-'));
     sampleId = randomUUID();
@@ -205,26 +270,178 @@ describe('session-artifact-scanner process lifecycle & fail-closed behavior', ()
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     resetSessionArtifactScannerForTesting();
     vi.restoreAllMocks();
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  it('retires binary permanently on exit code 2 (legacy helper without scan-artifacts)', async () => {
-    const fakeBin = path.join(tempDir, 'fake-helper');
+  it('sends exact argv and NDJSON stdin payload and parses a successful header->result->done stream', async () => {
+    const fakeBin = path.join(tempDir, 'fake-helper-ok');
     await fs.writeFile(fakeBin, '');
-    let spawns = 0;
-    setSessionArtifactScanSpawnForTesting((() => {
-      spawns += 1;
+    const st = await fs.lstat(sampleFile);
+    let capturedArgs: readonly string[] = [];
+    let capturedStdin = '';
+
+    const artRec = makeArtifactEventRecord(sampleId, tempDir, {
+      uuid: 'art-wire',
+      parentUuid: 'u1',
+      sequence: 1,
+      workspacePath: 'wire.md',
+    });
+
+    setSessionArtifactScanSpawnForTesting(((
+      _cmd: string,
+      args: readonly string[],
+    ) => {
+      capturedArgs = args;
       const child = makeFakeChild();
-      queueMicrotask(() => {
-        child.exitCode = 2;
-        child.stdout.end();
-        child.emit('close', 2, null);
+      child.stdin.on('data', (chunk: Buffer) => {
+        capturedStdin += chunk.toString('utf8');
+      });
+      child.stdin.on('end', () => {
+        child.stdout.write('{"version":1,"type":"header"}\n');
+        child.stdout.write(
+          JSON.stringify({
+            type: 'result',
+            key: sampleFile,
+            status: 'ok',
+            firstCwd: tempDir,
+            firstVersion: '0.29.5',
+            artifactParentUuid: 'u1',
+            artifactRecords: [artRec],
+          }) + '\n',
+        );
+        child.stdout.end('{"type":"done"}\n');
+        child.exitCode = 0;
+        child.emit('close', 0, null);
       });
       return child;
     }) as unknown as typeof spawn);
 
+    const res = await scanSessionArtifactsBatchWithRust(
+      [
+        {
+          key: sampleFile,
+          filePath: sampleFile,
+          expectedSessionId: sampleId,
+          expectedSize: st.size,
+          expectedDev: st.dev,
+          expectedIno: st.ino,
+        },
+      ],
+      {
+        binaryPath: fakeBin,
+        maxLineBytes: 8192,
+        maxRetainedBytes: 65536,
+        threads: 2,
+      },
+    );
+
+    expect(capturedArgs).toEqual([
+      'scan-artifacts',
+      '-',
+      '--max-line-bytes',
+      '8192',
+      '--max-retained-bytes',
+      '65536',
+      '--threads',
+      '2',
+    ]);
+    expect(JSON.parse(capturedStdin.trim())).toEqual({
+      key: sampleFile,
+      path: sampleFile,
+      expectedSessionId: sampleId,
+      expectedSize: st.size,
+      expectedDev: st.dev,
+      expectedIno: st.ino,
+    });
+    expect(res?.get(sampleFile)).toEqual({
+      key: sampleFile,
+      status: 'ok',
+      firstCwd: tempDir,
+      firstVersion: '0.29.5',
+      artifactParentUuid: 'u1',
+      artifactRecords: [artRec],
+    });
+  });
+
+  it('returns fallback for lone-surrogate targets without spawning or retiring the helper', async () => {
+    const fakeBin = path.join(tempDir, 'fake-helper-surrogate');
+    await fs.writeFile(fakeBin, '');
+    let spawns = 0;
+    setSessionArtifactScanSpawnForTesting((() => {
+      spawns += 1;
+      return makeFakeChild();
+    }) as unknown as typeof spawn);
+
+    const badKey = 'bad-\uD800-key';
+    const res = await scanSessionArtifactsBatchWithRust(
+      [
+        {
+          key: badKey,
+          filePath: sampleFile,
+          expectedSessionId: 'id-\uD800',
+          expectedSize: 10,
+        },
+      ],
+      { binaryPath: fakeBin },
+    );
+    expect(spawns).toBe(0);
+    expect(res?.get(badKey)).toEqual({ key: badKey, status: 'fallback' });
+    expect(hasArtifactScanHelper(fakeBin)).toBe(true);
+  });
+
+  it.each([2, 126, 127])(
+    'retires binary permanently on exit code %i',
+    async (code) => {
+      const fakeBin = path.join(tempDir, `fake-helper-exit-${code}`);
+      await fs.writeFile(fakeBin, '');
+      let spawns = 0;
+      setSessionArtifactScanSpawnForTesting((() => {
+        spawns += 1;
+        const child = makeFakeChild();
+        queueMicrotask(() => {
+          child.exitCode = code;
+          child.stdout.end();
+          child.emit('close', code, null);
+        });
+        return child;
+      }) as unknown as typeof spawn);
+
+      const st = await fs.lstat(sampleFile);
+      const target = {
+        key: sampleFile,
+        filePath: sampleFile,
+        expectedSessionId: sampleId,
+        expectedSize: st.size,
+      };
+      expect(
+        await scanSessionArtifactsBatchWithRust([target], {
+          binaryPath: fakeBin,
+        }),
+      ).toBeUndefined();
+      expect(spawns).toBe(1);
+      expect(hasArtifactScanHelper(fakeBin)).toBe(false);
+
+      expect(
+        await scanSessionArtifactsBatchWithRust([target], {
+          binaryPath: fakeBin,
+        }),
+      ).toBeUndefined();
+      expect(spawns).toBe(1);
+    },
+  );
+
+  it('retires binary on synchronous spawn ENOENT throw and async ENOEXEC error event', async () => {
+    const binSync = path.join(tempDir, 'fake-helper-sync-enoent');
+    const binAsync = path.join(tempDir, 'fake-helper-async-enoexec');
+    await fs.writeFile(binSync, '');
+    await fs.writeFile(binAsync, '');
     const st = await fs.lstat(sampleFile);
     const target = {
       key: sampleFile,
@@ -232,18 +449,69 @@ describe('session-artifact-scanner process lifecycle & fail-closed behavior', ()
       expectedSessionId: sampleId,
       expectedSize: st.size,
     };
-    const first = await scanSessionArtifactsBatchWithRust([target], {
-      binaryPath: fakeBin,
-    });
-    expect(first).toBeUndefined();
-    expect(spawns).toBe(1);
-    expect(hasArtifactScanHelper(fakeBin)).toBe(false);
 
-    const second = await scanSessionArtifactsBatchWithRust([target], {
-      binaryPath: fakeBin,
-    });
-    expect(second).toBeUndefined();
-    expect(spawns).toBe(1);
+    setSessionArtifactScanSpawnForTesting((() => {
+      const err = Object.assign(new Error('not found'), { code: 'ENOENT' });
+      throw err;
+    }) as unknown as typeof spawn);
+    expect(
+      await scanSessionArtifactsBatchWithRust([target], {
+        binaryPath: binSync,
+      }),
+    ).toBeUndefined();
+    expect(hasArtifactScanHelper(binSync)).toBe(false);
+
+    setSessionArtifactScanSpawnForTesting((() => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.emit(
+          'error',
+          Object.assign(new Error('exec format'), { code: 'ENOEXEC' }),
+        );
+      });
+      return child;
+    }) as unknown as typeof spawn);
+    expect(
+      await scanSessionArtifactsBatchWithRust([target], {
+        binaryPath: binAsync,
+      }),
+    ).toBeUndefined();
+    expect(hasArtifactScanHelper(binAsync)).toBe(false);
+  });
+
+  it('ignores stdin EPIPE without throwing or retiring when helper still succeeds', async () => {
+    const fakeBin = path.join(tempDir, 'fake-helper-epipe');
+    await fs.writeFile(fakeBin, '');
+    setSessionArtifactScanSpawnForTesting((() => {
+      const child = makeFakeChild();
+      queueMicrotask(() => {
+        child.stdin.emit(
+          'error',
+          Object.assign(new Error('epipe'), { code: 'EPIPE' }),
+        );
+        child.stdout.end(
+          `{"version":1,"type":"header"}\n{"type":"result","key":${JSON.stringify(sampleFile)},"status":"empty"}\n{"type":"done"}\n`,
+        );
+        child.exitCode = 0;
+        child.emit('close', 0, null);
+      });
+      return child;
+    }) as unknown as typeof spawn);
+
+    const st = await fs.lstat(sampleFile);
+    const res = await scanSessionArtifactsBatchWithRust(
+      [
+        {
+          key: sampleFile,
+          filePath: sampleFile,
+          expectedSessionId: sampleId,
+          expectedSize: st.size,
+        },
+      ],
+      { binaryPath: fakeBin },
+    );
+    expect(res?.get(sampleFile)).toEqual({ key: sampleFile, status: 'empty' });
+    expect(hasArtifactScanHelper(fakeBin)).toBe(true);
   });
 
   it('does not retire binary on transient exit code 1', async () => {
@@ -283,39 +551,107 @@ describe('session-artifact-scanner process lifecycle & fail-closed behavior', ()
   });
 
   it.each([
-    ['missing header', '{"type":"done"}\n'],
-    ['malformed json', '{"version":1,"type":"header"}\n{broken\n'],
-    ['missing done', '{"version":1,"type":"header"}\n'],
+    ['missing header', '{"type":"done"}\n', true],
+    ['malformed json', '{"version":1,"type":"header"}\n{broken\n', true],
+    ['missing done', '{"version":1,"type":"header"}\n', false],
     [
       'unexpected key',
       '{"version":1,"type":"header"}\n{"type":"result","key":"other","status":"empty"}\n{"type":"done"}\n',
+      true,
     ],
-  ])('fails closed when helper emits %s', async (_label, stdoutText) => {
-    const fakeBin = path.join(tempDir, 'fake-helper-proto');
-    await fs.writeFile(fakeBin, '');
-    setSessionArtifactScanSpawnForTesting((() => {
-      const child = makeFakeChild();
-      queueMicrotask(() => {
-        child.stdout.end(stdoutText);
-        child.exitCode = 0;
-        child.emit('close', 0, null);
-      });
-      return child;
-    }) as unknown as typeof spawn);
+    [
+      'duplicate result key',
+      (key: string) =>
+        `{"version":1,"type":"header"}\n{"type":"result","key":${JSON.stringify(key)},"status":"empty"}\n{"type":"result","key":${JSON.stringify(key)},"status":"empty"}\n{"type":"done"}\n`,
+      true,
+    ],
+  ])(
+    'fails closed and kills child on protocol violation (%s)',
+    async (_label, stdoutSpec, expectKill) => {
+      const fakeBin = path.join(tempDir, 'fake-helper-proto');
+      await fs.writeFile(fakeBin, '');
+      let capturedChild: ReturnType<typeof makeFakeChild> | undefined;
+      setSessionArtifactScanSpawnForTesting((() => {
+        capturedChild = makeFakeChild();
+        const child = capturedChild;
+        const payload =
+          typeof stdoutSpec === 'function'
+            ? stdoutSpec(sampleFile)
+            : stdoutSpec;
+        queueMicrotask(() => {
+          child.stdout.write(payload);
+          child.stdout.end();
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+        return child;
+      }) as unknown as typeof spawn);
 
+      const st = await fs.lstat(sampleFile);
+      const res = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: sampleFile,
+            filePath: sampleFile,
+            expectedSessionId: sampleId,
+            expectedSize: st.size,
+          },
+        ],
+        { binaryPath: fakeBin },
+      );
+      expect(res).toBeUndefined();
+      if (expectKill) {
+        expect(capturedChild?.kill).toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('enforces 30s inactivity watchdog without retiring binary, and resets timer on progress', async () => {
+    vi.useFakeTimers();
+    const fakeBin = path.join(tempDir, 'fake-helper-watchdog');
+    await fs.writeFile(fakeBin, '');
     const st = await fs.lstat(sampleFile);
-    const res = await scanSessionArtifactsBatchWithRust(
-      [
-        {
-          key: sampleFile,
-          filePath: sampleFile,
-          expectedSessionId: sampleId,
-          expectedSize: st.size,
-        },
-      ],
-      { binaryPath: fakeBin },
+    const target = {
+      key: sampleFile,
+      filePath: sampleFile,
+      expectedSessionId: sampleId,
+      expectedSize: st.size,
+    };
+
+    // 1. Silent hang -> killed at 30s, not retired.
+    let stalledChild: ReturnType<typeof makeFakeChild> | undefined;
+    setSessionArtifactScanSpawnForTesting((() => {
+      stalledChild = makeFakeChild();
+      return stalledChild;
+    }) as unknown as typeof spawn);
+    const stalledPromise = scanSessionArtifactsBatchWithRust([target], {
+      binaryPath: fakeBin,
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await stalledPromise).toBeUndefined();
+    expect(stalledChild?.kill).toHaveBeenCalledOnce();
+    expect(hasArtifactScanHelper(fakeBin)).toBe(true);
+
+    // 2. Progress at 20s and completion at 40s -> succeeds without kill.
+    let activeChild: ReturnType<typeof makeFakeChild> | undefined;
+    setSessionArtifactScanSpawnForTesting((() => {
+      activeChild = makeFakeChild();
+      return activeChild;
+    }) as unknown as typeof spawn);
+    const activePromise = scanSessionArtifactsBatchWithRust([target], {
+      binaryPath: fakeBin,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    activeChild?.stdout.write('{"version":1,"type":"header"}\n');
+    await vi.advanceTimersByTimeAsync(20_000);
+    activeChild?.stdout.end(
+      `{"type":"result","key":${JSON.stringify(sampleFile)},"status":"empty"}\n{"type":"done"}\n`,
     );
-    expect(res).toBeUndefined();
+    activeChild!.exitCode = 0;
+    activeChild?.emit('close', 0, null);
+    const res = await activePromise;
+    expect(res?.get(sampleFile)).toEqual({ key: sampleFile, status: 'empty' });
+    expect(activeChild?.kill).not.toHaveBeenCalled();
   });
 
   it('kills child and resolves undefined when aborted via AbortSignal', async () => {
@@ -343,6 +679,45 @@ describe('session-artifact-scanner process lifecycle & fail-closed behavior', ()
     controller.abort();
     expect(await pending).toBeUndefined();
     expect(capturedChild?.kill).toHaveBeenCalledOnce();
+  });
+
+  it('does not spawn a replacement single-session helper when an active batch lookup was aborted', async () => {
+    const ws = path.join(tempDir, 'ws-abort-batch');
+    const rt = path.join(tempDir, 'rt-abort-batch');
+    await fs.mkdir(ws);
+    const storage = new Storage(ws, rt);
+    const chats = path.join(storage.getProjectDir(), 'chats');
+    await fs.mkdir(chats, { recursive: true });
+
+    const sid = randomUUID();
+    await fs.writeFile(
+      path.join(chats, `${sid}.jsonl`),
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: sid,
+        cwd: ws,
+        timestamp: STAMP,
+        version: '0.29.5',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      }) + '\n',
+    );
+
+    let spawnsAfterAbort = 0;
+    setSessionArtifactScanSpawnForTesting((() => {
+      spawnsAfterAbort += 1;
+      return makeFakeChild();
+    }) as unknown as typeof spawn);
+    process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+
+    const service = new SessionService(ws, { runtimeBaseDir: rt });
+    const snapshot = await runWithArtifactScanBatch(
+      { get: async () => undefined },
+      () => service.readSessionArtifactSnapshot(sid),
+    );
+    expect(spawnsAfterAbort).toBe(0);
+    expect(snapshot?.artifacts).toEqual([]);
   });
 });
 
@@ -394,65 +769,85 @@ describe.skipIf(!hasRealBinary)(
       await fs.rm(temp, { recursive: true, force: true });
     });
 
-    async function assertSingleParity(sessionId: string) {
-      process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
-      let jsOutcome:
-        | { ok: true; value: unknown }
-        | {
-            ok: false;
-            name?: string;
+    async function assertSingleParity(
+      sessionId: string,
+      opts: { expectRustSpawn?: boolean } = {},
+    ) {
+      const expectRustSpawn = opts.expectRustSpawn ?? true;
+      let spawnCount = 0;
+      setSessionArtifactScanSpawnForTesting(((
+        ...args: Parameters<typeof spawn>
+      ) => {
+        spawnCount += 1;
+        return spawn(...args);
+      }) as typeof spawn);
+
+      try {
+        process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
+        let jsOutcome:
+          | { ok: true; value: unknown }
+          | {
+              ok: false;
+              name?: string;
+              code?: string;
+              dimension?: string;
+              measuredBytes?: number;
+            };
+        try {
+          jsOutcome = {
+            ok: true,
+            value: await service.readSessionArtifactSnapshot(sessionId),
+          };
+        } catch (err) {
+          const e = err as Error & {
             code?: string;
             dimension?: string;
             measuredBytes?: number;
           };
-      try {
-        jsOutcome = {
-          ok: true,
-          value: await service.readSessionArtifactSnapshot(sessionId),
-        };
-      } catch (err) {
-        const e = err as Error & {
-          code?: string;
-          dimension?: string;
-          measuredBytes?: number;
-        };
-        jsOutcome = {
-          ok: false,
-          name: e.name,
-          code: e.code,
-          dimension: e.dimension,
-          measuredBytes: e.measuredBytes,
-        };
-      }
+          jsOutcome = {
+            ok: false,
+            name: e.name,
+            code: e.code,
+            dimension: e.dimension,
+            measuredBytes: e.measuredBytes,
+          };
+        }
+        expect(spawnCount).toBe(0);
 
-      delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
-      process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
-      let rustOutcome: typeof jsOutcome;
-      try {
-        rustOutcome = {
-          ok: true,
-          value: await service.readSessionArtifactSnapshot(sessionId),
-        };
-      } catch (err) {
-        const e = err as Error & {
-          code?: string;
-          dimension?: string;
-          measuredBytes?: number;
-        };
-        rustOutcome = {
-          ok: false,
-          name: e.name,
-          code: e.code,
-          dimension: e.dimension,
-          measuredBytes: e.measuredBytes,
-        };
-      }
+        delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+        process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+        let rustOutcome: typeof jsOutcome;
+        try {
+          rustOutcome = {
+            ok: true,
+            value: await service.readSessionArtifactSnapshot(sessionId),
+          };
+        } catch (err) {
+          const e = err as Error & {
+            code?: string;
+            dimension?: string;
+            measuredBytes?: number;
+          };
+          rustOutcome = {
+            ok: false,
+            name: e.name,
+            code: e.code,
+            dimension: e.dimension,
+            measuredBytes: e.measuredBytes,
+          };
+        }
+        if (expectRustSpawn) {
+          expect(spawnCount).toBe(1);
+        }
 
-      expect(rustOutcome).toEqual(jsOutcome);
-      return rustOutcome;
+        expect(rustOutcome).toEqual(jsOutcome);
+        return rustOutcome;
+      } finally {
+        setSessionArtifactScanSpawnForTesting(undefined);
+      }
     }
 
-    it('resolves active-chain artifacts and excludes rewound branches identically to JS', async () => {
+    it('resolves active-chain artifacts, updated changes, and session_artifact_snapshot resets identically to JS', async () => {
       const id = randomUUID();
       const common = {
         sessionId: id,
@@ -504,12 +899,27 @@ describe.skipIf(!hasRealBinary)(
           sequence: 3,
           workspacePath: 'active.md',
         }),
-        // Chained side artifact (parent is previous side artifact)
         makeArtifactEventRecord(id, cwd, {
-          uuid: 'art-chained',
+          uuid: 'art-updated',
           parentUuid: 'art-active',
           sequence: 4,
-          workspacePath: 'chained.md',
+          workspacePath: 'active.md',
+          title: 'Active Updated',
+          action: 'updated',
+        }),
+        // Compaction/fork snapshot resets accumulator: drops pre.md/active.md and seeds snap.md
+        makeArtifactSnapshotRecord(id, cwd, {
+          uuid: 'art-snapshot',
+          parentUuid: 'art-updated',
+          sequence: 5,
+          workspacePaths: ['snap.md'],
+          tombstonedPaths: ['pre.md'],
+        }),
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-after-snap',
+          parentUuid: 'art-snapshot',
+          sequence: 6,
+          workspacePath: 'after-snap.md',
         }),
         // Trailing non-blocking side records
         {
@@ -535,7 +945,6 @@ describe.skipIf(!hasRealBinary)(
         records.map((r) => JSON.stringify(r)).join('\n') + '\n',
       );
 
-      // Verify Rust itself handles this file on the fast track (status === 'ok').
       const st = await fs.lstat(filePath);
       const raw = await scanSessionArtifactsBatchWithRust([
         {
@@ -550,10 +959,15 @@ describe.skipIf(!hasRealBinary)(
       const entry = raw?.get(filePath);
       expect(entry?.status).toBe('ok');
       if (entry?.status === 'ok') {
+        expect(entry.artifactParentUuid).toBe('title-1');
+        expect(entry.firstCwd).toBe(cwd);
+        expect(entry.firstVersion).toBe('0.29.5');
         expect(entry.artifactRecords.map((r) => r.uuid)).toEqual([
           'art-pre',
           'art-active',
-          'art-chained',
+          'art-updated',
+          'art-snapshot',
+          'art-after-snap',
         ]);
       }
 
@@ -562,12 +976,83 @@ describe.skipIf(!hasRealBinary)(
       if (outcome.ok) {
         const snap = outcome.value as {
           artifacts: Array<{ workspacePath?: string }>;
+          tombstonedIds: string[];
         };
         expect(snap.artifacts.map((a) => a.workspacePath)).toEqual([
-          'pre.md',
-          'active.md',
-          'chained.md',
+          'snap.md',
+          'after-snap.md',
         ]);
+        expect(snap.tombstonedIds).toContain(
+          stableSessionArtifactId(id, 'workspace:pre.md'),
+        );
+      }
+    });
+
+    it('matches JS classification for every subtype in ARTIFACT_RECORD_SUBTYPES, MANAGED_SESSION_RECORD_SUBTYPES, and NON_CONVERSATION_RECORD_SUBTYPES', async () => {
+      expect(ARTIFACT_RECORD_SUBTYPES.size).toBeGreaterThanOrEqual(2);
+      expect(MANAGED_SESSION_RECORD_SUBTYPES.size).toBeGreaterThanOrEqual(4);
+      expect(NON_CONVERSATION_RECORD_SUBTYPES.size).toBeGreaterThanOrEqual(6);
+
+      for (const subtype of NON_CONVERSATION_RECORD_SUBTYPES) {
+        const id = randomUUID();
+        const common = {
+          sessionId: id,
+          cwd,
+          timestamp: STAMP,
+          version: '0.29.5',
+        };
+        // Place the side subtype between an active artifact and the next active turn
+        // AND at the tail after an active artifact so both blocking vs non-blocking
+        // and conversation vs non-conversation classification are exercised.
+        const records = [
+          { ...common, uuid: 'u1', parentUuid: null, type: 'user' },
+          makeArtifactEventRecord(id, cwd, {
+            uuid: 'art-mid',
+            parentUuid: 'u1',
+            sequence: 1,
+            workspacePath: `mid-${subtype}.md`,
+          }),
+          {
+            ...common,
+            uuid: `side-mid-${subtype}`,
+            parentUuid: 'u1',
+            type: 'system',
+            subtype,
+          },
+          { ...common, uuid: 'a1', parentUuid: 'u1', type: 'assistant' },
+          makeArtifactEventRecord(id, cwd, {
+            uuid: 'art-tail',
+            parentUuid: 'a1',
+            sequence: 2,
+            workspacePath: `tail-${subtype}.md`,
+          }),
+          {
+            ...common,
+            uuid: `side-tail-${subtype}`,
+            parentUuid: 'a1',
+            type: 'system',
+            subtype,
+          },
+        ];
+        const filePath = path.join(chatsDir, `${id}.jsonl`);
+        await fs.writeFile(
+          filePath,
+          records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+        );
+        const st = await fs.lstat(filePath);
+        const raw = await scanSessionArtifactsBatchWithRust([
+          {
+            key: filePath,
+            filePath,
+            expectedSessionId: id,
+            expectedSize: st.size,
+          },
+        ]);
+        expect({ subtype, status: raw?.get(filePath)?.status }).toEqual({
+          subtype,
+          status: 'ok',
+        });
+        await assertSingleParity(id);
       }
     });
 
@@ -584,7 +1069,13 @@ describe.skipIf(!hasRealBinary)(
           message: { role: 'user', parts: [{ text: 'hello' }] },
         });
 
-      const cases: Array<{ name: string; build: (id: string) => Buffer }> = [
+      const cases: Array<{
+        name: string;
+        build: (id: string) => Buffer;
+        assertOutcome?: (
+          outcome: Awaited<ReturnType<typeof assertSingleParity>>,
+        ) => void;
+      }> = [
         {
           name: 'glued valid JSON objects',
           build: (id) =>
@@ -602,6 +1093,9 @@ describe.skipIf(!hasRealBinary)(
                 }) +
                 '\n',
             ),
+          assertOutcome: (outcome) => {
+            expect(outcome.ok).toBe(true);
+          },
         },
         {
           name: 'glued artifact event recovered by JS after Rust fallback',
@@ -618,11 +1112,25 @@ describe.skipIf(!hasRealBinary)(
                 ) +
                 '\n',
             ),
+          assertOutcome: (outcome) => {
+            expect(outcome.ok).toBe(true);
+            if (outcome.ok) {
+              const snap = outcome.value as {
+                artifacts: Array<{ workspacePath?: string }>;
+              };
+              expect(snap.artifacts.map((a) => a.workspacePath)).toEqual([
+                'glued.md',
+              ]);
+            }
+          },
         },
         {
           name: 'unterminated trailing partial line',
           build: (id) =>
             Buffer.from(`${baseRecord(id, 'u1')}\n{"uuid":"b","type":"sys`),
+          assertOutcome: (outcome) => {
+            expect(outcome.ok).toBe(false);
+          },
         },
         {
           name: 'truncated JSON line',
@@ -661,6 +1169,7 @@ describe.skipIf(!hasRealBinary)(
                 workspacePath: 'cr.md',
               }),
             ).replace('"subtype":', '\r"subtype":');
+            expect(art).toContain('\r"subtype":');
             return Buffer.from(`${baseRecord(id)}\n${art}\n`);
           },
         },
@@ -738,7 +1247,8 @@ describe.skipIf(!hasRealBinary)(
           caseName: testCase.name,
           status: 'fallback',
         });
-        await assertSingleParity(id);
+        const outcome = await assertSingleParity(id);
+        testCase.assertOutcome?.(outcome);
       }
     });
 
@@ -827,6 +1337,7 @@ describe.skipIf(!hasRealBinary)(
         '"subtype":"session_artifact_event"',
         '"subtype":"\\u0073ession_artifact_event"',
       );
+      expect(art).toContain('"subtype":"\\u0073ession_artifact_event"');
       await fs.writeFile(filePath, `${u1}\n${art}\n`);
       const st = await fs.lstat(filePath);
       const raw = await scanSessionArtifactsBatchWithRust([
@@ -850,8 +1361,8 @@ describe.skipIf(!hasRealBinary)(
       }
     });
 
-    it('matches JS exact line_too_large and retained_too_large budgets (including >= 4 MiB multi-threaded partition path)', async () => {
-      // 1. Line too large (terminated + unterminated)
+    it('matches JS exact line_too_large and retained_too_large budgets across sequential and >= 4 MiB multi-threaded paths', async () => {
+      // 1. Small line_too_large (newline-terminated)
       const lineId = randomUUID();
       const lineFile = path.join(chatsDir, `${lineId}.jsonl`);
       await fs.writeFile(
@@ -941,53 +1452,59 @@ describe.skipIf(!hasRealBinary)(
       }
       setArtifactLibraryMaxRetainedEstimateBytesForTest(undefined);
 
-      // 3. >= 4 MiB single file exercising Unix multi-threaded pread partition path
-      const largeId = randomUUID();
-      const largeFile = path.join(chatsDir, `${largeId}.jsonl`);
+      // 3. >= 4 MiB single file: multi-threaded pread partition happy path + metadata parity
       const pad = 'x'.repeat(256 * 1024);
-      const largeLines: string[] = [
-        JSON.stringify({
-          uuid: 'u0',
-          parentUuid: null,
-          sessionId: largeId,
-          cwd,
-          timestamp: STAMP,
-          version: '0.29.5',
-          type: 'user',
-        }),
-      ];
-      let parent = 'u0';
-      for (let i = 1; i <= 20; i += 1) {
-        const uuid = `turn-${i}`;
-        largeLines.push(
+      const buildLargeLines = (sessionId: string) => {
+        const built: string[] = [
           JSON.stringify({
-            uuid,
-            parentUuid: parent,
-            sessionId: largeId,
+            uuid: 'u0',
+            parentUuid: null,
+            sessionId,
             cwd,
             timestamp: STAMP,
             version: '0.29.5',
-            type: 'tool_result',
-            message: { role: 'user', parts: [{ text: pad }] },
+            type: 'user',
           }),
-        );
-        parent = uuid;
-        if (i === 10 || i === 18) {
-          largeLines.push(
-            JSON.stringify(
-              makeArtifactEventRecord(largeId, cwd, {
-                uuid: `art-${i}`,
-                parentUuid: uuid,
-                sequence: i,
-                workspacePath: `doc-${i}.md`,
-              }),
-            ),
+        ];
+        let prevUuid = 'u0';
+        for (let i = 1; i <= 20; i += 1) {
+          const uuid = `turn-${i}`;
+          built.push(
+            JSON.stringify({
+              uuid,
+              parentUuid: prevUuid,
+              sessionId,
+              cwd,
+              timestamp: STAMP,
+              version: '0.29.5',
+              type: 'tool_result',
+              message: { role: 'user', parts: [{ text: pad }] },
+            }),
           );
+          prevUuid = uuid;
+          if (i === 10 || i === 18) {
+            built.push(
+              JSON.stringify(
+                makeArtifactEventRecord(sessionId, cwd, {
+                  uuid: `art-${i}`,
+                  parentUuid: uuid,
+                  sequence: i,
+                  workspacePath: `doc-${i}.md`,
+                }),
+              ),
+            );
+          }
         }
-      }
+        return { lines: built, leafUuid: prevUuid };
+      };
+
+      const largeId = randomUUID();
+      const largeFile = path.join(chatsDir, `${largeId}.jsonl`);
+      const { lines: largeLines } = buildLargeLines(largeId);
       await fs.writeFile(largeFile, largeLines.join('\n') + '\n');
       const largeStat = await fs.lstat(largeFile);
       expect(largeStat.size).toBeGreaterThan(5 * 1024 * 1024);
+
       const rawLargeRes = await scanSessionArtifactsBatchWithRust(
         [
           {
@@ -1014,25 +1531,181 @@ describe.skipIf(!hasRealBinary)(
         ]);
       }
 
-      // 4. Verify removeSessionArtifactForLibrary works when state came from Rust fast track
-      process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
-      const targetArtifactId = stableSessionArtifactId(
+      // 4. >= 4 MiB multi-partition retained_too_large (exercises shared AtomicUsize truncation + exact sequential merge)
+      setArtifactLibraryMaxRetainedEstimateBytesForTest(4 * 1024);
+      const rawLargeRetained = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: largeFile,
+            filePath: largeFile,
+            expectedSessionId: largeId,
+            expectedSize: largeStat.size,
+          },
+        ],
+        { threads: 4, maxRetainedBytes: 4 * 1024 },
+      );
+      expect(rawLargeRetained?.get(largeFile)?.status).toBe(
+        'retained_too_large',
+      );
+      const largeRetainedOutcome = await assertSingleParity(largeId);
+      expect(largeRetainedOutcome.ok).toBe(false);
+      if (!largeRetainedOutcome.ok) {
+        expect(largeRetainedOutcome.dimension).toBe('artifact_library');
+      }
+      setArtifactLibraryMaxRetainedEstimateBytesForTest(undefined);
+
+      // 5. >= 4 MiB multi-partition unterminated oversized tail line (no trailing newline)
+      const unterminatedId = randomUUID();
+      const unterminatedFile = path.join(chatsDir, `${unterminatedId}.jsonl`);
+      const { lines: unterminatedLines, leafUuid: unterminatedLeaf } =
+        buildLargeLines(unterminatedId);
+      const oversizedTail = JSON.stringify({
+        uuid: 'tail-huge',
+        parentUuid: unterminatedLeaf,
+        sessionId: unterminatedId,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+        type: 'tool_result',
+        message: { role: 'user', parts: [{ text: 'z'.repeat(600 * 1024) }] },
+      });
+      await fs.writeFile(
+        unterminatedFile,
+        unterminatedLines.join('\n') + '\n' + oversizedTail,
+      );
+      const unterminatedStat = await fs.lstat(unterminatedFile);
+      expect(unterminatedStat.size).toBeGreaterThan(5 * 1024 * 1024);
+      setSessionTranscriptMaxLineBytesForTest(300 * 1024);
+      const rawUnterm = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: unterminatedFile,
+            filePath: unterminatedFile,
+            expectedSessionId: unterminatedId,
+            expectedSize: unterminatedStat.size,
+          },
+        ],
+        { threads: 4, maxLineBytes: 300 * 1024 },
+      );
+      expect(rawUnterm?.get(unterminatedFile)?.status).toBe('line_too_large');
+      const untermOutcome = await assertSingleParity(unterminatedId);
+      expect(untermOutcome.ok).toBe(false);
+      if (!untermOutcome.ok) {
+        expect(untermOutcome.dimension).toBe('line');
+      }
+      setSessionTranscriptMaxLineBytesForTest(undefined);
+
+      // 6. Metadata parity on removeSessionArtifactForLibrary (parentUuid, cwd, version)
+      const cloneId = randomUUID();
+      const cloneFile = path.join(chatsDir, `${cloneId}.jsonl`);
+      const { lines: cloneLines } = buildLargeLines(cloneId);
+      await fs.writeFile(cloneFile, cloneLines.join('\n') + '\n');
+      const targetRust = stableSessionArtifactId(
         largeId,
         'workspace:doc-10.md',
       );
-      const removed = await service.removeSessionArtifactForLibrary(
-        largeId,
-        targetArtifactId,
-        {
+      const targetJs = stableSessionArtifactId(cloneId, 'workspace:doc-10.md');
+
+      delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+      process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+      expect(
+        await service.removeSessionArtifactForLibrary(largeId, targetRust, {
           assertStorageUnchanged: async () => {},
           assertCanMutate: () => {},
-        },
+        }),
+      ).toBe(true);
+
+      process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
+      expect(
+        await service.removeSessionArtifactForLibrary(cloneId, targetJs, {
+          assertStorageUnchanged: async () => {},
+          assertCanMutate: () => {},
+        }),
+      ).toBe(true);
+
+      const lastRecord = async (file: string) => {
+        const content = await fs.readFile(file, 'utf8');
+        const parts = content.trim().split('\n');
+        return JSON.parse(parts[parts.length - 1]!) as {
+          parentUuid: string | null;
+          cwd: string;
+          version: string;
+        };
+      };
+      const rustAppended = await lastRecord(largeFile);
+      const jsAppended = await lastRecord(cloneFile);
+      expect({
+        parentUuid: rustAppended.parentUuid,
+        cwd: rustAppended.cwd,
+        version: rustAppended.version,
+      }).toEqual({
+        parentUuid: jsAppended.parentUuid,
+        cwd: jsAppended.cwd,
+        version: jsAppended.version,
+      });
+    });
+
+    it('produces identical status at threads=1 and threads=8 when a non-first partition record carries null cwd/version', async () => {
+      const id = randomUUID();
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      const pad = 'm'.repeat(256 * 1024);
+      const lines: string[] = [
+        JSON.stringify({
+          uuid: 'u0',
+          parentUuid: null,
+          sessionId: id,
+          cwd,
+          timestamp: STAMP,
+          version: '0.29.5',
+          type: 'user',
+        }),
+      ];
+      let prev = 'u0';
+      for (let i = 1; i <= 22; i += 1) {
+        const uuid = `rec-${i}`;
+        lines.push(
+          JSON.stringify({
+            uuid,
+            parentUuid: prev,
+            sessionId: id,
+            cwd: null,
+            version: null,
+            timestamp: STAMP,
+            type: 'tool_result',
+            message: { role: 'user', parts: [{ text: pad }] },
+          }),
+        );
+        prev = uuid;
+      }
+      await fs.writeFile(filePath, lines.join('\n') + '\n');
+      const st = await fs.lstat(filePath);
+      expect(st.size).toBeGreaterThan(5 * 1024 * 1024);
+
+      const t1 = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: filePath,
+            filePath,
+            expectedSessionId: id,
+            expectedSize: st.size,
+          },
+        ],
+        { threads: 1 },
       );
-      expect(removed).toBe(true);
-      const afterRemove = await service.readSessionArtifactSnapshot(largeId);
-      expect(afterRemove?.artifacts.map((a) => a.workspacePath)).toEqual([
-        'doc-18.md',
-      ]);
+      const t8 = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: filePath,
+            filePath,
+            expectedSessionId: id,
+            expectedSize: st.size,
+          },
+        ],
+        { threads: 8 },
+      );
+      expect(t1?.get(filePath)?.status).toBe('ok');
+      expect(t8?.get(filePath)).toEqual(t1?.get(filePath));
+      await assertSingleParity(id);
     });
 
     it('reports changed when expectedSize differs from the on-disk file', async () => {
@@ -1062,7 +1735,7 @@ describe.skipIf(!hasRealBinary)(
       expect(res?.get(filePath)?.status).toBe('changed');
     });
 
-    it('scans mixed active, archived, corrupt, and missing sessions in a single Rust spawn via readSessionArtifactSnapshots', async () => {
+    it('scans mixed active, archived, corrupt, and missing sessions in a single Rust spawn via startArtifactScanBatch (including tight shared budget deferral)', async () => {
       const ids: string[] = [];
       for (let i = 0; i < 10; i += 1) {
         const id = randomUUID();
@@ -1109,14 +1782,35 @@ describe.skipIf(!hasRealBinary)(
       const missingId = randomUUID();
       ids.push(missingId);
 
-      // Baseline JS batch
-      process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
-      const jsMap = await service.readSessionArtifactSnapshots(ids);
+      const readAll = async () => {
+        const map = new Map<
+          string,
+          | { status: 'ok'; snapshot: unknown }
+          | { status: 'error'; error: unknown }
+        >();
+        for (const id of ids) {
+          try {
+            map.set(id, {
+              status: 'ok',
+              snapshot: await service.readSessionArtifactSnapshot(id),
+            });
+          } catch (error) {
+            map.set(id, { status: 'error', error });
+          }
+        }
+        return map;
+      };
 
-      // Rust batch: force low threshold and count spawns!
+      // Baseline JS
+      process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
+      const jsMap = await readAll();
+
+      // Rust batch with low threshold + tight shared budget to also exercise
+      // multi-worker deferral in cmd_scan_artifacts.
       delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
       process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
       process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = String(100 * 1024 * 1024);
+      setArtifactLibraryMaxRetainedEstimateBytesForTest(4096);
 
       let spawnCount = 0;
       setSessionArtifactScanSpawnForTesting(((
@@ -1126,8 +1820,34 @@ describe.skipIf(!hasRealBinary)(
         return spawn(...args);
       }) as typeof spawn);
 
-      const rustMap = await service.readSessionArtifactSnapshots(ids);
+      const candidates = await collectArtifactScanBatchCandidates(
+        chatsDir,
+        ids,
+      );
+      const batch = startArtifactScanBatch(candidates);
+      expect(batch).toBeDefined();
+
+      let lookupHits = 0;
+      const wrappedLookup = {
+        get: async (
+          expected: Parameters<NonNullable<typeof batch>['lookup']['get']>[0],
+          limits: Parameters<NonNullable<typeof batch>['lookup']['get']>[1],
+        ) => {
+          const hit = await batch!.lookup.get(expected, limits);
+          if (hit !== undefined) lookupHits += 1;
+          return hit;
+        },
+      };
+
+      let rustMap: Awaited<ReturnType<typeof readAll>>;
+      try {
+        rustMap = await runWithArtifactScanBatch(wrappedLookup, readAll);
+      } finally {
+        batch!.dispose();
+      }
+
       expect(spawnCount).toBe(1);
+      expect(lookupHits).toBe(10);
 
       for (const id of ids) {
         const j = jsMap.get(id)!;

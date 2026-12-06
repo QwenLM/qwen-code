@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
@@ -351,6 +352,60 @@ describe('artifact library session metadata', () => {
         );
         expect(spawnCount).toBe(1);
         expect(secondBatch).toEqual(firstBatch);
+
+        // Disconnect via cancelOnClose kills the in-flight batch helper and
+        // never spawns replacement single-session helpers for in-flight reads.
+        const freshCache = new WorkspaceArtifactCache(runtime);
+        process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+        let spawnsDuringDisconnect = 0;
+        let fakeKill: ReturnType<typeof vi.fn> | undefined;
+        setSessionArtifactScanSpawnForTesting((() => {
+          spawnsDuringDisconnect += 1;
+          const child = new EventEmitter() as EventEmitter & {
+            stdin: PassThrough;
+            stdout: PassThrough;
+            killed: boolean;
+            exitCode: number | null;
+            signalCode: NodeJS.Signals | null;
+            kill: ReturnType<typeof vi.fn>;
+          };
+          child.stdin = new PassThrough();
+          child.stdout = new PassThrough();
+          child.killed = false;
+          child.exitCode = null;
+          child.signalCode = null;
+          fakeKill = vi.fn(() => {
+            child.killed = true;
+            return true;
+          });
+          child.kill = fakeKill;
+          return child;
+        }) as unknown as typeof spawn);
+
+        const disconnectEmitter = new EventEmitter() as EventEmitter & {
+          writableEnded: boolean;
+          destroyed: boolean;
+        };
+        disconnectEmitter.writableEnded = false;
+        disconnectEmitter.destroyed = false;
+
+        const disconnectBatch = await freshCache.runBatchRead(
+          ids,
+          async () => {
+            const inFlight = Promise.all(
+              ids.map((sessionId) => freshCache.read(sessionId)),
+            );
+            disconnectEmitter.destroyed = true;
+            disconnectEmitter.emit('close');
+            return await inFlight;
+          },
+          { cancelOnClose: disconnectEmitter },
+        );
+        expect(fakeKill).toHaveBeenCalledOnce();
+        expect(spawnsDuringDisconnect).toBe(1);
+        expect(disconnectBatch[2]?.artifacts.map((a) => a.id)).toEqual([
+          thirdArtifactId,
+        ]);
       } finally {
         resetSessionArtifactScannerForTesting();
         if (savedMinFiles === undefined)
