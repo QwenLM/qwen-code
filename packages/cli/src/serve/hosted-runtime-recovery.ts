@@ -3059,6 +3059,7 @@ export async function recoverHostedRuntimeTurn(input: {
               // rejection here is a failed read, not a clean "not found".
               debugLogger.warn(
                 'Reading a lost execution record failed.',
+                item.executionCallId,
                 cause,
               );
               return undefined;
