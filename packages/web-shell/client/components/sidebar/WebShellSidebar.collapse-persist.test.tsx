@@ -2980,6 +2980,66 @@ describe('WebShellSidebar rail navigation', () => {
     ).toBe('418');
   });
 
+  it('keeps the rail tooltip hidden on non-focus-visible programmatic focus and clears it on Escape', async () => {
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const home = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const matchesSpy = vi.spyOn(home, 'matches').mockReturnValue(false);
+    try {
+      act(() => {
+        home.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      });
+      await flushSidebar();
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+      matchesSpy.mockReturnValue(true);
+      act(() => {
+        home.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      });
+      await flushSidebar();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        'Home',
+      );
+
+      act(() => {
+        home.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flushSidebar();
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      matchesSpy.mockRestore();
+    }
+  });
+
+  it('suppresses synthetic rail hover tooltips right after mobileOpen until the pointer moves', async () => {
+    renderSidebar(false, { layout: 'rail', mobileOpen: true });
+    await flushSidebar();
+    const home = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const hover = new PointerEvent('pointerover', { bubbles: true });
+    Object.defineProperty(hover, 'pointerType', { value: 'mouse' });
+    act(() => {
+      home.dispatchEvent(hover);
+    });
+    await flushSidebar();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    const move = new PointerEvent('pointermove', { bubbles: true });
+    Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+    act(() => {
+      home.dispatchEvent(move);
+    });
+    await flushSidebar();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+      'Home',
+    );
+  });
+
   it('drops the rail tooltip when the rail unmounts under it', async () => {
     renderSidebar(false, { layout: 'rail' });
     await flushSidebar();

@@ -3593,6 +3593,23 @@ describe('App session callbacks', () => {
 
       // Once every overlay is gone, Escape closes the sidebar drawer itself.
       menu.remove();
+      const selectionMarker = document.createElement('div');
+      selectionMarker.setAttribute('data-web-shell-sidebar-selection-mode', '');
+      document.body.appendChild(selectionMarker);
+      try {
+        act(() => {
+          drawer!.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+        });
+        await flush();
+        expect(
+          container.querySelector('[data-sidebar-shell][role="dialog"]'),
+        ).not.toBeNull();
+      } finally {
+        selectionMarker.remove();
+      }
+
       act(() => {
         drawer!.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),

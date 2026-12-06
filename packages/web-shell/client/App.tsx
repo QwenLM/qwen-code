@@ -4369,12 +4369,12 @@ export function App({
       // The fullscreen artifact surface owns Escape too (it shrinks back);
       // a force-hidden drawer must not swallow the key first.
       if (artifactPanelFullscreenRef.current) return;
-      // An open session action sheet or sidebar dropdown menu portals outside
-      // [data-sidebar-shell] and may leave focus on the underlying trigger, so
-      // let Escape dismiss the overlay first instead of closing the drawer.
+      // An open session action sheet, sidebar dropdown menu, or bulk-selection
+      // mode owns the first Escape so users can exit selection without
+      // dismissing the entire mobile/tablet drawer.
       const sidebarRoot = sidebarLayoutRef.current?.getRootNode();
       const openOverlaySelector =
-        '[data-web-shell-session-action-sheet][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]';
+        '[data-web-shell-session-action-sheet][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"], [data-web-shell-sidebar-selection-mode]';
       if (
         document.querySelector(openOverlaySelector) !== null ||
         (sidebarRoot instanceof ShadowRoot &&

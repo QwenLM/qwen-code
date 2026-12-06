@@ -1566,12 +1566,21 @@ export function WebShellSidebar({
   const [localFilesSlot, setLocalFilesSlot] = useState<HTMLDivElement | null>(
     null,
   );
-  // The rail subtree owns the More popover; a layout change unmounts that
-  // owner, so reset alongside mobileOpen/collapsed/activePage — or the rail
-  // returns with a phantom menu the user never reopened.
+  // The rail subtree owns the More popover and tooltip hint; a layout or
+  // drawer transition unmounts or reveals that owner under the pointer, so
+  // reset alongside mobileOpen/collapsed/activePage — otherwise a newly opened
+  // compact drawer immediately fires a stray rail tooltip over the header.
+  // Opening the compact drawer slides the rail directly under the hamburger
+  // button's resting pointer (x=12..52, y=12..52). Suppress synthetic mouse
+  // pointerover tooltips until the user moves the pointer after opening.
+  const railHintRequiresMoveRef = useRef(Boolean(mobileOpen));
+  useLayoutEffect(() => {
+    railHintRequiresMoveRef.current = Boolean(mobileOpen);
+  }, [mobileOpen]);
   useEffect(() => {
     setMoreOpen(false);
     setHomePreviewOpen(false);
+    setNavigationHint(null);
   }, [mobileOpen, collapsed, activePage, layout]);
   const railLayout = layout === 'rail';
   useLayoutEffect(() => {
@@ -2429,10 +2438,13 @@ export function WebShellSidebar({
   useEffect(() => {
     if (!selectionMode || bulkWorking || bulkDeleteCandidate) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') exitSelection();
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      event.preventDefault();
+      exitSelection();
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [selectionMode, bulkWorking, bulkDeleteCandidate, exitSelection]);
   const [actionSheetTarget, setActionSheetTarget] =
     useState<ActionSheetTarget | null>(null);
@@ -9921,6 +9933,7 @@ export function WebShellSidebar({
           containerWidth !== undefined && containerWidth <= 760 ? '' : undefined
         }
         data-narrow={isNarrowSidebar ? '' : undefined}
+        data-web-shell-sidebar-selection-mode={selectionMode ? '' : undefined}
         style={sidebarStyle}
       >
         {groupMenu && (
@@ -10359,6 +10372,32 @@ export function WebShellSidebar({
               ref={railNavRef}
               onPointerOver={(event) => {
                 if (event.pointerType !== 'mouse') return;
+                // Opening the compact drawer slides the rail directly under the
+                // hamburger button's resting cursor (x=12..52, y=12..52), firing
+                // a synthetic mouse pointerover on Home before the user moves.
+                // Require an explicit pointer move after mobileOpen before
+                // showing hover hints so the drawer opens cleanly.
+                if (railHintRequiresMoveRef.current) return;
+                const button = (event.target as Element).closest('button');
+                setNavigationHint(
+                  !moreOpen &&
+                    !button?.hasAttribute('data-web-shell-overload-strip') &&
+                    !(
+                      homePreviewAvailable &&
+                      button?.hasAttribute('data-web-shell-home-trigger')
+                    ) &&
+                    event.currentTarget.contains(button)
+                    ? button
+                    : null,
+                );
+              }}
+              onPointerMove={(event) => {
+                if (
+                  event.pointerType !== 'mouse' ||
+                  !railHintRequiresMoveRef.current
+                )
+                  return;
+                railHintRequiresMoveRef.current = false;
                 const button = (event.target as Element).closest('button');
                 setNavigationHint(
                   !moreOpen &&
@@ -10383,8 +10422,23 @@ export function WebShellSidebar({
               }}
               onFocusCapture={(event) => {
                 const button = event.target.closest('button');
+                // Only show keyboard-focus hints for focus-visible navigation
+                // (Tab/arrow traversal), not mouse-click focus such as
+                // clicking the compact drawer trigger or rail buttons —
+                // otherwise a floating "Home"/"Expand" tooltip paints over the
+                // opened drawer or composer. Treat unsupported `:focus-visible`
+                // selectors (e.g. jsdom) as keyboard-visible when focused.
+                let focusVisible = true;
+                try {
+                  if (button && typeof button.matches === 'function') {
+                    focusVisible = button.matches(':focus-visible');
+                  }
+                } catch {
+                  focusVisible = true;
+                }
                 setNavigationHint(
-                  !moreOpen &&
+                  focusVisible &&
+                    !moreOpen &&
                     !(
                       homePreviewAvailable &&
                       button?.hasAttribute('data-web-shell-home-trigger')
@@ -10396,6 +10450,11 @@ export function WebShellSidebar({
               }}
               onBlurCapture={() => setNavigationHint(null)}
               onClickCapture={() => setNavigationHint(null)}
+              onKeyDownCapture={(event) => {
+                if (event.key === 'Escape' && navigationHint !== null) {
+                  setNavigationHint(null);
+                }
+              }}
               className={styles.rail}
               aria-label={t('sidebar.navigation')}
               data-web-shell-navigation-rail

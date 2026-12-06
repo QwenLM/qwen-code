@@ -291,3 +291,21 @@ it('scopes custom active styles and excludes disabled rail buttons from hover', 
     /\.railLayout\s+\.rail\s+:is\(\.pluginButton, \.footerButton, \.collapseButton\):is\(\s*:hover:where\(:not\(:disabled\)\),/,
   );
 });
+
+describe('WebShellSidebar rail & tablet navigation stylesheet', () => {
+  it('caps docked rail sidebar width to 38% (min 276px) on tablet viewports without shrinking desktop', () => {
+    const tabletMedia = mediaText(/max-width:\s*1024px/);
+    expect(tabletMedia).toMatch(
+      /\.sidebar\.railLayout:not\(\.collapsed\):not\(\.mobileOpen\):not\(\.homePopover\)\s*\{[^}]*calc\(var\(--web-shell-sidebar-container-width, 100vw\) \* 0\.38\)/,
+    );
+  });
+
+  it('renders an active left accent bar on the current rail navigation item and elevates the collapsed Home popover', () => {
+    expect(sidebarCss).toMatch(
+      /\.railLayout\s+\.rail\s+:is\(\s*\.pluginButton,\s*\.footerButton,\s*\.collapseButton\s*\)\[aria-current='page'\]::before\s*\{[^}]*inset-inline-start:\s*-6px;[^}]*width:\s*3px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.homePopover\s*\{[^}]*border-radius:\s*12px;[^}]*box-shadow:/,
+    );
+  });
+});
