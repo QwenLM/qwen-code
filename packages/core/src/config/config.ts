@@ -743,13 +743,11 @@ export interface BugCommandSettings {
 
 export interface ChatCompressionSettings {
   /**
-   * Flat token estimate for an inline image / document part whose bytes
-   * do not resolve to image dimensions; at the default 1600 a parseable
-   * static image is instead priced by resolution, and any other value
-   * overrides that for every binary part. Also used as the placeholder
-   * budget when stripping inline media out of the side-query compaction
-   * prompt. Default 1600.
-   * Env override: `QWEN_IMAGE_TOKEN_ESTIMATE`.
+   * Flat token estimate for a binary part whose bytes do not resolve to image
+   * dimensions; at the default 1600 a parseable static image is priced by
+   * resolution instead, and any other value overrides that for every binary
+   * part. Also the placeholder budget when stripping inline media out of the
+   * side-query compaction prompt. Env override: `QWEN_IMAGE_TOKEN_ESTIMATE`.
    */
   imageTokenEstimate?: number;
   /**
