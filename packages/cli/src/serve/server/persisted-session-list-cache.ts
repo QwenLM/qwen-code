@@ -68,8 +68,9 @@ interface CatalogDirFingerprint extends CatalogDirIdentity {
   /**
    * True once directory mtime/ctime have been observed strictly older than the
    * coarse filesystem clock tick with verified entries. While true and the
-   * directory clock has not moved, a single async `stat(dir)` proves no entry
-   * was created, deleted, renamed, or atomically replaced.
+   * directory clock has not moved, warm checks still verify `readdir` relevant
+   * filenames (catching same-bucket creates/deletes even on 1–2s filesystems)
+   * while skipping the up-to-50,000 per-file `lstat` pass.
    */
   clockTickSettled: boolean;
   relevantFiles: ReadonlyMap<string, CatalogDirFileStamp>;
@@ -255,9 +256,6 @@ async function verifyCatalogDirFreshAsync(
 
   const dirClockChanged =
     dirStat.mtimeMs !== fp.dirMtimeMs || dirStat.ctimeMs !== fp.dirCtimeMs;
-  if (!forceFullStat && !dirClockChanged && fp.clockTickSettled) {
-    return 'fresh';
-  }
 
   let names: string[];
   try {
@@ -277,6 +275,10 @@ async function verifyCatalogDirFreshAsync(
     relevantCount += 1;
   }
   if (relevantCount !== fp.relevantFiles.size) return 'content_changed';
+
+  if (!forceFullStat && !dirClockChanged && fp.clockTickSettled) {
+    return 'fresh';
+  }
 
   const entries = [...fp.relevantFiles.entries()];
   let changed = false;

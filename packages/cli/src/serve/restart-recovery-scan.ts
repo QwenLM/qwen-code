@@ -4,12 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { constants as fsConstants, type Stats } from 'node:fs';
-import {
-  lstat as lstatAsync,
-  open as openAsync,
-  type FileHandle,
-} from 'node:fs/promises';
+import { lstat as lstatAsync, type FileHandle } from 'node:fs/promises';
 import {
   isPromptLedgerTerminalRecord,
   readPromptLedgerRecordsAsync,
@@ -18,6 +13,7 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
+import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { runWithConcurrency } from './concurrency.js';
 
 const LEDGER_TAIL_BYTES = 64 * 1024;
@@ -111,27 +107,9 @@ export async function hasIntactRecoverySourceTail(
   signal?.throwIfAborted();
   let handle: FileHandle | undefined;
   try {
-    let preOpenStat: Stats | undefined;
-    if (fsConstants.O_NOFOLLOW !== undefined) {
-      handle = await openAsync(
-        filePath,
-        fsConstants.O_RDONLY |
-          fsConstants.O_NOFOLLOW |
-          (fsConstants.O_NONBLOCK ?? 0),
-      );
-    } else {
-      preOpenStat = await lstatAsync(filePath);
-      if (preOpenStat.isSymbolicLink() || !preOpenStat.isFile()) return false;
-      handle = await openAsync(filePath, fsConstants.O_RDONLY);
-    }
+    handle = await openNoFollow(filePath, { nonBlocking: true });
     const stat = await handle.stat();
-    if (
-      !stat.isFile() ||
-      (preOpenStat !== undefined &&
-        (stat.dev !== preOpenStat.dev || stat.ino !== preOpenStat.ino))
-    ) {
-      return false;
-    }
+    if (!stat.isFile()) return false;
     const size = stat.size;
     const readStart = Math.max(0, size - RECOVERY_SOURCE_TAIL_BYTES);
     const buffer = Buffer.alloc(Math.min(size, RECOVERY_SOURCE_TAIL_BYTES));
@@ -162,7 +140,9 @@ export async function hasIntactRecoverySourceTail(
       sawRecord = true;
     }
     if (continuation && !sawRecord) {
-      // Find the clipped record's boundary using at most one earlier window.
+      // Find the clipped record's boundary using at most one earlier 64 KiB
+      // window so recovery probing stays strictly bounded (pinned by
+      // session-restart-recovery.test.ts).
       const prefixLength = Math.min(readStart, RECOVERY_SOURCE_TAIL_BYTES);
       const prefixStart = readStart - prefixLength;
       const prefixBuffer = Buffer.alloc(prefixLength);

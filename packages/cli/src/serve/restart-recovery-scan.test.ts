@@ -678,6 +678,40 @@ describe('hasIntactRecoverySourceTail', () => {
     expect(await hasIntactRecoverySourceTail(intactPath)).toBe(true);
     expect(await hasIntactRecoverySourceTail(tornPath)).toBe(false);
 
+    // Bounded 2 x 64 KiB boundary probe: an intact >64 KiB record whose start
+    // falls inside the single prefix window is accepted, while a torn one or a
+    // >128 KiB record starting beyond the bounded probe fails closed.
+    const smallPrefix = `${JSON.stringify({ uuid: 'u0', type: 'system' })}\n`;
+    const large70Path = path.join(root.root, 'intact-70k.jsonl');
+    const large70Record = JSON.stringify({
+      uuid: 'u1',
+      type: 'user',
+      payload: 'x'.repeat(70 * 1024),
+    });
+    writeFileSync(large70Path, `${smallPrefix}${large70Record}\n`, 'utf8');
+    expect(await hasIntactRecoverySourceTail(large70Path)).toBe(true);
+
+    const torn70Path = path.join(root.root, 'torn-70k.jsonl');
+    writeFileSync(
+      torn70Path,
+      `${smallPrefix}${large70Record.slice(0, -16)}`,
+      'utf8',
+    );
+    expect(await hasIntactRecoverySourceTail(torn70Path)).toBe(false);
+
+    const beyondBoundPath = path.join(root.root, 'beyond-128k.jsonl');
+    const beyondBoundRecord = JSON.stringify({
+      uuid: 'u2',
+      type: 'user',
+      payload: 'y'.repeat(130 * 1024),
+    });
+    writeFileSync(
+      beyondBoundPath,
+      `${smallPrefix}${beyondBoundRecord}\n`,
+      'utf8',
+    );
+    expect(await hasIntactRecoverySourceTail(beyondBoundPath)).toBe(false);
+
     if (process.platform !== 'win32') {
       const linkPath = path.join(root.root, 'link.jsonl');
       symlinkSync(intactPath, linkPath);

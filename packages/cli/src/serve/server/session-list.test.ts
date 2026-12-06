@@ -27,6 +27,7 @@ import {
 import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
@@ -1845,8 +1846,11 @@ describe('merged session catalog pagination', () => {
         ]);
       }
 
-      const readFileSyncSpy = vi.spyOn(fsSync, 'readFileSync');
-      const openSyncSpy = vi.spyOn(fsSync, 'openSync');
+      const syncLedgerSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecords');
+      const asyncLedgerSpy = vi.spyOn(
+        promptLedger,
+        'readPromptLedgerRecordsAsync',
+      );
       const result = await listSessions([], { view: 'organized' });
       const byId = new Map(
         result.sessions.map((row) => [row.sessionId, row.needsContinuation]),
@@ -1855,11 +1859,8 @@ describe('merged session catalog pagination', () => {
       expect(byId.get(linked.sessionId)).toBeUndefined();
       expect(byId.get(fifo.sessionId)).toBeUndefined();
 
-      const syncLedgerReads = [
-        ...readFileSyncSpy.mock.calls.map(([p]) => String(p)),
-        ...openSyncSpy.mock.calls.map(([p]) => String(p)),
-      ].filter((p) => p.endsWith('.ledger.jsonl'));
-      expect(syncLedgerReads).toEqual([]);
+      expect(syncLedgerSpy).not.toHaveBeenCalled();
+      expect(asyncLedgerSpy).toHaveBeenCalledTimes(3);
     });
 
     it('does not enrich archived listings', async () => {

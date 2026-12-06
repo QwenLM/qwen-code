@@ -7,7 +7,6 @@
 import {
   appendFileSync,
   closeSync,
-  constants as fsConstants,
   mkdirSync,
   openSync,
   readFileSync,
@@ -15,12 +14,9 @@ import {
   statSync,
   type Stats,
 } from 'node:fs';
-import {
-  lstat as lstatAsync,
-  open as openAsync,
-  type FileHandle,
-} from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
+import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 
 /**
  * Per-session append-only ledger of prompt terminal outcomes.
@@ -290,27 +286,9 @@ export async function readPromptLedgerRecordsAsync(
   let contents: string;
   let dropFirstLine = false;
   try {
-    let preOpenStat: Stats | undefined;
-    if (fsConstants.O_NOFOLLOW !== undefined) {
-      handle = await openAsync(
-        filePath,
-        fsConstants.O_RDONLY |
-          fsConstants.O_NOFOLLOW |
-          (fsConstants.O_NONBLOCK ?? 0),
-      );
-    } else {
-      preOpenStat = await lstatAsync(filePath);
-      if (preOpenStat.isSymbolicLink() || !preOpenStat.isFile()) {
-        throw createNonRegularLedgerError(filePath, preOpenStat.isDirectory());
-      }
-      handle = await openAsync(filePath, fsConstants.O_RDONLY);
-    }
+    handle = await openNoFollow(filePath, { nonBlocking: true });
     const stat = await handle.stat();
-    if (
-      !stat.isFile() ||
-      (preOpenStat !== undefined &&
-        (stat.dev !== preOpenStat.dev || stat.ino !== preOpenStat.ino))
-    ) {
+    if (!stat.isFile()) {
       throw createNonRegularLedgerError(filePath, stat.isDirectory());
     }
     signal?.throwIfAborted();

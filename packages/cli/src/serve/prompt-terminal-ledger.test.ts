@@ -8,12 +8,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SessionService,
   TURN_INTERRUPTION_HISTORY_TAIL_COUNT,
   type ChatRecord,
 } from '@qwen-code/qwen-code-core';
+import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import {
   appendPromptLedgerRecord,
   readPromptLedgerRecords,
@@ -30,6 +31,10 @@ import {
 const tmpRoot = mkdtempSync(path.join(tmpdir(), 'prompt-terminals-test-'));
 afterAll(() => {
   rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 interface Fixture {
@@ -1446,5 +1451,33 @@ describe('readTranscriptTailUuid', () => {
       'utf8',
     );
     expect(readTranscriptTailUuid(fixture.transcriptPath)).toBeUndefined();
+  });
+});
+
+describe('async prompt ledger usage', () => {
+  it('uses readPromptLedgerRecordsAsync and never readPromptLedgerRecords in reconcile and recent-terminal reads', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
+      { v: 1, promptId: 'p1', terminal: 'completed', at: 2 },
+      { v: 1, promptId: 'p2', state: 'in_flight', at: 3 },
+    ]);
+    writeTranscript(fixture, [record(fixture, 'u1', null, 'question')]);
+
+    const syncSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecords');
+    const asyncSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecordsAsync');
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+    );
+    const terminals = await readRecentPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+    );
+
+    expect(terminals?.map((t) => t.promptId)).toEqual(['p1', 'p2']);
+    expect(syncSpy).not.toHaveBeenCalled();
+    expect(asyncSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 });

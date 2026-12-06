@@ -567,7 +567,18 @@ describe('PersistedSessionListCache', () => {
 
     it('invalidates immediately on relevant watch events, reuses the watcher for same-dir files, and rebinds on dir events', async () => {
       vi.useFakeTimers();
-      const { watchers, watchDirectory } = createWatcherHarness();
+      const { watchers, watchDirectory: baseWatchDirectory } =
+        createWatcherHarness();
+      const firstWatcherAttached = deferred<void>();
+      const watchDirectory: WatchSessionListDirectory = (
+        dir,
+        onEvent,
+        onError,
+      ) => {
+        const handle = baseWatchDirectory(dir, onEvent, onError);
+        firstWatcherAttached.resolve();
+        return handle;
+      };
       const cache = new PersistedSessionListCache(2_000, 50_000, {
         watchedTtlMs: 30_000,
         watchDirectory,
@@ -581,8 +592,7 @@ describe('PersistedSessionListCache', () => {
       const pending = await cache.lookup(SCOPE, loader, {
         watchDir: '/chats/one',
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await firstWatcherAttached.promise;
       expect(watchers).toHaveLength(1);
 
       // A transcript changes while the initial scan is in flight: stale snapshot
@@ -2538,15 +2548,28 @@ describe('PersistedSessionListCache', () => {
           (await cache.lookup(SCOPE, loader, { watchDir: fakeDir })).status,
         ).toBe('cache_hit');
 
-        // Subsequent unchanged hit within ttlMs uses single-stat fast path (0 readdir, 0 lstat).
+        // Subsequent unchanged hit within ttlMs skips per-file lstat (0 lstat)
+        // while keeping async readdir membership checks.
         readdirSpy.mockClear();
         lstatSpy.mockClear();
         nowMs = 1_100;
         expect(
           (await cache.lookup(SCOPE, loader, { watchDir: fakeDir })).status,
         ).toBe('cache_hit');
-        expect(readdirSpy).not.toHaveBeenCalled();
+        expect(readdirSpy).toHaveBeenCalledTimes(1);
         expect(lstatSpy).not.toHaveBeenCalled();
+
+        // Even after clockTickSettled is true, a same-bucket create on a
+        // coarse-timestamp filesystem (1s HFS+ / 2s FAT/exFAT where dir
+        // mtime/ctime stay unchanged at 990) MUST still invalidate immediately.
+        nowMs = 1_150;
+        currentNames = ['s1.jsonl', 's3.jsonl'];
+        const afterSettledBucketCreate = await cache.lookup(SCOPE, loader, {
+          watchDir: fakeDir,
+        });
+        expect(afterSettledBucketCreate.status).toBe('scan');
+        await afterSettledBucketCreate.promise;
+        expect(loader).toHaveBeenCalledTimes(4);
       } finally {
         cache.clear();
       }
@@ -2597,15 +2620,15 @@ describe('PersistedSessionListCache', () => {
         ).promise;
         expect(loader).toHaveBeenCalledTimes(1);
 
-        // Warm hit within ttlMs with settled clock tick: uses a single async stat(dir),
-        // zero readdir, zero lstat.
+        // Warm hit within ttlMs with settled clock tick: verifies async stat+readdir
+        // with zero per-file lstat calls.
         readdirAsyncSpy.mockClear();
         lstatAsyncSpy.mockClear();
         nowMs = 10_500;
         expect(
           (await cache.lookup(SCOPE, loader, { watchDir: fakeDir })).status,
         ).toBe('cache_hit');
-        expect(readdirAsyncSpy).not.toHaveBeenCalled();
+        expect(readdirAsyncSpy).toHaveBeenCalledTimes(1);
         expect(lstatAsyncSpy).not.toHaveBeenCalled();
 
         // Past short ttlMs (2.5s): revalidates asynchronously and retains cache_hit
@@ -2683,7 +2706,7 @@ describe('PersistedSessionListCache', () => {
       }
     });
 
-    it('fingerprints directories containing symlinks and FIFOs via lstat without blocking', async () => {
+    it('fingerprints directories containing symlinks, dangling symlinks, and FIFOs via lstat without blocking', async () => {
       if (process.platform === 'win32') return;
       const tempDir = fs.mkdtempSync(
         path.join(tmpdir(), 'qwen-cache-symlink-fifo-'),
@@ -2697,8 +2720,14 @@ describe('PersistedSessionListCache', () => {
         const realFile = path.join(tempDir, 'real.jsonl');
         fs.writeFileSync(realFile, '{"id":1}\n');
         fs.symlinkSync(realFile, path.join(tempDir, 'link.jsonl'));
+        fs.symlinkSync(
+          path.join(tempDir, 'missing-target.jsonl'),
+          path.join(tempDir, 'dangling.jsonl'),
+        );
         execFileSync('mkfifo', [path.join(tempDir, 'pipe.jsonl')]);
 
+        const statSpy = vi.spyOn(fsPromises, 'stat');
+        const lstatSpy = vi.spyOn(fsPromises, 'lstat');
         const loader = vi.fn(async () => snapshot());
         await (
           await cache.lookup(SCOPE, loader, { watchDir: tempDir })
@@ -2706,6 +2735,15 @@ describe('PersistedSessionListCache', () => {
         expect(
           (await cache.lookup(SCOPE, loader, { watchDir: tempDir })).status,
         ).toBe('cache_hit');
+        // Entry fingerprinting must use lstat (not stat), so dangling symlinks
+        // stay fingerprinted instead of degrading the directory to stat_failed.
+        const lstatTargets = lstatSpy.mock.calls.map(([p]) => String(p));
+        expect(lstatTargets).toContain(path.join(tempDir, 'dangling.jsonl'));
+        expect(lstatTargets).toContain(path.join(tempDir, 'pipe.jsonl'));
+        const entryStats = statSpy.mock.calls
+          .map(([p]) => String(p))
+          .filter((p) => p !== tempDir);
+        expect(entryStats).toEqual([]);
       } finally {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });
@@ -2777,6 +2815,232 @@ describe('PersistedSessionListCache', () => {
         scanGate.resolve();
         await scan.promise;
         await Promise.all(joinedLookups.map((l) => l.promise));
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('converts invalidate() during in-flight cached revalidation into a fresh scan instead of rejecting waiters', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-invalidate-mid-reval-'),
+      );
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: () => ({ close: () => {} }),
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        fs.writeFileSync(path.join(tempDir, 's1.jsonl'), '{"id":1}\n');
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(1))
+          .mockResolvedValueOnce(snapshot(2));
+        await (
+          await cache.lookup(SCOPE, loader, { watchDir: tempDir })
+        ).promise;
+
+        const origReaddir = fsPromises.readdir.bind(fsPromises);
+        const gate = deferred<void>();
+        const paused = deferred<void>();
+        let pausedOnce = false;
+        vi.spyOn(fsPromises, 'readdir').mockImplementation((async (
+          ...args: Parameters<typeof fsPromises.readdir>
+        ) => {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            paused.resolve();
+            await gate.promise;
+          }
+          return origReaddir(...args);
+        }) as typeof fsPromises.readdir);
+
+        const waiter = cache.lookup(SCOPE, loader, { watchDir: tempDir });
+        await paused.promise;
+        // Invalidate while revalidation is paused: waiter must NOT reject with
+        // AbortError; it must fall through cleanly to a fresh scan.
+        cache.invalidate(SCOPE);
+        gate.resolve();
+
+        const lookup = await waiter;
+        expect(lookup.status).toBe('scan');
+        expect((await lookup.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('re-enters lookup when cache.clear() replaces the slot while awaiting cached revalidation', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-clear-mid-reval-'),
+      );
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: () => ({ close: () => {} }),
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        fs.writeFileSync(path.join(tempDir, 's1.jsonl'), '{"id":1}\n');
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(1))
+          .mockResolvedValueOnce(snapshot(2));
+        await (
+          await cache.lookup(SCOPE, loader, { watchDir: tempDir })
+        ).promise;
+
+        const origStat = fsPromises.stat.bind(fsPromises);
+        const gate = deferred<void>();
+        const paused = deferred<void>();
+        let pausedOnce = false;
+        vi.spyOn(fsPromises, 'stat').mockImplementation((async (
+          ...args: Parameters<typeof fsPromises.stat>
+        ) => {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            paused.resolve();
+            await gate.promise;
+          }
+          return origStat(...args);
+        }) as typeof fsPromises.stat);
+
+        const waiter = cache.lookup(SCOPE, loader, { watchDir: tempDir });
+        await paused.promise;
+        cache.clear();
+        gate.resolve();
+
+        const lookup = await waiter;
+        expect(lookup.status).toBe('scan');
+        expect((await lookup.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+
+        // The re-entered lookup must have installed the fresh snapshot into the
+        // live slots map (not the detached pre-clear slot), so the next lookup
+        // gets a cache_hit without calling loader a third time.
+        const followUp = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+        });
+        expect(followUp.status).toBe('cache_hit');
+        expect((await followUp.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('re-enters lookup when slot.inFlight is superseded while awaiting an in-flight freshness check', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-inflight-superseded-'),
+      );
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: () => ({ close: () => {} }),
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        fs.writeFileSync(path.join(tempDir, 's1.jsonl'), '{"id":1}\n');
+        const scan1Gate = deferred<void>();
+        const scan1Entered = deferred<void>();
+        let loaderCalls = 0;
+        const scan1 = await cache.lookup(
+          SCOPE,
+          async () => {
+            loaderCalls += 1;
+            scan1Entered.resolve();
+            await scan1Gate.promise;
+            return snapshot(1);
+          },
+          { watchDir: tempDir },
+        );
+        expect(scan1.status).toBe('scan');
+        await scan1Entered.promise;
+
+        const origReaddir = fsPromises.readdir.bind(fsPromises);
+        const checkGate = deferred<void>();
+        const checkPaused = deferred<void>();
+        let pausedOnce = false;
+        vi.spyOn(fsPromises, 'readdir').mockImplementation((async (
+          ...args: Parameters<typeof fsPromises.readdir>
+        ) => {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            checkPaused.resolve();
+            await checkGate.promise;
+          }
+          return origReaddir(...args);
+        }) as typeof fsPromises.readdir);
+
+        // Waiter enters in-flight freshness check against scan1 and pauses on readdir.
+        const waiterPromise = cache.lookup(
+          SCOPE,
+          async () => {
+            loaderCalls += 1;
+            return snapshot(2);
+          },
+          { watchDir: tempDir },
+        );
+        await checkPaused.promise;
+
+        // While the freshness check is paused, invalidate scan1 so generation
+        // bumps and scan1 is superseded.
+        cache.invalidate(SCOPE);
+        checkGate.resolve();
+
+        const waiterLookup = await waiterPromise;
+        // Must NOT join the invalidated scan1; must re-enter and start a fresh scan.
+        expect(waiterLookup.status).toBe('scan');
+        expect((await waiterLookup.promise).sessions).toHaveLength(2);
+        expect(loaderCalls).toBe(2);
+
+        scan1Gate.resolve();
+        expect((await scan1.promise).sessions).toHaveLength(1);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('does not cache a solo scan whose pre-scan fingerprinting hit stat_failed', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-solo-stat-failed-'),
+      );
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory: () => ({ close: () => {} }),
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        fs.writeFileSync(path.join(tempDir, 's1.jsonl'), '{"id":1}\n');
+        const origLstat = fsPromises.lstat.bind(fsPromises);
+        let failOnce = true;
+        vi.spyOn(fsPromises, 'lstat').mockImplementation((async (
+          ...args: Parameters<typeof fsPromises.lstat>
+        ) => {
+          if (failOnce) {
+            failOnce = false;
+            throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          }
+          return origLstat(...args);
+        }) as typeof fsPromises.lstat);
+
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(1))
+          .mockResolvedValueOnce(snapshot(2));
+        const first = await cache.lookup(SCOPE, loader, { watchDir: tempDir });
+        expect(first.status).toBe('scan');
+        expect((await first.promise).sessions).toHaveLength(1);
+        expect(failOnce).toBe(false);
+
+        // Even immediately within short ttlMs, the unverified stat_failed scan
+        // must NOT have been cached.
+        const second = await cache.lookup(SCOPE, loader, { watchDir: tempDir });
+        expect(second.status).toBe('scan');
+        expect((await second.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
       } finally {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });
