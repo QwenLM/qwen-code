@@ -21,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchang
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.State;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -37,6 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
@@ -140,6 +142,56 @@ public class HarnessPlacementStoreTest {
         assertThatThrownBy(() -> tx.execute(status -> placements.claimForLifecycle(claim.placement(), lifecycle,
                 "pod-c", "boot-c")))
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("workspace_lifecycle_claim_fenced");
+    }
+
+    @Test
+    void currentResourceClaimLetsTheOriginalBootRenewItsExpiredWriter() {
+        var owner = place("pod-a", "boot-a");
+        var writer = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        pendingLifecycle(OperationKind.DELETE, "DELETING");
+        jdbc.update("UPDATE ma_operation SET lifecycle_protocol_version = 2, phase = 'DRAINING'");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING', writer_lease_until = 1");
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+
+        var stale = new LifecycleClaim("close", "DELETE", 6, "worker", 2);
+        assertThatThrownBy(() -> tx.execute(status -> placements.claimForLifecycle(owner, stale, "pod-a", "boot-a")))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("workspace_lifecycle_claim_fenced");
+        var current = new LifecycleClaim("close", "DELETE", 7, "worker", 2);
+        assertThat(placements.findClaimCandidates(10)).containsExactly(new Candidate(owner, false, current));
+        var resumed = tx.execute(status -> placements.claimForLifecycle(owner, current, "pod-a", "boot-a"));
+        assertThat(resumed.placement()).isEqualTo(owner);
+        assertThat(resumed.loads()).isFalse();
+        assertThat(placements.findReservedClaims("pod-a", "boot-a", 10)).containsExactly(resumed);
+        assertThat(store.hasLiveWriter(TENANT, SESSION)).isFalse();
+
+        var renew = new ManagedSessionStoreModels.RenewWriterRequest(WORKSPACE, "boot-a", writer.writerGeneration(), 60_000L);
+        assertThatThrownBy(() -> tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew,
+                new RuntimeLifecycleAuthority("close", 6))))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("workspace_lifecycle_claim_fenced");
+        assertThat(placements.findReservedClaims("pod-a", "boot-a", 10)).containsExactly(resumed);
+        var renewed = tx.execute(status -> store.renewWriter(TENANT, SESSION, token(owner), renew,
+                new RuntimeLifecycleAuthority("close", 7)));
+        assertThat(renewed.writerGeneration()).isEqualTo(writer.writerGeneration());
+        assertThat(store.hasLiveWriter(TENANT, SESSION)).isTrue();
+        assertThat(placements.findReservedClaims("pod-a", "boot-a", 10)).isEmpty();
+        assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(0, 0));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"boot-b,DRAINING,2", "boot-a,DRAINING,1", "boot-a,LIFECYCLE_ONLY,2"})
+    void otherLifecycleClaimsAdvanceThePlacementEpoch(String boot, String phase, int protocol) {
+        var owner = place("pod-a", "boot-a");
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        pendingLifecycle(OperationKind.DELETE, "DELETING");
+        jdbc.update("UPDATE ma_operation SET lifecycle_protocol_version = ?, phase = ?", protocol, phase);
+        jdbc.update("UPDATE ma_session_head SET phase = ?, writer_lease_until = 1", phase);
+        var claim = new LifecycleClaim("close", "DELETE", 7, "worker", protocol);
+
+        var replacement = tx.execute(status -> placements.claimForLifecycle(owner, claim, "pod-a", boot));
+        assertThat(replacement.placement().epoch()).isEqualTo(owner.epoch() + 1);
+        assertThat(replacement.placement().bootId()).isEqualTo(boot);
     }
 
     @Test
@@ -312,13 +364,13 @@ public class HarnessPlacementStoreTest {
         var requests = new JdbcHarnessRequestStore(jdbc);
         var exchange = new Exchange("POST", "/session/" + SESSION + "/cancel", Map.of(), null);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "delivered", exchange, 60_000));
-        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(beforeRelease).hasSize(1);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "pending", exchange, 60_000));
         var receipt = tx.execute(status -> store.releaseOwnership(TENANT, SESSION, token, release));
         assertThat(receipt.path("state").asText()).isEqualTo("RELEASED");
         assertThat(placements.get(TENANT, SESSION).state()).isEqualTo("RELEASED");
-        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(afterRelease).isEmpty();
         assertThat(tx.<Boolean>execute(status ->
                 requests.reply(TENANT, "delivered", "boot-a", new Reply(200, Map.of(), null)))).isFalse();
@@ -913,6 +965,47 @@ public class HarnessPlacementStoreTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    // H2 does not bound a lock wait by the statement timeout, so only the MySQL subclass runs this.
+    protected void requireBoundedLifecycleGuardWait(boolean placementGuard) throws Exception {
+        var owner = place("pod-a", "boot-a");
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(owner),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
+        pendingLifecycle(OperationKind.CLOSE, "CLOSING");
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 1 WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
+        var lifecycle = new LifecycleClaim("close", "CLOSE", 7, "worker", 1);
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> holder = pool.submit(() -> tx.executeWithoutResult(status -> {
+                if (placementGuard) {
+                    JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, TENANT);
+                } else {
+                    ToolPublicationRetentionStore.lockTenant(jdbc, TENANT);
+                }
+                held.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            long before = System.nanoTime();
+            assertThatThrownBy(() -> tx.execute(status ->
+                    placements.claimForLifecycle(owner, lifecycle, "pod-b", "boot-b")))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("tenant_guard_contended");
+            assertThat(Duration.ofNanos(System.nanoTime() - before)).isLessThan(Duration.ofSeconds(20));
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(tx.execute(status -> placements.claimForLifecycle(owner, lifecycle, "pod-b", "boot-b"))
+                .placement().instanceId()).isEqualTo("pod-b");
     }
 
     @Test

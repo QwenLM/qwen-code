@@ -155,6 +155,18 @@ export class HostedModelRoundLimitError extends Error {
   }
 }
 
+export function resolveHostedMaxRounds(
+  runtimeMaxRounds: number,
+  maxRounds?: number,
+): number {
+  const bounded =
+    maxRounds !== undefined && Number.isSafeInteger(maxRounds) && maxRounds > 0
+      ? maxRounds
+      : undefined;
+  if (bounded === undefined) return runtimeMaxRounds;
+  return runtimeMaxRounds > 0 ? Math.min(runtimeMaxRounds, bounded) : bounded;
+}
+
 export class HostedImageInputUnsupportedError extends Error {
   constructor() {
     super(
@@ -418,6 +430,7 @@ export async function runHostedHarnessTextTurn(input: {
   signal: AbortSignal;
   resumeFromToolResults?: readonly Part[];
   initialRound?: number;
+  maxRounds?: number;
   resumeModel?: HostedModelRequest;
   prepareModel?: (
     prepared: LlmPreparedRequest,
@@ -1211,7 +1224,10 @@ async function runPreparedHostedHarnessTextTurn(
       guidanceRequest = true;
       return true;
     };
-    const maxRounds = config.getMaxSessionTurns();
+    const maxRounds = resolveHostedMaxRounds(
+      config.getMaxSessionTurns(),
+      input.maxRounds,
+    );
     for (
       let round = input.resumeModel?.round ?? input.initialRound ?? 0;
       ;

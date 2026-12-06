@@ -13,6 +13,20 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+function hasElf64PtInterp(binary) {
+  if (binary.length < 64) return false;
+  const phoff = Number(binary.readBigUInt64LE(32));
+  const phentsize = binary.readUInt16LE(54);
+  const phnum = binary.readUInt16LE(56);
+  for (let i = 0; i < phnum; i += 1) {
+    const offset = phoff + i * phentsize;
+    if (offset + 4 <= binary.length && binary.readUInt32LE(offset) === 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const TARGETS = {
   'x64-linux': {
     rustTarget: 'x86_64-unknown-linux-gnu',
@@ -33,6 +47,26 @@ const TARGETS = {
       header[4] === 2 &&
       header[5] === 1 &&
       header.readUInt16LE(18) === 183,
+  },
+  'riscv64-linux': {
+    rustTarget: 'riscv64gc-unknown-linux-musl',
+    alwaysPassTarget: true,
+    extraRustcArgs: [
+      '-C',
+      'target-feature=+crt-static',
+      '-C',
+      'linker=rust-lld',
+      '-C',
+      'linker-flavor=ld.lld',
+    ],
+    binaryName: 'qwen-session-scan',
+    verifyHeader: (binary) =>
+      binary.length >= 64 &&
+      binary.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])) &&
+      binary[4] === 2 &&
+      binary[5] === 1 &&
+      binary.readUInt16LE(18) === 243 &&
+      !hasElf64PtInterp(binary),
   },
   'x64-darwin': {
     rustTarget: 'x86_64-apple-darwin',
@@ -98,7 +132,10 @@ const args = [
   `${root}=/src`,
   '-D',
   'warnings',
-  ...(targetKey !== hostKey ? ['--target', spec.rustTarget] : []),
+  ...(spec.extraRustcArgs ?? []),
+  ...(spec.alwaysPassTarget || targetKey !== hostKey
+    ? ['--target', spec.rustTarget]
+    : []),
   '-o',
   output,
   sourceRel,
@@ -115,8 +152,8 @@ const result = spawnSync(rustc, args, {
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 
-const header = readFileSync(output).subarray(0, 20);
-if (!spec.verifyHeader(header)) {
+const binary = readFileSync(output);
+if (!spec.verifyHeader(binary)) {
   unlinkSync(output);
   throw new Error(
     `rustc did not produce a valid binary header for ${targetKey}.`,
