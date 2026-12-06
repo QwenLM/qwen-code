@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -79,7 +80,7 @@ class HostedHookFaultGatesIT {
     private String node;
     private String hookDigest;
     private int port;
-    private int harnessPort;
+    private String harnessBootId;
     private int brokerPort;
     private int boots;
     private HttpServer model;
@@ -134,19 +135,23 @@ class HostedHookFaultGatesIT {
         HarnessConnector connector = spring.getBean(HarnessConnector.class);
         long[] attachedAt = {0};
         waitFor(() -> {
-            HarnessSessionRef attach = attachment(connector, session);
+            HarnessSessionRef attach = attachment(connector, session, harnessBootId);
             if (attach != null) {
                 var status = hookStatus(session, executionId, attach);
-                if (status.statusCode() == 200) {
-                    assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-                    return;
+                if (status != null) {
+                    String statusBody = status.body() == null ? ""
+                            : new String(status.body(), StandardCharsets.UTF_8);
+                    if (status.status() == 200) {
+                        assertThat(json.readTree(statusBody).path("state").asText()).isEqualTo("settled");
+                        return;
+                    }
+                    // A missing Session and a stale process generation both mean
+                    // this attachment cannot serve the route; anything else is a
+                    // real refusal and should fail with its own body.
+                    assertThat(json.readTree(statusBody).path("code").asText())
+                            .as("hook status: %s", statusBody)
+                            .isIn("hosted_session_not_found", "hosted_harness_generation_mismatch");
                 }
-                // A missing Session and a stale process generation both mean
-                // this attachment cannot serve the route; anything else is a
-                // real refusal and should fail with its own body.
-                assertThat(json.readTree(status.body()).path("code").asText())
-                        .as("hook status: %s", status.body())
-                        .isIn("hosted_session_not_found", "hosted_harness_generation_mismatch");
             }
             // A Session the coordinator already attached is resident with a
             // Hook-pending Turn, and a second passive load of it is refused;
@@ -155,7 +160,7 @@ class HostedHookFaultGatesIT {
             if (System.nanoTime() - attachedAt[0] > 1_000_000_000L) {
                 attachedAt[0] = System.nanoTime();
                 try {
-                    connector.createOrLoad(tenant, session, true, true);
+                    HarnessClaimWait.awaiting(() -> connector.createOrLoad(tenant, session, true, true));
                 } catch (RuntimeException refused) {
                     refusal = refused.getMessage();
                 }
@@ -290,7 +295,6 @@ class HostedHookFaultGatesIT {
                 + "; process.argv[1]=" + json.writeValueAsString(cli.toString())
                 + "; await import(" + json.writeValueAsString(cli.toUri().toString()) + ");\n");
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -307,11 +311,11 @@ class HostedHookFaultGatesIT {
                         "--qwen.managed-agent.definition-tool-profiles=" + PROFILE,
                         "--qwen.managed-agent.session-store.enabled=true",
                         "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
                         "--qwen.managed-agent.harness.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest=" + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
@@ -386,14 +390,14 @@ class HostedHookFaultGatesIT {
         return json.readTree(body);
     }
 
-    private HttpResponse<String> hookStatus(String session, String executionId, HarnessSessionRef attach) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                        + "/session/" + session + "/hooks/operations/" + executionId))
-                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + TOKEN)
-                .header("X-Qwen-Client-Id", attach.getHarnessClientId())
-                .header("X-Qwen-Harness-Protocol-Version", "1")
-                .header("X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()).GET().build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    private com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply hookStatus(
+            String session, String executionId, HarnessSessionRef attach) throws Exception {
+        return HostedGateTestSupport.sendPullSessionRequest(spring, tenant, session, harnessBootId,
+                "GET", "/session/" + session + "/hooks/operations/" + executionId,
+                Map.of("X-Qwen-Client-Id", attach.getHarnessClientId(),
+                        "X-Qwen-Harness-Protocol-Version", "1",
+                        "X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()),
+                null, Duration.ofSeconds(10));
     }
 
     private int generation(String session) {
@@ -417,29 +421,32 @@ class HostedHookFaultGatesIT {
         json.writeValue(config.resolve("settings.json").toFile(), Map.of("security", Map.of("auth", Map.of("selectedType", "openai")),
                 "telemetry", Map.of("enabled", false), "model", Map.of("name", "hook-fault-fixture"),
                 "modelProviders", Map.of("openai", List.of(Map.of("id", "hook-fault-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl)))));
+        Path healthFile = home.resolve("runtime").resolve("hosted-harness-health.json");
+        Path harnessLog = temporary.resolve("harness-" + boots + ".log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(), "serve", "--profile", "hosted-harness",
-                "--http-bridge", "--hostname", "127.0.0.1", "--port", Integer.toString(harnessPort), "--require-auth",
+                "--http-bridge", "--require-auth",
                 "--no-web", "--workspace", temporary.resolve("decoy").toString(), "--managed-runtime-broker-url",
                 "http://127.0.0.1:" + brokerPort, "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile()).redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness-" + boots + ".log").toFile());
+                .redirectOutput(harnessLog.toFile());
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
-        env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME", config.toString(), "QWEN_RUNTIME_DIR", home.resolve("runtime").toString(),
+        env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME", config.toString(),
+                "QWEN_RUNTIME_DIR", home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fixture-only", "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH", "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        waitFor(() -> {
-            assertThat(harness.isAlive()).as("Harness log: %s", temporary.resolve("harness-" + boots + ".log")).isTrue();
-            assertThat(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort + "/capabilities"))
-                    .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN).build(),
-                    HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
-        });
+        JsonNode health = HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        harnessBootId = health.path("bootId").asText();
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private void modelReply(HttpExchange exchange) throws IOException {

@@ -126,6 +126,7 @@ export interface CronJob {
    */
   taskPrompt?: string;
   delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
   /** Identifies one natural fire across persistence and session annotation. */
   runId?: string;
   /** One-shot that was due while no owning session ran — fired late. */
@@ -1323,6 +1324,7 @@ export class CronScheduler {
             prompt: buildMissedCronNotification(runnable),
             missed: true,
             delivery: undefined,
+            deliveries: undefined,
           });
           this.removeMissedFromDisk(runnable);
         }
@@ -2545,6 +2547,9 @@ function durableTaskToJob(
     ...(task.groupId ? { groupId: task.groupId } : {}),
     ...(task.name ? { name: task.name } : {}),
     ...(task.delivery && task.sessionId ? { delivery: task.delivery } : {}),
+    ...(task.deliveries && task.sessionId
+      ? { deliveries: task.deliveries }
+      : {}),
     ...(task.gate ? { gate: task.gate } : {}),
     // The in-memory summary may be newer than the file's: a quiet settle
     // (other than one ending a failure streak) is persisted only with the
@@ -2583,6 +2588,7 @@ function jobToDurableTask(job: CronJob): DurableCronTask {
       ...(job.sessionMode ? { sessionMode: job.sessionMode } : {}),
       ...(job.name ? { name: job.name } : {}),
       ...(job.delivery ? { delivery: job.delivery } : {}),
+      ...(job.deliveries ? { deliveries: job.deliveries } : {}),
       ...(job.gateStatus ? { gateStatus: job.gateStatus } : {}),
     },
     job.gate,

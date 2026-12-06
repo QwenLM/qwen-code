@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
@@ -63,25 +65,23 @@ final class WorkspaceMigrationAdmission {
     }
 
     private static void requireOpen(JdbcTemplate jdbc, String tenant, String storage, String lock) {
-        if (storage != null && owner(jdbc, tenant, storage, lock) != null) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
-        requirePhysicalOpen(jdbc, tenant, storage, lock);
+        requirePhysicalOpen(jdbc, tenant, storage, lock, true);
     }
 
     static void requirePhysicalOpen(JdbcTemplate jdbc, String tenant, String storage) {
-        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, false));
+        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, false), false);
     }
 
     static void requirePhysicalOpenForAdmission(JdbcTemplate jdbc, String tenant, String storage) {
-        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, true));
+        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, true), false);
     }
 
     static void requirePhysicalOpenForRead(JdbcTemplate jdbc, String tenant, String storage) {
-        requirePhysicalOpen(jdbc, tenant, storage, "");
+        requirePhysicalOpen(jdbc, tenant, storage, "", false);
     }
 
-    private static void requirePhysicalOpen(JdbcTemplate jdbc, String tenant, String storage, String lock) {
+    private static void requirePhysicalOpen(JdbcTemplate jdbc, String tenant, String storage,
+            String lock, boolean checkFence) {
         if (storage == null) {
             return;
         }
@@ -91,7 +91,14 @@ final class WorkspaceMigrationAdmission {
             return;
         }
         var alias = aliases.getFirst();
-        if (!tenant.equals(alias.get("tenant_id")) || !storage.equals(alias.get("storage_id"))) {
+        if (checkFence) {
+            WorkspaceRecoveryProtocol.check(
+                    tenant.equals(alias.get("tenant_id")) && storage.equals(alias.get("storage_id")),
+                    "migration_identity_conflict");
+            if (alias.get("fence_operation_id") != null) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+        } else if (!tenant.equals(alias.get("tenant_id")) || !storage.equals(alias.get("storage_id"))) {
             throw WorkspaceExecutionStore.unavailable();
         }
         if (java.util.Set.of("EXTERNAL", "EPHEMERAL").contains(alias.get("storage_kind"))) {
@@ -153,13 +160,7 @@ final class WorkspaceMigrationAdmission {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             return "";
         }
-        if (!shared) {
-            return " FOR UPDATE";
-        }
-        // H2 has no shared-lock syntax; MySQL admissions must retain a current read.
-        Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection ->
-                "H2".equals(connection.getMetaData().getDatabaseProductName()));
-        return Boolean.TRUE.equals(h2) ? " FOR UPDATE" : " FOR SHARE";
+        return JdbcLockClauses.clause(jdbc, shared ? LockMode.SHARE : LockMode.UPDATE);
     }
 
     static void requireSessionOpen(JdbcTemplate jdbc, String tenant, String session) {
@@ -172,7 +173,11 @@ final class WorkspaceMigrationAdmission {
 
     /** Read-only admission of a Session's storage: shared on MySQL; never followed by a write to these rows. */
     static void requireSessionOpenForAdmission(JdbcTemplate jdbc, String tenant, String session) {
-        requireOpenForAdmission(jdbc, tenant, sessionStorage(jdbc, tenant, session, null));
+        requireSessionOpenForAdmission(jdbc, tenant, session, null);
+    }
+
+    static void requireSessionOpenForAdmission(JdbcTemplate jdbc, String tenant, String session, String workspace) {
+        requireOpenForAdmission(jdbc, tenant, sessionStorage(jdbc, tenant, session, workspace));
     }
 
     static String sessionStorage(JdbcTemplate jdbc, String tenant, String session, String workspace) {

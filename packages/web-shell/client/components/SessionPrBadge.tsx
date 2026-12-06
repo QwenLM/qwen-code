@@ -4,21 +4,60 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import {
+  CircleXIcon,
+  Clock3Icon,
+  FileDiffIcon,
+  GitCommitHorizontalIcon,
+  MessageSquareDotIcon,
+  TriangleAlertIcon,
+  UserCheckIcon,
+} from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import { isExternalOpenUrl } from '../utils/externalOpen';
+import { formatRelativeTime } from '../utils/formatRelativeTime';
 import {
   isPrOpenForAutofix,
   summarizeSessionPrWatchStatus,
 } from '../utils/autofixPrWatches';
+import {
+  acknowledgePrAttention,
+  derivePrAttention,
+  ensurePrAttentionBaseline,
+  getPrAttentionAckVersion,
+  subscribePrAttentionAck,
+  type PrAttentionState,
+} from '../utils/prAttention';
 import { useAutofixPrOptional } from './autofixPr/AutofixPrContext';
+import {
+  SidebarHoverSuppressionContext,
+  dismissPrBadgeTooltips,
+  dismissSessionDetailsHover,
+  subscribePrBadgeTooltipDismiss,
+} from './sidebar/sidebar-hover-suppression';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from './ui/tooltip';
 import styles from './SessionPrBadge.module.css';
 
 interface SessionPrBadgeProps {
   /** Bound PRs in binding order (last = latest). */
   prs: DaemonSessionPrInfo[];
+  /** Session identifier scoping local attention acknowledgements. */
+  sessionId?: string;
   /**
    * Override when the badge sits inside a listbox `role="option"` row that
    * owns roving-tabindex keyboard navigation (e.g. picker dialogs).
@@ -26,6 +65,319 @@ interface SessionPrBadgeProps {
   tabIndex?: number;
   /** Uses less spacing and no pill background in sidebar session rows. */
   compact?: boolean;
+}
+
+type Translate = ReturnType<typeof useI18n>['t'];
+
+export type PrAttentionSignalKind =
+  | 'conflict'
+  | 'ci'
+  | 'changes_requested'
+  | 'approved'
+  | 'review_required'
+  | 'comment'
+  | 'remote';
+
+export type PrAttentionTone =
+  | 'danger'
+  | 'warning'
+  | 'success'
+  | 'info'
+  | 'muted';
+
+export interface PrAttentionDetailItem {
+  kind: PrAttentionSignalKind;
+  tone: PrAttentionTone;
+  label: string;
+  detail?: string;
+}
+
+export interface DescribedPrAttention {
+  ariaLabels: string[];
+  detailLines: string[];
+  items: PrAttentionDetailItem[];
+  metaLines: string[];
+}
+
+const SIGNAL_ICONS: Record<PrAttentionSignalKind, typeof CircleXIcon> = {
+  conflict: TriangleAlertIcon,
+  ci: CircleXIcon,
+  changes_requested: FileDiffIcon,
+  approved: UserCheckIcon,
+  review_required: Clock3Icon,
+  comment: MessageSquareDotIcon,
+  remote: GitCommitHorizontalIcon,
+};
+
+const TONE_CLASS: Record<PrAttentionTone, string> = {
+  danger: styles.attentionDanger,
+  warning: styles.attentionWarning,
+  success: styles.attentionSuccess,
+  info: styles.attentionInfo,
+  muted: styles.attentionMuted,
+};
+
+export function hasVisiblePrAttention(attention: PrAttentionState): boolean {
+  return (
+    attention.hasConflict ||
+    attention.hasFailingCi ||
+    attention.reviewDecision === 'changes_requested' ||
+    attention.reviewDecision === 'approved' ||
+    attention.hasNewComment ||
+    attention.hasRemoteUpdate
+  );
+}
+
+export function describePrAttention(
+  attention: PrAttentionState,
+  t: Translate,
+): DescribedPrAttention {
+  const reviewLabel =
+    attention.reviewDecision === 'approved'
+      ? t('sidebar.sessionPrApproved')
+      : attention.reviewDecision === 'changes_requested'
+        ? t('sidebar.sessionPrChangesRequested')
+        : attention.reviewDecision === 'review_required'
+          ? t('sidebar.sessionPrReviewRequired')
+          : undefined;
+  const ariaLabels: string[] = [];
+  const detailLines: string[] = [];
+  const items: PrAttentionDetailItem[] = [];
+  const metaLines: string[] = [];
+  if (attention.hasConflict) {
+    const label = t('sidebar.sessionPrConflict');
+    ariaLabels.push(label);
+    detailLines.push(label);
+    items.push({ kind: 'conflict', tone: 'danger', label });
+  }
+  if (attention.hasFailingCi) {
+    const ciTitle =
+      attention.failingChecksCount > 0
+        ? t('sidebar.sessionPrCiFailedCount', {
+            count: attention.failingChecksCount,
+          })
+        : t('sidebar.sessionPrCiFailed');
+    ariaLabels.push(ciTitle);
+    const omittedChecks =
+      attention.failingChecksCount - attention.failingChecks.length;
+    const checksSummary =
+      attention.failingChecks.length > 0
+        ? omittedChecks > 0
+          ? `${attention.failingChecks.join(', ')} (${t('sidebar.sessionPrCiFailedMore', { count: omittedChecks })})`
+          : attention.failingChecks.join(', ')
+        : '';
+    detailLines.push(checksSummary ? `${ciTitle}: ${checksSummary}` : ciTitle);
+    items.push({
+      kind: 'ci',
+      tone: 'danger',
+      label: ciTitle,
+      ...(checksSummary ? { detail: checksSummary } : {}),
+    });
+  }
+  if (
+    attention.reviewDecision === 'approved' ||
+    attention.reviewDecision === 'changes_requested'
+  ) {
+    ariaLabels.push(reviewLabel!);
+  }
+  if (reviewLabel && attention.reviewDecision) {
+    detailLines.push(reviewLabel);
+    items.push({
+      kind: attention.reviewDecision,
+      tone:
+        attention.reviewDecision === 'approved'
+          ? 'success'
+          : attention.reviewDecision === 'changes_requested'
+            ? 'warning'
+            : 'muted',
+      label: reviewLabel,
+    });
+  }
+  if (attention.hasNewComment) {
+    const commentTime = attention.latestComment?.createdAt
+      ? formatRelativeTime(attention.latestComment.createdAt, t)
+      : '';
+    const commentLine = attention.latestComment?.author
+      ? commentTime
+        ? t('sidebar.sessionPrNewCommentByAt', {
+            author: attention.latestComment.author,
+            time: commentTime,
+          })
+        : t('sidebar.sessionPrNewCommentBy', {
+            author: attention.latestComment.author,
+          })
+      : commentTime
+        ? t('sidebar.sessionPrNewCommentAt', { time: commentTime })
+        : t('sidebar.sessionPrNewComment');
+    ariaLabels.push(commentLine);
+    detailLines.push(commentLine);
+    items.push({ kind: 'comment', tone: 'info', label: commentLine });
+  }
+  if (attention.hasRemoteUpdate) {
+    const remoteLine = attention.headSha
+      ? t('sidebar.sessionPrRemoteUpdateSha', {
+          sha: attention.headSha.slice(0, 7),
+        })
+      : t('sidebar.sessionPrRemoteUpdate');
+    ariaLabels.push(remoteLine);
+    detailLines.push(remoteLine);
+    items.push({ kind: 'remote', tone: 'info', label: remoteLine });
+  }
+  if (attention.observedAt) {
+    const syncedTime =
+      formatRelativeTime(attention.observedAt, t) || attention.observedAt;
+    const syncedLine = t('sidebar.sessionPrUpdatedAt', { time: syncedTime });
+    detailLines.push(syncedLine);
+    metaLines.push(syncedLine);
+    if (attention.commentsStale) {
+      if (attention.commentsObservedAt) {
+        const commentsTime =
+          formatRelativeTime(attention.commentsObservedAt, t) ||
+          attention.commentsObservedAt;
+        const commentsLine = t('sidebar.sessionPrCommentsSyncedAt', {
+          time: commentsTime,
+        });
+        detailLines.push(commentsLine);
+        metaLines.push(commentsLine);
+      } else {
+        const unavailableLine = t('sidebar.sessionPrCommentsUnavailable');
+        detailLines.push(unavailableLine);
+        metaLines.push(unavailableLine);
+      }
+    }
+  }
+  return {
+    ariaLabels,
+    detailLines,
+    items,
+    metaLines,
+  };
+}
+
+export function PrAttentionDetailList({
+  described,
+  className,
+}: {
+  described: DescribedPrAttention;
+  className?: string;
+}) {
+  if (described.items.length === 0 && described.metaLines.length === 0) {
+    return null;
+  }
+  return (
+    <div
+      className={
+        className
+          ? `${styles.attentionDetailList} ${className}`
+          : styles.attentionDetailList
+      }
+      data-web-shell-pr-attention-details=""
+    >
+      {described.items.map((item) => {
+        const Icon = SIGNAL_ICONS[item.kind];
+        return (
+          <div
+            key={item.kind}
+            className={styles.attentionDetailRow}
+            data-pr-signal={item.kind}
+          >
+            <Icon
+              className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
+              aria-hidden="true"
+            />
+            <span className={styles.attentionDetailText}>
+              <span className={styles.attentionDetailLabel}>{item.label}</span>
+              {item.detail ? (
+                <span className={styles.attentionDetailSub}>{item.detail}</span>
+              ) : null}
+            </span>
+          </div>
+        );
+      })}
+      {described.metaLines.length > 0 ? (
+        <div className={styles.attentionMetaList} data-pr-meta="">
+          {described.metaLines.map((line) => (
+            <div key={line} className={styles.attentionMetaLine}>
+              {line}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function PrAttentionSignals({
+  attention,
+}: {
+  attention: PrAttentionState;
+}) {
+  if (!hasVisiblePrAttention(attention)) return null;
+  const ConflictIcon = SIGNAL_ICONS.conflict;
+  const CiIcon = SIGNAL_ICONS.ci;
+  const ChangesRequestedIcon = SIGNAL_ICONS.changes_requested;
+  const ApprovedIcon = SIGNAL_ICONS.approved;
+  const CommentIcon = SIGNAL_ICONS.comment;
+  const RemoteIcon = SIGNAL_ICONS.remote;
+  return (
+    <span
+      className={styles.attentionGroup}
+      data-web-shell-pr-attention=""
+      aria-hidden="true"
+    >
+      {attention.hasConflict ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionDanger}`}
+          data-pr-signal="conflict"
+        >
+          <ConflictIcon />
+        </span>
+      ) : null}
+      {attention.hasFailingCi ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionDanger}`}
+          data-pr-signal="ci"
+        >
+          <CiIcon />
+          {attention.failingChecksCount > 0
+            ? attention.failingChecksCount
+            : null}
+        </span>
+      ) : null}
+      {attention.reviewDecision === 'changes_requested' ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionWarning}`}
+          data-pr-signal="changes_requested"
+        >
+          <ChangesRequestedIcon />
+        </span>
+      ) : null}
+      {attention.reviewDecision === 'approved' ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionSuccess}`}
+          data-pr-signal="approved"
+        >
+          <ApprovedIcon />
+        </span>
+      ) : null}
+      {attention.hasNewComment ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionInfo}`}
+          data-pr-signal="comment"
+        >
+          <CommentIcon />
+        </span>
+      ) : null}
+      {attention.hasRemoteUpdate ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionInfo}`}
+          data-pr-signal="remote"
+        >
+          <RemoteIcon />
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 /**
@@ -49,15 +401,36 @@ export function openableSessionPrs(
  */
 export function SessionPrBadge({
   prs,
+  sessionId,
   tabIndex,
   compact = false,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const autofixPr = useAutofixPrOptional();
+  const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const dismissSelf = useCallback(() => setTooltipOpen(false), []);
+  useEffect(() => {
+    if (hoverSuppressed) setTooltipOpen(false);
+  }, [hoverSuppressed]);
+  useEffect(() => subscribePrBadgeTooltipDismiss(dismissSelf), [dismissSelf]);
+  useSyncExternalStore(
+    subscribePrAttentionAck,
+    getPrAttentionAckVersion,
+    getPrAttentionAckVersion,
+  );
   const openable = openableSessionPrs(prs);
-  if (openable.length === 0) return null;
-  const latest = openable[openable.length - 1];
+  const latest =
+    openable.length > 0 ? openable[openable.length - 1] : undefined;
+  useEffect(() => {
+    // Baseline every bound openable PR at list render time so non-latest PRs
+    // also detect later comments before the details popover is first opened.
+    for (const entry of openableSessionPrs(prs)) {
+      ensurePrAttentionBaseline(sessionId, entry);
+    }
+  }, [sessionId, prs]);
+  if (!latest) return null;
   const multiple = openable.length > 1;
   const label = multiple
     ? t('sidebar.sessionPrMultiple', {
@@ -81,9 +454,6 @@ export function SessionPrBadge({
           ? t('autofixPr.action.retrying')
           : t('autofixPr.action.watching')
     : null;
-  const ariaParts = [label, stateSuffix, watchLabel].filter(Boolean);
-  const baseTitle = multiple ? label : latest.url;
-  const title = watchLabel ? `${baseTitle} · ${watchLabel}` : baseTitle;
   const dotClass = watchStatus
     ? watchStatus.status === 'watching'
       ? styles.watchDotWatching
@@ -91,41 +461,116 @@ export function SessionPrBadge({
         ? styles.watchDotFixing
         : styles.watchDotAttention
     : undefined;
+  const attention = derivePrAttention(sessionId, latest);
+  const described = describePrAttention(attention, t);
+  const ariaParts = [
+    label,
+    stateSuffix,
+    watchLabel,
+    ...described.ariaLabels,
+  ].filter(Boolean);
+  const tooltipHeading = [label, stateSuffix, watchLabel]
+    .filter(Boolean)
+    .join(' · ');
+  const hasDetails =
+    described.items.length > 0 || described.metaLines.length > 0;
   return (
-    <a
-      className={
-        compact
-          ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
-          : styles.sessionPrBadge
-      }
-      href={latest.url}
-      target="_blank"
-      rel="noreferrer"
-      aria-label={ariaParts.join(' · ')}
-      title={title}
-      {...(tabIndex !== undefined ? { tabIndex } : {})}
-      onClick={(event) => {
-        event.stopPropagation();
-        openExternalLink(event, latest.url);
-      }}
-      onDoubleClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => {
-        // Only swallow Enter — the badge must not block roving-listbox
-        // navigation keys (ArrowUp/Down/Home/End/Space) in picker dialogs.
-        // Enter would otherwise activate the native anchor on top of the
-        // dialog's confirm handling.
-        if (event.key === 'Enter') event.stopPropagation();
-      }}
-    >
-      <SessionPrStateIcon state={latest.state} />#{latest.number}
-      {multiple ? ` +${openable.length - 1}` : ''}
-      {watchStatus && (
-        <span
-          className={`${styles.watchDot} ${dotClass}`}
-          data-autofix-pr-badge-state={watchStatus.status}
-          aria-hidden="true"
-        />
-      )}
-    </a>
+    <TooltipProvider delayDuration={200}>
+      <Tooltip
+        open={hoverSuppressed ? false : tooltipOpen}
+        onOpenChange={(nextOpen) => {
+          if (hoverSuppressed) {
+            setTooltipOpen(false);
+            return;
+          }
+          if (nextOpen) {
+            dismissPrBadgeTooltips(dismissSelf);
+            dismissSessionDetailsHover();
+          }
+          setTooltipOpen(nextOpen);
+        }}
+      >
+        <TooltipTrigger asChild>
+          <a
+            className={
+              compact
+                ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
+                : styles.sessionPrBadge
+            }
+            data-web-shell-pr-badge=""
+            href={latest.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={ariaParts.join(' · ')}
+            {...(tabIndex !== undefined ? { tabIndex } : {})}
+            onClick={(event) => {
+              event.stopPropagation();
+              // Acknowledge only once the PR is actually opened: the desktop opener
+              // is async and can fail (it toasts), and clearing the badge on a
+              // failed open would lose the signal with no way to get it back.
+              const openedByShell = openExternalLink(event, latest.url, {
+                onOpened: () => acknowledgePrAttention(sessionId, latest),
+              });
+              if (!openedByShell) acknowledgePrAttention(sessionId, latest);
+            }}
+            onAuxClick={(event) => {
+              // Middle-click / "open link in new tab" opens the PR without a click
+              // event, so it acknowledges too.
+              if (event.button !== 1) return;
+              event.stopPropagation();
+              acknowledgePrAttention(sessionId, latest);
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              // Only swallow Enter — the badge must not block roving-listbox
+              // navigation keys (ArrowUp/Down/Home/End/Space) in picker dialogs.
+              // Enter would otherwise activate the native anchor on top of the
+              // dialog's confirm handling.
+              if (event.key === 'Enter') event.stopPropagation();
+            }}
+          >
+            <SessionPrStateIcon state={latest.state} />#{latest.number}
+            {multiple ? ` +${openable.length - 1}` : ''}
+            {watchStatus && (
+              <span
+                className={`${styles.watchDot} ${dotClass}`}
+                data-autofix-pr-badge-state={watchStatus.status}
+                aria-hidden="true"
+              />
+            )}
+            <PrAttentionSignals attention={attention} />
+          </a>
+        </TooltipTrigger>
+        <TooltipContent
+          side="top"
+          sideOffset={6}
+          collisionPadding={8}
+          className={styles.prTooltipContent}
+          data-web-shell-pr-badge-tooltip-content=""
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <div
+            className={styles.prTooltipBody}
+            data-web-shell-pr-badge-tooltip=""
+          >
+            <div className={styles.prTooltipHeader}>
+              <SessionPrStateIcon state={latest.state} />
+              <span className={styles.prTooltipTitle}>{tooltipHeading}</span>
+            </div>
+            {!multiple ? (
+              <div className={styles.prTooltipUrl}>{latest.url}</div>
+            ) : null}
+            {hasDetails ? (
+              <>
+                <div className={styles.prTooltipDivider} />
+                <PrAttentionDetailList described={described} />
+              </>
+            ) : null}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }

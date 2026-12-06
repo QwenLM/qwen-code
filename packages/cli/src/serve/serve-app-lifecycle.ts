@@ -20,6 +20,7 @@ export interface ServeAppLifecycleBindingOptions {
 
 export interface ServeAppLifecycle {
   bindServer(server: Server, options?: ServeAppLifecycleBindingOptions): void;
+  bindListenerless(options?: ServeAppLifecycleBindingOptions): void;
   close(options?: { timeoutMs?: number }): Promise<void>;
 }
 
@@ -45,6 +46,7 @@ function deferred(): {
 export class ServeAppLifecycleController implements ServeAppLifecycle {
   private readonly admission = deferred();
   private server?: Server;
+  private bound = false;
   private startupReady = true;
   private listenerReady = false;
   private listenerClosed = false;
@@ -66,11 +68,18 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     server: Server,
     options: ServeAppLifecycleBindingOptions = {},
   ): void {
-    if (this.server || server.listening || this.bootStarted || this.sealed) {
+    if (
+      this.bound ||
+      this.server ||
+      server.listening ||
+      this.bootStarted ||
+      this.sealed
+    ) {
       throw new Error(
         'Serve app lifecycle must bind one server before its first listen.',
       );
     }
+    this.bound = true;
     this.server = server;
     this.hostDrain = options.drainHost;
     this.startupReady = options.startupReady === undefined;
@@ -111,6 +120,31 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     }
   }
 
+  bindListenerless(options: ServeAppLifecycleBindingOptions = {}): void {
+    if (this.bound || this.server || this.bootStarted || this.sealed) {
+      throw new Error(
+        'Serve app lifecycle must bind once before startup completes.',
+      );
+    }
+    this.bound = true;
+    this.listenerReady = true;
+    this.hostDrain = options.drainHost;
+    this.startupReady = options.startupReady === undefined;
+    if (options.startupReady) {
+      void options.startupReady.then(
+        () => {
+          this.startupReady = true;
+          this.openAdmissionIfReady();
+        },
+        (error: unknown) => {
+          this.seal(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    } else {
+      this.openAdmissionIfReady();
+    }
+  }
+
   close(options: { timeoutMs?: number } = {}): Promise<void> {
     if (this.closePending) return this.closePending;
     const pending = this.closeOnce(options);
@@ -135,7 +169,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   }
 
   async awaitBootAdmission(): Promise<void> {
-    if (!this.server || this.sealed) {
+    if (!this.bound || this.sealed) {
       throw conversationRuntimeUnavailableError();
     }
     try {
@@ -168,7 +202,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   private openAdmissionIfReady(): void {
     if (
       this.sealed ||
-      !this.server ||
+      !this.bound ||
       !this.listenerReady ||
       !this.startupReady
     ) {

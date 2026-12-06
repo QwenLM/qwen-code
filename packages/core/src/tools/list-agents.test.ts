@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
@@ -174,7 +175,10 @@ describe('ListAgentsTool', () => {
       messagesBlockedReason: 'A background fix is never continued.',
     });
 
-    const result = await run(tool);
+    const result = await runWithCodeModeFields(() => run(tool));
+    expect(result.codeModeData).toEqual({
+      fields: JSON.parse(String(result.llmContent)),
+    });
 
     expect(JSON.parse(String(result.llmContent))).toEqual({
       agents: [

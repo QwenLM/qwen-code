@@ -9,10 +9,17 @@ on:
       decision:
         description: 'allow_triage or manual_required'
         value: '${{ jobs.precheck.outputs.decision }}'
+      verified_write_permission:
+        description: 'true when the PR author has API-verified admin/maintain/write permission'
+        value: '${{ jobs.precheck.outputs.verified_write_permission }}'
 
 jobs:
   precheck:
-    runs-on: 'ubuntu-latest'
+    # Runs no PR code: sparse-checkouts only the trusted default-branch
+    # assessor script with git config/hooks neutralised, and scopes every gh
+    # call to an ephemeral GH_CONFIG_DIR. Keep hosted fallback behind the
+    # repo guard and MAINTAINER_ECS_RUNNER_DISABLED kill-switch.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     concurrency:
       group: 'qwen-pr-precheck-${{ github.event.pull_request.number }}'
@@ -23,12 +30,56 @@ jobs:
       issues: 'write'
     outputs:
       decision: '${{ steps.assess.outputs.decision }}'
+      verified_write_permission: '${{ steps.author_permission.outputs.verified_write_permission }}'
     steps:
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+          echo "GIT_CONFIG_GLOBAL=/dev/null" >> "${GITHUB_ENV}"
+          echo "GIT_CONFIG_SYSTEM=/dev/null" >> "${GITHUB_ENV}"
+
       - name: 'Checkout trusted precheck script'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        env:
+          # Mirrors the git/HOME checkout-hardening contract pinned in
+          # qwen-ci-flaky-rerun.yml (cross-checked in ci-runner-routing.test.mjs):
+          # pin system PATH plus neutralise host/global git config, hooks,
+          # fsmonitor, templates, and repo-location overrides so reused
+          # persistent workspaces cannot hijack git or execute planted hooks.
+          PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+          HOME: '/dev/null'
+          GIT_CONFIG_GLOBAL: '/dev/null'
+          GIT_CONFIG_SYSTEM: '/dev/null'
+          GIT_CONFIG_COUNT: '3'
+          GIT_CONFIG_KEY_0: 'core.hooksPath'
+          GIT_CONFIG_VALUE_0: '/dev/null'
+          GIT_CONFIG_KEY_1: 'core.fsmonitor'
+          GIT_CONFIG_VALUE_1: 'false'
+          GIT_CONFIG_KEY_2: 'safe.directory'
+          GIT_CONFIG_VALUE_2: '${{ github.workspace }}'
+          GIT_CONFIG_PARAMETERS: ''
+          GIT_EXEC_PATH: ''
+          GIT_TEMPLATE_DIR: '/dev/null'
+          GIT_DIR: '${{ github.workspace }}/.git'
+          GIT_WORK_TREE: '${{ github.workspace }}'
         with:
           ref: '${{ github.event.repository.default_branch }}'
-          sparse-checkout: '.github/scripts/pr-safety-precheck.mjs'
+          sparse-checkout: '.github/scripts'
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+          set-safe-directory: false
 
       - name: 'Check PR author permission'
         id: 'author_permission'
@@ -37,16 +88,23 @@ jobs:
           PR_AUTHOR: '${{ github.event.pull_request.user.login }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/precheck-gh-config.XXXXXX")"; then
+            echo "::error::could not create gh config dir; refusing to run gh without reroute hardening"
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
           permission="$(
             gh api "repos/${GITHUB_REPOSITORY}/collaborators/${PR_AUTHOR}/permission" \
               --jq '.permission' 2>/dev/null || true
           )"
           echo "Author '${PR_AUTHOR}' permission='${permission:-<empty>}'"
           case "$permission" in
-            admin|maintain|write) trusted_author=true ;;
-            *) trusted_author=false ;;
+            admin|maintain|write) verified_write_permission=true ;;
+            *) verified_write_permission=false ;;
           esac
-          echo "trusted_author=$trusted_author" >> "$GITHUB_OUTPUT"
+          echo "verified_write_permission=$verified_write_permission" >> "$GITHUB_OUTPUT"
 
       - name: 'Collect PR precheck input'
         id: 'collect'
@@ -54,9 +112,16 @@ jobs:
           GH_TOKEN: '${{ github.token }}'
           HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
-          TRUSTED_AUTHOR: '${{ steps.author_permission.outputs.trusted_author }}'
+          TRUSTED_AUTHOR: '${{ steps.author_permission.outputs.verified_write_permission }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/precheck-gh-config.XXXXXX")"; then
+            echo "::error::could not create gh config dir; refusing to run gh without reroute hardening"
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
           if [ "$TRUSTED_AUTHOR" = "true" ]; then
             printf '{"headRefOid":"%s","title":"","body":""}\n' "$HEAD_SHA" \
               > "$RUNNER_TEMP/pr-precheck.json"
@@ -111,7 +176,7 @@ jobs:
           node .github/scripts/pr-safety-precheck.mjs \
             --pr "$RUNNER_TEMP/pr-precheck.json" \
             --diff "$RUNNER_TEMP/pr-precheck.diff" \
-            --trusted-author "${{ steps.author_permission.outputs.trusted_author }}" \
+            --trusted-author "${{ steps.author_permission.outputs.verified_write_permission }}" \
             --diff-truncated "${{ steps.collect.outputs.diff_truncated }}" \
             --metadata-unavailable "${{ steps.collect.outputs.metadata_unavailable }}" \
             --comment "$RUNNER_TEMP/pr-precheck-comment.md"
@@ -123,6 +188,13 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/precheck-gh-config.XXXXXX")"; then
+            echo "::error::could not create gh config dir; refusing to run gh without reroute hardening"
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
           existing_id="$(
             # -F would otherwise make gh api default to POST.
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
@@ -152,6 +224,13 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: |-
           set -euo pipefail
+          export GH_HOST=github.com
+          if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/precheck-gh-config.XXXXXX")"; then
+            echo "::error::could not create gh config dir; refusing to run gh without reroute hardening"
+            exit 1
+          fi
+          export GH_CONFIG_DIR
+          trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
           existing_id="$(
             # -F would otherwise make gh api default to POST.
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \

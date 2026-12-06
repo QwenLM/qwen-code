@@ -48,7 +48,7 @@ describe('MCP original names in history', () => {
     const toolName = buildMcpToolName(mcpInfo.serverName, mcpInfo.toolName);
     const lookup = vi.fn(() => mcpInfo);
     const config = {
-      getMcpClientManager: () => ({
+      getSessionMcpManager: () => ({
         getLazyDiscoveredMcpToolByQualifiedName: lookup,
       }),
     } as unknown as Config;

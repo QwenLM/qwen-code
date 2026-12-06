@@ -9,12 +9,16 @@ import { dirname, join } from 'node:path';
 import type { BundledGeneratedUiConfig } from '@qwen-code/qwen-code-core/config/generated-ui.js';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 
+/** On by default; only an explicit `false` (or an invalid value) turns it off. */
+export function isGeneratedUiSettingEnabled(value: unknown): boolean {
+  return value === undefined || value === true;
+}
+
 export function prepareBundledGeneratedUi(
   value: unknown,
   supported: boolean,
 ): BundledGeneratedUiConfig {
-  // On by default; only an explicit `false` (or an invalid value) turns it off.
-  if (value !== undefined && value !== true) return { enabled: false };
+  if (!isGeneratedUiSettingEnabled(value)) return { enabled: false };
   const requested = value === true ? { explicit: true } : {};
   if (!supported) {
     return {

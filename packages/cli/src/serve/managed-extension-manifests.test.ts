@@ -524,3 +524,74 @@ it('preserves hook display metadata and the HTTP if condition while staging an e
     stage(conditionalHttp).hookManifest.catalogs[0]?.hooks[0]?.config,
   ).toMatchObject(conditionalHttp);
 });
+
+it('stages MCP server description and discoveryTimeoutMs independently of timeoutMs', () => {
+  const workspace = {
+    tenantId: 'tenant',
+    workspaceId: 'workspace',
+    workspaceGeneration: '1',
+  };
+  const contributions = {
+    skills: [],
+    commands: [],
+    agents: [],
+    context: [],
+    settings: [],
+    hooks: {},
+    mcpServers: {
+      browser: {
+        command: process.execPath,
+        args: ['server.mjs'],
+        description: 'Browser automation server',
+        discoveryTimeoutMs: 30_000,
+        timeout: 120_000,
+      },
+      blank: {
+        command: process.execPath,
+        description: '   ',
+      },
+    },
+  };
+  const staged = stageManagedExtensionManifests({
+    ...workspace,
+    runtimeSessionId: 'root',
+    command: {
+      operationId: randomUUID(),
+      actorKey: 'a'.repeat(64),
+      expectedRevision: 0,
+      extensions: [],
+    },
+    packages: [
+      {
+        pin: {
+          extensionId: 'browse',
+          packageRevision: 1,
+          packageDigest: 'a'.repeat(64),
+        },
+        assetRoot: '/private/package',
+        contributions,
+      },
+    ],
+    baseMcpServers: [],
+    baseHookCatalog: null,
+    mcp: new ManagedMcpRuntime(workspace, async () => undefined, {
+      version: 1,
+      servers: [],
+    }),
+    hooks: new ManagedHookRuntime(workspace, async () => undefined, {
+      version: 1,
+      catalogs: [],
+    }),
+    hydrated: () => ({ contributions, environment: {} }),
+  });
+  const byId = new Map(
+    staged.mcpManifest.servers.map((server) => [server.serverId, server]),
+  );
+  expect(byId.get('browse:browser')).toMatchObject({
+    description: 'Browser automation server',
+    discoveryTimeoutMs: 30_000,
+    timeoutMs: 120_000,
+  });
+  expect(byId.get('browse:blank')?.description).toBeUndefined();
+  expect(byId.get('browse:blank')?.discoveryTimeoutMs).toBeUndefined();
+});

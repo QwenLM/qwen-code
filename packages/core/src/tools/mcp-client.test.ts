@@ -1727,6 +1727,32 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(tools[1].appVisibility).toEqual(['app']);
     });
 
+    it('preserves the server output schema through discovery and per-session tool views', async () => {
+      const outputSchema = {
+        type: 'object',
+        properties: { total: { type: 'number' } },
+        required: ['total'],
+      };
+      const listTools = vi.fn().mockResolvedValue({
+        tools: [{ name: 'total', outputSchema }, { name: 'legacy' }],
+      });
+      mockToolDecls('total', 'legacy');
+      const [total, legacy] = await discoverTools(
+        'reports',
+        { command: 'test-command' },
+        { listTools } as unknown as ClientLib.Client,
+        cfgWithResources(),
+      );
+      expect(total.codeModeOutputSchema).toEqual(outputSchema);
+      expect(
+        total
+          .asFullyQualifiedTool()
+          .withAppResourceUi({ prefersBorder: true })
+          .withSessionConfig(true, true).codeModeOutputSchema,
+      ).toEqual(outputSchema);
+      expect(legacy.codeModeOutputSchema).toBeUndefined();
+    });
+
     it.each(
       [[], ['unknown'], null, 'app', [42]].map((visibility) => ({
         visibility,

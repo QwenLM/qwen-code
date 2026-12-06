@@ -86,7 +86,7 @@ jq -cn --arg sha "$HEAD_SHA" '{action:"review",event:"APPROVE",commit_id:$sha,bo
 
 **Approve once per commit — and only your OWN approval counts as already done.** Re-running triage three times must not stack three approvals, so check before drafting. But "already approved" means **this bot's** `APPROVED` review on **this exact** `HEAD_SHA`, and nothing else:
 
-- **Another account's approval is not yours.** `main` requires two approving reviews, so a maintainer's approval is a _different_ vote — the whole reason the bot's is still needed. Never read it as "already approved".
+- **Another account's approval is not yours.** A maintainer's approval is a separate review and never satisfies the bot's own triage verdict — never read it as "already approved".
 - **A `DISMISSED` review is not an approval.** Branch protection runs with `dismiss_stale_reviews: true`, so every push dismisses the bot's prior approval. That is precisely when a fresh one is required.
 - **An approval on an earlier commit does not carry over**, for the same reason.
 
@@ -101,7 +101,7 @@ MINE=$(gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --method GET --paginate -F 
 # re-checks this idempotence (and head staleness) at publish time.
 ```
 
-This rule exists because a maintainer approved a PR three minutes before re-triggering `/triage`; the run read that human approval as "existing approval from prior run still valid, head SHA unchanged", skipped its own approve, and reported ✅ Approved (5/5) — leaving the PR at 1 of 2 required approvals with nothing in the run log marked wrong.
+This rule exists because a maintainer approved a PR three minutes before re-triggering `/triage`; the run read that human approval as "existing approval from prior run still valid, head SHA unchanged", skipped its own approve, and reported ✅ Approved (5/5) — leaving the PR without a triage verdict (and at 1 of 2 required approvals under the prior ruleset) with nothing in the run log marked wrong.
 
 Only approve when you're genuinely confident.
 
@@ -136,6 +136,12 @@ Then **stop**. This is a wall, not a guideline.
 **Large PR advisory (non-blocking).** If production logic changes (excluding test and generated/schema files matched above) reach 1000+ lines on any PR type, mention in the Stage 1 comment that the PR is large and suggest the author consider splitting if feasible. This is informational only — do not block or request changes based on size alone.
 
 **Why two tiers:** A one-line bugfix in `packages/core/src/providers/install.ts` with a clear reproduction is different from a 75-file refactor of the provider system. The gate can handle the former; the latter requires maintainer architectural context. But for any core change, **when in doubt, escalate. Better to wrongly escalate than to wrongly approve.**
+
+**Provider listings in official docs.** If the diff adds a named third-party
+provider setup guide, endpoint example, or signup link recommending a provider,
+escalate for maintainer review under the provider listing policy in the base
+branch's `CONTRIBUTING.md`. Apply the Stage 0 escalation path even for docs-only
+PRs. Generic protocol documentation can proceed through normal triage.
 
 ### Stage 1: Gate (Template + Direction + Solution Review)
 

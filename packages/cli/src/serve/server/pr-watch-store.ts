@@ -24,6 +24,10 @@ import {
 } from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
+  SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import {
   isLocalIdentity,
@@ -31,6 +35,10 @@ import {
   readPidfileProcessToken,
 } from '../../commands/channel/pidfile.js';
 import { withChannelPidfileLock } from '../../commands/channel/pidfile-lock.js';
+import type {
+  SessionPrCommentActivity,
+  SessionPrReviewDecision,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 
 export type PrTransitionType =
   | 'ci_failure'
@@ -69,11 +77,18 @@ export interface PrWatchState {
   pr: PrWatchIdentity;
   lastBoundAt?: string;
   observedAt?: string;
+  detailObservedAt?: string;
+  commentsObservedAt?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  reviewDecision?: SessionPrReviewDecision;
   mergeable?: 'mergeable' | 'conflicting';
+  mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  latestComment?: SessionPrCommentActivity;
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];
@@ -101,9 +116,24 @@ const ROLE_GROUPS = new Set<PrWatchRoleGroup>([
   'untyped',
 ]);
 const TEMP_FILE_PATTERN = /^\.[0-9a-f]{40}\.json\.[0-9a-f-]+\.tmp$/;
+const STATE_FILE_PATTERN = /^[0-9a-f]{40}\.json$/;
 
 export function defaultPrWatchDir(): string {
   return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch');
+}
+
+/**
+ * Isolated observation-only watch directory scoped to one daemon's primary
+ * workspace. Used when no prompt transition events are subscribed so two
+ * observation-only daemons sharing HOME never contend on the global
+ * `pr-watch/owner.pid` or advance a drain-enabled daemon's baselines.
+ */
+export function defaultPrWatchUiDir(workspaceKey: string): string {
+  const digest = createHash('sha256')
+    .update(workspaceKey || 'default')
+    .digest('hex')
+    .slice(0, 16);
+  return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch-ui', digest);
 }
 
 /**
@@ -116,15 +146,40 @@ export function prWatchFileKey(identity: PrWatchIdentity): string {
   return `${identity.host}/${identity.repo}#${identity.number}`.toLowerCase();
 }
 
+/**
+ * Member that makes a suppression set cover every key. Used when the watch
+ * directory could not be enumerated at switch time: the pre-switch baselines
+ * are unknown, so every refresh must stay silent until a later tick lists them.
+ */
+export const PR_WATCH_SUPPRESS_ALL = '*';
+
+/** Whether a state-file stem still owes its first silent post-switch refresh. */
+export function isPrWatchTransitionSuppressed(
+  stems: ReadonlySet<string> | undefined,
+  stem: string,
+): boolean {
+  return (
+    stems !== undefined && (stems.has(PR_WATCH_SUPPRESS_ALL) || stems.has(stem))
+  );
+}
+
+/**
+ * The 40-hex stem of an identity's state file, matching the names
+ * {@link listPrWatchStateFilesSync} returns minus the `.json` suffix. Callers
+ * that track a set of on-disk files across ticks key it by this stem.
+ */
+export function prWatchStateFileStem(identity: PrWatchIdentity): string {
+  return createHash('sha256')
+    .update(prWatchFileKey(identity))
+    .digest('hex')
+    .slice(0, 40);
+}
+
 export function prWatchFilePath(
   watchDir: string,
   identity: PrWatchIdentity,
 ): string {
-  const digest = createHash('sha256')
-    .update(prWatchFileKey(identity))
-    .digest('hex')
-    .slice(0, 40);
-  return path.join(watchDir, `${digest}.json`);
+  return path.join(watchDir, `${prWatchStateFileStem(identity)}.json`);
 }
 
 export function prWatchOwnerPath(watchDir: string): string {
@@ -139,6 +194,7 @@ function isTimestamp(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
+    value.length <= 64 &&
     !Number.isNaN(Date.parse(value))
   );
 }
@@ -148,6 +204,29 @@ function isStringArray(value: unknown, cap: number): value is string[] {
     Array.isArray(value) &&
     value.length <= cap &&
     value.every((entry) => isNonEmptyString(entry))
+  );
+}
+
+function isSafeText(value: unknown, maxLength: number): value is string {
+  return (
+    isNonEmptyString(value) &&
+    value.length <= maxLength &&
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 31 || code === 127;
+    })
+  );
+}
+
+function isCommentActivity(value: unknown): value is SessionPrCommentActivity {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const comment = value as Partial<SessionPrCommentActivity>;
+  return (
+    isSafeText(comment.id, 256) &&
+    isTimestamp(comment.createdAt) &&
+    (comment.author === undefined || isSafeText(comment.author, 100))
   );
 }
 
@@ -227,6 +306,18 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.detailObservedAt !== undefined &&
+    !isTimestamp(state.detailObservedAt)
+  ) {
+    return null;
+  }
+  if (
+    state.commentsObservedAt !== undefined &&
+    !isTimestamp(state.commentsObservedAt)
+  ) {
+    return null;
+  }
+  if (
     state.state !== undefined &&
     state.state !== 'open' &&
     state.state !== 'merged' &&
@@ -251,6 +342,47 @@ export function parsePrWatchState(
     state.mergeable !== undefined &&
     state.mergeable !== 'mergeable' &&
     state.mergeable !== 'conflicting'
+  ) {
+    return null;
+  }
+  if (
+    state.mergeableObserved !== undefined &&
+    state.mergeableObserved !== 'mergeable' &&
+    state.mergeableObserved !== 'conflicting' &&
+    state.mergeableObserved !== 'unknown'
+  ) {
+    return null;
+  }
+  if (
+    state.failingChecks !== undefined &&
+    (!Array.isArray(state.failingChecks) ||
+      state.failingChecks.length > SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
+      !state.failingChecks.every((name) =>
+        isSafeText(name, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.failingChecksTotal !== undefined &&
+    (typeof state.failingChecksTotal !== 'number' ||
+      !Number.isInteger(state.failingChecksTotal) ||
+      state.failingChecksTotal <= 0 ||
+      state.failingChecksTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
+    state.reviewDecision !== undefined &&
+    state.reviewDecision !== 'approved' &&
+    state.reviewDecision !== 'changes_requested' &&
+    state.reviewDecision !== 'review_required'
+  ) {
+    return null;
+  }
+  if (
+    state.latestComment !== undefined &&
+    !isCommentActivity(state.latestComment)
   ) {
     return null;
   }
@@ -291,11 +423,32 @@ export function parsePrWatchState(
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
     ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.detailObservedAt !== undefined
+      ? { detailObservedAt: state.detailObservedAt }
+      : {}),
+    ...(state.commentsObservedAt !== undefined
+      ? { commentsObservedAt: state.commentsObservedAt }
+      : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
+    ...(state.failingChecks !== undefined
+      ? { failingChecks: [...state.failingChecks] }
+      : {}),
+    ...(state.failingChecksTotal !== undefined
+      ? { failingChecksTotal: state.failingChecksTotal }
+      : {}),
+    ...(state.reviewDecision !== undefined
+      ? { reviewDecision: state.reviewDecision }
+      : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
+    ...(state.mergeableObserved !== undefined
+      ? { mergeableObserved: state.mergeableObserved }
+      : {}),
+    ...(state.latestComment !== undefined
+      ? { latestComment: { ...state.latestComment } }
+      : {}),
     ...(state.ciFired !== undefined ? { ciFired: [...state.ciFired] } : {}),
     ...(state.delivered !== undefined
       ? { delivered: [...state.delivered] }
@@ -477,7 +630,31 @@ export function deletePrWatchStateSync(
   watchDir: string,
   identity: PrWatchIdentity,
 ): boolean {
-  const filePath = prWatchFilePath(watchDir, identity);
+  return deletePrWatchStateFileSync(
+    watchDir,
+    path.basename(prWatchFilePath(watchDir, identity)),
+  );
+}
+
+/** Lists 40-hex `.json` PR state filenames currently on disk in `watchDir`. */
+export function listPrWatchStateFilesSync(watchDir: string): string[] {
+  try {
+    return readdirSync(watchDir).filter((name) =>
+      STATE_FILE_PATTERN.test(name),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** Deletes a single 40-hex `.json` state file under `watchDir` with uid/regular-file checks. */
+export function deletePrWatchStateFileSync(
+  watchDir: string,
+  fileName: string,
+): boolean {
+  if (!STATE_FILE_PATTERN.test(fileName)) return false;
+  const filePath = path.join(watchDir, fileName);
   let stats;
   try {
     stats = lstatSync(filePath);
@@ -706,9 +883,9 @@ function checkDirectoryOwnership(
  * identity rules at a caller-chosen path. A provably dead local record is
  * swept; a record this machine cannot verify blocks the claim and is named on
  * every attempt. Every blocked outcome is logged through `log`, so a daemon
- * that does not hold the record never silently skips PR watch. The caller runs
- * this only when its effective event set is non-empty and its refresh timer
- * runs.
+ * that does not hold the record never silently skips PR watch. Observation-only
+ * daemons use a workspace-scoped `pr-watch-ui/<hash>` directory instead of
+ * sharing `pr-watch/owner.pid` with drain-enabled daemons.
  */
 export function claimPrWatchOwnershipSync(
   watchDir: string,

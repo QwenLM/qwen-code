@@ -51,6 +51,7 @@ import {
   ModelManagementSection,
   type ModelManagementProps,
 } from './ModelManagementSection';
+import { WorkspaceModelPreferencesSection } from './ModelPreferencesSection';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
@@ -103,6 +104,7 @@ interface SettingsMessageProps {
   onChatWidthModeChange: (mode: ChatWidthMode) => void;
   /** Model list/add/delete/select, rendered inside the Model category. */
   modelManagementSectionProps?: ModelManagementProps;
+  modelPreferencesWorkspaceCwd?: string;
   /** Browser-local remote computer catalog and connection controls. */
   connections?: ReactNode;
   archivedSessions?: ReactNode;
@@ -604,7 +606,7 @@ function OutputLanguageCombobox({
         <div
           role="listbox"
           id={listId}
-          className="absolute left-0 top-full z-20 mt-1 max-h-64 w-[min(240px,80vw)] overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+          className="absolute start-0 top-full z-20 mt-1 max-h-64 w-[min(240px,80vw)] overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
           // Keep focus in the input so clicking an option does not commit the
           // typed draft first.
           onMouseDown={(event) => event.preventDefault()}
@@ -615,7 +617,7 @@ function OutputLanguageCombobox({
               id={`${listId}-${index}`}
               role="option"
               aria-selected={index === activeIndex}
-              className={`flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-sm ${
+              className={`flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-start text-sm ${
                 index === activeIndex
                   ? 'bg-accent text-accent-foreground'
                   : 'hover:bg-accent/60'
@@ -735,6 +737,7 @@ export function SettingsMessage({
   chatWidthMode,
   onChatWidthModeChange,
   modelManagementSectionProps,
+  modelPreferencesWorkspaceCwd,
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
@@ -763,7 +766,10 @@ export function SettingsMessage({
   const [activeCategory, setActiveCategory] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [restartPending, setRestartPending] = useState(false);
+  const [restartPendingKeys, setRestartPendingKeys] = useState(
+    () => new Set<string>(),
+  );
+  const restartPending = restartPendingKeys.size > 0;
 
   const hasArrowKeyHistory = arrowKeyHistory !== null;
   const hasNotifications = notifications !== undefined;
@@ -956,8 +962,24 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the value was already saved
           }
-          if (result?.requiresRestart && key !== LANGUAGE_SETTING_KEY) {
-            setRestartPending(true);
+          const requiresRestart = result?.requiresRestart;
+          if (
+            key !== LANGUAGE_SETTING_KEY &&
+            (requiresRestart === true ||
+              (key === 'experimental.generatedUi' && requiresRestart === false))
+          ) {
+            const restartKey = `${scope}:${key}`;
+            setRestartPendingKeys((current) => {
+              const next = new Set(current);
+              if (requiresRestart) next.add(restartKey);
+              else {
+                next.delete(restartKey);
+                if (result?.restartCheckCoversAllWorkspaces === true) {
+                  next.delete(`user:${key}`);
+                }
+              }
+              return next;
+            });
           }
         })
         .catch((err: unknown) => {
@@ -983,6 +1005,10 @@ export function SettingsMessage({
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
   );
+  const modelPreferencesCwd =
+    showModelManagement &&
+    modelManagementSectionProps &&
+    modelPreferencesWorkspaceCwd;
   const showArchivedSessions = activeGroup?.id === 'Archived';
   const showConnections = activeGroup?.items.some(
     (item) => item.type === 'connections',
@@ -1226,7 +1252,7 @@ export function SettingsMessage({
           className="grid min-h-0 flex-1 grid-cols-[190px_minmax(0,1fr)] outline-none max-md:grid-cols-1"
         >
           <nav
-            className="flex min-h-0 flex-col gap-1 overflow-y-auto border-r border-border bg-muted/20 p-3 max-md:flex-row max-md:overflow-x-auto max-md:border-r-0 max-md:border-b"
+            className="flex min-h-0 flex-col gap-1 overflow-y-auto border-e border-border bg-muted/20 p-3 max-md:flex-row max-md:overflow-x-auto max-md:border-e-0 max-md:border-b"
             aria-label={t('settings.title')}
           >
             {categories.map((category) => (
@@ -1242,7 +1268,7 @@ export function SettingsMessage({
                 onClick={() => setActiveCategory(category.id)}
               >
                 <CategoryIcon category={category.id} />
-                <span className="min-w-0 flex-1 truncate text-left">
+                <span className="min-w-0 flex-1 truncate text-start">
                   {category.label}
                 </span>
                 {category.id !== 'Archived' && (
@@ -1272,8 +1298,14 @@ export function SettingsMessage({
             )}
             {activeGroup && (
               <div className="mx-auto w-full max-w-5xl">
+                {modelPreferencesCwd && (
+                  <WorkspaceModelPreferencesSection
+                    workspaceCwd={modelPreferencesCwd}
+                    scope={scope}
+                  />
+                )}
                 {activeRows.length > 0 && (
-                  <Card>
+                  <Card className={modelPreferencesCwd ? 'mt-4' : undefined}>
                     <CardHeader>
                       <CardTitle className="flex items-center gap-2">
                         <CategoryIcon category={activeGroup.id} />
@@ -1523,8 +1555,27 @@ export function SettingsMessage({
                   </Card>
                 )}
                 {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
-                    <ModelManagementSection {...modelManagementSectionProps} />
+                  <div
+                    className={
+                      activeRows.length > 0 || modelPreferencesCwd
+                        ? 'mt-4'
+                        : undefined
+                    }
+                  >
+                    {modelPreferencesCwd ? (
+                      <details>
+                        <summary className="mb-2 cursor-pointer text-sm font-medium">
+                          {t('settings.modelPreferences.providerSettings')}
+                        </summary>
+                        <ModelManagementSection
+                          {...modelManagementSectionProps}
+                        />
+                      </details>
+                    ) : (
+                      <ModelManagementSection
+                        {...modelManagementSectionProps}
+                      />
+                    )}
                   </div>
                 )}
                 {showConnections && connections}

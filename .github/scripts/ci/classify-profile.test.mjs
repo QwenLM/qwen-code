@@ -26,7 +26,9 @@ test('skips application tests for Markdown on any path outside src/ and fixtures
   for (const file of [
     '.qwen/skills/example/SKILL.md',
     '.qwen/e2e-tests/web-shell/plan.md',
-    '.github/pull_request_template.md',
+    // Not the pull request template: e2e-workflow.test.js names that path, so
+    // it keeps the full profile (see TEST_READ_MARKDOWN).
+    '.github/workflows/qwen-autofix-round-seed.md',
     'packages/web-shell/README.md',
     'integrations/external-context/GUIDE.MD',
   ]) {
@@ -179,6 +181,8 @@ test('uses github_ci_only for each allowed GitHub CI helper file', () => {
       '.github/scripts/update-ecs-runner-qwen-workflow.test.mjs',
       '.github/workflows/qwen-pr-safety-precheck.yml',
       '.github/workflows/update-ecs-runner-qwen.yml',
+      'CONTRIBUTING.md',
+      'docs/developers/contributing.md',
       'docs/users/features/headless.md',
     ].sort(),
   );
@@ -230,6 +234,27 @@ test('routes test-read docs pages to full or github_ci_only instead of docs_only
     ]),
     'full',
   );
+  // Both contributor guides are read by contributor-merge-gate-docs.test.mjs
+  // in the dep-free helper lane, so a page-only edit must not drop to docs_only.
+  for (const guide of ['CONTRIBUTING.md', 'docs/developers/contributing.md']) {
+    assert.equal(classifyChangedFiles([guide]), 'github_ci_only', guide);
+    assert.equal(
+      classifyChangedFiles([guide, 'docs/usage.md']),
+      'github_ci_only',
+      guide,
+    );
+    assert.equal(
+      classifyChangedFiles([
+        {
+          filename: 'docs/developers/contributing-next.md',
+          previous_filename: guide,
+          status: 'renamed',
+        },
+      ]),
+      'full',
+      guide,
+    );
+  }
 });
 
 test('uses github_ci_only, not docs_only, for CODEOWNERS changes', () => {
@@ -454,6 +479,64 @@ test('keeps Java files that TypeScript suites read on the full profile', () => {
         filename: 'packages/sdk-java/client/src/A.java',
         status: 'renamed',
         previous_filename: 'packages/cli/src/A.java',
+      },
+    ]),
+    'full',
+  );
+});
+
+test('uses harness_only for changes confined to packages/qwen and the Harness', () => {
+  assert.equal(
+    classifyChangedFiles([
+      'packages/harness/core/src/index.ts',
+      'packages/harness/cli/package.json',
+      'packages/qwen/src/main.ts',
+    ]),
+    'harness_only',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      'packages/harness/harness-source.json',
+      'pnpm-lock.yaml',
+      '.pnpmfile.mjs',
+      'docs/usage.md',
+      '.github/CODEOWNERS',
+    ]),
+    'harness_only',
+  );
+});
+
+test('keeps lockfile changes without a Harness change on the full profile', () => {
+  assert.equal(classifyChangedFiles(['pnpm-lock.yaml']), 'full');
+  assert.equal(
+    classifyChangedFiles(['pnpm-lock.yaml', '.pnpmfile.mjs', 'README.md']),
+    'full',
+  );
+  assert.equal(
+    classifyChangedFiles(['pnpm-lock.yaml', 'packages/sdk-java/pom.xml']),
+    'full',
+  );
+});
+
+test('keeps Harness changes mixed with other packages on the full profile', () => {
+  for (const other of [
+    'packages/cli/src/index.ts',
+    'packages/sdk-java/client/pom.xml',
+    'package.json',
+    'packages/qwen-live/src/index.ts',
+  ]) {
+    assert.equal(
+      classifyChangedFiles(['packages/qwen/src/main.ts', other]),
+      'full',
+      other,
+    );
+  }
+  assert.equal(
+    classifyChangedFiles([
+      {
+        filename: 'packages/qwen/src/a.ts',
+        status: 'renamed',
+        previous_filename: 'packages/cli/src/a.ts',
       },
     ]),
     'full',
