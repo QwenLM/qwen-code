@@ -46,7 +46,10 @@ async function panelBox(page: Page) {
   return box;
 }
 
-test('a real pointer walks from the pill through the band into the card and opens the panel', async ({
+// @smoke: the only real-browser witness for the pointer bridge; the
+// PR-gating browser job is test:e2e:smoke, so this case must run there or
+// the R1-1 regression (deleting .detailHost::after) goes uncaught.
+test('a real pointer walks from the pill through the band into the card and opens the panel @smoke', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1000, height: 800 });
@@ -182,7 +185,11 @@ test('the card is a real tab stop that activates on Enter', async ({
   expect(after.opened).toBe(1);
 });
 
-test('the card spans the column, capped at 560px, without being clipped', async ({
+// The harness column is capped at min(600px, 100%), so at every viewport
+// here the column width differs from the viewport width: a viewport-based
+// card width is a measurable miss, and the 40px side gutter (20px per side,
+// matching the composer's padding) must survive on both sides.
+test('the card stays inside the capped column, gutter intact, capped at 560px', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1000, height: 800 });
@@ -192,21 +199,57 @@ test('the card spans the column, capped at 560px, without being clipped', async 
     page.evaluate(() => {
       const card =
         document.querySelector('[data-testid="todo-panel-detail"]') ?? null;
-      if (!card) return null;
+      const column = document.querySelector('[data-demo-column]') ?? null;
+      if (!card || !column) return null;
       const rect = card.getBoundingClientRect();
+      const col = column.getBoundingClientRect();
       return {
         width: rect.width,
         left: rect.left,
         right: window.innerWidth - rect.right,
+        columnWidth: col.width,
+        columnLeft: col.left,
+        columnRight: window.innerWidth - col.right,
       };
     });
 
-  expect((await measure())?.width).toBeCloseTo(560, 0);
+  const wide = await measure();
+  expect(wide).not.toBeNull();
+  // 600px column -> the 560px cap wins over 600 - 40.
+  expect(wide!.width).toBeCloseTo(560, 0);
+  expect(wide!.left).toBeGreaterThan(0);
+  expect(wide!.right).toBeGreaterThan(0);
+  // `left`/`right` are the card's distances from the viewport's left/right
+  // edges (mirrored), so "inside the column" means the card's margin is
+  // LARGER than the column's on each side.
+  expect(wide!.left).toBeGreaterThanOrEqual(wide!.columnLeft);
+  expect(wide!.right).toBeGreaterThanOrEqual(wide!.columnRight);
 
   await page.setViewportSize({ width: 480, height: 800 });
   const narrow = await measure();
   expect(narrow).not.toBeNull();
+  // 480px column -> the card is the column minus the 40px gutter. A
+  // viewport-based width (e.g. the pre-fix calc(100vw - 48px)) misses this.
+  expect(narrow!.width).toBeCloseTo(narrow!.columnWidth - 40, 0);
   expect(narrow!.width).toBeLessThan(560);
-  expect(narrow!.left).toBeGreaterThanOrEqual(0);
-  expect(narrow!.right).toBeGreaterThanOrEqual(0);
+  expect(narrow!.left).toBeGreaterThan(0);
+  expect(narrow!.right).toBeGreaterThan(0);
+});
+
+// A status-only panel has no card to bridge to, so the 8px band must not
+// exist: a click 4px above the bar reaches the transcript behind.
+test('a status-only panel leaves no band strip above the bar @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto('/e2e/todo-tooltip-harness.html?statusOnly=1');
+  await expect(page.locator('[data-demo-composer]')).toBeVisible();
+
+  const pbox = await panelBox(page);
+  // Hover the bar itself, then click in the strip the band would occupy.
+  await page.mouse.move(pbox.x + pbox.width / 2, pbox.y + pbox.height / 2);
+  await page.mouse.click(pbox.x + pbox.width / 2, pbox.y - 4);
+  const after = await stats(page);
+  expect(after.opened).toBe(0);
+  expect(after.transcriptClicks).toBe(1);
 });

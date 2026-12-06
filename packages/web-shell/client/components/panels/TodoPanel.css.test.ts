@@ -6,14 +6,15 @@ import { describe, expect, it } from 'vitest';
 // jsdom does not compute the cascade, so pin the stylesheet's source shape
 // instead. `.detail` is `position: absolute`, and its containing block is
 // App's `.bottomPanels` (`position: absolute; left: 0; right: 0` in
-// App.module.css), which spans the column — that is what makes
-// `width: min(560px, 100%)` mean "the column width", and it is what fixes
-// #16970. The card must therefore stay anchored to `.bottomPanels`:
-// re-adding `position: relative` to `.panel` (a plausible "the card is
-// absolute but the wrapper is not a positioning context" cleanup) silently
-// re-anchors it to the fit-content pill and restores the clipping with every
-// other test green. Re-basing the width on the viewport does the same in
-// split view.
+// App.module.css), which spans the footer — that is what keeps the card out
+// of the viewport and fixes #16970. The card must therefore stay anchored to
+// `.bottomPanels`: re-adding `position: relative` to `.panel` (a plausible
+// "the card is absolute but the wrapper is not a positioning context"
+// cleanup) silently re-anchors it to the fit-content pill and restores the
+// clipping with every other test green. Re-basing the width on the viewport
+// does the same in split view. `100%` is the footer's padding box — 40px
+// wider than the composer's content column — so the card keeps its side
+// gutter with `calc(100% - 40px)`, and the bridge band mirrors it.
 const root = postcss.parse(
   readFileSync(
     fileURLToPath(new URL('./TodoPanel.module.css', import.meta.url)),
@@ -47,7 +48,8 @@ function declarations(rule: Rule): string[] {
     .filter((node: ChildNode) => node.type !== 'comment')
     .map((node: ChildNode) =>
       node.type === 'decl'
-        ? `${node.prop}: ${node.value}${node.important ? ' !important' : ''}`
+        ? // A formatter may wrap a long value across lines.
+          `${tidy(node.prop)}: ${tidy(node.value)}${node.important ? ' !important' : ''}`
         : // Nested rules would hide declarations from a flat reading.
           `<nested ${node.type}>`,
     );
@@ -90,51 +92,85 @@ describe('Todo detail tooltip layout contract', () => {
   });
 
   it('sizes the card to the column, not the viewport', () => {
-    const decls = entries((selector) => selector === '.detail').flatMap(
-      (entry) => entry.decls,
-    );
-    expect(decls).toContain('position: absolute');
-    expect(decls).toContain('width: min(560px, 100%)');
-    expect(decls).toContain('left: 50%');
-    expect(decls).toContain('bottom: calc(100% + 8px)');
-    expect(decls).toContain('transform: translate(-50%, 6px)');
-    expect(decls).toContain('pointer-events: none');
+    // The whole rule, at at-rule context `''`: an *added* `.detail` rule in
+    // an @media (the override this stylesheet already carries for .summary)
+    // would appear as a second entry and fail here, and a re-based width
+    // fails the declaration list.
+    const found = sorted(entries((selector) => selector === '.detail'));
+    expect(found).toEqual([
+      {
+        at: '',
+        selectors: ['.detail'],
+        decls: [
+          'position: absolute',
+          'bottom: calc(100% + 8px)',
+          'left: 50%',
+          'z-index: 30',
+          'display: flex',
+          'width: min(560px, calc(100% - 40px))',
+          'max-height: min(42vh, 360px)',
+          'flex-direction: column',
+          'gap: 8px',
+          'padding: 14px 16px',
+          'overflow-y: auto',
+          'border: 1px solid color-mix(in srgb, var(--border) 80%, transparent)',
+          'border-radius: 16px',
+          'background: color-mix(in srgb, var(--background) 96%, transparent)',
+          'box-shadow: 0 18px 42px color-mix(in srgb, #000 13%, transparent)',
+          'opacity: 0',
+          'pointer-events: none',
+          'transform: translate(-50%, 6px)',
+          'transition: opacity 120ms ease, transform 120ms ease',
+          'backdrop-filter: blur(10px)',
+        ],
+      },
+    ]);
     // The pre-#16970 width measured against the browser viewport, which a
-    // split pane's overflow:hidden then clips.
-    expect(decls).not.toContain(
-      expect.stringMatching(/^width:\s*min\(560px,\s*calc\(100vw/),
-    );
+    // split pane's overflow:hidden then clips. SameValueZero toContain with
+    // an asymmetric matcher never matches, so this stays a real predicate.
+    expect(
+      found
+        .flatMap((entry) => entry.decls)
+        .some((decl) => /^width:\s*min\(560px,\s*calc\(100vw/.test(decl)),
+    ).toBe(false);
   });
 
   it('bridges the 8px band between the bar and the card', () => {
     // The card floats 8px above the bar; a real pointer crosses that band on
-    // the way from the pill to the card. The band is a pseudo-element of
-    // .panel — the only .bottomPanels child that is hit-testable — and it
-    // must not make .panel a positioning context (see the .panel rule
-    // above), so it resolves against .bottomPanels like the card does.
-    expect(sorted(entries((selector) => selector === '.panel::after'))).toEqual(
-      [
-        {
-          at: '',
-          selectors: ['.panel::after'],
-          decls: [
-            "content: ''",
-            'position: absolute',
-            'left: 50%',
-            'bottom: 100%',
-            'width: min(560px, 100%)',
-            'height: 8px',
-            'transform: translateX(-50%)',
-            'pointer-events: none',
-          ],
-        },
-      ],
-    );
+    // the way from the pill to the card. The band is a pseudo-element of the
+    // panel section (.detailHost marks the section while the card is
+    // rendered — a status-only panel must not emit the band) and it must not
+    // make the section a positioning context (see the .panel rule above), so
+    // it resolves against .bottomPanels like the card does. The width
+    // mirrors the card's gutter.
+    expect(
+      sorted(entries((selector) => selector === '.detailHost::after')),
+    ).toEqual([
+      {
+        at: '',
+        selectors: ['.detailHost::after'],
+        decls: [
+          "content: ''",
+          'position: absolute',
+          'left: 50%',
+          'bottom: 100%',
+          'width: min(560px, calc(100% - 40px))',
+          'height: 8px',
+          'transform: translateX(-50%)',
+          'pointer-events: none',
+        ],
+      },
+    ]);
+    // The band must not re-attach to the bare panel (a status-only panel
+    // would grow the invisible 8px strip again).
+    expect(entries((selector) => selector === '.panel::after')).toEqual([]);
   });
 
-  it('lifts the card and the band together, on hover and focus-within only', () => {
+  it('lifts the card on hover and focus-within, and the band on hover only', () => {
     // While the card is hidden, the band must pass clicks to the transcript,
-    // and the card must stay out of the hit path.
+    // and the card must stay out of the hit path. The band drops
+    // :focus-within: a keyboard user never walks a pointer across the gap,
+    // so a focus-held panel must not leave the strip armed.
     expect(
       sorted(
         entries(
@@ -154,21 +190,30 @@ describe('Todo detail tooltip layout contract', () => {
         ],
       },
     ]);
-    expect(
-      sorted(
-        entries(
-          (selector) =>
-            selector === '.panel:hover::after' ||
-            selector === '.panel:focus-within::after',
-        ),
-      ),
-    ).toEqual([
-      {
-        at: '',
-        selectors: ['.panel:hover::after', '.panel:focus-within::after'],
-        decls: ['pointer-events: auto'],
-      },
-    ]);
+    // Hover-only: a :focus-within band rule must not exist at all.
+    expect(sorted(entries((selector) => selector.endsWith('::after')))).toEqual(
+      [
+        {
+          at: '',
+          selectors: ['.detailHost::after'],
+          decls: [
+            "content: ''",
+            'position: absolute',
+            'left: 50%',
+            'bottom: 100%',
+            'width: min(560px, calc(100% - 40px))',
+            'height: 8px',
+            'transform: translateX(-50%)',
+            'pointer-events: none',
+          ],
+        },
+        {
+          at: '',
+          selectors: ['.detailHost:hover::after'],
+          decls: ['pointer-events: auto'],
+        },
+      ],
+    );
   });
 
   it('gives the clickable card its cursor from the module, not inline', () => {

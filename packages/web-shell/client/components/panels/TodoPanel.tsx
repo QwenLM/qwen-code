@@ -82,9 +82,13 @@ export const TodoPanel = memo(function TodoPanel({
     }
   };
 
+  // detailHost gates the ::after bridge band to panels that actually render
+  // a card: a status-only panel must not grow the invisible 8px strip.
   return (
     <section
-      className={styles.panel}
+      className={
+        hasTodos ? `${styles.panel} ${styles.detailHost}` : styles.panel
+      }
       aria-label={title ?? (hasTodos ? t('todo.title') : statusOnlyLabel)}
       tabIndex={0}
     >
@@ -163,7 +167,10 @@ export const TodoPanel = memo(function TodoPanel({
           data-testid="todo-panel-detail"
           role={onOpen ? 'button' : 'tooltip'}
           tabIndex={onOpen ? 0 : undefined}
-          aria-label={onOpen ? summaryAriaLabel : undefined}
+          // Its own name, not the pill's: two adjacent controls must not
+          // announce identically, and todo.detail.show is the catalog string
+          // TodoView/PlanExecutionView already use for this action.
+          aria-label={onOpen ? t('todo.detail.show') : undefined}
           onClick={onOpen ? openDetail : undefined}
           onKeyDown={onOpen ? activateDetail : undefined}
         >

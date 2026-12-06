@@ -112,6 +112,19 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(contentRules[0]?.get('container-type')).toBe('inline-size');
   });
 
+  it('keeps .bottomPanels absolutely positioned across the footer', () => {
+    // The TodoPanel detail card and its bridge band are absolutely
+    // positioned against .bottomPanels; the footer's padding box is their
+    // width reference (the card's calc(100% - 40px) gutter). Losing
+    // position: absolute (or the left/right span) re-anchors the card and
+    // band a footer-height up, with every TodoPanel test still green.
+    const rules = findRules(appCss, '.bottomPanels');
+    expect(rules).toHaveLength(1);
+    expect(rules[0]?.get('position')).toBe('absolute');
+    expect(rules[0]?.get('left')).toBe('0');
+    expect(rules[0]?.get('right')).toBe('0');
+  });
+
   it('makes non-empty .chatViewWrap an isolated Blink relayout boundary', () => {
     const wrapRules = findRules(appCss, '.chatViewWrap');
     expect(wrapRules).toHaveLength(1);

@@ -6,24 +6,29 @@
   outline: none;
 }
 
-/* Hover/focus bridge: the 8px band between the top of the bar and the card
+/* Hover bridge: the 8px band between the top of the bar and the card
    (.detail sits at bottom: calc(100% + 8px)). A real pointer crosses that
    band on the way from the pill to the card; while it is inside the band,
-   the band — not the bar — must keep .panel's :hover alive, or the first
+   the band — not the bar — must keep the panel's :hover alive, or the first
    sample there drops the hover, pointer-events snaps back to none (it is
    not in the transition list) and the click lands on the transcript behind
-   the fading card. The band has to stay a descendant of .panel
-   (.bottomPanels is pointer-events: none for everything but its direct
-   children), and .panel must NOT become a positioning context: that would
-   re-anchor .detail to the fit-content pill and restore the #16970
-   clipping. Gated exactly like the card, so while the card is hidden the
-   band passes every click to the transcript. */
-.panel::after {
+   the fading card. The band has to stay a pseudo-element of the panel
+   section (.bottomPanels is pointer-events: none for everything but its
+   direct children), and the panel must NOT become a positioning context:
+   that would re-anchor .detail to the fit-content pill and restore the
+   #16970 clipping.
+   .detailHost is set on the section only while the card is rendered
+   (todos.length > 0): a status-only panel has no card to bridge to, and an
+   unconditional band would grow an invisible 8px strip that swallows the
+   clicks a transcript line below would have received. The band joins in on
+   :hover only — a keyboard user never walks a pointer across the gap, so
+   :focus-within must not enable it. */
+.detailHost::after {
   content: '';
   position: absolute;
   left: 50%;
   bottom: 100%;
-  width: min(560px, 100%);
+  width: min(560px, calc(100% - 40px));
   height: 8px;
   transform: translateX(-50%);
   pointer-events: none;
@@ -149,13 +154,18 @@
   }
 }
 
+/* 100% resolves against .bottomPanels' containing block — the footer's
+   padding box, which is 40px wider (20px per side) than the composer's
+   content column. The - 40px keeps the card's side gutter aligned with the
+   composer below instead of rendering flush to the pane edges; the band
+   mirrors the same expression so it matches the card. */
 .detail {
   position: absolute;
   bottom: calc(100% + 8px);
   left: 50%;
   z-index: 30;
   display: flex;
-  width: min(560px, 100%);
+  width: min(560px, calc(100% - 40px));
   max-height: min(42vh, 360px);
   flex-direction: column;
   gap: 8px;
@@ -181,10 +191,10 @@
   transform: translate(-50%, 0);
 }
 
-/* The band joins the card in exactly the states the card is hit-testable
-   in; outside of them it must not intercept anything (see the rule above). */
-.panel:hover::after,
-.panel:focus-within::after {
+/* The band joins in on hover only: it exists to carry a moving pointer
+   across the gap, and a keyboard user never does that (see the rule
+   above). Outside of it the band must not intercept anything. */
+.detailHost:hover::after {
   pointer-events: auto;
 }
 

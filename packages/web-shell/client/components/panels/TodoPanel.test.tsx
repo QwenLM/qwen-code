@@ -112,6 +112,15 @@ describe('TodoPanel detail tooltip', () => {
     const detail = container.querySelector('div[role="button"]') as HTMLElement;
     expect(detail).not.toBeNull();
     expect(detail.getAttribute('tabindex')).toBe('0');
+    // The card names itself, not the pill: two adjacent controls must not
+    // announce identically.
+    const pill = container.querySelector(
+      'button[aria-label="Step 1 / 2"]',
+    ) as HTMLElement;
+    expect(detail.getAttribute('aria-label')).toBe('Show task detail');
+    expect(detail.getAttribute('aria-label')).not.toBe(
+      pill.getAttribute('aria-label'),
+    );
     act(() => detail.click());
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
