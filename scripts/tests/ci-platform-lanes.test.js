@@ -43,6 +43,8 @@ import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
+import { PRETTIER_CACHE_LOCATION } from '../lint.js';
+
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const failureIssue = parse(
   readFileSync('.github/workflows/main-ci-failure-issue.yml', 'utf8'),
@@ -1660,6 +1662,10 @@ describe('post-merge push lane', () => {
     );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
+    const CACHE_HELPERS = new Set([
+      'Restore Prettier cache',
+      'Report Prettier cache',
+    ]);
     // Order and completeness in one shot: the full-gated steps that are not
     // part of the shared prelude must be exactly this list, in this order.
     expect(
@@ -1667,10 +1673,62 @@ describe('post-merge push lane', () => {
         .filter(
           (x) =>
             String(x.if ?? '').includes("ci_profile == 'full'") &&
-            !prelude.has(x.name),
+            !prelude.has(x.name) &&
+            !CACHE_HELPERS.has(x.name),
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
+    const stepNames = steps.map((x) => x.name);
+    const restorePrettier = stepByName.get('Restore Prettier cache');
+    const savePrettier = stepByName.get('Save Prettier cache');
+    expect(restorePrettier?.uses).toContain('actions/cache/restore@');
+    // The report step names this id; without it the cache-hit report is
+    // empty and a cold cache stays green.
+    expect(restorePrettier?.id).toBe('prettier_cache');
+    expect(restorePrettier?.['continue-on-error']).toBe(true);
+    expect(restorePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
+    const prettierKey = String(restorePrettier?.with?.key ?? '');
+    expect(prettierKey).not.toContain('github.sha');
+    // The key must rotate on every input Prettier hashes into its store
+    // bucket, or a restored entry stays stale (nested Prettier configs) or
+    // cold (root .editorconfig/.gitignore) with both steps green.
+    expect(prettierKey).toContain("hashFiles('**/.prettierrc*'");
+    expect(prettierKey).toContain("'.editorconfig'");
+    expect(prettierKey).toContain("'.gitignore'");
+    expect(prettierKey).toContain("'pnpm-lock.yaml'");
+    expect(prettierKey).toContain("'**/.prettierignore'");
+    expect(prettierKey).toContain("'**/prettier.config.*'");
+    expect(String(restorePrettier?.with?.['restore-keys'] ?? '')).toBe(
+      `${prettierKey}-`,
+    );
+    expect(stepNames.indexOf('Restore Prettier cache')).toBe(
+      stepNames.indexOf('Run Prettier') - 1,
+    );
+    // actions/cache entries are immutable, so the save key must carry a
+    // per-run component; otherwise the first push wins and later runs never
+    // refresh the entry.
+    expect(String(savePrettier?.with?.key)).toBe(
+      `${prettierKey}-` + '${{ github.run_id }}',
+    );
+    expect(savePrettier?.uses).toContain('actions/cache/save@');
+    expect(savePrettier?.['continue-on-error']).toBe(true);
+    expect(savePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
+    expect(String(savePrettier?.if)).toContain(
+      "steps.run_prettier.outcome == 'success'",
+    );
+    // The guard above is only meaningful if the step it names actually
+    // carries that id: a rename leaves `steps.run_prettier.outcome` empty and
+    // the save step silently never runs.
+    expect(stepByName.get('Run Prettier')?.id).toBe('run_prettier');
+    expect(String(savePrettier?.if)).toContain("github.event_name == 'push'");
+    // The save guard's path must match the constant, or a one-sided rename
+    // silently stops persisting the cache while both suites stay green.
+    expect(String(savePrettier?.if)).toContain(
+      `hashFiles('${PRETTIER_CACHE_LOCATION}') != ''`,
+    );
+    expect(stepNames.indexOf('Save Prettier cache')).toBe(
+      stepNames.indexOf('Run Prettier') + 1,
+    );
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;
@@ -1722,7 +1780,7 @@ describe('post-merge push lane', () => {
       'Check Web Shell and VS Code companion notices are up-to-date':
         'git status --porcelain packages/vscode-ide-companion/NOTICES.txt',
       'Run .github/scripts helper tests':
-        'node --test --test-concurrency=1 ${{ env.HELPER_TESTS }}',
+        'node --test --test-concurrency=4 ${{ env.HELPER_TESTS }}',
     };
     expect(
       Object.keys(LOAD_BEARING_RUN).sort(),
@@ -1746,6 +1804,24 @@ describe('post-merge push lane', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+    // The restore runs wherever Run Prettier does. The incremental PR lane
+    // restores a ~1.6 MB entry nobody opens, but a full-scope PR run (lint
+    // config or dependency change) opens the store and needs the warm entry.
+    expect(String(restorePrettier?.if)).toBe(PRETTIER_GATE);
+    // A restore miss and a hit are indistinguishable at the step level, so
+    // the report step is the only observable signal for a cold cache.
+    const reportPrettier = stepByName.get('Report Prettier cache');
+    expect(String(reportPrettier?.if)).toBe(PRETTIER_GATE);
+    expect(String(reportPrettier?.run)).toContain(
+      'steps.prettier_cache.outputs.cache-matched-key',
+    );
+    expect(String(reportPrettier?.run)).toContain('$GITHUB_STEP_SUMMARY');
+    // The report step reads the restore step's output, so it must follow it:
+    // a reorder resolves `cache-matched-key` empty and the summary prints a
+    // bare `Prettier cache matched=` on every run while the suite stays green.
+    expect(stepNames.indexOf('Report Prettier cache')).toBeGreaterThan(
+      stepNames.indexOf('Restore Prettier cache'),
+    );
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const WIDENED_GATES = {
@@ -2020,7 +2096,7 @@ describe('GitHub helper tests', () => {
     );
   });
 
-  it('runs every invocation serially', () => {
+  it('bounds concurrency on every helper-test invocation', () => {
     const helperSteps = Object.values(ci.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => String(step.run ?? '').includes('env.HELPER_TESTS'));
@@ -2033,9 +2109,29 @@ describe('GitHub helper tests', () => {
         .filter((segment) => segment.startsWith('node --test'));
       expect(invocations, step.name).not.toHaveLength(0);
       for (const invocation of invocations) {
-        expect(invocation, step.name).toContain('--test-concurrency=1');
+        const match = invocation.match(/--test-concurrency=(\d+)/);
+        expect(match, step.name).not.toBeNull();
+        const concurrency = Number(match[1]);
+        expect(concurrency, step.name).toBeGreaterThanOrEqual(1);
+        expect(concurrency, step.name).toBeLessThanOrEqual(4);
       }
     }
+  });
+
+  it('pins the dependency-free fast lane to concurrency 4', () => {
+    // The dep-free fast lane is the path most fork PRs take, and its ~3x
+    // wall-clock win is this PR's headline gain. The bound above (1..4)
+    // accepts a silent revert to serial, so pin the exact value here or a
+    // future edit gives the parallelization back without a red test.
+    const step = Object.values(ci.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .find((candidate) =>
+        String(candidate.run ?? '').includes('env.HELPER_TESTS_DEP_FREE'),
+      );
+    expect(step, 'dep-free fast lane missing').toBeDefined();
+    expect(String(step.run)).toContain(
+      'node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}',
+    );
   });
 
   it('routes the battery tmpdir off the host /tmp tmpfs', () => {
@@ -2077,8 +2173,10 @@ describe('GitHub helper tests', () => {
     );
     expect(step, 'helper-tests step missing').toBeDefined();
     const invocations =
-      String(step.run).match(/node --test --test-concurrency=1/g) ?? [];
+      String(step.run).match(/node --test --test-concurrency=(\d+)/g) ?? [];
     expect(invocations).toHaveLength(2);
+    // Retry falls back to serial execution to absorb contention flakes.
+    expect(invocations[1]).toBe('node --test --test-concurrency=1');
     expect(String(step.run)).toContain('||');
     // The retry re-runs the SAME battery, not a cheaper subset.
     expect(String(step.run)).not.toContain('HELPER_TESTS_DEP_FREE');
