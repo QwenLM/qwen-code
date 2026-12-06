@@ -2775,10 +2775,14 @@ public final class HostedHarnessClient implements AutoCloseable {
         }
         DaemonHttpException http = (DaemonHttpException) error.getCause();
         String code;
+        String reason;
         try {
-            code = JsonSupport.optionalString(JsonSupport.parseObject(
-                    http.getResponseBody(), "load refusal response"),
-                    "code");
+            Map<String, Object> body = JsonSupport.parseObject(
+                    http.getResponseBody(), "load refusal response");
+            code = JsonSupport.optionalString(body, "code");
+            Object detail = body.get("reason");
+            reason = detail instanceof String && REFUSAL_CODE_PATTERN.matcher((String) detail).matches()
+                    ? (String) detail : null;
         } catch (DaemonProtocolException parseFailure) {
             return error;
         }
@@ -2786,7 +2790,7 @@ public final class HostedHarnessClient implements AutoCloseable {
             return error;
         }
         return new HarnessSessionRefusedException(error.getOperation(),
-                http.getStatusCode(), code, error);
+                http.getStatusCode(), code, reason, error);
     }
 
     private HttpResponse<HttpSupport.Body> send(String path, String method,

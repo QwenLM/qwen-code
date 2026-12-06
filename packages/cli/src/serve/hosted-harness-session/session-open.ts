@@ -239,6 +239,18 @@ import {
 
 const debugLogger = createDebugLogger('HOSTED_HARNESS_SESSION');
 
+function sessionOpenFailed(res: Response, cause: unknown): void {
+  // A busy Store guard can be acquired by a later load. Writer fencing,
+  // corrupt history and other open failures share the outer refusal code.
+  const reason =
+    cause instanceof ManagedSessionStoreHttpError &&
+    cause.status === 503 &&
+    cause.remoteCode === 'tenant_guard_contended'
+      ? 'tenant_guard_contended'
+      : undefined;
+  error(res, 503, 'managed_session_open_failed', reason);
+}
+
 /** A Session's gate runner and the release for probes it no longer asks. */
 function gateOptions(options: HostedAutomationGateRunnerOptions): {
   gate: ReturnType<typeof createHostedAutomationGateRunner>;
@@ -913,7 +925,7 @@ export function registerHostedSessionOpenRoutes({
       const attachedSession = resident;
       await attachedSession.stores!.assertWritable().then(
         () => sendAttachment(res, sessionId, attachedSession),
-        () => error(res, 503, 'managed_session_open_failed'),
+        (cause: unknown) => sessionOpenFailed(res, cause),
       );
       return;
     }
@@ -1154,7 +1166,7 @@ export function registerHostedSessionOpenRoutes({
       } catch (cause) {
         resident.stores!.setLifecycleAuthority(previous);
         debugLogger.warn('Hosted lifecycle attachment claim rejected:', cause);
-        error(res, 503, 'managed_session_open_failed');
+        sessionOpenFailed(res, cause);
       } finally {
         resident.hooksBusy = false;
       }
@@ -3620,7 +3632,7 @@ export function registerHostedSessionOpenRoutes({
                 : cause,
             ),
         );
-        error(res, 503, 'managed_session_open_failed');
+        sessionOpenFailed(res, cause);
       }
     } finally {
       openings.inFlight.delete(sessionId);

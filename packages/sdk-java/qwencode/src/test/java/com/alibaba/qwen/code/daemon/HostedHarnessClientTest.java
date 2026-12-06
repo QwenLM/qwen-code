@@ -3296,7 +3296,7 @@ class HostedHarnessClientTest {
                     // proves which field is read.
                     sendJson(exchange, 503, "{\"error\":\"session open"
                             + " failed\",\"code\":\"managed_session_open_"
-                            + "failed\"}", true);
+                            + "failed\",\"reason\":\"tenant_guard_contended\"}", true);
                 });
 
         try (HostedHarnessClient client = newClient()) {
@@ -3308,6 +3308,7 @@ class HostedHarnessClientTest {
                     + " retried by the SDK");
             assertEquals(503, failure.getStatusCode());
             assertEquals("managed_session_open_failed", failure.getCode());
+            assertEquals("tenant_guard_contended", failure.getReason());
             assertTrue(failure.getMessage()
                     .contains("managed_session_open_failed"));
             assertTrue(failure.getCause()
