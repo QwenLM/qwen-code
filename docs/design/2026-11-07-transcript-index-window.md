@@ -129,7 +129,7 @@ window cut and carries the reason; otherwise it stays a storage gap.
 
 `formatHistoryGapNotice` returns a separate message for a window cut: the
 earlier conversation was not loaded because the session is too large to restore
-in full. The English, Simplified Chinese, Traditional Chinese, Catalan and Russian
+in full. The English, Simplified Chinese, Traditional Chinese, Catalan, Russian and Arabic
 catalogs include this notice.
 
 ## Key design decisions
@@ -148,8 +148,9 @@ catalogs include this notice.
   those the last record in file order is the active one. The last assistant
   model and the attribution snapshot are not re-appended and can come from a
   branch abandoned before the window.
-- **Fork.** `SessionService.forkSession` reads the full source file using its
-  own path. The window applies to paged reads and restore.
+- **Fork.** Forking materializes the full source history. The shared fork path
+  checks the source size before reading and rejects files over 1 GiB with
+  `transcript_too_large`. A windowed session can be resumed and paged.
 - **Rewind.** Turns before the window are not in the restored turn list or file
   history, so they cannot be selected as rewind targets.
 

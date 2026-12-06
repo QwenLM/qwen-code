@@ -47,6 +47,7 @@ import {
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
+  setSessionTranscriptMaxIndexBytesForTest,
 } from './session-transcript-reader.js';
 import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -3991,6 +3992,31 @@ describe('SessionService', () => {
       await expect(service.readGeneratedUiStates(oldId)).resolves.toEqual({
         unavailable: true,
       });
+    });
+
+    it('rejects a windowed source before reading any fork records', async () => {
+      const { file } = seedSession();
+      const source = fs.readFileSync(file, 'utf8');
+      const size = Buffer.byteLength(source);
+      vi.mocked(jsonl.read).mockClear();
+      setSessionTranscriptMaxIndexBytesForTest(size - 1);
+      try {
+        await expect(fork()).rejects.toMatchObject({
+          name: 'SessionTranscriptTooLargeError',
+          sessionId: oldId,
+          snapshotSize: size,
+          maxBytes: size - 1,
+        });
+        expect(jsonl.read).not.toHaveBeenCalled();
+        expect(fs.readFileSync(file, 'utf8')).toBe(source);
+        expect(fs.existsSync(transcriptPath(newId))).toBe(false);
+
+        setSessionTranscriptMaxIndexBytesForTest(size);
+        await expect(fork()).resolves.toMatchObject({ copiedCount: 2 });
+        expect(jsonl.read).toHaveBeenCalledWith(file, { snapshotSize: size });
+      } finally {
+        setSessionTranscriptMaxIndexBytesForTest(undefined);
+      }
     });
 
     it('copies the selected branch approval state into a fork', async () => {

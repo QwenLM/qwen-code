@@ -26,6 +26,18 @@ import { getHeapStatistics } from 'node:v8';
 import type { Content } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
+import { RustTranscriptLineTooLargeError } from './session-scanner.js';
+import {
+  attachBackgroundPrefixSha256,
+  PREFIX_SHA256_HEX_LENGTH,
+  PREFIX_SHA256_PLACEHOLDER,
+  recordIndexCacheAdmissionForTest as noteAdmission,
+  resolveIncrementalPrefixSha256,
+  tryRunRustTranscriptIndexPass,
+  updateHashFromRange,
+  verifyByteIsNewline,
+  verifyPrefixSha256,
+} from './session-transcript-prefix-hash.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
@@ -134,11 +146,14 @@ import {
   CooperativeReadScheduler,
   findWindowStart,
   forEachLineInSnapshot,
+  getSessionTranscriptMaxIndexBytes,
+  getSessionTranscriptMaxLineBytes,
   isAssistantPreviewCandidate,
   isObjectRecord,
   navigationDisplayText,
   navigationKindForRecord,
   newIndexEntry,
+  recordTranscriptReadBytes,
   resetSessionTranscriptScanForTest,
   scanTranscriptPrefix,
   SessionTranscriptPageTooLargeError,
@@ -153,11 +168,13 @@ import {
 export {
   getSessionTranscriptMaxLineBytes,
   navigationKindForRecord,
+  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SESSION_TRANSCRIPT_MAX_LINE_BYTES,
   SessionTranscriptPageTooLargeError,
   SessionTranscriptSnapshotUnavailableError,
   SessionTranscriptTooLargeError,
   setSessionTranscriptCooperativeReadBudgetForTest,
+  setSessionTranscriptMaxIndexBytesForTest,
   setSessionTranscriptMaxLineBytesForTest,
   setSessionTranscriptReadStreamBytesHookForTest,
   type SessionTranscriptLimitDimension,
@@ -172,7 +189,6 @@ export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_CURSOR_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
-export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 const SESSION_TRANSCRIPT_MAX_WINDOW_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES = 256 * 1024 * 1024;
 const SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES = 256 * 1024 * 1024;
@@ -728,6 +744,7 @@ interface IncrementalIndexState {
   rawStartTime?: string;
   loopEstimatedBytes: number;
   prefixSha256: string;
+  prefixSha256Promise?: Promise<string>;
   endsWithNewline: boolean;
 }
 
@@ -742,7 +759,6 @@ const pendingIncrementalIndexStates = new WeakMap<
   IncrementalIndexState
 >();
 
-const PREFIX_HASH_CHUNK_BYTES = 256 * 1024;
 const MAX_TAIL_HASH_BUFFER_BYTES = 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT_TRANSCRIPT_BUILDS = 2;
 
@@ -949,7 +965,6 @@ function trimPromptTimeScopes(): void {
 // who can already read the key file next to the transcripts it signs.
 const cursorHmacKeys = new Map<string, Buffer>();
 let indexCacheMaxBytesForTest: number | undefined;
-let maxIndexBytesForTest: number | undefined;
 let indexCacheOversizedMaxBytesForTest: number | undefined;
 let maxIndexEstimateBytesForTest: number | undefined;
 let availableHeapBudgetForTest: number | undefined;
@@ -969,10 +984,6 @@ let promptTimeScanModeHookForTest:
   | ((event: PromptTimeScanModeEvent) => void)
   | undefined;
 let maxPromptTailRecordsForTest: number | undefined;
-
-function getMaxIndexBytes(): number {
-  return maxIndexBytesForTest ?? SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
-}
 
 function getExpandedPageBytes(): number {
   return expandedPageBytesForTest ?? SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES;
@@ -2319,7 +2330,7 @@ function estimateIncrementalIndexStateBytes(
 ): number {
   let total =
     INDEX_CONTAINER_BASE_BYTES +
-    estimateStringBytes(state.prefixSha256) +
+    estimateStringBytes(state.prefixSha256 || PREFIX_SHA256_PLACEHOLDER) +
     estimateStringBytes(state.firstRecordTimestamp) +
     estimateStringBytes(state.rawStartTime) +
     estimateStringBytes(state.executionEngine.reason);
@@ -2389,7 +2400,7 @@ function findExtendableBaseIndex(
       continue;
     }
     const state = incrementalIndexStates.get(candidate);
-    if (!state || !state.endsWithNewline || state.prefixSha256.length === 0) {
+    if (!state || !state.endsWithNewline || !state.prefixSha256) {
       continue;
     }
     if (!best || candidate.snapshotSize > best.index.snapshotSize) {
@@ -2397,137 +2408,6 @@ function findExtendableBaseIndex(
     }
   }
   return best;
-}
-
-async function verifyByteIsNewline(
-  filePath: string,
-  offset: number,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  signal?.throwIfAborted();
-  if (offset < 0) return false;
-  let handle: fsp.FileHandle;
-  try {
-    handle = await fsp.open(filePath, 'r');
-  } catch (error) {
-    if (isFileMissingError(error)) return false;
-    throw error;
-  }
-  try {
-    signal?.throwIfAborted();
-    const buffer = Buffer.allocUnsafe(1);
-    const { bytesRead } = await handle.read(buffer, 0, 1, offset);
-    return bytesRead === 1 && buffer[0] === 0x0a;
-  } finally {
-    await handle.close();
-  }
-}
-
-async function verifyPrefixSha256(
-  filePath: string,
-  prefixSize: number,
-  expectedSha256: string,
-  signal?: AbortSignal,
-): Promise<crypto.Hash | undefined> {
-  signal?.throwIfAborted();
-  if (prefixSize <= 0 || expectedSha256.length !== 64) {
-    return undefined;
-  }
-  const hash = crypto.createHash('sha256');
-  const scheduler = new CooperativeReadScheduler();
-  let bytesHashed = 0;
-  let lastByte = -1;
-  const stream = fs.createReadStream(filePath, {
-    start: 0,
-    end: prefixSize - 1,
-    highWaterMark: PREFIX_HASH_CHUNK_BYTES,
-  });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
-  try {
-    for await (const chunk of stream) {
-      signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (buffer.length > 0) {
-        hash.update(buffer);
-        bytesHashed += buffer.length;
-        lastByte = buffer[buffer.length - 1]!;
-      }
-      await scheduler.afterUnit(buffer.length, signal);
-    }
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    if (isFileMissingError(error)) return undefined;
-    throw error;
-  } finally {
-    if (signal) signal.removeEventListener('abort', onAbort);
-    stream.destroy();
-  }
-  if (bytesHashed !== prefixSize || lastByte !== 0x0a) {
-    return undefined;
-  }
-  if (hash.copy().digest('hex') !== expectedSha256) {
-    return undefined;
-  }
-  return hash;
-}
-
-async function updateHashFromRange(
-  filePath: string,
-  startOffset: number,
-  endExclusive: number,
-  hash: crypto.Hash,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  signal?.throwIfAborted();
-  if (endExclusive <= startOffset) return true;
-  const expectedLength = endExclusive - startOffset;
-  const scheduler = new CooperativeReadScheduler();
-  let bytesHashed = 0;
-  const stream = fs.createReadStream(filePath, {
-    start: startOffset,
-    end: endExclusive - 1,
-    highWaterMark: PREFIX_HASH_CHUNK_BYTES,
-  });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
-  try {
-    for await (const chunk of stream) {
-      signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (buffer.length > 0) {
-        hash.update(buffer);
-        bytesHashed += buffer.length;
-      }
-      await scheduler.afterUnit(buffer.length, signal);
-    }
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    if (isFileMissingError(error)) return false;
-    throw error;
-  } finally {
-    if (signal) signal.removeEventListener('abort', onAbort);
-    stream.destroy();
-  }
-  return bytesHashed === expectedLength;
 }
 
 async function readSegmentRecords(
@@ -2721,7 +2601,7 @@ async function buildIndex(params: {
   const { filePath, fileIdentity, snapshotSize, lastUpdated, signal } = params;
   signal?.throwIfAborted();
   const sessionId = path.basename(filePath, '.jsonl');
-  const maxIndexBytes = getMaxIndexBytes();
+  const maxIndexBytes = getSessionTranscriptMaxIndexBytes();
   const needsWindow = snapshotSize > maxIndexBytes;
   const maxWindowBytes = Math.min(
     maxIndexBytes,
@@ -2755,62 +2635,77 @@ async function buildIndex(params: {
       params.base.index.snapshotSize > 0 &&
       params.base.index.snapshotSize < snapshotSize
     ) {
-      prefixHash = await verifyPrefixSha256(
-        filePath,
-        params.base.index.snapshotSize,
-        params.base.state.prefixSha256,
+      const expectedBaseSha256 = await resolveIncrementalPrefixSha256(
+        params.base.state,
         signal,
       );
-      if (prefixHash) {
-        usedBase = params.base;
-        scanStartOffset = usedBase.index.snapshotSize;
+      if (expectedBaseSha256.length === PREFIX_SHA256_HEX_LENGTH) {
+        const verifyScheduler = new CooperativeReadScheduler();
+        prefixHash = await verifyPrefixSha256(
+          filePath,
+          params.base.index.snapshotSize,
+          expectedBaseSha256,
+          signal,
+          (bytes, s) => verifyScheduler.afterUnit(bytes, s),
+        );
+        if (prefixHash) {
+          usedBase = params.base;
+          scanStartOffset = usedBase.index.snapshotSize;
+        }
       }
     }
-    const snapshotHash = needsWindow
-      ? undefined
-      : (prefixHash ?? crypto.createHash('sha256'));
     let lastByte = usedBase ? 0x0a : -1;
-
-    const executionEngine = usedBase
-      ? SessionExecutionEngineAccumulator.fromSnapshot(
-          sessionId,
-          usedBase.state.executionEngine,
-        )
-      : new SessionExecutionEngineAccumulator(sessionId);
 
     debugLogger.debug(
       `index build start session=${sessionId} snapshotSize=${snapshotSize}` +
         (usedBase ? ` incrementalFrom=${scanStartOffset}` : ''),
     );
 
-    const byUuid = usedBase
-      ? new Map(usedBase.index.byUuid)
-      : new Map<string, UuidIndexEntry>();
-    // Retain only the fields required by the shared branch resolver while the
-    // frozen snapshot is parsed, so page reads never reopen the full active chain.
-    const branchPointRecords = usedBase
-      ? new Map(usedBase.state.branchPointRecords)
-      : new Map<string, BranchPointRecord>();
-    let sequence = usedBase ? usedBase.index.physicalRecords.length : 0;
-    let deltaRecords = 0;
-    const physicalRecords: PhysicalRecordHint[] = usedBase
-      ? usedBase.index.physicalRecords.slice()
-      : [];
-    const deletedTelemetry: Partial<
-      Record<keyof TelemetryDeletionIds, Set<string>>
-    > = {};
-    for (const field of TELEMETRY_DELETION_FIELDS) {
-      const ids = usedBase?.index.deletedTelemetry?.[field];
-      if (ids) deletedTelemetry[field] = new Set(ids);
-    }
-    let sourceReadComplete = usedBase
-      ? usedBase.index.sourceReadComplete
-      : true;
-    let leafUuid: string | undefined = usedBase?.index.leafUuid;
-    let firstRecordUuid: string | undefined = usedBase?.index.firstRecordUuid;
-    let firstRecordTimestamp: string | undefined =
-      usedBase?.state.firstRecordTimestamp;
-    let startTime: string | undefined = usedBase?.state.rawStartTime;
+    const createScanAccumulators = () => {
+      const deletedTelemetry: Partial<
+        Record<keyof TelemetryDeletionIds, Set<string>>
+      > = {};
+      for (const field of TELEMETRY_DELETION_FIELDS) {
+        const ids = usedBase?.index.deletedTelemetry?.[field];
+        if (ids) deletedTelemetry[field] = new Set(ids);
+      }
+      return {
+        executionEngine: usedBase
+          ? SessionExecutionEngineAccumulator.fromSnapshot(
+              sessionId,
+              usedBase.state.executionEngine,
+            )
+          : new SessionExecutionEngineAccumulator(sessionId),
+        byUuid: usedBase
+          ? new Map(usedBase.index.byUuid)
+          : new Map<string, UuidIndexEntry>(),
+        // Retain only the fields required by the shared branch resolver while the
+        // frozen snapshot is parsed, so page reads never reopen the full active chain.
+        branchPointRecords: usedBase
+          ? new Map(usedBase.state.branchPointRecords)
+          : new Map<string, BranchPointRecord>(),
+        sequence: usedBase ? usedBase.index.physicalRecords.length : 0,
+        deltaRecords: 0,
+        physicalRecords: usedBase
+          ? usedBase.index.physicalRecords.slice()
+          : ([] as PhysicalRecordHint[]),
+        deletedTelemetry,
+        sourceReadComplete: usedBase ? usedBase.index.sourceReadComplete : true,
+        leafUuid: usedBase?.index.leafUuid as string | undefined,
+        firstRecordUuid: usedBase?.index.firstRecordUuid as string | undefined,
+        firstRecordTimestamp: usedBase?.state.firstRecordTimestamp as
+          | string
+          | undefined,
+        startTime: usedBase?.state.rawStartTime as string | undefined,
+        estimatedIndexBytes: usedBase
+          ? usedBase.state.loopEstimatedBytes
+          : INDEX_ENTRY_BASE_BYTES +
+            INDEX_CONTAINER_BASE_BYTES * 7 +
+            estimateStringBytes(filePath),
+      };
+    };
+
+    let acc = createScanAccumulators();
 
     const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
     const buildHeapUsedStart = process.memoryUsage().heapUsed;
@@ -2851,171 +2746,257 @@ async function buildIndex(params: {
         ? remainingHeapBudget < maxIndexEstimateBytes
         : remainingHeapBudget < maxIndexEstimateBytes &&
           buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
-    let estimatedIndexBytes = usedBase
-      ? usedBase.state.loopEstimatedBytes
-      : INDEX_ENTRY_BASE_BYTES +
-        INDEX_CONTAINER_BASE_BYTES * 7 +
-        estimateStringBytes(filePath);
 
-    try {
-      if (needsWindow) {
-        scanStartOffset = await findWindowStart(
-          filePath,
-          snapshotSize,
-          maxWindowBytes,
-          signal,
-        );
-        if (scanStartOffset >= snapshotSize)
-          throw tooLarge('no line in window');
-      }
-      await forEachLineInSnapshot(
-        filePath,
-        snapshotSize,
-        sessionId,
-        (line, offset, length) => {
-          const text = line.toString('utf8').trim();
-          if (text.length === 0) return;
-          let fragmentIndex = 0;
-          for (const { record } of executionEngine.parseLine(text, filePath)) {
-            if (!record) {
-              sourceReadComplete = false;
-              continue;
+    const processTrimmedLine = (
+      text: string,
+      offset: number,
+      length: number,
+    ) => {
+      if (text.length === 0) return;
+      let fragmentIndex = 0;
+      for (const { record } of acc.executionEngine.parseLine(text, filePath)) {
+        if (!record) {
+          acc.sourceReadComplete = false;
+          continue;
+        }
+        if (acc.firstRecordUuid === undefined) {
+          acc.firstRecordUuid = record.uuid;
+          acc.firstRecordTimestamp = record.timestamp;
+        }
+        if (isTranscriptConversationRecord(record)) {
+          appendBranchPointRecord(
+            acc.branchPointRecords,
+            record as unknown as ChatRecord,
+          );
+          if (record.timestamp) acc.startTime ??= record.timestamp;
+          acc.leafUuid = record.uuid;
+        }
+        const existing = acc.byUuid.get(record.uuid);
+        const physicalHint: PhysicalRecordHint = {
+          uuid: record.uuid,
+          parentUuid: record.parentUuid,
+          type: record.type,
+          ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
+        };
+        acc.physicalRecords.push(physicalHint);
+        acc.estimatedIndexBytes +=
+          INDEX_CONTAINER_SLOT_BYTES +
+          estimatePhysicalRecordHintBytes(physicalHint);
+        if (record.type === 'system' && record.sessionId === sessionId) {
+          for (const field of TELEMETRY_DELETION_FIELDS) {
+            const deletedIds = readDeletedTelemetryIds(record, field);
+            if (!deletedIds?.length) continue;
+            if (!acc.deletedTelemetry[field]) {
+              acc.deletedTelemetry[field] = new Set();
+              acc.estimatedIndexBytes += INDEX_CONTAINER_BASE_BYTES;
             }
-            if (firstRecordUuid === undefined) {
-              firstRecordUuid = record.uuid;
-              firstRecordTimestamp = record.timestamp;
-            }
-            if (isTranscriptConversationRecord(record)) {
-              appendBranchPointRecord(
-                branchPointRecords,
-                record as unknown as ChatRecord,
-              );
-              if (record.timestamp) startTime ??= record.timestamp;
-              leafUuid = record.uuid;
-            }
-            const existing = byUuid.get(record.uuid);
-            const physicalHint: PhysicalRecordHint = {
-              uuid: record.uuid,
-              parentUuid: record.parentUuid,
-              type: record.type,
-              ...(record.subtype !== undefined
-                ? { subtype: record.subtype }
-                : {}),
-            };
-            physicalRecords.push(physicalHint);
-            estimatedIndexBytes +=
-              INDEX_CONTAINER_SLOT_BYTES +
-              estimatePhysicalRecordHintBytes(physicalHint);
-            if (record.type === 'system' && record.sessionId === sessionId) {
-              for (const field of TELEMETRY_DELETION_FIELDS) {
-                const deletedIds = readDeletedTelemetryIds(record, field);
-                if (!deletedIds?.length) continue;
-                if (!deletedTelemetry[field]) {
-                  deletedTelemetry[field] = new Set();
-                  estimatedIndexBytes += INDEX_CONTAINER_BASE_BYTES;
-                }
-                const ids = deletedTelemetry[field];
-                for (const id of deletedIds) {
-                  if (ids.has(id)) continue;
-                  ids.add(id);
-                  estimatedIndexBytes +=
-                    INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
-                }
-              }
-            }
-            const segment = {
-              offset,
-              length,
-              sequence: sequence++,
-              fragmentIndex,
-            };
-            fragmentIndex++;
-            if (existing) {
-              const target: UuidIndexEntry = usedBase
-                ? {
-                    ...existing,
-                    segments: [...existing.segments],
-                    turnHint: { ...existing.turnHint },
-                  }
-                : existing;
-              if (usedBase) byUuid.set(record.uuid, target);
-              appendIndexFragment(
-                target,
-                record as unknown as ChatRecord,
-                sessionId,
-                segment,
-              );
-              estimatedIndexBytes +=
-                INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
-            } else {
-              const chatRecord = record as unknown as ChatRecord;
-              const entry = newIndexEntry(chatRecord, sessionId, [segment]);
-              byUuid.set(record.uuid, entry);
-              estimatedIndexBytes += estimateUuidIndexEntryBytes(
-                record.uuid,
-                entry,
-              );
-            }
-            if (estimatedIndexBytes > maxIndexBuildBytes) {
-              const retryable =
-                transientHeapPressure &&
-                estimatedIndexBytes <= maxIndexEstimateBytes;
-              throw new SessionTranscriptTooLargeError(
-                sessionId,
-                snapshotSize,
-                maxIndexBuildBytes,
-                {
-                  dimension: 'index',
-                  measuredBytes: estimatedIndexBytes,
-                  ...(retryable ? { retryable: true } : {}),
-                },
-              );
-            }
-            // The cache estimate intentionally stays unchanged. For the hard
-            // build ceiling, periodically sample real heap growth as well —
-            // short-record retention can cost materially more than the estimate
-            // on some runtimes, and estimation alone must not free a 1 GiB heap.
-            // Always sample the first record so a depleted process cannot admit
-            // a build even if there are fewer than 1024 records.
-            if ((++deltaRecords & 1023) === 1) {
-              const heapGrowth =
-                process.memoryUsage().heapUsed - buildHeapUsedStart;
-              if (heapGrowth > maxHeapGrowthBytes) {
-                throw new SessionTranscriptTooLargeError(
-                  sessionId,
-                  snapshotSize,
-                  maxHeapGrowthBytes,
-                  {
-                    dimension: 'index',
-                    measuredBytes: heapGrowth,
-                    retryable: true,
-                  },
-                );
-              }
+            const ids = acc.deletedTelemetry[field];
+            for (const id of deletedIds) {
+              if (ids.has(id)) continue;
+              ids.add(id);
+              acc.estimatedIndexBytes +=
+                INDEX_MAP_ENTRY_BYTES + estimateStringBytes(id);
             }
           }
-        },
-        {
-          startOffset: scanStartOffset,
+        }
+        const segment = {
+          offset,
+          length,
+          sequence: acc.sequence++,
+          fragmentIndex,
+        };
+        fragmentIndex++;
+        if (existing) {
+          const target: UuidIndexEntry = usedBase
+            ? {
+                ...existing,
+                segments: [...existing.segments],
+                turnHint: { ...existing.turnHint },
+              }
+            : existing;
+          if (usedBase) acc.byUuid.set(record.uuid, target);
+          appendIndexFragment(
+            target,
+            record as unknown as ChatRecord,
+            sessionId,
+            segment,
+          );
+          acc.estimatedIndexBytes +=
+            INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
+        } else {
+          const chatRecord = record as unknown as ChatRecord;
+          const entry = newIndexEntry(chatRecord, sessionId, [segment]);
+          acc.byUuid.set(record.uuid, entry);
+          acc.estimatedIndexBytes += estimateUuidIndexEntryBytes(
+            record.uuid,
+            entry,
+          );
+        }
+        if (acc.estimatedIndexBytes > maxIndexBuildBytes) {
+          const retryable =
+            transientHeapPressure &&
+            acc.estimatedIndexBytes <= maxIndexEstimateBytes;
+          throw new SessionTranscriptTooLargeError(
+            sessionId,
+            snapshotSize,
+            maxIndexBuildBytes,
+            {
+              dimension: 'index',
+              measuredBytes: acc.estimatedIndexBytes,
+              ...(retryable ? { retryable: true } : {}),
+            },
+          );
+        }
+        // The cache estimate intentionally stays unchanged. For the hard
+        // build ceiling, periodically sample real heap growth as well —
+        // short-record retention can cost materially more than the estimate
+        // on some runtimes, and estimation alone must not free a 1 GiB heap.
+        // Always sample the first record so a depleted process cannot admit
+        // a build even if there are fewer than 1024 records.
+        if ((++acc.deltaRecords & 1023) === 1) {
+          const heapGrowth =
+            process.memoryUsage().heapUsed - buildHeapUsedStart;
+          if (heapGrowth > maxHeapGrowthBytes) {
+            throw new SessionTranscriptTooLargeError(
+              sessionId,
+              snapshotSize,
+              maxHeapGrowthBytes,
+              {
+                dimension: 'index',
+                measuredBytes: heapGrowth,
+                retryable: true,
+              },
+            );
+          }
+        }
+      }
+    };
+
+    let usedRustTrack = false;
+    let backgroundSha256Promise: Promise<string> | undefined;
+    let rustMutatedAccumulators = false;
+
+    if (!needsWindow) {
+      try {
+        const rustScheduler = new CooperativeReadScheduler();
+        const hashScheduler = new CooperativeReadScheduler();
+        const rustResult = await tryRunRustTranscriptIndexPass({
+          filePath,
+          fileIdentity,
+          scanStartOffset,
+          snapshotSize,
+          lastUpdated,
+          maxLineBytes: getSessionTranscriptMaxLineBytes(),
+          prefixHash,
           signal,
-          ...(needsWindow ? { maxLineBytes: maxWindowBytes } : {}),
-          onRawChunk: (chunk) => {
-            if (snapshotHash && chunk.length > 0) {
-              snapshotHash.update(chunk);
-              lastByte = chunk[chunk.length - 1]!;
-            }
+          verifySnapshot: () =>
+            hasSnapshotSignature(
+              filePath,
+              fileIdentity,
+              snapshotSize,
+              lastUpdated,
+            ),
+          afterUnit: (bytes, s) => rustScheduler.afterUnit(bytes, s),
+          afterHashChunk: (bytes) => hashScheduler.afterUnit(bytes),
+          onLine: (text, offset, length) => {
+            rustMutatedAccumulators = true;
+            processTrimmedLine(text, offset, length);
           },
-        },
-      );
-    } catch (error) {
-      if (isFileMissingError(error)) {
-        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+        });
+        if (rustResult) {
+          usedRustTrack = true;
+          lastByte = rustResult.endsWithNewline ? 0x0a : 0x00;
+          backgroundSha256Promise = rustResult.backgroundSha256Promise;
+          recordTranscriptReadBytes({
+            filePath,
+            startOffset: scanStartOffset,
+            bytesRead: rustResult.bytesRead,
+          });
+        } else if (rustMutatedAccumulators) {
+          acc = createScanAccumulators();
+        }
+      } catch (error) {
+        if (error instanceof RustTranscriptLineTooLargeError) {
+          throw new SessionTranscriptPageTooLargeError(
+            sessionId,
+            error.measuredBytes,
+            getSessionTranscriptMaxLineBytes(),
+          );
+        }
+        if (
+          signal?.aborted ||
+          error instanceof SessionTranscriptTooLargeError ||
+          error instanceof SessionTranscriptPageTooLargeError
+        ) {
+          throw error;
+        }
+        if (rustMutatedAccumulators) acc = createScanAccumulators();
       }
-      if (needsWindow && error instanceof SessionTranscriptPageTooLargeError) {
-        throw tooLarge('line over window limit');
-      }
-      throw error;
     }
+
+    const snapshotHash =
+      usedRustTrack || needsWindow
+        ? undefined
+        : (prefixHash ?? crypto.createHash('sha256'));
+
+    if (!usedRustTrack) {
+      try {
+        if (needsWindow) {
+          scanStartOffset = await findWindowStart(
+            filePath,
+            snapshotSize,
+            maxWindowBytes,
+            signal,
+          );
+          if (scanStartOffset >= snapshotSize)
+            throw tooLarge('no line in window');
+        }
+        await forEachLineInSnapshot(
+          filePath,
+          snapshotSize,
+          sessionId,
+          (line, offset, length) => {
+            processTrimmedLine(line.toString('utf8').trim(), offset, length);
+          },
+          {
+            startOffset: scanStartOffset,
+            signal,
+            ...(needsWindow ? { maxLineBytes: maxWindowBytes } : {}),
+            onRawChunk: (chunk) => {
+              if (snapshotHash && chunk.length > 0) {
+                snapshotHash.update(chunk);
+                lastByte = chunk[chunk.length - 1]!;
+              }
+            },
+          },
+        );
+      } catch (error) {
+        if (isFileMissingError(error)) {
+          throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+        }
+        if (
+          needsWindow &&
+          error instanceof SessionTranscriptPageTooLargeError
+        ) {
+          throw tooLarge('line over window limit');
+        }
+        throw error;
+      }
+    }
+
+    const {
+      executionEngine,
+      byUuid,
+      branchPointRecords,
+      physicalRecords,
+      deletedTelemetry,
+      leafUuid,
+      firstRecordTimestamp,
+      startTime,
+      estimatedIndexBytes,
+    } = acc;
+    let firstRecordUuid = acc.firstRecordUuid;
+    let sourceReadComplete = acc.sourceReadComplete;
 
     for (const [uuid, entry] of byUuid) {
       if (!entry.sessionIdMatchesFile) {
@@ -3337,16 +3318,18 @@ async function buildIndex(params: {
       );
     }
 
-    if (snapshotHash) {
-      pendingIncrementalIndexStates.set(builtIndex, {
+    if (!needsWindow) {
+      const incrementalState: IncrementalIndexState = {
         branchPointRecords,
         executionEngine: executionEngine.snapshot(),
         firstRecordTimestamp,
         rawStartTime,
         loopEstimatedBytes: estimatedIndexBytes,
-        prefixSha256: snapshotHash.digest('hex'),
+        prefixSha256: usedRustTrack ? '' : snapshotHash!.digest('hex'),
         endsWithNewline: lastByte === 0x0a,
-      });
+      };
+      attachBackgroundPrefixSha256(incrementalState, backgroundSha256Promise);
+      pendingIncrementalIndexStates.set(builtIndex, incrementalState);
     }
   } finally {
     releaseBuild();
@@ -3439,6 +3422,7 @@ async function getCachedIndex(params: {
         // unknown: serve the built snapshot uncached rather than fail a page
         // that was ready. ENOENT maps to undefined inside verifiedSnapshotSize.
         clearIfOwned();
+        noteAdmission('io_error', value.byUuid.size);
         debugLogger.debug(
           `index cache skipped verify after stat error ${key}: ${
             error instanceof Error ? error.message : String(error)
@@ -3448,6 +3432,7 @@ async function getCachedIndex(params: {
       }
       if (verifiedSize === undefined) {
         clearIfOwned();
+        noteAdmission('snapshot_changed', value.byUuid.size);
         debugLogger.debug(`index cache skipped changed snapshot ${key}`);
         throw new SessionTranscriptSnapshotUnavailableError(
           path.basename(params.filePath, '.jsonl'),
@@ -3461,6 +3446,7 @@ async function getCachedIndex(params: {
       // and the reclaim uses the length the signature was verified against
       // instead of a second stat that could fail or observe a newer file.
       if (indexCache.get(key)?.task !== owner.task) {
+        noteAdmission('stale', value.byUuid.size);
         debugLogger.debug(`index cache skipped stale completion ${key}`);
         return value;
       }
@@ -3469,6 +3455,7 @@ async function getCachedIndex(params: {
       pendingIncrementalIndexStates.delete(value);
       if (byteSize > classBudget) {
         clearIfOwned();
+        noteAdmission('budget_rejected_index', value.byUuid.size);
         debugLogger.debug(
           `index cache skipped oversized entry ${key} byteSize=${byteSize}`,
         );
@@ -3500,6 +3487,7 @@ async function getCachedIndex(params: {
           classBudget
         ) {
           indexCache.delete(key);
+          noteAdmission('budget_rejected_index', value.byUuid.size);
           debugLogger.debug(
             `index cache skipped byte-budget admission ${key} byteSize=${byteSize}`,
           );
@@ -3525,9 +3513,11 @@ async function getCachedIndex(params: {
         expiresAt: Date.now() + INDEX_CACHE_TTL_MS,
       };
       indexCache.set(key, cacheEntry);
-      if (incrementalState) {
-        incrementalIndexStates.set(value, incrementalState);
-      }
+      if (incrementalState) incrementalIndexStates.set(value, incrementalState);
+      const reason = incrementalState
+        ? 'admitted'
+        : 'budget_dropped_incremental';
+      noteAdmission(reason, value.byUuid.size);
       pruneCache();
       return value;
     } catch (error) {
@@ -4561,11 +4551,14 @@ export class SessionTranscriptReader {
       // Verify the entire prefix digest only after the tail passed linear and
       // Bloom checks, so early-invalidating rewinds never spend I/O hashing
       // the prefix.
+      const hashScheduler = new CooperativeReadScheduler();
+      const afterHashUnit = hashScheduler.afterUnit.bind(hashScheduler);
       const prefixHash = await verifyPrefixSha256(
         filePath,
         sidecar.snapshotSize,
         sidecar.prefixSha256,
         signal,
+        afterHashUnit,
       );
       if (!prefixHash) {
         return undefined;
@@ -4582,6 +4575,7 @@ export class SessionTranscriptReader {
           snapshotSize,
           prefixHash,
           signal,
+          afterHashUnit,
         )
       ) {
         nextPrefixSha256 = prefixHash.digest('hex');
@@ -4947,9 +4941,13 @@ export class SessionTranscriptReader {
         throw new SessionTranscriptSnapshotUnavailableError(sessionId);
       }
       const indexIncrementalState = incrementalIndexStates.get(index);
-      const prefixSha256 =
+      const resolvedPrefixSha256 =
         !managed && indexIncrementalState
-          ? indexIncrementalState.prefixSha256
+          ? await resolveIncrementalPrefixSha256(indexIncrementalState, signal)
+          : '';
+      const prefixSha256 =
+        resolvedPrefixSha256.length === PREFIX_SHA256_HEX_LENGTH
+          ? resolvedPrefixSha256
           : undefined;
       const prefixUuidBloom = managed
         ? undefined
@@ -4987,7 +4985,8 @@ export class SessionTranscriptReader {
         ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
         ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
         managed,
-        shouldPersistSidecar: true,
+        shouldPersistSidecar:
+          managed || !indexIncrementalState || prefixSha256 !== undefined,
       };
     }
 
@@ -6938,7 +6937,6 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   cursorHmacKeys.clear();
   resetSessionTranscriptScanForTest();
   indexCacheMaxBytesForTest = undefined;
-  maxIndexBytesForTest = undefined;
   indexCacheOversizedMaxBytesForTest = undefined;
   maxIndexEstimateBytesForTest = undefined;
   availableHeapBudgetForTest = undefined;
@@ -6950,6 +6948,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   indexBuildModeHookForTest = undefined;
   promptTimeScanModeHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
+  noteAdmission();
 }
 
 export function setSessionTranscriptMaxConcurrentBuildsForTest(
@@ -7004,12 +7003,6 @@ export function setSessionTranscriptIndexCacheMaxBytesForTest(
 ): void {
   indexCacheMaxBytesForTest = maxBytes;
   pruneCache();
-}
-
-export function setSessionTranscriptMaxIndexBytesForTest(
-  maxBytes: number,
-): void {
-  maxIndexBytesForTest = maxBytes;
 }
 
 export function setSessionTranscriptIndexCacheOversizedMaxBytesForTest(

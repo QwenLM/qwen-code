@@ -16325,7 +16325,7 @@ class QwenAgent implements Agent {
                 sessionId: error.sessionId,
               });
             }
-            throw error;
+            throw mapSessionRestoreRequestError(error, sessionId);
           }
         }
 

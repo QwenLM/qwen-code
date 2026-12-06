@@ -2829,6 +2829,8 @@ export default {
   'Run /update to install the update.': 'شغّل ‎/update لتثبيت التحديث.',
   '⚠️ History gap: earlier conversation was lost before this point (storage interruption) and could not be recovered.':
     '⚠️ فجوة في السجل: فُقدت المحادثة السابقة قبل هذه النقطة (انقطاع في التخزين) وتعذر استعادتها.',
+  '⚠️ Earlier conversation was not loaded: this session is too large to restore in full, so only its most recent part is shown.':
+    '⚠️ لم يُحمَّل الجزء السابق من المحادثة. فحجم هذه الجلسة كبير جدًا ولا يمكن استعادتها بالكامل، لذا يظهر الجزء الأحدث منها فقط.',
 
   // ============================================================================
   // reload-plugins command

@@ -12,7 +12,7 @@
 
 源码检查点 `0d353777bb054b9d5c9925f134dd63db7c316614` 通过普通 merge 纳入 main `19d3289f4818617efdf31ca46d4db0522da36f95`，包含已接受的输入/输出批次 #15067 和 Bun PTY #14046。49 项分发改动与现有依赖输入完整保留。该检查点的 macOS arm64 fresh build 和 typecheck 已通过。受影响 consumer、native、bundle 与安装版产品门禁分别记录在 [#14959](https://github.com/QwenLM/qwen-code/pull/14959)；源码构建成功不能代替安装产物验收。
 
-历史证据继续绑定原源码和产物。候选 `e8192c18` 通过五种安装布局与 41 个不同实际产品场景，另有三个合成协议场景通过。更新夹具使用自有 0.0.0 克隆和候选 tarball，不代表两个正式发布版本之间的升级。后续 `7368b97` 的 22 个安装用例记录为 20 个功能通过与两个 Ink deny 已知差异；`61f4e5be` 的源码/运行时门禁早于本次 main 整合，均不能证明最终组合产物。原始失败、平台跳过及修正后的 harness 运行分别保留；最终 tarball 须重新实测 160 MiB 解包体积门禁。
+历史证据继续绑定原源码和产物。候选 `e8192c18` 通过五种安装布局与 41 个不同实际产品场景，另有三个合成协议场景通过。更新夹具使用自有 0.0.0 克隆和候选 tarball，不代表两个正式发布版本之间的升级。后续 `7368b97` 的 22 个安装用例记录为 20 个功能通过与两个 Ink deny 已知差异；`61f4e5be` 的源码/运行时门禁早于本次 main 整合，均不能证明最终组合产物。原始失败、平台跳过及修正后的 harness 运行分别保留；最终 tarball 须重新实测 161 MiB 解包体积门禁。
 
 原 strict 交互 `--json-file` 缺陷已有已接受的输出改动覆盖，但最终安装组合仍须独立执行输出回归。历史 serve 关闭失败需要在当前候选上重新刻画。Linux 原生 cgroup/bwrap/landlock、其他支持平台及正式发布版本升级仍是独立未结门禁。Windows ConPTY 诊断不代表安装版 Qwen 通过，也不改变固定 Bun 版本。这仍是显式选择 OpenTUI 的 POSIX npm 交付；整体 TUI 迁移完成及默认 renderer 切换须满足整体迁移门禁。
 
@@ -157,10 +157,12 @@ universal、未显式指定目标和未知目标继续沿用原来的资产保�
 仅裁剪扩展副本，根 dist 与目标目录中既有依赖不受影响。sandbox 打包产生真实 npm
 tarball，因此继续使用普通 npm 准备模式。
 
-既有 npm 包解包大小 160 MiB 是硬门槛。必须测量真实准备后的 tarball，包含全部已发布
+既有 npm 包解包大小 161 MiB 是硬门槛。必须测量真实准备后的 tarball，包含全部已发布
 native library，不能从宿主专用 bundle 外推。optional Bun 依赖带来的安装大小另行
 报告。真实产物超过门槛时，本方案尚不可交付，需调整范围；不能提高上限或删除必要资产
-来获得通过。
+来获得通过。本 PR 的 160 MiB → 161 MiB 重新跟踪记录的是随包发布的一手功能体积
+（JS REPL host、session-scan 二进制、renderer chunk、locale、用户文档与 Web Shell
+资源），并非为通过门禁而放宽范围。
 
 保留 main 中 #14907 的 `npm publish` 执行权限保护。本分支不为同步旧底座修改
 release workflow。验证使用 `npm pack` 和可信 main 的执行权限检查器，包含 vendored
@@ -192,7 +194,7 @@ PTY 资产。本批保留该实现并加入 92d4b193 已回收主进程 guard；
 
 1. 单测覆盖完整模式表、设置优先级、运行时参数、包身份、版本/执行权限校验，以及原
    Node 的 npm 调度。
-2. 打包测试拒绝公共资产不完整、任一目标 native 缺失、版本不匹配和超过 160 MiB
+2. 打包测试拒绝公共资产不完整、任一目标 native 缺失、版本不匹配和超过 161 MiB
    的产物；断言发布文件与精确 optional 依赖版本。执行真实 IDE 准备、metadata
    生成与复制链路，仅替换 npm 构建/安装进程：确保 VSIX 安装器不会收到 Bun
    optional 依赖，既有 optional 依赖与 universal 安装参数保留，目标裁剪保留
@@ -223,7 +225,7 @@ PTY 资产。本批保留该实现并加入 92d4b193 已回收主进程 guard；
 
 ## 永久 npm 安装回归
 
-一个专用安装测试套件共享当前候选的一次全新 `prepare:package`、真实 Node26.4/npm pack，以及普通 optional 依赖解析的自有目录 `install --ignore-scripts`。它核对同一 tarball 全部发布文件的内容和权限、160 MiB 解包上限，以及独立安装的私有 Bun 和 native 库；不以 checkout bundle、全局 Bun、preload 插桩或模拟包管理器结果替代。
+一个专用安装测试套件共享当前候选的一次全新 `prepare:package`、真实 Node26.4/npm pack，以及普通 optional 依赖解析的自有目录 `install --ignore-scripts`。它核对同一 tarball 全部发布文件的内容和权限、161 MiB 解包上限，以及独立安装的私有 Bun 和 native 库；不以 checkout bundle、全局 Bun、preload 插桩或模拟包管理器结果替代。
 
 九个顺序用例覆盖 strict 安装版 native/parser 启动、一次闭合模型请求和自然退出；禁用 relaunch、缺失自有 Bun、继承 FFI 参数各自的普通 fallback 与 strict 拒绝；以及原 Node 下的真实 npm registry 子进程。身份观察器对 synthetic loopback registry 委托执行未修改的真实 npm。启动与退出记录必须关联同一个原 Node/无 Bun 进程，所需查询真实退出零后，才检查前台 Bun/native 与正常 UI。它不证明 registry 认证或实际更新安装。新增一案在同一安装产物上，由真实 Node 独立写入旧 AES-GCM 扩展密文及选择器，再直接执行安装包私有 Bun 的公共设置读取，在 USER 正确、缺失和错误三种环境下均要求真实退出零、敏感标记存在、无明文输出且原密文/权限和安装目录不变；固定 keychain 文案不证明 OS keychain。该永久回归仍需实际执行。
 

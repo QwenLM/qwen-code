@@ -43,6 +43,7 @@ import {
 
 const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
+export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
 const READ_CHUNK_SIZE = 64 * 1024;
 const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
@@ -114,6 +115,12 @@ export type TranscriptReadStreamBytesEvent = {
   bytesRead: number;
 };
 
+export function recordTranscriptReadBytes(
+  event: TranscriptReadStreamBytesEvent,
+): void {
+  readStreamBytesHookForTest?.(event);
+}
+
 export type SessionTranscriptNavigationTurnKind =
   | 'prompt'
   | 'realtime'
@@ -169,6 +176,7 @@ export interface TranscriptWindow {
   lastAssistantModel?: string;
 }
 
+let maxIndexBytesForTest: number | undefined;
 let maxLineBytesForTest: number | undefined;
 let cooperativeReadByteBudgetForTest: number | undefined;
 let cooperativeReadTimeBudgetMsForTest: number | undefined;
@@ -201,6 +209,10 @@ export class CooperativeReadScheduler {
     this.processedBytes = 0;
     this.startedAt = performance.now();
   }
+}
+
+export function getSessionTranscriptMaxIndexBytes(): number {
+  return maxIndexBytesForTest ?? SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
 }
 
 export function getSessionTranscriptMaxLineBytes(): number {
@@ -339,7 +351,7 @@ export async function forEachLineInSnapshot(
     if (signal) {
       signal.removeEventListener('abort', onAbort);
     }
-    readStreamBytesHookForTest?.({
+    recordTranscriptReadBytes({
       filePath,
       startOffset,
       bytesRead: stream.bytesRead,
@@ -925,6 +937,12 @@ export function setSessionTranscriptReadStreamBytesHookForTest(
   readStreamBytesHookForTest = hook;
 }
 
+export function setSessionTranscriptMaxIndexBytesForTest(
+  maxBytes: number | undefined,
+): void {
+  maxIndexBytesForTest = maxBytes;
+}
+
 export function setSessionTranscriptMaxLineBytesForTest(
   maxBytes: number | undefined,
 ): void {
@@ -942,6 +960,7 @@ export function setSessionTranscriptCooperativeReadBudgetForTest(
 }
 
 export function resetSessionTranscriptScanForTest(): void {
+  maxIndexBytesForTest = undefined;
   maxLineBytesForTest = undefined;
   cooperativeReadByteBudgetForTest = undefined;
   cooperativeReadTimeBudgetMsForTest = undefined;

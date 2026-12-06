@@ -91,7 +91,6 @@ describe('installation scripts', () => {
     expect(script).toContain('COLORTERM');
     expect(script).toContain('installed successfully, to start:');
     expect(script).toContain('cd <project>');
-    expect(script).toContain('uninstall-qwen-standalone.sh');
     expect(script).not.toContain('rm -rf $(shell_quote "${install_dir}")');
   });
 

@@ -24,7 +24,7 @@
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
     "packages/core/src/services/chatRecordingService.ts": 5867,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
-    "packages/core/src/services/session-transcript-reader.ts": 7054,
+    "packages/core/src/services/session-transcript-reader.ts": 7047,
     "packages/core/src/services/sessionService.ts": 7473,
     "packages/core/src/tools/agent/agent.ts": 5602,
     "packages/core/src/tools/shell.ts": 7311,

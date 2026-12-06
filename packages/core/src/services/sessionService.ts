@@ -150,6 +150,7 @@ import {
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
+import { readSessionForkSource } from './session-fork-source.js';
 import {
   deleteArtifactSnapshot,
   retainArtifactSnapshot,
@@ -6218,8 +6219,7 @@ export class SessionService {
       );
     }
 
-    // Read + parse the full source transcript.
-    const records = await jsonl.read<ChatRecord>(sourcePath);
+    const records = await readSessionForkSource(sourcePath, sourceSessionId);
     if (records.length === 0) {
       throw new SessionForkSourceUnavailableError(sourceSessionId);
     }
