@@ -1024,6 +1024,315 @@ describe('release workflow', () => {
           expect(args).toMatch(/^publish --provenance /);
           expect(args).not.toContain('pnpm');
         }
+
+        // 6-package manifest missing dist-native/linux-riscv64 must fail before
+        // publishing any workspace, native package, or dist.
+        rmSync(join(directory, 'dist-native', 'linux-riscv64'), {
+          recursive: true,
+          force: true,
+        });
+        writeFileSync(publishLog, '');
+        const missingRiscv = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missingRiscv.status).not.toBe(0);
+        expect(missingRiscv.stdout + missingRiscv.stderr).toContain(
+          'dist-native/linux-riscv64/package.json is missing',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // A historical 5-package release ref (frozen to the 5 pre-riscv64
+        // platform IDs so adding future ripgrep platforms cannot silently mask
+        // a compatibility regression) must publish all 5 native packages
+        // followed by dist cleanly.
+        const historicalFivePlatformIds = [
+          'linux-x64',
+          'linux-arm64',
+          'darwin-arm64',
+          'darwin-x64',
+          'win32-x64',
+        ];
+        const historicalFiveOptionalDeps = Object.fromEntries(
+          historicalFivePlatformIds.map((id) => [
+            `@qwen-code/native-${id}`,
+            '1.2.3',
+          ]),
+        );
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: historicalFiveOptionalDeps,
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const fivePkgOk = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(fivePkgOk.status, fivePkgOk.stderr).toBe(0);
+        const fivePkgCalls = readFileSync(publishLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('\t'));
+        expect(fivePkgCalls.map(([cwd]) => cwd)).toEqual([
+          canonicalDirectory,
+          ...historicalFivePlatformIds.map((id) =>
+            join(canonicalDirectory, 'dist-native', id),
+          ),
+          join(canonicalDirectory, 'dist'),
+        ]);
+
+        // Even if a stale dist-native/linux-riscv64 directory sits on disk, a
+        // 5-package manifest must not publish the undeclared sixth package.
+        mkdirSync(join(directory, 'dist-native', 'linux-riscv64'), {
+          recursive: true,
+        });
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/native-linux-riscv64',
+            version: '1.2.3',
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const fivePkgWithStray = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(fivePkgWithStray.status, fivePkgWithStray.stderr).toBe(0);
+        const strayCalls = readFileSync(publishLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('\t'));
+        expect(strayCalls.map(([cwd]) => cwd)).toEqual([
+          canonicalDirectory,
+          ...historicalFivePlatformIds.map((id) =>
+            join(canonicalDirectory, 'dist-native', id),
+          ),
+          join(canonicalDirectory, 'dist'),
+        ]);
+
+        // A split manifest missing a core platform must fail closed before publishing.
+        const missingLinuxX64Deps = { ...historicalFiveOptionalDeps };
+        delete missingLinuxX64Deps['@qwen-code/native-linux-x64'];
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: missingLinuxX64Deps,
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const missingCore = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missingCore.status).not.toBe(0);
+        expect(missingCore.stdout + missingCore.stderr).toContain(
+          '@qwen-code/native-linux-x64',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // A split manifest declaring an unknown @qwen-code/native-* package
+        // must fail closed in strict publish mode before publishing anything.
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: {
+              ...Object.fromEntries(
+                NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+              ),
+              '@qwen-code/native-linux-loong64': '1.2.3',
+            },
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const unknownNativePkg = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(unknownNativePkg.status).not.toBe(0);
+        expect(unknownNativePkg.stdout + unknownNativePkg.stderr).toContain(
+          'Unexpected native optionalDependency in CLI package.json: @qwen-code/native-linux-loong64',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // A 6-package manifest with a stale version or wrong name in
+        // dist-native/linux-riscv64/package.json must fail before any publish.
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/native-linux-riscv64',
+            version: '1.2.2',
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const staleNativeVersion = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(staleNativeVersion.status).not.toBe(0);
+        expect(staleNativeVersion.stdout + staleNativeVersion.stderr).toContain(
+          'version (1.2.2) !== 1.2.3',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/native-linux-x64',
+            version: '1.2.3',
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const wrongNativeName = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(wrongNativeName.status).not.toBe(0);
+        expect(wrongNativeName.stdout + wrongNativeName.stderr).toContain(
+          'name (@qwen-code/native-linux-x64) !== @qwen-code/native-linux-riscv64',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // Non-object CLI package.json and misused --verify-dir without manifest must fail closed.
+        writeFileSync(join(directory, 'dist', 'package.json'), 'null\n');
+        writeFileSync(publishLog, '');
+        const nullManifest = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(nullManifest.status).not.toBe(0);
+        expect(nullManifest.stdout + nullManifest.stderr).toContain(
+          'CLI package.json must be a JSON object',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        const verifyWithoutManifest = spawnSync(
+          process.execPath,
+          [
+            join(process.cwd(), 'scripts/release-packages.mjs'),
+            '--native-ids',
+            '--verify-dir',
+            join(directory, 'dist-native'),
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(verifyWithoutManifest.status).not.toBe(0);
+        expect(
+          verifyWithoutManifest.stdout + verifyWithoutManifest.stderr,
+        ).toContain('--verify-dir requires a manifest path');
+
+        // Trailing --verify-dir with no directory value must fail closed instead
+        // of silently skipping native package pre-flight verification.
+        const verifyMissingDir = spawnSync(
+          process.execPath,
+          [
+            join(process.cwd(), 'scripts/release-packages.mjs'),
+            '--native-ids',
+            join(directory, 'dist', 'package.json'),
+            '--verify-dir',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(verifyMissingDir.status).not.toBe(0);
+        expect(verifyMissingDir.stdout + verifyMissingDir.stderr).toContain(
+          '--verify-dir requires a directory path',
+        );
+
+        // Non-object optionalDependencies (e.g. array), missing CLI version on a
+        // split manifest, and non-object staged native package.json must all
+        // fail closed before publishing anything.
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: ['@qwen-code/native-linux-x64'],
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const arrayOptionalDeps = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(arrayOptionalDeps.status).not.toBe(0);
+        expect(arrayOptionalDeps.stdout + arrayOptionalDeps.stderr).toContain(
+          'CLI package.json optionalDependencies must be an object',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const missingCliVersion = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missingCliVersion.status).not.toBe(0);
+        expect(missingCliVersion.stdout + missingCliVersion.stderr).toContain(
+          'missing version for split native optionalDependencies',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          'null\n',
+        );
+        writeFileSync(publishLog, '');
+        const nullNativeManifest = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(nullNativeManifest.status).not.toBe(0);
+        expect(nullNativeManifest.stdout + nullNativeManifest.stderr).toContain(
+          'expected JSON object',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
