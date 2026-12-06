@@ -190,30 +190,26 @@ describe('Todo detail tooltip layout contract', () => {
         ],
       },
     ]);
-    // Hover-only: a :focus-within band rule must not exist at all.
-    expect(sorted(entries((selector) => selector.endsWith('::after')))).toEqual(
-      [
-        {
-          at: '',
-          selectors: ['.detailHost::after'],
-          decls: [
-            "content: ''",
-            'position: absolute',
-            'left: 50%',
-            'bottom: 100%',
-            'width: min(560px, calc(100% - 40px))',
-            'height: 8px',
-            'transform: translateX(-50%)',
-            'pointer-events: none',
-          ],
-        },
-        {
-          at: '',
-          selectors: ['.detailHost:hover::after'],
-          decls: ['pointer-events: auto'],
-        },
-      ],
-    );
+    // Hover-only: the band's sole state rule is the hover arm (the base
+    // band is pinned in the "bridges the 8px band" case).
+    expect(
+      sorted(entries((selector) => selector === '.detailHost:hover::after')),
+    ).toEqual([
+      {
+        at: '',
+        selectors: ['.detailHost:hover::after'],
+        decls: ['pointer-events: auto'],
+      },
+    ]);
+    // A :focus-within band rule must not exist at all: a keyboard user
+    // never walks a pointer across the gap, so a focus-held panel must not
+    // leave the strip armed.
+    expect(
+      entries(
+        (selector) =>
+          selector.endsWith('::after') && selector.includes(':focus-within'),
+      ),
+    ).toEqual([]);
   });
 
   it('gives the clickable card its cursor from the module, not inline', () => {

@@ -121,7 +121,7 @@ test('passes clicks through the band to the transcript while the card is hidden'
   const hit = await page.evaluate(
     ([x, y]: [number, number]) => {
       const el = document.elementFromPoint(x, y);
-      return el?.closest('[data-demo-transcript]') !== null;
+      return el !== null && el.closest('[data-demo-transcript]') !== null;
     },
     [x, y],
   );
