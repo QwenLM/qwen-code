@@ -1090,6 +1090,89 @@ describe('HTTP Managed Session store', () => {
     await session.close();
   });
 
+  it('reads a persisted definition only once across the model rounds that close over it', async () => {
+    const server = new FakeManagedSessionStore();
+    const open = await createSessionOpener(server);
+    const session = await open('harness-a', TOKEN_A);
+    const { rootSnapshotRef } = session.authority.sessionHeader;
+    const definitionRef = await session.resources.publish(
+      'managed-definition',
+      Buffer.from(
+        JSON.stringify({
+          agentDefinition: { instructionsRef: rootSnapshotRef },
+        }),
+      ),
+    );
+    const routeRef = await session.resources.publish(
+      'managed-hosted-model-route',
+      Buffer.from('{}'),
+    );
+    const commitAttempt = (
+      round: number,
+      state: 'started' | 'output_committed',
+      recoveryRef: ManagedSessionDurableRef,
+    ) =>
+      session.authority.appendExecutionEvent(
+        {
+          operation: 'model.attempt',
+          commandId: `model-${round}:${state}`,
+          sessionKey: SESSION_KEY,
+          contentDigest: 'e'.repeat(64),
+        },
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `model-${round}:${state}`,
+          sessionKey: SESSION_KEY,
+          kind: 'model.attempt',
+          occurredAt: Date.now(),
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          payload: {
+            attemptId: `prompt:main:${round}`,
+            routeRef,
+            inputCheckpointRef: null,
+            state,
+            usageRef: null,
+            recoveryRef,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+
+    for (const round of [0, 1, 2]) {
+      const recoveryRef = await session.resources.publish(
+        'hosted-model-request',
+        Buffer.from('{}'),
+        undefined,
+        [definitionRef],
+      );
+      for (const state of ['started', 'output_committed'] as const) {
+        await commitAttempt(round, state, recoveryRef);
+        // The definition and what it names stay in every commit's census.
+        expect(server.commits.at(-1)?.['resources']).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining(definitionRef),
+            expect.objectContaining(rootSnapshotRef),
+          ]),
+        );
+      }
+    }
+    // The first commit uploaded it; the next read it back once to list its
+    // references, and the four after that needed neither.
+    expect(
+      server.fetch.mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? 'GET') === 'GET' &&
+          requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
+      ),
+    ).toHaveLength(1);
+    await session.close();
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     await Promise.all(
