@@ -42,6 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { hostedToolOutputBudget } from './hosted-harness-model.js';
 import { RESIDENT_WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import {
@@ -140,6 +141,8 @@ import {
   isTerminalUnknownRejection,
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
+
+const debugLogger = createDebugLogger('HOSTED_RUNTIME_RECOVERY');
 
 /** The parked turn is not one this recovery can drive; the caller 409s. */
 export class RecoveryDeclined extends Error {}
@@ -3051,7 +3054,15 @@ export async function recoverHostedRuntimeTurn(input: {
           // abandoned siblings, without contacting the lost Worker.
           const status = await broker
             .status(item.executionCallId)
-            .catch(() => undefined);
+            .catch((cause) => {
+              // A missing record already returns undefined from status(); a
+              // rejection here is a failed read, not a clean "not found".
+              debugLogger.warn(
+                'Reading a lost execution record failed.',
+                cause,
+              );
+              return undefined;
+            });
           if (
             status === undefined ||
             !isExecutionOutcomeAccounted(status.state)
