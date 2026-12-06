@@ -6,7 +6,9 @@
 
 import { formatExecutionSandbox } from './utils/execution-sandbox-display.js';
 import process from 'node:process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
@@ -89,21 +91,83 @@ const VERSION_PROBE_TIMEOUT_MS = 5_000;
  * each call individually — the promisified value would otherwise capture
  * the original `execFile` reference at module load.
  */
-function probeVersion(binary: string): Promise<string> {
+function probeVersion(
+  binary: string,
+  args: readonly string[] = ['--version'],
+): Promise<string> {
   return new Promise<string>((resolve) => {
-    execFile(
-      binary,
-      ['--version'],
-      { timeout: VERSION_PROBE_TIMEOUT_MS, encoding: 'utf-8' },
-      (err, stdout) => {
-        if (err) {
-          resolve('unknown');
-          return;
-        }
-        resolve(typeof stdout === 'string' ? stdout.trim() : 'unknown');
-      },
-    );
+    try {
+      execFile(
+        binary,
+        args,
+        { timeout: VERSION_PROBE_TIMEOUT_MS, encoding: 'utf-8' },
+        (err, stdout) => {
+          if (err) {
+            resolve('unknown');
+            return;
+          }
+          const trimmed = typeof stdout === 'string' ? stdout.trim() : '';
+          resolve(trimmed || 'unknown');
+        },
+      );
+    } catch {
+      resolve('unknown');
+    }
   });
+}
+
+const NPM_CLI_RELATIVE_SEGMENTS = [
+  'node_modules',
+  'npm',
+  'bin',
+  'npm-cli.js',
+] as const;
+
+/**
+ * On Windows, standard Node.js distributions ship `npm.cmd` / `npm.ps1`
+ * instead of `npm.exe`, so shell-less `execFile('npm', ...)` fails with
+ * `ENOENT` (libuv only appends `.exe`), while `execFile('npm.cmd', ...)`
+ * throws `EINVAL` since CVE-2024-27980 and `shell: true` triggers `DEP0190`.
+ * Resolve `npm-cli.js` directly so we can probe it with `process.execPath`
+ * without invoking a shell.
+ */
+function resolveWindowsNpmCliPath(): string | null {
+  const pathEntry = Object.entries(process.env).find(
+    ([key]) => key.toLowerCase() === 'path',
+  )?.[1];
+  if (pathEntry) {
+    for (const rawDir of pathEntry.split(';')) {
+      const dir = rawDir.trim().replace(/^"(.*)"$/, '$1');
+      if (!dir) {
+        continue;
+      }
+      if (fs.existsSync(path.join(dir, 'npm.cmd'))) {
+        const candidate = path.join(dir, ...NPM_CLI_RELATIVE_SEGMENTS);
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  const execSibling = path.join(
+    path.dirname(process.execPath),
+    ...NPM_CLI_RELATIVE_SEGMENTS,
+  );
+  if (fs.existsSync(execSibling)) {
+    return execSibling;
+  }
+
+  const npmExecPath = process.env['npm_execpath'];
+  if (
+    npmExecPath &&
+    /(?:^|[/\\])npm-cli\.js$/i.test(npmExecPath) &&
+    fs.existsSync(npmExecPath)
+  ) {
+    return npmExecPath;
+  }
+
+  return null;
 }
 
 /**
@@ -112,7 +176,15 @@ function probeVersion(binary: string): Promise<string> {
  * version-probe timeout.
  */
 export async function getNpmVersion(): Promise<string> {
-  return probeVersion('npm');
+  const direct = await probeVersion('npm');
+  if (direct !== 'unknown' || process.platform !== 'win32') {
+    return direct;
+  }
+  const npmCliPath = resolveWindowsNpmCliPath();
+  if (!npmCliPath) {
+    return 'unknown';
+  }
+  return probeVersion(process.execPath, [npmCliPath, '--version']);
 }
 
 /**

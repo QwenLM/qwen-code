@@ -15,7 +15,9 @@ import {
 import type { CommandContext } from './commands/types.js';
 import { createMockCommandContext } from '../test-utils/mockCommandContext.js';
 import type * as child_process from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { IdeClient } from '@qwen-code/qwen-code-core';
 import * as versionUtils from '../utils/version.js';
 
@@ -161,6 +163,30 @@ describe('systemInfo', () => {
   });
 
   describe('getNpmVersion', () => {
+    const tempDirs: string[] = [];
+    const originalExecPath = process.execPath;
+
+    const makeTempDir = () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-sysinfo-npm-'));
+      tempDirs.push(dir);
+      return dir;
+    };
+
+    const createFile = (filePath: string) => {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, '', 'utf-8');
+    };
+
+    afterEach(() => {
+      Object.defineProperty(process, 'execPath', {
+        value: originalExecPath,
+        configurable: true,
+      });
+      while (tempDirs.length > 0) {
+        fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      }
+    });
+
     it('should return npm version when available', async () => {
       setExecFileStdout('10.0.0\n');
       const version = await getNpmVersion();
@@ -171,6 +197,146 @@ describe('systemInfo', () => {
       setExecFileError(new Error('npm not found'));
       const version = await getNpmVersion();
       expect(version).toBe('unknown');
+    });
+
+    it('should return unknown instead of rejecting when execFile throws synchronously', async () => {
+      mockedExecFile.mockImplementation((() => {
+        const err = new Error('spawn EINVAL') as NodeJS.ErrnoException;
+        err.code = 'EINVAL';
+        throw err;
+      }) as unknown as typeof child_process.execFile);
+
+      const version = await getNpmVersion();
+      expect(version).toBe('unknown');
+    });
+
+    it('should fall back to node + npm-cli.js from PATH on Windows when bare npm fails with ENOENT', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const nodeDir = makeTempDir();
+      const npmCmd = path.join(nodeDir, 'npm.cmd');
+      const npmCli = path.join(
+        nodeDir,
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      createFile(npmCmd);
+      createFile(npmCli);
+      process.env = { ...originalEnv, PATH: `"${nodeDir}"` };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        options: { shell?: boolean },
+        callback: ExecFileCb,
+      ) => {
+        expect(options.shell).toBeUndefined();
+        if (file === 'npm') {
+          const err = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          callback(err, '', '');
+        } else if (
+          file === process.execPath &&
+          args[0] === npmCli &&
+          args[1] === '--version'
+        ) {
+          callback(null, '12.2.3\n', '');
+        } else {
+          callback(
+            new Error(`unexpected execFile: ${file} ${args.join(' ')}`),
+            '',
+            '',
+          );
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      const version = await getNpmVersion();
+      expect(version).toBe('12.2.3');
+    });
+
+    it('should fall back to npm-cli.js alongside process.execPath on Windows when PATH only has a shim', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const shimDir = makeTempDir();
+      const runtimeDir = makeTempDir();
+      createFile(path.join(shimDir, 'npm.cmd'));
+      const npmCli = path.join(
+        runtimeDir,
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      createFile(npmCli);
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(runtimeDir, 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, Path: shimDir };
+      delete process.env['PATH'];
+      delete process.env['npm_execpath'];
+
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        _options: object,
+        callback: ExecFileCb,
+      ) => {
+        if (file === 'npm') {
+          const err = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          callback(err, '', '');
+        } else if (file === process.execPath && args[0] === npmCli) {
+          callback(null, '11.21.3\n', '');
+        } else {
+          callback(new Error('unexpected call'), '', '');
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      const version = await getNpmVersion();
+      expect(version).toBe('11.21.3');
+    });
+
+    it('should fall back to npm_execpath on Windows only when it points to npm-cli.js', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const emptyDir = makeTempDir();
+      const customNpmDir = makeTempDir();
+      const npmCli = path.join(customNpmDir, 'npm-cli.js');
+      const pnpmCli = path.join(customNpmDir, 'pnpm.cjs');
+      createFile(npmCli);
+      createFile(pnpmCli);
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(emptyDir, 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, PATH: emptyDir, npm_execpath: pnpmCli };
+      delete process.env['Path'];
+
+      setExecFileError(new Error('spawn npm ENOENT'));
+      expect(await getNpmVersion()).toBe('unknown');
+
+      process.env['npm_execpath'] = npmCli;
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        _options: object,
+        callback: ExecFileCb,
+      ) => {
+        if (file === 'npm') {
+          callback(new Error('spawn npm ENOENT'), '', '');
+        } else if (file === process.execPath && args[0] === npmCli) {
+          callback(null, '10.9.8\n', '');
+        } else {
+          callback(new Error('unexpected call'), '', '');
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      expect(await getNpmVersion()).toBe('10.9.8');
     });
   });
 
