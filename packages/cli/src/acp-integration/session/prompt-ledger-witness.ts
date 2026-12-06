@@ -9,6 +9,7 @@ import {
   readPromptLedgerRecords,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
 
 /**
  * Trailing bytes of the session's prompt terminal ledger read on the
@@ -49,12 +50,15 @@ export interface PromptLedgerWitnessOptions {
  * returning the bounded tail of that session's prompt terminal ledger, or
  * `undefined` without usable ledger evidence (unwired session service,
  * unwired sink, I/O error, a file that exists but yields no usable record).
- * A MISSING ledger file reads as `[]` — that is evidence too: on a
- * ledger-wired runtime, a session whose ledger file does not exist never
- * admitted a prompt. A file that EXISTS but coerces to zero records is the
- * opposite signal (swallowed append, lost sidecar, torn-only tail, garbage
- * content) and reads as `undefined` so the classification stays
- * conservative.
+ * A MISSING ledger file reads as `[]` (no records): only the caller can
+ * decide whether that emptiness proves "no prompt was ever admitted" — the
+ * serve sink is the only writer, so a missing file also happens for
+ * sessions that ran without a sink or whose first append failed before
+ * creating the file. A file that EXISTS but coerces to zero records —
+ * including the zero-byte file a first append leaves when it creates the
+ * file and then fails — is the opposite signal (swallowed append, lost
+ * sidecar, torn-only tail, garbage content) and reads as `undefined` so
+ * the classification stays conservative.
  *
  * The read side must degrade to "no evidence" on every failure: a failed
  * read leaves recovery classification conservative (the banner stays), and
@@ -76,9 +80,8 @@ export function createPromptLedgerWitness(
       const ledgerPath = config
         .getSessionService()
         .getPromptLedgerPath(sessionId);
-      let size: number;
       try {
-        size = statSync(ledgerPath).size;
+        statSync(ledgerPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
         throw error;
@@ -86,9 +89,32 @@ export function createPromptLedgerWitness(
       const records = readPromptLedgerRecords(ledgerPath, {
         tailBytes: RECOVERY_LEDGER_TAIL_BYTES,
       });
-      return size > 0 && records.length === 0 ? undefined : records;
+      return records.length === 0 ? undefined : records;
     } catch {
       return undefined;
     }
   };
+}
+
+/**
+ * Whether the last VISIBLE record of a resumed transcript carries the
+ * `forkedFrom` stamp that `SessionService.forkSession` puts on every
+ * record it copies — positive proof the classified tail was inherited
+ * from the forked source session rather than admitted in this one. A
+ * prompt admitted after the fork writes an unstamped record, so the stamp
+ * on the tail record only survives while the forked tail is still the
+ * tail. Without resumed data (a fresh session) or without any visible
+ * record the answer is `false`: the empty-ledger case must not be treated
+ * as inherited on anything short of positive fork evidence.
+ */
+export function transcriptTailIsForked(
+  messages: readonly ChatRecord[] | undefined,
+): boolean {
+  if (!messages) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const record = messages[i];
+    if (!record?.message || record.subtype === 'realtime_message') continue;
+    return record.forkedFrom !== undefined;
+  }
+  return false;
 }

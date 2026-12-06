@@ -248,10 +248,9 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import {
-  PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
-  PRIVATE_CONVERSATIONS_RUNTIME_ENV,
-} from '@qwen-code/qwen-code-core/conversationsRuntimeMarker';
-import { createPromptLedgerWitness } from './session/prompt-ledger-witness.js';
+  createPromptLedgerWitness,
+  transcriptTailIsForked,
+} from './session/prompt-ledger-witness.js';
 import { createAcpOutput } from './acp-output.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
@@ -18937,11 +18936,15 @@ class QwenAgent implements Agent {
       // runtime), so off those runtimes an absent ledger proves nothing
       // and the witness reports no evidence instead.
       createPromptLedgerWitness(config, sessionId, {
+        // The Conversations-runtime marker env is deleted from
+        // process.env at entry, before any session exists, so the
+        // exclusion must key off the provenance captured at
+        // construction, not the env.
         ledgerWired:
           process.env[QWEN_CODE_SERVE_ENV] === '1' &&
-          process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV] !==
-            PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
+          !this.conversationsRuntimeProvenance,
       }),
+      transcriptTailIsForked(sessionData?.conversation.messages),
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();

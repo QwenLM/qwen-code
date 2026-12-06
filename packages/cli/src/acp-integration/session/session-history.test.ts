@@ -1130,6 +1130,7 @@ describe('Session', () => {
       function createSessionWithLedger(
         records?: () => readonly PromptLedgerRecord[] | undefined,
         history: typeof closedToolTail = closedToolTail,
+        inheritedTail = false,
       ): void {
         session.dispose();
         vi.mocked(mockChat.getHistory).mockReturnValue(history);
@@ -1147,6 +1148,7 @@ describe('Session', () => {
             [],
             undefined,
             records,
+            inheritedTail,
           ),
         );
       }
@@ -1360,6 +1362,37 @@ describe('Session', () => {
         });
       });
 
+      it('masks the interrupted_turn kind for a dangling tool call while a turn is in flight', async () => {
+        // A healthy tool run keeps `pendingPrompt` set while the history
+        // tail is the still-running model functionCall: the active-turn
+        // gate must mask `interrupted_turn` like `interrupted_prompt`, or
+        // a client polling the context would report an interruption on
+        // every poll. The ledger clear cannot rescue the shape — it only
+        // runs when `status.canContinue` is true, which an active turn
+        // already negates.
+        createSessionWithLedger(undefined, [
+          { role: 'user', parts: [{ text: 'do the thing' }] },
+          {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'call-inflight',
+                  name: 'run_shell_command',
+                  args: { command: 'ls' },
+                },
+              },
+            ],
+          },
+        ]);
+        withPendingPrompt(new AbortController());
+
+        expect(session.getRecoveryStatus()).toEqual({
+          kind: 'clean',
+          canContinue: false,
+        });
+      });
+
       it('keeps the settled-tail certification once the turn settles', async () => {
         createSessionWithLedger(() => [completedTerminal()]);
         withPendingPrompt(null);
@@ -1381,7 +1414,7 @@ describe('Session', () => {
       // fork (whose "Continue execution" would duplicate the in-flight
       // request). The conservative synchronous classification is unchanged.
       it('reports clean for a tool-result tail inherited from a forked source (empty ledger)', async () => {
-        createSessionWithLedger(() => []);
+        createSessionWithLedger(() => [], closedToolTail, true);
 
         expect(session.getRecoveryStatus()).toEqual({
           kind: 'interrupted_prompt',
@@ -1405,6 +1438,7 @@ describe('Session', () => {
         createSessionWithLedger(
           () => [],
           [{ role: 'user', parts: [{ text: 'unanswered prompt' }] }],
+          true,
         );
         expect(await session.getRecoveryStatusForClient()).toEqual({
           kind: 'clean',
@@ -1430,10 +1464,52 @@ describe('Session', () => {
               ],
             },
           ],
+          true,
         );
         expect(await session.getRecoveryStatusForClient()).toEqual({
           kind: 'clean',
           canContinue: false,
+        });
+      });
+
+      it('keeps the banner for a non-forked session with an empty ledger', async () => {
+        // Only the serve sink writes a ledger, so a missing file also
+        // happens for a session that ran without a sink (TUI/headless
+        // loaded through the daemon), for a first append that failed
+        // before creating the file, and for sessions that predate the
+        // ledger. Without a `forkedFrom` stamp on the tail record the
+        // empty ledger is no evidence that no prompt was admitted: the
+        // interrupted tail is genuine and the banner stays.
+        createSessionWithLedger(
+          () => [],
+          [{ role: 'user', parts: [{ text: 'unanswered prompt' }] }],
+        );
+        expect(await session.getRecoveryStatusForClient()).toEqual({
+          kind: 'interrupted_prompt',
+          canContinue: true,
+        });
+
+        createSessionWithLedger(
+          () => [],
+          [
+            { role: 'user', parts: [{ text: 'do the thing' }] },
+            {
+              role: 'model',
+              parts: [
+                {
+                  functionCall: {
+                    id: 'call-nonforked',
+                    name: 'run_shell_command',
+                    args: { command: 'ls' },
+                  },
+                },
+              ],
+            },
+          ],
+        );
+        expect(await session.getRecoveryStatusForClient()).toEqual({
+          kind: 'interrupted_turn',
+          canContinue: true,
         });
       });
 

@@ -179,18 +179,24 @@ export function buildSessionRecoveryPlan(input: {
   `kind: 'clean'`、`canContinue: false`，这会隐藏整个恢复横幅（文案和
   按钮），`interrupted_prompt` 与 `interrupted_turn` 一视同仁。两种情况
   会清除：
-  - **继承（inherited）**：账本为空。在账本已接线的运行时上，prompt
-    准入是唯一写入 `in_flight` 记录的地方，所以从未准入过 prompt 的会话
-    从未跑过任何一轮：无论尾部是什么形状（工具结果还是提示文本），它都
-    是从 fork 源会话（fork 自中途的 side task）复制来的，源会话中的那一轮
-    仍在被回答。此情况没有尾部形状守卫。
+  - **继承（inherited）**：账本为空，且分类出的尾部是 fork 的肯定证据——
+    恢复的 transcript 中最后一条可见记录带有 `forkSession` 给它复制的每条
+    记录都打上的 `forkedFrom` 戳。在账本已接线的运行时上，prompt 准入是
+    唯一写入 `in_flight` 记录的地方，所以空账本意味着本会话从未准入过
+    prompt：无论尾部是什么形状（工具结果还是提示文本），它都是从 fork
+    源会话（fork 自中途的 side task）复制来的，源会话中的那一轮仍在被
+    回答。fork 证据是必需的，因为 serve sink 是账本唯一的写者：一个没有
+    sink 的会话（经 daemon 加载的 TUI/headless）、首次 append 在创建文件
+    前就失败的会话、以及早于账本的会话，同样不会有账本文件——对它们而言
+    尾部是真实的中断，横幅保留。此情况没有尾部形状守卫。
   - **落定（settled）**：没有任何记录仍处于 `in_flight`，最新一条记录是
     `completed`/`end_turn` 终端，且尾部是纯闭合工具对——每个 part 都是
     其 id 存在于历史中的 `functionResponse`。悬空的 `in_flight` 准入会
     否决（尾部可能属于那个尚未回答的 prompt；更早 prompt 的终端不能为它
     作证），携带真实提示文本的尾部保留横幅。
     存在但不产出任何可用记录的文件读作「无证据」（append 被吞、仅残破尾
-    行、乱码）——分类保持保守，横幅保留。`interrupted_turn`（悬空 model
+    行、乱码——包括首次 append 创建了文件随后失败留下的零字节文件）——分类
+    保持保守，横幅保留。`interrupted_turn`（悬空 model
     `functionCall`）只在继承情况被清除——它自身没有尾部形状守卫——因为
     只要账本存在任何记录，一个落定终端旁边还悬着一个调用就是矛盾，而不是
     继承。已接受的残余：自驱轮（notification / cron / goal）不写

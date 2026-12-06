@@ -2815,17 +2815,26 @@ export class Session implements SessionContext {
     ) => Promise<void>,
     /**
      * The bounded tail of this session's prompt terminal ledger: `[]` when
-     * the ledger file is missing or empty (on a ledger-wired runtime, no
-     * prompt was ever admitted in this session), records in file order when
-     * it has them, or `undefined` without usable ledger evidence (witness
-     * absent on non-serve runtimes, torn tail, I/O error). Wired by the
-     * serve layer that owns the ledger layout. Synchronous by design: the
-     * read is a bounded ledger tail, and the recovery status path must not
-     * schedule I/O it cannot cancel.
+     * the ledger file is missing, records in file order when it has them,
+     * or `undefined` without usable ledger evidence (witness absent on
+     * non-serve runtimes, a file that exists but yields no usable record,
+     * I/O error). Wired by the serve layer that owns the ledger layout.
+     * Synchronous by design: the read is a bounded ledger tail, and the
+     * recovery status path must not schedule I/O it cannot cancel.
      */
     private readonly promptLedgerRecords?: () =>
       | readonly PromptLedgerRecord[]
       | undefined,
+    /**
+     * Whether the last visible record of the resumed transcript carries the
+     * `forkedFrom` stamp `forkSession` puts on every copied record — the
+     * positive evidence that lets an empty ledger be read as "no prompt was
+     * ever admitted in this session" (the tail was inherited from the forked
+     * source). Without it an empty ledger proves nothing: the serve sink is
+     * the only ledger writer, so a missing file also happens for sessions
+     * that ran without a sink or whose first append failed.
+     */
+    private readonly inheritedTail = false,
   ) {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
@@ -6998,12 +7007,20 @@ export class Session implements SessionContext {
    * interrupted tail — i.e. the tail cannot belong to a turn that ran in
    * this session:
    *
-   * - **inherited**: the ledger has no record at all. Prompt admission is
-   *   the only place an `in_flight` record is written, so on a ledger-wired
-   *   runtime a session that never admitted a prompt never ran a turn: the
-   *   dangling tail was copied from the forked source session (a side task
-   *   forked mid-turn), where it is still being answered. Clears both
-   *   `interrupted_prompt` (any tail shape) and `interrupted_turn`.
+   * - **inherited**: the ledger is empty AND the classified tail is
+   *   positive fork evidence — the last visible record of the resumed
+   *   transcript carries the `forkedFrom` stamp `forkSession` puts on
+   *   every copied record. Prompt admission is the only place an
+   *   `in_flight` record is written, so on a ledger-wired runtime an
+   *   empty ledger means no prompt was admitted here and the tail was
+   *   copied from the forked source session (a side task forked mid-turn),
+   *   where it is still being answered. The fork evidence is required
+   *   because the serve sink is the only ledger writer: a missing file
+   *   also happens for a session that ran without a sink (TUI/headless
+   *   loaded through the daemon) or whose first append failed before
+   *   creating the file — for those the tail is a genuine interruption.
+   *   Clears both `interrupted_prompt` (any tail shape) and
+   *   `interrupted_turn`.
    * - **settled**: nothing is still `in_flight`, the newest record is a
    *   `completed`/`end_turn` terminal, and the tail is a pure closed
    *   tool-result submission. A turn may legitimately settle `end_turn` on
@@ -7054,11 +7071,14 @@ export class Session implements SessionContext {
     // (`in_flight` is written at admission, before dispatch, so a
     // later-admitted prompt legitimately has no terminal yet.)
     if (danglingInFlightPromptIds(records).length > 0) return false;
-    // An empty ledger on a ledger-wired runtime means no prompt was ever
-    // admitted in this session: whatever shape the tail has (tool results
-    // or prompt text), it was inherited from a forked source session and
-    // is not an interruption of this one.
-    if (records.length === 0) return true;
+    // An empty ledger means the file is absent: `in_flight` is written at
+    // admission (before dispatch), so on a ledger-wired runtime it proves
+    // no prompt was ever admitted here — but only together with positive
+    // fork evidence (the stamped tail record, any tail shape). A missing
+    // file also happens for a session that ran without a sink or whose
+    // first append failed before creating the file; for those the tail is
+    // a genuine interruption and the banner stays.
+    if (records.length === 0) return this.inheritedTail;
     // With any record present, a dangling model `functionCall` is
     // contradictory, not inherited — it stays classified.
     if (plan.kind === 'interrupted_turn') return false;

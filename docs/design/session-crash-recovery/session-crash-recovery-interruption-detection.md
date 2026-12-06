@@ -205,12 +205,20 @@ Covered immediately:
   reported `kind: 'clean'`, `canContinue: false`, which hides the whole
   recovery banner (text and button), for `interrupted_prompt` and
   `interrupted_turn` alike. Two cases clear:
-  - **inherited**: the ledger is EMPTY. On a ledger-wired runtime, prompt
-    admission is the only place an `in_flight` record is written, so a
-    session that never admitted a prompt never ran a turn: whatever shape
-    the tail has (tool results or prompt text), it was copied from a forked
-    source session (a side task forked mid-turn) whose turn is still being
-    answered there. This case has no tail-shape guard.
+  - **inherited**: the ledger is EMPTY and the classified tail is positive
+    fork evidence — the last visible record of the resumed transcript
+    carries the `forkedFrom` stamp that `forkSession` puts on every record
+    it copies. On a ledger-wired runtime, prompt admission is the only
+    place an `in_flight` record is written, so an empty ledger means no
+    prompt was admitted here: whatever shape the tail has (tool results or
+    prompt text), it was copied from a forked source session (a side task
+    forked mid-turn) whose turn is still being answered there. The fork
+    evidence is required because the serve sink is the only ledger writer:
+    a missing file also happens for a session that ran without a sink
+    (TUI/headless loaded through the daemon), for a first append that
+    failed before creating the file, and for sessions that predate the
+    ledger — for all of those the tail is a genuine interruption and the
+    banner stays. This case has no tail-shape guard.
   - **settled**: nothing is still `in_flight`, the NEWEST record is a
     `completed`/`end_turn` terminal, and the tail is a pure closed tool
     pair — every part a `functionResponse` whose id exists in the history.
@@ -218,8 +226,9 @@ Covered immediately:
     still-unanswered prompt; an earlier prompt's terminal cannot certify
     it), and a tail carrying a real prompt text keeps the banner.
     A file that exists but yields no usable record reads as "no evidence"
-    (swallowed append, torn-only tail, garbage) — the classification stays
-    conservative and the banner is kept. `interrupted_turn` (a dangling model
+    (swallowed append, torn-only tail, garbage — including the zero-byte
+    file a first append leaves when it creates the file and then fails) —
+    the classification stays conservative and the banner is kept. `interrupted_turn` (a dangling model
     `functionCall`) is cleared only in the inherited case — it has no
     tail-shape guard of its own — because with any record present a settled
     terminal next to a dangling call is contradictory, not inherited.
