@@ -76,11 +76,11 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         long now = locked.now();
         long deadline = now + timeoutMillis;
         jdbc.update("INSERT INTO ma_harness_request (tenant_id, session_id, request_id, placement_epoch,"
-                + " holder_boot_id, method, path, headers_json, body, state, deadline, timeout_millis, gmt_create,"
-                + " gmt_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)",
+                + " holder_boot_id, method, path, headers_json, body, state, deadline, timeout_millis, is_turn_start,"
+                + " gmt_create, gmt_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)",
                 expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), expected.bootId(),
                 exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, timeoutMillis,
-                now, now);
+                exchange.startsTurn() ? 1 : 0, now, now);
         return new Request(expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), deadline, exchange);
     }
 
@@ -99,20 +99,34 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
-    public List<Request> deliver(String bootId, int limit, long maxBodyBytes) {
+    public List<Request> deliver(String bootId, int limit, long maxBodyBytes, Integer turnSlots) {
         BrokerValues.requireShortId(bootId, "harnessOwnerBootId");
         requireLimit(limit);
+        List<Request> delivered = new ArrayList<>();
+        boolean whole = deliverDue(bootId, turnSlots == null ? "" : " AND is_turn_start = 0", limit, maxBodyBytes,
+                delivered);
+        // Turn starts follow everything else, so a cancel or a decision never waits behind them.
+        int starts = turnSlots == null || !whole ? 0 : Math.min(turnSlots, limit - delivered.size());
+        if (starts > 0) {
+            deliverDue(bootId, " AND is_turn_start = 1", starts, maxBodyBytes, delivered);
+        }
+        return List.copyOf(delivered);
+    }
+
+    /** Adds the boot's due items matching {@code kind}, oldest first; false once the body budget stopped it. */
+    private boolean deliverDue(String bootId, String kind, int limit, long maxBodyBytes, List<Request> delivered) {
         // The read takes no lock; each item is then claimed by its own compare-and-set, so a concurrent
         // poll of the same boot gets only what this one did not. Bodies are read only once claimed. The
         // holder's time to answer starts at delivery, however long the item waited in the queue.
         var due = jdbc.query("SELECT id, COALESCE(OCTET_LENGTH(body), 0) FROM ma_harness_request"
-                + " WHERE holder_boot_id = ? AND state = 'PENDING' AND deadline > " + NOW + " ORDER BY id LIMIT ?",
+                + " WHERE holder_boot_id = ? AND state = 'PENDING'" + kind + " AND deadline > " + NOW
+                + " ORDER BY id LIMIT ?",
                 (row, index) -> new long[] {row.getLong(1), row.getLong(2)}, bootId, limit);
-        List<Request> delivered = new ArrayList<>();
-        long bytes = 0;
+        long bytes = delivered.stream().mapToLong(request -> request.exchange().body() == null ? 0
+                : request.exchange().body().length).sum();
         for (long[] item : due) {
             if (!delivered.isEmpty() && bytes + item[1] > maxBodyBytes) {
-                break;
+                return false;
             }
             if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', delivered_at = " + NOW
                     + ", deadline = " + NOW + " + timeout_millis, gmt_modified = " + NOW
@@ -121,7 +135,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                 bytes += item[1];
             }
         }
-        return List.copyOf(delivered);
+        return true;
     }
 
     @Override
@@ -211,13 +225,17 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
-    public Set<String> findPendingBoots(Collection<String> bootIds) {
+    public Set<String> findPendingBoots(Collection<String> bootIds, Collection<String> full) {
         if (bootIds.isEmpty()) {
             return Set.of();
         }
+        List<Object> arguments = new ArrayList<>(bootIds);
+        arguments.addAll(full);
         return Set.copyOf(jdbc.queryForList("SELECT DISTINCT holder_boot_id FROM ma_harness_request WHERE holder_boot_id IN ("
-                + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") AND state = 'PENDING' AND deadline > " + NOW,
-                String.class, bootIds.toArray()));
+                + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") AND state = 'PENDING' AND deadline > " + NOW
+                + (full.isEmpty() ? "" : " AND (is_turn_start = 0 OR holder_boot_id NOT IN ("
+                        + String.join(", ", Collections.nCopies(full.size(), "?")) + "))"),
+                String.class, arguments.toArray()));
     }
 
     @Override

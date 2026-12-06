@@ -214,6 +214,8 @@ describe('Hosted Harness work poll', () => {
         capabilities: DEFAULT_CAPABILITIES,
       },
     });
+    // Without a Turn limit the control plane does not hold prompts back.
+    expect(java.polls[0]!.body).not.toHaveProperty('turnSlots');
     expect(contract.features).toContain('work-pull/1');
     expect(contract.features).toContain('holder-channel/1');
     expect(contract.features).toContain('first-placement/1');
@@ -425,6 +427,80 @@ describe('Hosted Harness work poll', () => {
     });
     // A reply with requests is followed by the next poll at once.
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+  });
+
+  it('reports its free Turn slots, counting a delivered prompt until it is answered, and polls briefly while none is free', async () => {
+    const prompt = {
+      requestId: 'prompt-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/prompt`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+      deadline: Date.now() + 30_000,
+    };
+    let answer: (poll: number) => Reply = () => undefined;
+    const java = await controlPlane((poll) => answer(poll));
+    answer = (poll) => {
+      if (poll === 1)
+        return { status: 200, body: { claims: [], requests: [prompt] } };
+      // The control plane would answer a zero-slot poll within its wait.
+      return java.polls[poll - 1]!.body['turnSlots'] === 0
+        ? { status: 200, body: { claims: [], requests: [] } }
+        : undefined;
+    };
+    let admit!: () => void;
+    const admitted = new Promise<void>((resolve) => {
+      admit = resolve;
+    });
+    const app = express();
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session/:id/prompt', async (_req, res) => {
+      await admitted;
+      res.status(202).json({});
+    });
+    const delivering: string[][] = [];
+    const stop = startHostedHarnessWorkPoll({
+      workUrl: java.url,
+      dispatch: localDispatch(app),
+      token: 'harness-secret',
+      contract,
+      freeSlots: () => 1,
+      turnSlots: (sessions) => {
+        delivering.push([...sessions]);
+        return 1 - sessions.size;
+      },
+      owns: () => true,
+      stopWriterRenewal: () => {},
+      pauseMs: 20,
+    });
+    stops.add(stop);
+
+    await vi.waitFor(() =>
+      expect(java.polls.some((poll) => poll.body['turnSlots'] === 0)).toBe(
+        true,
+      ),
+    );
+    expect(java.polls[0]!.body).toMatchObject({
+      turnSlots: 1,
+      waitMillis: 20_000,
+    });
+    expect(
+      java.polls.find((poll) => poll.body['turnSlots'] === 0)!.body,
+    ).toMatchObject({ waitMillis: 250 });
+    expect(delivering).toContainEqual([SESSION_ID]);
+    admit();
+    await vi.waitFor(() => expect(java.replies).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(java.polls.at(-1)!.body).toMatchObject({
+        turnSlots: 1,
+        waitMillis: 20_000,
+      }),
+    );
   });
 
   it('skips a Session request whose deadline has passed without dispatching or replying', async () => {

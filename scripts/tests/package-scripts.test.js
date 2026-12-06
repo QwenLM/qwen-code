@@ -12,7 +12,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,11 +29,16 @@ import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.
 import { getPinnedPnpmPackage } from '../pnpm-package.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 import {
+  CORE_NATIVE_PLATFORM_SPECS,
   INDEPENDENT_PACKAGES,
   NATIVE_PLATFORM_PACKAGES,
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
 } from '../release-packages.mjs';
+import {
+  isSessionScanPlatformSupported,
+  setupSessionScanBinary,
+} from '../../packages/core/scripts/postinstall.js';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
@@ -3327,6 +3334,9 @@ describe('package scripts', () => {
           'linux-x64:package/vendor/ripgrep/x64-linux/rg',
         );
         expect(entries.map(([name]) => name)).toContain(
+          'linux-riscv64:package/vendor/session-scan/riscv64-linux/qwen-session-scan',
+        );
+        expect(entries.map(([name]) => name)).toContain(
           'darwin-arm64:package/vendor/session-scan/arm64-darwin/qwen-session-scan',
         );
         for (const [name, mode] of entries) {
@@ -3365,7 +3375,61 @@ describe('package scripts', () => {
         expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
           /unexpected native optionalDependency in main package\.json: @qwen-code\/native-freebsd-x64/,
         );
+
+        // A malformed 6-package manifest with an empty or mismatched RISC-V pin must fail.
+        const emptyRiscvPin = JSON.parse(originalDistPkg);
+        emptyRiscvPin.optionalDependencies['@qwen-code/native-linux-riscv64'] =
+          '';
+        writeFileSync(distPkgPath, JSON.stringify(emptyRiscvPin));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: main optionalDependencies\[@qwen-code\/native-linux-riscv64\] \(\) !== 1\.2\.3/,
+        );
+
+        // Removing the RISC-V directory while the 6-package manifest declares it must fail.
         writeFileSync(distPkgPath, originalDistPkg);
+        const riscvDir = path.join(nativeRoot, 'linux-riscv64');
+        const riscvBackup = path.join(workspace, 'linux-riscv64-backup');
+        renameSync(riscvDir, riscvBackup);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: missing native package directory/,
+        );
+
+        // A historical 5-package commit (frozen to the literal 5 pre-riscv64
+        // package names without linux-riscv64) must pass with all 9 Unix
+        // executables verified.
+        const fivePkgManifest = {
+          ...JSON.parse(originalDistPkg),
+          optionalDependencies: {
+            '@qwen-code/native-linux-x64': '1.2.3',
+            '@qwen-code/native-linux-arm64': '1.2.3',
+            '@qwen-code/native-darwin-arm64': '1.2.3',
+            '@qwen-code/native-darwin-x64': '1.2.3',
+            '@qwen-code/native-win32-x64': '1.2.3',
+          },
+        };
+        writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
+        const fivePkgResult = checkReleaseTarballExecBits(distDir);
+        expect(fivePkgResult.entries).toHaveLength(9);
+        expect(
+          fivePkgResult.entries.some(([name]) =>
+            name.startsWith('linux-riscv64:'),
+          ),
+        ).toBe(false);
+
+        // Dropping one of the 5 core platforms from a split manifest must still fail.
+        const fourCoreManifest = JSON.parse(JSON.stringify(fivePkgManifest));
+        delete fourCoreManifest.optionalDependencies[
+          '@qwen-code/native-linux-x64'
+        ];
+        writeFileSync(distPkgPath, JSON.stringify(fourCoreManifest));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: main optionalDependencies\[@qwen-code\/native-linux-x64\] \(undefined\) !== 1\.2\.3/,
+        );
+
+        // Restore 6-package state before checking leaked binaries.
+        renameSync(riscvBackup, riscvDir);
+        writeFileSync(distPkgPath, originalDistPkg);
+        expect(CORE_NATIVE_PLATFORM_SPECS).toHaveLength(5);
 
         // Leaking vendored binary back into dist/ must fail.
         const leakedRg = path.join(
@@ -3383,6 +3447,56 @@ describe('package scripts', () => {
         );
       } finally {
         rmSync(workspace, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall restores 0755 on linux/riscv64 session-scan helper and skips unsupported pairs',
+    () => {
+      expect(isSessionScanPlatformSupported('linux', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'riscv64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'riscv64')).toBe(false);
+      expect(isSessionScanPlatformSupported('win32', 'x64')).toBe(false);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-riscv64-'));
+      try {
+        const riscvBin = path.join(tmp, 'riscv64-linux', 'qwen-session-scan');
+        mkdirSync(path.dirname(riscvBin), { recursive: true });
+        writeFileSync(riscvBin, '#!/bin/sh\n');
+        chmodSync(riscvBin, 0o644);
+
+        const darwinRiscvBin = path.join(
+          tmp,
+          'riscv64-darwin',
+          'qwen-session-scan',
+        );
+        mkdirSync(path.dirname(darwinRiscvBin), { recursive: true });
+        writeFileSync(darwinRiscvBin, '#!/bin/sh\n');
+        chmodSync(darwinRiscvBin, 0o644);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'linux',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(true);
+        expect(statSync(riscvBin).mode & 0o777).toBe(0o755);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(false);
+        expect(statSync(darwinRiscvBin).mode & 0o777).toBe(0o644);
+      } finally {
+        rmSync(tmp, { force: true, recursive: true });
       }
     },
   );

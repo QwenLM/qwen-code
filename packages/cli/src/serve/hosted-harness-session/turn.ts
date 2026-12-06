@@ -87,6 +87,7 @@ import {
 } from '../hosted-tool-approval.js';
 import { oweHostedTurnCleanup } from '../hosted-turn-cleanup.js';
 import {
+  consumedHostedModelRounds,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
@@ -774,7 +775,7 @@ export async function executeHostedTurn(
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
         ) =>
           record(session, sessionId, type, parentUuid, {
@@ -790,7 +791,7 @@ export async function executeHostedTurn(
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
           diagnostics?: readonly ManagedInvocationObservation[],
         ) => {
@@ -1010,6 +1011,16 @@ export async function executeHostedTurn(
                   ...(resumeFromToolResults ? { resumeFromToolResults } : {}),
                   ...(resumeApproval
                     ? { initialRound: resumeApproval.plan.round + 1 }
+                    : resumeFromToolResults
+                      ? {
+                          initialRound: consumedHostedModelRounds(
+                            projected,
+                            promptId,
+                          ),
+                        }
+                      : {}),
+                  ...(session.extensionAgentMaxTurns !== undefined
+                    ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
                   ...(!session.hooks

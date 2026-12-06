@@ -35,10 +35,20 @@ jobs:
         include:
           - target: 'x64-linux'
             runner: 'ubuntu-24.04'
+            rust_target: ''
+            exec_prefix: ''
           - target: 'arm64-linux'
             runner: 'ubuntu-24.04-arm'
+            rust_target: ''
+            exec_prefix: ''
+          - target: 'riscv64-linux'
+            runner: 'ubuntu-24.04'
+            rust_target: 'riscv64gc-unknown-linux-musl'
+            exec_prefix: 'qemu-riscv64'
           - target: 'arm64-darwin'
             runner: 'macos-15'
+            rust_target: ''
+            exec_prefix: ''
     runs-on: '${{ matrix.runner }}'
     timeout-minutes: 10
     steps:
@@ -50,6 +60,18 @@ jobs:
           package-manager-cache: false
 
       - uses: 'dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4' # stable
+
+      - name: 'Install cross-compilation Rust target'
+        if: "${{ matrix.rust_target != '' }}"
+        env:
+          RUST_TARGET: '${{ matrix.rust_target }}'
+        run: 'rustup target add "${RUST_TARGET}"'
+
+      - name: 'Install QEMU user-mode emulator'
+        if: "${{ matrix.exec_prefix != '' }}"
+        run: |-
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
 
       - name: 'Rebuild helper from committed Rust source'
         env:
@@ -70,6 +92,7 @@ jobs:
       - name: 'Verify committed binary matches source digest and rebuilt behavior'
         env:
           TARGET: '${{ matrix.target }}'
+          EXEC_PREFIX: '${{ matrix.exec_prefix }}'
         run: |-
           committed="packages/core/vendor/session-scan/${TARGET}/qwen-session-scan"
           rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
@@ -84,13 +107,19 @@ jobs:
 
             const committed = process.argv[1];
             const rebuilt = process.argv[2];
+            const execPrefix = process.env.EXEC_PREFIX || "";
+            const helperTimeout = execPrefix ? 30000 : 10000;
+            const runHelper = (bin, args, opts = {}) =>
+              execPrefix
+                ? execFileSync(execPrefix, [bin, ...args], opts)
+                : execFileSync(bin, args, opts);
             const srcPath = "packages/core/vendor/session-scan/src/qwen-session-scan.rs";
             const expectedSha = crypto.createHash("sha256").update(fs.readFileSync(srcPath)).digest("hex");
 
-            const rebuiltSha = execFileSync(rebuilt, ["--source-sha256"], { encoding: "utf8" }).trim();
+            const rebuiltSha = runHelper(rebuilt, ["--source-sha256"], { encoding: "utf8", timeout: helperTimeout }).trim();
             assert.equal(rebuiltSha, expectedSha, "rebuilt binary source sha256 mismatch");
 
-            const committedSha = execFileSync(committed, ["--source-sha256"], { encoding: "utf8" }).trim();
+            const committedSha = runHelper(committed, ["--source-sha256"], { encoding: "utf8", timeout: helperTimeout }).trim();
             assert.equal(
               committedSha,
               expectedSha,
@@ -131,8 +160,8 @@ jobs:
               const id5 = "11111111-1111-4111-8111-111111111105";
               write(id5, JSON.stringify({ type: "user", cwd: tmp, sessionId: id5, timestamp: "2026-12-03T00:00:00.000Z", message: { role: "user", parts: [{ text: "surrogate" }] } }) + "\n" + `{"type":"system","subtype":"custom_title","cwd":${JSON.stringify(tmp)},"sessionId":"${id5}","timestamp":"2026-12-03T00:00:01.000Z","systemPayload":{"customTitle":"bad\\uD800title","titleSource":"manual"}}\n`);
 
-              const outCommitted = execFileSync(committed, ["scan-catalog", chats], { encoding: "utf8", timeout: 10000 });
-              const outRebuilt = execFileSync(rebuilt, ["scan-catalog", chats], { encoding: "utf8", timeout: 10000 });
+              const outCommitted = runHelper(committed, ["scan-catalog", chats], { encoding: "utf8", timeout: helperTimeout });
+              const outRebuilt = runHelper(rebuilt, ["scan-catalog", chats], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(outCommitted, outRebuilt, "committed and rebuilt scan-catalog outputs differ");
 
               const parsed = JSON.parse(outCommitted);
@@ -144,8 +173,8 @@ jobs:
               assert.equal(byName.get(`${id4}.jsonl`)?.titleSidecar, undefined, "FIFO .title.json must not block");
               assert.equal(byName.get(`${id5}.jsonl`)?.status, "fallback", "tail lone surrogate must escalate to fallback");
 
-              const idsCommitted = execFileSync(committed, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
-              const idsRebuilt = execFileSync(rebuilt, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
+              const idsCommitted = runHelper(committed, ["scan-project-ids", chats], { encoding: "utf8", timeout: helperTimeout });
+              const idsRebuilt = runHelper(rebuilt, ["scan-project-ids", chats], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(idsCommitted, idsRebuilt, "committed and rebuilt scan-project-ids outputs differ");
 
               // prune-transcript parity: CRLF/LF framing, provenance, hook_lifecycle, malformed dropped key, slice, line_too_large, symlink refusal
@@ -155,8 +184,8 @@ jobs:
               const l3 = "{\"uuid\":\"u3\",\"toolCallResult\":NaN}";
               fs.writeFileSync(ptFile, l1 + "\r\n" + l2 + "\n" + l3 + "\n");
 
-              const ptCommitted = execFileSync(committed, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
-              const ptRebuilt = execFileSync(rebuilt, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              const ptCommitted = runHelper(committed, ["prune-transcript", ptFile], { encoding: "utf8", timeout: helperTimeout });
+              const ptRebuilt = runHelper(rebuilt, ["prune-transcript", ptFile], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(ptCommitted, ptRebuilt, "committed and rebuilt prune-transcript outputs differ");
 
               const ptLines = ptCommitted.trimEnd().split("\n");
@@ -187,8 +216,8 @@ jobs:
 
               const sliceStart = Buffer.byteLength(l1 + "\r\n");
               const sliceLen = Buffer.byteLength(l2 + "\n");
-              const sliceOut = execFileSync(rebuilt, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
-              const sliceCommitted = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              const sliceOut = runHelper(rebuilt, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: helperTimeout });
+              const sliceCommitted = runHelper(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(sliceOut, sliceCommitted, "rebuilt and committed slice outputs differ");
               const sliceLines = sliceOut.trimEnd().split("\n");
               assert.equal(sliceLines.length, 2);
@@ -204,8 +233,8 @@ jobs:
               const noNlFile = path.join(tmp, "no-nl.jsonl");
               const noNlContent = l1 + "\n" + l2;
               fs.writeFileSync(noNlFile, noNlContent);
-              const noNlRebuilt = execFileSync(rebuilt, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
-              const noNlCommitted = execFileSync(committed, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              const noNlRebuilt = runHelper(rebuilt, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: helperTimeout });
+              const noNlCommitted = runHelper(committed, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(noNlRebuilt, noNlCommitted, "rebuilt and committed no-trailing-newline outputs differ");
               const noNlLines = noNlRebuilt.trimEnd().split("\n");
               assert.equal(noNlLines.length, 3);
@@ -222,16 +251,16 @@ jobs:
               }
               fs.writeFileSync(mtFile, mtLines.join("\n") + "\n");
               assert.ok(fs.statSync(mtFile).size > 1024 * 1024, "multi-threaded fixture must exceed 1 MiB");
-              const mtRebuilt1 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
-              const mtRebuilt4 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
-              const mtCommitted4 = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtRebuilt1 = runHelper(rebuilt, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtRebuilt4 = runHelper(rebuilt, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtCommitted4 = runHelper(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
               assert.equal(mtRebuilt4, mtRebuilt1, "rebuilt multi-threaded output must match --threads 1 byte-for-byte");
               assert.equal(mtRebuilt4, mtCommitted4, "rebuilt and committed multi-threaded outputs differ");
 
               for (const binPath of [rebuilt, committed]) {
                 let overflowCode = 0;
                 try {
-                  execFileSync(binPath, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
+                  runHelper(binPath, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: helperTimeout });
                 } catch (e) {
                   overflowCode = e.status;
                   assert.equal(JSON.parse(String(e.stderr)).code, "line_too_large");
@@ -242,7 +271,7 @@ jobs:
                 if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
                 let symFailed = false;
                 try {
-                  execFileSync(binPath, ["prune-transcript", symPt], { stdio: "pipe", timeout: 10000 });
+                  runHelper(binPath, ["prune-transcript", symPt], { stdio: "pipe", timeout: helperTimeout });
                 } catch {
                   symFailed = true;
                 }
@@ -257,8 +286,8 @@ jobs:
               const id7 = "11111111-1111-4111-8111-111111111107";
               execFileSync("mkfifo", [path.join(chats, `${id7}.jsonl`)]);
 
-              const searchCommitted = execFileSync(committed, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
-              const searchRebuilt = execFileSync(rebuilt, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
+              const searchCommitted = runHelper(committed, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: helperTimeout });
+              const searchRebuilt = runHelper(rebuilt, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: helperTimeout });
               assert.equal(searchCommitted, searchRebuilt, "committed and rebuilt search-sessions outputs differ");
               const searchEvents = searchCommitted.trim().split("\n").map((line) => JSON.parse(line));
               assert.equal(searchEvents[0]?.type, "header");
@@ -275,7 +304,7 @@ jobs:
                 fs.writeFileSync(tp, JSON.stringify({ type: "user", cwd: tmp, sessionId: tid, timestamp: "2026-12-04T00:00:00.000Z", message: { role: "user", parts: [{ text: "tie-token" }] } }) + "\n");
                 fs.utimesSync(tp, tieTime, tieTime);
               }
-              const tieOut = execFileSync(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: 10000 });
+              const tieOut = runHelper(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: helperTimeout });
               const tieMatches = tieOut.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "match").map((e) => e.name);
               assert.deepEqual(tieMatches, ["00000001-1111-4111-8111-111111111111.jsonl"], "search-sessions must break equal-mtime ties by filename asc");
             } finally {
