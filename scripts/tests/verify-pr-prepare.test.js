@@ -6073,10 +6073,51 @@ describe('trust classification and mandatory escalation (§4)', () => {
   describe('--execution bwrap host preflight', () => {
     it('writes a host snapshot for trusted-shared-kernel PRs, prints bwrap launch guidance, and refuses hardware-isolated PRs or approval flags', () => {
       const { dir, base, head } = makeRepo();
-      const fakeGhEnv = installFakeGh({
-        ...snapshotFor({ base, head }),
-        isCrossRepository: false,
-      });
+      const reviewPageWith = (prNum, body) => [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                comments: { totalCount: 0, nodes: [] },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      isResolved: false,
+                      isOutdated: false,
+                      path: 'packages/core/src/a.ts',
+                      line: 1,
+                      originalLine: 1,
+                      comments: {
+                        totalCount: 1,
+                        nodes: [
+                          {
+                            author: { login: 'reviewer' },
+                            authorAssociation: 'MEMBER',
+                            createdAt: '2026-12-06T00:00:00Z',
+                            url: `https://github.com/QwenLM/qwen-code/pull/${prNum}#discussion_r1`,
+                            body,
+                            originalCommit: { oid: head },
+                            pullRequestReview: null,
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      ];
+      const fakeGhEnv = installFakeGh(
+        {
+          ...snapshotFor({ base, head }),
+          isCrossRepository: false,
+        },
+        reviewPageWith(42, 'BLOCKER-PR-42'),
+      );
       const outDir = makeTmpDir();
 
       // Missing --context-out or combining with waiver approval flags is refused.
@@ -6135,21 +6176,85 @@ describe('trust classification and mandatory escalation (§4)', () => {
         headRefOid: head,
       });
       expect(written.executionApproval).toBeUndefined();
-      // Companion review-threads.json is written beside --context-out for bwrap
-      // rounds whenever review state was fetched, matching the in-clone copy.
-      const hostReviewFile = join(outDir, 'review-threads.json');
+      // Companion review-threads snapshot is written to a per-context filename
+      // beside --context-out and digest-bound inside the context JSON so two
+      // PRs prepared into the same directory never cross-contaminate each other.
+      const hostReviewFile = join(outDir, 'trusted-pr42.review-threads.json');
       const cloneReviewFile = join(
         dir,
         'tmp',
         'verify-context',
         'pr42-review-threads.json',
       );
-      expect(existsSync(hostReviewFile)).toBe(existsSync(cloneReviewFile));
-      if (existsSync(cloneReviewFile)) {
-        expect(readFileSync(hostReviewFile, 'utf8')).toBe(
-          readFileSync(cloneReviewFile, 'utf8'),
-        );
-      }
+      expect(existsSync(cloneReviewFile)).toBe(true);
+      expect(existsSync(hostReviewFile)).toBe(true);
+      const expectedReview = readFileSync(cloneReviewFile, 'utf8');
+      expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
+      expect(expectedReview).toContain('BLOCKER-PR-42');
+      expect(written.reviewThreads).toEqual({
+        file: 'trusted-pr42.review-threads.json',
+        sha256: createHash('sha256')
+          .update(expectedReview, 'utf8')
+          .digest('hex'),
+      });
+      // Preparing a second PR into the SAME output directory must write its own
+      // per-context companion file without clobbering PR 42's file, and a third
+      // PR whose review fetch fails must record `reviewThreads: null` without
+      // deleting PR 42 or PR 43's companion files.
+      const secondOut = join(outDir, 'trusted-pr43.json');
+      const secondGhEnv = installFakeGh(
+        {
+          ...snapshotFor({ base, head }),
+          number: 43,
+        },
+        reviewPageWith(43, 'BLOCKER-PR-43'),
+      );
+      const secondRes = runPrepare(
+        dir,
+        [
+          '43',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          secondOut,
+        ],
+        { ...gitEnv, ...secondGhEnv },
+      );
+      expect(secondRes.status, secondRes.stderr).toBe(0);
+      const secondHostReview = join(outDir, 'trusted-pr43.review-threads.json');
+      expect(existsSync(secondHostReview)).toBe(true);
+      expect(readFileSync(secondHostReview, 'utf8')).toContain('BLOCKER-PR-43');
+      expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
+      expect(existsSync(join(outDir, 'review-threads.json'))).toBe(false);
+
+      const thirdOut = join(outDir, 'trusted-pr44.json');
+      const thirdGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        number: 44,
+      });
+      const thirdRes = runPrepare(
+        dir,
+        [
+          '44',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          thirdOut,
+        ],
+        { ...gitEnv, ...thirdGhEnv },
+      );
+      expect(thirdRes.status, thirdRes.stderr).toBe(0);
+      expect(
+        JSON.parse(readFileSync(thirdOut, 'utf8')).reviewThreads,
+      ).toBeNull();
+      expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
+      expect(readFileSync(secondHostReview, 'utf8')).toContain('BLOCKER-PR-43');
 
       // Fork / hardware-isolated PR is refused fail-closed before writing contextOut.
       const forkGhEnv = installFakeGh({

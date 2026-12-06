@@ -2834,7 +2834,103 @@ esac
           prlimitPath: '/usr/bin/prlimit',
           command: ['/usr/bin/true'],
         }),
-      ).toThrow(/review-threads\.json must be a regular non-symlink file/);
+      ).toThrow(/must be a regular file|symlink/);
+
+      // 12. 7451106772 #2: two PRs prepared into the same directory bind their
+      // own per-context `<stem>.review-threads.json` by sha256; PR 42 never
+      // reads PR 43's threads, PR 44 with `reviewThreads: null` mounts none
+      // even when a shared `review-threads.json` sits beside it, and tampering
+      // the bound companion file fails closed.
+      const sharedDir = join(root, 'shared-multi-pr');
+      mkdirSync(sharedDir, { recursive: true });
+      const rt42Text = JSON.stringify({
+        threads: [{ id: 'PRRT_42', body: 'from-pr-42' }],
+      });
+      const rt43Text = JSON.stringify({
+        threads: [{ id: 'PRRT_43', body: 'from-pr-43' }],
+      });
+      writeFileSync(join(sharedDir, 'pr42.review-threads.json'), rt42Text);
+      writeFileSync(join(sharedDir, 'pr43.review-threads.json'), rt43Text);
+      writeFileSync(join(sharedDir, 'review-threads.json'), rt43Text);
+      const sha42 = createHash('sha256').update(rt42Text, 'utf8').digest('hex');
+      const ctx42Path = join(sharedDir, 'pr42.json');
+      writeFileSync(
+        ctx42Path,
+        JSON.stringify({
+          repo: 'QwenLM/qwen-code',
+          pr: 42,
+          baseRefName: 'main',
+          baseRefOid: 'b'.repeat(40),
+          headRefOid: headIdx,
+          trustClassification: {
+            prTrust: 'collaborator',
+            executionClass: 'trusted-shared-kernel',
+            escalationReasons: [],
+          },
+          reviewThreads: { file: 'pr42.review-threads.json', sha256: sha42 },
+        }),
+      );
+      const plan42 = buildBwrapLaunchPlan({
+        runId: 'bw-multi-42',
+        prCloneDir: cloneIdx,
+        artifactDir: artIdx,
+        contextFile: ctx42Path,
+        prlimitPath: '/usr/bin/prlimit',
+        command: ['/usr/bin/true'],
+      });
+      const rt42Desc = plan42.fdDescriptors.find(
+        (d) => d.filename === 'review-threads.json',
+      );
+      expect(rt42Desc?.content.toString('utf8')).toContain('from-pr-42');
+      expect(rt42Desc?.content.toString('utf8')).not.toContain('from-pr-43');
+
+      const ctx44Path = join(sharedDir, 'pr44.json');
+      writeFileSync(
+        ctx44Path,
+        JSON.stringify({
+          repo: 'QwenLM/qwen-code',
+          pr: 44,
+          baseRefName: 'main',
+          baseRefOid: 'b'.repeat(40),
+          headRefOid: headIdx,
+          trustClassification: {
+            prTrust: 'collaborator',
+            executionClass: 'trusted-shared-kernel',
+            escalationReasons: [],
+          },
+          reviewThreads: null,
+        }),
+      );
+      const plan44 = buildBwrapLaunchPlan({
+        runId: 'bw-multi-44',
+        prCloneDir: cloneIdx,
+        artifactDir: artIdx,
+        contextFile: ctx44Path,
+        prlimitPath: '/usr/bin/prlimit',
+        command: ['/usr/bin/true'],
+      });
+      expect(plan44.reviewThreadsMounted).toBe(false);
+
+      // Tampering PR 42's bound companion file with PR 43's bytes fails closed.
+      writeFileSync(join(sharedDir, 'pr42.review-threads.json'), rt43Text);
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-multi-42-tamper',
+          prCloneDir: cloneIdx,
+          artifactDir: artIdx,
+          contextFile: ctx42Path,
+          prlimitPath: '/usr/bin/prlimit',
+          command: ['/usr/bin/true'],
+        }),
+      ).toThrow(/review-threads\.json sha256 mismatch/);
+
+      // 13. 7451106772 #5: preflight fails closed when required /usr/bin/python3
+      // is reported missing inside the minimal root.
+      const parsedMissingPy = parseBwrapProbeOutput(
+        'NS:user=user:[1]\n---MOUNTINFO---\n1 0 0:1 / / rw - tmpfs tmpfs rw\n---STATUS---\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\n---NESTED---\nRC=1\nOperation not permitted\n---PYTHON3---\nPY3:missing\n',
+        { user: 'user:[2]' },
+      );
+      expect(parsedMissingPy.python3Available).toBe(false);
     },
   );
 
@@ -2983,6 +3079,19 @@ esac
       expect(icaseOut.errors.join('\n')).toMatch(
         /uncommitted changes at launch/,
       );
+
+      // 7451106772 #5: probeBwrapCapabilities refuses hosts where required
+      // python3 is absent, naming exec-helper-python3-missing.
+      const noPyProbe = probeBwrapCapabilities({
+        bwrapBin: stubBwrap,
+        prlimitBin: stubPrlimit,
+        python3Bin: join(root, 'missing-python3'),
+      });
+      expect(noPyProbe.ok).toBe(false);
+      expect(noPyProbe.python3Available).toBe(false);
+      expect(noPyProbe.reasons).toContain(
+        `exec-helper-python3-missing:${join(root, 'missing-python3')}`,
+      );
     },
   );
 
@@ -3114,6 +3223,73 @@ esac
             `#!/usr/bin/env ${brokenElf}\n`,
           );
         }
+      }
+
+      // 7451106772 #1 (Ubuntu 25.10+ / uutils / BusyBox symlinked env):
+      // symlinked alias `env` pointing to OS `/usr/bin/env` must be unwrapped,
+      // and `is_os_env` must recognize OS env even when its realpath points to
+      // an alias multicall binary (without matching sibling `true`).
+      const osEnvPath = existsSync('/usr/bin/env')
+        ? '/usr/bin/env'
+        : '/bin/env';
+      const aliasEnvDir = join(fx, 'alias-env-dir');
+      mkdirSync(aliasEnvDir, { recursive: true });
+      const aliasEnvLink = join(aliasEnvDir, 'env');
+      symlinkSync(osEnvPath, aliasEnvLink);
+      const aliasEnvMissing = script(
+        'alias-env-missing',
+        `#!${aliasEnvLink} no-such-tool-xyz\nexit 0\n`,
+      );
+      const hostPythonPre = [
+        '/usr/bin/python3',
+        '/usr/local/bin/python3',
+        '/opt/homebrew/bin/python3',
+      ].find((p) => existsSync(p));
+      if (hostPythonPre) {
+        const mcDir = join(fx, 'multicall');
+        mkdirSync(mcDir, { recursive: true });
+        const mcBin = join(mcDir, 'coreutils');
+        writeFileSync(mcBin, '#!/bin/sh\nexit 0\n');
+        chmodSync(mcBin, 0o755);
+        const mcEnv = join(mcDir, 'env');
+        const mcTrue = join(mcDir, 'true');
+        symlinkSync(mcBin, mcEnv);
+        symlinkSync(mcBin, mcTrue);
+        const pyCheck = spawnSync(
+          hostPythonPre,
+          [
+            '-I',
+            '-c',
+            `import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bwe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.OS_ENV_PATHS = (sys.argv[2],)
+assert mod.is_os_env(sys.argv[2]) is True, "multicall OS env must match"
+assert mod.is_os_env(sys.argv[3]) is False, "multicall sibling true must NOT match"
+`,
+            EXEC_HELPER_SCRIPT,
+            mcEnv,
+            mcTrue,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(pyCheck.status, pyCheck.stderr).toBe(0);
+
+        // 7451106772 #4: SIGPIPE must be restored to SIG_DFL before os.execve
+        // so pipe producers terminate with signal 13 (exit 141), matching direct
+        // execution rather than exiting 1 with Broken pipe.
+        const sigpipeMarker = join(artifact, '.marker-sigpipe');
+        const sigpipeRun = spawnSync(
+          hostSh,
+          [
+            '-c',
+            `("${hostPythonPre}" -I "${EXEC_HELPER_SCRIPT}" "${sigpipeMarker}" "${hostSh}" -c 'while printf "y\\n"; do :; done' 2>/dev/null; echo "RC=$?" >&2) | head -n 1 >/dev/null`,
+          ],
+          { encoding: 'utf8', timeout: 10000 },
+        );
+        expect(existsSync(sigpipeMarker)).toBe(true);
+        expect(sigpipeRun.stderr.trim()).toBe('RC=141');
       }
 
       // wantMarker is the security property; a refusal's exact 126/127 split
@@ -3491,6 +3667,7 @@ esac
         // R11-1: UTF-8 BOM before `#!` fails raw kernel execve with ENOEXEC
         // (no `/bin/sh` ENOEXEC fallback), so no marker is written.
         ['utf8-bom-shebang', [bomScript], false, null],
+        ['alias-env-missing-target', [aliasEnvMissing], false, null],
         // Empty `#!` also fails raw kernel execve with ENOEXEC (no shell
         // ENOEXEC fallback), so it is consistently refused.
         ['empty-shebang-body', [script('esb', '#!\nexit 0\n')], false, null],
@@ -4854,7 +5031,7 @@ describe.skipIf(!liveProbe.ok)(
       }
     });
 
-    it('runs end-to-end through the real CLI `run --run-checker` entry point', () => {
+    it('runs end-to-end through the real CLI `run --run-checker` entry point', async () => {
       const root = makeTempDir('vbw-cli-');
       const ctxDir = join(root, 'ctx');
       const launcherDir = join(root, 'launcher');
@@ -4932,6 +5109,41 @@ describe.skipIf(!liveProbe.ok)(
       const helpParsed = JSON.parse(helpRes.stdout);
       expect(helpParsed.ok).toBe(true);
       expect(helpParsed.stdout.trim()).toBe('arg=--help');
+
+      // 7451106772 #3: overwriting the shared host contextPath mid-round must
+      // not cause `--run-checker` to fail with a sha256 mismatch, because
+      // runBwrapRound freezes the verified bytes into launcherDir/context.json.
+      const freezeLauncher = join(root, 'launcher-frozen-ctx');
+      const originalCtxBytes = readFileSync(ctx.path, 'utf8');
+      const refreshedCtxBytes = JSON.stringify({
+        ...JSON.parse(originalCtxBytes),
+        title: 'REFRESHED-MID-ROUND',
+      });
+      expect(refreshedCtxBytes).not.toBe(originalCtxBytes);
+      const freezePromise = runBwrapRound({
+        contextPath: ctx.path,
+        contextSha256: ctx.sha256,
+        artifactDir,
+        prCloneDir: prClone,
+        launcherDir: freezeLauncher,
+        runChecker: true,
+        command: [
+          '/usr/bin/sh',
+          '-c',
+          'sleep 0.25 && cat "$QWEN_VERIFY_CONTEXT"',
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      writeFileSync(ctx.path, refreshedCtxBytes);
+      const freezeOut = await freezePromise;
+      writeFileSync(ctx.path, originalCtxBytes);
+      expect(freezeOut.errors).toEqual([]);
+      expect(freezeOut.ok).toBe(true);
+      expect(freezeOut.checkerExitCode).toBe(0);
+      expect(freezeOut.stdout).not.toContain('REFRESHED-MID-ROUND');
+      expect(readFileSync(join(freezeLauncher, 'context.json'), 'utf8')).toBe(
+        originalCtxBytes,
+      );
     });
 
     it('fails closed on hardware-isolated/external PRs, tampered context digest, timeouts, and forged mode:bwrap without host execution-record', async () => {

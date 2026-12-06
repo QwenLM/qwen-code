@@ -71,14 +71,25 @@ def read_shebang(path):
 
 
 def is_os_env(interp):
-    if not interp.startswith("/"):
+    if not interp.startswith("/") or os.path.basename(interp) != "env":
         return False
     try:
-        real = os.path.realpath(interp)
-        if real not in OS_ENV_PATHS:
-            return False
         st = os.stat(interp)
-        return stat.S_ISREG(st.st_mode) and os.access(interp, os.X_OK)
+        if not (stat.S_ISREG(st.st_mode) and os.access(interp, os.X_OK)):
+            return False
+        # Distros such as Ubuntu 25.10+ (uutils/rust-coreutils) or BusyBox link
+        # `/usr/bin/env` to a multicall binary outside `OS_ENV_PATHS`, so
+        # requiring `realpath(interp) in OS_ENV_PATHS` breaks standard env
+        # scripts. Require basename == "env" plus the same inode as one of the
+        # OS env entries (so multicall siblings like `/usr/bin/true` never
+        # match, while both canonical OS paths and symlinks to OS env do).
+        for os_env in OS_ENV_PATHS:
+            try:
+                if os.path.samefile(interp, os_env):
+                    return True
+            except OSError:
+                pass
+        return False
     except OSError:
         return False
 
@@ -195,6 +206,17 @@ def main():
     pid = os.fork()
     if pid == 0:
         os.close(r_fd)
+        # Python sets SIGPIPE and SIGXFSZ to SIG_IGN at startup, and execve(2)
+        # preserves SIG_IGN across exec, which alters pipe producer exit codes
+        # (e.g. `yes | head -n 1` exits 1 instead of signal 13) and prlimit
+        # file-size signals. Restore default dispositions before execve.
+        for sig_name in ("SIGPIPE", "SIGXFSZ", "SIGXFZ"):
+            sig_val = getattr(signal, sig_name, None)
+            if sig_val is not None:
+                try:
+                    signal.signal(sig_val, signal.SIG_DFL)
+                except (OSError, ValueError):
+                    pass
         try:
             os.execve(prog, final_argv, final_env)
         except OSError as exc:

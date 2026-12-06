@@ -57,6 +57,7 @@ import {
   realpathSync,
   rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -114,6 +115,7 @@ const CHECK_SCRIPT = fileURLToPath(
 
 const DEFAULT_BWRAP_BIN = '/usr/bin/bwrap';
 const DEFAULT_PRLIMIT_BIN = '/usr/bin/prlimit';
+export const DEFAULT_PYTHON3_BIN = '/usr/bin/python3';
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,31}$/;
 const TOOLCHAIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -376,7 +378,10 @@ export function parseBwrapProbeOutput(stdout, hostNamespaces) {
   const [nsAndMount = '', rest = ''] = stdout.split('---STATUS---');
   const [nsSection = '', mountSection = ''] =
     nsAndMount.split('---MOUNTINFO---');
-  const [statusSection = '', nestedSection = ''] = rest.split('---NESTED---');
+  const [statusSection = '', nestedAndPy = ''] = rest.split('---NESTED---');
+  const hasPySection = nestedAndPy.includes('---PYTHON3---');
+  const [nestedSection = '', pySection = ''] =
+    nestedAndPy.split('---PYTHON3---');
 
   const insideNs = {};
   for (const line of nsSection.split('\n')) {
@@ -426,6 +431,9 @@ export function parseBwrapProbeOutput(stdout, hostNamespaces) {
     noNewPrivs: statusMap.NoNewPrivs === '1',
     seccompMode: statusMap.Seccomp ?? null,
     nestedUsernsBlocked,
+    python3Available: hasPySection
+      ? pySection.split('\n').some((line) => line.trim() === 'PY3:ok')
+      : true,
   };
 }
 
@@ -436,6 +444,7 @@ export function parseBwrapProbeOutput(stdout, hostNamespaces) {
 export function probeBwrapCapabilities({
   bwrapBin = DEFAULT_BWRAP_BIN,
   prlimitBin = DEFAULT_PRLIMIT_BIN,
+  python3Bin = DEFAULT_PYTHON3_BIN,
   platform = process.platform,
   arch = process.arch,
   seccomp = true,
@@ -453,6 +462,7 @@ export function probeBwrapCapabilities({
     seccompRequested: Boolean(seccomp),
     seccompSupported: false,
     seccompNestedUsernsBlocked: false,
+    python3Available: false,
     // Launcher enforces per-process prlimit caps only (no cgroup scope is
     // created), so never claim cgroup-v2 enforcement in execution records.
     resourceBudgetMode: 'prlimit-only',
@@ -490,6 +500,24 @@ export function probeBwrapCapabilities({
   } else {
     reasons.push(prlimitCheck.reason);
   }
+  // Every bwrap launch runs `/usr/bin/python3 -I /bwrap-exec.py` inside the
+  // minimal root (`/usr` bind). Check host presence here (allowing symlinks
+  // such as `/usr/bin/python3 -> python3.11`) AND inside the minimal root below.
+  let hostPython3Ok = false;
+  try {
+    if (typeof python3Bin === 'string' && isAbsolute(python3Bin)) {
+      const pyStat = statSync(python3Bin);
+      if (pyStat.isFile()) {
+        accessSync(python3Bin, fsConstants.X_OK);
+        hostPython3Ok = true;
+      }
+    }
+  } catch {
+    hostPython3Ok = false;
+  }
+  if (!hostPython3Ok) {
+    reasons.push(`exec-helper-python3-missing:${python3Bin}`);
+  }
   baseResult.hostCgroupV2Delegated = detectHostCgroupV2Delegation();
 
   const hostNamespaces = {};
@@ -525,6 +553,9 @@ export function probeBwrapCapabilities({
       '--ro-bind-try',
       '/etc/ld.so.cache',
       '/etc/ld.so.cache',
+      '--ro-bind-try',
+      '/etc/alternatives',
+      '/etc/alternatives',
       '--dir',
       '/opt',
       '--ro-bind',
@@ -559,6 +590,8 @@ export function probeBwrapCapabilities({
       'nested_err=$(/opt/probe-bwrap --unshare-user --ro-bind / / -- /usr/bin/true 2>&1)',
       'nested_rc=$?',
       'printf "RC=%s\\n%s\\n" "$nested_rc" "$nested_err"',
+      'echo "---PYTHON3---"',
+      'if [ -x /usr/bin/python3 ] && /usr/bin/python3 -I -c "import errno,os,signal,stat,sys; print(\'PY3:ok\')" 2>/dev/null; then :; else echo "PY3:missing"; fi',
     ].join('\n');
 
     bwrapArgs.push('--', '/usr/bin/sh', '-c', probeScript);
@@ -581,6 +614,7 @@ export function probeBwrapCapabilities({
     baseResult.seccompSupported = parsed.seccompMode === '2';
     baseResult.seccompNestedUsernsBlocked =
       parsed.seccompMode === '2' && parsed.nestedUsernsBlocked;
+    baseResult.python3Available = hostPython3Ok && parsed.python3Available;
 
     const missingNs = BWRAP_REQUIRED_NAMESPACES.filter(
       (n) => !parsed.namespacesUnshared.includes(n),
@@ -599,6 +633,9 @@ export function probeBwrapCapabilities({
     }
     if (seccomp && !baseResult.seccompNestedUsernsBlocked) {
       reasons.push('seccomp-nested-userns-not-blocked');
+    }
+    if (hostPython3Ok && !parsed.python3Available) {
+      reasons.push(`exec-helper-python3-missing:${DEFAULT_PYTHON3_BIN}`);
     }
   } catch (error) {
     reasons.push(`bwrap-probe-setup-failed:${error.code ?? error.message}`);
@@ -849,6 +886,89 @@ function isSensitiveHostPath(realTarget, protectedHomes, rawTarget = null) {
   return null;
 }
 
+function resolveCompanionReviewThreads(realContext, contextSnapshot) {
+  const meta = contextSnapshot?.reviewThreads;
+  // When `prepare --execution bwrap --context-out` recorded `reviewThreads: null`
+  // (e.g. review fetch failed), explicitly deliver no review-threads file and
+  // never fall back to a shared `review-threads.json` from another PR.
+  if (meta === null) {
+    return { text: null, error: null };
+  }
+  if (meta !== undefined) {
+    if (
+      typeof meta !== 'object' ||
+      Array.isArray(meta) ||
+      typeof meta.file !== 'string' ||
+      meta.file.length === 0 ||
+      meta.file !== basename(meta.file) ||
+      meta.file === '.' ||
+      meta.file === '..' ||
+      meta.file.includes('/') ||
+      meta.file.includes('\\') ||
+      typeof meta.sha256 !== 'string' ||
+      !SHA256_RE.test(meta.sha256)
+    ) {
+      return {
+        text: null,
+        error: 'host context reviewThreads metadata is malformed',
+      };
+    }
+    const boundPath = join(dirname(realContext), meta.file);
+    const rtRead = readSingleLinkJsonFile(boundPath, 'review threads snapshot');
+    if (rtRead.error) {
+      return { text: null, error: rtRead.error };
+    }
+    const actualSha = createHash('sha256')
+      .update(rtRead.text, 'utf8')
+      .digest('hex');
+    if (actualSha !== meta.sha256) {
+      return {
+        text: null,
+        error: `review-threads.json sha256 mismatch for ${meta.file}: expected ${meta.sha256}, got ${actualSha}`,
+      };
+    }
+    return { text: rtRead.text, error: null };
+  }
+  // Backwards-compatible fallback for hand-crafted context JSON without a
+  // `reviewThreads` binding: prefer per-context / per-PR names before a bare
+  // `review-threads.json`.
+  const ctxBase = basename(realContext);
+  const ctxStem = ctxBase.endsWith('.json') ? ctxBase.slice(0, -5) : ctxBase;
+  const candidates = [
+    join(dirname(realContext), `${ctxStem}.review-threads.json`),
+  ];
+  if (Number.isInteger(contextSnapshot?.pr) && contextSnapshot.pr > 0) {
+    candidates.push(
+      join(dirname(realContext), `pr${contextSnapshot.pr}-review-threads.json`),
+    );
+  }
+  candidates.push(join(dirname(realContext), 'review-threads.json'));
+  for (const candidate of candidates) {
+    let st = null;
+    try {
+      st = lstatSync(candidate);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        return {
+          text: null,
+          error: `review-threads.json unreadable (${error.code ?? 'ERR'}): ${candidate}`,
+        };
+      }
+    }
+    if (st !== null) {
+      const rtRead = readSingleLinkJsonFile(
+        candidate,
+        'review threads snapshot',
+      );
+      if (rtRead.error) {
+        return { text: null, error: rtRead.error };
+      }
+      return { text: rtRead.text, error: null };
+    }
+  }
+  return { text: null, error: null };
+}
+
 function readSingleLinkJsonFile(filePath, label) {
   let st;
   try {
@@ -985,7 +1105,7 @@ export function buildBwrapLaunchPlan({
   hostHome = null,
   contextFile = null,
   contextContent = null,
-  reviewThreadsContent = null,
+  reviewThreadsContent = undefined,
   proxyBridgePort = null,
   guestNodePath = 'node',
   guestApiKey = null,
@@ -1383,7 +1503,7 @@ export function buildBwrapLaunchPlan({
       contextBytes = readFileSync(realContextFile);
     }
   }
-  if (reviewThreadsContent !== null) {
+  if (reviewThreadsContent !== undefined && reviewThreadsContent !== null) {
     if (
       typeof reviewThreadsContent !== 'string' &&
       !Buffer.isBuffer(reviewThreadsContent)
@@ -1393,25 +1513,24 @@ export function buildBwrapLaunchPlan({
     reviewThreadsBytes = Buffer.isBuffer(reviewThreadsContent)
       ? reviewThreadsContent
       : Buffer.from(reviewThreadsContent, 'utf8');
-  } else if (realContextFile !== null) {
-    const companionPath = join(dirname(realContextFile), 'review-threads.json');
-    let companionSt = null;
-    try {
-      companionSt = lstatSync(companionPath);
-    } catch (error) {
-      if (error.code !== 'ENOENT') {
-        throw new Error(
-          `review-threads.json unreadable (${error.code ?? 'ERR'}): ${companionPath}`,
-        );
+  } else if (reviewThreadsContent === undefined && realContextFile !== null) {
+    let parsedCtx = null;
+    if (contextBytes !== null) {
+      try {
+        parsedCtx = JSON.parse(contextBytes.toString('utf8'));
+      } catch {
+        parsedCtx = null;
       }
     }
-    if (companionSt !== null) {
-      if (companionSt.isSymbolicLink() || !companionSt.isFile()) {
-        throw new Error(
-          `review-threads.json must be a regular non-symlink file: ${companionPath}`,
-        );
-      }
-      reviewThreadsBytes = readFileSync(companionPath);
+    const resolvedRt = resolveCompanionReviewThreads(
+      realContextFile,
+      parsedCtx,
+    );
+    if (resolvedRt.error) {
+      throw new Error(resolvedRt.error);
+    }
+    if (resolvedRt.text !== null) {
+      reviewThreadsBytes = Buffer.from(resolvedRt.text, 'utf8');
     }
   }
   if (contextBytes !== null) {
@@ -2369,42 +2488,18 @@ export async function runBwrapRound({
     }
   }
 
-  // Companion review-threads snapshot beside the host context snapshot
-  // (`review-threads.json` or `pr<N>-review-threads.json`, best-effort when
-  // absent; fail-closed if present as a symlink, non-regular file, or invalid
-  // JSON) is captured once and delivered read-only via --ro-bind-data.
-  let reviewThreadsText = null;
-  const rtCandidates = [join(dirname(realContext), 'review-threads.json')];
-  if (Number.isInteger(contextSnapshot.pr) && contextSnapshot.pr > 0) {
-    rtCandidates.push(
-      join(dirname(realContext), `pr${contextSnapshot.pr}-review-threads.json`),
-    );
+  // Companion review-threads snapshot bound by the host context (or per-context
+  // / manual fallback when `reviewThreads` is absent). Captured once and
+  // delivered read-only at `/review-threads.json` via --ro-bind-data.
+  const rtResolved = resolveCompanionReviewThreads(
+    realContext,
+    contextSnapshot,
+  );
+  if (rtResolved.error) {
+    errors.push(rtResolved.error);
+    return result;
   }
-  for (const reviewThreadsPath of rtCandidates) {
-    let rtSt = null;
-    try {
-      rtSt = lstatSync(reviewThreadsPath);
-    } catch (error) {
-      if (error.code !== 'ENOENT') {
-        errors.push(
-          `review-threads.json unreadable (${error.code ?? 'ERR'}): ${reviewThreadsPath}`,
-        );
-        return result;
-      }
-    }
-    if (rtSt !== null) {
-      const rtRead = readSingleLinkJsonFile(
-        reviewThreadsPath,
-        'review threads snapshot',
-      );
-      if (rtRead.error) {
-        errors.push(rtRead.error);
-        return result;
-      }
-      reviewThreadsText = rtRead.text;
-      break;
-    }
-  }
+  const reviewThreadsText = rtResolved.text;
 
   const probe = probeBwrapCapabilities({
     bwrapBin,
@@ -2446,6 +2541,17 @@ export async function runBwrapRound({
     errors.push(
       'launcherDir must not overlap or nest inside artifactDir or prCloneDir',
     );
+    return result;
+  }
+
+  // Persist the digest-verified context bytes into this round's private
+  // launcherDir so `--run-checker` validates against the exact snapshot the
+  // sandbox ran with even if another round refreshes `--context-out` mid-run.
+  const frozenContextPath = join(realLauncher, 'context.json');
+  try {
+    writeAtomicPrivate(frozenContextPath, ctxRead.text);
+  } catch (error) {
+    errors.push(`frozen-context-write-failed:${error.code ?? error.message}`);
     return result;
   }
   if (realArtifact === realPrClone || withinPrefix(realArtifact, realPrClone)) {
@@ -3017,7 +3123,7 @@ export async function runBwrapRound({
     const checkerArgs = [
       CHECK_SCRIPT,
       '--context',
-      realContext,
+      frozenContextPath,
       '--context-sha256',
       contextSha256,
       ...(withinPrefix(realPrClone, realArtifact)

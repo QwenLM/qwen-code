@@ -2448,25 +2448,52 @@ function main(argv) {
     );
   }
 
+  // Network access never happens under the registration lock. The write
+  // stage below rechecks the registration after these calls complete.
+  const reviewPath = join(contextDir, `pr${context.pr}-review-threads.json`);
+  const review = fetchReviewState(owner, name, context.pr);
+  const reviewBytes = review.state
+    ? `${JSON.stringify(review.state, null, 2)}\n`
+    : null;
+  let bwrapHostReviewPath = null;
+  let bwrapReviewMeta;
+  if (options.execution === 'bwrap' && options.contextOut) {
+    const resolvedOut = resolve(options.contextOut);
+    const outBase = basename(resolvedOut);
+    const outStem = outBase.endsWith('.json') ? outBase.slice(0, -5) : outBase;
+    bwrapHostReviewPath = join(
+      dirname(resolvedOut),
+      `${outStem}.review-threads.json`,
+    );
+    bwrapReviewMeta = reviewBytes
+      ? {
+          file: basename(bwrapHostReviewPath),
+          sha256: createHash('sha256')
+            .update(reviewBytes, 'utf8')
+            .digest('hex'),
+        }
+      : null;
+  }
+
   // The host-held snapshot carries the slug too: the checker compares a
   // waiver's approval permalink against these coordinates, and gh's field
   // selector has no repo member, so it is added where the snapshot is
-  // written, not to FIELDS.
+  // written, not to FIELDS. For `--execution bwrap --context-out`, also bind
+  // this round's per-context companion review-threads file and digest so two
+  // PRs prepared into the same directory never cross-contaminate each other.
   const contextBytes = `${JSON.stringify(
     {
       ...snapshot,
       repo: slug,
       trustClassification,
       ...(executionApproval ? { executionApproval } : {}),
+      ...(bwrapReviewMeta !== undefined
+        ? { reviewThreads: bwrapReviewMeta }
+        : {}),
     },
     null,
     2,
   )}\n`;
-
-  // Network access never happens under the registration lock. The write
-  // stage below rechecks the registration after these calls complete.
-  const reviewPath = join(contextDir, `pr${context.pr}-review-threads.json`);
-  const review = fetchReviewState(owner, name, context.pr);
 
   const writeRound = () => {
     if (executionApproval?.source === 'comment') {
@@ -2678,9 +2705,7 @@ function main(argv) {
         path: reviewPath,
         label: 'review snapshot',
         expectedParent: contextDirCanonical,
-        next: review.state
-          ? `${JSON.stringify(review.state, null, 2)}\n`
-          : null,
+        next: reviewBytes,
       },
     ];
     if (outPath) {
@@ -2690,18 +2715,16 @@ function main(argv) {
         expectedParent: outParentCanonical,
         next: contextBytes,
       });
-      if (options.execution === 'bwrap') {
-        const hostReviewPath = join(dirname(outPath), 'review-threads.json');
-        if (normalizeFsPath(hostReviewPath) !== normalizeFsPath(outPath)) {
-          planned.push({
-            path: hostReviewPath,
-            label: 'host review snapshot',
-            expectedParent: outParentCanonical,
-            next: review.state
-              ? `${JSON.stringify(review.state, null, 2)}\n`
-              : null,
-          });
-        }
+      if (
+        bwrapHostReviewPath &&
+        normalizeFsPath(bwrapHostReviewPath) !== normalizeFsPath(outPath)
+      ) {
+        planned.push({
+          path: bwrapHostReviewPath,
+          label: 'host review snapshot',
+          expectedParent: outParentCanonical,
+          next: reviewBytes,
+        });
       }
     }
     const records = [];
