@@ -116,12 +116,15 @@ The meta-test that previously pinned producer/consumer `runs-on` equality now pi
 
 ### Cross-workflow surfaces checked
 
-A `Qwen Triage` run on every push touches four consumers of this workflow's runs and comments. All four were read; none is affected:
+A `Qwen Triage` run on every push touches five consumers of this workflow's runs and comments. All five were read; the first four are unaffected, the fifth is the close-time cancel workflow added alongside this lane:
 
 - `qwen-autofix.yml`'s `LOOP_OWNED_LANES` lists `Qwen Triage` and is used as an **exclusion** (`IN($looplanes[]) | not`), so the new runs are ignored by the loop's red/green accounting — they cannot hold it pending or wake it.
 - The loop's trusted-feedback scan excludes comments by bot login. Verify reports are posted by `qwen-code-review-bot` (measured on that account's report comments on PR #18614), which is the `REVIEW_BOT` it filters on. Note the `<!-- qwen-triage:verify -->` marker does **not** match its `qwen-triage ` (space-terminated) pattern — the login filter is what does the work, so a change of publishing identity would turn every report into "trusted human feedback".
 - `ci-flaky-rerun.mjs` targets `Qwen Code CI` only.
 - `qwen-triage-finalize.yml` fires on a `workflow_run` list that does not include `Qwen Triage`.
+- **`qwen-verify-cancel-on-close.yml`** (`pull_request_target: closed`, `actions: write`) reads two things this workflow produces. Source 1 matches the run's `display_title` against the whole `run-name` shape `Qwen Triage — PR/Issue #N`, so changing that template — including inserting a space after `#` — makes queued rounds invisible to the sweep. Source 2 reads the `verify-state=running` / `verify-run=` header lines of bot-owned comments, using the same "markers only before the first blank line" grammar as the publisher, so reordering that header disables comment-run cancellation. Its test feeds the body `Resolve PR` actually emits through the consumer's own filter, and pins the `run-name` composition, so both bindings fail loudly rather than silently.
+
+Registration of that status comment is therefore **mandatory**, not best-effort: `Resolve PR` retries the POST/PATCH three times, requires it to succeed, and then requires a confirmed `OPEN` from a post-registration state re-read (the Dekker interlock with the sweep). A committed-but-failed POST is adopted rather than re-posted, because the publisher finalizes only the newest `running` comment for a run id. Three failed API calls, or an unreadable state, write **no verdict** and exit non-zero so `publish-verify` posts its infrastructure notice; only a _confirmed_ non-`OPEN` answer is a `verdict=skipped` decision. With no resolvable bot login there is nothing to adopt by, so the POST is not retried at all.
 
 ### Known limits
 

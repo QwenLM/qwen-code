@@ -496,7 +496,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
 
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
@@ -1553,6 +1553,101 @@ test('mobile editing preserves draft, selection and keyboard dismissal @smoke', 
   await expect(textarea).not.toBeFocused();
   await expect(textarea).toHaveValue('edited 😀\nsecond line');
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('expanded editor dialog stays above the software keyboard @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await installTestSoftwareKeyboard(page);
+  await gotoSession(page, scenario, daemon);
+  await page.locator(COMPOSER_TEXTAREA).fill('keyboard clearance draft');
+  await page.getByRole('button', { name: 'Expand editor' }).tap();
+  const dialog = page.locator('[data-web-shell-expanded-editor]');
+  await expect(dialog).toBeVisible();
+  // Opening the dialog blurs the composer textarea, which the harness treats
+  // as keyboard dismissal; raise the keyboard only once the dialog is up.
+  await setTestSoftwareKeyboard(page, true);
+  // The portal variable sync is rAF-debounced and the dialog animates open,
+  // so poll the geometry rather than sampling once.
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(TEST_KEYBOARD_TOP);
+  const box = (await dialog.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  const expanded = dialog.getByRole('textbox');
+  const textBox = (await expanded.boundingBox())!;
+  const center = {
+    x: textBox.x + textBox.width / 2,
+    y: textBox.y + textBox.height / 2,
+  };
+  expect(
+    await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      const target = document.querySelector(
+        '[data-web-shell-expanded-editor] textarea',
+      );
+      return hit instanceof Node && target?.contains(hit);
+    }, center),
+  ).toBe(true);
+  await page.touchscreen.tap(center.x, center.y);
+  await expect(expanded).toBeFocused();
+  // The state the fix exists for: the expanded textarea itself holds focus
+  // while the keyboard is up. Measure both boxes, not just the container.
+  const focusedDialogBox = (await dialog.boundingBox())!;
+  const focusedTextBox = (await expanded.boundingBox())!;
+  console.log(
+    `[focused-keyboard-geometry] ${JSON.stringify({
+      viewport: await page.evaluate(() => window.innerHeight),
+      keyboardTop: TEST_KEYBOARD_TOP,
+      dialog: focusedDialogBox,
+      textarea: focusedTextBox,
+    })}`,
+  );
+  expect(focusedDialogBox.y).toBeGreaterThanOrEqual(0);
+  expect(focusedDialogBox.y + focusedDialogBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
+  expect(focusedTextBox.y).toBeGreaterThanOrEqual(focusedDialogBox.y);
+  expect(focusedTextBox.y + focusedTextBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
+});
+
+test('expanded editor dialog re-centers when the keyboard closes @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await installTestSoftwareKeyboard(page);
+  await gotoSession(page, scenario, daemon);
+  await page.getByRole('button', { name: 'Expand editor' }).tap();
+  const dialog = page.locator('[data-web-shell-expanded-editor]');
+  await expect(dialog).toBeVisible();
+  await setTestSoftwareKeyboard(page, true);
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(TEST_KEYBOARD_TOP);
+  const occludedBox = (await dialog.boundingBox())!;
+  await setTestSoftwareKeyboard(page, false);
+  const viewportHeight = await page.evaluate(() => window.innerHeight);
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box
+        ? Math.abs(box.y + box.height / 2 - viewportHeight / 2)
+        : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(2);
+  const box = (await dialog.boundingBox())!;
+  expect(box.height).toBeGreaterThan(occludedBox.height);
 });
 
 test('expanded mobile editing retains attachment paste and selection exemptions @smoke', async ({

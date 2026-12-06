@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
@@ -55,6 +56,46 @@ final class RuntimeProvisionLostRecovery {
     // a larger generation answers runtime_broker_runtime_lost and the next
     // reclaim resumes where this one stopped.
     private static final int MAX_RECOVERY_PASSES = 16;
+
+    void requireRecoveryAdmission(RuntimeBindingRecord claimed) {
+        // Tool admission and recovery share the binding CAS. Fence new Tools,
+        // then check for an execution admitted before the fence took effect.
+        RuntimeBindingRecord fenced = bindingRepository.compareAndSet(claimed,
+                claimed.withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                        claimed.getLease(), clock.instant()));
+        if (fenced != null) {
+            if (!executionRepository.hasActiveByBinding(fenced.getBindingId(), fenced.getGeneration())) {
+                return;
+            }
+            restoreFence(claimed);
+        }
+        throw conflict("runtime_broker_recovery_blocked", "Recovery admission is unsettled");
+    }
+
+    /**
+     * Undo the fence this recovery attempt itself wrote, when the observation
+     * produced no verdict. Only a claim that was READY before the fence is
+     * restored: a RECOVERY_BLOCKED claim was already blocked by another actor
+     * or verdict, so its fence stays. Claim renewals between steps rewrite the
+     * row version, so the latest row is always re-read before the CAS; a lost
+     * CAS means another writer took the row over and the caller answers from
+     * that state.
+     */
+    RuntimeBindingRecord restoreFence(RuntimeBindingRecord claimed) {
+        String bindingId = claimed.getBindingId();
+        RuntimeBindingRecord latest = bindingRepository.findById(bindingId);
+        if (claimed.getState() != RuntimeBindingRecord.State.READY
+                || latest == null
+                || latest.getState() != RuntimeBindingRecord.State.RECOVERY_BLOCKED
+                || !brokerOwnerId.equals(latest.getOperationOwner())
+                || latest.getOperationGeneration() != claimed.getOperationGeneration()) {
+            return latest;
+        }
+        RuntimeBindingRecord restored = bindingRepository.compareAndSet(latest,
+                latest.withState(RuntimeBindingRecord.State.READY,
+                        latest.getLease(), clock.instant()));
+        return restored != null ? restored : bindingRepository.findById(bindingId);
+    }
 
     /**
      * Lost executions can be terminated by journal-loss evidence; releasing

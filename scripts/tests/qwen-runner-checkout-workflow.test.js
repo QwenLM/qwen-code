@@ -90,10 +90,19 @@ const jobs = [
   // aborts with "not uptodate; will not remove from working tree" and leaves
   // no .github/ behind. Run 43010833061 lost the sandbox:docker leg at the very
   // next step, which could not resolve .github/actions/self-hosted-node.
-  ...['build', 'e2e-test-linux'].map((name) => ['e2e', name]),
-  ...['test', 'flyway-migrations', 'mysql-integration', 'daemon-e2e'].map(
-    (name) => ['sdk-java', name],
-  ),
+  ...['build', 'e2e-test-linux', 'e2e-interactive-opentui'].map((name) => [
+    'e2e',
+    name,
+  ]),
+  ['qwen-pr-safety-precheck', 'precheck', true],
+  ...[
+    'test',
+    'flyway-migrations',
+    'mysql-integration',
+    'daemon-e2e',
+    'hosted-harness-mysql',
+    'hosted-failover-e2e',
+  ].map((name) => ['sdk-java', name]),
   ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
     'qwen-autofix',
     name,
@@ -106,6 +115,9 @@ const jobs = [
   // root-owned files.
   ['managed-agent-loop', 'managed-loop', true],
   ['web-shell-managed-host', 'build', true],
+  // The visuals capture took the same trusted-PR split, so its fleet arm
+  // inherits the reused workspace and needs the heal directly above the reset.
+  ['web-shell-visuals', 'capture', true],
   // tui-parity was already fleet-routed but only healed ownership: a
   // leftover sparse index from qwen-triage's non-cone publisher checkout
   // still broke its checkout (runs 43621213523 and 43621721648 lost the
@@ -137,6 +149,13 @@ it.each(jobs)(
         steps[index - 1].name,
         `${workflow} / ${name} must heal ownership directly above the metadata reset`,
       ).toBe('Restore workspace ownership');
+      // The name alone is not the heal: gated on github-hosted it never runs on
+      // the fleet whose leftovers it exists for, while the reset below keeps
+      // this row green. Pin the same gate the reset carries.
+      expect(
+        steps[index - 1].if,
+        `${workflow} / ${name} must heal on the self-hosted arm, not hosted`,
+      ).toBe("${{ runner.environment == 'self-hosted' }}");
     }
 
     const root = mkdtempSync(join(tmpdir(), 'qwen-checkout-'));

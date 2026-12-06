@@ -509,6 +509,7 @@ import {
   type WebShellSidebarFooterOptions,
   type WebShellSidebarWorkspaceOverviewOptions,
   type WebShellSidebarLockedWorkspace,
+  type WebShellSidebarPrimaryNavItem,
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
@@ -3997,7 +3998,7 @@ export function App({
   composerTagIcons,
   fileUploadEnabled,
   fileUploadDirectory,
-  artifact,
+  artifact: artifactProp,
   fileDropAction,
   renderToolHeaderExtra,
   alignManagedChatWithHost,
@@ -4404,6 +4405,7 @@ export function App({
   );
 
   const allowedApprovalModes = useShallowMemo(allowedApprovalModesProp);
+  const artifact = useShallowMemo(artifactProp);
   const hostOwnsArtifactPreview = Boolean(onRightPanelOpen);
   const connection = useConnection();
   const standalone = useContext(StandaloneContext);
@@ -4590,6 +4592,11 @@ export function App({
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const transcriptHistory = useTranscriptHistory();
   const workspace = useWorkspace();
+  const modelPreferencesSupported =
+    standalone &&
+    workspace.capabilities?.features?.includes(
+      'workspace_model_preferences',
+    ) === true;
   const [skillsSource, setSkillsSource] = useState<{
     client: typeof workspace.client;
     cwd: string;
@@ -5096,6 +5103,48 @@ export function App({
     workspace.capabilities?.features?.includes(
       WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
     ) === true;
+  // Read here, beside the other sidebar availability gates, rather than next
+  // to the settings panel's own consumers: the rail predicate below and the
+  // nav the sidebar renders must read one settings-applied list, and the rail
+  // predicate runs first.
+  const workspaceSettingsState = useSettings({
+    autoLoad: projectFeaturesAvailable,
+    enabled: projectFeaturesAvailable,
+  });
+  const {
+    settings: loadedWorkspaceSettings,
+    setValue: setWorkspaceSetting,
+    reload: reloadWorkspaceSettings,
+  } = workspaceSettingsState;
+  const workspaceSettings = useMemo(
+    () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
+    [loadedWorkspaceSettings, projectFeaturesAvailable],
+  );
+  // Only an explicit `false` hides an entry, so an unset or still-loading
+  // settings resource keeps the built-in nav instead of blanking it.
+  const sidebarEntryOff = (key: string) =>
+    workspaceSettings.find((setting) => setting.key === key)?.values
+      .effective === false;
+  const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
+  const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
+  const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const sidebarPrimaryNav = useMemo(() => {
+    const hiddenItems = new Set<WebShellSidebarPrimaryNavItem>();
+    if (hidePrWatchesEntry) hiddenItems.add('prWatches');
+    if (hideGoalsEntry) hiddenItems.add('goals');
+    if (hideArtifactsEntry) hiddenItems.add('artifacts');
+    return {
+      ...sidebarOptions.primaryNav,
+      items: (sidebarOptions.primaryNav?.items ?? []).filter(
+        (item) => !hiddenItems.has(item),
+      ),
+    };
+  }, [
+    sidebarOptions.primaryNav,
+    hidePrWatchesEntry,
+    hideGoalsEntry,
+    hideArtifactsEntry,
+  ]);
   const [pendingSessionContext, setPendingSessionContextState] = useState<
     DaemonProductSessionContext | undefined
   >(undefined);
@@ -12060,7 +12109,7 @@ export function App({
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
-      sidebarOptions.primaryNav?.items?.some((item) => {
+      sidebarPrimaryNav.items.some((item) => {
         if (item === 'newTask') return false;
         if (item === 'managed') return externalManagedAgentAvailable;
         if (!projectFeaturesAvailable) return false;
@@ -16341,10 +16390,6 @@ export function App({
     setShowHelpDialog(true);
   }, []);
 
-  const workspaceSettingsState = useSettings({
-    autoLoad: projectFeaturesAvailable,
-    enabled: projectFeaturesAvailable,
-  });
   const uiLanguageWorkspaceCwd =
     effectiveSessionContext?.kind === 'live'
       ? (workspace.capabilities?.workspaceCwd ?? workspace.workspaceCwd)
@@ -16356,6 +16401,15 @@ export function App({
       (entry) => entry.cwd === settingsWorkspaceCwd && entry.trusted,
     )
       ? settingsWorkspaceCwd
+      : undefined;
+  const preferenceWorkspace = settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
+  const modelPreferencesWorkspaceCwd =
+    modelPreferencesSupported &&
+    ordinaryWorkspaces.some(
+      (entry) =>
+        entry.cwd === preferenceWorkspace && entry.trusted && !entry.ssh,
+    )
+      ? preferenceWorkspace
       : undefined;
   const secondarySettingsReloadRef = useRef<
     (() => Promise<unknown>) | undefined
@@ -16430,15 +16484,6 @@ export function App({
     modelActionTokenRef.current += 1;
     setModelActionBusy(false);
   }, [logicalSessionKey]);
-  const {
-    settings: loadedWorkspaceSettings,
-    setValue: setWorkspaceSetting,
-    reload: reloadWorkspaceSettings,
-  } = workspaceSettingsState;
-  const workspaceSettings = useMemo(
-    () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
-    [loadedWorkspaceSettings, projectFeaturesAvailable],
-  );
   const availableApprovalModes = useApprovalModes(
     activeWorkspaceCwd,
     allowedApprovalModes,
@@ -24833,7 +24878,8 @@ export function App({
       }
       return sessionActions
         .setReasoningEffort(value, {
-          persist: connectionRef.current.sessionContext?.kind !== 'standalone',
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),
@@ -27444,7 +27490,7 @@ export function App({
                   }}
                   onNewWorktreeSession={handleNewWorktreeSession}
                   branding={sidebarOptions.branding}
-                  primaryNav={sidebarOptions.primaryNav}
+                  primaryNav={sidebarPrimaryNav}
                   showSessionSourceSwitch={
                     sidebarOptions.showSessionSourceSwitch
                   }
@@ -28001,6 +28047,9 @@ export function App({
                                   }
                                 />
                               ) : undefined
+                            }
+                            modelPreferencesWorkspaceCwd={
+                              modelPreferencesWorkspaceCwd
                             }
                             modelManagementSectionProps={
                               projectFeaturesAvailable
