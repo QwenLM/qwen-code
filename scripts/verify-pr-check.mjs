@@ -1592,89 +1592,29 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
       );
     }
     if (boundaryMode === 'bwrap') {
-      // A negation exempts only the claim it governs. "no"/"without"/"non-"
-      // negate a noun phrase, which is complete before a following execution
-      // preposition, so they govern a prepositional claim only when an
-      // auxiliary shows the phrase is the subject of that predicate ("no round
-      // was run inside …"). "not"/"never"/"neither"/"nor" negate the predicate
-      // and do govern it, until a preposition, connective, focus particle or
-      // completed noun phrase ends their scope. These are closed classes, so
-      // no verb inventory is needed. An image tag is a claim after an execution
-      // preposition or an execution verb, but not after "the host … toolchain".
-      // Cue and scope positions are scanned once per clause and walked with
-      // monotone pointers: a per-claim rescan is quadratic on a cue-heavy line.
-      const cue = /\b(?:not|no|without|never|neither|nor)\b|\bnon-/gi;
-      const npCue = /^(?:no|without|non-)$/i;
-      const scopeBreak =
-        /\b(?:in|on|inside|within|using|via|with|and|but|because|while|when|since|though|although|despite|only)\b/gi;
-      const npComplete = /\b(?:a|an|the|any|some)\s+\S/gi;
-      const auxiliary =
-        /\b(?:was|were|is|are|am|be|been|being|has|have|had|do|does|did|will|would|shall|should|can|could|may|might|must)\b/gi;
-      const prepositional = /^(?:in|on|inside|within|using|via)\b/i;
-      const claim =
-        /\bwaived\b|\b(?:in|on|inside|within|using|via)\s+(?:a\s+|an\s+|the\s+)?(?:(?:micro)?vm|qemu(?:\/kvm)?|kvm|docker(?:\s+container)?|podman(?:\s+container)?|(?:[a-z0-9._-]+\s+)?container)\b|\b(?:used|ran|running)\s+(?:a\s+|an\s+)?(?:micro)?vm\b|virtual machine|\bfirecracker\b|\bvfkit\b|\bcontainer image\b|\b(?:(?:in|on|inside|within|using|via)|(?:used|ran|run|running|executed|started|launched|booted|pulled))\s+(?:a\s+|an\s+|the\s+)?(?:node|ubuntu|debian|alpine|python|openjdk|maven|fedora|rockylinux|almalinux|centos|archlinux|amazonlinux|golang|rust|ruby|postgres|mysql|redis):(?![0-9]+\.[0-9]+\.[0-9]+\b)(?:[a-z0-9._-]*\d|latest|lts|slim|alpine|bookworm|bullseye|noble|jammy|focal|trixie|sid)\b|--network none/gi;
-      const hasContradictoryClause = content
-        .split(/[,;()—–]|:\s+|\.\s+/)
-        .some((clause) => {
-          const stripped = clause.replace(/\b[a-z0-9-]+-free\b/gi, '');
-          const cues = [...stripped.matchAll(cue)];
-          const breaks = [...stripped.matchAll(scopeBreak)];
-          const npEnds = [...stripped.matchAll(npComplete)];
-          const auxEnds = [...stripped.matchAll(auxiliary)];
-          let ci = 0;
-          let bi = 0;
-          let ni = 0;
-          let ai = 0;
-          for (const match of stripped.matchAll(claim)) {
-            while (
-              ci < cues.length &&
-              cues[ci].index + cues[ci][0].length <= match.index
-            )
-              ci++;
-            const last = ci > 0 ? cues[ci - 1] : null;
-            if (!last) return true;
-            const cueEnd = last.index + last[0].length;
-            const isPrepositional = prepositional.test(match[0]);
-            while (
-              bi < breaks.length &&
-              breaks[bi].index + breaks[bi][0].length <= match.index
-            )
-              bi++;
-            if (bi > 0 && breaks[bi - 1].index >= cueEnd) return true;
-            if (isPrepositional) {
-              while (
-                ni < npEnds.length &&
-                npEnds[ni].index + npEnds[ni][0].length <= match.index
-              )
-                ni++;
-              if (ni > 0 && npEnds[ni - 1].index >= cueEnd) return true;
-              if (npCue.test(last[0])) {
-                while (
-                  ai < auxEnds.length &&
-                  auxEnds[ai].index + auxEnds[ai][0].length <= match.index
-                )
-                  ai++;
-                if (!(ai > 0 && auxEnds[ai - 1].index >= cueEnd)) return true;
-              }
-            }
-          }
-          return false;
-        });
-      if (hasContradictoryClause) {
-        warnings.push(
-          `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line claims a container image, waiver, or VM — the prose names a boundary the declaration contradicts`,
-        );
-      }
-      // Detecting a foreign-boundary claim from prose needs an open verb and
-      // preposition inventory, and negation scope over it; both directions
-      // were measured to miss shapes. Require positive evidence instead: the
-      // disclosure must name the backend the record names. A line that only
-      // says what the round did not use, or only names a foreign boundary,
-      // is flagged without guessing at intent.
+      // Require positive disclosure of the recorded backend rather than trying
+      // to parse free-form English negation grammar, which is unbounded and
+      // failed in both directions. Fail-closed protection against forged
+      // bwrap declarations lives in checkExecutionRecord + checkBoundary.
       if (!/\b(?:bwrap|bubblewrap)\b/i.test(content)) {
         warnings.push(
           `${label}: the **Boundary.** line does not name the recorded bwrap sandbox — name the backend boundary.json records, not only what the round did not use`,
         );
+      }
+      // If the line also echoes a structured `mode=` / `backend=` token (or
+      // JSON-quoted `mode: "..."`), verify it matches bwrap rather than
+      // contradicting boundary.json. Unquoted `mode: <word>` prose phrases
+      // (such as "network mode: unshare-net") are intentionally ignored.
+      for (const match of content.matchAll(
+        /(?<![a-z0-9_-])(?:backend|mode)(?:\s*=\s*["'`]?([a-z0-9._-]+)["'`]?|\s*:\s*["'`]([a-z0-9._-]+)["'`])/gi,
+      )) {
+        const declared = (match[1] ?? match[2] ?? '').toLowerCase();
+        if (declared !== 'bwrap' && declared !== 'bubblewrap') {
+          warnings.push(
+            `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line declares ${match[0]} — the structured boundary token contradicts boundary.json`,
+          );
+          break;
+        }
       }
     }
     // A waiver/VM is contradicted by prose naming a container runtime. Probe

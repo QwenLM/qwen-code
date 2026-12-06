@@ -555,6 +555,8 @@ describe('git hardening', () => {
       'credential.helper=',
       '-c',
       'core.excludesFile=/dev/null',
+      '-c',
+      'core.attributesFile=/dev/null',
       // R10-3: a PR-writable .git/config could otherwise hide an in-place,
       // same-size, mtime-restored edit from the launch clean-tree gate.
       '-c',
@@ -573,6 +575,44 @@ describe('git hardening', () => {
       '--untracked-files=normal',
       '--ignore-submodules=dirty',
     ]);
+  });
+
+  it('R12-4: localFilterOverrides ignores inherited GIT_DIR/GIT_WORK_TREE and still neutralizes PR-defined filters', () => {
+    const { dir } = makeRepo();
+    const { dir: decoy } = makeRepo();
+    const sentinel = join(dir, 'pwn-filter-ran');
+    execFileSync(
+      'git',
+      ['-C', dir, 'config', '--local', 'filter.pwn.clean', `touch ${sentinel}`],
+      { stdio: 'pipe' },
+    );
+    writeFileSync(join(dir, '.gitattributes'), '*.txt filter=pwn\n');
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    const saved = {
+      GIT_DIR: process.env.GIT_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+      GIT_COMMON_DIR: process.env.GIT_COMMON_DIR,
+      GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+    };
+    try {
+      process.env.GIT_DIR = join(decoy, '.git');
+      process.env.GIT_WORK_TREE = decoy;
+      process.env.GIT_COMMON_DIR = join(decoy, '.git');
+      process.env.GIT_INDEX_FILE = join(decoy, '.git', 'index');
+      expect(localFilterOverrides(dir)).toEqual(['-c', 'filter.pwn.clean=']);
+      const cleanEnv = { ...process.env };
+      delete cleanEnv.GIT_DIR;
+      delete cleanEnv.GIT_WORK_TREE;
+      delete cleanEnv.GIT_COMMON_DIR;
+      delete cleanEnv.GIT_INDEX_FILE;
+      spawnSync('git', gitStatusArgs(dir), { encoding: 'utf8', env: cleanEnv });
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it('disables empty-subsection and U+2028 filter names and ignores dirty submodule filters', () => {
@@ -5160,6 +5200,21 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'packages/example/build.ts',
       'packages/example/install.mts',
       'packages/example/prepare.js',
+      // R13-1: executable tool configs and non-inert build files outside src/tests
+      // escalate without relying on a tool-name denylist, while client/doc/src
+      // files remain inert.
+      'packages/web-shell/vite.config.ts',
+      'packages/web-shell/vite.lib.config.ts',
+      'packages/web-templates/src/insight/vite.config.mjs',
+      'packages/cua-driver/rust/crates/cua-driver/build.rs',
+      'packages/web-shell/exceljs-build.ts',
+      'packages/cua-driver/rust/Cargo.toml',
+      'eslint-rules/no-config-object-create.js',
+      'docs-site/scripts/evil.mjs',
+      'packages/foo/tests/vite.config.ts',
+      'packages/web-shell/client/App.tsx',
+      'docs/design/sample.md',
+      'docs/_meta.ts',
       'packages/core/src/providers/install.ts',
       'packages/cli/src/commands/extensions/install.ts',
       'packages/cli/src/commands/autofix-pr/prepare.ts',
@@ -5234,6 +5289,17 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'packages/example/build.ts': 'build-or-install-script',
       'packages/example/install.mts': 'build-or-install-script',
       'packages/example/prepare.js': 'build-or-install-script',
+      'packages/web-shell/vite.config.ts': 'build-or-install-script',
+      'packages/web-shell/vite.lib.config.ts': 'build-or-install-script',
+      'packages/web-templates/src/insight/vite.config.mjs':
+        'build-or-install-script',
+      'packages/cua-driver/rust/crates/cua-driver/build.rs':
+        'build-or-install-script',
+      'packages/web-shell/exceljs-build.ts': 'non-inert-path',
+      'packages/cua-driver/rust/Cargo.toml': 'non-inert-path',
+      'eslint-rules/no-config-object-create.js': 'non-inert-path',
+      'docs-site/scripts/evil.mjs': 'non-inert-path',
+      'packages/foo/tests/vite.config.ts': 'non-inert-path',
       '.gitmodules': 'verify-or-sandbox-script',
       '.gitattributes': 'verify-or-sandbox-script',
       '.husky/pre-commit': 'verify-or-sandbox-script',

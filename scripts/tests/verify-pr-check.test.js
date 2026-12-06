@@ -7034,98 +7034,22 @@ describe('bwrap lightweight backend contract', () => {
       /boundary\.json mode bwrap violates host context requirement executionClass=hardware-isolated/,
     );
 
-    // R2-1 & F2/F3: Contradictory Boundary prose claiming a container image (without --network none),
-    // QEMU/KVM, Docker, podman, generic container, or VM in a bwrap report triggers a warning
-    // even when the same clause also carries an unrelated `-free` word.
-    for (const contradictoryProse of [
+    // R8-2: positive backend disclosure + structured mode=/backend= check
+    // instead of a hand-rolled English negation grammar. A line that never
+    // names bwrap/bubblewrap is warned; truthful comparative/toolchain lines
+    // that name bwrap stay silent; structured mode=/backend= mismatches warn.
+    for (const missingBackendProse of [
       'Ran in node:22-bookworm.',
-      'Ran in debian:bookworm-slim.',
-      'Ran inside the ubuntu:24.04 container image.',
-      'Ran in QEMU/KVM guest.',
       'Ran inside a Docker container.',
-      'Ran in a podman container.',
-      'Ran in a lightweight container sandbox.',
-      'Ran inside a container.',
-      'Ran in a VM on the host.',
+      'Ran with Docker.',
+      'The round ran a Docker container.',
+      'image node:22-bookworm',
+      'The round used no container image and no VM.',
       'Used a VM.',
-      'Docker-free bwrap sandbox in a container.',
-      'container-free bwrap sandbox on a virtual machine.',
-      'Ran in node:22-bookworm with --network none.',
-      // R8-1: an unrelated negation in the SAME clause must not exempt the
-      // affirmative boundary claim it does not govern.
-      'Ran inside a Docker container with no network access.',
-      'Ran inside a Docker container without network access.',
-      'Ran inside a microVM with no network access.',
-      'Boundary was waived with no network access.',
-      'Ran on node:22-bookworm with no network access.',
-      // Every claim in a clause is examined, not just the first: the negated
-      // first claim must not excuse the affirmed second one.
-      'not inside a VM with a Docker container image.',
-      // Every clause is examined, not just the first.
-      'bwrap sandbox on this host; ran inside a Docker container.',
-      // R8-2: a completed noun phrase ends the negation's scope, so the later
-      // prepositional claim is affirmed even though the line also names bwrap.
-      'bwrap sandbox without network access inside a Docker container.',
-      // F8 (round-16): an unrelated earlier negation cannot excuse the later
-      // claim. A noun-phrase negator ("no"/"without") never governs a
-      // prepositional claim at all; a verbal negator loses its scope at a
-      // subordinator, connective or completed noun phrase.
-      'No exception was raised because the round ran inside a Docker container.',
-      'The boundary was not waived even though the round ran inside a Docker container.',
-      'There was no network access while the round ran inside a Docker container.',
-      'No objection was raised when the round ran inside a Docker container.',
-      'The run did not fail since it ran inside a Docker container.',
-      'Not a problem that the round ran inside a Docker container.',
-      'No isolation was lost despite the round running inside a Docker container.',
-      'not only did it run a VM it also ran inside a Docker container.',
-      'The boundary was not waived although the round ran inside a Docker container.',
-      // F11 (round-16): `and`, `but` and `with` are each a load-bearing scope
-      // break; dropping any one of them silences these true positives.
-      'The round did not stop and it ran inside a Docker container.',
-      'The round did not stop but ran inside a Docker container.',
-      'The boundary was not waived with a container image.',
-      'No sandbox was used with a container image.',
-      // Isolating shapes for each connective above: a verbal negator with no
-      // article before the claim, so the named word is the only possible
-      // break. Without these, a dropped connective survives because the
-      // noun-phrase rule already ends the scope in the natural shapes. The
-      // last shape isolates that noun-phrase rule instead, with no connective.
-      'The run did not fail because it ran inside a Docker container.',
-      'The run did not fail while it ran inside a Docker container.',
-      'The run did not fail when it ran inside a Docker container.',
-      'The run did not fail though it ran inside a Docker container.',
-      'The run did not fail although it ran inside a Docker container.',
-      'The run did not fail even though it ran inside a Docker container.',
-      'The run did not fail despite running inside a Docker container.',
-      'not only did it run inside a Docker container.',
-      'Not a problem the round ran inside a Docker container.',
-      // G3 (round-18): an image tag is a claim after an execution verb too,
-      // not only after an execution preposition. Requiring a preposition let
-      // a bwrap report name the image it ran and draw no warning.
-      'Ran node:22-bookworm.',
-      'Used node:22-bookworm.',
-      'The round ran node:22-bookworm.',
-      'Ran debian:bookworm-slim.',
-      'Executed node:22-bookworm.',
-      'Ran the node:22-bookworm image.',
-      // Each execution verb is independently load-bearing.
-      'Run node:22-bookworm.',
-      'Running node:22-bookworm.',
-      // S1 (round-19): the sibling verbs the closed class now names explicitly.
-      // Widening only adds warnings, so it cannot reopen a false negative.
-      'Started node:22-bookworm.',
-      'Launched node:22-bookworm.',
-      'Booted node:22-bookworm.',
-      'Pulled node:22-bookworm.',
-      'Started the node:22-bookworm image.',
-      // S3 (round-19): the auxiliary must sit AFTER the negator. An auxiliary
-      // before it ("there was no …") belongs to a different predicate, and
-      // dropping the position half would silence this affirmative claim.
-      'There was no network access inside a Docker container.',
     ]) {
-      const proseWarn = checkArtifacts({
+      const missingWarn = checkArtifacts({
         files: validFiles({
-          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${contradictoryProse}\n`,
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${missingBackendProse}\n`,
           boundary: boundaryText,
           boundaryGate: null,
         }),
@@ -7137,13 +7061,12 @@ describe('bwrap lightweight backend contract', () => {
         executionRecordText: recText,
         executionRecordSha256: recSha,
       });
-      expect(proseWarn.errors, contradictoryProse).toEqual([]);
-      expect(proseWarn.warnings.join('\n'), contradictoryProse).toMatch(
-        /boundary\.json records a bwrap sandbox/,
+      expect(missingWarn.errors, missingBackendProse).toEqual([]);
+      expect(missingWarn.warnings.join('\n'), missingBackendProse).toMatch(
+        /does not name the recorded bwrap sandbox/,
       );
     }
 
-    // R1-15, R2-1 & F1: truthful-negative, -free, host node semver, and colon-bearing telemetry Boundary prose must stay silent.
     for (const truthfulProse of [
       'bwrap sandbox on this host (Docker unavailable: no node:22 image, no --network none policy).',
       'bwrap sandbox sharing the host kernel, not a virtual machine.',
@@ -7152,59 +7075,18 @@ describe('bwrap lightweight backend contract', () => {
       'bwrap sandbox on the host, node:22.23.5, no --network none.',
       'Ran in a Docker-free bwrap sandbox.',
       'Ran in a container-free bwrap sandbox.',
-      // R8-1 negative controls: the negation governs the boundary noun itself,
-      // so narrowing the exemption span must still leave these silent.
       'No container was used; the round ran inside bwrap with no network access.',
-      'Never ran inside a VM; bwrap with no network access.',
-      'The round used no container image and no VM.',
-      'bwrap sandbox with no network access and no container image.',
-      // Each negation cue and the `non-` prefix is independently load-bearing:
-      // the cue must immediately govern a term the claim regex actually matches.
-      'Ran inside bwrap without a container image.',
-      'The boundary was neither waived nor container-based.',
-      'Ran neither inside a VM nor inside a container.',
-      'The round used a non-container image.',
-      // A noun-phrase modifier between the cue and the claim does not end the
-      // negation's scope (regression controls for the narrowed exemption).
-      'bwrap sandbox; no Docker container image was used.',
-      'bwrap sandbox; no base container image was pulled.',
-      // R8-2: a host toolchain reference is not a container image claim; the
-      // image tag must be introduced by an execution preposition.
       'bwrap sandbox using the host node:22 toolchain.',
-      // F6/F8 (round-16): a verbal negation governs the execution preposition
-      // through any verb or adverb, so no verb inventory may gate it. The
-      // first form is a bare-noun-phrase control; the five after it regressed
-      // when the exemption used a closed verb list.
-      'The round did not use a container image.',
-      'The round did not execute inside a Docker container.',
-      'The round did not rely on a Docker container image.',
-      'The round was not actually run inside a Docker container.',
-      'The round did not rely on a base container image.',
-      'The boundary was not based on a container image.',
-      // F11 (round-16): `or` under a negation stays inside its scope, so it is
-      // not a scope break; dropping it from the break list repairs this form.
-      'Ran without network access or a container image.',
-      // A negated speech act denies the claim instead of affirming it, so the
-      // complementizer `that` must not end the negation's scope.
-      'The report did not say that it ran inside a Docker container.',
-      'never said that it ran inside a Docker container.',
-      // G2 (round-18): an existential "no <subject> was <verb>" negates the
-      // subject of the predicate that carries the prepositional claim, so the
-      // auxiliary must let the noun-phrase negator govern it.
-      'No round was run inside a Docker container.',
-      'No sandbox was run inside a Docker container.',
-      // G1 (round-18) deliberate trade-off: `or` joins two negated predicates
-      // here, so the claim stays inside the negation. Both verify rounds list
-      // the identical construction (Y3, "did not run on a VM or in a Docker
-      // container") as a standing gap, i.e. a false positive.
-      'The boundary was not waived or based on a container image.',
+      'bwrap sandbox; tests ran via node:22.',
+      'bwrap sandbox: minimal tmpfs root, --unshare-net, host toolchain only rather than a container image.',
+      'bwrap sandbox, unlike a container image, shares the host kernel.',
+      'bwrap sandbox, as opposed to running in Docker.',
+      'bwrap sandbox (mode=bwrap, backend=bubblewrap, network mode: unshare-net).',
+      'bwrap sandbox; compatible-mode=v1 upstream.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({
-          // The disclosure names the recorded backend in its own clause, so
-          // the clause under test is unchanged and the positive-evidence
-          // requirement is satisfied independently of the negation grammar.
-          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** bwrap sandbox; ${truthfulProse}\n`,
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${truthfulProse}\n`,
           boundary: boundaryText,
           boundaryGate: null,
         }),
@@ -7216,25 +7098,19 @@ describe('bwrap lightweight backend contract', () => {
         executionRecordText: recText,
         executionRecordSha256: recSha,
       });
-      expect(noWarn.errors).toEqual([]);
-      expect(noWarn.warnings).toEqual([]);
+      expect(noWarn.errors, truthfulProse).toEqual([]);
+      expect(noWarn.warnings, truthfulProse).toEqual([]);
     }
 
-    // Accepted limitations, pinned so the trade-off cannot drift silently.
-    // Both are truthful prose that warns: a `with` complement reads the same
-    // as "not waived with a container image" above, and a completed noun
-    // phrase inside a negated complement ("not true that the round …") ends
-    // the scope. Separating either needs a deeper parse than function words.
-    for (const limitationProse of [
-      // F9 (round-16).
-      'The round was not executed with a container image.',
-      // Undirected adversarial probe against this delta; also warns at the
-      // pre-delta head, so it is a family limitation, not a new regression.
-      'It is not true that the round ran inside a Docker container.',
+    for (const badTokenProse of [
+      'bwrap sandbox (mode=container).',
+      'bwrap sandbox; backend=microvm',
+      'bwrap sandbox; mode: "waived"',
+      'bwrap sandbox; backend: "docker"',
     ]) {
-      const limitation = checkArtifacts({
+      const tokenWarn = checkArtifacts({
         files: validFiles({
-          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${limitationProse}\n`,
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${badTokenProse}\n`,
           boundary: boundaryText,
           boundaryGate: null,
         }),
@@ -7246,81 +7122,10 @@ describe('bwrap lightweight backend contract', () => {
         executionRecordText: recText,
         executionRecordSha256: recSha,
       });
-      expect(limitation.errors, limitationProse).toEqual([]);
-      expect(limitation.warnings.join('\n'), limitationProse).toMatch(
-        /boundary\.json records a bwrap sandbox/,
+      expect(tokenWarn.errors, badTokenProse).toEqual([]);
+      expect(tokenWarn.warnings.join('\n'), badTokenProse).toMatch(
+        /structured boundary token contradicts boundary\.json/,
       );
-    }
-
-    // F10 (round-16): cue and scope positions are scanned once per clause and
-    // walked with monotone pointers. A per-claim rescan is quadratic: on this
-    // 118,750-character line the rescan mutation measured ~3.9 s against ~7 ms
-    // for the pointer walk, so the ceiling leaves ~140x headroom for the
-    // linear scan and still fails the quadratic one by ~3.9x. The leading
-    // backend clause satisfies the positive-evidence requirement without
-    // touching the cue-heavy clause being measured.
-    const cueHeavy =
-      'bwrap sandbox; ' + 'no '.repeat(6250) + 'virtual machine '.repeat(6250);
-    const scaleStartedAt = performance.now();
-    const scaled = checkArtifacts({
-      files: validFiles({
-        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${cueHeavy}\n`,
-        boundary: boundaryText,
-        boundaryGate: null,
-      }),
-      evidence: ['01-ab-cells.png'],
-      expectedBase: BASE,
-      expectedHead: HEAD,
-      coordinates: ANCHOR.coordinates,
-      expectedContextSha256: 'c'.repeat(64),
-      executionRecordText: recText,
-      executionRecordSha256: recSha,
-    });
-    const scaleElapsedMs = performance.now() - scaleStartedAt;
-    expect(scaled.errors).toEqual([]);
-    expect(scaled.warnings).toEqual([]);
-    expect(scaleElapsedMs).toBeLessThan(1000);
-
-    // R8-2 / F13 (round-26): the contradiction detector needs an open verb
-    // and preposition inventory, so shapes outside it stay silent. The
-    // positive-evidence requirement closes the class without parsing intent:
-    // a disclosure that never names the recorded backend is flagged.
-    for (const [prose, wantBackendWarning] of [
-      // Named misses of the contradiction detector.
-      ['Ran with Docker.', true],
-      ['Ran with a Docker container.', true],
-      ['The round ran a Docker container.', true],
-      ['We did not run without a container.', true],
-      ['image node:22-bookworm', true],
-      // Truthful, but the disclosure still has to say where the round ran.
-      ['The round used no container image and no VM.', true],
-      // Names the backend: silent, whatever else the sentence says.
-      ['bwrap sandbox on this host; Docker was not available.', false],
-      ['Ran in a Docker-free bwrap sandbox.', false],
-      ['Bubblewrap sandbox with no network access.', false],
-      ['bwrap sandbox; the host node:22 toolchain, no container image.', false],
-    ]) {
-      const named = checkArtifacts({
-        files: validFiles({
-          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${prose}\n`,
-          boundary: boundaryText,
-          boundaryGate: null,
-        }),
-        evidence: ['01-ab-cells.png'],
-        expectedBase: BASE,
-        expectedHead: HEAD,
-        coordinates: ANCHOR.coordinates,
-        expectedContextSha256: 'c'.repeat(64),
-        executionRecordText: recText,
-        executionRecordSha256: recSha,
-      });
-      expect(named.errors, prose).toEqual([]);
-      expect(
-        named.warnings.some((w) =>
-          /does not name the recorded bwrap sandbox/.test(w),
-        ),
-        prose,
-      ).toBe(wantBackendWarning);
     }
 
     // Preflight host/VM executionApproval contradicts mode:bwrap.

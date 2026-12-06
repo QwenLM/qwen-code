@@ -51,6 +51,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -60,7 +61,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './lib/entry-point.js';
 import {
@@ -75,10 +84,10 @@ import {
   normalizeBasePath,
 } from './verify-pr-model-proxy.mjs';
 import {
+  buildSafeGitEnv,
   CREDENTIAL_ENV,
   CREDENTIAL_PATHS,
   GIT_HARDENING,
-  GIT_SAFE_ENV_OVERRIDES,
   gitStatusArgs,
   hasHostileInfoExclude,
   localFilterOverrides,
@@ -694,7 +703,7 @@ function resolveProtectedHomes(hostHome) {
   return homes;
 }
 
-function isSensitiveHostPath(realTarget, protectedHomes) {
+function isSensitiveHostPath(realTarget, protectedHomes, rawTarget = null) {
   if (isFilesystemRoot(realTarget)) return 'filesystem-root';
   if (
     realTarget === '/home' ||
@@ -725,20 +734,96 @@ function isSensitiveHostPath(realTarget, protectedHomes) {
     if (realTarget === realHostHome || withinPrefix(realTarget, realHostHome)) {
       return 'host-home-directory';
     }
+    const matchesPathOrReal = (candidate) => {
+      if (
+        withinPrefix(candidate, realTarget) ||
+        withinPrefix(realTarget, candidate)
+      ) {
+        return true;
+      }
+      // A credential store symlinked outside $HOME (e.g. ~/.ssh -> /mnt/keys)
+      // has already been realpath-resolved in realTarget, so resolve each
+      // candidate too while keeping the lexical match above for absent paths.
+      try {
+        const resolved = realpathSync(candidate);
+        if (
+          !isFilesystemRoot(resolved) &&
+          !tempRoots.includes(resolved) &&
+          (withinPrefix(resolved, realTarget) ||
+            withinPrefix(realTarget, resolved))
+        ) {
+          return true;
+        }
+      } catch {
+        // Absent or dangling credential entry; lexical check above still applies.
+      }
+      return false;
+    };
     for (const rel of CREDENTIAL_REL_BASES) {
       const credAbs = join(realHostHome, rel);
       const credDir = dirname(credAbs);
       const baseLeaf = rel.split('/')[0];
       const credBaseDir = join(realHostHome, baseLeaf);
       if (
-        withinPrefix(credAbs, realTarget) ||
-        withinPrefix(realTarget, credAbs) ||
+        matchesPathOrReal(credAbs) ||
         (credDir !== realHostHome && realTarget === credDir) ||
-        withinPrefix(credBaseDir, realTarget) ||
-        withinPrefix(realTarget, credBaseDir)
+        matchesPathOrReal(credBaseDir)
       ) {
         return `credential-path:${rel}`;
       }
+    }
+    // Structural refusal for any hidden top-level dot-entry under a protected
+    // home (~/.gnupg, ~/.cargo, ~/.password-store, ~/.m2, ~/.terraform.d, etc.)
+    // so credential stores do not depend on a hand-written name list, and
+    // without touching CREDENTIAL_PATHS (which feeds host-level prepare refusals).
+    // Check realTarget and every realpath-resolved ancestor of rawTarget so a
+    // nested symlink like ~/.local/share/keyrings -> /tmp/keys is caught even
+    // when $HOME itself is also a symlink.
+    const dotCandidates = [realTarget];
+    if (typeof rawTarget === 'string' && isAbsolute(rawTarget)) {
+      let cur = resolve(rawTarget);
+      for (let depth = 0; depth < 64; depth++) {
+        dotCandidates.push(cur);
+        try {
+          dotCandidates.push(realpathSync(cur));
+        } catch {
+          // Ignore non-existent intermediate segments.
+        }
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+    }
+    for (const candidate of dotCandidates) {
+      if (withinPrefix(realHostHome, candidate)) {
+        const topEntry = relative(realHostHome, candidate).split(sep)[0];
+        if (topEntry && topEntry.startsWith('.')) {
+          return `home-dot-path:${topEntry}`;
+        }
+      }
+    }
+    // Also refuse targets reached through any top-level dot-symlink in a
+    // protected home (e.g. ~/.gnupg -> /mnt/keys), even when the caller names
+    // the symlink target directly.
+    try {
+      for (const entry of readdirSync(realHostHome, { withFileTypes: true })) {
+        if (!entry.name.startsWith('.') || !entry.isSymbolicLink()) continue;
+        try {
+          const resolved = realpathSync(join(realHostHome, entry.name));
+          if (
+            !isFilesystemRoot(resolved) &&
+            !tempRoots.includes(resolved) &&
+            (withinPrefix(resolved, realTarget) ||
+              withinPrefix(realTarget, resolved))
+          ) {
+            return `home-dot-symlink:${entry.name}`;
+          }
+        } catch {
+          // Dangling dot-symlink cannot match a live realTarget.
+        }
+      }
+    } catch {
+      // Unreadable home is already rejected by resolveProtectedHomes.
     }
   }
   const insideAnyProtectedHome = homes.some((h) => withinPrefix(h, realTarget));
@@ -842,9 +927,12 @@ const BRIDGE_SOURCE = readFileSync(
 
 // Every host path the plan binds into the sandbox, resolved. `--ro-bind-try`
 // sources may be absent on this host; those bind nothing and are skipped.
+// Scanning stops at `--` so workload arguments shaped like `--ro-bind /path`
+// are never misreported as sandbox mount sources.
 export function bindSourceRoots(argv) {
   const roots = [];
-  for (let i = 0; i < argv.length - 1; i++) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--') break;
     if (
       argv[i] !== '--bind' &&
       argv[i] !== '--ro-bind' &&
@@ -854,6 +942,7 @@ export function bindSourceRoots(argv) {
       continue;
     }
     const src = argv[i + 1];
+    i += 2;
     if (typeof src !== 'string' || !isAbsolute(src)) continue;
     try {
       const real = realpathSync(src);
@@ -928,7 +1017,11 @@ export function buildBwrapLaunchPlan({
   if (!lstatSync(realPrClone).isDirectory()) {
     throw new Error(`prCloneDir is not a directory: ${prCloneDir}`);
   }
-  const cloneSensitive = isSensitiveHostPath(realPrClone, resolvedHostHome);
+  const cloneSensitive = isSensitiveHostPath(
+    realPrClone,
+    resolvedHostHome,
+    prCloneDir,
+  );
   if (cloneSensitive) {
     throw new Error(
       `prCloneDir points to sensitive host path (${cloneSensitive}): ${realPrClone}`,
@@ -939,7 +1032,11 @@ export function buildBwrapLaunchPlan({
   if (!lstatSync(realArtifact).isDirectory()) {
     throw new Error(`artifactDir is not a directory: ${artifactDir}`);
   }
-  const artifactSensitive = isSensitiveHostPath(realArtifact, resolvedHostHome);
+  const artifactSensitive = isSensitiveHostPath(
+    realArtifact,
+    resolvedHostHome,
+    artifactDir,
+  );
   if (artifactSensitive) {
     throw new Error(
       `artifactDir points to sensitive host path (${artifactSensitive}): ${realArtifact}`,
@@ -968,6 +1065,7 @@ export function buildBwrapLaunchPlan({
     const trustedSensitive = isSensitiveHostPath(
       realTrustedScripts,
       resolvedHostHome,
+      trustedScriptsDir,
     );
     if (trustedSensitive) {
       throw new Error(
@@ -1008,7 +1106,7 @@ export function buildBwrapLaunchPlan({
     if (!lstatSync(realTool).isDirectory()) {
       throw new Error(`toolchain hostPath is not a directory: ${hostPath}`);
     }
-    const sensitive = isSensitiveHostPath(realTool, resolvedHostHome);
+    const sensitive = isSensitiveHostPath(realTool, resolvedHostHome, hostPath);
     if (sensitive) {
       throw new Error(
         `refusing toolchain bind for sensitive host path (${sensitive}): ${realTool}`,
@@ -1041,7 +1139,11 @@ export function buildBwrapLaunchPlan({
     if (!lstatSync(realProxyDir).isDirectory()) {
       throw new Error(`proxySocketDir is not a directory: ${proxySocketDir}`);
     }
-    const proxySensitive = isSensitiveHostPath(realProxyDir, resolvedHostHome);
+    const proxySensitive = isSensitiveHostPath(
+      realProxyDir,
+      resolvedHostHome,
+      proxySocketDir,
+    );
     if (proxySensitive) {
       throw new Error(
         `proxySocketDir points to sensitive host path (${proxySensitive}): ${realProxyDir}`,
@@ -1364,7 +1466,15 @@ export function buildBwrapLaunchPlan({
     '  [ "$rt" -gt 0 ] || exit 126\n' +
     '  set -- $rs\n' +
     '  [ -n "$1" ] || exit 127\n' +
+    // The kernel resolves every #! interpreter (including env itself) as an
+    // absolute path and enforces the direct-recursion bound before dispatch.
+    '  case "$1" in /*) ;; *) exit 127 ;; esac\n' +
+    '  [ "$rd" -gt 0 ] || exit 126\n' +
     '  case "$1" in */env)\n' +
+    // Stat and walk the env interpreter itself in a subshell so an absent,
+    // non-executable, directory, or broken-shebang env binary fails closed
+    // without clobbering the caller's positional or loop state.
+    '    (resolve_exec "$1" $((rd - 1)) $((rt - 1))) || exit $?\n' +
     '    shift\n' +
     '    re_split=0\n' +
     '    while [ $# -gt 0 ]; do\n' +
@@ -1378,11 +1488,10 @@ export function buildBwrapLaunchPlan({
     // script forever.
     '        -*) exit 126 ;;\n' +
     // Only past -S does env split the tail and apply leading assignments.
-    // Without it the whole tail is one argument, and skipping the assignment
-    // there certified `env FOO=1 sh`, which re-execs the script forever.
-    // coreutils treats any word containing = as an assignment, not just ones
-    // starting with a name character.
-    '        *=*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
+    // Requiring at least one character before `=` (`?*=*`) also fails closed on
+    // empty-name assignments (`=foo`, rejected by POSIX setenv / BSD env): they
+    // fall through to `resolve_exec` and are refused rather than skipped.
+    '        ?*=*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
     '        *)\n' +
     // Without -S the kernel passes the whole tail as one argument, so the
     // program is that entire string, not its first word.
@@ -1390,16 +1499,13 @@ export function buildBwrapLaunchPlan({
     '            resolve_exec "$*" 5 $((rt - 1))\n' +
     '            return 0\n' +
     '          fi\n' +
-    '          ra=$1\n' +
-    '          case "$ra" in\n' +
-    '            "$dq"*"$dq") ra=${ra#"$dq"}; ra=${ra%"$dq"} ;;\n' +
-    '            "$sq"*"$sq") ra=${ra#"$sq"}; ra=${ra%"$sq"} ;;\n' +
-    '          esac\n' +
+    // Refuse any -S shebang containing quotes, backslashes, or `$` instead of
+    // approximating env -S's own quoting/expansion grammar (which previously
+    // certified `-S sh -c "echo BRIDGE"` where the script body never runs).
+    '          case "$rs" in *"$dq"*|*"$sq"*|*\\\\*|*\'$\'*) exit 126 ;; esac\n' +
     // The first non-option word is the program; a later word is its argument,
     // so scanning past an unresolvable one would certify a round env refuses.
-    // A quote spanning words leaves an unresolvable first word, which this
-    // already refuses without modelling env -S's quoting.
-    '          resolve_exec "$ra" 5 $((rt - 1))\n' +
+    '          resolve_exec "$1" 5 $((rt - 1))\n' +
     '          return 0\n' +
     '      esac\n' +
     '    done\n' +
@@ -1410,8 +1516,7 @@ export function buildBwrapLaunchPlan({
     // here; the total bound above exists to terminate cycles, not to model
     // the kernel. A conservative one-argument rule is kept for the direct
     // case: it also refuses runnable `perl -w -T`, which is disclosed.
-    '  ;; *) case "$1" in /*) ;; *) exit 127 ;; esac\n     [ $# -le 2 ] || exit 126\n' +
-    '     [ "$rd" -gt 0 ] || exit 126\n' +
+    '  ;; *) [ $# -le 2 ] || exit 126\n' +
     '     resolve_exec "$1" $((rd - 1)) $((rt - 1)) ;; esac\n' +
     '}\n' +
     'resolve_exec "$1" 5 32\n';
@@ -1626,11 +1731,7 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
     '-c',
     'protocol.ext.allow=never',
   ];
-  const gitSafeEnv = { ...process.env, ...GIT_SAFE_ENV_OVERRIDES };
-  delete gitSafeEnv.GIT_DIR;
-  delete gitSafeEnv.GIT_WORK_TREE;
-  delete gitSafeEnv.GIT_COMMON_DIR;
-  delete gitSafeEnv.GIT_INDEX_FILE;
+  const gitSafeEnv = buildSafeGitEnv();
   const topRes = spawnSync(
     'git',
     [...gitBaseArgs, 'rev-parse', '--show-toplevel'],
@@ -1686,11 +1787,8 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
 // directory, which the host seeds inside the clone before launch. Runs after
 // the shape/seccomp gates so their more specific refusals are not masked.
 function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
-  const gitSafeEnv = { ...process.env, ...GIT_SAFE_ENV_OVERRIDES };
-  delete gitSafeEnv.GIT_DIR;
-  delete gitSafeEnv.GIT_WORK_TREE;
-  delete gitSafeEnv.GIT_COMMON_DIR;
-  delete gitSafeEnv.GIT_INDEX_FILE;
+  const gitSafeEnv = buildSafeGitEnv();
+  const filterOverrides = localFilterOverrides(realPrClone);
   const statusArgs = [...gitStatusArgs(realPrClone)];
   if (typeof excludeRel === 'string' && excludeRel !== '') {
     statusArgs.push('--', `:(exclude)${excludeRel}`);
@@ -1716,14 +1814,7 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
   // index and runs core.fsmonitor as the invoking user, outside the sandbox.
   const flagged = spawnSync(
     'git',
-    [
-      ...localFilterOverrides(realPrClone),
-      ...GIT_HARDENING,
-      '-C',
-      realPrClone,
-      'ls-files',
-      '-v',
-    ],
+    [...filterOverrides, ...GIT_HARDENING, '-C', realPrClone, 'ls-files', '-v'],
     {
       encoding: 'utf8',
       env: gitSafeEnv,
@@ -1745,12 +1836,151 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
   // bound read-write and reused, so an earlier round can write a .gitignore
   // or .git/info/exclude that hides a payload from both status and ls-files.
   // The exclusion keeps this round's own artifact output out of the check.
-  if (hasHostileInfoExclude(realPrClone)) {
-    return `prCloneDir .git/info/exclude hides worktree state at launch — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+  // Convert a throw (e.g. symlinked or oversize .git/info/exclude) into a
+  // structured refusal matching prepare rather than rejecting runBwrapRound.
+  try {
+    if (hasHostileInfoExclude(realPrClone)) {
+      return `prCloneDir .git/info/exclude hides worktree state at launch — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+    }
+  } catch (error) {
+    return `prCloneDir .git/info/exclude could not be validated at launch (${error.message}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
   }
   const ignoreErr = untrackedIgnoreSourceError(realPrClone, { excludeRel });
   if (ignoreErr) {
     return `prCloneDir ignore source hides worktree state at launch (${ignoreErr}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+  }
+  // Never trust the clone's own .git/index stat cache: because /work is bound
+  // read-write, a previous round can modify a tracked file and rewrite
+  // .git/index's stat fields + trailing SHA-1 so status and ls-files both
+  // report clean. Seed a host-owned throwaway index directly from HEAD (zero
+  // stat cache) and hash every tracked file against HEAD's tree.
+  const scratchIdxDir = mkdtempSync(join(tmpdir(), 'qwen-verify-idx-'));
+  try {
+    chmodSync(scratchIdxDir, 0o700);
+    const idxEnv = {
+      ...gitSafeEnv,
+      GIT_INDEX_FILE: join(scratchIdxDir, 'index'),
+    };
+    const baseArgs = [...filterOverrides, ...GIT_HARDENING, '-C', realPrClone];
+    const readTree = spawnSync('git', [...baseArgs, 'read-tree', 'HEAD'], {
+      encoding: 'utf8',
+      env: idxEnv,
+      timeout: 30000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    if (readTree.status !== 0) {
+      return `prCloneDir HEAD tree could not be read into throwaway index (${readTree.error?.code ?? readTree.status}): ${realPrClone}`;
+    }
+    const refreshed = spawnSync(
+      'git',
+      [...baseArgs, 'update-index', '--refresh'],
+      {
+        encoding: 'utf8',
+        env: idxEnv,
+        timeout: 60000,
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
+    if (refreshed.status !== 0 || (refreshed.stdout ?? '').trim() !== '') {
+      const shown = (refreshed.stdout ?? refreshed.stderr ?? '')
+        .trim()
+        .split('\n')
+        .slice(0, 5)
+        .join(', ');
+      return `prCloneDir tracked content differs from HEAD at launch (${shown || refreshed.status}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+    }
+    // `update-index --refresh` runs git's `ident` clean conversion, which
+    // collapses any `$Id: ... $` edit back to `$Id$`. For tracked files with
+    // `ident: set` (zero on typical repos), verify raw bytes directly against
+    // the HEAD blob, permitting only git's own `$Id: <blobOid> $` expansion.
+    const staged = spawnSync('git', [...baseArgs, 'ls-files', '-s', '-z'], {
+      encoding: 'utf8',
+      env: idxEnv,
+      timeout: 15000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (staged.status !== 0) {
+      return `prCloneDir tracked index could not be listed (${staged.error?.code ?? staged.status}): ${realPrClone}`;
+    }
+    const entriesByPath = new Map();
+    const pathList = [];
+    for (const rec of (staged.stdout ?? '').split('\0')) {
+      if (!rec) continue;
+      const tab = rec.indexOf('\t');
+      if (tab === -1) continue;
+      const [mode, oid] = rec.slice(0, tab).split(' ');
+      const relPath = rec.slice(tab + 1);
+      if (!relPath) continue;
+      entriesByPath.set(relPath, { mode, oid });
+      pathList.push(relPath);
+    }
+    if (pathList.length > 0) {
+      const attrs = spawnSync(
+        'git',
+        [
+          ...GIT_HARDENING,
+          '-C',
+          realPrClone,
+          'check-attr',
+          '--stdin',
+          '-z',
+          'ident',
+        ],
+        {
+          input: `${pathList.join('\0')}\0`,
+          encoding: 'utf8',
+          env: gitSafeEnv,
+          timeout: 15000,
+          maxBuffer: 16 * 1024 * 1024,
+        },
+      );
+      if (attrs.status !== 0) {
+        return `prCloneDir ident attributes could not be checked (${attrs.error?.code ?? attrs.status}): ${realPrClone}`;
+      }
+      const tokens = (attrs.stdout ?? '').split('\0');
+      for (let i = 0; i + 2 < tokens.length; i += 3) {
+        const relPath = tokens[i];
+        const value = tokens[i + 2];
+        if (value !== 'set') continue;
+        const entry = entriesByPath.get(relPath);
+        if (!entry || (entry.mode !== '100644' && entry.mode !== '100755')) {
+          continue;
+        }
+        const blobRes = spawnSync(
+          'git',
+          [...GIT_HARDENING, '-C', realPrClone, 'cat-file', 'blob', entry.oid],
+          {
+            encoding: 'buffer',
+            env: gitSafeEnv,
+            timeout: 10000,
+            maxBuffer: 32 * 1024 * 1024,
+          },
+        );
+        if (blobRes.status !== 0 || !Buffer.isBuffer(blobRes.stdout)) {
+          return `prCloneDir HEAD blob could not be read for ident file ${relPath}: ${realPrClone}`;
+        }
+        const absFile = join(realPrClone, relPath);
+        let st;
+        try {
+          st = lstatSync(absFile);
+        } catch {
+          return `prCloneDir ident file missing at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+        }
+        if (!st.isFile()) {
+          return `prCloneDir ident file is not a regular file at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+        }
+        const worktreeRaw = readFileSync(absFile).toString('latin1');
+        const normalized = worktreeRaw.replaceAll(
+          `$Id: ${entry.oid} $`,
+          '$Id$',
+        );
+        if (normalized !== blobRes.stdout.toString('latin1')) {
+          return `prCloneDir ident-attributed file differs from HEAD at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+        }
+      }
+    }
+  } finally {
+    rmSync(scratchIdxDir, { recursive: true, force: true });
   }
   return null;
 }

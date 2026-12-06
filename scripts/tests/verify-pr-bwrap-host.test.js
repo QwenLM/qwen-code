@@ -16,8 +16,10 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
@@ -193,7 +195,8 @@ function writeHostContext(dir, overrides = {}) {
 
 function nodeToolchainForHost() {
   const binDir = dirname(realpathSync(process.execPath));
-  if (binDir === '/usr/bin' || binDir === '/usr/local/bin') {
+  // Guest PATH only includes /usr/bin and /bin, not /usr/local/bin.
+  if (binDir === '/usr/bin') {
     return { toolchainBinds: [], nodeCmd: process.execPath };
   }
   const prefix = dirname(binDir);
@@ -824,6 +827,112 @@ describe('verify-pr-bwrap-host unit tests', () => {
       }),
     ).toThrow(/trustedScriptsDir points to sensitive host path/);
 
+    // R12-1: structural refusal for unlisted dot-directories under $HOME
+    // (~/.gnupg, ~/.cargo, ~/.password-store, ~/.m2, ~/.terraform.d) and for
+    // credential/dot directories symlinked outside $HOME.
+    for (const rel of [
+      '.gnupg',
+      join('.gnupg', 'private-keys-v1.d'),
+      '.cargo',
+      '.password-store',
+      '.m2',
+      '.terraform.d',
+    ]) {
+      const dotDir = join(fakeHome, rel);
+      mkdirSync(dotDir, { recursive: true });
+      expect(
+        () =>
+          buildBwrapLaunchPlan({
+            runId: 'bw-r12-1-art',
+            prCloneDir: prClone,
+            artifactDir: dotDir,
+            command: ['/usr/bin/true'],
+            prlimitPath: '/usr/bin/prlimit',
+            hostHome: fakeHome,
+          }),
+        `artifactDir ${rel}`,
+      ).toThrow(/sensitive host path/);
+      expect(
+        () =>
+          buildBwrapLaunchPlan({
+            runId: 'bw-r12-1-trusted',
+            prCloneDir: prClone,
+            artifactDir: artifact,
+            trustedScriptsDir: dotDir,
+            command: ['/usr/bin/true'],
+            prlimitPath: '/usr/bin/prlimit',
+            hostHome: fakeHome,
+          }),
+        `trustedScriptsDir ${rel}`,
+      ).toThrow(/sensitive host path/);
+      expect(
+        () =>
+          buildBwrapLaunchPlan({
+            runId: 'bw-r12-1-tool',
+            prCloneDir: prClone,
+            artifactDir: artifact,
+            toolchainBinds: [{ hostPath: dotDir, name: 'tools' }],
+            command: ['/usr/bin/true'],
+            prlimitPath: '/usr/bin/prlimit',
+            hostHome: fakeHome,
+          }),
+        `toolchain ${rel}`,
+      ).toThrow(/sensitive host path/);
+    }
+    const symHome = join(root, 'sym-cred-home');
+    const symHomeAlias = join(root, 'sym-cred-home-alias');
+    const outsideSsh = join(root, 'outside-ssh-keys');
+    const outsideGpg = join(root, 'outside-gpg-keys');
+    const outsideGh = join(root, 'outside-gh-creds');
+    const outsideKeyrings = join(root, 'outside-local-keyrings');
+    mkdirSync(join(symHome, '.config'), { recursive: true });
+    mkdirSync(join(symHome, '.local', 'share'), { recursive: true });
+    mkdirSync(outsideSsh, { recursive: true });
+    mkdirSync(outsideGpg, { recursive: true });
+    mkdirSync(outsideGh, { recursive: true });
+    mkdirSync(outsideKeyrings, { recursive: true });
+    symlinkSync(symHome, symHomeAlias);
+    symlinkSync(outsideSsh, join(symHome, '.ssh'));
+    symlinkSync(outsideGpg, join(symHome, '.gnupg'));
+    symlinkSync(outsideGh, join(symHome, '.config', 'gh'));
+    symlinkSync(outsideKeyrings, join(symHome, '.local', 'share', 'keyrings'));
+    for (const [target, homeArg] of [
+      [join(symHome, '.ssh'), symHome],
+      [outsideSsh, symHome],
+      [join(symHome, '.gnupg'), symHome],
+      [outsideGpg, symHome],
+      [join(symHome, '.config', 'gh'), symHome],
+      [outsideGh, symHome],
+      [join(symHome, '.local', 'share', 'keyrings'), symHome],
+      [join(symHomeAlias, '.local', 'share', 'keyrings'), symHomeAlias],
+    ]) {
+      expect(
+        () =>
+          buildBwrapLaunchPlan({
+            runId: 'bw-r12-1-sym',
+            prCloneDir: prClone,
+            artifactDir: artifact,
+            toolchainBinds: [{ hostPath: target, name: 'tools' }],
+            command: ['/usr/bin/true'],
+            prlimitPath: '/usr/bin/prlimit',
+            hostHome: homeArg,
+          }),
+        `symlinked credential ${target}`,
+      ).toThrow(/sensitive host path/);
+    }
+
+    // bindSourceRoots must stop at `--` so workload args shaped like mount
+    // flags are not mistaken for host mount sources.
+    const argPlan = buildBwrapLaunchPlan({
+      runId: 'bw-bind-stop',
+      prCloneDir: prClone,
+      artifactDir: artifact,
+      command: ['/usr/bin/true', '--ro-bind', root, '/ignored'],
+      prlimitPath: '/usr/bin/prlimit',
+      hostHome: fakeHome,
+    });
+    expect(bindSourceRoots(argPlan.argv)).not.toContain(realpathSync(root));
+
     // R1-13: refuse trustedScriptsDir or toolchainBinds overlapping writable prCloneDir/artifactDir.
     const cloneScripts = join(prClone, 'scripts');
     mkdirSync(cloneScripts, { recursive: true });
@@ -994,17 +1103,22 @@ describe('verify-pr-bwrap-host unit tests', () => {
       expect(grpRes.ok).toBe(false);
       expect(grpRes.reasons).toContain('bwrap-group-writable');
 
-      // R1-3: missing prlimit must fail closed in probeBwrapCapabilities.
-      if (existsSync('/usr/bin/bwrap')) {
-        const noPrlimit = probeBwrapCapabilities({
-          platform: 'linux',
-          prlimitBin: join(root, 'missing-prlimit'),
-        });
-        expect(noPrlimit.ok).toBe(false);
-        expect(noPrlimit.reasons.some((r) => /^prlimit-missing/.test(r))).toBe(
-          true,
-        );
-      }
+      // R1-3: missing prlimit must fail closed in probeBwrapCapabilities on
+      // every Linux host, not only hosts where /usr/bin/bwrap is installed.
+      const verBin = join(root, 'ver-bwrap');
+      writeFileSync(verBin, '#!/bin/sh\necho "bubblewrap 0.9.0"\n', {
+        mode: 0o755,
+      });
+      chmodSync(verBin, 0o755);
+      const noPrlimit = probeBwrapCapabilities({
+        platform: 'linux',
+        bwrapBin: verBin,
+        prlimitBin: join(root, 'missing-prlimit'),
+      });
+      expect(noPrlimit.ok).toBe(false);
+      expect(noPrlimit.reasons.some((r) => /^prlimit-missing/.test(r))).toBe(
+        true,
+      );
     }
 
     // CLI refuses --no-seccomp on `run`, unpaired --model-upstream, and Windows-style paths in --toolchain.
@@ -2187,6 +2301,19 @@ esac
       const shadowHead = join(shadowBin, 'head');
       writeFileSync(shadowHead, '#!/nonexistent-interp-xyz\n');
       chmodSync(shadowHead, 0o755);
+      // R11-1: hostile env binaries in the interpreter position (missing,
+      // non-executable, directory, and script with broken shebang).
+      const envHostileDir = join(root, 'env-hostile');
+      mkdirSync(join(envHostileDir, 'nonexec'), { recursive: true });
+      mkdirSync(join(envHostileDir, 'dir', 'env'), { recursive: true });
+      mkdirSync(join(envHostileDir, 'broken'), { recursive: true });
+      const nonExecEnv = join(envHostileDir, 'nonexec', 'env');
+      writeFileSync(nonExecEnv, '#!/bin/sh\nexit 0\n');
+      chmodSync(nonExecEnv, 0o644);
+      const dirEnv = join(envHostileDir, 'dir', 'env');
+      const brokenEnvScript = join(envHostileDir, 'broken', 'env');
+      writeFileSync(brokenEnvScript, '#!/nonexistent-interp-xyz\nexit 0\n');
+      chmodSync(brokenEnvScript, 0o755);
 
       // wantMarker is the security property; a refusal's exact 126/127 split
       // differs between shells, so only a non-zero exit is pinned there.
@@ -2326,8 +2453,9 @@ esac
           false,
           null,
         ],
-        // coreutils treats any word containing = as an assignment, not only
-        // ones that start with a name character.
+        // Non-empty assignment names before `=` work in POSIX setenv / BSD / GNU
+        // env, while an empty name (`=foo`) is rejected by POSIX/BSD env and
+        // must fail closed rather than relying on GNU putenv.
         [
           'env-S-assignment-digit-name',
           [script('f33a', '#!/usr/bin/env -S 9A=1 sh\nexit 0\n')],
@@ -2337,8 +2465,8 @@ esac
         [
           'env-S-assignment-empty-name',
           [script('f33b', '#!/usr/bin/env -S =foo sh\nexit 0\n')],
-          true,
-          0,
+          false,
+          null,
         ],
         [
           'env-S-assignment-dash-name',
@@ -2413,17 +2541,50 @@ esac
               ],
             ]
           : []),
+        // Positive control: unquoted multi-word -S passes flags to the target
+        // and runs the script body.
         [
-          'env-S-multiword',
-          [script('s17', '#!/usr/bin/env -S sh -c "exit 0"\n')],
+          'env-S-multiword-unquoted',
+          [script('s17u', '#!/usr/bin/env -S sh -e\nexit 0\n')],
           true,
           0,
+        ],
+        // R11-1 Entrance (a): any quote, backslash, or `$` in an env -S line
+        // is refused instead of approximating env -S's own grammar.
+        [
+          'env-S-quoted-bridge',
+          [
+            script(
+              'r11a1',
+              '#!/usr/bin/env -S sh -c "echo BRIDGE"\necho BODY-RAN\n',
+            ),
+          ],
+          false,
+          null,
+        ],
+        [
+          'env-S-quoted-missing-cmd',
+          [script('r11a2', '#!/usr/bin/env -S sh -c "no-such-tool"\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-S-backslash',
+          [script('r11a3', '#!/usr/bin/env -S sh\\ -e\nexit 0\n')],
+          false,
+          null,
+        ],
+        [
+          'env-S-dollar',
+          [script('r11a4', '#!/usr/bin/env -S $SHELL\nexit 0\n')],
+          false,
+          null,
         ],
         [
           'env-S-quoted-program',
           [script('s19', '#!/usr/bin/env -S "sh"\nexit 0\n')],
-          true,
-          0,
+          false,
+          null,
         ],
         [
           'env-S-quoted-span',
@@ -2441,6 +2602,44 @@ esac
               '#!/usr/bin/env -S "no-such-tool-xyz -c" sh\nexit 0\n',
             ),
           ],
+          false,
+          null,
+        ],
+        // R11-1 Entrance (b): the env interpreter position itself must be an
+        // existing, executable regular file at an absolute path (and walked if
+        // it is itself a script).
+        [
+          'env-binary-missing',
+          [
+            script(
+              'r11b1',
+              `#!${join(envHostileDir, 'missing', 'env')} -S sh\nexit 0\n`,
+            ),
+          ],
+          false,
+          null,
+        ],
+        [
+          'env-binary-not-executable',
+          [script('r11b2', `#!${nonExecEnv} -S sh\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'env-binary-is-directory',
+          [script('r11b3', `#!${dirEnv} -S sh\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'env-binary-broken-shebang',
+          [script('r11b4', `#!${brokenEnvScript} -S sh\nexit 0\n`)],
+          false,
+          null,
+        ],
+        [
+          'env-binary-relative',
+          [script('r11b5', '#!env -S sh\nexit 0\n')],
           false,
           null,
         ],
@@ -3106,12 +3305,11 @@ describe.skipIf(!liveProbe.ok)(
       expect(forged.ok).toBe(false);
       expect(existsSync(join(art2, 'boundary.json'))).toBe(false);
 
-      // R10-1 could not be reproduced as reported, and this arm pins why.
-      // hostMarkerPath is built from realArtifact, which realpathSync resolved
-      // at plan time, so swapping the original directory afterwards cannot
-      // redirect it — the swap below leaves the host path gone, not followed.
-      // A marker symlinked at the leaf is the only shape the round controls,
-      // and unlink removes the link, never its target. Both are asserted.
+      // R10-1: a nested --artifact-dir shares the /work bind and gets no bind
+      // of its own, so the round can replace /work/art with a relative symlink
+      // (`ln -s victim /work/art`) that resolves on the host to <clone>/victim.
+      // Without the realpath guard, post-round lstat+unlink follow the symlink
+      // into victim and delete the host file. Removing the guard makes this red.
       const clone1 = join(root, 'c1');
       const head1 = initGitPrClone(clone1);
       const victim = join(clone1, 'victim');
@@ -3135,14 +3333,18 @@ describe.skipIf(!liveProbe.ok)(
         command: [
           '/usr/bin/sh',
           '-c',
-          'rm -rf /work/art && ln -s /work/victim /work/art; exit 0',
+          'rm -rf /work/art && ln -s victim /work/art; exit 0',
         ],
       });
       expect(swapped.ok).toBe(false);
       expect(existsSync(decoy)).toBe(true);
+      expect(readFileSync(decoy, 'utf8')).toBe(
+        'host file the round must not delete',
+      );
 
-      // The leaf shape: the round replaces the marker itself with a symlink to
-      // a host file. The round must be refused and the target must survive.
+      // The leaf shape: the round replaces the marker itself with a relative
+      // symlink to a host file. The round must be refused and the target must
+      // survive untouched.
       const clone4 = join(root, 'c4');
       const head4 = initGitPrClone(clone4);
       const target4 = join(clone4, 'host-secret.txt');
@@ -3164,12 +3366,212 @@ describe.skipIf(!liveProbe.ok)(
         command: [
           '/usr/bin/sh',
           '-c',
-          'rm -f /work/art/.verify-round-started; ln -s /work/host-secret.txt /work/art/.verify-round-started; exit 0',
+          'rm -f /work/art/.verify-round-started; ln -s ../host-secret.txt /work/art/.verify-round-started; exit 0',
         ],
       });
       expect(leaf.ok).toBe(false);
       expect(existsSync(target4)).toBe(true);
       expect(readFileSync(target4, 'utf8')).toBe('must survive');
+    });
+
+    it('R14-1 + R12-2(ident) + F7: detects forged .git/index stat cache, ident-hidden edits, and returns structured refusal for symlinked .git/info/exclude', async () => {
+      const root = makeTempDir('vbw-r14-');
+      const ctxDir = join(root, 'ctx');
+      mkdirSync(ctxDir, { recursive: true });
+
+      // R14-1: overwrite a tracked file and forge .git/index's stat cache +
+      // trailing SHA-1 while keeping HEAD's blob oid. Both git status and
+      // git ls-files -v report clean; only the throwaway-index content pass
+      // catches the tampering.
+      const cloneIdx = join(root, 'c-idx');
+      initGitPrClone(cloneIdx);
+      const targetFile = join(cloneIdx, 'payload.txt');
+      writeFileSync(targetFile, 'original-content\n');
+      commitFixtureTree(cloneIdx, 'r14-1 base');
+      const headIdx = spawnSync('git', ['-C', cloneIdx, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      const artIdx = join(root, 'art-idx');
+      mkdirSync(artIdx, { recursive: true });
+      seedPassingArtifacts(artIdx, headIdx);
+      const ctxIdx = writeHostContext(ctxDir, { headRefOid: headIdx });
+
+      writeFileSync(targetFile, 'TAMPERED-payload-diff-size!\n');
+      const st = statSync(targetFile, { bigint: true });
+      const indexPath = join(cloneIdx, '.git', 'index');
+      const idxBuf = Buffer.from(readFileSync(indexPath));
+      const version = idxBuf.readUInt32BE(4);
+      const entryCount = idxBuf.readUInt32BE(8);
+      let off = 12;
+      let patched = false;
+      for (let i = 0; i < entryCount; i++) {
+        const flags = idxBuf.readUInt16BE(off + 60);
+        const nameOff =
+          version >= 3 && (flags & 0x4000) !== 0 ? off + 64 : off + 62;
+        const nul = idxBuf.indexOf(0, nameOff);
+        const name = idxBuf.subarray(nameOff, nul).toString('utf8');
+        if (name === 'payload.txt') {
+          const ctimeSec = Number(st.ctimeNs / 1_000_000_000n) >>> 0;
+          const ctimeNs = Number(st.ctimeNs % 1_000_000_000n) >>> 0;
+          const mtimeSec = Number(st.mtimeNs / 1_000_000_000n) >>> 0;
+          const mtimeNs = Number(st.mtimeNs % 1_000_000_000n) >>> 0;
+          idxBuf.writeUInt32BE(ctimeSec, off + 0);
+          idxBuf.writeUInt32BE(ctimeNs, off + 4);
+          idxBuf.writeUInt32BE(mtimeSec, off + 8);
+          idxBuf.writeUInt32BE(mtimeNs, off + 12);
+          idxBuf.writeUInt32BE(Number(st.dev & 0xffffffffn) >>> 0, off + 16);
+          idxBuf.writeUInt32BE(Number(st.ino & 0xffffffffn) >>> 0, off + 20);
+          idxBuf.writeUInt32BE(Number(st.uid & 0xffffffffn) >>> 0, off + 28);
+          idxBuf.writeUInt32BE(Number(st.gid & 0xffffffffn) >>> 0, off + 32);
+          idxBuf.writeUInt32BE(Number(st.size & 0xffffffffn) >>> 0, off + 36);
+          patched = true;
+          break;
+        }
+        const rawLen = nul - off + 1;
+        off += Math.ceil(rawLen / 8) * 8;
+      }
+      expect(patched).toBe(true);
+      const digest = createHash('sha1')
+        .update(idxBuf.subarray(0, idxBuf.length - 20))
+        .digest();
+      digest.copy(idxBuf, idxBuf.length - 20);
+      writeFileSync(indexPath, idxBuf);
+      // Advance .git/index mtime ahead of the file so git's racy-index guard
+      // trusts the forged stat cache.
+      const future = new Date(Date.now() + 5000);
+      utimesSync(indexPath, future, future);
+
+      // Negative controls: status and ls-files -v are both fooled by the forgery.
+      expect(
+        spawnSync('git', ['-C', cloneIdx, 'status', '--porcelain'], {
+          encoding: 'utf8',
+        }).stdout.trim(),
+      ).toBe('');
+      expect(
+        spawnSync('git', ['-C', cloneIdx, 'ls-files', '-v'], {
+          encoding: 'utf8',
+        })
+          .stdout.trim()
+          .split('\n')
+          .every((l) => l.startsWith('H ')),
+      ).toBe(true);
+
+      const forgedIdxOut = await runBwrapRound({
+        contextPath: ctxIdx.path,
+        contextSha256: ctxIdx.sha256,
+        artifactDir: artIdx,
+        prCloneDir: cloneIdx,
+        launcherDir: join(root, 'l-idx'),
+        command: ['/usr/bin/true'],
+      });
+      expect(forgedIdxOut.ok).toBe(false);
+      expect(forgedIdxOut.errors.join('\n')).toMatch(
+        /tracked content differs from HEAD at launch/,
+      );
+
+      // R12-2 `ident` channel: a tracked .gitattributes with `ident` makes
+      // update-index --refresh collapse `$Id: PWNED! $` back to `$Id$`.
+      // Clean expansion (`$Id: <blobOid> $`) must pass; tampered text must refuse.
+      const cloneIdent = join(root, 'c-ident');
+      initGitPrClone(cloneIdent);
+      writeFileSync(join(cloneIdent, '.gitattributes'), 'ident.txt ident\n');
+      const identFile = join(cloneIdent, 'ident.txt');
+      writeFileSync(identFile, 'head $Id$ tail\n');
+      commitFixtureTree(cloneIdent, 'r12-2 ident base');
+      const headIdent = spawnSync(
+        'git',
+        ['-C', cloneIdent, 'rev-parse', 'HEAD'],
+        { encoding: 'utf8' },
+      ).stdout.trim();
+      const blobOid = spawnSync(
+        'git',
+        ['-C', cloneIdent, 'rev-parse', 'HEAD:ident.txt'],
+        { encoding: 'utf8' },
+      ).stdout.trim();
+      const artIdent = join(root, 'art-ident');
+      mkdirSync(artIdent, { recursive: true });
+      seedPassingArtifacts(artIdent, headIdent);
+      const ctxIdent = writeHostContext(ctxDir, { headRefOid: headIdent });
+
+      // Positive control: a real git checkout writes `$Id: <blobOid> $` and
+      // updates the index; our ident check must accept that clean expansion.
+      rmSync(identFile, { force: true });
+      spawnSync(
+        'git',
+        [
+          '-C',
+          cloneIdent,
+          '-c',
+          'core.hooksPath=/dev/null',
+          'checkout',
+          '--',
+          'ident.txt',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(readFileSync(identFile, 'utf8')).toBe(
+        `head $Id: ${blobOid} $ tail\n`,
+      );
+      const cleanIdentOut = await runBwrapRound({
+        contextPath: ctxIdent.path,
+        contextSha256: ctxIdent.sha256,
+        artifactDir: artIdent,
+        prCloneDir: cloneIdent,
+        launcherDir: join(root, 'l-ident-ok'),
+        command: ['/usr/bin/true'],
+      });
+      expect(cleanIdentOut.ok).toBe(true);
+
+      // Tampered ident payload: same 40-char span so size matches too; git
+      // status is empty, ls-files is H, and even update-index --refresh
+      // collapses it, so only raw-byte verification catches it.
+      writeFileSync(
+        identFile,
+        `head $Id: ${'PWNED!'.padEnd(blobOid.length, 'x')} $ tail\n`,
+      );
+      expect(
+        spawnSync('git', ['-C', cloneIdent, 'status', '--porcelain'], {
+          encoding: 'utf8',
+        }).stdout.trim(),
+      ).toBe('');
+      const tamperedIdentOut = await runBwrapRound({
+        contextPath: ctxIdent.path,
+        contextSha256: ctxIdent.sha256,
+        artifactDir: artIdent,
+        prCloneDir: cloneIdent,
+        launcherDir: join(root, 'l-ident-bad'),
+        command: ['/usr/bin/true'],
+      });
+      expect(tamperedIdentOut.ok).toBe(false);
+      expect(tamperedIdentOut.errors.join('\n')).toMatch(
+        /ident-attributed file differs from HEAD at launch/,
+      );
+
+      // Verify F7: a symlinked .git/info/exclude returns a structured refusal
+      // `{ ok: false, errors }` instead of throwing out of runBwrapRound.
+      const cloneExcl = join(root, 'c-excl');
+      const headExcl = initGitPrClone(cloneExcl);
+      const artExcl = join(root, 'art-excl');
+      mkdirSync(artExcl, { recursive: true });
+      seedPassingArtifacts(artExcl, headExcl);
+      const ctxExcl = writeHostContext(ctxDir, { headRefOid: headExcl });
+      const exclTarget = join(root, 'fake-exclude');
+      writeFileSync(exclTarget, '*\n');
+      const exclPath = join(cloneExcl, '.git', 'info', 'exclude');
+      rmSync(exclPath, { force: true });
+      symlinkSync(exclTarget, exclPath);
+      const symExclOut = await runBwrapRound({
+        contextPath: ctxExcl.path,
+        contextSha256: ctxExcl.sha256,
+        artifactDir: artExcl,
+        prCloneDir: cloneExcl,
+        launcherDir: join(root, 'l-excl'),
+        command: ['/usr/bin/true'],
+      });
+      expect(symExclOut.ok).toBe(false);
+      expect(symExclOut.errors.join('\n')).toMatch(
+        /\.git\/info\/exclude could not be validated at launch/,
+      );
     });
 
     it('R12-2: an ignore source written by an earlier round cannot hide a payload from the launch gate', async () => {

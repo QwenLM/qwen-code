@@ -224,7 +224,11 @@ const ESCALATION_RULES = [
       ) {
         return false;
       }
-      if (/(?:^|\/)(?:esbuild(?:\.[^/]+)?\.[cm]?js|build\.mjs)$/i.test(p)) {
+      if (
+        /(?:^|\/)(?:[^/]+\.config\.[cm]?[jt]sx?|\.[^/]+rc\.[cm]?[jt]s|esbuild(?:\.[^/]+)?\.[cm]?js|build\.mjs|build\.rs)$/i.test(
+          p,
+        )
+      ) {
         return true;
       }
       if (/(?:^|\/)src\//i.test(p)) {
@@ -251,6 +255,43 @@ const ESCALATION_RULES = [
       /\.(?:node|wasm|so|dylib|dll|exe|bin|sh|bash|zsh|ps1|bat|cmd)$/i.test(p),
   },
 ];
+
+function isProvablyInertPath(p) {
+  if (
+    /^(?:docs|docs-site)\//i.test(p) &&
+    (/\.(?:md|mdx|txt|rst|json|ya?ml|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv)$/i.test(
+      p,
+    ) ||
+      /(?:^|\/)_meta\.[cm]?[jt]s$/i.test(p))
+  ) {
+    return true;
+  }
+  if (
+    /\.(?:md|mdx|txt|rst|svg|png|jpe?g|gif|webp|ico|css|scss|less|csv|snap)$/i.test(
+      p,
+    ) ||
+    /^(?:LICENSE|CHANGELOG|README|CONTRIBUTING|SECURITY|NOTICE|AUTHORS)(?:\.[^/]+)?$/i.test(
+      p,
+    )
+  ) {
+    return true;
+  }
+  if (/(?:^|\/)(?:fixtures|test-fixtures|compat-fixtures)\//i.test(p)) {
+    return true;
+  }
+  if (
+    !/(?:^|\/)[^/]+\.config\.[cm]?[jt]sx?$/i.test(p) &&
+    (/(?:^|\/)(?:__tests__|tests?|e2e)\//i.test(p) ||
+      /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p) ||
+      /^integration-tests\//i.test(p))
+  ) {
+    return true;
+  }
+  if (/^(?:packages|integrations)\/.+\/(?:src|client|server)\//i.test(p)) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Parses `git diff --raw --no-renames -z` output into changed paths plus
@@ -381,6 +422,12 @@ export function detectMandatoryEscalations(
       hits.push({ path: normalized, reason: 'symlink-or-submodule' });
     } else if (!matched && execSet.has(normalized)) {
       hits.push({ path: normalized, reason: 'executable-or-binary' });
+    } else if (!matched && !isProvablyInertPath(normalized)) {
+      // Fail closed on any path outside provably-inert source, test, and doc
+      // trees so host-evaluated build scripts or configs (e.g. Cargo.toml,
+      // binding.gyp, eslint-rules/*, exceljs-build.ts, future tooling) cannot
+      // bypass escalation merely by not appearing on a name list above.
+      hits.push({ path: normalized, reason: 'non-inert-path' });
     }
   }
   return hits;
@@ -875,10 +922,21 @@ export const GIT_SAFE_ENV_OVERRIDES = Object.freeze({
   GIT_NO_REPLACE_OBJECTS: '1',
 });
 
+export function buildSafeGitEnv(baseEnv = process.env) {
+  const env = { ...baseEnv, ...GIT_SAFE_ENV_OVERRIDES };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_COMMON_DIR;
+  delete env.GIT_INDEX_FILE;
+  delete env.GIT_OBJECT_DIRECTORY;
+  delete env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  return env;
+}
+
 function run(command, args, options = {}) {
   const env =
     command === 'git'
-      ? { ...(options.env ?? process.env), ...GIT_SAFE_ENV_OVERRIDES }
+      ? buildSafeGitEnv(options.env ?? process.env)
       : options.env;
   return spawnSync(command, args, {
     encoding: 'utf8',
@@ -989,6 +1047,11 @@ export const GIT_HARDENING = [
   'credential.helper=',
   '-c',
   'core.excludesFile=/dev/null',
+  // Prevent a PR-writable .git/config from injecting external gitattributes
+  // (e.g. `* ident` or `/dev/zero`) via core.attributesFile while keeping
+  // tracked in-repo .gitattributes intact.
+  '-c',
+  'core.attributesFile=/dev/null',
   // A PR-writable .git/config can otherwise hide an in-place, same-size,
   // mtime-restored edit from both halves of the launch clean-tree gate.
   '-c',
@@ -1048,7 +1111,10 @@ function readLocalAndWorktreeConfigKeys(root) {
   const spawnOpts = {
     encoding: 'buffer',
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, ...GIT_SAFE_ENV_OVERRIDES },
+    // Scrub inherited GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR/GIT_INDEX_FILE so a
+    // caller shell exporting them cannot steer filter enumeration to a decoy
+    // repo while the subsequent git status inspects the real clone.
+    env: buildSafeGitEnv(),
   };
   const scoped = spawnSync(
     'git',

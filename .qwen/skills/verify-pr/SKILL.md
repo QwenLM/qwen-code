@@ -964,21 +964,22 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
    inside `bwrap`).
 3. **Run the host-orchestrated bwrap round** using
    `<trusted-clone>/scripts/verify-pr-bwrap-host.mjs`, passing the `run`
-   subcommand together with `--context`, `--context-sha256`, `--launcher-dir`,
-   `--artifact-dir`, `--pr-clone`, optional `--toolchain`,
-   `--model-upstream` plus `--model-key-file` (for host-side UDS model proxy
-   access without exposing the real API key inside the sandbox), optional
+   subcommand together with `--context`, `--context-sha256`, `--launcher-dir`
+   (must live outside `--pr-clone` and `--artifact-dir`), `--artifact-dir`,
+   `--pr-clone`, optional `--toolchain`, optional `--timeout-sec` (default
+   1800), `--model-upstream` plus `--model-key-file` (for host-side UDS model
+   proxy access without exposing the real API key inside the sandbox), optional
    `--run-checker`, and the sandboxed command after `--`.
    - **Toolchain and PATH:** the sandbox `PATH` contains only the two base
      system directories — /usr/bin and /bin — plus the bin subdirectory of each
      mounted toolchain when the bound prefix contains one; by default it omits
      paths under /usr/local/bin. Whenever Node or another runtime lives outside
      those two directories, such as under /usr/local/bin on GitHub Actions
-     images and source-built or Linuxbrew hosts, or under nvm, volta, asdf, or
-     a custom prefix, pass `--toolchain` using `<prefix>:<name>` syntax
-     pointing to the toolchain prefix directory, for example binding /usr/local
-     as local rather than its bin child directory, and never bind a directory
-     overlapping `--pr-clone` or `--artifact-dir`.
+     images and source-built hosts, or under a non-dot custom prefix, pass
+     `--toolchain` using `<prefix>:<name>` syntax pointing to the toolchain
+     prefix directory, for example binding /usr/local as local rather than its
+     bin child directory, and never bind a hidden top-level home directory or
+     anything overlapping `--pr-clone` or `--artifact-dir`.
    - **Launcher exit status vs. command exit status:** the launcher exit code
      and JSON `ok` field reflect only sandbox lifecycle, teardown, and
      checker-gate integrity (`outputStatus` equal to complete), not whether the
@@ -1039,17 +1040,19 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        command that really ran are still certified.
      - These shapes need another program's own grammar and are refused: an
        `env` option other than `-S` or `--split-string`, before the target or
-       after it; an env -S string whose quotes span words; and two option
-       words after a non-env interpreter. The last has a one-word workaround
-       — write perl -wT rather than perl -w -T.
+       after it; any env -S line carrying quotes, backslashes, or `$`; an
+       empty-name assignment (`=foo`); and two option words after a non-env
+       interpreter. The last has a one-word workaround — write perl -wT rather
+       than perl -w -T.
      - Several of those refusals are deliberate over-refusals: the workload
        would run, and the conservative side is taken so a round that never
        started is never certified. Under `-S`, these are over-refusals —
-       `-i`, `-v`, `--debug`, `--unset=NAME` and `--chdir=DIR` all run. So are
-       two option words after a non-env interpreter, with the one-word
-       workaround above, and a builtin with no external counterpart that bash
-       can run through its exec builtin but dash cannot. This is a
-       conservative bound, not an enumeration of everything that can run.
+       `-i`, `-v`, `--debug`, `--unset=NAME`, `--chdir=DIR`, and quoted
+       targets all run. So are two option words after a non-env interpreter,
+       with the one-word workaround above, and a builtin with no external
+       counterpart that bash can run through its exec builtin but dash cannot.
+       This is a conservative bound, not an enumeration of everything that can
+       run.
      - Two chain mechanisms are bounded differently. A direct shebang recurses
        inside one execve and the kernel refuses the sixth indirection, so the
        walker refuses it too. Each env -S hop is a fresh process whose
@@ -1058,11 +1061,12 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
        chain is refused.
      - The checkout must be clean at launch, not only at `prepare`: a tracked
        edit between the two keeps `HEAD` unchanged while changing the code that
-       runs. Index bits that make git status trust the index over the
-       worktree — `assume-unchanged` and `skip-worktree` — are refused too, so
-       only a plain cached entry counts as clean. Only this round's own
-       artifact directory is excluded. Commit or stash local edits before
-       running, or the round is refused.
+       runs. Launch re-runs status, refuses non-`H` index flags, reuses
+       prepare's ignore-source gates with this round's artifact directory
+       excluded, hashes every tracked file against a host-owned throwaway index
+       seeded from `HEAD` (ignoring the clone's own index stat cache),
+       and verifies raw bytes for `ident`-attributed files. Commit or stash
+       local edits before running, or the round is refused.
      - Gitignored credential-shaped files in the checkout are refused, matching
        the container recipe's scan.
      - `--model-key-file` is checked against every source the finished plan
