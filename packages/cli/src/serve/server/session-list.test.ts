@@ -147,6 +147,12 @@ describe('merged session catalog pagination', () => {
   it.each([undefined, 'organized'] as const)(
     'reads sidecars only for the selected page (%s)',
     async (view) => {
+      // This case requires a settled catalog across pages. Watch invalidation
+      // is exercised by the real filesystem watcher test below.
+      vi.spyOn(fsSync, 'watch').mockReturnValue({
+        on: vi.fn(),
+        close: vi.fn(),
+      } as unknown as fsSync.FSWatcher);
       const first = summary(2);
       const second = summary(1);
       const live = summary(0);

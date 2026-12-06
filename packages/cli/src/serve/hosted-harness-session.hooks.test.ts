@@ -47,6 +47,20 @@ import { HostedMonitorWakeScheduler } from './hosted-monitor-wake.js';
 describe('Hosted Harness no-tool session', () => {
   useHostedTextSession();
 
+  it('restates the attached Hook session for a takeover without repeating its hooks', async () => {
+    const { server, definition, clientId, requests } = await hookApp(
+      'hosted-workspace-shell/1',
+    );
+    const originalRequests = requests.slice();
+    const attached = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({ ...definition, driveRuntimeRecovery: true });
+
+    expect(attached.status).toBe(200);
+    expect(attached.body.clientId).toBe(clientId);
+    expect(requests).toEqual(originalRequests);
+  });
+
   it('runs and queries a Hook-only operation without opening a user turn', async () => {
     const { server, authorize, requests } = await hookApp();
     const operationId = randomUUID();
@@ -1388,6 +1402,21 @@ describe('Hosted Harness no-tool session', () => {
       },
       { timeout: settleTimeoutMs() },
     );
+    const requestsBeforeReattach = requests.slice();
+    for (const passiveManagedRuntimeRecovery of [false, true]) {
+      const attached = await headers(
+        supertest(server).post(`/session/${SESSION_ID}/load`),
+      )
+        .send({
+          ...definition,
+          passiveManagedRuntimeRecovery,
+          driveRuntimeRecovery: !passiveManagedRuntimeRecovery,
+        })
+        .expect(200);
+      expect(attached.body.recoveryRequired).toBe(true);
+    }
+    expect(requests).toEqual(requestsBeforeReattach);
+    expect(state.model).toHaveBeenCalledOnce();
     const key = {
       tenantId: 'tenant',
       workspaceId: 'workspace',

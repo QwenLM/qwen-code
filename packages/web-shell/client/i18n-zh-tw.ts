@@ -3137,7 +3137,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'skilldesc.extensionCreator': '建立、測試和定製 Qwen Code 擴充',
   'skilldesc.goalDraft': '將模糊意圖改寫為可驗證的 /goal 目標',
   'skilldesc.loop': '按計劃或自定節奏迴圈執行提示詞',
-  'skilldesc.newApp': '從零構建新應用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相關問題',
   'skilldesc.review': '審查程式碼變更的正確性、安全、品質與效能',
   'skilldesc.simplify': '清理近期程式碼變更（複用與精簡）',
@@ -6377,9 +6376,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.tools.listDirectory.enabled': '啟用 ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     '啟用內建 list_directory 工具。預設關閉；當它被顯式列入 coreTools 白名單（--core-tools / tools.core）時會自動啟用。',
-  'settings.label.tools.codeModeOnly': '僅程式碼模式（實驗性）',
-  'settings.description.tools.codeModeOnly':
-    '普通工具只透過隔離的 exec JavaScript 工具暴露給模型。直接控制類工具仍然可用。在 safe 和 bare 模式下忽略。',
+  'settings.label.tools.mode': '工具呼叫模式',
+  'settings.description.tools.mode':
+    '直接呼叫、在獨立沙箱執行程式碼，或在主工作階段保留 REPL 變數。安全和精簡模式直接呼叫。',
+  'settings.option.tools.mode.direct': '直接呼叫',
+  'settings.option.tools.mode.code_mode': '程式碼模式',
+  'settings.option.tools.mode.repl': '持久化 REPL',
   'settings.label.tools.todoWrite.enabled': '啟用 Todo Write',
   'settings.description.tools.todoWrite.enabled':
     '啟用內建 todo_write 工具及其系統提示詞引導。',

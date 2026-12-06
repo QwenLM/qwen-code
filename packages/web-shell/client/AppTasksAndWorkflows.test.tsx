@@ -7243,4 +7243,139 @@ describe('App session callbacks', () => {
       expect.objectContaining({ images: undefined }),
     );
   });
+
+  it('wires App root watch polling through POST /autofix-pr/watches batching and 60s background cadence', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      features: ['autofix_pr_watches', 'autofix_pr_watches_batch'],
+      workspaces: [
+        { id: 'ws-primary', cwd: '/repo/main', primary: true, trusted: true },
+        {
+          id: 'ws-linked',
+          cwd: '/repo/linked',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    };
+    const sharedList = {
+      available: true,
+      root: '/repo/main',
+      watches: [],
+    };
+    mockWorkspaceActions.listAutofixPrWatchesBatch.mockResolvedValue(
+      new Map([
+        ['ws-primary', { ok: true, list: sharedList }],
+        ['ws-linked', { ok: true, list: sharedList }],
+      ]),
+    );
+
+    const { container } = renderApp();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(1);
+    expect(mockWorkspaceActions.listAutofixPrWatchesBatch).toHaveBeenCalledWith(
+      ['ws-primary', 'ws-linked'],
+    );
+    expect(mockWorkspaceActions.listAutofixPrWatches).not.toHaveBeenCalled();
+
+    // In the default chat view, polling runs on the 60s background cadence,
+    // not the 15s active-page cadence.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(2);
+
+    // Switching to PR Watches tightens polling to 15s (0 extra at 14_999ms, +1 at 15_000ms).
+    const openPrWatchesBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-pr-watches"]',
+    );
+    expect(openPrWatchesBtn).not.toBeNull();
+    await act(async () => {
+      openPrWatchesBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const afterPrWatchesOpen =
+      mockWorkspaceActions.listAutofixPrWatchesBatch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_999);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterPrWatchesOpen);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterPrWatchesOpen + 1);
+
+    // Switching to Scheduled Tasks also keeps the 15s active cadence.
+    const openScheduledTasksBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-scheduled-tasks"]',
+    );
+    expect(openScheduledTasksBtn).not.toBeNull();
+    await act(async () => {
+      openScheduledTasksBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const afterScheduledOpen =
+      mockWorkspaceActions.listAutofixPrWatchesBatch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_999);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterScheduledOpen);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterScheduledOpen + 1);
+
+    // While hidden, opening PR Watches must not fire a batch request until visible.
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: true,
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    const callsWhenHidden =
+      mockWorkspaceActions.listAutofixPrWatchesBatch.mock.calls.length;
+    await act(async () => {
+      openPrWatchesBtn!.click();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(callsWhenHidden);
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(callsWhenHidden + 1);
+  });
 });
