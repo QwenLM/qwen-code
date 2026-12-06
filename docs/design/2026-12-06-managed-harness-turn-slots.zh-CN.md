@@ -142,8 +142,9 @@ pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 wor
 本改动在本地运行的检查：
 
 - Java（H2）：`HarnessRequestStoreTest`、`HarnessWorkPollTest`、`HarnessRequestChannelTest` 与 `HarnessPlacementStoreTest`，共 108 个用例，全部通过。所有生产模块的 Checkstyle 通过。
+- Java（MySQL 8.4.2，CI 使用 8.4.6）：`HarnessRequestStoreMySqlIT`，22/22，包括新增的标记、下发顺序与待下发 boot 用例。
 - Harness：work poll、profile、空闲挂起（注册表的槽位测试在其中）与子任务 tool turn 测试集，182 个用例中 181 个通过。唯一的失败 `refuses a launch past the spent launch budget, replaying the refusal` 在本机约 17 s 超时（上限 15 s），在不含本改动的 `main` 上同样失败。`npm run typecheck`、ESLint 与 Prettier 通过。
-- 未在本地运行：`HarnessRequestStoreMySqlIT`（已启动，但在完成前用尽了本模块 10 分钟的本地预算）、SpotBugs、真实进程的死锁回归，以及基准测试。死锁场景目前只有单元测试覆盖：前台等待会标记并结束子等待，注册表会排除被标记的 Turn。
+- 未在本地运行：SpotBugs、真实进程的死锁回归，以及基准测试。死锁场景目前只有单元测试覆盖：前台等待会标记并结束子等待，注册表会排除被标记的 Turn。
 
 ## 9. 验收标准
 

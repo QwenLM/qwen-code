@@ -142,8 +142,9 @@ Other waits still count: an approval or a question waiting for a person, a Runti
 Run locally on this change:
 
 - Java on H2: `HarnessRequestStoreTest`, `HarnessWorkPollTest`, `HarnessRequestChannelTest` and `HarnessPlacementStoreTest`, 108 cases, all passed. Checkstyle passed on every production module.
+- Java on MySQL 8.4.2 (CI uses 8.4.6): `HarnessRequestStoreMySqlIT`, 22/22, including the new marking, delivery-order and pending-boot cases.
 - Harness: the work poll, profile, idle suspension (where the registry's slot tests live) and child-agent tool turn suites, 181 of 182 cases passed. The one failure, `refuses a launch past the spent launch budget, replaying the refusal`, times out at about 17 s against its 15 s limit on this host, and does the same on `main` without this change. `npm run typecheck`, ESLint and Prettier passed.
-- Not run locally: `HarnessRequestStoreMySqlIT` (started, but the module's 10-minute local budget ran out before it finished), SpotBugs, the real-process deadlock regression, and the benchmark. The deadlock case is covered only by unit tests: the foreground wait marks and ends the child wait, and the registry leaves a marked Turn out.
+- Not run locally: SpotBugs, the real-process deadlock regression, and the benchmark. The deadlock case is covered only by unit tests: the foreground wait marks and ends the child wait, and the registry leaves a marked Turn out.
 
 ## 9. Acceptance criteria
 
