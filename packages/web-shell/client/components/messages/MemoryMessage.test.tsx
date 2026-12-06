@@ -808,37 +808,4 @@ describe('MemoryMessage auto tab', () => {
     const editor = container.querySelector('textarea');
     expect(editor?.value).toBe('existing\ntyped\n');
   });
-
-  // R2-14: the dialog's `/memory refresh` signal must reach the Auto panel.
-  // Keyed on a CHANGE, not the value: a signal set before the tab is opened
-  // must not double-fetch on entry, and only a later bump re-fetches.
-  it('reloads the auto panel only when refreshSignal changes while open', async () => {
-    autoMemory.status = AUTO_STATUS;
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => {
-      root.render(
-        <I18nProvider language="en">
-          <MemoryMessage refreshSignal={1} />
-        </I18nProvider>,
-      );
-    });
-    await flush();
-    // A refresh issued before the tab opened must not fire on entry.
-    act(() => button('Auto memory').click());
-    await flush();
-    expect(autoMemory.reload).not.toHaveBeenCalled();
-
-    act(() => {
-      root.render(
-        <I18nProvider language="en">
-          <MemoryMessage refreshSignal={2} />
-        </I18nProvider>,
-      );
-    });
-    await flush();
-    expect(autoMemory.reload).toHaveBeenCalledTimes(1);
-  });
 });

@@ -216,9 +216,9 @@ export function MemoryMessage({
 
   useEffect(() => {
     if (activeTab === 'auto' || !selectedEntry) return;
-    if (keepsDraft(selectedEntry)) return;
     const refreshed = pendingRefreshRef.current;
     pendingRefreshRef.current = undefined;
+    if (keepsDraft(selectedEntry)) return;
     loadContent(
       selectedEntry,
       mode,
@@ -377,10 +377,7 @@ export function MemoryMessage({
 
       <section className={styles.detail}>
         {activeTab === 'auto' ? (
-          <AutoMemoryPanel
-            onMessage={onMessage}
-            refreshSignal={refreshSignal}
-          />
+          <AutoMemoryPanel onMessage={onMessage} />
         ) : (
           <>
             <header className={styles.detailHeader}>
