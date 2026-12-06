@@ -1204,6 +1204,43 @@ function testLinuxInstallerSmokeArguments() {
   }
 }
 
+function rpmOverlayFloors() {
+  const workflow = fs.readFileSync(
+    path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
+    'utf8',
+  );
+  const pairs = [];
+  for (const [, body] of workflow.matchAll(
+    /^ {10}- name: '[^']+'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
+  )) {
+    const field = (key) =>
+      body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
+    const overlay = field('tauri_config');
+    if (!overlay) continue;
+    const glibcFloor = field('glibc_floor');
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    const symbol = config.bundle.linux.rpm.depends.find((name) =>
+      /^libc\.so\.6\(GLIBC_\d+\.\d+(?:\.\d+)?\)\(64bit\)$/.test(name),
+    );
+    const declaredFloor = symbol?.match(
+      /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
+    )?.[1];
+    assert.equal(
+      declaredFloor,
+      glibcFloor,
+      `${overlay} must declare the same glibc floor as the release matrix`,
+    );
+    pairs.push([overlay, glibcFloor]);
+  }
+  assert.ok(
+    pairs.length >= 2,
+    'the release matrix must declare the rpm overlay legs',
+  );
+  return pairs;
+}
+
 function testRpmDependencyVerification() {
   const installer = '/tmp/qwen-code.rpm';
   const runWith =
@@ -1238,12 +1275,11 @@ function testRpmDependencyVerification() {
 
   // The two overlays are the actual fix; drive the verifier with each leg's
   // real depends list so reverting one fails here, not in the release build.
-  for (const [overlay, expectGlibc] of [
-    ['rpm-fedora44.conf.json', '2.43'],
-    ['rpm-rhel10.conf.json', '2.39'],
-  ]) {
+  // The leg → overlay → floor binding comes from the release matrix, not a
+  // hand-copied table, so a root bump that forgets one side fails here too.
+  for (const [overlay, expectGlibc] of rpmOverlayFloors()) {
     const config = JSON.parse(
-      fs.readFileSync(path.join(packageDir, 'src-tauri', overlay), 'utf8'),
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
     );
     verifyRpmDependencies(
       installer,
