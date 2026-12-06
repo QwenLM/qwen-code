@@ -140,6 +140,16 @@ describe('getCliNodeExecutable', () => {
     expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
   });
 
+  it('uses a hard-coded fallback Node when PATH offers no suitable Node', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/old/bin');
+    execFileSyncMock.mockImplementation((executable: string) =>
+      executable === '/old/bin/node' ? 'v20.19.4\n' : 'v22.12.0\n',
+    );
+
+    expect(getCliNodeExecutable()).toBe('/usr/local/bin/node');
+  });
+
   it('probes at most once per extension host', () => {
     stubHost({ platform: 'linux', electron: '33.2.0' });
     vi.stubEnv('PATH', '/new/bin');
