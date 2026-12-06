@@ -10,6 +10,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
+import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
 import type { TitleSource } from './chatRecordingService.js';
 
@@ -165,6 +166,18 @@ export function sessionScannerPath(
     ['session-scanner.ts', 'session-scanner.js'].includes(
       path.basename(moduleFile),
     ) && moduleDirectory.endsWith(`${path.sep}src${path.sep}services`);
+  if (!inSourceServices) {
+    const nativeBinary = resolveNativePlatformBinary(
+      moduleDirectory,
+      'session-scan',
+      binaryName,
+      platform,
+      arch,
+    );
+    if (nativeBinary) {
+      return nativeBinary;
+    }
+  }
   const levelsUp = !inSourceServices ? 0 : moduleFile.endsWith('.ts') ? 2 : 3;
   return path.join(
     moduleDirectory,
