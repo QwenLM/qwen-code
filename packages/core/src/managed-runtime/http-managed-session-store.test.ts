@@ -993,7 +993,7 @@ describe('HTTP Managed Session store', () => {
     },
   );
 
-  it('commits the declared nested refs of a staged resource without parsing it', async () => {
+  it('commits the declared nested refs of a resource without parsing or reading it back', async () => {
     const server = new FakeManagedSessionStore();
     const open = await createSessionOpener(server);
     const session = await open('harness-a', TOKEN_A);
@@ -1017,36 +1017,38 @@ describe('HTTP Managed Session store', () => {
       'managed-hosted-model-route',
       Buffer.from('{}'),
     );
-    await session.authority.appendExecutionEvent(
-      {
-        operation: 'model.attempt',
-        commandId: 'model-1',
-        sessionKey: SESSION_KEY,
-        contentDigest: 'e'.repeat(64),
-      },
-      (sequence) => ({
-        v: 1,
-        sequence,
-        eventId: 'model-1',
-        sessionKey: SESSION_KEY,
-        kind: 'model.attempt',
-        occurredAt: Date.now(),
-        subject: {
-          type: 'activation',
-          scopeId: session.activation.activationId,
-          ...session.activation,
+    const commitAttempt = (state: 'started' | 'output_committed') =>
+      session.authority.appendExecutionEvent(
+        {
+          operation: 'model.attempt',
+          commandId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          contentDigest: 'e'.repeat(64),
         },
-        payload: {
-          attemptId: 'prompt:main:0',
-          routeRef,
-          inputCheckpointRef: null,
-          state: 'started',
-          usageRef: null,
-          recoveryRef,
-        },
-      }),
-      { class: 'harness', activation: session.activation },
-    );
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          kind: 'model.attempt',
+          occurredAt: Date.now(),
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          payload: {
+            attemptId: 'prompt:main:0',
+            routeRef,
+            inputCheckpointRef: null,
+            state,
+            usageRef: null,
+            recoveryRef,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+    await commitAttempt('started');
     const resources = server.commits.at(-1)?.['resources'];
     expect(resources).toHaveLength(4);
     expect(resources).toEqual(
@@ -1060,6 +1062,29 @@ describe('HTTP Managed Session store', () => {
         expect.objectContaining(rootSnapshotRef),
       ]),
     );
+
+    await commitAttempt('output_committed');
+    const terminal = server.commits.at(-1)?.['resources'] as Array<
+      Record<string, unknown>
+    >;
+    expect(terminal).toHaveLength(4);
+    expect(terminal).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+    expect(
+      terminal.find(
+        (resource) => resource['resourceId'] === recoveryRef.resourceId,
+      ),
+    ).toEqual(recoveryRef);
+    expect(
+      server.fetch.mock.calls.filter(([url]) =>
+        requestUrl(url).includes(`/resources/${recoveryRef.resourceId}`),
+      ),
+    ).toHaveLength(0);
     await session.close();
   });
 
