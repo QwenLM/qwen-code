@@ -2310,7 +2310,8 @@ function getIndexCacheBytesByClass(): { shared: number; oversized: number } {
 // against a budget it no longer belongs to. When superseded snapshots of
 // the same file block the target class (an old prefix whose retained
 // projection holds it), they are reclaimed only if the addition fits after
-// the reclaim — the same fit-before-evict judgment the admission doors use.
+// the reclaim — the same fit-before-evict judgment `getCachedIndex`'s
+// admission door uses.
 // current describes the file state the reclaim may trust: frozen-prefix growth
 // (hook aggregates, projections decoded under a frozen cursor) passes a fresh
 // stat of the live file, and a failed stat passes undefined so reclaim is

@@ -3223,6 +3223,7 @@ describe('SessionTranscriptReader', () => {
     const filePath = await writeRecords(chain('hello', 'reply'));
     const raw = await fs.readFile(filePath, 'utf8');
     const rewritten = raw.replace('"text":"reply"', '"text":"REPLY"');
+    expect(rewritten).not.toBe(raw);
     expect(Buffer.byteLength(rewritten, 'utf8')).toBe(
       Buffer.byteLength(raw, 'utf8'),
     );
@@ -6444,6 +6445,7 @@ describe('SessionTranscriptReader', () => {
     // Equal-size in-place rewrite with newer mtime invalidates cache and runs a full rebuild.
     const raw = await fs.readFile(filePath, 'utf8');
     const rewritten = raw.replace('"text":"reply"', '"text":"REPLY"');
+    expect(rewritten).not.toBe(raw);
     expect(Buffer.byteLength(rewritten, 'utf8')).toBe(
       Buffer.byteLength(raw, 'utf8'),
     );
@@ -6509,6 +6511,89 @@ describe('SessionTranscriptReader', () => {
     const turns = await reader.readTurnIndexPage(sessionId);
     expect(turns.totalTurns).toBe(1);
     expect(buildCount).toBe(1);
+  });
+
+  it('rejects a warm cache-hit restore when the transcript mutates in flight and incrementally extends on retry', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    await reader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+
+    mockAddDaemonRequestAttribute.mockClear();
+    let appendedInFlight = false;
+    await rejectsWith(
+      reader.readRestoreProjection(sessionId, all(false), {
+        validateFirstRecord: async () => {
+          if (!appendedInFlight) {
+            appendedInFlight = true;
+            await appendRecords(filePath, record('u2', 'a1', 'late'));
+          }
+          return true;
+        },
+      }),
+      Unavailable,
+    );
+    expect(appendedInFlight).toBe(true);
+    expect(builds.count).toBe(1);
+    expectRestoreAttribute('index_cache_state', 'hit');
+
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+    const retried = await reader.readRestoreProjection(sessionId, all(false));
+    expect(retried?.runtime.recording.lastCompletedUuid).toBe('u2');
+    expect(uuids(retried?.replay?.records)).toEqual(['u1', 'a1', 'u2']);
+    expect(buildModes).toEqual([
+      expect.objectContaining({
+        filePath,
+        mode: 'incremental',
+        startOffset: initialSize,
+      }),
+    ]);
+
+    // Same warm cache-hit snapshot guard for Managed sessions.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptIndexBuildModeHookForTest(() => {});
+    const { file, authority, commit } = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed prompt' },
+      { uuid: 'a1', parent: 'u1', text: 'managed reply' },
+    ]);
+    try {
+      const managedBuilds = countBuilds(file);
+      projectionReads.count = 0;
+      await reader.readPage(sessionId, { limit: 4 });
+      expect(managedBuilds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+
+      mockAddDaemonRequestAttribute.mockClear();
+      let committedInFlight = false;
+      await rejectsWith(
+        reader.readRestoreProjection(sessionId, all(false), {
+          validateFirstRecord: async () => {
+            if (!committedInFlight) {
+              committedInFlight = true;
+              await commit('u2', 'a1', 'late managed');
+            }
+            return true;
+          },
+        }),
+        Unavailable,
+      );
+      expect(committedInFlight).toBe(true);
+      expect(managedBuilds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+      expectRestoreAttribute('index_cache_state', 'hit');
+
+      const managedRetry = await reader.readRestoreProjection(
+        sessionId,
+        all(false),
+      );
+      expect(uuids(managedRetry?.replay?.records)).toEqual(['u1', 'a1', 'u2']);
+    } finally {
+      await authority.close();
+    }
   });
 
   it('evicts the least-recently-used index after 32 cached sessions', async () => {
