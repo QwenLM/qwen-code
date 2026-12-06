@@ -282,6 +282,21 @@ describe('activate', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'escapes a single quote in a resolved Node path',
+    async () => {
+      getCliNodeExecutableMock.mockReturnValueOnce(
+        "/home/user/quo'te dir/node",
+      );
+
+      const sent = await runTerminalCommand(context);
+
+      expect(sent).toBe(
+        "'/home/user/quo'\\''te dir/node' '/extension/dist/qwen-cli/cli.js'",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'keeps ELECTRON_RUN_AS_NODE when the host binary is the only runtime',
     async () => {
       getCliNodeExecutableMock.mockReturnValueOnce(process.execPath);
