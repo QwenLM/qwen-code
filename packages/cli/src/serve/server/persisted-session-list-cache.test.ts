@@ -1262,6 +1262,11 @@ describe('PersistedSessionListCache', () => {
               .sort();
             return snapshot(files.length);
           };
+        const ledgerNoisePath = path.join(
+          tempDir,
+          'noise-mid-scan.ledger.jsonl',
+        );
+        fs.writeFileSync(ledgerNoisePath, '{"seq":0}\n');
         cache.invalidate(SCOPE);
         const firstGate = deferred<void>();
         const firstEntered = deferred<void>();
@@ -1280,11 +1285,8 @@ describe('PersistedSessionListCache', () => {
         await firstEntered.promise;
         expect(firstReadCount).toBe(1);
 
-        // Concurrent lookup with unchanged dir (or noisy ledger write) still coalesces.
-        fs.writeFileSync(
-          path.join(tempDir, 'noise-mid-scan.ledger.jsonl'),
-          '{"seq":1}\n',
-        );
+        // Concurrent lookup with unchanged dir (or in-place noisy ledger append) still coalesces.
+        fs.appendFileSync(ledgerNoisePath, '{"seq":1}\n');
         const coalesced = cache.lookup(SCOPE, readDiskSessions, {
           watchDir: tempDir,
         });
@@ -1421,6 +1423,315 @@ describe('PersistedSessionListCache', () => {
           );
         }
         fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('skips caching and rejects coalescing when an ABA transient session is created and deleted mid-scan on darwin', async () => {
+      const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'platform',
+      );
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-darwin-aba-'),
+      );
+      const watchSpy = vi.spyOn(fs, 'watch');
+      let cache: PersistedSessionListCache | undefined;
+      try {
+        Object.defineProperty(process, 'platform', {
+          value: 'darwin',
+          configurable: true,
+        });
+        cache = new PersistedSessionListCache(2_000, 50_000, {
+          watchedTtlMs: 30_000,
+        });
+
+        const readDiskSessions =
+          async (): Promise<PersistedSessionListSnapshot> => {
+            const files = fs
+              .readdirSync(tempDir)
+              .filter(
+                (name) =>
+                  name.endsWith('.jsonl') && !name.endsWith('.ledger.jsonl'),
+              )
+              .sort();
+            return snapshot(files.length);
+          };
+
+        // Wait past coarse filesystem clock tick (~4ms on Linux) so dir mtime advances on write/unlink.
+        await new Promise((resolve) => setTimeout(resolve, 25));
+
+        // 1) Solo scan ABA: scan starts on empty dir, transient.jsonl appears,
+        // loader reads it, transient.jsonl is deleted before scan finishes.
+        const readyToCreate = deferred<void>();
+        const canRead = deferred<void>();
+        const readDone = deferred<void>();
+        const canFinish = deferred<void>();
+        const soloScan = cache.lookup(
+          SCOPE,
+          async () => {
+            readyToCreate.resolve();
+            await canRead.promise;
+            const snap = await readDiskSessions();
+            readDone.resolve();
+            await canFinish.promise;
+            return snap;
+          },
+          { watchDir: tempDir },
+        );
+        expect(soloScan.status).toBe('scan');
+        await readyToCreate.promise;
+
+        const transientFile = path.join(tempDir, 'transient-solo.jsonl');
+        fs.writeFileSync(transientFile, '{"line":1}\n');
+        canRead.resolve();
+        await readDone.promise;
+        fs.unlinkSync(transientFile);
+        canFinish.resolve();
+        expect((await soloScan.promise).sessions).toHaveLength(1);
+
+        // Next lookup MUST NOT return cache_hit with the deleted session!
+        const afterSoloAba = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(afterSoloAba.status).toBe('scan');
+        expect((await afterSoloAba.promise).sessions).toHaveLength(0);
+
+        // 2) Concurrent scan ABA: transient.jsonl appears, is read by scan 1,
+        // and is deleted before scan 1 finishes; a concurrent lookup arriving
+        // before scan 1 resolves must start a fresh scan and see 0 sessions.
+        cache.invalidate(SCOPE);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        const cReady = deferred<void>();
+        const cCanRead = deferred<void>();
+        const cReadDone = deferred<void>();
+        const cCanFinish = deferred<void>();
+        const concurrentScan = cache.lookup(
+          SCOPE,
+          async () => {
+            cReady.resolve();
+            await cCanRead.promise;
+            const snap = await readDiskSessions();
+            cReadDone.resolve();
+            await cCanFinish.promise;
+            return snap;
+          },
+          { watchDir: tempDir },
+        );
+        expect(concurrentScan.status).toBe('scan');
+        await cReady.promise;
+
+        const transientConcurrent = path.join(
+          tempDir,
+          'transient-concurrent.jsonl',
+        );
+        fs.writeFileSync(transientConcurrent, '{"line":1}\n');
+        cCanRead.resolve();
+        await cReadDone.promise;
+        fs.unlinkSync(transientConcurrent);
+
+        const freshLookup = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(freshLookup.status).toBe('scan');
+        expect((await freshLookup.promise).sessions).toHaveLength(0);
+
+        cCanFinish.resolve();
+        expect((await concurrentScan.promise).sessions).toHaveLength(1);
+
+        const afterConcurrent = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(afterConcurrent.status).toBe('cache_hit');
+        expect((await afterConcurrent.promise).sessions).toHaveLength(0);
+        expect(watchSpy).not.toHaveBeenCalled();
+      } finally {
+        cache?.clear();
+        watchSpy.mockRestore();
+        if (originalPlatformDescriptor) {
+          Object.defineProperty(
+            process,
+            'platform',
+            originalPlatformDescriptor,
+          );
+        }
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves directory identity for oversized (>5,000 files) directories on darwin without calling lstatSync', async () => {
+      const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'platform',
+      );
+      const fakeDir = '/fake/oversized-darwin-chats';
+      const oversizedNames = Array.from(
+        { length: 5_001 },
+        (_, i) =>
+          `00000000-0000-4000-8000-${String(i).padStart(12, '0')}.jsonl`,
+      );
+      let currentIno = 100;
+      let currentNames: string[] = oversizedNames;
+      const statSpy = vi.spyOn(fs, 'statSync').mockImplementation((p) => {
+        if (String(p) !== fakeDir) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return {
+          isDirectory: () => true,
+          dev: 1,
+          ino: currentIno,
+          mtimeMs: 1_000,
+          ctimeMs: 1_000,
+        } as fs.Stats;
+      });
+      const readdirSpy = vi
+        .spyOn(fs, 'readdirSync')
+        .mockImplementation(
+          () => currentNames as unknown as ReturnType<typeof fs.readdirSync>,
+        );
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+      const watchSpy = vi.spyOn(fs, 'watch');
+      let cache: PersistedSessionListCache | undefined;
+      try {
+        Object.defineProperty(process, 'platform', {
+          value: 'darwin',
+          configurable: true,
+        });
+        cache = new PersistedSessionListCache(150, 50_000, {
+          watchedTtlMs: 30_000,
+        });
+
+        // 1) Same oversized directory still shares single_flight and fails closed to short ttlMs.
+        const gate1 = deferred<void>();
+        const entered1 = deferred<void>();
+        const scan1 = cache.lookup(
+          SCOPE,
+          async () => {
+            entered1.resolve();
+            await gate1.promise;
+            return snapshot(5_001);
+          },
+          { watchDir: fakeDir },
+        );
+        expect(scan1.status).toBe('scan');
+        await entered1.promise;
+
+        const joined1 = cache.lookup(SCOPE, async () => snapshot(5_001), {
+          watchDir: fakeDir,
+        });
+        expect(joined1.status).toBe('single_flight');
+        gate1.resolve();
+        expect((await scan1.promise).sessions).toHaveLength(5_001);
+        expect((await joined1.promise).sessions).toHaveLength(5_001);
+
+        // Within short ttlMs, same inode hits cache; after short ttlMs (180ms), fails closed to scan.
+        expect(
+          cache.lookup(SCOPE, async () => snapshot(5_001), {
+            watchDir: fakeDir,
+          }).status,
+        ).toBe('cache_hit');
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        expect(
+          cache.lookup(SCOPE, async () => snapshot(5_001), {
+            watchDir: fakeDir,
+          }).status,
+        ).toBe('scan');
+
+        // 2) Replacing the oversized directory while cached within short ttlMs immediately invalidates.
+        await cache.lookup(SCOPE, async () => snapshot(5_001), {
+          watchDir: fakeDir,
+        }).promise;
+        currentIno = 101;
+        currentNames = [];
+        const afterCachedReplace = cache.lookup(
+          SCOPE,
+          async () => snapshot(0),
+          { watchDir: fakeDir },
+        );
+        expect(afterCachedReplace.status).toBe('scan');
+        expect((await afterCachedReplace.promise).sessions).toHaveLength(0);
+
+        // 3) Replacing the oversized directory while a scan is paused splits concurrent lookups onto a fresh scan.
+        cache.invalidate(SCOPE);
+        currentIno = 200;
+        currentNames = oversizedNames;
+        const gate2 = deferred<void>();
+        const entered2 = deferred<void>();
+        const scan2 = cache.lookup(
+          SCOPE,
+          async () => {
+            entered2.resolve();
+            await gate2.promise;
+            return snapshot(5_001);
+          },
+          { watchDir: fakeDir },
+        );
+        expect(scan2.status).toBe('scan');
+        await entered2.promise;
+
+        // Replace directory with an empty new inode while scan2 is still paused.
+        currentIno = 201;
+        currentNames = [];
+        const concurrentAfterReplace = cache.lookup(
+          SCOPE,
+          async () => snapshot(0),
+          { watchDir: fakeDir },
+        );
+        expect(concurrentAfterReplace.status).toBe('scan');
+        expect((await concurrentAfterReplace.promise).sessions).toHaveLength(0);
+        gate2.resolve();
+        expect((await scan2.promise).sessions).toHaveLength(5_001);
+
+        // Fresh empty cache stays intact after stale scan2 settles.
+        const postSettle = cache.lookup(SCOPE, async () => snapshot(0), {
+          watchDir: fakeDir,
+        });
+        expect(postSettle.status).toBe('cache_hit');
+        expect((await postSettle.promise).sessions).toHaveLength(0);
+
+        // 4) Solo paused oversized scan whose directory is replaced before completion must NOT cache stale 5,001 items.
+        cache.invalidate(SCOPE);
+        currentIno = 300;
+        currentNames = oversizedNames;
+        const gate3 = deferred<void>();
+        const entered3 = deferred<void>();
+        const scan3 = cache.lookup(
+          SCOPE,
+          async () => {
+            entered3.resolve();
+            await gate3.promise;
+            return snapshot(5_001);
+          },
+          { watchDir: fakeDir },
+        );
+        expect(scan3.status).toBe('scan');
+        await entered3.promise;
+
+        currentIno = 301;
+        currentNames = [];
+        gate3.resolve();
+        expect((await scan3.promise).sessions).toHaveLength(5_001);
+
+        const afterSoloReplace = cache.lookup(SCOPE, async () => snapshot(0), {
+          watchDir: fakeDir,
+        });
+        expect(afterSoloReplace.status).toBe('scan');
+        expect((await afterSoloReplace.promise).sessions).toHaveLength(0);
+
+        expect(lstatSpy).not.toHaveBeenCalled();
+        expect(watchSpy).not.toHaveBeenCalled();
+      } finally {
+        cache?.clear();
+        statSpy.mockRestore();
+        readdirSpy.mockRestore();
+        lstatSpy.mockRestore();
+        watchSpy.mockRestore();
+        if (originalPlatformDescriptor) {
+          Object.defineProperty(
+            process,
+            'platform',
+            originalPlatformDescriptor,
+          );
+        }
       }
     });
 

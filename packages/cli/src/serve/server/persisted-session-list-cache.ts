@@ -46,6 +46,11 @@ export interface PersistedSessionListCacheOptions {
 
 const MAX_FINGERPRINT_RELEVANT_FILES = 5_000;
 
+interface CatalogDirIdentity {
+  dirDev: number;
+  dirIno: number;
+}
+
 interface CatalogDirFileStamp {
   ino: number;
   size: number;
@@ -53,37 +58,52 @@ interface CatalogDirFileStamp {
   ctimeMs: number;
 }
 
-interface CatalogDirFingerprint {
-  dirDev: number;
-  dirIno: number;
+interface CatalogDirFingerprint extends CatalogDirIdentity {
   dirMtimeMs: number;
   dirCtimeMs: number;
   relevantFiles: ReadonlyMap<string, CatalogDirFileStamp>;
 }
 
-function captureCatalogDirFingerprint(
+type CatalogDirState =
+  | { kind: 'missing' }
+  | { kind: 'oversized'; identity: CatalogDirIdentity }
+  | { kind: 'stat_failed'; identity: CatalogDirIdentity }
+  | { kind: 'fingerprinted'; fingerprint: CatalogDirFingerprint };
+
+function captureCatalogDirState(
   dir: string,
   shouldInvalidateFilename: (filename: string | null) => boolean,
-): CatalogDirFingerprint | undefined {
+): CatalogDirState {
   let dirStat: fs.Stats;
-  let names: string[];
   try {
     dirStat = fs.statSync(dir);
-    if (!dirStat.isDirectory()) return undefined;
+    if (!dirStat.isDirectory()) return { kind: 'missing' };
+  } catch {
+    return { kind: 'missing' };
+  }
+  const identity: CatalogDirIdentity = {
+    dirDev: dirStat.dev,
+    dirIno: dirStat.ino,
+  };
+
+  let names: string[];
+  try {
     names = fs.readdirSync(dir);
   } catch {
-    return undefined;
+    return isExistingDirectory(dir)
+      ? { kind: 'stat_failed', identity }
+      : { kind: 'missing' };
   }
 
   // Count relevant filenames in memory before calling lstatSync so oversized
   // directories (> 5,000 relevant files) fail closed to the short TTL with
-  // zero wasted lstat syscalls.
+  // zero wasted lstat syscalls while preserving the directory identity.
   const relevantNames: string[] = [];
   for (const name of names) {
     if (!shouldInvalidateFilename(name)) continue;
     relevantNames.push(name);
     if (relevantNames.length > MAX_FINGERPRINT_RELEVANT_FILES) {
-      return undefined;
+      return { kind: 'oversized', identity };
     }
   }
 
@@ -98,16 +118,19 @@ function captureCatalogDirFingerprint(
         ctimeMs: st.ctimeMs,
       });
     } catch {
-      return undefined;
+      return { kind: 'stat_failed', identity };
     }
   }
 
   return {
-    dirDev: dirStat.dev,
-    dirIno: dirStat.ino,
-    dirMtimeMs: dirStat.mtimeMs,
-    dirCtimeMs: dirStat.ctimeMs,
-    relevantFiles,
+    kind: 'fingerprinted',
+    fingerprint: {
+      dirDev: dirStat.dev,
+      dirIno: dirStat.ino,
+      dirMtimeMs: dirStat.mtimeMs,
+      dirCtimeMs: dirStat.ctimeMs,
+      relevantFiles,
+    },
   };
 }
 
@@ -269,6 +292,7 @@ interface CachedSnapshot {
   lastVerifiedAt: number;
   ttlMs: number;
   watchDir?: string;
+  dirIdentity?: CatalogDirIdentity;
   dirFingerprint?: CatalogDirFingerprint;
   expiryTimer: ReturnType<typeof setTimeout>;
 }
@@ -291,7 +315,10 @@ export interface SessionListLoad<T> {
 interface InFlightLoad extends SessionListLoad<PersistedSessionListSnapshot> {
   generation: number;
   watchDir?: string;
+  dirIdentity?: CatalogDirIdentity;
   dirFingerprint?: CatalogDirFingerprint;
+  startDirMtimeMs?: number;
+  startDirCtimeMs?: number;
   lastVerifiedAt: number;
   dirMissingAtStart?: boolean;
 }
@@ -448,7 +475,9 @@ export class PersistedSessionListCache {
       lastVerifiedAt: now,
     };
     this.clearWatcherIdleTimer(slot.watcher);
-    let preFingerprint: CatalogDirFingerprint | undefined;
+    let preState: CatalogDirState | undefined;
+    let preDirMtimeMs: number | undefined;
+    let preDirCtimeMs: number | undefined;
     const managed = Promise.resolve()
       .then(() => {
         controller.signal.throwIfAborted();
@@ -461,15 +490,27 @@ export class PersistedSessionListCache {
               this.enableDirectoryFingerprint &&
               (this.watchDirectory === undefined || slot.watcher !== undefined)
             ) {
-              preFingerprint = captureCatalogDirFingerprint(
+              preState = captureCatalogDirState(
                 watchDir,
                 this.shouldInvalidateFilename,
               );
               load.watchDir = watchDir;
-              load.dirFingerprint = preFingerprint;
               load.lastVerifiedAt = Date.now();
-              load.dirMissingAtStart =
-                preFingerprint === undefined && !isExistingDirectory(watchDir);
+              if (preState.kind === 'fingerprinted') {
+                load.dirFingerprint = preState.fingerprint;
+                load.dirIdentity = {
+                  dirDev: preState.fingerprint.dirDev,
+                  dirIno: preState.fingerprint.dirIno,
+                };
+                preDirMtimeMs = preState.fingerprint.dirMtimeMs;
+                preDirCtimeMs = preState.fingerprint.dirCtimeMs;
+                load.startDirMtimeMs = preDirMtimeMs;
+                load.startDirCtimeMs = preDirCtimeMs;
+              } else if (preState.kind === 'missing') {
+                load.dirMissingAtStart = true;
+              } else {
+                load.dirIdentity = preState.identity;
+              }
             }
           } else if (slot.watcher !== undefined) {
             this.closeWatcher(slot);
@@ -489,39 +530,80 @@ export class PersistedSessionListCache {
               snapshot.sessions.length <= this.maxRetainedSummaries
             ) {
               let dirFingerprint: CatalogDirFingerprint | undefined;
+              let dirIdentity: CatalogDirIdentity | undefined;
               let mutatedDuringScan = false;
               let dirReplacedDuringScan = false;
               if (
                 watchDir &&
                 this.enableDirectoryFingerprint &&
-                load.dirMissingAtStart &&
-                isExistingDirectory(watchDir)
+                preState !== undefined
               ) {
-                mutatedDuringScan = true;
-                dirReplacedDuringScan = true;
-              } else if (
-                watchDir &&
-                this.enableDirectoryFingerprint &&
-                preFingerprint !== undefined
-              ) {
-                const postFingerprint = captureCatalogDirFingerprint(
-                  watchDir,
-                  this.shouldInvalidateFilename,
-                );
-                if (postFingerprint === undefined) {
+                if (preState.kind === 'missing') {
+                  if (isExistingDirectory(watchDir)) {
+                    mutatedDuringScan = true;
+                    dirReplacedDuringScan = true;
+                  }
+                } else if (preState.kind === 'stat_failed') {
                   mutatedDuringScan = true;
-                  dirReplacedDuringScan =
-                    current.watcher === undefined ||
-                    !this.isSlotWatcherSameDir(current.watcher);
-                } else if (
-                  !fingerprintsMatch(preFingerprint, postFingerprint)
-                ) {
-                  mutatedDuringScan = true;
-                  dirReplacedDuringScan =
-                    preFingerprint.dirDev !== postFingerprint.dirDev ||
-                    preFingerprint.dirIno !== postFingerprint.dirIno;
+                  dirReplacedDuringScan = !isDirectorySameInode(
+                    watchDir,
+                    preState.identity.dirDev,
+                    preState.identity.dirIno,
+                  );
+                } else if (preState.kind === 'oversized') {
+                  if (
+                    !isDirectorySameInode(
+                      watchDir,
+                      preState.identity.dirDev,
+                      preState.identity.dirIno,
+                    )
+                  ) {
+                    mutatedDuringScan = true;
+                    dirReplacedDuringScan = true;
+                  } else {
+                    dirIdentity = preState.identity;
+                  }
                 } else {
-                  dirFingerprint = postFingerprint;
+                  const postState = captureCatalogDirState(
+                    watchDir,
+                    this.shouldInvalidateFilename,
+                  );
+                  if (postState.kind !== 'fingerprinted') {
+                    mutatedDuringScan = true;
+                    dirReplacedDuringScan =
+                      postState.kind === 'missing' ||
+                      postState.identity.dirDev !==
+                        preState.fingerprint.dirDev ||
+                      postState.identity.dirIno !== preState.fingerprint.dirIno;
+                  } else if (
+                    !fingerprintsMatch(
+                      preState.fingerprint,
+                      postState.fingerprint,
+                    )
+                  ) {
+                    mutatedDuringScan = true;
+                    dirReplacedDuringScan =
+                      preState.fingerprint.dirDev !==
+                        postState.fingerprint.dirDev ||
+                      preState.fingerprint.dirIno !==
+                        postState.fingerprint.dirIno;
+                  } else if (
+                    this.watchDirectory === undefined &&
+                    (postState.fingerprint.dirMtimeMs !== preDirMtimeMs ||
+                      postState.fingerprint.dirCtimeMs !== preDirCtimeMs)
+                  ) {
+                    // Without a native directory watcher, a directory timestamp
+                    // change during the scan can indicate an ABA create+delete
+                    // that the loader observed; skip caching rather than pinning
+                    // a deleted session for watchedTtlMs.
+                    mutatedDuringScan = true;
+                  } else {
+                    dirFingerprint = postState.fingerprint;
+                    dirIdentity = {
+                      dirDev: postState.fingerprint.dirDev,
+                      dirIno: postState.fingerprint.dirIno,
+                    };
+                  }
                 }
               }
               if (mutatedDuringScan) {
@@ -563,8 +645,11 @@ export class PersistedSessionListCache {
                   current,
                   snapshot,
                   effectiveTtlMs,
-                  dirFingerprint !== undefined ? watchDir : undefined,
+                  dirFingerprint !== undefined || dirIdentity !== undefined
+                    ? watchDir
+                    : undefined,
                   dirFingerprint,
+                  dirIdentity,
                 );
               }
             } else if (current.value === undefined) {
@@ -850,6 +935,33 @@ export class PersistedSessionListCache {
     if (load.dirMissingAtStart && load.watchDir !== undefined) {
       return isExistingDirectory(load.watchDir) ? 'dir_replaced' : 'fresh';
     }
+    if (
+      this.watchDirectory === undefined &&
+      load.watchDir !== undefined &&
+      load.dirFingerprint !== undefined &&
+      load.startDirMtimeMs !== undefined &&
+      load.startDirCtimeMs !== undefined
+    ) {
+      let dirStat: fs.Stats;
+      try {
+        dirStat = fs.statSync(load.watchDir);
+        if (!dirStat.isDirectory()) return 'dir_replaced';
+      } catch {
+        return 'dir_replaced';
+      }
+      if (
+        dirStat.dev !== load.dirFingerprint.dirDev ||
+        dirStat.ino !== load.dirFingerprint.dirIno
+      ) {
+        return 'dir_replaced';
+      }
+      if (
+        dirStat.mtimeMs !== load.startDirMtimeMs ||
+        dirStat.ctimeMs !== load.startDirCtimeMs
+      ) {
+        return 'content_changed';
+      }
+    }
     return this.checkTrackedDirectoryFreshness(load, now);
   }
 
@@ -863,12 +975,26 @@ export class PersistedSessionListCache {
   private checkTrackedDirectoryFreshness(
     target: {
       watchDir?: string;
+      dirIdentity?: CatalogDirIdentity;
       dirFingerprint?: CatalogDirFingerprint;
       lastVerifiedAt: number;
     },
     now: number,
   ): DirectoryFreshness {
-    if (!target.watchDir || !target.dirFingerprint) return 'fresh';
+    if (!target.watchDir) return 'fresh';
+    if (!target.dirFingerprint) {
+      if (
+        target.dirIdentity &&
+        !isDirectorySameInode(
+          target.watchDir,
+          target.dirIdentity.dirDev,
+          target.dirIdentity.dirIno,
+        )
+      ) {
+        return 'dir_replaced';
+      }
+      return 'fresh';
+    }
     if (
       now < target.lastVerifiedAt ||
       now - target.lastVerifiedAt >= this.ttlMs
@@ -882,19 +1008,18 @@ export class PersistedSessionListCache {
       ) {
         return 'dir_replaced';
       }
-      const next = captureCatalogDirFingerprint(
+      const nextState = captureCatalogDirState(
         target.watchDir,
         this.shouldInvalidateFilename,
       );
-      if (!next) {
-        return isDirectorySameInode(
-          target.watchDir,
-          target.dirFingerprint.dirDev,
-          target.dirFingerprint.dirIno,
-        )
-          ? 'content_changed'
-          : 'dir_replaced';
+      if (nextState.kind !== 'fingerprinted') {
+        return nextState.kind === 'missing' ||
+          nextState.identity.dirDev !== target.dirFingerprint.dirDev ||
+          nextState.identity.dirIno !== target.dirFingerprint.dirIno
+          ? 'dir_replaced'
+          : 'content_changed';
       }
+      const next = nextState.fingerprint;
       if (
         next.dirDev !== target.dirFingerprint.dirDev ||
         next.dirIno !== target.dirFingerprint.dirIno
@@ -923,6 +1048,7 @@ export class PersistedSessionListCache {
     effectiveTtlMs: number,
     watchDir?: string,
     dirFingerprint?: CatalogDirFingerprint,
+    dirIdentity?: CatalogDirIdentity,
   ): void {
     this.clearWatcherIdleTimer(slot.watcher);
     const completedAt = Date.now();
@@ -938,6 +1064,7 @@ export class PersistedSessionListCache {
       lastVerifiedAt: completedAt,
       ttlMs: effectiveTtlMs,
       ...(watchDir !== undefined ? { watchDir } : {}),
+      ...(dirIdentity !== undefined ? { dirIdentity } : {}),
       ...(dirFingerprint !== undefined ? { dirFingerprint } : {}),
       expiryTimer,
     };
