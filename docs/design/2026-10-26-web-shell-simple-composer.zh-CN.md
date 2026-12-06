@@ -164,6 +164,21 @@ portal root 集成。
 
 以上是验证要求，不代表验证已经通过。实际结果记录在 E2E 报告和变更说明中。
 
+### 移动端截图
+
+完整截图为 390 × 844 像素，录音控件特写为 350 × 54 像素。录音和转写截图来自模拟状态；验证实际音频输入仍需使用设备麦克风。
+
+| 输入框状态                 | 浅色                                                                           | 深色                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| 空草稿与发送按钮           | [浅色](assets/web-shell-simple-composer/light-empty-send-full.png)             | [深色](assets/web-shell-simple-composer/dark-empty-send-full.png)             |
+| 设备支持麦克风时的空闲状态 | [浅色](assets/web-shell-simple-composer/light-supported-idle-mic-full.png)     | [深色](assets/web-shell-simple-composer/dark-supported-idle-mic-full.png)     |
+| 草稿待发送                 | [浅色](assets/web-shell-simple-composer/light-typing-send-full.png)            | [深色](assets/web-shell-simple-composer/dark-typing-send-full.png)            |
+| 录音中（模拟）             | [浅色](assets/web-shell-simple-composer/light-simulated-recording-full.png)    | [深色](assets/web-shell-simple-composer/dark-simulated-recording-full.png)    |
+| 录音控件特写               | [浅色](assets/web-shell-simple-composer/light-recording-close-up.png)          | [深色](assets/web-shell-simple-composer/dark-recording-close-up.png)          |
+| 转写中（模拟）             | [浅色](assets/web-shell-simple-composer/light-simulated-transcribing-full.png) | [深色](assets/web-shell-simple-composer/dark-simulated-transcribing-full.png) |
+
+浅色模式的其他截图包括[简洁模式的加号菜单](assets/web-shell-simple-composer/light-basic-menu-full.png)、[高级输入框](assets/web-shell-simple-composer/light-advanced-full.png)、[模拟录音中的高级输入框](assets/web-shell-simple-composer/light-advanced-simulated-recording-full.png)。
+
 ## 待决问题
 
 本次实现无待决问题。后续持久化偏好或更大范围的页面改造需要另行提案。

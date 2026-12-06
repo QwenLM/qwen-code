@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.State;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -288,6 +289,7 @@ class HarnessRequestChannelTest {
 
     @Test
     void aLeasedExchangeKeepsItsPlaceInTheQueuePastItsTimeoutUntilAPollDeliversIt() throws Exception {
+        liveWriter();
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
                 .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         var pending = channel.whileLeased(() -> true,
@@ -304,6 +306,7 @@ class HarnessRequestChannelTest {
 
     @Test
     void aLeasedExchangeKeepsRenewingAfterAPollReturnsItToTheQueue() throws Exception {
+        liveWriter();
         // The first renewal finds the item delivered; that poll's reply then never leaves, so it is returned.
         var racing = spy(requests);
         AtomicBoolean raced = new AtomicBoolean();
@@ -338,6 +341,7 @@ class HarnessRequestChannelTest {
 
     @Test
     void aLeasedExchangeLapsesUndeliveredOnceItsLeaseIsLost() throws Exception {
+        liveWriter();
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
                 .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         AtomicBoolean leased = new AtomicBoolean(true);
@@ -353,6 +357,25 @@ class HarnessRequestChannelTest {
         String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
         assertThat(requests.find(TENANT, id)).isEqualTo(new Outcome(State.EXPIRED, false, null));
         assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).isEmpty();
+    }
+
+    @Test
+    void aLeasedExchangeEndsUndeliveredOnceItsHolderStopsBeingLive() throws Exception {
+        liveWriter();
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var pending = channel.whileLeased(() -> true,
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(1_500);
+        assertThat(pending).isNotDone();
+
+        // The holder died: its writer lease lapses and no poll comes, while the dispatcher still holds the lease.
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = " + ManagedSchemaTime.SQL_NOW + " - 1");
+        assertThatThrownBy(() -> pending.get(2, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(HttpTimeoutException.class);
+        String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
+        assertThat(requests.find(TENANT, id)).isEqualTo(new Outcome(State.EXPIRED, false, null));
     }
 
     @Test
@@ -421,6 +444,15 @@ class HarnessRequestChannelTest {
             }
         });
         return delivered;
+    }
+
+    /** Gives the Session's holder the writer lease that keeps it live, as a resident Harness renews it. */
+    private void liveWriter() {
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, session_id, harness_session_id, head_kind, state,"
+                + " writer_generation, writer_id, writer_lease_until, journal_revision, committed_sequence,"
+                + " activation_epoch, compacted_through_revision, gmt_create, gmt_modified) VALUES"
+                + " (?, ?, ?, 'MANAGED_SESSION', 'ACTIVE', 1, 'boot-a', " + ManagedSchemaTime.SQL_NOW + " + 60000,"
+                + " 1, 1, 0, 0, 0, 0)", TENANT, SESSION, SESSION);
     }
 
     private void awaitItems(int count) throws InterruptedException {
