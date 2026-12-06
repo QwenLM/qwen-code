@@ -2901,6 +2901,7 @@ describe('Hosted Harness model boundary', () => {
       });
       const textDeltas = {
         delta: vi.fn(),
+        flush: vi.fn(async () => undefined),
         retract: vi.fn(async () => undefined),
       };
       hooks.fire.mockImplementation(async (event) =>
@@ -2958,6 +2959,7 @@ describe('Hosted Harness model boundary', () => {
     );
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await expect(
@@ -3045,6 +3047,7 @@ describe('Hosted Harness model boundary', () => {
     const hooks = hostedHooks([HookEventName.Notification]);
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await runHostedHarnessTextTurn({
@@ -3843,6 +3846,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3873,6 +3877,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3891,6 +3896,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3913,6 +3919,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3924,7 +3931,7 @@ describe('Hosted Harness resume and retraction', () => {
     expect(textDeltas.retract).toHaveBeenCalledOnce();
   });
 
-  it('commits every Content chunk through the delta stream as it arrives', async () => {
+  it('passes every Content chunk to the delta stream as it arrives', async () => {
     config([
       { type: LlmEventType.Content, value: 'chunk one' },
       { type: LlmEventType.Content, value: ' and two' },
@@ -3932,6 +3939,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async (_text: string) => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3943,6 +3951,47 @@ describe('Hosted Harness resume and retraction', () => {
       ' and two',
     ]);
   });
+
+  it.each(['success', 'model error', 'model error and a failed commit'])(
+    'flushes buffered text before the attempt completes: %s',
+    async (outcome) => {
+      const order: string[] = [];
+      config([
+        { type: LlmEventType.Content, value: 'answer' },
+        outcome === 'success'
+          ? { type: LlmEventType.Finished }
+          : {
+              type: LlmEventType.Error,
+              value: { error: { message: 'provider failed' } },
+            },
+      ]);
+      const textDeltas = {
+        delta: vi.fn(async () => undefined),
+        flush: vi.fn(async () => {
+          order.push('flush');
+          if (outcome === 'model error and a failed commit')
+            throw new Error('store failed');
+        }),
+        retract: vi.fn(async () => undefined),
+      };
+      const complete = vi.fn(async (finished: boolean) => {
+        order.push(`complete:${finished}`);
+      });
+      const turn = runHostedHarnessTextTurn({
+        ...input,
+        textDeltas,
+        modelScope: {
+          bindBudget: vi.fn(),
+          evaluate: vi.fn(),
+          diagnosticsEnabled: false,
+          beginMainAttempt: vi.fn().mockResolvedValue(complete),
+        },
+      });
+      if (outcome === 'success') await turn;
+      else await expect(turn).rejects.toThrow('provider failed');
+      expect(order).toEqual(['flush', `complete:${outcome === 'success'}`]);
+    },
+  );
 });
 
 it('uses the unique configured route for a definition model', async () => {
@@ -4488,6 +4537,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     ];
     const offDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);
@@ -4497,6 +4547,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     });
     const onDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);
