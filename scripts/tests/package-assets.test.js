@@ -1776,6 +1776,7 @@ describe('package asset scripts', () => {
         path.join(deepLockRoot, '000000000000001.lock'),
         JSON.stringify({ endpoint: '.s-dead-deep-path' }) + '\n',
       );
+      let deadMoveSocket;
       try {
         preparePackage({ rootDir: deepRoot, requireNativeAudioCapture: false });
         expect(
@@ -1789,7 +1790,104 @@ describe('package asset scripts', () => {
         );
         expect(Buffer.byteLength(deepTicket2.endpoint)).toBeLessThanOrEqual(96);
         expect(existsSync(deepTicket2.endpoint)).toBe(false);
+
+        // 9d. Moving/renaming a deep workspace after mid-swap SIGKILL must
+        //     still validate and reclaim the dead /tmp/qnl-<wsId>-... socket
+        //     via the workspace-stored .workspace-id and restore dist-native.
+        const moveMidSwap = path.join(deepRoot, '.move-mid-swap');
+        const moveRelease = path.join(deepRoot, '.move-release');
+        const moveChild = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import fs from 'node:fs';
+             const origRename = fs.renameSync;
+             let paused = false;
+             const buf = new Int32Array(new SharedArrayBuffer(4));
+             fs.renameSync = function(from, to) {
+               const r = origRename.call(this, from, to);
+               if (!paused && String(to).endsWith('.dist-native-backup')) {
+                 paused = true;
+                 fs.writeFileSync(${JSON.stringify(moveMidSwap)}, '1');
+                 while (!fs.existsSync(${JSON.stringify(moveRelease)})) {
+                   Atomics.wait(buf, 0, 0, 10);
+                 }
+               }
+               return r;
+             };
+             const { preparePackage } = await import(${JSON.stringify(prepareUrl)});
+             preparePackage({ rootDir: ${JSON.stringify(deepRoot)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        try {
+          const moveDeadline = Date.now() + 10_000;
+          while (!existsSync(moveMidSwap) && Date.now() < moveDeadline) {
+            Atomics.wait(waitBuf, 0, 0, 10);
+          }
+          expect(existsSync(moveMidSwap)).toBe(true);
+          const ticket3 = JSON.parse(
+            readFileSync(
+              path.join(deepLockRoot, '000000000000003.lock'),
+              'utf8',
+            ),
+          );
+          deadMoveSocket = ticket3.endpoint;
+          process.kill(moveChild.pid, 'SIGKILL');
+          await new Promise((resolve) => moveChild.on('close', resolve));
+          expect(existsSync(deadMoveSocket)).toBe(true);
+        } finally {
+          try {
+            process.kill(moveChild.pid, 'SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        }
+        const renamedDeepRoot = path.join(
+          path.dirname(deepRoot),
+          'nested-workspace-segment-gamma-renamed-9876543210',
+        );
+        fs.renameSync(deepRoot, renamedDeepRoot);
+        expect(existsSync(path.join(renamedDeepRoot, 'dist-native'))).toBe(
+          false,
+        );
+        expect(
+          existsSync(path.join(renamedDeepRoot, '.dist-native-backup')),
+        ).toBe(true);
+        preparePackage({
+          rootDir: renamedDeepRoot,
+          requireNativeAudioCapture: false,
+        });
+        expect(
+          existsSync(
+            path.join(
+              nativeStageLockRoot(renamedDeepRoot),
+              '000000000000003.done',
+            ),
+          ),
+        ).toBe(true);
+        expect(existsSync(deadMoveSocket)).toBe(false);
+        expect(
+          existsSync(path.join(renamedDeepRoot, '.dist-native-backup')),
+        ).toBe(false);
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          expect(
+            existsSync(
+              path.join(
+                renamedDeepRoot,
+                'dist-native',
+                spec.id,
+                'package.json',
+              ),
+            ),
+            spec.id,
+          ).toBe(true);
+        }
       } finally {
+        if (deadMoveSocket) {
+          rmSync(deadMoveSocket, { force: true });
+        }
         rmSync(
           path.join(rootDir, 'nested-workspace-segment-alpha-0123456789'),
           {

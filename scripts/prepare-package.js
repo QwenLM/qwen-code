@@ -10,6 +10,7 @@
  * All runtime assets (cli.js, vendor/, *.sb) are already in dist/ from the bundle step
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -76,26 +77,33 @@ const net = require('node:net');
 const path = require('node:path');
 const { workerData } = require('node:worker_threads');
 
-const { lockRoot, timeoutMs, port, signal } = workerData;
+const { lockRoot, workspaceId, timeoutMs, port, signal } = workerData;
 const deadline = Date.now() + (Number(timeoutMs) || 30000);
 const isWin = process.platform === 'win32';
 const rand = crypto.randomBytes(6).toString('hex');
-const lockHash = crypto.createHash('sha256').update(lockRoot).digest('hex').slice(0, 16);
-const tmpPrefix = '/tmp/qnl-' + lockHash.slice(0, 12) + '-';
+const tmpPrefix = '/tmp/qnl-' + workspaceId.slice(0, 12) + '-';
 const shortRel = '.s-' + process.pid + '-' + rand;
 const inLockRootPath = path.join(lockRoot, shortRel);
+
+let canUseTmp = false;
+if (!isWin) {
+  try {
+    fs.accessSync('/tmp', fs.constants.W_OK | fs.constants.X_OK);
+    canUseTmp = true;
+  } catch {}
+}
 
 let endpoint;
 let listenPath;
 if (isWin) {
-  endpoint = '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' + lockHash + '-' + process.pid + '-' + rand;
+  endpoint = '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' + workspaceId + '-' + process.pid + '-' + rand;
   listenPath = endpoint;
-} else if (Buffer.byteLength(inLockRootPath) <= 96) {
-  endpoint = shortRel;
-  listenPath = inLockRootPath;
-} else {
+} else if (canUseTmp) {
   endpoint = tmpPrefix + process.pid + '-' + rand + '.s';
   listenPath = endpoint;
+} else {
+  endpoint = shortRel;
+  listenPath = inLockRootPath;
 }
 
 const pad = (n) => String(n).padStart(15, '0');
@@ -876,10 +884,63 @@ function pruneStaleTicketTemps(lockRoot) {
   }
 }
 
+function ensureWorkspaceLockId(lockRoot) {
+  const idPath = path.join(lockRoot, '.workspace-id');
+  const validRe = /^[a-f0-9]{16}$/;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let exists = false;
+    try {
+      const stat = fs.lstatSync(idPath);
+      if (!stat.isFile()) {
+        throw new Error(
+          `Native package staging lock workspace id is not a regular file: ${idPath}`,
+        );
+      }
+      exists = true;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    if (exists) {
+      const existing = fs.readFileSync(idPath, 'utf8').trim();
+      if (validRe.test(existing)) {
+        return existing;
+      }
+      throw new Error(
+        `Invalid native package staging lock workspace id in ${idPath}`,
+      );
+    }
+    const generated = crypto.randomBytes(8).toString('hex');
+    const tmpPath = path.join(
+      lockRoot,
+      `.tmp-wsid-${process.pid}-${crypto.randomBytes(6).toString('hex')}`,
+    );
+    try {
+      fs.writeFileSync(tmpPath, `${generated}\n`, { flag: 'wx' });
+      fs.linkSync(tmpPath, idPath);
+      return generated;
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        continue;
+      }
+      throw err;
+    } finally {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Already removed.
+      }
+    }
+  }
+  throw new Error(
+    `Failed to initialize native package staging lock workspace id in ${idPath}`,
+  );
+}
+
 function withNativeStageLock(rootDir, fn) {
   const lockRoot = nativeStageLockRoot(rootDir);
   fs.mkdirSync(lockRoot, { recursive: true });
   const canonicalLockRoot = fs.realpathSync(lockRoot);
+  const workspaceId = ensureWorkspaceLockId(canonicalLockRoot);
   const { port1, port2 } = new MessageChannel();
   // signal[0]: 0 = pending, 1 = worker posted acquire reply on port2
   // signal[1]: 0 = worker still active, 1 = worker released and exited
@@ -892,6 +953,7 @@ function withNativeStageLock(rootDir, fn) {
     env: workerEnv,
     workerData: {
       lockRoot: canonicalLockRoot,
+      workspaceId,
       timeoutMs: NATIVE_LOCK_TIMEOUT_MS,
       port: port2,
       signal,
