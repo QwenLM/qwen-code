@@ -11,6 +11,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import { createHostedHarnessContract } from './hosted-harness-contract.js';
 import {
+  createHostedHarnessLocalDispatch,
+  type HostedHarnessLocalDispatch,
+} from './hosted-harness-local-dispatch.js';
+import {
   resolveHostedHarnessWorkUrl,
   startHostedHarnessWorkPoll,
 } from './hosted-harness-work-poll.js';
@@ -22,6 +26,7 @@ vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
 
 const BOOT_ID = '11111111-1111-4111-8111-111111111111';
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
+const DEFAULT_CAPABILITIES = { v: 1, features: ['hosted_harness_private_v1'] };
 const contract = {
   ...createHostedHarnessContract(
     `sha256:${'a'.repeat(64)}`,
@@ -109,6 +114,13 @@ async function controlPlane(answer: (poll: number) => Reply) {
   return { url: new URL(await listen(app)), polls, replies, abandons };
 }
 
+function localDispatch(app: express.Express): HostedHarnessLocalDispatch {
+  return createHostedHarnessLocalDispatch(app, {
+    token: 'harness-secret',
+    host: () => '127.0.0.1:0',
+  });
+}
+
 async function harness(status = 200, code = 'load_refused') {
   const loads: Array<{
     path: string;
@@ -117,6 +129,9 @@ async function harness(status = 200, code = 'load_refused') {
   }> = [];
   const app = express();
   app.use(express.json());
+  app.get('/capabilities', (_req, res) => {
+    res.json(DEFAULT_CAPABILITIES);
+  });
   app.post('/session/:id/load', (req, res) => {
     loads.push({
       path: req.path,
@@ -144,13 +159,12 @@ async function harness(status = 200, code = 'load_refused') {
       accepted: true,
     });
   });
-  const url = await listen(app);
-  return { selfUrl: () => url, loads, calls };
+  return { dispatch: localDispatch(app), loads, calls };
 }
 
 function start(
   workUrl: URL,
-  selfUrl: () => string,
+  dispatch: HostedHarnessLocalDispatch,
   freeSlots: () => number = () => 3,
   delays: {
     pauseMs?: number;
@@ -162,7 +176,7 @@ function start(
 ) {
   const stop = startHostedHarnessWorkPoll({
     workUrl,
-    selfUrl,
+    dispatch,
     token: 'harness-secret',
     contract,
     freeSlots,
@@ -185,7 +199,7 @@ describe('Hosted Harness work poll', () => {
       poll === 1 ? { status: 200, body: { claims: [claim] } } : undefined,
     );
     const self = await harness();
-    start(java.url, self.selfUrl);
+    start(java.url, self.dispatch);
 
     await vi.waitFor(() => expect(self.loads).toHaveLength(1));
     expect(java.polls[0]).toMatchObject({
@@ -197,6 +211,7 @@ describe('Hosted Harness work poll', () => {
         features: contract.features,
         freeSlots: 3,
         waitMillis: 20_000,
+        capabilities: DEFAULT_CAPABILITIES,
       },
     });
     expect(contract.features).toContain('work-pull/1');
@@ -213,7 +228,7 @@ describe('Hosted Harness work poll', () => {
     });
   });
 
-  it('sends its own capabilities with its polls once it can read them', async () => {
+  it('waits until its own capabilities object is readable before sending the first poll', async () => {
     const java = await controlPlane((poll) =>
       poll === 1 ? { status: 200, body: { claims: [] } } : undefined,
     );
@@ -222,16 +237,55 @@ describe('Hosted Harness work poll', () => {
     const app = express();
     app.get('/capabilities', (req, res) => {
       reads.push(req.get('authorization'));
-      if (reads.length === 1) res.status(503).end();
-      else res.json(document);
+      if (reads.length === 1) {
+        res.status(503).json({ error: 'Hosted Harness is starting.' });
+        return;
+      }
+      if (reads.length === 2) {
+        res.json([]);
+        return;
+      }
+      res.json(document);
     });
-    const capabilitiesUrl = await listen(app);
-    start(java.url, () => capabilitiesUrl);
+    const started = Date.now();
+    // Large pauseMs verifies startup retries local /capabilities quickly rather
+    // than waiting a full steady-state pause on each 503 during bootstrap swap.
+    start(java.url, localDispatch(app), () => 3, { pauseMs: 5_000 });
 
-    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
-    expect(java.polls[0]!.body).not.toHaveProperty('capabilities');
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2), {
+      timeout: 3_000,
+    });
+    expect(Date.now() - started).toBeLessThan(2_500);
+    expect(java.polls[0]!.body['capabilities']).toEqual(document);
     expect(java.polls[1]!.body['capabilities']).toEqual(document);
-    expect(reads).toEqual(['Bearer harness-secret', 'Bearer harness-secret']);
+    expect(reads).toEqual([
+      'Bearer harness-secret',
+      'Bearer harness-secret',
+      'Bearer harness-secret',
+    ]);
+  });
+
+  it('stops cleanly while waiting for local capabilities without polling', async () => {
+    const java = await controlPlane(() => ({
+      status: 200,
+      body: { claims: [] },
+    }));
+    let reads = 0;
+    const app = express();
+    app.get('/capabilities', (_req, res) => {
+      reads += 1;
+      res.status(503).json({ error: 'Hosted Harness is starting.' });
+    });
+    const stop = start(java.url, localDispatch(app), () => 3, {
+      pauseMs: 5_000,
+    });
+
+    await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+    expect(java.polls).toHaveLength(0);
+    const stoppedAt = Date.now();
+    await stop();
+    expect(Date.now() - stoppedAt).toBeLessThan(1_000);
+    expect(java.polls).toHaveLength(0);
   });
 
   it('loads a re-offered claim once, leaves a failed load to lapse, and paces the re-offers', async () => {
@@ -240,7 +294,7 @@ describe('Hosted Harness work poll', () => {
       body: { claims: [claim] },
     }));
     const self = await harness(409);
-    start(java.url, self.selfUrl, () => 3, { pauseMs: 50 });
+    start(java.url, self.dispatch, () => 3, { pauseMs: 50 });
 
     await vi.waitFor(() => {
       expect(java.polls.length).toBeGreaterThan(4);
@@ -263,7 +317,7 @@ describe('Hosted Harness work poll', () => {
       poll === 1 ? { status: 200, body: { claims: [claim] } } : undefined,
     );
     const self = await harness(409, 'hosted_harness_quiescing');
-    start(java.url, self.selfUrl);
+    start(java.url, self.dispatch);
 
     await vi.waitFor(() => expect(java.abandons).toHaveLength(1));
     expect(java.abandons[0]).toEqual({
@@ -297,7 +351,7 @@ describe('Hosted Harness work poll', () => {
             : undefined,
     );
     const self = await harness(409);
-    start(java.url, self.selfUrl);
+    start(java.url, self.dispatch);
 
     await vi.waitFor(() =>
       expect(self.loads.map((load) => load.body)).toContainEqual(next.load),
@@ -313,7 +367,7 @@ describe('Hosted Harness work poll', () => {
     const java = await controlPlane(() => undefined);
     const self = await harness();
     let slots = 0;
-    start(java.url, self.selfUrl, () => slots, { pauseMs: 10 });
+    start(java.url, self.dispatch, () => slots, { pauseMs: 10 });
 
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(java.polls).toHaveLength(0);
@@ -336,7 +390,7 @@ describe('Hosted Harness work poll', () => {
         'X-Qwen-Harness-Boot-Id': BOOT_ID,
       },
       body: Buffer.from('{"decision":"approve"}').toString('base64'),
-      deadline: 1_764_260_030_000,
+      deadline: Date.now() + 30_000,
     };
     const java = await controlPlane((poll) =>
       poll === 1
@@ -344,7 +398,7 @@ describe('Hosted Harness work poll', () => {
         : undefined,
     );
     const self = await harness();
-    start(java.url, self.selfUrl);
+    start(java.url, self.dispatch);
 
     await vi.waitFor(() => expect(java.replies).toHaveLength(1));
     expect(self.calls).toEqual([
@@ -371,6 +425,145 @@ describe('Hosted Harness work poll', () => {
     });
     // A reply with requests is followed by the next poll at once.
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+  });
+
+  it('skips a Session request whose deadline has passed without dispatching or replying', async () => {
+    const expired = {
+      requestId: 'expired-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Qwen-Harness-Boot-Id': BOOT_ID,
+      },
+      body: Buffer.from('{"decision":"stale"}').toString('base64'),
+      deadline: Date.now() - 1,
+    };
+    const live = {
+      ...expired,
+      requestId: 'live-1',
+      body: Buffer.from('{"decision":"fresh"}').toString('base64'),
+      deadline: Date.now() + 30_000,
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [expired, live] } }
+        : undefined,
+    );
+    const self = await harness();
+    const stop = start(java.url, self.dispatch);
+
+    await vi.waitFor(() => expect(java.replies).toHaveLength(1));
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+    await vi.waitFor(() => expect(stop.inFlightCount()).toBe(0));
+    expect(self.calls).toEqual([
+      {
+        authorization: 'Bearer harness-secret',
+        bootId: BOOT_ID,
+        body: { decision: 'fresh' },
+      },
+    ]);
+    expect(java.replies.map((reply) => reply.target)).toEqual(['live-1:reply']);
+    expect(logged()).toContain(
+      `qwen serve: skipped expired request expired-1 for Session ${SESSION_ID}`,
+    );
+  });
+
+  it('skips a Session request whose deadline passes while waiting for its claim load', async () => {
+    const baseNow = 1_764_260_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+    let finishClaimLoad: (() => void) | undefined;
+    try {
+      const attach = {
+        requestId: 'attach-expired',
+        tenantId: 'tenant-a',
+        sessionId: SESSION_ID,
+        placementEpoch: 2,
+        method: 'POST',
+        path: `/session/${SESSION_ID}/load`,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Qwen-Harness-Boot-Id': BOOT_ID,
+        },
+        body: Buffer.from('{"driveManagedRuntimeRecovery":true}').toString(
+          'base64',
+        ),
+        deadline: baseNow + 5_000,
+      };
+      const java = await controlPlane((poll) =>
+        poll === 1
+          ? { status: 200, body: { claims: [claim], requests: [attach] } }
+          : undefined,
+      );
+      const loadEvents: string[] = [];
+      const app = express();
+      app.use(express.json());
+      app.get('/capabilities', (_req, res) => {
+        res.json(DEFAULT_CAPABILITIES);
+      });
+      app.post('/session/:id/load', async (req, res) => {
+        if (req.body?.passiveManagedRuntimeRecovery === true) {
+          loadEvents.push('claim-start');
+          await new Promise<void>((resolve) => {
+            finishClaimLoad = resolve;
+          });
+          loadEvents.push('claim-end');
+          res.status(200).json({ attached: true });
+          return;
+        }
+        loadEvents.push('channel-load');
+        res.status(200).json({ attached: true });
+      });
+      const stop = start(java.url, localDispatch(app));
+
+      await vi.waitFor(() => expect(loadEvents).toEqual(['claim-start']));
+      expect(stop.inFlightCount()).toBe(1);
+
+      nowSpy.mockReturnValue(attach.deadline);
+      finishClaimLoad!();
+
+      await vi.waitFor(() => expect(stop.inFlightCount()).toBe(0));
+      expect(loadEvents).toEqual(['claim-start', 'claim-end']);
+      expect(java.replies).toEqual([]);
+      expect(logged()).toContain(
+        `qwen serve: skipped expired request attach-expired for Session ${SESSION_ID}`,
+      );
+    } finally {
+      finishClaimLoad?.();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('rejects a poll reply with a non-integer request deadline', async () => {
+    const malformed = {
+      requestId: 'bad-deadline',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+      deadline: '2026-12-05T00:00:00Z',
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [malformed] } }
+        : undefined,
+    );
+    const self = await harness();
+    start(java.url, self.dispatch);
+
+    await vi.waitFor(() =>
+      expect(logged()).toContain(
+        'qwen serve: Harness work poll failed: invalid reply',
+      ),
+    );
+    expect(self.calls).toEqual([]);
+    expect(java.replies).toEqual([]);
   });
 
   it('takes package preparations with only a preparation slot and asks for more once they are answered', async () => {
@@ -401,17 +594,19 @@ describe('Hosted Harness work poll', () => {
     const received: unknown[] = [];
     const app = express();
     app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
     app.post(preparation.path, async (req, res) => {
       received.push(req.body);
       await answered;
       res.status(200).json({ manifest: { name: 'sample' } });
     });
-    const self = await listen(app);
     const stopWriterRenewal = vi.fn();
     stops.add(
       startHostedHarnessWorkPoll({
         workUrl: java.url,
-        selfUrl: () => self,
+        dispatch: localDispatch(app),
         token: 'harness-secret',
         contract,
         freeSlots: () => 0,
@@ -477,16 +672,18 @@ describe('Hosted Harness work poll', () => {
     );
     let received = 0;
     const app = express();
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
     // The first is lost on the way to its own listener; the second is still
     // running when the poll stops.
     app.post(preparation('').path, (req) => {
       received += 1;
       if (received === 1) req.socket.destroy();
     });
-    const self = await listen(app);
     const stop = startHostedHarnessWorkPoll({
       workUrl: java.url,
-      selfUrl: () => self,
+      dispatch: localDispatch(app),
       token: 'harness-secret',
       contract,
       freeSlots: () => 0,
@@ -562,6 +759,9 @@ describe('Hosted Harness work poll', () => {
     const otherCalls: string[] = [];
     const app = express();
     app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
     app.post('/session/:id/load', async (req, res) => {
       const id = req.params.id;
       if (opening.has(id)) {
@@ -587,8 +787,7 @@ describe('Hosted Harness work poll', () => {
       otherCalls.push(req.params.id);
       res.status(202).json({ accepted: true });
     });
-    const url = await listen(app);
-    start(java.url, () => url);
+    start(java.url, localDispatch(app));
 
     await vi.waitFor(() => expect(loadEvents).toEqual(['claim-start']));
     // An unrelated Session's request runs while the claim load is still open.
@@ -657,7 +856,7 @@ describe('Hosted Harness work poll', () => {
     });
     const javaUrl = new URL(await listen(javaApp));
     const self = await harness(409, 'hosted_harness_quiescing');
-    start(javaUrl, self.selfUrl);
+    start(javaUrl, self.dispatch);
 
     await vi.waitFor(() => {
       expect(abandonArrived).toBe(true);
@@ -682,7 +881,7 @@ describe('Hosted Harness work poll', () => {
     );
     const self = await harness();
     let calls = 0;
-    start(java.url, self.selfUrl, () => (calls++ === 0 ? 1 : 0));
+    start(java.url, self.dispatch, () => (calls++ === 0 ? 1 : 0));
 
     await vi.waitFor(() => expect(java.polls).toHaveLength(3));
     expect(java.polls[1]!.body['freeSlots']).toBe(0);
@@ -714,7 +913,7 @@ describe('Hosted Harness work poll', () => {
     );
     const self = await harness();
     let calls = 0;
-    start(java.url, self.selfUrl, () => (calls++ === 0 ? 1 : 0));
+    start(java.url, self.dispatch, () => (calls++ === 0 ? 1 : 0));
 
     // The create arrives in the second poll, and the Session it made is held.
     await vi.waitFor(() => expect(java.polls).toHaveLength(3));
@@ -722,6 +921,46 @@ describe('Hosted Harness work poll', () => {
     expect(java.polls[2]!.body['freeSlots']).toBe(0);
     expect(self.calls).toHaveLength(1);
     expect(self.loads).toHaveLength(0);
+  });
+
+  it('lists the claims whose load it started and polls again at once after a reply that also carries requests', async () => {
+    const placementOnly = {
+      ...claim,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      load: null,
+    };
+    const request = {
+      requestId: 'request-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 2,
+      method: 'POST',
+      path: `/session/${SESSION_ID}/decision`,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [claim, placementOnly] } }
+        : poll === 2
+          ? {
+              status: 200,
+              body: { claims: [claim, placementOnly], requests: [request] },
+            }
+          : undefined,
+    );
+    const self = await harness();
+    start(java.url, self.dispatch, () => 3, { pauseMs: 5_000 });
+
+    // A paced third poll would come only after the five-second pause.
+    await vi.waitFor(() => expect(java.polls).toHaveLength(3));
+    expect(java.polls[0]!.body['startedClaims']).toEqual([]);
+    for (const poll of java.polls.slice(1))
+      expect(poll.body['startedClaims']).toEqual([
+        { tenantId: 'tenant-a', sessionId: SESSION_ID, placementEpoch: 2 },
+      ]);
+    expect(self.loads).toHaveLength(1);
+    await vi.waitFor(() => expect(self.calls).toHaveLength(1));
   });
 
   it('stops writer renewal of a Session it received a request for once polls stall', async () => {
@@ -744,7 +983,7 @@ describe('Hosted Harness work poll', () => {
     const stopped = vi.fn();
     start(
       java.url,
-      self.selfUrl,
+      self.dispatch,
       () => 1,
       { retryCapMs: 40, stallMs: 150 },
       stopped,
@@ -765,7 +1004,7 @@ describe('Hosted Harness work poll', () => {
     let calls = 0;
     start(
       java.url,
-      self.selfUrl,
+      self.dispatch,
       () => (calls++ === 0 ? 1 : 0),
       { retryCapMs: 40, stallMs: 150 },
       stopped,
@@ -780,10 +1019,211 @@ describe('Hosted Harness work poll', () => {
     );
   });
 
+  it('stops writer renewal when a claim load finishes after polls have stalled', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [claim] } }
+        : { status: 503, body: { code: 'unavailable' } },
+    );
+    let finishLoad!: () => void;
+    const loadGate = new Promise<void>((resolve) => {
+      finishLoad = resolve;
+    });
+    let loadStarted = false;
+    const app = express();
+    app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session/:id/load', async (_req, res) => {
+      loadStarted = true;
+      await loadGate;
+      res.status(200).json({});
+    });
+    const stopped = vi.fn();
+    const states: Array<string | undefined> = [];
+    const health = {
+      record: (state?: string) => {
+        states.push(state);
+      },
+      remove: () => {},
+    } as Parameters<typeof startHostedHarnessWorkPoll>[0]['health'];
+    stops.add(
+      startHostedHarnessWorkPoll({
+        workUrl: java.url,
+        dispatch: localDispatch(app),
+        token: 'harness-secret',
+        contract,
+        freeSlots: () => 1,
+        owns: () => true,
+        stopWriterRenewal: stopped,
+        health,
+        pauseMs: 20,
+        retryCapMs: 40,
+        stallMs: 120,
+      }),
+    );
+
+    try {
+      await vi.waitFor(() => expect(loadStarted).toBe(true));
+      await vi.waitFor(() => expect(states).toContain('stalled'));
+      expect(stopped).not.toHaveBeenCalled();
+
+      finishLoad();
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(SESSION_ID));
+    } finally {
+      finishLoad();
+    }
+  });
+
+  it('stops writer renewal when an in-flight request finishes after polls have stalled', async () => {
+    const createRequest = {
+      requestId: 'create-1',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 1,
+      method: 'POST',
+      path: '/session',
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? { status: 200, body: { claims: [], requests: [createRequest] } }
+        : { status: 503, body: { code: 'unavailable' } },
+    );
+    let finishCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      finishCreate = resolve;
+    });
+    let createStarted = false;
+    const app = express();
+    app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session', async (_req, res) => {
+      createStarted = true;
+      await createGate;
+      res.status(200).json({});
+    });
+    const stopped = vi.fn();
+    start(
+      java.url,
+      localDispatch(app),
+      () => 1,
+      { retryCapMs: 40, stallMs: 120 },
+      stopped,
+    );
+
+    try {
+      await vi.waitFor(() => expect(createStarted).toBe(true));
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+
+      finishCreate();
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(2));
+      expect(stopped).toHaveBeenLastCalledWith(SESSION_ID);
+    } finally {
+      finishCreate();
+    }
+  });
+
+  it('keeps tracking a Session whose in-flight request finishes after polls recover', async () => {
+    const createRequest = {
+      requestId: 'create-recover',
+      tenantId: 'tenant-a',
+      sessionId: SESSION_ID,
+      placementEpoch: 1,
+      method: 'POST',
+      path: '/session',
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+    };
+    let phase: 'first' | 'stall1' | 'recover' | 'hold' | 'stall2' = 'first';
+    let heldPoll: express.Response | undefined;
+    const replies: string[] = [];
+    const javaApp = express();
+    javaApp.use(express.json());
+    javaApp.post(
+      '/internal/managed-harness-work/v1/requests/:target',
+      (req, res) => {
+        replies.push(req.params.target);
+        res.status(204).end();
+      },
+    );
+    javaApp.post('/internal/managed-harness-work/v1/poll', (_req, res) => {
+      if (phase === 'first') {
+        phase = 'stall1';
+        res.status(200).json({ claims: [], requests: [createRequest] });
+        return;
+      }
+      if (phase === 'recover') {
+        phase = 'hold';
+        res.status(200).json({ claims: [], requests: [] });
+        return;
+      }
+      if (phase === 'hold') {
+        heldPoll = res;
+        return;
+      }
+      res.status(503).json({ code: 'unavailable' });
+    });
+    const javaUrl = new URL(await listen(javaApp));
+    let finishCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      finishCreate = resolve;
+    });
+    let createStarted = false;
+    const app = express();
+    app.use(express.json());
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session', async (_req, res) => {
+      createStarted = true;
+      await createGate;
+      res.status(200).json({});
+    });
+    const stopped = vi.fn();
+    start(
+      javaUrl,
+      localDispatch(app),
+      () => 1,
+      { pauseMs: 10, retryCapMs: 30, stallMs: 400 },
+      stopped,
+    );
+
+    try {
+      await vi.waitFor(() => expect(createStarted).toBe(true));
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+
+      phase = 'recover';
+      await vi.waitFor(() => expect(heldPoll).toBeDefined());
+      finishCreate();
+      await vi.waitFor(() => expect(replies).toEqual(['create-recover:reply']));
+      expect(stopped).toHaveBeenCalledTimes(1);
+
+      phase = 'stall2';
+      heldPoll!.status(503).json({ code: 'unavailable' });
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(2));
+      expect(stopped).toHaveBeenLastCalledWith(SESSION_ID);
+    } finally {
+      finishCreate();
+    }
+  });
+
   it('backs off longer after a refusal than after a failure, logging each change once', async () => {
     const java = await controlPlane((poll) =>
       poll === 1
-        ? { status: 403, body: { code: 'harness_work_poller_refused' } }
+        ? {
+            status: 403,
+            body: {
+              error: {
+                code: 'harness_work_poller_refused',
+                message: 'The Harness work poller was refused.',
+              },
+            },
+          }
         : poll === 2 || poll === 3
           ? { status: 503, body: {} }
           : poll === 4
@@ -793,7 +1233,7 @@ describe('Hosted Harness work poll', () => {
               : undefined,
     );
     const self = await harness();
-    start(java.url, self.selfUrl, () => 3, { pauseMs: 10, refusedMs: 300 });
+    start(java.url, self.dispatch, () => 3, { pauseMs: 10, refusedMs: 300 });
 
     await vi.waitFor(() => expect(java.polls).toHaveLength(6), {
       timeout: 3_000,
@@ -812,7 +1252,7 @@ describe('Hosted Harness work poll', () => {
   it('doubles failed-poll backoff up to its cap', async () => {
     const java = await controlPlane(() => ({ status: 503, body: {} }));
     const self = await harness();
-    start(java.url, self.selfUrl, () => 3, {
+    start(java.url, self.dispatch, () => 3, {
       pauseMs: 40,
       retryCapMs: 100,
     });
@@ -843,7 +1283,7 @@ describe('Hosted Harness work poll', () => {
     const { port } = closed.address() as AddressInfo;
     await new Promise((resolve) => closed.close(resolve));
     const self = await harness();
-    start(new URL(`http://127.0.0.1:${port}`), self.selfUrl, () => 3, {
+    start(new URL(`http://127.0.0.1:${port}`), self.dispatch, () => 3, {
       pauseMs: 10,
     });
 
@@ -857,7 +1297,7 @@ describe('Hosted Harness work poll', () => {
   it('stops a held poll at once', async () => {
     const java = await controlPlane(() => undefined);
     const self = await harness();
-    const stop = start(java.url, self.selfUrl);
+    const stop = start(java.url, self.dispatch);
     await vi.waitFor(() => expect(java.polls).toHaveLength(1));
 
     const started = Date.now();

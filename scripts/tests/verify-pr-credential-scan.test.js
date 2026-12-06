@@ -7,6 +7,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -181,6 +182,112 @@ describe('scanIgnoredCredentials', () => {
       'tls.pem',
       'vault/.env',
     ]);
+  });
+
+  it('R9-3: an inherited GIT_DIR/GIT_WORK_TREE cannot steer the scan to a decoy', () => {
+    const dir = makeRepo(['secrets/live.key'], ['*.key']);
+    const cfgDir = makeRepo(['src/app.ts'], []);
+    execFileSync(
+      'git',
+      [
+        'config',
+        '--local',
+        'remote.origin.url',
+        'https://ghp_FAKEPAT@github.com/o/r.git',
+      ],
+      { cwd: cfgDir, env: gitEnv },
+    );
+    const nestedDir = makeRepo(['src/app.ts'], []);
+    const subDir = join(nestedDir, 'subrepo');
+    mkdirSync(subDir, { recursive: true });
+    execFileSync('git', ['init', '-q', subDir], { env: gitEnv });
+    writeFileSync(join(subDir, '.gitignore'), '*.pem\n');
+    writeFileSync(join(subDir, 'inner.pem'), 'PRIVATE KEY\n');
+    const decoy = makeRepo(['README.md'], ['node_modules/']);
+    const hostileGitVars = {
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+      GIT_OBJECT_DIRECTORY: join(decoy, '.git', 'objects'),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: join(decoy, '.git', 'objects'),
+    };
+    // Pre-import arm: spawn the real CLI child process with every GIT_* repo
+    // redirection variable already exported before module load across all three
+    // git surfaces (ignored files, .git/config, and nested repositories).
+    const cli = spawnSync(process.execPath, [SCRIPT, dir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...hostileGitVars },
+    });
+    expect(cli.status).toBe(1);
+    expect(cli.stdout).toContain(
+      'credential-shaped ignored entry: secrets/live.key',
+    );
+    const cfgCli = spawnSync(process.execPath, [SCRIPT, cfgDir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...hostileGitVars },
+    });
+    expect(cfgCli.status).toBe(1);
+    expect(cfgCli.stderr).toContain('credential-bearing git config');
+    const nestedCli = spawnSync(process.execPath, [SCRIPT, nestedDir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...hostileGitVars },
+    });
+    expect(nestedCli.status).toBe(1);
+    expect(nestedCli.stderr).toContain('nested git repository');
+    // S1 discriminator: a missing GIT_OBJECT_DIRECTORY aborts git under the
+    // old 4-var module-load snapshot, whereas per-call buildSafeGitEnv() strips
+    // it so the CLI still reports the exact credential entry on stdout.
+    const missingObjCli = spawnSync(process.execPath, [SCRIPT, dir], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_OBJECT_DIRECTORY: join(dir, 'no-such-objects-dir'),
+      },
+    });
+    expect(missingObjCli.status).toBe(1);
+    expect(missingObjCli.stdout).toContain(
+      'credential-shaped ignored entry: secrets/live.key',
+    );
+
+    // Post-import arm: late mutations to process.env after module load also
+    // cannot steer the scan because buildSafeGitEnv() scrubs per invocation.
+    const saved = {};
+    for (const k of Object.keys(hostileGitVars)) {
+      saved[k] = process.env[k];
+    }
+    try {
+      Object.assign(process.env, hostileGitVars);
+      expect(scanIgnoredCredentials(dir)).toEqual(['secrets/live.key']);
+      expect(() => scanIgnoredCredentials(cfgDir)).toThrow(
+        /credential-bearing git config/,
+      );
+      expect(() => scanIgnoredCredentials(nestedDir)).toThrow(
+        /nested git repository/,
+      );
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('R9-2: a PR-contributed core.fsmonitor does not run during the scan', () => {
+    const dir = makeRepo(['src/app.ts'], ['node_modules/']);
+    const sentinel = join(dir, '..', `fsmonitor-ran-${Date.now()}`);
+    const hook = join(dir, 'hook.sh');
+    writeFileSync(hook, `#!/bin/sh\n: > "${sentinel}"\nprintf '\\0'\n`);
+    chmodSync(hook, 0o755);
+    execFileSync('git', ['-C', dir, 'config', 'core.fsmonitor', hook], {
+      env: gitEnv,
+    });
+    try {
+      expect(scanIgnoredCredentials(dir)).toEqual([]);
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      rmSync(sentinel, { force: true });
+    }
   });
 
   it('refuses a remote URL that carries a credential', () => {

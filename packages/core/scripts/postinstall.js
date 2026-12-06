@@ -18,6 +18,7 @@ const __dirname = path.dirname(__filename);
 const packageRoot = path.join(__dirname, '..');
 const vendorDir = path.join(packageRoot, 'vendor', 'ripgrep');
 const landlockVendorDir = path.join(packageRoot, 'vendor', 'landlock-run');
+const sessionScanVendorDir = path.join(packageRoot, 'vendor', 'session-scan');
 
 /**
  * Remove quarantine attribute and set executable permissions on macOS/Linux
@@ -110,10 +111,39 @@ function setupLandlockBinary() {
   }
 }
 
+function setupSessionScanBinary() {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return;
+  if (process.arch !== 'x64' && process.arch !== 'arm64') return;
+  const binary = path.join(
+    sessionScanVendorDir,
+    `${process.arch}-${process.platform}`,
+    'qwen-session-scan',
+  );
+  if (!fs.existsSync(binary)) return;
+  try {
+    fs.chmodSync(binary, 0o755);
+    console.log(`✓ Set executable permissions on ${binary}`);
+    if (process.platform === 'darwin') {
+      try {
+        execSync(`xattr -d com.apple.quarantine "${binary}"`, {
+          stdio: 'pipe',
+        });
+      } catch {
+        // Quarantine attribute may not exist.
+      }
+    }
+  } catch (error) {
+    console.log(
+      `⚠ Could not set session-scan helper permissions: ${error.message || 'Unknown error'}`,
+    );
+  }
+}
+
 // Wrap the entire execution to ensure no errors escape to npm
 try {
   setupRipgrepBinaries();
   setupLandlockBinary();
+  setupSessionScanBinary();
 } catch {
   // Last resort catch - never let errors block npm
   console.log('⚠ Postinstall script encountered an unexpected error');

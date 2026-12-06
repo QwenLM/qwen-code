@@ -19,6 +19,8 @@ import type { HostedSession } from './session-state.js';
 const MAX_EVENTS = 64;
 const NOT_READY_LIMIT_MS = 60_000;
 const DEFAULT_RENEW_AFTER_MS = 20_000;
+const DEFAULT_INTERVAL_MS = 250;
+const RETRY_CAP_MS = 5_000;
 
 /** Pushes one admitted Turn's committed envelopes to the control plane. */
 export interface HostedEventIngest {
@@ -43,21 +45,32 @@ export function startHostedEventIngest(options: {
   const { session, sessionId, epoch, promptId, turnId } = options;
   const stores = session.stores!;
   const authority = session.managed.authority;
+  const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
+  const retryCapMs = Math.max(intervalMs, RETRY_CAP_MS);
   let cursor = options.afterSequence;
-  // The deltas already streamed through `seededThrough`, as the events
-  // route keeps them, so a committed message never projects a second chunk.
-  let streamedDeltaIds = new Set<string>();
-  let seededThrough = -1;
   let renewAfterMs = DEFAULT_RENEW_AFTER_MS;
   let lastSentAt = 0;
   let notReadySince: number | undefined;
+  let retryDelayMs = intervalMs;
   let stopped = false;
   let paused = false;
   let inFlight: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const schedule = (delayMs: number): void => {
+    if (stopped || paused) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      void tick();
+    }, delayMs);
+    timer.unref();
+  };
 
   const finish = (): void => {
     stopped = true;
-    clearInterval(timer);
+    clearTimeout(timer);
+    timer = undefined;
     session.streams.delete(stop);
     if (session.eventIngests?.get(promptId) === handle)
       session.eventIngests.delete(promptId);
@@ -65,23 +78,19 @@ export function startHostedEventIngest(options: {
   const stop = (): void => finish();
 
   const batch = async (): Promise<{ events: unknown[]; through: number }> => {
-    if (seededThrough !== cursor) {
-      streamedDeltaIds = authority.streamedDeltaMessageIds(cursor);
-    }
     const events: unknown[] = [];
     let through = cursor;
     for (const event of await authority.readCommittedEvents({
       afterSequence: cursor,
       limit: MAX_EVENTS,
     })) {
-      events.push(await eventEnvelope(session, event, streamedDeltaIds));
+      events.push(await eventEnvelope(session, event));
       through = event.sequence;
     }
-    seededThrough = through;
     return { events, through };
   };
 
-  const send = async (request: ManagedEventIngestRequest): Promise<void> => {
+  const send = async (request: ManagedEventIngestRequest): Promise<boolean> => {
     try {
       const receipt = await stores.ingestEvents(request);
       notReadySince = undefined;
@@ -89,34 +98,37 @@ export function startHostedEventIngest(options: {
       cursor = receipt.cursor;
       renewAfterMs = receipt.leaseRenewAfterMillis;
       if (receipt.terminal || request.end !== undefined) finish();
-      return;
+      return false;
     } catch (cause) {
-      if (cause instanceof ManagedSessionStoreTransportError) return;
+      if (cause instanceof ManagedSessionStoreTransportError) return true;
       if (cause instanceof ManagedSessionStoreHttpError) {
         const reported = cause.details?.['cursor'];
         if (
           cause.remoteCode === 'managed_event_ingest_cursor_mismatch' &&
           typeof reported === 'number'
         ) {
+          notReadySince = undefined;
           cursor = reported;
-          return;
+          return false;
         }
         if (cause.remoteCode === 'managed_event_ingest_not_ready') {
           notReadySince ??= Date.now();
-          if (Date.now() - notReadySince < NOT_READY_LIMIT_MS) return;
+          if (Date.now() - notReadySince < NOT_READY_LIMIT_MS) return true;
+        } else if (cause.status >= 500 || cause.contentionExhausted) {
+          return true;
         } else if (
-          cause.status >= 500 ||
-          cause.contentionExhausted ||
-          (request.end === 'recovery_blocked' &&
-            cause.remoteCode === 'managed_event_ingest_end_refused')
+          request.end === 'recovery_blocked' &&
+          cause.remoteCode === 'managed_event_ingest_end_refused'
         ) {
-          return;
+          notReadySince = undefined;
+          return false;
         }
       }
       writeStderrLineSafe(
         `qwen serve: Hosted Session ${sessionId} stopped event ingest for ${promptId}: ${String(cause)}`,
       );
       finish();
+      return false;
     }
   };
 
@@ -130,6 +142,7 @@ export function startHostedEventIngest(options: {
 
   const tick = async (): Promise<void> => {
     if (stopped || paused || inFlight) return;
+    let nextDelayMs = intervalMs;
     inFlight = (async () => {
       const { events, through } = await batch();
       const blocked =
@@ -138,9 +151,11 @@ export function startHostedEventIngest(options: {
         events.length === 0 &&
         !blocked &&
         Date.now() - lastSentAt < renewAfterMs
-      )
+      ) {
+        retryDelayMs = intervalMs;
         return;
-      await send({
+      }
+      const backoff = await send({
         eventEpoch: epoch,
         turnId,
         promptId,
@@ -149,6 +164,12 @@ export function startHostedEventIngest(options: {
         events,
         ...(blocked ? { end: 'recovery_blocked' as const } : {}),
       });
+      if (backoff) {
+        nextDelayMs = retryDelayMs;
+        retryDelayMs = Math.min(retryDelayMs * 2, retryCapMs);
+      } else {
+        retryDelayMs = intervalMs;
+      }
     })()
       .catch((cause: unknown) => {
         writeStderrLineSafe(
@@ -157,6 +178,7 @@ export function startHostedEventIngest(options: {
       })
       .finally(() => {
         inFlight = undefined;
+        schedule(nextDelayMs);
       });
     await inFlight;
   };
@@ -164,7 +186,8 @@ export function startHostedEventIngest(options: {
   const handle: HostedEventIngest = {
     async pause() {
       paused = true;
-      clearInterval(timer);
+      clearTimeout(timer);
+      timer = undefined;
       await inFlight;
     },
     async flush() {
@@ -215,8 +238,6 @@ export function startHostedEventIngest(options: {
     stop,
   };
 
-  const timer = setInterval(() => void tick(), options.intervalMs ?? 250);
-  timer.unref();
   session.eventIngests?.get(promptId)?.stop();
   session.eventIngests ??= new Map();
   session.eventIngests.set(promptId, handle);
@@ -236,7 +257,8 @@ export function registerHostedEventPushRoute(
   epoch: string,
 ): void {
   app.post('/session/:id/events/push', (req, res) => {
-    const session = identity(req, sessions);
+    const unattached = req.get('X-Qwen-Client-Id') === undefined;
+    const session = identity(req, sessions, unattached);
     if (!session) return error(res, 404, 'hosted_session_not_found');
     const body = object(req.body);
     const turnId = body?.['turnId'];

@@ -28,10 +28,23 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from './release-packages.mjs';
 
 // Vendored binaries the CLI spawns directly, one expected entry per platform
 // directory. Platform membership comes from the directory name alone: a
@@ -52,6 +65,11 @@ const SPAWNED_VENDORED_BINARIES = [
     root: ['vendor', 'landlock-run'],
     leaf: 'qwen-landlock-run',
     skip: (platform) => platform === 'src',
+  },
+  {
+    root: ['vendor', 'session-scan'],
+    leaf: 'qwen-session-scan',
+    skip: (platform) => platform === 'src' || platform.endsWith('-win32'),
   },
 ];
 
@@ -102,6 +120,161 @@ function listTarEntryModes(tarball) {
   return entries;
 }
 
+function declaresSplitNativePackages(packageDir) {
+  const manifestPath = join(packageDir, 'package.json');
+  if (!existsSync(manifestPath)) return false;
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const optionalDeps = manifest?.optionalDependencies ?? {};
+    return NATIVE_PLATFORM_PACKAGES.some((name) =>
+      Object.hasOwn(optionalDeps, name),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
+  const mainManifest = JSON.parse(
+    readFileSync(join(packageDir, 'package.json'), 'utf8'),
+  );
+  const destination = mkdtempSync(join(tmpdir(), 'release-tarball-exec-bits-'));
+  try {
+    const mainDir = join(destination, 'main');
+    const mainTarball = pack(packageDir, mainDir);
+    const mainEntries = listTarEntryModes(mainTarball);
+    const leaked = [...mainEntries.keys()].filter((entry) =>
+      /^package\/vendor\/(?:ripgrep|landlock-run|session-scan)\//.test(entry),
+    );
+    if (leaked.length > 0) {
+      throw new Error(
+        [
+          `the CLI tarball still bundles split vendored binaries (${packageDir})`,
+          ...leaked.sort().map((entry) => `  ${entry}`),
+        ].join('\n'),
+      );
+    }
+
+    if (!existsSync(nativeDir)) {
+      throw new Error(
+        `split native platform packages directory is missing: ${nativeDir}`,
+      );
+    }
+
+    const problems = [];
+    const entries = [];
+    const knownNativePackages = new Set(NATIVE_PLATFORM_PACKAGES);
+    for (const depName of Object.keys(
+      mainManifest.optionalDependencies ?? {},
+    )) {
+      if (
+        depName.startsWith('@qwen-code/native-') &&
+        !knownNativePackages.has(depName)
+      ) {
+        problems.push(
+          `unexpected native optionalDependency in main package.json: ${depName}`,
+        );
+      }
+    }
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      const pinnedVersion =
+        mainManifest.optionalDependencies?.[spec.packageName];
+      if (pinnedVersion !== mainManifest.version) {
+        problems.push(
+          `${spec.id}: main optionalDependencies[${spec.packageName}] (${String(pinnedVersion)}) !== ${mainManifest.version}`,
+        );
+      }
+
+      const pkgDir = join(nativeDir, spec.id);
+      if (!existsSync(pkgDir)) {
+        problems.push(`${spec.id}: missing native package directory ${pkgDir}`);
+        continue;
+      }
+
+      const manifestPath = join(pkgDir, 'package.json');
+      if (!existsSync(manifestPath)) {
+        problems.push(`${spec.id}: missing package.json in ${pkgDir}`);
+        continue;
+      }
+      const pkgManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      if (pkgManifest.name !== spec.packageName) {
+        problems.push(
+          `${spec.id}: package name ${pkgManifest.name} !== ${spec.packageName}`,
+        );
+      }
+      if (pkgManifest.version !== mainManifest.version) {
+        problems.push(
+          `${spec.id}: package version ${pkgManifest.version} !== ${mainManifest.version}`,
+        );
+      }
+      if (
+        !Array.isArray(pkgManifest.os) ||
+        pkgManifest.os.length !== 1 ||
+        pkgManifest.os[0] !== spec.os
+      ) {
+        problems.push(`${spec.id}: os must be [${spec.os}]`);
+      }
+      if (
+        !Array.isArray(pkgManifest.cpu) ||
+        pkgManifest.cpu.length !== 1 ||
+        pkgManifest.cpu[0] !== spec.cpu
+      ) {
+        problems.push(`${spec.id}: cpu must be [${spec.cpu}]`);
+      }
+
+      const expected = [];
+      for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+        const leaf = binaryName(spec.os);
+        const dirPath = join(pkgDir, 'vendor', tool, spec.vendorDir);
+        if (spec.requiredTools.includes(tool) || existsSync(dirPath)) {
+          expected.push(`package/vendor/${tool}/${spec.vendorDir}/${leaf}`);
+        }
+      }
+      if (expected.length === 0) {
+        problems.push(`${spec.id}: no expected native binaries`);
+        continue;
+      }
+
+      const tarball = pack(pkgDir, join(destination, spec.id));
+      const actual = listTarEntryModes(tarball);
+      for (const name of expected.sort()) {
+        const mode = actual.get(name);
+        if (mode === undefined) {
+          problems.push(`${spec.id}: ${name}: missing from the packed tarball`);
+        } else if (spec.os !== 'win32') {
+          if ((mode & 0o111) !== 0o111) {
+            problems.push(
+              `${spec.id}: ${name}: ${octal(mode)} lacks an exec bit`,
+            );
+          } else {
+            entries.push([`${spec.id}:${name}`, mode]);
+          }
+        }
+      }
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        [
+          `native platform tarballs failed exec-bit verification (${nativeDir})`,
+          ...problems.map((problem) => `  ${problem}`),
+        ].join('\n'),
+      );
+    }
+    if (entries.length === 0) {
+      throw new Error(
+        `no spawned vendored executables under ${nativeDir}; the gate refuses to pass vacuously`,
+      );
+    }
+    return {
+      tarball: mainTarball,
+      entries,
+    };
+  } finally {
+    rmSync(destination, { recursive: true, force: true });
+  }
+}
+
 /**
  * Packs `packageDir` the way the release publishes it and asserts every
  * spawned vendored binary entry keeps 0111. Throws with a per-entry report
@@ -112,6 +285,10 @@ export function checkReleaseTarballExecBits(packageDir = 'dist') {
     throw new Error(
       'the release tarball exec-bit gate cannot read POSIX tar entry modes on Windows',
     );
+  }
+  if (declaresSplitNativePackages(packageDir)) {
+    const nativeDir = join(dirname(resolve(packageDir)), 'dist-native');
+    return checkSplitNativePackagesExecBits(packageDir, nativeDir);
   }
   const expected = expectedSpawnedEntries(packageDir);
   const destination = mkdtempSync(join(tmpdir(), 'release-tarball-exec-bits-'));
@@ -173,6 +350,7 @@ function expectedSpawnedEntries(packageDir) {
 }
 
 function pack(packageDir, destination) {
+  mkdirSync(destination, { recursive: true });
   const packed = spawnSync('npm', ['pack', '--pack-destination', destination], {
     cwd: packageDir,
     encoding: 'utf8',

@@ -33,7 +33,6 @@ import {
   runWithAgentContext,
 } from '../agents/runtime/agent-context.js';
 import { runWithTeammateIdentity } from '../agents/team/identity.js';
-import { runWithToolCallRuntime } from '../code-mode/tool-call-runtime.js';
 import { LlmChat } from '../core/llm-chat.js';
 import { microcompactHistory } from '../services/microcompaction/microcompact.js';
 import { truncateLlmContent } from './truncation.js';
@@ -56,7 +55,6 @@ const baseConfigParams: ConfigParameters = {
 function makeConfigWithRegistry(
   options: {
     withToolCall?: boolean;
-    codeModeOnly?: boolean;
     params?: Partial<ConfigParameters>;
   } = {},
 ): {
@@ -66,7 +64,6 @@ function makeConfigWithRegistry(
   const { withToolCall = true, params } = options;
   const config = new Config({
     ...baseConfigParams,
-    codeModeOnly: options.codeModeOnly,
     ...params,
   });
   const registry = new ToolRegistry(config);
@@ -160,108 +157,104 @@ const asTeammate = <T>(cb: () => Promise<T>) =>
     cb,
   );
 
-describe.each([false, true])(
-  'Goal discovery evidence (Code Mode: %s)',
-  (codeModeOnly) => {
-    it.each([
-      ['select:update_goal', [ToolNames.UPDATE_GOAL], false, {}],
-      ['select:"update_goal"', [ToolNames.UPDATE_GOAL], false, {}],
-      ["select:'update_goal'", [ToolNames.UPDATE_GOAL], false, {}],
-      ['select:UPDATE_GOAL', [ToolNames.UPDATE_GOAL], false, {}],
-      [' SELECT:update_goal ', [ToolNames.UPDATE_GOAL], false, {}],
-      [
-        'goal',
-        [ToolNames.GET_GOAL, ToolNames.PROPOSE_GOAL, ToolNames.UPDATE_GOAL],
-        false,
-        {},
-      ],
-      [
-        'select:update_goal,read_file',
-        [ToolNames.READ_FILE, ToolNames.UPDATE_GOAL],
-        true,
-        {},
-      ],
-      ['select:update_goal,web_fetch', [ToolNames.UPDATE_GOAL], true, {}],
-      [
-        'select:update_goal,read_file',
-        [ToolNames.UPDATE_GOAL],
-        true,
-        { max_results: 1 },
-      ],
-      ['select:read_file', [ToolNames.READ_FILE], true, {}],
-      ['wiki fetch', [], true, {}],
-    ] as const)(
-      'classifies the actual result of %s',
-      async (query, names, externalFact, extra) => {
-        const { config, registry } = makeConfigWithRegistry({ codeModeOnly });
-        config.setGoalProposalHostSupported(true);
-        config.setGoalProposalTurnKey('user-turn');
-        if (codeModeOnly) add(registry, { name: 'exec' });
-        addDeferred(
-          registry,
-          ToolNames.GET_GOAL,
-          ToolNames.UPDATE_GOAL,
-          ToolNames.PROPOSE_GOAL,
-          ToolNames.READ_FILE,
-        );
-        const result = await search(config, query, extra);
-        const returnedNames = [
-          ...result.content.matchAll(/<function>(.*?)<\/function>/gs),
-        ]
-          .map((match) => JSON.parse(match[1]!).name)
-          .sort();
-        expect(returnedNames).toEqual(names);
-        const permit = { goalId: 'g-1', revision: 2, turnId: 't-1' };
-        const responseParts = [
-          {
-            functionResponse: {
-              name: ToolNames.TOOL_SEARCH,
-              response: { output: result.llmContent },
-            },
-          },
-        ];
-        const options = goalToolResultProvenance(
-          {
+describe('Goal discovery evidence in Direct mode', () => {
+  it.each([
+    ['select:update_goal', [ToolNames.UPDATE_GOAL], false, {}],
+    ['select:"update_goal"', [ToolNames.UPDATE_GOAL], false, {}],
+    ["select:'update_goal'", [ToolNames.UPDATE_GOAL], false, {}],
+    ['select:UPDATE_GOAL', [ToolNames.UPDATE_GOAL], false, {}],
+    [' SELECT:update_goal ', [ToolNames.UPDATE_GOAL], false, {}],
+    [
+      'goal',
+      [ToolNames.GET_GOAL, ToolNames.PROPOSE_GOAL, ToolNames.UPDATE_GOAL],
+      false,
+      {},
+    ],
+    [
+      'select:update_goal,read_file',
+      [ToolNames.READ_FILE, ToolNames.UPDATE_GOAL],
+      true,
+      {},
+    ],
+    ['select:update_goal,web_fetch', [ToolNames.UPDATE_GOAL], true, {}],
+    [
+      'select:update_goal,read_file',
+      [ToolNames.UPDATE_GOAL],
+      true,
+      { max_results: 1 },
+    ],
+    ['select:read_file', [ToolNames.READ_FILE], true, {}],
+    ['wiki fetch', [], true, {}],
+  ] as const)(
+    'classifies the actual result of %s',
+    async (query, names, externalFact, extra) => {
+      const { config, registry } = makeConfigWithRegistry();
+      config.setGoalProposalHostSupported(true);
+      config.setGoalProposalTurnKey('user-turn');
+      addDeferred(
+        registry,
+        ToolNames.GET_GOAL,
+        ToolNames.UPDATE_GOAL,
+        ToolNames.PROPOSE_GOAL,
+        ToolNames.READ_FILE,
+      );
+      const result = await search(config, query, extra);
+      const returnedNames = [
+        ...result.content.matchAll(/<function>(.*?)<\/function>/gs),
+      ]
+        .map((match) => JSON.parse(match[1]!).name)
+        .sort();
+      expect(returnedNames).toEqual(names);
+      const permit = { goalId: 'g-1', revision: 2, turnId: 't-1' };
+      const responseParts = [
+        {
+          functionResponse: {
             name: ToolNames.TOOL_SEARCH,
-            args: { query },
-            goalContext: permit,
+            response: { output: result.llmContent },
           },
-          responseParts,
-        );
-        const window = buildGoalVerifierEvidenceWindow(
-          {
-            permit,
-            goal: {
-              goalId: permit.goalId,
-              revision: permit.revision,
-              objective: 'Read the requested file',
-              status: 'active',
-              evidenceCursor: { recordId: 'cursor' },
-              turnCount: 1,
-              activeTimeMs: 0,
-              tokensUsed: 0,
-              createdAt: 1,
-              updatedAt: 1,
+        },
+      ];
+      const options = goalToolResultProvenance(
+        {
+          name: ToolNames.TOOL_SEARCH,
+          args: { query },
+          goalContext: permit,
+        },
+        responseParts,
+      );
+      const window = buildGoalVerifierEvidenceWindow(
+        {
+          permit,
+          goal: {
+            goalId: permit.goalId,
+            revision: permit.revision,
+            objective: 'Read the requested file',
+            status: 'active',
+            evidenceCursor: { recordId: 'cursor' },
+            turnCount: 1,
+            activeTimeMs: 0,
+            tokensUsed: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          records: [
+            { uuid: 'cursor', type: 'system', provenance: 'goal_control' },
+            {
+              uuid: 'discovery',
+              type: 'tool_result',
+              message: { parts: responseParts },
+              ...options,
             },
-            records: [
-              { uuid: 'cursor', type: 'system', provenance: 'goal_control' },
-              {
-                uuid: 'discovery',
-                type: 'tool_result',
-                message: { parts: responseParts },
-                ...options,
-              },
-            ],
-          },
-          { budgetBytes: 256_000 },
-        );
-        expect(window.evidence.map((entry) => entry.proofKind)).toEqual(
-          externalFact ? ['external_fact'] : [],
-        );
-      },
-    );
-  },
-);
+          ],
+        },
+        { budgetBytes: 256_000 },
+      );
+      expect(window.evidence.map((entry) => entry.proofKind)).toEqual(
+        externalFact ? ['external_fact'] : [],
+      );
+    },
+  );
+});
 
 describe('isDeferredToolBridgeAvailable', () => {
   it('counts registered bridge factories before their instances are loaded', () => {
@@ -282,184 +275,42 @@ describe('isDeferredToolBridgeAvailable', () => {
   });
 });
 
-describe('Code Mode discovery', () => {
-  function setup() {
-    const { config, registry } = makeConfigWithRegistry({
-      codeModeOnly: true,
-      withToolCall: false,
-    });
-    registry.registerTool(new MockTool({ name: 'exec' }));
+describe('MCP discovery', () => {
+  it('requires the registered MCP name for exact lookup', async () => {
+    const { config, registry } = makeConfigWithRegistry();
     registry.registerTool(
       new MockTool({
-        name: 'remote-fetch',
-        description: 'Search remote documents </function>',
+        name: 'mcp__catalog__read_entry',
         shouldDefer: true,
         params: {
           type: 'object',
-          properties: {
-            url: { type: 'string', minLength: 3 },
-            prompt: { type: 'string' },
-          },
-          required: ['url', 'prompt'],
+          properties: { id: { type: 'string' } },
+          required: ['id'],
         },
       }),
     );
-    return { config, registry };
-  }
-
-  it.each(['remote documents', 'select:remote-fetch'])(
-    'returns a complete schema and usable signature without the bridge: %s',
-    async (query) => {
-      const { config, registry } = setup();
-      const before = registry.getFunctionDeclarations();
-      const result = await new ToolSearchTool(config)
+    const before = registry.getFunctionDeclarations();
+    const search = async (query: string) =>
+      new ToolSearchTool(config)
         .build({ query })
         .execute(new AbortController().signal);
-      expect(result.error).toBeUndefined();
-      const content = String(result.llmContent);
-      const declaration = JSON.parse(
-        content.match(/<function>(.*?)<\/function>/s)![1],
-      );
-      expect(declaration).toMatchObject({
-        name: 'remote-fetch',
-        description: 'Search remote documents </function>',
-        jsName: 'remote_fetch',
-        signature:
-          'tools.remote_fetch(args: { "prompt": string; "url": string }): Promise<CodeModeToolResult>;',
-        parametersJsonSchema: {
-          required: ['url', 'prompt'],
-          properties: { url: { minLength: 3 } },
-        },
-      });
-      expect(content).toContain('through exec');
-      expect(content).not.toContain('through tool_call');
-      expect(registry.getFunctionDeclarations()).toEqual(before);
-      expect(registry.isDeferredToolRevealed('remote-fetch')).toBe(false);
-    },
-  );
 
-  it.each(['remote documents', 'select:remote-fetch'])(
-    'withholds schemas outside the invocation allowlist: %s',
-    async (query) => {
-      const { config } = setup();
-      const result = await runWithToolCallRuntime(
-        { parentCallId: 'search', allowedToolNames: [], dispatch: vi.fn() },
-        () =>
-          new ToolSearchTool(config)
-            .build({ query })
-            .execute(new AbortController().signal),
-      );
-      expect(String(result.llmContent)).not.toContain('<function>');
-    },
-  );
+    const missing = String((await search('select:read_entry')).llmContent);
+    expect(missing).toContain('Not found: read_entry');
+    expect(missing).not.toContain('<function>');
+    expect(missing).not.toContain('mcp__catalog__read_entry');
+    expect(missing).toBe('Not found: read_entry');
 
-  it('omits collision losers and direct-only tools from exact lookup', async () => {
-    const { config, registry } = setup();
-    registry.registerTool(
-      new MockTool({ name: 'remote_fetch', shouldDefer: true }),
+    const found = String((await search('read_entry')).llmContent);
+    const declaration = JSON.parse(
+      found.match(/<function>(.*?)<\/function>/s)![1],
     );
-    const result = await new ToolSearchTool(config)
-      .build({ query: 'select:remote_fetch,tool_search,exec' })
-      .execute(new AbortController().signal);
-    expect(String(result.llmContent)).not.toContain('<function>');
-    expect(String(result.llmContent)).toContain('Not found:');
+    expect(declaration).toMatchObject({
+      name: 'mcp__catalog__read_entry',
+      parametersJsonSchema: { required: ['id'] },
+    });
+    expect(registry.getFunctionDeclarations()).toEqual(before);
   });
-
-  it('uses the scoped collision winner for both search and execution', async () => {
-    const { config, registry } = setup();
-    registry.registerTool(
-      new MockTool({
-        name: 'remote_fetch',
-        description: 'scoped winner',
-        shouldDefer: true,
-      }),
-    );
-    const result = await runWithToolCallRuntime(
-      {
-        parentCallId: 'search',
-        allowedToolNames: ['remote_fetch'],
-        dispatch: vi.fn(),
-      },
-      () =>
-        new ToolSearchTool(config)
-          .build({ query: 'select:remote_fetch' })
-          .execute(new AbortController().signal),
-    );
-    expect(String(result.llmContent)).toContain(
-      '"description":"scoped winner"',
-    );
-    expect(String(result.llmContent)).toContain('"jsName":"remote_fetch"');
-  });
-
-  it('resolves case-insensitive lookup within the allowed scope', async () => {
-    const { config, registry } = setup();
-    for (const name of ['CaseFetch', 'casefetch']) {
-      registry.registerTool(new MockTool({ name, shouldDefer: true }));
-    }
-    const result = await runWithToolCallRuntime(
-      {
-        parentCallId: 'search',
-        allowedToolNames: ['CaseFetch'],
-        dispatch: vi.fn(),
-      },
-      () =>
-        new ToolSearchTool(config)
-          .build({ query: 'select:CASEFETCH' })
-          .execute(new AbortController().signal),
-    );
-    const content = String(result.llmContent);
-    expect(content).toContain('"name":"CaseFetch"');
-    expect(content).not.toContain('casefetch');
-    expect(content).not.toContain('Ambiguous');
-  });
-
-  it.each([true, false])(
-    'keeps MCP short names exact and offers recovery only in Code Mode: %s',
-    async (codeModeOnly) => {
-      const { config, registry } = makeConfigWithRegistry({ codeModeOnly });
-      registry.registerTool(new MockTool({ name: 'exec' }));
-      registry.registerTool(
-        new MockTool({
-          name: 'mcp__catalog__read_entry',
-          shouldDefer: true,
-          params: {
-            type: 'object',
-            properties: { id: { type: 'string' } },
-            required: ['id'],
-          },
-        }),
-      );
-      const before = registry.getFunctionDeclarations();
-      const search = async (query: string) =>
-        new ToolSearchTool(config)
-          .build({ query })
-          .execute(new AbortController().signal);
-
-      const missing = String((await search('select:read_entry')).llmContent);
-      expect(missing).toContain('Not found: read_entry');
-      expect(missing).not.toContain('<function>');
-      expect(missing).not.toContain('mcp__catalog__read_entry');
-      if (codeModeOnly) {
-        expect(missing).toContain('keywords without select:');
-        expect(missing).toContain('mcp__<server>__<tool>');
-      } else {
-        expect(missing).toBe('Not found: read_entry');
-      }
-
-      const found = String((await search('read_entry')).llmContent);
-      const declaration = JSON.parse(
-        found.match(/<function>(.*?)<\/function>/s)![1],
-      );
-      expect(declaration).toMatchObject({
-        name: 'mcp__catalog__read_entry',
-        parametersJsonSchema: { required: ['id'] },
-      });
-      if (codeModeOnly) {
-        expect(declaration.jsName).toBe('mcp__catalog__read_entry');
-      }
-      expect(registry.getFunctionDeclarations()).toEqual(before);
-    },
-  );
 });
 
 describe('tokenize', () => {

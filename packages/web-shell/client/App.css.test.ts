@@ -179,3 +179,25 @@ describe('touch follow-up chip theme tokens', () => {
     }
   });
 });
+
+describe('Collapsed composer FAB hierarchy', () => {
+  // The stop FAB sits beside the primary expand FAB on the collapsed bar; a
+  // colored border or running-blue glyph here reads as the tap target and
+  // gets hit by mistake. Pin the stop rule to exactly the muted glyph so a
+  // re-colored border or status color cannot creep back.
+  it('keeps the stop FAB muted and neutral-bordered beside expand', () => {
+    const stop = findRules(appCss, '.collapsedComposerStopButton');
+    expect(stop).toHaveLength(1);
+    expect([...stop[0]!.entries()]).toEqual([
+      ['color', 'var(--muted-foreground)'],
+    ]);
+    const base = findRules(appCss, '.collapsedComposerButton');
+    expect(base.length).toBeGreaterThan(0);
+    expect(
+      base.some((decls) => decls.get('border')?.includes('var(--border)')),
+    ).toBe(true);
+    expect(
+      base.some((decls) => decls.get('color') === 'var(--foreground)'),
+    ).toBe(true);
+  });
+});
