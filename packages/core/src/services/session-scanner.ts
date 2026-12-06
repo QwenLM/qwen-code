@@ -868,7 +868,6 @@ export type CatalogHeadWindowResult<T> =
       status: 'ok';
       records: T[];
       headComplete: boolean;
-      headTitleEnd: number;
       headTitleWindow: string;
     }
   | { status: 'empty' }
@@ -931,7 +930,7 @@ export async function readCatalogHeadWindow<T>(options: {
     ? 0
     : buffer.subarray(0, headWindowLen).lastIndexOf(0x0a) + 1;
   const headTitleWindow =
-    !headComplete && !fits && headTitleEnd > 0
+    !headComplete && headTitleEnd > 0
       ? buffer.toString('utf8', 0, headTitleEnd)
       : '';
 
@@ -1024,7 +1023,6 @@ export async function readCatalogHeadWindow<T>(options: {
     status: 'ok',
     records,
     headComplete,
-    headTitleEnd,
     headTitleWindow,
   };
 }

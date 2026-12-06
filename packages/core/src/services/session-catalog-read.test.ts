@@ -394,11 +394,15 @@ describe('SessionService catalog transcript reads', () => {
   });
 
   it('keeps <=128 KiB sessions whose attribution snapshot crosses 64 KiB on the single-open fast path', async () => {
-    const body = [
+    const headTitlePrefix = [
       line('system', { subtype: 'session_approval_mode' }),
+      title('fits 首 64KiB 标题', 'manual'),
+    ].join('\n');
+    const body = [
+      headTitlePrefix,
       line('system', {
         subtype: 'attribution_snapshot',
-        systemPayload: { snapshot: 'a'.repeat(70 * 1024) },
+        systemPayload: { snapshot: 'a'.repeat(72 * 1024) },
       }),
       line('system', {
         subtype: 'parent_session',
@@ -411,9 +415,14 @@ describe('SessionService catalog transcript reads', () => {
     const size = fs.statSync(transcript).size;
     expect(size).toBeGreaterThan(64 * 1024);
     expect(size).toBeLessThanOrEqual(128 * 1024);
+    expect(size - 64 * 1024).toBeGreaterThan(
+      Buffer.byteLength(headTitlePrefix),
+    );
     expect(await expectSingleOpen()).toMatchObject({
       prompt: 'fits 区间快照后提示词',
       parentSessionId: 'fits-parent',
+      customTitle: 'fits 首 64KiB 标题',
+      titleSource: 'manual',
       sourceType: 'channel',
       sourceId: 'source-id',
     });

@@ -789,12 +789,24 @@ describe.skipIf(!hasLocalScanner)(
       );
 
       // 3. `fits` range (64 KiB < size <= 128 KiB) with no trailing newline,
-      // placing parent_session + user prompt strictly AFTER the 72 KiB snapshot
-      // so the `fits` continuation branch is proven non-vacuously.
-      const fitsBody = [
+      // placing custom_title strictly inside the first 64 KiB (and strictly
+      // outside the last 64 KiB tail) and parent_session + user prompt strictly
+      // AFTER the 72 KiB snapshot so both the `fits` continuation and head-title
+      // fallback are proven non-vacuously on both Rust and JS.
+      const fitsHeadPrefix = [
         makeLine(ids.fitsAttrSnap, 'system', {
           subtype: 'session_approval_mode',
         }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 'fits 首 64KiB 标题',
+            titleSource: 'manual',
+          },
+        }),
+      ].join('\n');
+      const fitsBody = [
+        fitsHeadPrefix,
         makeLine(ids.fitsAttrSnap, 'system', {
           subtype: 'attribution_snapshot',
           systemPayload: { snapshot: 'f'.repeat(72 * 1024) },
@@ -811,8 +823,12 @@ describe.skipIf(!hasLocalScanner)(
           systemPayload: { sourceType: 'channel', sourceId: 'fits-chan' },
         }),
       ].join('\n');
-      expect(Buffer.byteLength(fitsBody)).toBeGreaterThan(64 * 1024);
-      expect(Buffer.byteLength(fitsBody)).toBeLessThanOrEqual(128 * 1024);
+      const fitsSize = Buffer.byteLength(fitsBody);
+      expect(fitsSize).toBeGreaterThan(64 * 1024);
+      expect(fitsSize).toBeLessThanOrEqual(128 * 1024);
+      expect(fitsSize - 64 * 1024).toBeGreaterThan(
+        Buffer.byteLength(fitsHeadPrefix),
+      );
       writeSession(ids.fitsAttrSnap, fitsBody, base + 7_000);
 
       // 4. Post-snapshot session_source and parent_session past 100 KiB
@@ -1008,6 +1024,8 @@ describe.skipIf(!hasLocalScanner)(
       expect(byId.get(ids.fitsAttrSnap)).toMatchObject({
         prompt: 'Fits range prompt',
         parentSessionId: 'fits-parent',
+        customTitle: 'fits 首 64KiB 标题',
+        titleSource: 'manual',
         sourceType: 'channel',
         sourceId: 'fits-chan',
       });

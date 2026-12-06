@@ -2984,7 +2984,7 @@ export class SessionService {
       });
       if (head.status === 'empty') return null;
       if (head.status === 'fallback') return undefined;
-      const { records, headComplete, headTitleEnd, headTitleWindow } = head;
+      const { records, headComplete, headTitleWindow } = head;
       const { sessionId, cwd } = records[0];
       if (
         !(await this.sessionBelongsToCurrentProject(sessionId, cwd, signal))
@@ -3047,11 +3047,7 @@ export class SessionService {
       );
       if (title['customTitle'] === undefined && !headComplete) {
         title = extractLastJsonStringFields(
-          fits
-            ? headTitleEnd > 0
-              ? buffer.toString('utf8', 0, headTitleEnd)
-              : ''
-            : headTitleWindow,
+          headTitleWindow,
           'customTitle',
           titleFields,
           titleLine,
