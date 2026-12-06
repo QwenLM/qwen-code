@@ -4,7 +4,7 @@
 
 - **Status:** Implemented (merged via PR #19167 in `4e48cc22f75e`; `x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin` binaries verified by `.github/workflows/verify-session-scan-helper.yml`)
 - **Date:** 2026-12-04
-- **Related PRs / Issues:** PR #19167 (merged `4e48cc22f75e`), follow-up issue #19200; follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
+- **Related PRs / Issues:** PR #19167 (merged `4e48cc22f75e`), follow-up issue #19200 (PR #19271); follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
 
 ## Problem Statement
 
@@ -33,7 +33,7 @@
 - Adding a persistent inverted / full-text index on disk.
 - Searching archived sessions (current scope remains `active`, matching existing `searchSessionContent`).
 - Changing the REST API contract or snippet formatting.
-- Modifying `session-scanner.ts` or `session-scanner.test.ts` (avoiding direct merge conflicts with PR #19163). This held for PR #19167; the follow-up PR #19271 adds one read-only accessor (`isSessionScannerPathRetired`) to `session-scanner.ts` after #19163 landed, and `session-scanner.test.ts` stays untouched.
+- Modifying `session-scanner.ts` or `session-scanner.test.ts`. PR #19167 kept to this so that it would not collide with PR #19163; a follow-up may touch `session-scanner.ts` only for an additive, read-only surface, as PR #19271 does with `isSessionScannerPathRetired`. `session-scanner.test.ts` stays untouched.
 
 ## Proposed Solution
 

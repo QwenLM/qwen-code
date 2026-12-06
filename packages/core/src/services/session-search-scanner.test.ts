@@ -812,6 +812,122 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }
   });
 
+  it('does not spawn a search helper whose configured path is removed during the pre-stat yield', async () => {
+    writeRawSession(
+      SESSION_1,
+      JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u1',
+          message: {
+            role: 'user',
+            parts: [{ text: 'alias-removed-mid-search-needle' }],
+          },
+        }),
+      ) + '\n',
+    );
+    for (let i = 0; i < 63; i++) {
+      const fillerId = `9a0e8400-e29b-41d4-a716-44655544${String(i).padStart(4, '0')}`;
+      writeRawSession(
+        fillerId,
+        JSON.stringify(
+          makeRecord(fillerId, {
+            uuid: `q${i}`,
+            message: { role: 'user', parts: [{ text: 'unrelated filler' }] },
+          }),
+        ) + '\n',
+      );
+    }
+    // Two directory entries for one executable: removing the configured name
+    // leaves the resolved target in place (no symlink privilege needed).
+    const actualBin = path.join(runtimeBaseDir, 'alias-removed-target');
+    const aliasBin = path.join(runtimeBaseDir, 'alias-removed-alias');
+    fs.writeFileSync(actualBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.linkSync(actualBin, aliasBin);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '65');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '1');
+
+    const spawnCalls: string[] = [];
+    setSessionSearchSpawnForTesting(((command: string) => {
+      spawnCalls.push(command);
+      throw new Error('unexpected search spawn');
+    }) as unknown as SessionSearchSpawn);
+    const abort = new AbortController();
+    // Runs while the search is parked on its pre-stat yield.
+    setImmediate(() => {
+      fs.rmSync(aliasBin);
+    });
+
+    const hits = await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'alias-removed-mid-search-needle',
+      searchOptions: { signal: abort.signal },
+      belongsToProject: async () => true,
+      binaryPath: aliasBin,
+    });
+
+    expect(hits.map((hit) => hit.sessionId)).toEqual([SESSION_1]);
+    expect(spawnCalls).toEqual([]);
+  });
+
+  it('does not spawn a search helper after the scanner is disabled during the pre-stat yield', async () => {
+    writeRawSession(
+      SESSION_1,
+      JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u1',
+          message: {
+            role: 'user',
+            parts: [{ text: 'scanner-disabled-mid-search-needle' }],
+          },
+        }),
+      ) + '\n',
+    );
+    for (let i = 0; i < 63; i++) {
+      const fillerId = `9b0e8400-e29b-41d4-a716-44655544${String(i).padStart(4, '0')}`;
+      writeRawSession(
+        fillerId,
+        JSON.stringify(
+          makeRecord(fillerId, {
+            uuid: `r${i}`,
+            message: { role: 'user', parts: [{ text: 'unrelated filler' }] },
+          }),
+        ) + '\n',
+      );
+    }
+    const fakeBin = path.join(runtimeBaseDir, 'disabled-mid-search-helper');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '65');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '1');
+
+    const spawnCalls: string[] = [];
+    setSessionSearchSpawnForTesting(((command: string) => {
+      spawnCalls.push(command);
+      throw new Error('unexpected search spawn');
+    }) as unknown as SessionSearchSpawn);
+    const abort = new AbortController();
+    // Runs while the search is parked on its pre-stat yield.
+    setImmediate(() => {
+      process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = '1';
+    });
+
+    const hits = await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'scanner-disabled-mid-search-needle',
+      searchOptions: { signal: abort.signal },
+      belongsToProject: async () => true,
+    });
+
+    expect(hits.map((hit) => hit.sessionId)).toEqual([SESSION_1]);
+    expect(spawnCalls).toEqual([]);
+  });
+
   it('retires permanent exit codes (2 and 127) while keeping transient exit code 1 retryable', async () => {
     const runTwice = async (exitCode: number, binName: string) => {
       const fakeBin = path.join(runtimeBaseDir, binName);

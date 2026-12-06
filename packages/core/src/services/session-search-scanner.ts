@@ -565,9 +565,12 @@ export async function searchSessionsWithRust(options: {
   } = options;
   signal?.throwIfAborted();
 
-  // Reuse the caller's resolution: one synchronous existsSync/realpathSync round
-  // trip per search instead of one at the gate and a second one here. A catalog
-  // or project-ID scan running in between may have retired the helper since.
+  // Reuse the caller's resolution when it passes one: one synchronous
+  // existsSync/realpathSync round trip per search instead of one at the gate and
+  // a second one here. The search passes its gate result only when no await ran
+  // in between; a caller that passes an older result still gets the retired-set
+  // check below, because a catalog or project-ID scan may have retired the
+  // helper since.
   const binary = resolvedBinaryPath ?? resolveSessionScanner(binaryPath);
   if (
     !binary ||
@@ -923,6 +926,9 @@ export async function searchSessionContentInDir(options: {
 
   let preStattedFiles: Array<{ name: string; mtime: number }> | undefined;
   let shouldTryRust = false;
+  // Set when the pre-stat pass handed control back to the event loop between
+  // the gate's resolution and the Rust attempt.
+  let preStatYielded = false;
 
   if (canTryRust) {
     const minFiles = getRustSessionSearchMinFiles();
@@ -950,6 +956,7 @@ export async function searchSessionContentInDir(options: {
           signal.throwIfAborted();
           await new Promise<void>((resolve) => setImmediate(resolve));
           signal.throwIfAborted();
+          preStatYielded = true;
         }
       }
       if (totalBytes >= minBytes) {
@@ -969,7 +976,11 @@ export async function searchSessionContentInDir(options: {
       belongsToProject,
       signal,
       binaryPath,
-      resolvedBinaryPath,
+      // Reuse the gate's resolution only when nothing could have run in
+      // between. After a yield the helper path, the disable switch and the
+      // scanner's retired set may all have changed, so the Rust step resolves
+      // again itself, as it did before the gate started passing its result.
+      resolvedBinaryPath: preStatYielded ? undefined : resolvedBinaryPath,
     });
     if (rustHits !== undefined) {
       return rustHits;

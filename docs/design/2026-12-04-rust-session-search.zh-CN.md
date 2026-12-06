@@ -4,7 +4,7 @@
 
 - **状态：** 已实现（已通过 PR #19167 合入 `4e48cc22f75e`；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均由 `.github/workflows/verify-session-scan-helper.yml` 校验）
 - **日期：** 2026-12-04
-- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
+- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200（跟进 PR #19271）；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
 
 ## 背景与问题
 
@@ -33,7 +33,7 @@
 - 不引入落盘倒排索引 / 全文索引库。
 - 不扩展到归档会话搜索（范围保持与现有 `searchSessionContent` 一致，仅 `active`）。
 - 不变更 REST API 协议或摘要裁剪格式。
-- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`（避免与 PR #19163 产生直接冲突）。该约束针对 PR #19167；后续 PR #19271 在 #19163 合并后向 `session-scanner.ts` 新增了一个只读访问器（`isSessionScannerPathRetired`），`session-scanner.test.ts` 仍未改动。
+- 不修改 `session-scanner.ts` 与 `session-scanner.test.ts`。PR #19167 遵守该约束，以免与 PR #19163 冲突；后续改动只允许以纯新增的只读接口触碰 `session-scanner.ts`，例如 PR #19271 新增的 `isSessionScannerPathRetired`；`session-scanner.test.ts` 仍未改动。
 
 ## 技术方案
 
