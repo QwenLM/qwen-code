@@ -412,8 +412,10 @@ async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    // A cron scheduler leaked by an earlier test can recreate
-    // <runtime>/tmp/<project-hash> while this delete walks the tree.
+    // A durable cron scheduler left running from an earlier test can recreate
+    // <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // maxRetries absorbs that race.
     await fsp.rm(runtimeDir, {
       recursive: true,
       force: true,
@@ -1319,8 +1321,10 @@ describe('multi-workspace session dispatch', () => {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    // A cron scheduler leaked by an earlier test can recreate
-    // <runtime>/tmp/<project-hash> while this delete walks the tree.
+    // A durable cron scheduler left running from an earlier test can recreate
+    // <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // maxRetries absorbs that race.
     await fsp.rm(testRuntimeDir, {
       recursive: true,
       force: true,
