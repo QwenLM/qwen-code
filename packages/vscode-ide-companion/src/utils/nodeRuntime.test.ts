@@ -108,7 +108,7 @@ describe('getCliNodeExecutable', () => {
     stubHost({ platform: 'linux', electron: '33.2.0' });
     vi.stubEnv('PATH', '/old/bin:/new/bin');
     execFileSyncMock.mockImplementation((executable: string) =>
-      executable === '/old/bin/node' ? 'v20.19.4\n' : 'v22.12.0\n',
+      executable === '/old/bin/node' ? 'v21.99.99\n' : 'v22.12.0\n',
     );
 
     expect(getCliNodeExecutable()).toBe('/new/bin/node');
