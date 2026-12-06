@@ -43,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -384,7 +385,8 @@ class HarnessEventIngestTest {
     void adoptsATurnWhoseDispatcherGaveUpOnTheUnansweredSubmission() {
         acceptTurn();
         HarnessConnector harness = holder();
-        when(harness.submit(eq(TENANT), eq(sessionId), anyString(), any(), anyString(), eq(turn.turnId())))
+        when(harness.submit(eq(TENANT), eq(sessionId), anyString(), any(), anyString(), eq(turn.turnId()),
+                any(BooleanSupplier.class)))
                 .thenThrow(unanswered());
         HarnessCoordinator coordinator = coordinator(harness);
         try {
@@ -402,7 +404,8 @@ class HarnessEventIngestTest {
         } finally {
             coordinator.close();
         }
-        verify(harness, times(1)).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString());
+        verify(harness, times(1)).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(),
+                any(BooleanSupplier.class));
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status()).isEqualTo("COMPLETED");
         assertThat(eventCount("turn.started")).isEqualTo(1);
     }
@@ -411,7 +414,8 @@ class HarnessEventIngestTest {
     void aRedispatchThatClaimsFirstHandsTheTurnOffOnTheReplayedReply() {
         acceptTurn();
         HarnessConnector harness = holder();
-        when(harness.submit(eq(TENANT), eq(sessionId), anyString(), any(), anyString(), eq(turn.turnId())))
+        when(harness.submit(eq(TENANT), eq(sessionId), anyString(), any(), anyString(), eq(turn.turnId()),
+                any(BooleanSupplier.class)))
                 .thenThrow(unanswered())
                 .thenAnswer(replay -> {
                     refused(() -> ingest(3, 3, null), ManagedSessionStoreModels.ERROR_INGEST_NOT_READY);
@@ -429,7 +433,8 @@ class HarnessEventIngestTest {
         assertThat(handed.status()).isEqualTo("RUNNING");
         assertThat(handed.dispatchOwner()).isEqualTo(OWNER);
         assertThat(ingest(3, 4, null, complete(4)).terminal()).isTrue();
-        verify(harness, times(2)).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString());
+        verify(harness, times(2)).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(),
+                any(BooleanSupplier.class));
         assertThat(eventCount("turn.started")).isEqualTo(1);
     }
 

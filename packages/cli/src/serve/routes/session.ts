@@ -53,7 +53,6 @@ import {
   clearWorktreeSession,
   writeWorktreeSession,
   readSessionPrs,
-  readSessionPrsDetailed,
   toSessionPrInfo,
   upsertSessionPr,
   isSessionPrRole,
@@ -153,6 +152,7 @@ import {
   registerAgentTranscriptRoute,
   serializeWorkspaceTranscriptResponse,
 } from './agent-transcript.js';
+import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
 import {
   WorktreeResetActiveError,
   WorktreeResetInvalidStateError,
@@ -8063,21 +8063,12 @@ export function registerSessionRoutes(
         // so hydrate the persisted binding history before reading the summary;
         // seedSessionPrs no-ops when bindings already exist, so live state is
         // never clobbered. Best-effort: an unreadable sidecar omits bindings.
-        let prsUnreadable = false;
-        try {
-          const sidecar = await readSessionPrsDetailed(
-            service.getPrSessionPathForArchiveState(sessionId, 'active'),
-          );
-          if (sidecar.status === 'ok' && sidecar.prs.length > 0) {
-            runtime.bridge.seedSessionPrs?.(sessionId, sidecar.prs);
-          } else if (sidecar.status === 'invalid') {
-            prsUnreadable = true;
-          }
-        } catch {
-          // An unreadable sidecar omits the bindings, not the summary, and
-          // signals callers that bindings could not be read.
-          prsUnreadable = true;
-        }
+        const prsUnreadable = await hydrateSessionPrsForStatus(
+          service.getPrSessionPathForArchiveState(sessionId, 'active'),
+          sessionId,
+          runtime.bridge,
+          daemonLog,
+        );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
         try {
           summary.lastUserPromptAt =
