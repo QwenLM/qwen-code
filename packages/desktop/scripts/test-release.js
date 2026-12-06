@@ -1207,19 +1207,21 @@ function testLinuxInstallerSmokeArguments() {
 function testRpmDependencyVerification() {
   const installer = '/tmp/qwen-code.rpm';
   const runWith =
-    ({ arch = 'x86_64', requires, files }) =>
+    ({ arch = 'x86_64', dependencies, files }) =>
     (command, args) => {
       assert.equal(command, 'rpm');
       if (args[0] === '-qpl') return `${files.join('\n')}\n`;
-      if (args[1] === '--qf') return `${arch}\n`;
-      if (args[1] === '--requires') return `${requires.join('\n')}\n`;
-      throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      if (args[1] !== '--qf') {
+        throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      }
+      if (args[2] === '%{ARCH}\n') return `${arch}\n`;
+      return `${dependencies.map((name) => `${name}\t\t`).join('\n')}\n`;
     };
   const valid = {
-    requires: [
+    dependencies: [
       'libwebkit2gtk-4.1.so.0()(64bit)',
-      'glibc >= 2.39',
-      'GLIBC_2.34()(64bit)',
+      'libc.so.6(GLIBC_2.39)(64bit)',
+      'rpmlib(FileDigests)',
     ],
     files: [
       '/usr/bin/qwen-code-desktop',
@@ -1235,15 +1237,31 @@ function testRpmDependencyVerification() {
     [
       {
         ...valid,
-        requires: ['glibc >= 2.39'],
+        dependencies: ['libc.so.6(GLIBC_2.39)(64bit)'],
       },
-      /must require libwebkit2gtk-4\.1\.so\.0/,
+      /must require libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)/,
     ],
     [
       {
         ...valid,
-        requires: valid.requires.filter(
-          (entry) => !entry.startsWith('GLIBC_') && !entry.startsWith('glibc'),
+        // The unqualified soname resolves on no architecture, and the
+        // versioned string Tauri stores verbatim resolves on none either.
+        dependencies: ['libwebkit2gtk-4.1.so.0', 'glibc >= 2.39'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0, glibc >= 2\.39/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: [...valid.dependencies, 'libwebkit2gtk-4.1.so.0'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: valid.dependencies.filter(
+          (name) => !name.startsWith('libc.so.6(GLIBC_'),
         ),
       },
       /must declare a glibc requirement/,
@@ -1261,7 +1279,7 @@ function testRpmDependencyVerification() {
     [
       {
         ...valid,
-        requires: [...valid.requires, 'glibc >= 2.43'],
+        dependencies: [...valid.dependencies, 'libc.so.6(GLIBC_2.43)(64bit)'],
       },
       /no newer than 2\.39/,
     ],
