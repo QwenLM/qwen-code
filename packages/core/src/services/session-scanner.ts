@@ -10,10 +10,12 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
 import type { TitleSource } from './chatRecordingService.js';
 
+const debugLogger = createDebugLogger('SESSION_SCANNER');
 const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
 
@@ -507,7 +509,6 @@ export interface RustVerifyPrefixOptions {
   requireTrailingNewline?: boolean;
   threads?: number;
   signal?: AbortSignal;
-  binaryPath?: string;
 }
 
 export interface RustVerifyPrefixResult {
@@ -574,7 +575,7 @@ export async function verifyTranscriptPrefixWithRust(
   options: RustVerifyPrefixOptions,
 ): Promise<RustVerifyPrefixResult | undefined> {
   options.signal?.throwIfAborted();
-  if (options.binaryPath === undefined && isRustTranscriptIndexDisabled()) {
+  if (isRustTranscriptIndexDisabled()) {
     return undefined;
   }
   const hasRoot = options.expectedChunkRoot !== undefined;
@@ -592,7 +593,7 @@ export async function verifyTranscriptPrefixWithRust(
   ) {
     return undefined;
   }
-  const binary = resolveSessionScanner(options.binaryPath);
+  const binary = resolveSessionScanner();
   if (!binary) return undefined;
 
   const args = [
@@ -941,18 +942,27 @@ export async function forEachPrunedTranscriptLine(
     if (rawLine.length === 0) return;
     if (hashMeta !== undefined) {
       // The #hash trailer must be the final non-empty frame.
+      debugLogger.debug(
+        `prune-transcript protocol error: trailing data after #hash file=${filePath}`,
+      );
       protocolError = true;
       abandonChild();
       return;
     }
     if (rawLine.startsWith('#hash\t')) {
       if (!options.emitHash) {
+        debugLogger.debug(
+          `prune-transcript protocol error: unexpected #hash trailer file=${filePath}`,
+        );
         protocolError = true;
         abandonChild();
         return;
       }
       hashMeta = parsePruneHashTrailer(rawLine.slice('#hash\t'.length));
       if (!hashMeta) {
+        debugLogger.debug(
+          `prune-transcript protocol error: malformed or incompatible #hash trailer file=${filePath}`,
+        );
         protocolError = true;
         abandonChild();
       }
@@ -1116,6 +1126,9 @@ export async function forEachPrunedTranscriptLine(
     return undefined;
   }
   if (options.emitHash && hashMeta === undefined) {
+    debugLogger.debug(
+      `prune-transcript protocol error: missing #hash trailer file=${filePath}`,
+    );
     return undefined;
   }
   return hashMeta ? { ...meta, hash: hashMeta } : meta;

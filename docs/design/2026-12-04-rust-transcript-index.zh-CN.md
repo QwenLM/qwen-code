@@ -38,7 +38,7 @@ PR #19011 解决会话目录列表扫描耗时后，本机真实 daemon 日志�
 - **Rust 侧零业务规则双写：** 将全部转录校验（`SessionExecutionEngineAccumulator`、`validateTranscriptRecord`）、索引条目派生（`newIndexEntry`、`navigationKindForRecord`、`userPromptTimestamp`、`getSessionTurnRecordHint`、`projectBranchPointRecord`）、分支链遍历与遥测删除记录 100% 保留在 TypeScript 单一真相中。
 - **直接复用已有 `qwen-session-scan` 二进制：** 在 `packages/core/vendor/session-scan/src/qwen-session-scan.rs` 中新增 `prune-transcript` 子命令，零新增二进制、零新增 `postinstall` 与发版 tarball 项。
 - **有界内存 + 单遍多线程流水线：** Rust 轨道对 `[startOffset, endOffset)` 仅顺序读盘 1 遍（彻底消除原有独立 Node `Worker` 的整文件二次读盘），通过有界通道将零拷贝 `1 MiB` `Arc<Vec<u8>>` 块分发给多个并行 JSON 裁剪 + 分块 SHA-256 工作线程及 1 个专用线性 SHA-256 线程（通过零依赖运行时探测启用硬件 SHA-256 —— `x86_64` SHA-NI 与 `aarch64` ARMv8 Crypto `sha2` —— 并在无硬件 SHA 指令时回退至 `x86_64` AVX2+BMI 8 块向量调度或可移植展开标量实现），峰值 RSS 有界且与文件总大小无关。
-- **100% 保持字面 `prefixSha256` 协议兼容并加速增量前缀校验：** 单遍同时输出标准线性 `prefixSha256`（附带可序列化的 112 字节 SHA-256 midstate 供后续 `O(|delta|)` 续算）与 `1 MiB` 分块 SHA-256 根摘要（`chunkRoot = SHA-256(H_0 || ... || H_{m-1} || le64(chunkSize) || le64(prefixSize))`）。增量追加时，`qwen-session-scan verify-prefix` 跨核并行校验 100% 前缀字节（支持硬件 SHA-NI / ARMv8 Crypto，其余场景走 `x86_64` AVX2 8-way 多缓冲或展开标量 SHA-256），将 250–450 MiB 会话的增量前缀校验耗时从 ~900–1,630 ms 压至 ~115–165 ms，同时完整保留截断与原地改写的密码学级失效安全性。
+- **100% 保持字面 `prefixSha256` 协议兼容并加速增量前缀校验：** 单遍同时输出标准线性 `prefixSha256`（附带可序列化的 112 字节 SHA-256 midstate 供后续 `O(|delta|)` 续算）与 `1 MiB` 分块 SHA-256 根摘要（`chunkRoot = SHA-256(H_0 || ... || H_{k-1} [|| H_tail] || le64(chunkSize) || le64(prefixSize))`，其中 `k = floor(prefixSize / chunkSize)`，可选的 `H_tail` 为当 `prefixSize % chunkSize != 0` 时最后不足一整块字节的 SHA-256 摘要）。增量追加时，`qwen-session-scan verify-prefix` 跨核并行校验 100% 前缀字节（支持硬件 SHA-NI / ARMv8 Crypto，其余场景走 `x86_64` AVX2 8-way 多缓冲或展开标量 SHA-256），将 250–450 MiB 会话的增量前缀校验耗时从 ~900–1,630 ms 压至 ~115–165 ms，同时完整保留截断与原地改写的密码学级失效安全性。
 - **严格 fail-closed 与开关回退：** 任何畸形 JSON、单行多 JSON、顶层重复键、含转义的键名、非对象根或未识别结构均原文透传给 TypeScript；辅助进程缺失或异常时无缝回退至既有 JS `forEachLineInSnapshot`；支持 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1`（及 `QWEN_DISABLE_RUST_SESSION_SCAN=1`）一键回退。
 
 ### 非目标
@@ -71,6 +71,8 @@ qwen-session-scan verify-prefix <file_path> \
   [--threads <N>]
 ```
 
+Midstate `<spec>` 语法与长度不变式（与 `#hash` 尾帧输出格式完全一致）：`<64-hex-state>:<total_len_decimal>:<tail_hex>`，其中 `<64-hex-state>` 为 8 个大端 `u32` SHA-256 链式状态字的 64 位小写十六进制编码，`<tail_hex>` 为未填充尾部字节且须满足 `tail_hex.len() == (total_len % 64) * 2`；`prune-transcript` 强制校验 `linear.total_len == --start-offset` 及 `tail.total_len == --start-offset % --chunk-size`，任一不符即非零退出。
+
 安全与分帧契约：
 
 1. **安全打开：** 复用 `open_regular_nofollow`（`O_NONBLOCK | O_NOFOLLOW` + `fstat` 常规文件校验），拒绝符号链接与恶意 FIFO 防止阻塞或越界读。
@@ -79,14 +81,19 @@ qwen-session-scan verify-prefix <file_path> \
    - 计算精确的 `segment.offset`（绝对文件字节偏移）与 `segment.length`（**不含**尾部 `\n` 及紧邻其前的 `\r`，与 `forEachLineInSnapshot` 完全一致）。
    - 按全局 `start_offset + k * 64 KiB` 网格检查去掉 `\n` 前的原始行字节数（含 `\r`）是否超过 `max_line_bytes`：超限时以退出码 `3` 退出并在 `stderr` 输出 `{"code":"line_too_large","measuredBytes":N}`，TypeScript 据此抛出完全一致的 `SessionTranscriptPageTooLargeError`。
    - `stdout` 首行输出 JSON 头 `{"version":1,"bytesRead":N,"endsWithNewline":true|false}\n`，随后对每个 trim 后非空的物理行输出 `<offset>\t<length>\t<pruned_or_verbatim_json>\n`。
-   - 传入 `--emit-hash` 时，在所有裁剪行写完后追加单行 `#hash\t{"version":1,"sha256":"...","linearMidstate":"...","chunkSize":...,"deltaFullChunkHashes":"...","tailMidstate":"..."[,"chunkRoot":"..."],"snapshotStable":true|false}\n` 尾帧，哈希完全基于本次裁剪读入内存的同一批字节计算，其中 `snapshotStable` 反映读前与读后 `fstat(fd)` 的文件长度和 `mtime` 是否一致。
+   - 传入 `--emit-hash` 时，在所有裁剪行写完后追加单行 `#hash\t{"version":1,"sha256":"...","linearMidstate":"...","chunkSize":...,"deltaFullChunkHashes":"...","tailMidstate":"..."[,"chunkRoot":"..."],"snapshotStable":true|false}\n` 尾帧，哈希完全基于本次裁剪读入内存的同一批字节计算：
+     - `sha256`：小写 64 位十六进制线性 SHA-256 摘要，覆盖 `[0, end_offset)`（未传 `--initial-linear-midstate` 时覆盖 `[start_offset, end_offset)`）。
+     - `linearMidstate` / `tailMidstate`：`<64-hex-state>:<total_len_decimal>:<tail_hex>` 格式的线性流与尾部残块中间态快照（`tail.total_len == end_offset % chunkSize`）。
+     - `deltaFullChunkHashes`：按文件顺序拼接的 64 位十六进制摘要列表，**仅包含本次扫描完成的完整 `chunkSize` 块**（增量调用方将其追加到 `base.fullChunkHashes` 后重算 `chunkRoot`）。
+     - `chunkRoot`：小写 64 位十六进制分块根摘要，**仅**在全量扫描（`start_offset == 0` 且无初始 midstate）时输出。
+     - `snapshotStable`：布尔值，反映读前与读后 `fstat(fd)` 的文件长度和 `mtime` 是否一致（文件系统不支持 `mtime` 时 fail-closed 为 `false`）。
 4. **单遍有界流水线（Unix 下的 `--emit-hash`）：**
    - 当待扫区间 ≥ `1 MiB`、`threads > 1` 且 `chunk_size ∈ [64 KiB, 4 MiB]` 时（较小区间、`threads == 1` 或 Windows 走单线程顺序流式路径），由 1 个顺序读盘线程按 `chunk_size`（`1 MiB`）对齐读入 `Arc<Vec<u8>>` 块，按精确 `64 KiB` 网格切分跨块行边界，再经有界通道将零拷贝 `Arc` 分发给 1 个线性 SHA-256 线程与 `threads.clamp(2, 8)` 个并行裁剪 + 分块 SHA-256 工作线程；主线程按块顺序实时将裁剪输出写入 `stdout`，全部写完后输出 `#hash\t...`。
    - 由于裁剪与哈希消费完全同一份 `Arc<Vec<u8>>` 字节，既彻底消除了全文件二次读盘，也从根本上消除了裁剪与哈希两次读盘之间的 TOCTOU 窗口。
    - 未传 `--emit-hash` 的既有 `prune-transcript` 调用保持原有输出格式逐字节不变。
 5. **并行前缀校验（`verify-prefix`）：**
    - 扫描前以 `O(1)` 校验 `meta.len() >= prefix_size` 以及（传入 `--require-trailing-newline` 时）`byte[prefix_size - 1] == '\n'`。
-   - 传入 `--expected-chunk-root` 时，跨核并行计算 `[0, prefix_size)` 中每个 `1 MiB` 块的 SHA-256（具备硬件指令时优先使用 SHA-NI / ARMv8 Crypto `sha2`，无 SHA-NI 的 `x86_64` 上每 8 个完整块走 AVX2 8-way 多缓冲 SHA-256，其余块与架构走展开标量 SHA-256），汇总计算 `SHA-256(H_0 || ... || H_{m-1} || le64(chunk_size) || le64(prefix_size))` 并做常数时间比对；任意单比特改写或截断均 fail-closed 返回 `matched: false`。
+   - 传入 `--expected-chunk-root` 时，跨核并行计算 `[0, prefix_size)` 中每个 `1 MiB` 块的 SHA-256（具备硬件指令时优先使用 SHA-NI / ARMv8 Crypto `sha2`，无 SHA-NI 的 `x86_64` 上每 8 个完整块走 AVX2 8-way 多缓冲 SHA-256，其余块与架构走展开标量 SHA-256），汇总计算 `SHA-256(H_0 || ... || H_{k-1} [|| H_tail] || le64(chunk_size) || le64(prefix_size))`（其中 `k = floor(prefix_size / chunk_size)`，`H_tail` 仅在 `prefix_size % chunk_size != 0` 时折入）并做常数时间比对；任意单比特改写或截断均 fail-closed 返回 `matched: false`。
    - 传入 `--expected-sha256` 时，用于校验仅含线性 `prefixSha256` 的既有基线（例如起初 `< 2 MiB` 走 JS 构建、后续追加跨过阈值的会话），Unix 下采用单遍并行流水线（1 个读盘线程向 1 个线性 SHA-256 线程与并行分块工作线程扇出零拷贝 `Arc<Vec<u8>>` 块，避免单核双倍计算），校验通过时一并返回 `linearMidstate` 与 `chunkState`，自动升级进入并行分块快轨。
 
 ### 3.2 无损字段裁剪契约

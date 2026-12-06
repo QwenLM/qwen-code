@@ -85,6 +85,15 @@ jobs:
           node scripts/build_session_scan.mjs "${TARGET}" "${rebuilt}"
           file "${rebuilt}"
 
+      - name: 'Typecheck Windows (not(unix)) fallback branch'
+        if: "${{ matrix.target == 'x64-linux' }}"
+        run: |-
+          rustup target add x86_64-pc-windows-msvc
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings \
+            --target x86_64-pc-windows-msvc --emit=metadata \
+            -o "${RUNNER_TEMP}/qwen-session-scan-win-check.rmeta" \
+            packages/core/vendor/session-scan/src/qwen-session-scan.rs
+
       - name: 'Upload rebuilt helper artifact'
         if: 'always()'
         uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
@@ -292,6 +301,29 @@ jobs:
               fs.writeFileSync(mtTamperedFile, mtTampered);
               const vpTampered = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtTamperedFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
               assert.equal(vpTampered.matched, false, "single-bit tamper must fail verify-prefix");
+
+              // Negative witness for --require-trailing-newline (R1-2)
+              const mtNoNl = mtBytes.subarray(0, mtBytes.length - 1);
+              const mtNoNlFile = path.join(tmp, "mt-no-nl.jsonl");
+              fs.writeFileSync(mtNoNlFile, mtNoNl);
+              const mtNoNlHash = JSON.parse(runHelper(rebuilt, ["prune-transcript", mtNoNlFile, "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n").pop().slice("#hash\t".length));
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtNoNlFile, "--prefix-size", String(mtNoNl.length), "--chunk-size", "131072", "--expected-chunk-root", mtNoNlHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, false, "--require-trailing-newline must reject non-newline prefix");
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtNoNlFile, "--prefix-size", String(mtNoNl.length), "--chunk-size", "131072", "--expected-chunk-root", mtNoNlHash.chunkRoot], { encoding: "utf8", timeout: helperTimeout })).matched, true, "without --require-trailing-newline non-newline prefix must still match");
+
+              // Production shape prefix_size < file_len with tail-tamper control (R1-3)
+              const shortPrefixEnd = mtBytes.indexOf(0x0a, 512 * 1024) + 1;
+              assert.ok(shortPrefixEnd > 512 * 1024 && shortPrefixEnd < mtBytes.length - 1024, "shortPrefixEnd must lie strictly before EOF");
+              const shortHash = JSON.parse(runHelper(rebuilt, ["prune-transcript", mtFile, "--start-offset", "0", "--end-offset", String(shortPrefixEnd), "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n").pop().slice("#hash\t".length));
+              const mtTailMut = Buffer.from(mtBytes);
+              mtTailMut[shortPrefixEnd + 10] ^= 0x01;
+              const mtTailMutFile = path.join(tmp, "mt-tail-mut.jsonl");
+              fs.writeFileSync(mtTailMutFile, mtTailMut);
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtTailMutFile, "--prefix-size", String(shortPrefixEnd), "--chunk-size", "131072", "--expected-chunk-root", shortHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, true, "tamper strictly past prefix_size must still match");
+              const mtInsideMut = Buffer.from(mtBytes);
+              mtInsideMut[shortPrefixEnd - 10] ^= 0x01;
+              const mtInsideMutFile = path.join(tmp, "mt-inside-mut.jsonl");
+              fs.writeFileSync(mtInsideMutFile, mtInsideMut);
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtInsideMutFile, "--prefix-size", String(shortPrefixEnd), "--chunk-size", "131072", "--expected-chunk-root", shortHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, false, "tamper inside prefix_size must fail");
 
               for (const binPath of [rebuilt, committed]) {
                 let overflowCode = 0;

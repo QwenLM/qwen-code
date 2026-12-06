@@ -920,9 +920,6 @@ try {
       } else {
         fs.appendFileSync(filePath, incrAppend);
       }
-      const tIncr0 = performance.now();
-      await reader.readTurnIndexPage(sessionId, { limit: 200 });
-      incrWallMs[arm] = performance.now() - tIncr0;
       const extendedTurns = await readAllTurns(reader, sessionId);
       const afterIncr = counter.getCounts();
       const incrEvent = buildEvents[baseEventsCount];
@@ -956,6 +953,28 @@ try {
         );
       } else {
         assert.equal(afterIncr.spawns, 0, 'JS incremental arm must not spawn');
+      }
+
+      // Warmed 5-sample median incremental append->page latency (includes helper
+      // spawn on Rust and 200-turn tail page projection on both arms; non-managed
+      // only because managed appends mutate SQLite resources).
+      if (!isManaged && incrEvent.mode === 'incremental') {
+        const samples = [];
+        let prevTurnId = 'bench-incr-append-u1';
+        for (let r = 0; r < 5; r += 1) {
+          const nextId = `bench-incr-sample-${r + 1}`;
+          const sampleRec = {
+            ...incrRecord,
+            uuid: nextId,
+            parentUuid: prevTurnId,
+          };
+          prevTurnId = nextId;
+          fs.appendFileSync(filePath, `${JSON.stringify(sampleRec)}\n`);
+          const t0 = performance.now();
+          await reader.readTurnIndexPage(sessionId, { limit: 200 });
+          samples.push(performance.now() - t0);
+        }
+        incrWallMs[arm] = median(samples);
       }
     } finally {
       readerMod.setSessionTranscriptIndexBuildModeHookForTest(undefined);
@@ -1029,12 +1048,16 @@ try {
   console.log(
     `| ${sizeMB} MB | ${prunedMB} MB (${shrink}x) | ${lineCount} | ${probeMs.toFixed(0)} ms | ${jsMedMs.toFixed(0)} ms | ${rustMedMs.toFixed(0)} ms | ${speedup}x | ${jsMedLag.toFixed(0)} ms | ${rustMedLag.toFixed(0)} ms | ${incrementalStatus} |`,
   );
-  if (incrementalStatus === '100%') {
+  if (
+    incrementalStatus === '100%' &&
+    typeof incrWallMs.js === 'number' &&
+    typeof incrWallMs.rust === 'number'
+  ) {
     const incrSpeedup = (
       incrWallMs.js / Math.max(0.1, incrWallMs.rust)
     ).toFixed(2);
     console.log(
-      `Incremental extend (+${Buffer.byteLength(incrAppend)} B): JS ${incrWallMs.js.toFixed(1)} ms | Rust ${incrWallMs.rust.toFixed(1)} ms (${incrSpeedup}x)`,
+      `Incremental extend 5x median (+${Buffer.byteLength(incrAppend)} B, incl. helper spawn & tail page): JS ${incrWallMs.js.toFixed(1)} ms | Rust ${incrWallMs.rust.toFixed(1)} ms (${incrSpeedup}x)`,
     );
   }
 } finally {

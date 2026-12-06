@@ -11149,6 +11149,13 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       try {
         await reader.readTurnIndexPage(sid);
 
+        // R1-19: Track build modes across reads 2-4 to prove every append was
+        // genuinely served incrementally rather than falling back to full rescans.
+        const extendModes: string[] = [];
+        setSessionTranscriptIndexBuildModeHookForTest((e) => {
+          extendModes.push(e.mode);
+        });
+
         // Append a >threshold record: base (<16 KiB) verifies in JS with
         // preferMidstate and delta (>=16 KiB) runs single-pass Rust hashing!
         const bigAppend = `${JSON.stringify({
@@ -11196,6 +11203,12 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         await fs.appendFile(filePath, smallAppend2, 'utf8');
         const t4 = await reader.readTurnIndexPage(sid);
         expect(t4.totalTurns).toBe(4);
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+        expect(extendModes).toEqual([
+          'incremental',
+          'incremental',
+          'incremental',
+        ]);
 
         const chunkRootCalls = verifyCalls.filter((args) =>
           args.includes('--expected-chunk-root'),
@@ -11312,15 +11325,40 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       expect(injected).toBe(true);
 
       // Because verifySnapshotStable failed closed to prefixSha256='', the
-      // follow-up read MUST NOT reuse the racy snapshot incrementally — it must
-      // perform a full rebuild and observe the rewritten + appended turns, and
-      // persist a sidecar matching the exact current disk bytes.
+      // follow-up read MUST NOT even attempt verify-prefix against the racy
+      // cached base (R1-18): it skips base selection immediately, performs a
+      // full rebuild, observes the rewritten + appended turns, and persists a
+      // sidecar matching the exact current disk bytes.
       const buildModes: string[] = [];
+      const verifyPrefixCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
       setSessionTranscriptIndexBuildModeHookForTest((e) => {
         buildModes.push(e.mode);
       });
-      const after = await reader.readTurnIndexPage(sid);
-      setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyPrefixCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+      let after;
+      try {
+        after = await reader.readTurnIndexPage(sid);
+      } finally {
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+        setSessionScannerExecFileForTesting(undefined);
+      }
+      expect(verifyPrefixCalls).toHaveLength(0);
       expect(buildModes).toEqual(['full']);
       expect(after.turns.map((t) => t.turnId)).toEqual(['ad-0', 'ad-tail']);
       expect(after.turns[0]?.label).toContain('mutated-text');

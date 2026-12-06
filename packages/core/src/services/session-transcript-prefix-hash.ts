@@ -67,11 +67,6 @@ export function setRustTranscriptHashOutcomeForTest(
   rustTranscriptHashOutcomeForTest = outcome;
 }
 
-export interface TranscriptFileIdentity {
-  dev: number;
-  ino: number;
-}
-
 // ---------- Zero-dependency FIPS 180-4 SHA-256 with serializable midstate ----------
 
 const SHA256_K = new Uint32Array([
@@ -485,7 +480,7 @@ export function buildPrefixChunkStateFromRustHash(
   };
 }
 
-function buildVerifiedPrefixFromRustUpgrade(
+export function buildVerifiedPrefixFromRustUpgrade(
   result: RustVerifyPrefixResult,
   baseSize: number,
   expectedSha256: string,
@@ -572,18 +567,14 @@ export async function verifyByteIsNewline(
   }
 }
 
-export async function verifyPrefixSha256(
+async function readNewlineTerminatedPrefix(
   filePath: string,
   prefixSize: number,
-  expectedSha256: string,
+  onChunk: (buffer: Buffer) => void,
   signal?: AbortSignal,
   afterChunk?: (bytes: number, signal?: AbortSignal) => Promise<void>,
-): Promise<crypto.Hash | undefined> {
+): Promise<boolean> {
   signal?.throwIfAborted();
-  if (prefixSize <= 0 || expectedSha256.length !== PREFIX_SHA256_HEX_LENGTH) {
-    return undefined;
-  }
-  const hash = crypto.createHash('sha256');
   let bytesHashed = 0;
   let lastByte = -1;
   const stream = fs.createReadStream(filePath, {
@@ -607,7 +598,7 @@ export async function verifyPrefixSha256(
       signal?.throwIfAborted();
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (buffer.length > 0) {
-        hash.update(buffer);
+        onChunk(buffer);
         bytesHashed += buffer.length;
         lastByte = buffer[buffer.length - 1]!;
       }
@@ -615,16 +606,37 @@ export async function verifyPrefixSha256(
     }
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
-    if (isFileMissingError(error)) return undefined;
+    if (isFileMissingError(error)) return false;
     throw error;
   } finally {
     if (signal) signal.removeEventListener('abort', onAbort);
     stream.destroy();
   }
-  if (bytesHashed !== prefixSize || lastByte !== 0x0a) {
+  return bytesHashed === prefixSize && lastByte === 0x0a;
+}
+
+export async function verifyPrefixSha256(
+  filePath: string,
+  prefixSize: number,
+  expectedSha256: string,
+  signal?: AbortSignal,
+  afterChunk?: (bytes: number, signal?: AbortSignal) => Promise<void>,
+): Promise<crypto.Hash | undefined> {
+  signal?.throwIfAborted();
+  if (prefixSize <= 0 || expectedSha256.length !== PREFIX_SHA256_HEX_LENGTH) {
     return undefined;
   }
-  if (hash.copy().digest('hex') !== expectedSha256) {
+  const hash = crypto.createHash('sha256');
+  const complete = await readNewlineTerminatedPrefix(
+    filePath,
+    prefixSize,
+    (buffer) => {
+      hash.update(buffer);
+    },
+    signal,
+    afterChunk,
+  );
+  if (!complete || hash.copy().digest('hex') !== expectedSha256) {
     return undefined;
   }
   return hash;
@@ -645,48 +657,17 @@ async function verifyPrefixWithMidstateJs(
   }
   const linear = Sha256Incremental.create();
   const chunks = PrefixChunkAccumulator.create(PREFIX_CHUNK_SIZE);
-  let bytesHashed = 0;
-  let lastByte = -1;
-  const stream = fs.createReadStream(filePath, {
-    start: 0,
-    end: prefixSize - 1,
-    highWaterMark: PREFIX_HASH_CHUNK_BYTES,
-  });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
-  try {
-    for await (const chunk of stream) {
-      signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (buffer.length > 0) {
-        linear.update(buffer);
-        chunks.update(buffer);
-        bytesHashed += buffer.length;
-        lastByte = buffer[buffer.length - 1]!;
-      }
-      if (afterChunk) await afterChunk(buffer.length, signal);
-    }
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    if (isFileMissingError(error)) return undefined;
-    throw error;
-  } finally {
-    if (signal) signal.removeEventListener('abort', onAbort);
-    stream.destroy();
-  }
-  if (bytesHashed !== prefixSize || lastByte !== 0x0a) {
-    return undefined;
-  }
-  if (linear.digestHex() !== expectedSha256) {
+  const complete = await readNewlineTerminatedPrefix(
+    filePath,
+    prefixSize,
+    (buffer) => {
+      linear.update(buffer);
+      chunks.update(buffer);
+    },
+    signal,
+    afterChunk,
+  );
+  if (!complete || linear.digestHex() !== expectedSha256) {
     return undefined;
   }
   return {
@@ -750,7 +731,11 @@ export async function verifyIncrementalBasePrefix(params: {
         signal,
       });
       if (rustVerify) {
-        if (!rustVerify.matched) {
+        if (
+          !rustVerify.matched ||
+          Sha256Incremental.fromMidstate(linearMidstate).digestHex() !==
+            expectedSha256
+        ) {
           return undefined;
         }
         return {
@@ -997,13 +982,9 @@ export async function tryRunRustTranscriptIndexPass(params: {
     };
   }
 
-  // A missing or corrupt #hash trailer indicates a broken helper stream rather
-  // than a legitimate concurrent file edit; fail back to a clean JS pass rather
-  // than admitting records from an unverified stream.
-  const rustHash = rustMeta.hash;
-  if (!rustHash) {
-    return undefined;
-  }
+  // Upstream forEachPrunedTranscriptLine enforces the #hash trailer contract
+  // when emitHash: true and returns undefined on missing/malformed frames.
+  const rustHash = rustMeta.hash!;
 
   // Fail closed on any concurrent file growth, rewrite, truncation, or inode
   // swap detected either by the helper's pre/post fstat or the caller's strict
@@ -1036,6 +1017,9 @@ export async function tryRunRustTranscriptIndexPass(params: {
       rustHash.sha256 ||
     !chunkState
   ) {
+    debugLogger.debug(
+      `rust transcript index hash metadata rejected file=${params.filePath} snapshotSize=${params.snapshotSize}`,
+    );
     return undefined;
   }
 

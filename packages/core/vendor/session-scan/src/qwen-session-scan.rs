@@ -3785,6 +3785,10 @@ fn split_block_lines_on_64k_grid(
         let chunk = &raw[pos..slice_end];
 
         let mut cursor = 0usize;
+        let at_grid_or_eof = ((block_offset + slice_end as u64 - scan_start)
+            % PRUNE_READ_BUF_SIZE as u64
+            == 0)
+            || (is_last_block && slice_end == raw.len());
         while cursor < chunk.len() {
             if let Some(nl_rel) = chunk[cursor..].iter().position(|&b| b == b'\n') {
                 let nl = cursor + nl_rel;
@@ -3815,7 +3819,7 @@ fn split_block_lines_on_64k_grid(
             } else {
                 let piece = &chunk[cursor..];
                 if *carry_active {
-                    if carry.len() + piece.len() > max_line_bytes {
+                    if at_grid_or_eof && carry.len() + piece.len() > max_line_bytes {
                         return Err(PruneError::LineTooLarge(carry.len() + piece.len()));
                     }
                     carry.extend_from_slice(piece);
@@ -3823,7 +3827,7 @@ fn split_block_lines_on_64k_grid(
                     if in_block_line_len == 0 {
                         in_block_line_start = pos + cursor;
                     }
-                    if in_block_line_len + piece.len() > max_line_bytes {
+                    if at_grid_or_eof && in_block_line_len + piece.len() > max_line_bytes {
                         return Err(PruneError::LineTooLarge(in_block_line_len + piece.len()));
                     }
                     in_block_line_len += piece.len();
@@ -4090,7 +4094,9 @@ fn cmd_prune_transcript(
     file_path: &str,
     opts: PruneTranscriptOptions<'_>,
 ) -> Result<(), PruneError> {
-    if opts.emit_hash && !is_valid_prefix_chunk_size(opts.chunk_size) {
+    if (opts.emit_hash || opts.initial_tail_midstate.is_some())
+        && !is_valid_prefix_chunk_size(opts.chunk_size)
+    {
         return Err(PruneError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid chunk size",
@@ -4364,6 +4370,7 @@ fn cmd_prune_transcript(
 
     #[cfg(not(unix))]
     {
+        let _ = opts.threads;
         let mut last = [0u8; 1];
         file.seek(SeekFrom::Start(actual_end - 1))?;
         let last_n = file.read(&mut last)?;
@@ -4643,6 +4650,35 @@ fn compute_all_chunk_hashes_parallel_unix(
     Ok((digests, tail))
 }
 
+fn hash_prefix_sequential(
+    file: &mut File,
+    prefix_size: u64,
+    chunk_size: u64,
+    compute_linear: bool,
+) -> io::Result<(Sha256, Vec<[u8; 32]>, Sha256)> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut linear = Sha256::new();
+    let mut chunks = ChunkHashAccumulator::new(chunk_size, Sha256::new());
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut rem = prefix_size;
+    while rem > 0 {
+        let to_read = rem.min(buf.len() as u64) as usize;
+        let n = read_chunk_exact_or_eof(file, &mut buf[..to_read])?;
+        if n != to_read {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file truncated during prefix verification",
+            ));
+        }
+        if compute_linear {
+            linear.update(&buf[..n]);
+        }
+        chunks.update(&buf[..n]);
+        rem -= n as u64;
+    }
+    Ok((linear, chunks.full_chunks, chunks.current))
+}
+
 fn cmd_verify_prefix(
     file_path: &str,
     prefix_size: u64,
@@ -4743,34 +4779,16 @@ fn cmd_verify_prefix(
         #[cfg(not(unix))]
         let computed = {
             let _ = threads;
-            file.seek(SeekFrom::Start(0))?;
-            let mut chunks = ChunkHashAccumulator::new(chunk_size, Sha256::new());
-            let mut buf = vec![0u8; 256 * 1024];
-            let mut rem = prefix_size;
-            let mut ok = true;
-            while rem > 0 {
-                let to_read = rem.min(buf.len() as u64) as usize;
-                let n = read_chunk_exact_or_eof(&mut file, &mut buf[..to_read])?;
-                if n != to_read {
-                    ok = false;
-                    break;
-                }
-                chunks.update(&buf[..n]);
-                rem -= n as u64;
-            }
-            if ok {
-                let tail = if chunks.current.total_len > 0 {
-                    Some(chunks.current.finalize())
-                } else {
-                    None
-                };
-                Ok((chunks.full_chunks, tail))
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "file truncated during prefix verification",
-                ))
-            }
+            hash_prefix_sequential(&mut file, prefix_size, chunk_size, false).map(
+                |(_, full_chunks, tail_hasher)| {
+                    let tail = if tail_hasher.total_len > 0 {
+                        Some(tail_hasher.finalize())
+                    } else {
+                        None
+                    };
+                    (full_chunks, tail)
+                },
+            )
         };
 
         let matched = match computed {
@@ -4939,59 +4957,12 @@ fn cmd_verify_prefix(
             ))
         }
     } else {
-        file.seek(SeekFrom::Start(0))?;
-        let mut linear = Sha256::new();
-        let mut chunks = ChunkHashAccumulator::new(chunk_size, Sha256::new());
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut rem = prefix_size;
-        let mut truncated = false;
-        while rem > 0 {
-            let to_read = rem.min(buf.len() as u64) as usize;
-            let n = read_chunk_exact_or_eof(&mut file, &mut buf[..to_read])?;
-            if n != to_read {
-                truncated = true;
-                break;
-            }
-            linear.update(&buf[..n]);
-            chunks.update(&buf[..n]);
-            rem -= n as u64;
-        }
-        if truncated {
-            Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "file truncated during prefix verification",
-            ))
-        } else {
-            Ok((linear, chunks.full_chunks, chunks.current))
-        }
+        hash_prefix_sequential(&mut file, prefix_size, chunk_size, true)
     };
     #[cfg(not(unix))]
     let upgrade_res: io::Result<(Sha256, Vec<[u8; 32]>, Sha256)> = {
-        file.seek(SeekFrom::Start(0))?;
-        let mut linear = Sha256::new();
-        let mut chunks = ChunkHashAccumulator::new(chunk_size, Sha256::new());
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut rem = prefix_size;
-        let mut truncated = false;
-        while rem > 0 {
-            let to_read = rem.min(buf.len() as u64) as usize;
-            let n = read_chunk_exact_or_eof(&mut file, &mut buf[..to_read])?;
-            if n != to_read {
-                truncated = true;
-                break;
-            }
-            linear.update(&buf[..n]);
-            chunks.update(&buf[..n]);
-            rem -= n as u64;
-        }
-        if truncated {
-            Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "file truncated during prefix verification",
-            ))
-        } else {
-            Ok((linear, chunks.full_chunks, chunks.current))
-        }
+        let _ = threads;
+        hash_prefix_sequential(&mut file, prefix_size, chunk_size, true)
     };
 
     let (linear, full_chunks, tail_hasher) = match upgrade_res {
@@ -6095,6 +6066,7 @@ fn main() {
     let mut query_stdin = false;
     let mut emit_hash = false;
     let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
+    let mut has_chunk_size = false;
     let mut initial_linear_midstate: Option<String> = None;
     let mut initial_tail_midstate: Option<String> = None;
     let mut prefix_size: Option<u64> = None;
@@ -6151,7 +6123,10 @@ fn main() {
             "--chunk-size" => {
                 i += 1;
                 match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
-                    Some(v) => chunk_size = v,
+                    Some(v) => {
+                        chunk_size = v;
+                        has_chunk_size = true;
+                    }
                     None => {
                         eprintln!("invalid --chunk-size");
                         std::process::exit(2);
@@ -6219,6 +6194,40 @@ fn main() {
         i += 1;
     }
 
+    // Reject subcommand-specific hashing/verification flags passed to the wrong subcommand.
+    if subcmd != "prune-transcript"
+        && (emit_hash || initial_linear_midstate.is_some() || initial_tail_midstate.is_some())
+    {
+        eprintln!(
+            "--emit-hash/--initial-*-midstate are only valid for prune-transcript"
+        );
+        std::process::exit(2);
+    }
+    if subcmd != "verify-prefix"
+        && (prefix_size.is_some()
+            || expected_chunk_root.is_some()
+            || expected_sha256.is_some()
+            || require_trailing_newline)
+    {
+        eprintln!(
+            "--prefix-size/--expected-*/--require-trailing-newline are only valid for verify-prefix"
+        );
+        std::process::exit(2);
+    }
+    if subcmd != "prune-transcript" && subcmd != "verify-prefix" && has_chunk_size {
+        eprintln!("--chunk-size is only valid for prune-transcript or verify-prefix");
+        std::process::exit(2);
+    }
+    if (has_chunk_size
+        || emit_hash
+        || initial_tail_midstate.is_some()
+        || subcmd == "verify-prefix")
+        && !is_valid_prefix_chunk_size(chunk_size)
+    {
+        eprintln!("invalid --chunk-size");
+        std::process::exit(2);
+    }
+
     if subcmd == "prune-transcript" {
         match cmd_prune_transcript(
             target,
@@ -6262,6 +6271,24 @@ fn main() {
                     std::process::exit(2);
                 }
             };
+            if expected_chunk_root.is_none() == expected_sha256.is_none() {
+                eprintln!(
+                    "verify-prefix requires exactly one of --expected-chunk-root or --expected-sha256"
+                );
+                std::process::exit(2);
+            }
+            if let Some(hex) = expected_chunk_root.as_deref() {
+                if hex.len() != 64 || hex_decode(hex).is_none() {
+                    eprintln!("invalid --expected-chunk-root");
+                    std::process::exit(2);
+                }
+            }
+            if let Some(hex) = expected_sha256.as_deref() {
+                if hex.len() != 64 || hex_decode(hex).is_none() {
+                    eprintln!("invalid --expected-sha256");
+                    std::process::exit(2);
+                }
+            }
             cmd_verify_prefix(
                 target,
                 psize,

@@ -16,9 +16,12 @@ import {
   type SessionScannerExecFile,
 } from './session-scanner.js';
 import {
+  buildPrefixChunkStateFromRustHash,
+  buildVerifiedPrefixFromRustUpgrade,
   computePrefixChunkRoot,
   parseSha256Midstate,
   PREFIX_CHUNK_SIZE,
+  PREFIX_HASH_CHUNK_BYTES,
   PrefixChunkAccumulator,
   serializeSha256Midstate,
   setRustTranscriptHashOutcomeForTest,
@@ -27,6 +30,10 @@ import {
   verifyIncrementalBasePrefix,
   verifyPrefixSha256,
 } from './session-transcript-prefix-hash.js';
+import {
+  forEachPrunedTranscriptLine,
+  type RustPrunedTranscriptHashMeta,
+} from './session-scanner.js';
 
 const hasScanner = Boolean(resolveSessionScanner());
 
@@ -231,6 +238,16 @@ describe('session-transcript-prefix-hash', () => {
       });
       expect(verified2?.kind).toBe('midstate');
 
+      // R1-14: A mismatched expectedSha256 paired with a valid chunkState/linearMidstate MUST fail closed
+      const verifiedWrongSha = await verifyIncrementalBasePrefix({
+        filePath: file,
+        baseSize: fullBuf.length,
+        expectedSha256: 'f'.repeat(64),
+        linearMidstate: pass2!.linearMidstate,
+        chunkState: pass2!.chunkState,
+      });
+      expect(verifiedWrongSha).toBeUndefined();
+
       // Single-bit in-place tamper MUST fail closed immediately
       const tampered = Buffer.from(fullBuf);
       tampered[1234] ^= 0x01;
@@ -401,7 +418,173 @@ describe('session-transcript-prefix-hash', () => {
     },
   );
 
-  it('falls back cleanly to JS verification when Rust is disabled or helper fails, and honors preferMidstate and AbortSignal', async () => {
+  it('rejects every malformed Rust hash/upgrade state shape fail-closed (R1-12) and handles exact chunkSize multiples with zero-length tail (R1-15)', async () => {
+    const chunkSize = 4096;
+    const exactBuf = Buffer.alloc(chunkSize * 3, 0x61);
+    exactBuf[exactBuf.length - 1] = 0x0a;
+    const acc = PrefixChunkAccumulator.create(chunkSize);
+    acc.update(exactBuf);
+    const exactState = acc.finalizeState();
+    expect(exactState.tailMidstate.totalLength).toBe(0);
+    expect(exactState.fullChunkHashes.length).toBe(3 * 32);
+
+    const exactLinear = Sha256Incremental.create();
+    exactLinear.update(exactBuf);
+    const exactSha = exactLinear.digestHex();
+    const validHashMeta: RustPrunedTranscriptHashMeta = {
+      sha256: exactSha,
+      linearMidstate: serializeSha256Midstate(exactLinear.exportMidstate()),
+      chunkSize,
+      deltaFullChunkHashes: exactState.fullChunkHashes.toString('hex'),
+      tailMidstate: serializeSha256Midstate(exactState.tailMidstate),
+      chunkRoot: exactState.chunkRoot,
+      snapshotStable: true,
+    };
+    expect(
+      buildPrefixChunkStateFromRustHash(
+        validHashMeta,
+        undefined,
+        exactBuf.length,
+      )?.chunkRoot,
+    ).toBe(exactState.chunkRoot);
+
+    // Cross-check exact-multiple zero-tail chunkRoot directly against Rust helper when available
+    if (hasScanner) {
+      const exactFile = path.join(tempDir, 'exact-multiple.jsonl');
+      fs.writeFileSync(exactFile, exactBuf);
+      const helperMeta = await forEachPrunedTranscriptLine(
+        exactFile,
+        {
+          startOffset: 0,
+          endOffset: exactBuf.length,
+          maxLineBytes: 32 * 1024 * 1024,
+          threads: 1,
+          emitHash: true,
+          chunkSize,
+        },
+        () => {},
+      );
+      expect(helperMeta?.hash?.chunkRoot).toBe(exactState.chunkRoot);
+    }
+
+    // R1-12: Every reject branch in buildPrefixChunkStateFromRustHash
+    expect(
+      buildPrefixChunkStateFromRustHash(
+        { ...validHashMeta, chunkSize: chunkSize * 2 },
+        exactState,
+        exactBuf.length,
+      ),
+    ).toBeUndefined();
+    expect(
+      buildPrefixChunkStateFromRustHash(
+        { ...validHashMeta, tailMidstate: `${'0'.repeat(64)}:1:aa` },
+        undefined,
+        exactBuf.length,
+      ),
+    ).toBeUndefined();
+    expect(
+      buildPrefixChunkStateFromRustHash(
+        {
+          ...validHashMeta,
+          deltaFullChunkHashes: `${validHashMeta.deltaFullChunkHashes}${'0'.repeat(64)}`,
+        },
+        undefined,
+        exactBuf.length,
+      ),
+    ).toBeUndefined();
+    expect(
+      buildPrefixChunkStateFromRustHash(
+        { ...validHashMeta, chunkRoot: 'f'.repeat(64) },
+        undefined,
+        exactBuf.length,
+      ),
+    ).toBeUndefined();
+
+    // R1-12: Mirrored reject branches in buildVerifiedPrefixFromRustUpgrade
+    const validUpgrade = {
+      matched: true,
+      linearMidstate: validHashMeta.linearMidstate,
+      chunkSize,
+      fullChunkHashes: validHashMeta.deltaFullChunkHashes,
+      tailMidstate: validHashMeta.tailMidstate,
+      chunkRoot: exactState.chunkRoot,
+    };
+    expect(
+      buildVerifiedPrefixFromRustUpgrade(
+        validUpgrade,
+        exactBuf.length,
+        exactSha,
+      ),
+    ).toBeDefined();
+    expect(
+      buildVerifiedPrefixFromRustUpgrade(
+        validUpgrade,
+        exactBuf.length,
+        'f'.repeat(64),
+      ),
+    ).toBeUndefined();
+    expect(
+      buildVerifiedPrefixFromRustUpgrade(
+        {
+          ...validUpgrade,
+          fullChunkHashes: `${validUpgrade.fullChunkHashes}${'0'.repeat(64)}`,
+        },
+        exactBuf.length,
+        exactSha,
+      ),
+    ).toBeUndefined();
+    expect(
+      buildVerifiedPrefixFromRustUpgrade(
+        { ...validUpgrade, chunkRoot: 'f'.repeat(64) },
+        exactBuf.length,
+        exactSha,
+      ),
+    ).toBeUndefined();
+  });
+
+  it.runIf(hasScanner)(
+    'produces JS midstate + chunkState for sub-threshold bases with preferMidstate and rejects non-newline tails (R1-9, R1-13)',
+    async () => {
+      const file = path.join(tempDir, 'sub-threshold.jsonl');
+      const payload = Buffer.from('{"uuid":"sub-1"}\n', 'utf8');
+      fs.writeFileSync(file, payload);
+      const expectedSha = crypto
+        .createHash('sha256')
+        .update(payload)
+        .digest('hex');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv(
+        'QWEN_TRANSCRIPT_INDEX_MIN_BYTES',
+        String(payload.length + 1024),
+      );
+      const subThresholdMid = await verifyIncrementalBasePrefix({
+        filePath: file,
+        baseSize: payload.length,
+        expectedSha256: expectedSha,
+        preferMidstate: true,
+      });
+      expect(subThresholdMid?.kind).toBe('midstate');
+
+      // Shared read loop trailing-newline guard on preferMidstate path
+      const noNl = path.join(tempDir, 'sub-no-nl.jsonl');
+      const noNlBuf = Buffer.from('{"uuid":"sub-no-nl"}', 'utf8');
+      fs.writeFileSync(noNl, noNlBuf);
+      expect(
+        await verifyIncrementalBasePrefix({
+          filePath: noNl,
+          baseSize: noNlBuf.length,
+          expectedSha256: crypto
+            .createHash('sha256')
+            .update(noNlBuf)
+            .digest('hex'),
+          preferMidstate: true,
+        }),
+      ).toBeUndefined();
+    },
+  );
+
+  it('falls back cleanly to JS verification when Rust is disabled or helper fails, and honors pre-aborted and mid-stream AbortSignal (R1-10)', async () => {
     const file = path.join(tempDir, 'fallback.jsonl');
     const payload = Buffer.from('{"uuid":"fb-1"}\n', 'utf8');
     fs.writeFileSync(file, payload);
@@ -439,20 +622,7 @@ describe('session-transcript-prefix-hash', () => {
     expect(fallbackLargeRes?.kind).toBe('legacy');
     resetSessionScannerCacheForTesting();
 
-    // Sub-threshold base with preferMidstate: true -> JS midstate + chunkState for upcoming Rust delta pass
-    vi.stubEnv(
-      'QWEN_TRANSCRIPT_INDEX_MIN_BYTES',
-      String(payload.length + 1024),
-    );
-    const subThresholdMid = await verifyIncrementalBasePrefix({
-      filePath: file,
-      baseSize: payload.length,
-      expectedSha256: expectedSha,
-      preferMidstate: true,
-    });
-    expect(subThresholdMid?.kind).toBe('midstate');
-
-    // Direct verifyPrefixSha256 rejects non-newline-terminated prefix and honors AbortSignal.
+    // Direct verifyPrefixSha256 rejects non-newline-terminated prefix.
     const noNl = path.join(tempDir, 'no-nl.jsonl');
     const noNlBuf = Buffer.from('{"uuid":"no-nl"}', 'utf8');
     fs.writeFileSync(noNl, noNlBuf);
@@ -464,15 +634,40 @@ describe('session-transcript-prefix-hash', () => {
       ),
     ).toBeUndefined();
 
-    const ctrl = new AbortController();
-    ctrl.abort(new Error('verify-aborted'));
+    // Pre-aborted signal rejects immediately
+    const preCtrl = new AbortController();
+    preCtrl.abort(new Error('verify-aborted'));
     await expect(
       verifyIncrementalBasePrefix({
         filePath: file,
         baseSize: payload.length,
         expectedSha256: expectedSha,
-        signal: ctrl.signal,
+        signal: preCtrl.signal,
       }),
     ).rejects.toThrow('verify-aborted');
+
+    // R1-10: Mid-stream cancellation spanning multiple PREFIX_HASH_CHUNK_BYTES chunks
+    const multiChunkFile = path.join(tempDir, 'multi-chunk-abort.jsonl');
+    const multiBuf = Buffer.alloc(PREFIX_HASH_CHUNK_BYTES * 4, 0x61);
+    multiBuf[multiBuf.length - 1] = 0x0a;
+    fs.writeFileSync(multiChunkFile, multiBuf);
+    const multiSha = crypto.createHash('sha256').update(multiBuf).digest('hex');
+    const midCtrl = new AbortController();
+    let chunksSeen = 0;
+    await expect(
+      verifyPrefixSha256(
+        multiChunkFile,
+        multiBuf.length,
+        multiSha,
+        midCtrl.signal,
+        async () => {
+          chunksSeen += 1;
+          if (chunksSeen === 1) {
+            midCtrl.abort(new Error('mid-stream-abort'));
+          }
+        },
+      ),
+    ).rejects.toThrow('mid-stream-abort');
+    expect(chunksSeen).toBe(1);
   });
 });
