@@ -14,7 +14,7 @@ import {
   type McpDirectClient,
   type McpToolAnnotations,
 } from './mcp-tool.js';
-import type { McpAppToolResult, ToolResult } from './tools.js';
+import type { McpAppToolResult, ToolResult, ToolResultDisplay } from './tools.js';
 import { ToolConfirmationOutcome } from './tools.js';
 import type { Config } from '../config/config.js';
 import type { CallableTool, Part } from '@google/genai';
