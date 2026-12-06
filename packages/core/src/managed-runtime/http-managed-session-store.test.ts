@@ -24,12 +24,14 @@ import {
   ManagedSessionStoreTransportError,
   collectNestedResourceRefs,
   createHttpManagedSessionStores,
+  describeTransaction,
   readOnlyManagedSessionSnapshot,
   type HttpManagedSessionStores,
 } from './http-managed-session-store.js';
 import type { McpConfiguration } from './managed-mcp-record.js';
 import type { HookExecution, HookRegistration } from './managed-hook-record.js';
 import {
+  MANAGED_SESSION_COMMIT_SUBTYPE,
   MANAGED_SESSION_EVENT_SUBTYPE,
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
@@ -10946,6 +10948,70 @@ function jsonResponse(body: unknown, status = 200): Response {
     },
   });
 }
+
+describe('describeTransaction', () => {
+  function describeCancel(targetDepth: number, extra = {}) {
+    let target: unknown = 'leaf';
+    for (let depth = 0; depth < targetDepth; depth++) target = { a: target };
+    const event = parseManagedSessionEvent({
+      v: 1,
+      sequence: 1,
+      eventId: 'cancel-1',
+      sessionKey: SESSION_KEY,
+      kind: 'cancel.requested',
+      occurredAt: 1,
+      payload: {
+        requestId: 'request-1',
+        target,
+        reason: 'user',
+        requestedBy: 'user',
+      },
+    });
+    const marker = {
+      transactionId: 'transaction-1',
+      commandId: 'cancel-1',
+      operation: 'cancel',
+      contentDigest: 'c'.repeat(64),
+      firstSequence: 1,
+      lastSequence: 1,
+      eventCount: 1,
+      eventsDigest: managedSessionEventsDigest([event]),
+      previousCommitDigest: null,
+    };
+    const sessionId = SESSION_KEY.sessionId;
+    return describeTransaction(
+      [
+        {
+          subtype: MANAGED_SESSION_EVENT_SUBTYPE,
+          sessionId,
+          managedSession: event,
+          ...extra,
+        },
+        {
+          subtype: MANAGED_SESSION_COMMIT_SUBTYPE,
+          sessionId,
+          managedSession: marker,
+        },
+      ],
+      Buffer.alloc(0),
+      1,
+      SESSION_KEY,
+    );
+  }
+
+  // The target sits three levels into its record, so the deeper event is
+  // valid on its own but its record line could not be read back.
+  it('refuses a record deeper than a reader accepts', () => {
+    const deepest = MANAGED_SESSION_LIMITS.maxJsonDepth - 3;
+    expect(describeCancel(deepest).commandId).toBe('cancel-1');
+    expect(() => describeCancel(deepest + 1)).toThrow(/maximum JSON depth/);
+  });
+
+  it('refuses a record larger than a reader accepts', () => {
+    const cwd = 'x'.repeat(MANAGED_SESSION_LIMITS.maxEventBytes);
+    expect(() => describeCancel(1, { cwd })).toThrow(/UTF-8 bytes/);
+  });
+});
 
 describe('collectNestedResourceRefs', () => {
   function closureRef(kind: string, seed: string): ManagedSessionDurableRef {
