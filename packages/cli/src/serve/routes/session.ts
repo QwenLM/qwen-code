@@ -39,9 +39,7 @@ import {
   SessionTranscriptChangedError,
   SessionTranscriptIdentityUnavailableError,
   SESSION_TRANSCRIPT_MAX_LIMIT,
-  SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
-  SessionTranscriptPageTooLargeError,
   SessionTranscriptCursorCodec,
   SessionTranscriptReader,
   SessionTranscriptSnapshotUnavailableError,
@@ -55,7 +53,6 @@ import {
   clearWorktreeSession,
   writeWorktreeSession,
   readSessionPrs,
-  readSessionPrsDetailed,
   toSessionPrInfo,
   upsertSessionPr,
   isSessionPrRole,
@@ -151,6 +148,11 @@ import {
   streamBtwSnapshots,
 } from '../btw-stream.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import {
+  registerAgentTranscriptRoute,
+  serializeWorkspaceTranscriptResponse,
+} from './agent-transcript.js';
+import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
 import {
   WorktreeResetActiveError,
   WorktreeResetInvalidStateError,
@@ -445,15 +447,6 @@ interface RegisterSessionRoutesDeps {
   >;
 }
 
-// Chosen cap for one serialized transcript response, kept proportional to
-// the core expanded-page ceiling so the two cannot drift arbitrarily. This
-// is not a derived guarantee: a single aggregated record can exceed any
-// page budget (the reader always takes at least one record so pagination
-// cannot dead-end), and replayed SessionUpdate objects are not a fixed
-// multiple of their source records. A page this route cannot serialize
-// returns transcript_page_too_large for that anchor.
-const WORKSPACE_TRANSCRIPT_RESPONSE_MAX_BYTES =
-  2 * SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES;
 const WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES = 64 * 1024;
 const TRANSCRIPT_CURSOR_TOO_LARGE_REPLAY_ERROR =
   'Transcript pagination state exceeds the safe limit';
@@ -823,23 +816,6 @@ function workspaceTranscriptCursorExceedsLimit(
 
 export const workspaceTranscriptCursorExceedsLimitForTesting =
   workspaceTranscriptCursorExceedsLimit;
-
-function serializeWorkspaceTranscriptResponse(
-  result: unknown,
-  sessionId: string,
-  maxBytes = WORKSPACE_TRANSCRIPT_RESPONSE_MAX_BYTES,
-): string {
-  const serialized = JSON.stringify(result);
-  const responseBytes = Buffer.byteLength(serialized);
-  if (responseBytes > maxBytes) {
-    throw new SessionTranscriptPageTooLargeError(
-      sessionId,
-      responseBytes,
-      maxBytes,
-    );
-  }
-  return serialized;
-}
 
 export const serializeWorkspaceTranscriptResponseForTesting =
   serializeWorkspaceTranscriptResponse;
@@ -8087,21 +8063,12 @@ export function registerSessionRoutes(
         // so hydrate the persisted binding history before reading the summary;
         // seedSessionPrs no-ops when bindings already exist, so live state is
         // never clobbered. Best-effort: an unreadable sidecar omits bindings.
-        let prsUnreadable = false;
-        try {
-          const sidecar = await readSessionPrsDetailed(
-            service.getPrSessionPathForArchiveState(sessionId, 'active'),
-          );
-          if (sidecar.status === 'ok' && sidecar.prs.length > 0) {
-            runtime.bridge.seedSessionPrs?.(sessionId, sidecar.prs);
-          } else if (sidecar.status === 'invalid') {
-            prsUnreadable = true;
-          }
-        } catch {
-          // An unreadable sidecar omits the bindings, not the summary, and
-          // signals callers that bindings could not be read.
-          prsUnreadable = true;
-        }
+        const prsUnreadable = await hydrateSessionPrsForStatus(
+          service.getPrSessionPathForArchiveState(sessionId, 'active'),
+          sessionId,
+          runtime.bridge,
+          daemonLog,
+        );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
         try {
           summary.lastUserPromptAt =
@@ -8300,6 +8267,24 @@ export function registerSessionRoutes(
         sessionId,
       });
     }
+  });
+
+  registerAgentTranscriptRoute(app, {
+    archiveCoordinator,
+    resolveQualifiedSessionTarget,
+    withRequestAbortSignal,
+    readTranscript: (runtime, sessionId, signal, assertOpen) => {
+      const codec = getTranscriptCursorCodec(runtime);
+      return readDaemonLocalTranscriptPage(
+        runtime,
+        sessionId,
+        { limit: 100, direction: 'backward', signal },
+        codec,
+        (state) => codec.encode(state),
+        assertOpen,
+      );
+    },
+    sendBridgeError,
   });
 
   app.get('/workspaces/:workspace/session/:id/transcript', async (req, res) => {

@@ -2070,6 +2070,206 @@ globalThis.fetch = async (url) => {
     /@lydell\/node-pty-darwin-x64 is not pinned/,
   );
 
+  // QWEN_DESKTOP_SKIP_BUILD=1 reusing an npm-prepared dist/ (where split tools
+  // moved out of dist/vendor/ into dist-native/<target>/vendor/) must restore
+  // the selected target's binaries, hash them into checksums.json, drop foreign
+  // targets, and fail loudly if the target binary is missing altogether.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const nativeDarwinRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  const nativeLinuxRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'linux-x64',
+    'vendor',
+    'ripgrep',
+    'x64-linux',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeLinuxRg), { recursive: true });
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+  fs.writeFileSync(nativeLinuxRg, 'foreign-linux-rg');
+
+  const reusedNpmDist = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(reusedNpmDist.status, 0, reusedNpmDist.stderr);
+  assert.equal(
+    fs.readFileSync(stagedRipgrep, 'utf8'),
+    'npm-staged-darwin-x64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-linux',
+      ),
+    ),
+    false,
+    'foreign target vendor binaries must not be bundled into the runtime',
+  );
+  const reusedChecksums = JSON.parse(
+    fs.readFileSync(
+      path.join(runtimeDir, 'qwen-code', 'checksums.json'),
+      'utf8',
+    ),
+  );
+  assert.equal(
+    reusedChecksums['lib/vendor/ripgrep/x64-darwin/rg'],
+    crypto
+      .createHash('sha256')
+      .update('npm-staged-darwin-x64-rg')
+      .digest('hex'),
+  );
+
+  fs.rmSync(nativeDarwinRg);
+  const missingNative = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(missingNative.status, 0);
+  assert.match(
+    missingNative.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
+  );
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+
+  // Legacy QWEN_CODE_ROOT (e.g. v0.29.3 darwin-arm64 before session-scan
+  // existed) must succeed when rg is present and session-scan does not exist in
+  // that checkout, while a split layout (dist-native/darwin-arm64) must fail
+  // closed when session-scan is missing.
+  const arm64ArchiveName = `node-v${nodeVersion}-darwin-arm64.tar.gz`;
+  const arm64ArchivePath = path.join(directory, arm64ArchiveName);
+  const arm64ExtractedRoot = path.join(
+    directory,
+    `node-v${nodeVersion}-darwin-arm64`,
+  );
+  fs.mkdirSync(path.join(arm64ExtractedRoot, 'bin'), { recursive: true });
+  fs.copyFileSync(
+    path.join(extractedRoot, 'bin', 'node'),
+    path.join(arm64ExtractedRoot, 'bin', 'node'),
+  );
+  fs.writeFileSync(path.join(arm64ExtractedRoot, 'LICENSE'), 'test\n');
+  execFileSync('tar', [
+    '-czf',
+    arm64ArchivePath,
+    '-C',
+    directory,
+    `node-v${nodeVersion}-darwin-arm64`,
+  ]);
+  const arm64Hash = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(arm64ArchivePath))
+    .digest('hex');
+  fs.appendFileSync(checksumsPath, `${arm64Hash}  ${arm64ArchiveName}\n`);
+  const arm64Env = {
+    ...env,
+    QWEN_DESKTOP_TARGET: 'aarch64-apple-darwin',
+    QWEN_TEST_NODE_ARCHIVE: arm64ArchivePath,
+  };
+  fs.rmSync(path.join(sourceRoot, 'dist-native'), {
+    recursive: true,
+    force: true,
+  });
+  const legacyArm64Rg = path.join(
+    sourceRoot,
+    'dist',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  const legacyLinuxLandlock = path.join(
+    sourceRoot,
+    'dist',
+    'vendor',
+    'landlock-run',
+    'x64-linux',
+    'qwen-landlock-run',
+  );
+  fs.mkdirSync(path.dirname(legacyArm64Rg), { recursive: true });
+  fs.mkdirSync(path.dirname(legacyLinuxLandlock), { recursive: true });
+  fs.writeFileSync(legacyArm64Rg, 'v0.29.3-arm64-rg');
+  fs.writeFileSync(legacyLinuxLandlock, 'linux-only-landlock');
+
+  const legacyArm64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: arm64Env,
+  });
+  assert.equal(legacyArm64Res.status, 0, legacyArm64Res.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'arm64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'v0.29.3-arm64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(runtimeDir, 'qwen-code', 'lib', 'vendor', 'landlock-run'),
+    ),
+    false,
+    'empty foreign tool directories must be pruned from non-Linux Desktop runtimes',
+  );
+
+  // Split darwin-arm64 layout missing session-scan must fail closed.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const splitArm64Rg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-arm64',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(splitArm64Rg), { recursive: true });
+  fs.writeFileSync(splitArm64Rg, 'split-arm64-rg');
+  const splitMissingSessionScan = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: arm64Env,
+  });
+  assert.notEqual(splitMissingSessionScan.status, 0);
+  assert.match(
+    splitMissingSessionScan.stderr,
+    /Required vendored binary missing for desktop target darwin-arm64: vendor\/session-scan\/arm64-darwin\/qwen-session-scan/,
+  );
+
+  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
+  fs.rmSync(path.join(sourceRoot, 'dist-native'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+
   const marker = path.join(runtimeDir, 'qwen-code', 'complete-marker');
   fs.writeFileSync(marker, 'preserve me');
   const strandedRoot = path.join(runtimeDir, '.prepare-stranded');

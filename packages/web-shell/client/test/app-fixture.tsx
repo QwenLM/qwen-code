@@ -910,6 +910,7 @@ const {
       available: true,
       watches: [],
     }),
+    listAutofixPrWatchesBatch: vi.fn().mockResolvedValue(new Map()),
     updateScheduledTask: vi.fn(),
     deleteScheduledTask: vi.fn(),
     runScheduledTask: vi.fn(),
@@ -1290,6 +1291,12 @@ const {
         onError?: (error: unknown, fallback: string) => void;
       } | null,
       autofixCtx: null as {
+        getWatchListForWorkspace?: (workspaceCwd?: string) =>
+          | {
+              available: boolean;
+              watches: Array<{ pr: number; session?: string | null }>;
+            }
+          | undefined;
         startInNewSession?: (request: {
           prompt: string;
           workspaceCwd?: string;
@@ -2221,6 +2228,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
@@ -2391,6 +2399,15 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             onClick: () => void props.onNewWorktreeSession?.('/other'),
           },
           'new worktree session in other',
+        ),
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'open-scheduled-tasks',
+            type: 'button',
+            onClick: () => props.onOpenScheduledTasks?.(),
+          },
+          'open scheduled tasks',
         ),
         React.createElement(
           'button',
@@ -4418,6 +4435,9 @@ beforeEach(() => {
   mockWorkspaceActions.listAutofixPrWatches
     .mockReset()
     .mockResolvedValue({ available: true, watches: [] });
+  mockWorkspaceActions.listAutofixPrWatchesBatch
+    .mockReset()
+    .mockResolvedValue(new Map());
   mockWorkspaceActions.loadPreflight.mockResolvedValue(null);
   mockWorkspaceActions.loadEnv.mockResolvedValue(null);
   mockCollectSystemInfo.mockImplementation(() => ({

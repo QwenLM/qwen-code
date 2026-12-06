@@ -56,6 +56,14 @@ export interface DaemonOverloadCopy {
   };
 }
 
+// LRI…PDI isolates a left-to-right run inside right-to-left text, so neutral
+// characters such as '>=' and '<' cannot visually invert. This is the plain
+// string equivalent of <bdi dir="ltr">, which these copy values cannot use
+// because they are rendered as text nodes rather than JSX.
+const LRI = '\u2066';
+const PDI = '\u2069';
+const ltr = (value: string | number): string => `${LRI}${value}${PDI}`;
+
 const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
   en: {
     cardTitle: 'System overload diagnostics',
@@ -355,8 +363,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     slowRoutesColSlow: 'بطيئة',
     slowRoutesColMax: 'الأقصى',
     slowRoutesColAvg: 'المتوسط (الكل)',
-    slowRoutesEmpty:
-      'لم تُسجّل طلبات HTTP بطيئة (>= 250 مللي ثانية) خلال آخر ~60 ثانية. قد يكون الضغط من معالج المضيف أو عمليات ACP الفرعية.',
+    slowRoutesEmpty: `لم تُسجّل طلبات HTTP بطيئة (${ltr('>= 250')} مللي ثانية) خلال آخر ~60 ثانية. قد يكون الضغط من معالج المضيف أو عمليات ACP الفرعية.`,
     slowRoutesUnavailable:
       'لم تُبلّغ هذه الخدمة بتفاصيل المسارات البطيئة (إصدار أقدم أو المقاييس غير متاحة).',
     thresholdsUnavailable: 'لم تُبلّغ هذه الخدمة بالحدود',
@@ -364,7 +371,7 @@ const COPY: Record<WebShellLanguage, DaemonOverloadCopy> = {
     reactiveHintLabel: 'تفاصيل آخر رفض',
     pollHintLabel: 'أحدث تفاصيل الحالة',
     triggerRecover: (trigger, recover) =>
-      `التفعيل ${trigger} · الاستعادة ${recover}`,
+      `التفعيل ${ltr(trigger)} · الاستعادة ${ltr(recover)}`,
     sustainSuffix: (samples, seconds) =>
       `${samples} قياسات متتالية (~${seconds} ث)`,
     reasons: {

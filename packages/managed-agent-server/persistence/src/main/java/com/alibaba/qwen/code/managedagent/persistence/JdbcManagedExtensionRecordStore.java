@@ -132,6 +132,7 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedModelDiagnosticProjection modelDiagnostics;
     private final ManagedActivityDiagnosticProjection activityDiagnostics;
     private final ManagedMcpSettingsProjection mcpSettingsProjection;
+    private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
 
     @Autowired(required = false)
@@ -148,6 +149,7 @@ public class JdbcManagedExtensionRecordStore
         this.modelDiagnostics = new ManagedModelDiagnosticProjection(jdbc, this);
         this.activityDiagnostics = new ManagedActivityDiagnosticProjection(jdbc, this);
         this.mcpSettingsProjection = new ManagedMcpSettingsProjection(jdbc, sessions);
+        this.skillActivationProjection = new ManagedSkillActivationProjection(jdbc);
     }
 
     /** A store beside no public Session table, which announces nothing. */
@@ -191,6 +193,11 @@ public class JdbcManagedExtensionRecordStore
 
     public Optional<JsonNode> diagnosticConfigRef(String tenantId, String sessionId) {
         return ManagedExtensionQueries.configRef(jdbc, tenantId, sessionId);
+    }
+
+    @Override
+    public Optional<JsonNode> diagnosticSkillActivationRef(String tenantId, String sessionId) {
+        return ManagedExtensionQueries.skillActivationRef(jdbc, tenantId, sessionId);
     }
 
     public List<JsonNode> diagnosticMcpRecordRefs(String tenantId, String sessionId, int limit) {
@@ -548,6 +555,9 @@ public class JdbcManagedExtensionRecordStore
             if (ManagedMcpSettings.DOMAIN.equals(domain)) {
                 mcpSettingsProjection.project(tenantId, workspaceId, sessionId, payload, resources,
                         firstSequence + index, occurredAt, lines);
+            } else if (ManagedSkillActivationProjection.DOMAIN.equals(domain)) {
+                skillActivationProjection.project(tenantId, workspaceId, sessionId, payload, resources,
+                        firstSequence + index, occurredAt);
             }
             if (body != null) {
                 require(applied == 0, "A transaction carries at most one"
