@@ -960,13 +960,11 @@
   cursor: not-allowed;
 }
 
+/* Cancel is a rare action sitting beside the primary expand FAB: keep the
+   stop FAB neutral-bordered and muted so it does not read as the bar's tap
+   target and get hit when the user reaches for expand. */
 .collapsedComposerStopButton {
-  border-color: color-mix(
-    in srgb,
-    var(--status-running-fg, var(--agent-blue-500)) 45%,
-    var(--border)
-  );
-  color: var(--status-running-fg, var(--agent-blue-500));
+  color: var(--muted-foreground);
 }
 
 .collapsedComposerIcon {
