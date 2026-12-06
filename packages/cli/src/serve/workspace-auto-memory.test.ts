@@ -16,7 +16,7 @@ import {
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
-import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { getProjectKey } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   AUTO_MEMORY_ERROR_KINDS,
   collectWorkspaceAutoMemoryStatus,
@@ -1000,16 +1000,16 @@ describe('mountWorkspaceAutoMemoryRoutes', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.projectDir).toBe(
-      path.join(runtimeBase, 'projects', sanitizeCwd(workspace), 'memory'),
+      path.join(runtimeBase, 'projects', getProjectKey(workspace), 'memory'),
     );
   });
 
-  it('resolves the project root on the runtime memory project scope, not the daemon ambient one', async () => {
+  it('resolves the project root on the bound workspace cwd, not the repo root', async () => {
     // A workspace bound to a git-repo SUBDIRECTORY (the monorepo case):
-    // the daemon's ambient scope (unset -> git-root) keys the partition
-    // by the repo root, while the runtime's sessions run with
-    // QWEN_CODE_MEMORY_PROJECT_SCOPE=workspace and write the
-    // workspace-keyed partition. The routes must follow the sessions.
+    // core keys the project partition by the workspace cwd the bound
+    // runtime's sessions write with (ProjectMemoryOwner.cwd), so a
+    // repo-root-keyed partition from an older layout is outside the
+    // managed roots and must be refused.
     delete process.env['QWEN_CODE_MEMORY_LOCAL'];
     delete process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE'];
     clearAutoMemoryRootCache();
@@ -1020,13 +1020,13 @@ describe('mountWorkspaceAutoMemoryRoutes', () => {
     const workspaceKeyed = path.join(
       globalBase,
       'projects',
-      sanitizeCwd(subWorkspace),
+      getProjectKey(subWorkspace),
       'memory',
     );
     const gitRootKeyed = path.join(
       globalBase,
       'projects',
-      sanitizeCwd(repo),
+      getProjectKey(repo),
       'memory',
     );
     await writeFile(workspaceKeyed, 'session.md', 'from the session\n');
@@ -1034,9 +1034,7 @@ describe('mountWorkspaceAutoMemoryRoutes', () => {
     const app = mountApp({
       boundWorkspace: subWorkspace,
       trusted: true,
-      runtime: overlayRuntime(path.join(tmp, 'runtime-base'), {
-        QWEN_CODE_MEMORY_PROJECT_SCOPE: 'workspace',
-      }),
+      runtime: overlayRuntime(path.join(tmp, 'runtime-base')),
     });
 
     const res = await request(app).get('/workspace/auto-memory');

@@ -14,7 +14,7 @@ import {
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
-import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { getProjectKey } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { registerWorkspaceLocalOpenRoutes } from './workspace-local-open.js';
 import { LocalPathOpenUnavailableError } from '../local-path-open.js';
 import type {
@@ -531,9 +531,11 @@ describe('POST /workspaces/:workspace/open (auto-memory target)', () => {
     expect(openPathLocally).not.toHaveBeenCalled();
   });
 
-  it('opens the partition the runtime sessions write (memory project scope)', async () => {
-    // Subdirectory workspace of a git repo: daemon ambient scope keys by
-    // the repo root, the runtime's sessions (scope=workspace) by the cwd.
+  it('opens the partition the runtime sessions write (workspace cwd key)', async () => {
+    // Subdirectory workspace of a git repo: core keys the partition by
+    // the workspace cwd the runtime's sessions write with
+    // (ProjectMemoryOwner.cwd), so a repo-root-keyed partition from an
+    // older layout is not one of the walked roots.
     delete process.env['QWEN_CODE_MEMORY_LOCAL'];
     delete process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE'];
     clearAutoMemoryRootCache();
@@ -544,12 +546,12 @@ describe('POST /workspaces/:workspace/open (auto-memory target)', () => {
     const workspaceKeyed = path.join(
       globalBase,
       'projects',
-      sanitizeCwd(sub),
+      getProjectKey(sub),
       'memory',
     );
     await fs.mkdir(workspaceKeyed, { recursive: true });
     await fs.mkdir(
-      path.join(globalBase, 'projects', sanitizeCwd(repo), 'memory'),
+      path.join(globalBase, 'projects', getProjectKey(repo), 'memory'),
       { recursive: true },
     );
     const openPathLocally = vi.fn().mockResolvedValue(undefined);
@@ -562,7 +564,6 @@ describe('POST /workspaces/:workspace/open (auto-memory target)', () => {
             overlayKeys: [],
             effectiveEnv: {
               QWEN_CODE_MEMORY_BASE_DIR: globalBase,
-              QWEN_CODE_MEMORY_PROJECT_SCOPE: 'workspace',
             },
           },
         }),

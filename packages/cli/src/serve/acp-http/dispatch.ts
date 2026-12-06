@@ -4728,10 +4728,12 @@ export class AcpDispatcher {
           let result;
           try {
             result = await runWithAutoMemoryRuntime(
+              this.boundWorkspace,
               this.autoMemoryRuntime(),
-              () =>
+              (owner) =>
                 collectWorkspaceAutoMemoryStatus(this.boundWorkspace, {
                   trusted: true,
+                  owner,
                 }),
             );
           } catch (err) {
@@ -4759,10 +4761,12 @@ export class AcpDispatcher {
           }
           try {
             const result = await runWithAutoMemoryRuntime(
+              this.boundWorkspace,
               this.autoMemoryRuntime(),
-              () =>
+              (owner) =>
                 readWorkspaceAutoMemoryFile(this.boundWorkspace, filePath, {
                   trusted: true,
+                  owner,
                 }),
             );
             assertGenerationOpen?.();

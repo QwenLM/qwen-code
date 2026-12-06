@@ -11,6 +11,7 @@ import {
   getAutoMemoryRoot,
   getProjectAutoMemoryRoots,
   getUserAutoMemoryRoot,
+  type ProjectMemoryOwner,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
@@ -51,11 +52,14 @@ async function resolveAutoMemoryOpenTarget(
   scope: AutoMemoryOpenScope,
   trusted: boolean,
   requestedDir: unknown,
+  owner?: ProjectMemoryOwner,
 ): Promise<string | null> {
   if (scope === 'user') return getUserAutoMemoryRoot();
   const admitted: string[] = [];
-  for (const root of getProjectAutoMemoryRoots(workspaceCwd, trusted)) {
-    if ((await admitAutoMemoryProjectRoot(root)).state === 'admitted') {
+  for (const root of getProjectAutoMemoryRoots(workspaceCwd, trusted, owner)) {
+    if (
+      (await admitAutoMemoryProjectRoot(root, owner)).state === 'admitted'
+    ) {
       admitted.push(root);
     }
   }
@@ -70,10 +74,12 @@ async function resolveAutoMemoryOpenTarget(
   // Nothing walked: fall back to the configured root so the caller's stat
   // answers 404 (absent) or 500 (unstat'able) — but never open a root the
   // listing refused (a symlink would open its target).
-  const configured = getAutoMemoryRoot(workspaceCwd);
-  return (await admitAutoMemoryProjectRoot(configured)).state === 'refused'
-    ? null
-    : configured;
+  const configured = getAutoMemoryRoot(workspaceCwd, owner);
+  return (
+    (await admitAutoMemoryProjectRoot(configured, owner)).state === 'refused'
+      ? null
+      : configured
+  );
 }
 
 export function registerWorkspaceLocalOpenRoutes(
@@ -113,17 +119,21 @@ export function registerWorkspaceLocalOpenRoutes(
         let targetPath = runtime.workspaceCwd;
         if (target === 'auto-memory') {
           // Resolve the roots on THIS runtime's memory axes (session
-          // storage base dir + memory project scope) — what its sessions
-          // write, not the daemon's ambient scope.
+          // storage base dir + project key) — what its sessions
+          // write, not the daemon's ambient layout.
           let resolvedTarget: string | null;
           try {
-            resolvedTarget = await runWithAutoMemoryRuntime(runtime, () =>
-              resolveAutoMemoryOpenTarget(
-                runtime.workspaceCwd,
-                autoMemoryScope,
-                runtime.trusted,
-                requestedDir,
-              ),
+            resolvedTarget = await runWithAutoMemoryRuntime(
+              runtime.workspaceCwd,
+              runtime,
+              (owner) =>
+                resolveAutoMemoryOpenTarget(
+                  runtime.workspaceCwd,
+                  autoMemoryScope,
+                  runtime.trusted,
+                  requestedDir,
+                  owner,
+                ),
             );
           } catch (err) {
             if (!(err instanceof AutoMemoryEnvOverrideError)) throw err;

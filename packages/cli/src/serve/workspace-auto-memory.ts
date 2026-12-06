@@ -12,10 +12,11 @@ import type { ServeErrorKind } from '@qwen-code/acp-bridge/status';
 import {
   AUTO_MEMORY_INDEX_FILENAME,
   getAutoMemoryRoot,
+  getMemoryBaseDir,
   getMemoryRootTrustedAnchor,
   getProjectAutoMemoryRoots,
   getUserAutoMemoryRoot,
-  runWithMemoryProjectScope,
+  type ProjectMemoryOwner,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
 import { sanitizeIndexField } from '@qwen-code/qwen-code-core/memory/indexer.js';
 import { compareAutoMemoryDocuments } from '@qwen-code/qwen-code-core/memory/structured-scan.js';
@@ -73,13 +74,13 @@ import type {
  * boundary to its target; only the user root may itself be a symlink
  * (dotfiles layout).
  *
- * The roots are resolved on BOTH memory axes of the serving workspace
- * runtime, matching what that runtime's sessions write: the Storage
- * base dir (`runWithWorkspaceRuntimeStorage`, the runtime's pinned
- * session output dir) and the memory PROJECT scope
- * (`runWithMemoryProjectScope`, read from the runtime's effective env the
- * way memory import does). Without a runtime (unit tests) the daemon's
- * ambient scope applies. `GET /workspaces/:workspace/auto-memory[/file]`
+ * The roots are resolved on the serving workspace runtime's memory
+ * axes, matching what that runtime's sessions write: the runtime's
+ * pinned session output dir as the memory base dir
+ * (`runWithWorkspaceRuntimeStorage`) and the bound workspace's cwd as
+ * the project key — core's `ProjectMemoryOwner`, the same owner the
+ * runtime's session config builds. Without a runtime (unit tests) the
+ * daemon's ambient layout applies. `GET /workspaces/:workspace/auto-memory[/file]`
  * serves the same payloads for any registered workspace.
  *
  * Both routes are filesystem-only — neither spawns the ACP child.
@@ -378,6 +379,7 @@ type ProjectRootAdmission =
  */
 export async function admitAutoMemoryProjectRoot(
   root: string,
+  owner?: ProjectMemoryOwner,
 ): Promise<ProjectRootAdmission> {
   const describe = (err: unknown) =>
     err instanceof Error ? err.message : String(err);
@@ -392,7 +394,10 @@ export async function admitAutoMemoryProjectRoot(
   if (rootStat.isSymbolicLink()) return { state: 'refused' };
   if (!rootStat.isDirectory()) return { state: 'absent' };
   try {
-    await resolveTrustedMemoryRoot(root, getMemoryRootTrustedAnchor(root));
+    await resolveTrustedMemoryRoot(
+      root,
+      getMemoryRootTrustedAnchor(root, owner),
+    );
   } catch (err) {
     // An errno is a fault of the lstat/realpath itself; core's refusals
     // are plain errors.
@@ -419,13 +424,14 @@ export async function admitAutoMemoryProjectRoot(
  */
 export async function collectWorkspaceAutoMemoryStatus(
   boundWorkspace: string,
-  opts: { trusted?: boolean } = {},
+  opts: { trusted?: boolean; owner?: ProjectMemoryOwner } = {},
 ): Promise<ServeAutoMemoryStatus> {
-  const projectDir = getAutoMemoryRoot(boundWorkspace);
+  const projectDir = getAutoMemoryRoot(boundWorkspace, opts.owner);
   const userDir = getUserAutoMemoryRoot();
   const projectRoots = getProjectAutoMemoryRoots(
     boundWorkspace,
     opts.trusted === true,
+    opts.owner,
   );
   const entries: ServeAutoMemoryFile[] = [];
   const errors: AutoMemoryError[] = [];
@@ -590,7 +596,7 @@ export async function collectWorkspaceAutoMemoryStatus(
 export async function readWorkspaceAutoMemoryFile(
   boundWorkspace: string,
   filePath: string,
-  opts: { trusted?: boolean } = {},
+  opts: { trusted?: boolean; owner?: ProjectMemoryOwner } = {},
 ): Promise<ServeAutoMemoryFileContent> {
   const userDir = getUserAutoMemoryRoot();
 
@@ -602,8 +608,12 @@ export async function readWorkspaceAutoMemoryFile(
   for (const root of getProjectAutoMemoryRoots(
     boundWorkspace,
     opts.trusted === true,
+    opts.owner,
   )) {
-    if ((await admitAutoMemoryProjectRoot(root)).state === 'admitted') {
+    if (
+      (await admitAutoMemoryProjectRoot(root, opts.owner)).state ===
+      'admitted'
+    ) {
       projectRoots.push(root);
     }
   }
@@ -793,8 +803,6 @@ function decodeAutoMemoryContent(
   }
 }
 
-const MEMORY_PROJECT_SCOPE_ENV = 'QWEN_CODE_MEMORY_PROJECT_SCOPE';
-
 /**
  * Memory-path overrides core reads from the daemon PROCESS env only
  * (`getMemoryBaseDir`, `getAutoMemoryRoot`): they cannot be applied per
@@ -835,22 +843,25 @@ function normalizedMemoryEnv(
 }
 
 /**
- * Run `fn` with core's memory paths resolving on BOTH axes of `runtime`,
- * the way its sessions resolve them: the Storage base dir (the runtime's
- * pinned session output dir) and the memory PROJECT scope, read from the
- * runtime's effective env exactly as memory import does (process env
- * only for a parent-process runtime without a snapshot). The scope is
- * resolved inside the wrapper, per call — core's root memo keys on it.
- * Without a runtime the daemon's ambient scope applies (unit tests).
+ * Run `fn` with core's memory paths resolving on `runtime`'s axes, the
+ * way its sessions resolve them: the runtime's pinned session output dir
+ * as the memory base dir and the bound workspace's cwd as the project
+ * key (`ProjectMemoryOwner`, the owner the session config builds). The
+ * storage pin also covers core's process-global reads the owner does not
+ * parameterize (the user root, the imported-project-memory probe). A
+ * runtime whose effective env pins a different process-global override
+ * is refused (`AutoMemoryEnvOverrideError`) rather than served the
+ * daemon's layout. Without a runtime the daemon's ambient layout applies
+ * (unit tests).
  */
 export function runWithAutoMemoryRuntime<T>(
+  workspaceCwd: string,
   runtime: AutoMemoryRuntime | undefined,
-  fn: () => T,
+  fn: (owner: ProjectMemoryOwner | undefined) => T,
 ): T {
-  if (!runtime) return fn();
+  if (!runtime) return fn(undefined);
   const env = runtime.env;
-  if (!env) return runWithWorkspaceRuntimeStorage(runtime, fn);
-  if (env.effectiveEnv !== undefined) {
+  if (env?.effectiveEnv !== undefined) {
     for (const key of PROCESS_GLOBAL_MEMORY_ENV) {
       if (
         normalizedMemoryEnv(key, env.effectiveEnv[key]) !==
@@ -860,16 +871,11 @@ export function runWithAutoMemoryRuntime<T>(
       }
     }
   }
-  const configured =
-    env.effectiveEnv !== undefined
-      ? env.effectiveEnv[MEMORY_PROJECT_SCOPE_ENV]
-      : env.mode === 'parent-process'
-        ? process.env[MEMORY_PROJECT_SCOPE_ENV]
-        : undefined;
-  const scope =
-    configured?.trim().toLowerCase() === 'workspace' ? 'workspace' : 'git-root';
   return runWithWorkspaceRuntimeStorage(runtime, () =>
-    runWithMemoryProjectScope(scope, fn),
+    fn({
+      cwd: workspaceCwd,
+      memoryBaseDir: getMemoryBaseDir(runtime.sessionRuntimeBaseDir),
+    }),
   );
 }
 
@@ -879,8 +885,8 @@ export interface WorkspaceAutoMemoryRouteDeps {
   captureGenerationAssertion?: () => (() => void) | undefined;
   /**
    * Workspace runtime whose memory axes (session storage base dir +
-   * memory project scope) the managed roots resolve under. Omitted —
-   * e.g. by unit tests — the daemon's ambient scope applies.
+   * project key) the managed roots resolve under. Omitted —
+   * e.g. by unit tests — the daemon's ambient layout applies.
    */
   runtime?: AutoMemoryRuntime;
 }
@@ -932,8 +938,14 @@ async function handleListing(
   res: Response,
 ): Promise<void> {
   try {
-    const status = await runWithAutoMemoryRuntime(ctx.runtime, () =>
-      collectWorkspaceAutoMemoryStatus(ctx.workspaceCwd, { trusted: true }),
+    const status = await runWithAutoMemoryRuntime(
+      ctx.workspaceCwd,
+      ctx.runtime,
+      (owner) =>
+        collectWorkspaceAutoMemoryStatus(ctx.workspaceCwd, {
+          trusted: true,
+          owner,
+        }),
     );
     ctx.assertGenerationOpen();
     res.status(200).json(status);
@@ -967,10 +979,14 @@ async function handleFileRead(
     return;
   }
   try {
-    const result = await runWithAutoMemoryRuntime(ctx.runtime, () =>
-      readWorkspaceAutoMemoryFile(ctx.workspaceCwd, filePath, {
-        trusted: true,
-      }),
+    const result = await runWithAutoMemoryRuntime(
+      ctx.workspaceCwd,
+      ctx.runtime,
+      (owner) =>
+        readWorkspaceAutoMemoryFile(ctx.workspaceCwd, filePath, {
+          trusted: true,
+          owner,
+        }),
     );
     ctx.assertGenerationOpen();
     res.status(200).json(result);
