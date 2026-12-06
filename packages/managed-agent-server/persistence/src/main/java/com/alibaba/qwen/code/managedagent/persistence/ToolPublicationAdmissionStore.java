@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -217,7 +218,7 @@ public final class ToolPublicationAdmissionStore {
         byte[] records = Base64.getDecoder().decode(request.recordBytesBase64());
         // A cleanup commit takes placement in JournalCommit, after this lane's
         // Session root when the lane skips placement; a receipt never carries one.
-        require(!HostedCleanupReferences.containsCleanup(records), "Receipt cannot carry hosted cleanup");
+        require(!HostedCleanupReferences.containsCleanup(ManagedExtensionRecordStore.parseRecords(records)), "Receipt cannot carry hosted cleanup");
         JsonNode receiptEvent = null;
         for (String line : new String(records, StandardCharsets.UTF_8).split("\n")) {
             JsonNode record = ToolPublicationContract.readJson(line.getBytes(StandardCharsets.UTF_8));

@@ -4,6 +4,8 @@
 
 The storage-lock ordering below is superseded for ordinary journal commits and inline/publication results by the [2026-11-05 design](2026-11-05-managed-publication-storage-sharing.md). Those paths use nonlocking physical-state checks under the existing offline-maintenance contract; other admission and lifecycle locks remain as described.
 
+Since #19315 the commit locks its Session row with one `SELECT ... FOR UPDATE` instead of the insert-or-update, the locking read and the second lock in `requirePlacement`. That read also returns the placement, the storage identity and the retirement state. The insert-or-update runs only when the row is missing or no writer has registered it; a writer registers it on acquire. The lock order is unchanged: the Session row is still the first row an ordinary commit locks.
+
 ## Problem and current state
 
 `JournalCommit.commit` is the hottest write path in a Managed Session. Every

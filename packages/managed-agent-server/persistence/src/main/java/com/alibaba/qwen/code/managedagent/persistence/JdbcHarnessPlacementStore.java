@@ -477,7 +477,24 @@ public class JdbcHarnessPlacementStore
                         + (lock ? " FOR UPDATE" : ""),
                 (row, index) -> new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), tenant, session);
-        Placement current = rows.isEmpty() ? null : rows.getFirst();
+        return requireCurrent(rows.isEmpty() ? null : rows.getFirst(), credentials,
+                tenant, workspace, session, token, writer, newWork);
+    }
+
+    record SessionRoot(Placement placement, String storageId, boolean registered, boolean retired) {
+    }
+
+    static SessionRoot lockRoot(JdbcTemplate jdbc, String tenant, String session) {
+        var rows = jdbc.query("SELECT " + COLUMNS + ", workspace_storage_id, is_publication_retention_registered, retired_at"
+                        + " FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                (row, index) -> new SessionRoot(new Placement(row.getString(1), row.getString(2), row.getString(3),
+                        row.getString(4), row.getString(5), row.getLong(6), row.getString(7)),
+                        row.getString(8), row.getBoolean(9), row.getObject(10) != null), tenant, session);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    static Placement requireCurrent(Placement current, WriterCredentialPolicy credentials,
+            String tenant, String workspace, String session, String token, String writer, boolean newWork) {
         if (current == null || current.instanceId() == null) {
             if (WriterCredentialPolicy.isPlacementToken(token)) {
                 throw blocked("harness_placement_changed");
