@@ -57,6 +57,14 @@ export function countAllInlineImages(contents: Content[]): number {
   return count;
 }
 
+/** Eviction is off at threshold `0`; otherwise it applies at or above it. */
+export function shouldEvictImagePayloads(
+  threshold: number,
+  contents: Content[],
+): boolean {
+  return threshold > 0 && countAllInlineImages(contents) >= threshold;
+}
+
 export function hasImagePayloadReferences(contents: Content[]): boolean {
   return collectReferencedImageIds(contents).size > 0;
 }

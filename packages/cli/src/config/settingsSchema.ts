@@ -14,7 +14,6 @@ import type {
   TelemetrySettings,
   OutboundCorrelationSettings,
   AuthType,
-  ChatCompressionSettings,
   ModelProvidersConfig,
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
@@ -38,18 +37,11 @@ import {
   REASONING_EFFORT_TIERS,
   SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
 } from '@qwen-code/qwen-code-core';
-import {
-  DEFAULT_MAX_RECENT_FILES,
-  DEFAULT_MAX_RECENT_IMAGES,
-  DEFAULT_SCREENSHOT_TRIGGER_ENABLED,
-  DEFAULT_SCREENSHOT_TRIGGER_THRESHOLD,
-  DEFAULT_IMAGE_PAYLOAD_THRESHOLD,
-  DEFAULT_IMAGE_TOKEN_ESTIMATE,
-} from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
 import type { CustomTheme } from '../ui/themes/theme.js';
 import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
+import { CHAT_COMPRESSION_SETTING } from './chatCompressionSettings.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
@@ -2139,86 +2131,7 @@ const SETTINGS_SCHEMA = {
           'Maximum sub-agent nesting depth (1-based levels: a top-level sub-agent is level 1). 1 keeps sub-agents available but disables nesting; the default 5 allows nesting up to five levels deep. Values clamp to the range 1-100; non-finite values fall back to the default. Teammates, forks, and workflow-spawned agents never nest regardless of this setting. Overridable via --max-subagent-depth.',
         showInDialog: false,
       },
-      chatCompression: {
-        type: 'object',
-        label: 'Chat Compression',
-        category: 'Model',
-        requiresRestart: false,
-        default: undefined as ChatCompressionSettings | undefined,
-        description: 'Chat compression settings.',
-        showInDialog: false,
-        // Mirrors the runtime contract in core's `resolveCompactionTuning` /
-        // `resolveSlimmingConfig`: without these declarations the knobs are
-        // invisible to settings help, validation and the IDE schema. They stay
-        // out of the settings dialog, which lists only `showInDialog` entries.
-        properties: {
-          imageTokenEstimate: {
-            type: 'number',
-            label: 'Image Token Estimate',
-            category: 'Model',
-            requiresRestart: true,
-            default: DEFAULT_IMAGE_TOKEN_ESTIMATE,
-            minimum: 1,
-            description:
-              'Estimated tokens for a single inline image / document part when apportioning chars across history during compression size estimation, and the placeholder budget used when stripping inline media out of the side-query compaction prompt. Env override: QWEN_IMAGE_TOKEN_ESTIMATE.',
-            showInDialog: false,
-          },
-          maxRecentFilesToRetain: {
-            type: 'integer',
-            label: 'Max Recent Files to Retain',
-            category: 'Model',
-            requiresRestart: true,
-            default: DEFAULT_MAX_RECENT_FILES,
-            minimum: 0,
-            description:
-              'Number of most-recently-touched files whose current content is restored into history after auto-compaction. 0 restores none. Env override: QWEN_COMPACT_MAX_RECENT_FILES.',
-            showInDialog: false,
-          },
-          maxRecentImagesToRetain: {
-            type: 'integer',
-            label: 'Max Recent Images to Retain',
-            category: 'Model',
-            requiresRestart: true,
-            default: DEFAULT_MAX_RECENT_IMAGES,
-            minimum: 0,
-            description:
-              'Number of most-recent images (tool screenshots / user pastes) restored into history after auto-compaction. 0 restores none. Env override: QWEN_COMPACT_MAX_RECENT_IMAGES.',
-            showInDialog: false,
-          },
-          enableScreenshotTrigger: {
-            type: 'boolean',
-            label: 'Enable Screenshot Trigger',
-            category: 'Model',
-            requiresRestart: true,
-            default: DEFAULT_SCREENSHOT_TRIGGER_ENABLED,
-            description:
-              'When true, auto-compaction also fires once the number of tool-returned images accumulated in history reaches screenshotTriggerThreshold, independent of token usage. Env override: QWEN_COMPACT_SCREENSHOT_TRIGGER (1/true/0/false).',
-            showInDialog: false,
-          },
-          screenshotTriggerThreshold: {
-            type: 'integer',
-            label: 'Screenshot Trigger Threshold',
-            category: 'Model',
-            requiresRestart: true,
-            default: DEFAULT_SCREENSHOT_TRIGGER_THRESHOLD,
-            minimum: 1,
-            description:
-              'Tool-returned image count at or above which the screenshot trigger fires (only when enableScreenshotTrigger). Env override: QWEN_COMPACT_SCREENSHOT_THRESHOLD.',
-            showInDialog: false,
-          },
-          imagePayloadThreshold: {
-            type: 'integer',
-            label: 'Image Payload Threshold',
-            category: 'Model',
-            requiresRestart: true,
-            default: DEFAULT_IMAGE_PAYLOAD_THRESHOLD,
-            minimum: 0,
-            description:
-              'Inline image count at or above which historical image payloads are replaced with text references and only the most recent images are reattached. 0 disables eviction; eviction is irreversible, so a payload replaced while the threshold was enabled is not recovered by later setting 0, though the rest of history is left intact. A route whose model does not declare image support may still receive text placeholders. Env override: QWEN_IMAGE_PAYLOAD_THRESHOLD.',
-            showInDialog: false,
-          },
-        },
-      },
+      chatCompression: CHAT_COMPRESSION_SETTING,
       sessionTokenLimit: {
         type: 'number',
         label: 'Session Token Limit',
@@ -5906,11 +5819,8 @@ type InferSettings<T extends SettingsSchema> = {
         : T[K]['options'] extends readonly SettingEnumOption[]
           ? T[K]['options'][number]['value']
           : T[K]['default']
-      : T[K]['type'] extends 'number' | 'integer'
-        ? // A declared `properties` block gives these fields a `default`, and
-          // the branch above would then infer that literal type (`20`), so a
-          // caller could not write a different in-range value.
-          number
+      : T[K]['default'] extends number
+        ? number
         : T[K]['default'] extends boolean
           ? boolean
           : T[K]['default'];
