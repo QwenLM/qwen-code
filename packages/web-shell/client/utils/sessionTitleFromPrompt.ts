@@ -1,5 +1,8 @@
 const MAX_PROMPT_TITLE_LENGTH = 40;
 const MIN_PROMPT_TITLE_LENGTH = 4;
+// C1 controls (U+0080–U+009F), built from a string so the source stays free of
+// control-character regex literals (eslint no-control-regex).
+const C1_CONTROL_CHARS = new RegExp('[\\u0080-\\u009f]', 'g');
 
 export interface TitleFromPromptOptions {
   /** Minimum title length in code points (default: 4). */
@@ -26,6 +29,13 @@ export interface TitleFromPromptOptions {
    * text plus the typed question (default: keep the markers).
    */
   stripQuoteFences?: boolean;
+  /**
+   * Fold C1 control characters (U+0080–U+009F) into spaces instead of
+   * rejecting the prompt (default: reject). The daemon title route declines
+   * only C0/DEL, so callers that persist the title through it can keep
+   * naming prompts that carry C1; C0 and DEL are still rejected.
+   */
+  foldC1Controls?: boolean;
 }
 
 /**
@@ -54,6 +64,7 @@ export function titleFromPrompt(
     allowMultiLine = false,
     truncate = false,
     stripQuoteFences = false,
+    foldC1Controls = false,
   } = options;
 
   let trimmed = text.trim();
@@ -64,6 +75,9 @@ export function titleFromPrompt(
     // the quoted text plus the typed question, so the fence wrappers drop
     // out before whitespace normalization and the length cap.
     trimmed = trimmed.replace(/<\/?quoted-message>/g, ' ').trim();
+  }
+  if (foldC1Controls) {
+    trimmed = trimmed.replace(C1_CONTROL_CHARS, ' ');
   }
   if (/[\r\n]/.test(trimmed)) {
     if (!allowMultiLine) return undefined;
@@ -87,9 +101,10 @@ export function titleFromPrompt(
       ? codePoints.slice(0, maxTitleLength).join('')
       : title;
 
-  // Control characters cannot be persisted as a title (the daemon rejects
-  // them) and must not become a client-only pending label. A loop keeps the
-  // source free of control-character regex literals (eslint no-control-regex).
+  // C0 and DEL cannot be persisted as a title (the daemon rejects them) and
+  // must not become a client-only pending label. A loop keeps the source free
+  // of control-character regex literals (eslint no-control-regex); C1 is
+  // already folded to spaces when foldC1Controls is set.
   for (const character of retained) {
     const code = character.codePointAt(0) ?? 0;
     if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {

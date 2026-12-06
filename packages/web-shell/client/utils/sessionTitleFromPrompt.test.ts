@@ -125,6 +125,36 @@ describe('titleFromPrompt', () => {
     ).toBeUndefined();
   });
 
+  it('folds C1 controls to spaces when foldC1Controls is set', () => {
+    const sideTaskOptions = {
+      minTitleLength: 1,
+      maxTitleLength: 200,
+      allowMultiLine: true,
+      truncate: true,
+      stripQuoteFences: true,
+      foldC1Controls: true,
+    } as const;
+    // NEL (U+0085) and CSI (U+009B): the daemon title route accepts them.
+    expect(titleFromPrompt('Fix login\u0085on mobile', sideTaskOptions)).toBe(
+      'Fix login on mobile',
+    );
+    expect(titleFromPrompt('Fix login\u009Bon mobile', sideTaskOptions)).toBe(
+      'Fix login on mobile',
+    );
+    // C0 and DEL stay rejected: the fold must not widen the daemon rule.
+    expect(
+      titleFromPrompt('Fix login\u001Bon mobile', sideTaskOptions),
+    ).toBeUndefined();
+    expect(
+      titleFromPrompt('Fix login\u007fon mobile', sideTaskOptions),
+    ).toBeUndefined();
+  });
+
+  it('still rejects C1 controls under the main-session defaults', () => {
+    expect(titleFromPrompt('Fix login\u0085on mobile')).toBeUndefined();
+    expect(titleFromPrompt('Fix login\u009Bon mobile')).toBeUndefined();
+  });
+
   it('validates the retained prefix when truncate drops the tail', () => {
     expect(
       titleFromPrompt('a'.repeat(200) + '\u001b', {

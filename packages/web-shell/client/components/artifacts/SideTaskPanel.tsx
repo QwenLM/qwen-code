@@ -296,13 +296,17 @@ function SideTaskSession({
     (text: string) => {
       // One sanitized value feeds both the tab title and the daemon rename;
       // the raw prompt may carry line breaks or control characters that the
-      // daemon rejects, which would leave tab and sidebar diverging.
+      // daemon rejects, which would leave tab and sidebar diverging. C1
+      // controls (U+0080–U+009F) fold to spaces: the daemon title route
+      // accepts them, so declining the whole title would leave the tab
+      // unnamed where the pre-PR code persisted a name.
       const nextTitle = titleFromPrompt(text, {
         minTitleLength: 1,
         maxTitleLength: 200,
         allowMultiLine: true,
         truncate: true,
         stripQuoteFences: true,
+        foldC1Controls: true,
       });
       if (!nextTitle) return;
       onTitleChange(tabId, nextTitle);

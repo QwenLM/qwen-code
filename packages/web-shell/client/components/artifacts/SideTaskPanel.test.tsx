@@ -659,6 +659,37 @@ it('folds line breaks so the tab title and the daemon rename stay in sync', asyn
   );
 });
 
+it('names the side task when the first prompt carries C1 controls the daemon accepts', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.displayName = 'Side task';
+  connection.status = 'connected';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  const onTitleChange = vi.fn();
+  act(() => {
+    renderSideTask({ onTitleChange });
+  });
+
+  const expected = 'Fix login on mobile';
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('Fix login\u0085on mobile');
+    await Promise.resolve();
+  });
+
+  expect(renameSession).toHaveBeenCalledWith(expected);
+  expect(onTitleChange).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    expected,
+    true,
+  );
+});
+
 it('does not name the side task from a blank first prompt', async () => {
   connection.sessionId = 'side-session-1';
   connection.status = 'connected';
