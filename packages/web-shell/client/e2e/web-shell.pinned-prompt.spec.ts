@@ -6,7 +6,8 @@ import {
 } from './utils/mockDaemon';
 
 const TURNS = 12;
-// Output rows in one turn. More than the virtualizer's overscan once expanded.
+// Output rows in one turn. More than the virtualizer's default overscan (15)
+// once the turn's steps row is expanded.
 const OUTPUTS = 60;
 const PER_TURN = OUTPUTS + 1;
 
@@ -93,28 +94,43 @@ const pinned = (page: Page) => page.locator('[data-pinned-turn-prompt]');
 const rowWith = (page: Page, text: string) =>
   list(page).locator('[data-web-shell-message-row]', { hasText: text });
 
-// Rows are virtualized, so walk up from the live tail until the row is mounted,
-// then put its top `below` pixels under the top edge of the viewport.
+// One turn renders as three rows: the question row, the collapsed steps
+// row (thoughts and the turn's intermediate answers stay unmounted inside
+// it), and the turn's final answer row (the only long answer, ~1300px).
+// Park that final answer row `below` pixels under the top edge of the
+// viewport: the reading line (one third down) then sits inside the answer
+// row while the turn's question row stays mounted just above the viewport
+// (the label source, out of the prompt-in-view zone).
+//
+// Rows are virtualized, so walk up from the live tail until the row is
+// mounted, then correct the position and re-correct until it settles: the
+// virtualizer re-measures heights as rows remount around the correction,
+// which shifts the resting position.
 async function scrollToRow(page: Page, text: string, below = 0) {
   await expect
-    .poll(() =>
-      list(page).evaluate(
-        (element, { text, below }) => {
-          const row = [
-            ...element.querySelectorAll('[data-web-shell-message-row]'),
-          ].find((candidate) => candidate.textContent?.includes(text));
-          if (!row) {
-            element.scrollTop -= 1000;
-            return false;
-          }
-          element.scrollTop +=
-            row.getBoundingClientRect().top -
-            element.getBoundingClientRect().top +
-            below;
-          return true;
-        },
-        { text, below },
-      ),
+    .poll(
+      () =>
+        list(page).evaluate(
+          (element, { text, below }) => {
+            const row = [
+              ...element.querySelectorAll('[data-web-shell-message-row]'),
+            ].find((candidate) => candidate.textContent?.includes(text));
+            if (!row) {
+              element.scrollTop -= 1000;
+              return false;
+            }
+            const top =
+              row.getBoundingClientRect().top -
+              element.getBoundingClientRect().top;
+            if (Math.abs(top - below) > 8) {
+              element.scrollTop += top - below;
+              return false;
+            }
+            return true;
+          },
+          { text, below },
+        ),
+      { timeout: 30_000 },
     )
     .toBe(true);
 }
@@ -129,9 +145,10 @@ test('pins the prompt of the turn being read when the rail is hidden @smoke', as
   await openSession(page, baseURL);
   await expect(page.locator('[data-global-turn-navigation]')).toBeHidden();
 
-  await scrollToRow(page, `ANSWER 5.${OUTPUTS}`, 200);
-  // The collapsed turn keeps its question row mounted above the reading
-  // line, so the label is the user message text, not the turn index label.
+  // Park the turn's final answer 20px under the top edge: the question row
+  // above it stays mounted just out of the viewport (the label source)
+  // while the reading line sits in the answer row.
+  await scrollToRow(page, 'ANSWER 5.60 ', 20);
   await expect(pinned(page)).toHaveText('QUESTION 5');
   await expect(pinned(page)).toHaveAttribute('data-pinned-turn-prompt', '5');
 
@@ -146,20 +163,22 @@ test('pins the prompt of the turn being read when the rail is hidden @smoke', as
     Math.abs(wrapBox.x + wrapBox.width - (rowBox.x + rowBox.width)),
   ).toBeLessThanOrEqual(2);
 
-  // The overlay sits at the viewport edge and stays there during a scroll.
+  // The overlay sits at the viewport edge and stays there during a scroll
+  // (small enough that the question row stays out of the viewport).
   const box = (await pinned(page).boundingBox())!;
   const listBox = (await list(page).boundingBox())!;
   expect(box.y - listBox.y).toBeGreaterThanOrEqual(0);
   expect(box.y - listBox.y).toBeLessThan(20);
   await list(page).evaluate((element) => {
-    element.scrollTop += 60;
+    element.scrollTop += 20;
   });
   expect((await pinned(page).boundingBox())!.y).toBe(box.y);
 
-  // The next turn switches the label, and its prompt row in view hides it.
-  await scrollToRow(page, `ANSWER 6.${OUTPUTS}`, 200);
+  // The next turn switches the label the same way...
+  await scrollToRow(page, 'ANSWER 6.60 ', 20);
   await expect(pinned(page)).toHaveText('QUESTION 6');
-  await scrollToRow(page, 'QUESTION 6');
+  // ...and its prompt row in view hides the overlay.
+  await scrollToRow(page, 'QUESTION 6 ', 0);
   await expect(pinned(page)).toHaveCount(0);
 });
 
@@ -169,26 +188,29 @@ test('keeps the label after the prompt row leaves the virtualizer window', async
 }) => {
   await page.setViewportSize({ width: 1100, height: 900 });
   await openSession(page, baseURL);
-  await scrollToRow(page, 'QUESTION 5');
-  await rowWith(page, 'QUESTION 5')
+  await scrollToRow(page, 'QUESTION 5 ', 0);
+  // Expand the turn's steps row: the intermediate answers mount below it.
+  await rowWith(page, 'QUESTION 5 ')
     .locator('xpath=following-sibling::*')
     .first()
     .getByRole('button')
     .first()
     .click();
   await expect(rowWith(page, 'ANSWER 5.2 ').first()).toBeVisible();
+  // Walk down until the reading line is far enough into the expanded turn
+  // that the question row unmounts. While it is still in view the overlay
+  // is (correctly) hidden, so poll for the fallback label itself.
   await expect
     .poll(async () => {
       await list(page).evaluate((element) => {
         element.scrollTop += 800;
       });
-      return rowWith(page, 'QUESTION 5').count();
+      return pinned(page).textContent();
     })
-    .toBe(0);
-  await expect(rowWith(page, 'ANSWER 5.')).not.toHaveCount(0);
+    .toBe('Prompt of turn 5');
   // Every user row above the reading line is unmounted here, so the label
-  // falls back to the turn index label.
-  await expect(pinned(page)).toHaveText('Prompt of turn 5');
+  // is the turn index label, not a user row's text.
+  await expect(rowWith(page, 'QUESTION 5 ')).toHaveCount(0);
 });
 
 test('stays out of row sizing, scroll position and hit testing', async ({
@@ -197,7 +219,7 @@ test('stays out of row sizing, scroll position and hit testing', async ({
 }) => {
   await page.setViewportSize({ width: 1100, height: 900 });
   await openSession(page, baseURL);
-  await scrollToRow(page, `ANSWER 5.${OUTPUTS}`, 200);
+  await scrollToRow(page, 'ANSWER 5.60 ', 20);
   await expect(pinned(page)).toBeVisible();
   await expect(list(page).locator('[data-pinned-turn-prompt]')).toHaveCount(0);
 
@@ -238,7 +260,7 @@ test('agrees with the rail highlight when the rail is visible', async ({
   await page.setViewportSize({ width: 1600, height: 900 });
   await openSession(page, baseURL);
   await expect(page.locator('[data-global-turn-navigation]')).toBeVisible();
-  await scrollToRow(page, `ANSWER 5.${OUTPUTS}`, 200);
+  await scrollToRow(page, 'ANSWER 5.60 ', 20);
   await expect(pinned(page)).toHaveAttribute('data-pinned-turn-prompt', '5');
   await expect(
     page.locator('[data-global-turn-navigation] [aria-current]'),
@@ -248,7 +270,7 @@ test('agrees with the rail highlight when the rail is visible', async ({
 test('takes one line on a small viewport', async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 480 });
   await openSession(page, baseURL);
-  await scrollToRow(page, `ANSWER 5.${OUTPUTS}`, 200);
+  await scrollToRow(page, 'ANSWER 5.60 ', 20);
   await expect(pinned(page)).toBeVisible();
   expect((await pinned(page).boundingBox())!.height).toBeLessThanOrEqual(30);
 });

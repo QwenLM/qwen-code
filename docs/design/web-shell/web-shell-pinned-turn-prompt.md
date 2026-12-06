@@ -16,7 +16,7 @@ Out of scope for this cut: an opt-out setting, a fallback for `legacy` and `degr
 
 The overlay reads `current` from the `TurnFollowRange` that the rail already follows, so the two cannot disagree. It does not compute a scroll position.
 
-The label is the text of the last user message — mid-turn insertions included — whose row starts at or above the reading line, so it names the most recent thing the user asked, not necessarily the turn's opening prompt. The follow computation carries that text as `lastUserText`. When no user message row is at or above the line (for example, the rows have left the virtualizer's window), the label falls back to `DaemonSessionTurnIndexEntry.label`, or to `DaemonProvisionalTurn.label` for a turn that the index does not have yet. If there is no label, the overlay renders nothing.
+The label is the text of the last user message — mid-turn insertions included — whose row starts at or above the reading line **and belongs to the current turn** (`lastUser.ordinal === range.current`), so it names the most recent thing the user asked for the turn being read, not necessarily the turn's opening prompt. A user row of another turn can never supply the label, or a skipped prompt shape would print the previous turn's prompt under this turn's number. The follow computation carries that text as `lastUserText`. When no user message row is at or above the line (for example, the rows have left the virtualizer's window), the label falls back to `DaemonSessionTurnIndexEntry.label`, or to `DaemonProvisionalTurn.label` for a turn that the index does not have yet. If there is no label, the overlay renders nothing.
 
 ## Changes to the follow computation
 
@@ -24,7 +24,7 @@ The first version of the follow range did not cover this feature in three ways. 
 
 - `updateFollow` stopped when the rail was hidden. That is the main case for this feature. It now also runs when the viewport has the `pinnedPrompt` prop. The rail still receives `follow` only when it is visible, so a hidden rail keeps its window.
 - The block to ordinal map existed only when the rail could show (`hideSessionTimeline` off and at least four turns). It now also exists with `pinnedPrompt` when turn navigation is `ready` or `loading`, so full-width mode and short sessions work.
-- `followRangeFromRows` inherits a turn only from mounted rows. In an expanded turn with more rows than the virtualizer's overscan (20), the prompt row unmounts and no mounted row maps to a turn, so the range was `undefined`. `turnOrdinal` now gives every block in `messages` the ordinal of its turn, using message order. The rail gets this fix as well, and it no longer loses its highlight in the middle of a long turn. `followRangeFromRows` does not change.
+- `followRangeFromRows` inherits a turn only from mounted rows. In an expanded turn with more rows than the virtualizer's overscan (15 by default, configurable), the prompt row unmounts and no mounted row maps to a turn, so the range was `undefined`. `turnOrdinal` now gives every block in `messages` the ordinal of its turn, using message order. The rail gets this fix as well, and it no longer loses its highlight in the middle of a long turn. `followRangeFromRows` does not change.
 
 ## When it shows
 

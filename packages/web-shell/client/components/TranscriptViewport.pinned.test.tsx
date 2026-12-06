@@ -11,6 +11,7 @@ const observed = vi.hoisted(() => ({
   railFollow: undefined as { current: number } | undefined,
   loading: undefined as boolean | undefined,
   observers: [] as unknown[],
+  viewKey: 'live',
   rows: [] as Array<{
     id: string;
     key?: string;
@@ -49,7 +50,7 @@ vi.mock('../hooks/useTranscriptViewport', () => ({
     messages,
     historical: false,
     loading: observed.loading ?? false,
-    viewKey: 'live',
+    viewKey: observed.viewKey,
     toolSources: new Map(),
     pin: vi.fn(),
     returnToLive: vi.fn(),
@@ -86,16 +87,26 @@ import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import styles from './TranscriptViewport.module.css';
 import { TranscriptViewport } from './TranscriptViewport';
 
+// The mid-* rows use the shape the transcript adapter actually emits for a
+// mid-turn insertion (transcriptToMessages.ts): a system message with its
+// text in `content`, not a user message.
 const message = (id: string): Message =>
-  ({
-    id,
-    role:
-      id.startsWith('prompt') || id.startsWith('mid') ? 'user' : 'assistant',
-    content:
-      id.startsWith('prompt') || id.startsWith('mid') ? `${id} text` : id,
-    timestamp: 1,
-    sourceBlockIds: [id],
-  }) as Message;
+  id.startsWith('mid')
+    ? ({
+        id,
+        role: 'system',
+        source: 'mid_turn_message_injected',
+        content: `${id} text`,
+        timestamp: 1,
+        sourceBlockIds: [id],
+      } as Message)
+    : ({
+        id,
+        role: id.startsWith('prompt') ? 'user' : 'assistant',
+        content: id.startsWith('prompt') ? `${id} text` : id,
+        timestamp: 1,
+        sourceBlockIds: [id],
+      } as Message);
 const messages = [
   'prompt-0',
   'output-0a',
@@ -141,6 +152,7 @@ beforeEach(() => {
   observed.railFollow = undefined;
   observed.loading = undefined;
   observed.observers = [];
+  observed.viewKey = 'live';
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   // Frames run on the next settle, after the handle was stored by the
   // caller. A synchronous stub would run the callback inside
@@ -477,6 +489,76 @@ describe('TranscriptViewport pinned prompt', () => {
     );
     expect(observed.observers.length).toBe(observers);
     expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('keeps the block maps stable when the streamed message is not the tail', () => {
+    // projectStreamingTailMessages rewinds past trailing status rows and
+    // replaces the streaming assistant message at a non-final index.
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBe('Second prompt');
+    const observers = observed.observers.length;
+    const tail = messages[messages.length - 1];
+    const streamed = messages[messages.length - 2];
+    act(() =>
+      root!.render(
+        <TranscriptViewport
+          messages={[
+            ...messages.slice(0, -2),
+            { ...streamed, content: `${streamed.content} more` },
+            tail,
+          ]}
+          pendingApproval={null}
+          sessionViewportComponent={DaemonTranscriptViewport}
+          pinnedPrompt
+        />,
+      ),
+    );
+    expect(observed.observers.length).toBe(observers);
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('keeps the pill across a transient empty remeasure', () => {
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBe('Second prompt');
+    // The virtualizer unmounts every row for one frame after a resize or a
+    // pagination catch-up; the follow state must survive that frame.
+    observed.rows = [];
+    act(() => {
+      container!
+        .querySelector('[data-web-shell-message-list]')!
+        .dispatchEvent(new Event('scroll'));
+    });
+    settleFrames();
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('clears the pill when the transcript view changes', () => {
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBe('Second prompt');
+    observed.viewKey = 'live:hist';
+    observed.rows = [{ id: 'output-0b', top: -10, bottom: 300 }];
+    act(() =>
+      root!.render(
+        <TranscriptViewport
+          messages={messages}
+          pendingApproval={null}
+          sessionViewportComponent={DaemonTranscriptViewport}
+          pinnedPrompt
+        />,
+      ),
+    );
+    expect(container!.querySelector('[data-pinned-turn-prompt]')).toBeNull();
+  });
+
+  it('hides the pill when the current turn prompt row is in view below the reading line', () => {
+    // No user row starts at or above the reading line here, so only the
+    // "prompt row visible" disjunct can set promptInView.
+    observed.rows = [{ id: 'prompt-1', top: 150, bottom: 190 }];
+    renderViewport();
+    expect(pinnedText()).toBeUndefined();
   });
 
   it('renders nothing without turn navigation or in panes that do not opt in', () => {

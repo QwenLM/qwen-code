@@ -16,7 +16,7 @@
 
 浮层读取导航条已在跟随的 `TurnFollowRange` 中的 `current`，因此两者不会不一致。它不自行计算滚动位置。
 
-标签为阅读线上方（行起点不晚于阅读线）最后一条用户消息的文本——包括轮次中途插入的消息——因此它标示的是用户最近一次提问的内容，而不一定是轮次开头的那条提示。跟随计算通过 `lastUserText` 携带该文本。当阅读线上方没有用户消息行时（例如相关行已离开虚拟化器窗口），标签回退到 `DaemonSessionTurnIndexEntry.label`；对于索引中还没有的轮次，回退到 `DaemonProvisionalTurn.label`。没有标签时，浮层不渲染任何内容。
+标签为阅读线上方（行起点不晚于阅读线）且**属于当前轮次**（`lastUser.ordinal === range.current`）的最后一条用户消息的文本——包括轮次中途插入的消息——因此它标示的是正在阅读的轮次中用户最近一次提问的内容，而不一定是轮次开头的那条提示。其他轮次的用户消息行绝不能提供标签，否则某个被跳过的提示形态会把上一轮的提示印在这一轮的序号下。跟随计算通过 `lastUserText` 携带该文本。当阅读线上方没有用户消息行时（例如相关行已离开虚拟化器窗口），标签回退到 `DaemonSessionTurnIndexEntry.label`；对于索引中还没有的轮次，回退到 `DaemonProvisionalTurn.label`。没有标签时，浮层不渲染任何内容。
 
 ## 对跟随计算的改动
 
@@ -24,7 +24,7 @@
 
 - 导航条隐藏时 `updateFollow` 会直接停止，而这正是此功能的主要场景。现在视口带有 `pinnedPrompt` 属性时它也会运行。导航条仍然只在可见时才接收 `follow`，因此隐藏的导航条会保持自己的窗口。
 - 块到序号的映射原先只在导航条可以显示时存在（`hideSessionTimeline` 关闭且至少四个轮次）。现在当带有 `pinnedPrompt` 且轮次导航为 `ready` 或 `loading` 时也会存在，因此全宽模式和较短的会话都可以工作。
-- `followRangeFromRows` 只从已挂载的行继承轮次。在一个已展开且行数超过虚拟化器 overscan（20）的轮次中，提示行会被卸载，没有已挂载的行能映射到轮次，因此范围为 `undefined`。现在 `turnOrdinal` 按消息顺序为 `messages` 中的每个块赋予其所属轮次的序号。导航条也得到了这个修复，不会再在长轮次中途丢失高亮。`followRangeFromRows` 本身没有改动。
+- `followRangeFromRows` 只从已挂载的行继承轮次。在一个已展开且行数超过虚拟化器 overscan（默认 15，可配置）的轮次中，提示行会被卸载，没有已挂载的行能映射到轮次，因此范围为 `undefined`。现在 `turnOrdinal` 按消息顺序为 `messages` 中的每个块赋予其所属轮次的序号。导航条也得到了这个修复，不会再在长轮次中途丢失高亮。`followRangeFromRows` 本身没有改动。
 
 ## 何时显示
 
