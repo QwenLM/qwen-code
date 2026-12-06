@@ -13,6 +13,7 @@ import {
   createSingleWorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 function bridgeWithSummary(
   getSessionSummary: (sessionId: string) => unknown,
@@ -30,6 +31,7 @@ function makeRuntime(
   return {
     workspaceId: `id:${workspaceCwd}`,
     workspaceCwd,
+    sessionRuntimeBaseDir: '/runtime',
     primary: false,
     trusted: true,
     env: { mode: 'parent-process', overlayKeys: [] },
@@ -40,6 +42,46 @@ function makeRuntime(
     ...overrides,
   } as WorkspaceRuntime;
 }
+
+describe('workspace project memory path collisions', () => {
+  // `getProjectKey` is injective per path, so two distinct workspaces no
+  // longer alias one memory directory. The pre-injective `sanitizeCwd` key
+  // did, and that aborted the daemon at startup (issue #18741).
+  const primary = () => makeRuntime('/work/apps/api', { primary: true });
+  const secondary = (sessionRuntimeBaseDir = '/runtime') =>
+    makeRuntime('/work/apps-api', { sessionRuntimeBaseDir });
+
+  it('accepts workspaces that only collide under sanitizeCwd', () => {
+    expect(sanitizeCwd('/work/apps/api')).toBe(sanitizeCwd('/work/apps-api'));
+
+    const registry = createWorkspaceRegistry([primary(), secondary()]);
+
+    expect(registry.list()).toHaveLength(2);
+  });
+
+  it('accepts sibling CJK workspaces', () => {
+    // Both encode to the same `-...----` string, so the pre-injective key
+    // blocked the whole daemon at startup (issue #18741).
+    const coaster = makeRuntime('/work/src/cases/过山车');
+    const balloon = makeRuntime('/work/src/cases/热气球');
+    expect(sanitizeCwd(coaster.workspaceCwd)).toBe(
+      sanitizeCwd(balloon.workspaceCwd),
+    );
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('/work/apps/api', { primary: true }),
+      coaster,
+      balloon,
+    ]);
+
+    expect(registry.list()).toHaveLength(3);
+  });
+
+  it('still rejects the same workspace path registered twice', () => {
+    const registry = createWorkspaceRegistry([primary()]);
+    expect(() => registry.add(primary())).toThrow(/Duplicate workspace/);
+  });
+});
 
 describe('createSingleWorkspaceRegistry', () => {
   it('exposes the supplied runtime as the primary and only runtime', () => {

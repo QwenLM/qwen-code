@@ -17,6 +17,12 @@ import {
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 type HookResult = ReturnType<typeof useAtMentionMenu>;
+type ListDirectory = NonNullable<AtMentionWorkspaceActions['listDirectory']>;
+type DirectoryListing = Awaited<ReturnType<ListDirectory>>;
+type LoadMcpResources = NonNullable<
+  AtMentionWorkspaceActions['loadMcpResources']
+>;
+type McpResources = Awaited<ReturnType<LoadMcpResources>>;
 
 let latest: HookResult | null = null;
 let container: HTMLDivElement | null = null;
@@ -144,6 +150,94 @@ afterEach(() => {
 });
 
 describe('useAtMentionMenu', () => {
+  it('switches from file search to sessions for a typed prefix and inserts the selected UUID', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@lookup');
+    const sessionId = '479b3d4a-684d-4645-8e31-2f911021d8d6';
+    const lastUserPromptAt = '2026-12-02T00:00:00.000Z';
+    const listSessionReferences = vi.fn().mockResolvedValue([
+      {
+        sessionId: 'current',
+        displayName: 'Fix current tools',
+        lastUserPromptAt,
+      },
+      { sessionId, displayName: 'Fix tools', lastUserPromptAt },
+      { sessionId: 'unrelated', displayName: 'Other work', lastUserPromptAt },
+      { sessionId: 'empty', displayName: 'Fix new draft' },
+    ]);
+    mount({
+      view,
+      actions: {
+        currentSessionId: 'current',
+        listSessionReferences,
+        globWorkspace: vi.fn().mockResolvedValue({ matches: [] }),
+      },
+    });
+
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.selectedProviderId).toBe('files');
+    expect(listSessionReferences).not.toHaveBeenCalled();
+
+    setViewState(view, '@session:fix');
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.selectedProviderId).toBe('sessions');
+    expect(latest!.state?.items.map(({ label }) => label)).toEqual([
+      'Fix tools',
+    ]);
+
+    act(() => latest!.accept(0));
+    expect(view.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        changes: {
+          from: 0,
+          to: '@session:fix'.length,
+          insert: `@session:${sessionId} `,
+        },
+      }),
+    );
+  });
+
+  it('offers sessions only when the composer has a workspace listing action', () => {
+    const view = makeView('@');
+    mount({ view });
+    act(() => latest!.refreshForView(view));
+    expect(latest!.state?.providers.map(({ id }) => id)).not.toContain(
+      'sessions',
+    );
+  });
+
+  it('retains a host Sessions provider when the built-in provider is unavailable', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@sessions:custom');
+    const search = vi.fn().mockResolvedValue([]);
+    mount({
+      view,
+      providers: [{ id: 'sessions', label: 'Host Sessions', search }],
+    });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({ query: 'custom' }),
+    );
+  });
+
+  it('closes a Sessions picker when the workspace loses access', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@session:');
+    const request = Promise.withResolvers<never[]>();
+    const listSessionReferences = vi.fn(() => request.promise);
+    mount({ view, actions: { listSessionReferences } });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(listSessionReferences).toHaveBeenCalledOnce();
+
+    act(() => root!.render(<Harness view={view} />));
+    await act(async () => request.resolve([]));
+    expect(latest!.state).toBeNull();
+  });
+
   it('prepares a Managed snapshot before inserting its file chip', async () => {
     vi.useFakeTimers();
     const view = makeView('@');
@@ -3052,5 +3146,100 @@ describe('useAtMentionMenu', () => {
       to: 3,
       query: 'it',
     });
+  });
+});
+
+describe('cancelled @-mention cache ownership', () => {
+  it('keeps the latest directory query when an older abort settles late', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let firstSignal!: AbortSignal;
+    const firstRequest = Promise.withResolvers<DirectoryListing>();
+    const listDirectory = vi
+      .fn<ListDirectory>()
+      .mockImplementationOnce((_path, options) => {
+        firstSignal = options!.signal!;
+        return firstRequest.promise;
+      })
+      .mockResolvedValue({
+        kind: 'list',
+        path: '.',
+        truncated: false,
+        entries: [{ name: 'package.json', kind: 'file', ignored: false }],
+      });
+    try {
+      mount({ actions: { listDirectory } });
+      act(() => latest!.refreshForView(makeView('@pac')));
+      await runDebounce();
+      act(() => latest!.refreshForView(makeView('@pack')));
+      await runDebounce();
+      expect(firstSignal.aborted).toBe(true);
+      await act(async () => {
+        firstRequest.reject(new DOMException('aborted', 'AbortError'));
+      });
+      expect(latest!.state?.items.map((item) => item.label)).toEqual([
+        'package.json',
+      ]);
+      expect(listDirectory).toHaveBeenCalledTimes(2);
+      act(() => latest!.refreshForView(makeView('@packa')));
+      await runDebounce();
+      expect(latest!.state?.items.map((item) => item.label)).toEqual([
+        'package.json',
+      ]);
+      expect(listDirectory).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps the latest MCP filter when an older abort settles late', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let firstSignal!: AbortSignal;
+    const firstRequest = Promise.withResolvers<McpResources>();
+    const loadMcpResources = vi
+      .fn<LoadMcpResources>()
+      .mockImplementationOnce((_server, options) => {
+        firstSignal = options!.signal!;
+        return firstRequest.promise;
+      })
+      .mockResolvedValue({ resources: [{ uri: 'res://two', name: 'Two' }] });
+    try {
+      mount({
+        view: makeView('@'),
+        actions: {
+          loadMcpStatus: vi.fn().mockResolvedValue({
+            servers: [
+              {
+                kind: 'mcp_server',
+                name: 'docs',
+                disabled: false,
+                resourceCount: 1,
+              },
+            ],
+          }),
+          loadMcpResources,
+        },
+      });
+      act(() => latest!.refreshForView(makeView('@')));
+      act(() => latest!.enterCategory(2));
+      await runDebounce();
+      act(() => latest!.accept(0));
+      await runDebounce();
+      act(() => latest!.updateSearch('two'));
+      await runDebounce();
+      expect(firstSignal.aborted).toBe(true);
+      await act(async () => {
+        firstRequest.reject(new DOMException('aborted', 'AbortError'));
+      });
+      expect(latest!.state?.items.map((item) => item.label)).toEqual(['Two']);
+      expect(loadMcpResources).toHaveBeenCalledTimes(2);
+      act(() => latest!.updateSearch('tw'));
+      await runDebounce();
+      expect(latest!.state?.items.map((item) => item.label)).toEqual(['Two']);
+      expect(loadMcpResources).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

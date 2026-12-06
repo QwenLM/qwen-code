@@ -80,7 +80,7 @@
 
 .appShell {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-height: 0;
   display: flex;
   width: 100%;
@@ -89,7 +89,7 @@
 
 .contextShell {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
@@ -114,7 +114,7 @@
 .contextBody {
   position: relative;
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -128,12 +128,13 @@
 .contextBodyWithEnvironmentPanel [data-web-shell-message-list] {
   box-sizing: border-box;
   width: calc(100% + 332px);
-  padding-right: 352px;
+  padding-inline-end: 352px;
 }
 
 .chatPane {
+  position: relative;
   container-type: inline-size;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -144,7 +145,7 @@
 .artifactResizeHandle {
   flex: 0 0 8px;
   width: 8px;
-  margin-left: -4px;
+  margin-inline-start: -4px;
   cursor: col-resize;
   position: relative;
   z-index: 2;
@@ -265,7 +266,7 @@
 }
 .splitApprovalNotice button {
   appearance: none;
-  margin-left: auto;
+  margin-inline-start: auto;
   border: 1px solid var(--warning-border);
   background: transparent;
   color: inherit;
@@ -305,7 +306,7 @@
    hidden (collapsed rail, closed compact drawer): keeps call controls
    reachable from the Live page header. */
 .liveVoicePageSlot {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 .fullPageBody {
   flex: 1 1 auto;
@@ -424,7 +425,7 @@
 .app[data-compact-sidebar] .hamburgerButtonFloating {
   position: absolute;
   top: 12px;
-  left: 12px;
+  inset-inline-start: 12px;
   z-index: 10;
 }
 .appChatEmpty.appWithSidebar {
@@ -435,6 +436,35 @@
 .appChatEmpty .chatPane {
   justify-content: center;
   overflow-y: auto;
+}
+
+/* iOS overlays its software keyboard without resizing the layout viewport.
+   Keep both the centered welcome composer and the bottom-anchored session
+   composer inside the visible viewport reported by visualViewport. */
+.app[data-compact-sidebar] .chatPane {
+  padding-bottom: var(--web-shell-visual-viewport-inset-bottom, 0px);
+}
+
+/* The reservation above shrinks the box that vertically centres the welcome
+   group, so a group taller than the reduced box overflows equally at both
+   ends; with the compact empty pane's `overflow: hidden` the top is clipped
+   and, worse, Send is pushed back under the keyboard. While the keyboard
+   occludes the viewport (the inset is non-zero), anchor the group to the
+   bottom of the padded content box, so any overflow goes upward only and the
+   composer always sits on the reserved inset. Without occlusion the compact
+   empty state keeps the centring from `.appChatEmpty .chatPane` above. */
+.appChatEmpty[data-compact-sidebar][data-visual-viewport-occluded] .chatPane {
+  justify-content: flex-end;
+}
+
+/* Only the session layout wraps the composer in an absolutely positioned
+   `.chatViewWrap` whose bottom edge must be lifted. The empty welcome state
+   resets the wrap to `position: static` (and the custom-footer variant makes
+   it `position: relative` as the bottom-panel anchor), where `bottom` would
+   displace the whole shrink-to-content group above the overflow-hidden pane
+   on top of the pane padding that already reserves the inset. */
+.app:not(.appChatEmpty)[data-compact-sidebar] .chatViewWrap {
+  bottom: var(--web-shell-visual-viewport-inset-bottom, 0px);
 }
 
 .themeDark {
@@ -587,7 +617,7 @@
 
 .content {
   container-type: inline-size;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -595,7 +625,7 @@
 }
 
 .contentHasMessages {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
 }
 
 .appChatEmpty .content {
@@ -720,8 +750,19 @@
   padding: 16px 20px;
 }
 
-.managedHome {
+.customPanelBody {
+  container-name: panel-body;
+  container-type: inline-size;
   flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  outline: none;
+}
+
+.managedHome {
+  flex: 1 1 0%;
   min-height: 0;
   overflow: hidden;
 }
@@ -745,18 +786,20 @@
 
 /* The chat view (message list + composer) stays mounted while a panel is shown,
    just hidden — so the composer keeps its unsent draft and attachments instead
-   of losing them on unmount. */
+   of losing them on unmount. Establish a Blink relayout boundary so typing in
+   the composer stays inside the chat view instead of propagating through
+   ancestor flex containers and invalidating the sibling message list's layout
+   cache. */
 .chatViewWrap {
+  position: absolute;
+  inset: 0;
+  contain: layout size style;
   container-type: inline-size;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.chatViewWithApproval {
-  position: relative;
 }
 
 .chatViewHidden {
@@ -764,6 +807,10 @@
 }
 
 .chatSubtree {
+  display: contents;
+}
+
+.chatSubtree .chatSurface {
   display: contents;
 }
 
@@ -776,8 +823,15 @@
    the wrapper must shrink to its content instead of filling the pane — the same
    thing `.content` already does in this state. */
 .appChatEmpty .chatViewWrap {
+  position: static;
+  inset: auto;
+  contain: none;
   flex: 0 0 auto;
   overflow: visible;
+}
+
+.appChatEmpty .chatViewWithApproval {
+  position: relative;
 }
 
 .footer {
@@ -792,7 +846,10 @@
 
 .bottomPanels {
   position: absolute;
-  bottom: calc(100% + var(--web-shell-bottom-panel-gap, 6px));
+  bottom: calc(
+    100% + var(--web-shell-collapsed-composer-inset, 0px) +
+      var(--web-shell-bottom-panel-gap, 6px)
+  );
   right: 0;
   left: 0;
   z-index: 3;
@@ -833,11 +890,112 @@
   pointer-events: none;
 }
 
+.scrollToBottomLayerCollapsed {
+  bottom: calc(100% + 17px);
+}
+
+@media (max-width: 280px) {
+  .scrollToBottomLayerCollapsed {
+    bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px);
+  }
+}
+
 .scrollToBottomLayerWithTodos {
   bottom: calc(
-    100% + var(--web-shell-bottom-panel-height, 0px) +
+    100% + var(--web-shell-collapsed-composer-inset, 0px) +
+      var(--web-shell-bottom-panel-height, 0px) +
       var(--web-shell-bottom-panel-gap, 6px) + 8px
   );
+}
+
+.collapsedComposerBar {
+  position: absolute;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: calc(100% + 12px);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.collapsedComposerButton {
+  position: relative;
+  display: inline-flex;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--background) 96%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 10%, transparent);
+  color: var(--foreground);
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    transform 120ms ease;
+}
+
+.collapsedComposerButton:hover,
+.collapsedComposerButton:focus-visible {
+  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 14%, transparent);
+  outline: none;
+}
+
+.collapsedComposerButton:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--ring, var(--agent-blue-500)),
+    0 10px 28px color-mix(in srgb, #000 14%, transparent);
+}
+
+.collapsedComposerButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Cancel is a rare action sitting beside the primary expand FAB: keep the
+   stop FAB neutral-bordered and muted so it does not read as the bar's tap
+   target and get hit when the user reaches for expand. */
+.collapsedComposerStopButton {
+  color: var(--muted-foreground);
+}
+
+.collapsedComposerIcon {
+  width: 18px;
+  height: 18px;
+}
+
+.collapsedComposerStopIcon {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2.5px;
+  background: currentColor;
+}
+
+.collapsedComposerDraftDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--status-running-fg, var(--agent-blue-500));
+  box-shadow: 0 0 0 2px var(--background);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapsedComposerButton {
+    transition: none;
+  }
 }
 
 .scrollToBottomButton {
@@ -879,7 +1037,16 @@
   flex-shrink: 0;
   margin: 0 auto;
   width: min(100%, var(--chat-regular-shell-width, 1040px));
-  padding: 4px 20px;
+  padding: 4px 20px calc(4px + var(--web-shell-collapsed-composer-inset, 0px));
+}
+
+@media (max-width: 280px) {
+  .btwPanel {
+    padding-bottom: calc(
+      4px + var(--web-shell-collapsed-composer-inset, 0px) +
+        var(--web-shell-collapsed-scroll-clearance, 0px)
+    );
+  }
 }
 
 .composer {
@@ -1183,7 +1350,7 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   color: var(--secondary-foreground);
   white-space: nowrap;
 }
@@ -1290,7 +1457,7 @@
   justify-content: center;
   width: 20px;
   height: 24px;
-  margin-left: -5px;
+  margin-inline-start: -5px;
   flex-shrink: 0;
   margin-top: 8px;
   padding: 0;
@@ -1311,4 +1478,16 @@
 .conversationSearchButton:focus-visible {
   outline: 1px solid var(--foreground);
   outline-offset: 2px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

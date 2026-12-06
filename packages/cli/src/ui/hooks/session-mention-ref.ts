@@ -11,10 +11,9 @@ export const SESSION_MENTION_PREFIX = 'session:';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export interface SessionRef {
-  id?: string;
-  title?: string;
-}
+export type SessionRef =
+  | { id: string; title?: never }
+  | { id?: never; title: string };
 
 export function isSessionId(value: string): boolean {
   return UUID_RE.test(value.trim());

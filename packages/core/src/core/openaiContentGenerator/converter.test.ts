@@ -1893,6 +1893,80 @@ describe('OpenAIContentConverter', () => {
       }
     });
 
+    it('normalizes audio/x-wav and supports audio/aac with Data URI encoding by default', () => {
+      const messages = toMessagesWith(
+        {},
+        content(
+          'user',
+          inline('audio/x-wav', 'WAVDATA', 'clip.wav'),
+          inline('audio/x-aac', 'AACDATA', 'clip.aac'),
+        ),
+      );
+      const audioParts = wireParts(findRole(messages, 'user')).filter(
+        (p) => p.type === 'input_audio',
+      );
+      expect(audioParts).toEqual([
+        {
+          type: 'input_audio',
+          input_audio: {
+            data: 'data:audio/wav;base64,WAVDATA',
+            format: 'wav',
+          },
+        },
+        {
+          type: 'input_audio',
+          input_audio: {
+            data: 'data:audio/aac;base64,AACDATA',
+            format: 'aac',
+          },
+        },
+      ]);
+    });
+
+    it('sends raw base64 without data URI prefix when useAudioDataUri is false (standard OpenAI / SGLang)', () => {
+      const messages = toMessagesWith(
+        { useAudioDataUri: false },
+        content(
+          'user',
+          inline('audio/x-wav', 'data:audio/wav;base64,RAW_WAV', 'clip.wav'),
+          inline('audio/mpeg', 'RAW_MP3', 'clip.mp3'),
+        ),
+      );
+      const audioParts = wireParts(findRole(messages, 'user')).filter(
+        (p) => p.type === 'input_audio',
+      );
+      expect(audioParts).toEqual([
+        {
+          type: 'input_audio',
+          input_audio: { data: 'RAW_WAV', format: 'wav' },
+        },
+        {
+          type: 'input_audio',
+          input_audio: { data: 'RAW_MP3', format: 'mp3' },
+        },
+      ]);
+    });
+
+    it('normalizes uppercase and parameterized image, video, and audio MIME types consistently', () => {
+      const messages = toMessagesWith(
+        {},
+        content(
+          'user',
+          inline('image/JPEG; charset=utf-8', 'IMG', 'photo.jpg'),
+          inline('VIDEO/MP4; codecs=avc1', 'VID', 'clip.mp4'),
+          inline('audio/x-wav; codecs=1', 'WAV', 'clip.wav'),
+        ),
+      );
+      expect(wireParts(findRole(messages, 'user'))).toEqual([
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,IMG' } },
+        { type: 'video_url', video_url: { url: 'data:video/mp4;base64,VID' } },
+        {
+          type: 'input_audio',
+          input_audio: { data: 'data:audio/wav;base64,WAV', format: 'wav' },
+        },
+      ]);
+    });
+
     it.each([
       [
         'should render unsupported inlineData file types as a text block',
@@ -3524,6 +3598,46 @@ describe('OpenAIContentConverter', () => {
       expect(params['$schema']).toBeUndefined();
       // Required stays exactly as authored — optional fields remain optional.
       expect(params['required']).toEqual(['description', 'prompt']);
+    });
+
+    it('makes omitted additionalProperties explicit when asked to open undeclared objects', async () => {
+      const [mcp, gemini] = await converter.convertLlmToolsToOpenAI(
+        toolsOf(
+          schemaTool('structured_output', {
+            type: 'object',
+            properties: {
+              docs: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { category_id: { type: 'string' } },
+                },
+              },
+            },
+          }),
+          {
+            name: 'gemini_shaped',
+            parameters: {
+              type: Type.OBJECT,
+              properties: { path: { type: Type.STRING } },
+            },
+          },
+        ),
+        'auto',
+        true,
+      );
+      const mcpParams = mcp!.function.parameters as {
+        additionalProperties?: unknown;
+        properties: { docs: { items: { additionalProperties?: unknown } } };
+      };
+
+      expect(mcpParams.additionalProperties).toBe(true);
+      expect(mcpParams.properties.docs.items.additionalProperties).toBe(true);
+      expect(
+        (gemini!.function.parameters as Record<string, unknown>)[
+          'additionalProperties'
+        ],
+      ).toBe(true);
     });
 
     it('keeps additionalProperties:false when every property is required', async () => {

@@ -12,7 +12,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,7 +28,17 @@ import { hooks as pnpmHooks, workspacePackageNames } from '../../.pnpmfile.mjs';
 import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.mjs';
 import { getPinnedPnpmPackage } from '../pnpm-package.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
-import { INDEPENDENT_PACKAGES } from '../release-packages.mjs';
+import {
+  CORE_NATIVE_PLATFORM_SPECS,
+  INDEPENDENT_PACKAGES,
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
+import {
+  isSessionScanPlatformSupported,
+  setupSessionScanBinary,
+} from '../../packages/core/scripts/postinstall.js';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
@@ -57,7 +69,12 @@ const heapCap = (value) => value?.match(/--max-old-space-size=(\d+)/)?.[1];
  * a packer pick the tree up, and optionally
  * `vendor/landlock-run/<platform>/qwen-landlock-run` binaries.
  */
-function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
+function writeVendoredBinaryFixture(
+  directory,
+  platforms,
+  landlock = {},
+  sessionScan = {},
+) {
   writeFileSync(
     path.join(directory, 'package.json'),
     JSON.stringify({
@@ -76,6 +93,12 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
   for (const [platform, mode] of Object.entries(landlock)) {
     binaries.push([`vendor/landlock-run/${platform}/qwen-landlock-run`, mode]);
   }
+  for (const [platform, mode] of Object.entries(sessionScan)) {
+    binaries.push([
+      `vendor/session-scan/${platform}/${platform.endsWith('-win32') ? 'qwen-session-scan.exe' : 'qwen-session-scan'}`,
+      mode,
+    ]);
+  }
   for (const [relative, mode] of binaries) {
     const binary = path.join(directory, relative);
     mkdirSync(path.dirname(binary), { recursive: true });
@@ -88,6 +111,43 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
 const releaseStepScript = readWorkflow('.github/scripts/run-release-step.sh');
 
 describe('package scripts', () => {
+  it('runs Oxlint in every package-local lint script that delegates to ESLint', () => {
+    // The root flat config hands the rules in `.oxlintrc.json` to Oxlint and
+    // disables them in ESLint, so an ESLint-only package script reports a clean
+    // run without enforcing them. Packages that ship their own flat config
+    // never load that block and stay ESLint-only.
+    const manifests = new Set();
+    for (const pattern of readPackageJson().workspaces ?? []) {
+      if (pattern.startsWith('!')) continue;
+      if (!pattern.endsWith('/*')) {
+        manifests.add(path.join(root, pattern, 'package.json'));
+        continue;
+      }
+      const parent = path.join(root, pattern.slice(0, -2));
+      if (!existsSync(parent)) continue;
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          manifests.add(path.join(parent, entry.name, 'package.json'));
+        }
+      }
+    }
+
+    const offenders = [];
+    for (const manifest of [...manifests].filter(existsSync)) {
+      const directory = path.dirname(manifest);
+      if (readdirSync(directory).some((n) => /^eslint\.config\./.test(n))) {
+        continue;
+      }
+      const { scripts = {} } = JSON.parse(readFileSync(manifest, 'utf8'));
+      for (const name of ['lint', 'lint:fix']) {
+        const script = scripts[name];
+        if (!script || !/\beslint\b/.test(script)) continue;
+        if (!/\boxlint\b/.test(script)) offenders.push(`${manifest}:${name}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('keeps documented CI variable defaults in sync with workflows', () => {
     const guide = readWorkflow('docs/developers/development/ci-variables.md');
     const docRows = new Map(
@@ -1113,6 +1173,29 @@ describe('package scripts', () => {
     expect(created).toContain('new file mode');
   });
 
+  it('keeps the chokidar preflight needle on an added line of every handler', () => {
+    const buildScript = readFileSync(
+      path.join(root, 'scripts/build.js'),
+      'utf8',
+    );
+    const needle = buildScript.match(
+      /const chokidarPatchNeedle =\n?\s*'([^']+)'/,
+    )?.[1];
+    expect(needle).toBeDefined();
+
+    // Unlike the ink sentinel, the chokidar patch edits an existing file, so
+    // the needle only proves the patch is applied while it is an added line.
+    // Deriving it from the patch would not help: the preflight must not read
+    // patches/, which CI build caches and fixture repositories lack.
+    const addedLines = readFileSync(
+      path.join(root, 'patches/chokidar+4.0.3.patch'),
+      'utf8',
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('+'));
+    expect(addedLines.filter((line) => line.includes(needle))).toHaveLength(2);
+  });
+
   it('keeps the root build above the heap ceiling that broke the CLI compile', () => {
     const { build } = readPackageJson().scripts;
     const cap = heapCap(build);
@@ -1138,6 +1221,35 @@ describe('package scripts', () => {
     // and install-time paths. A raise on the root entry point intended for
     // that compile must be mirrored here.
     expect(Number(pnpmCap)).toBeGreaterThanOrEqual(Number(buildCap));
+  });
+
+  it('routes hoisted tsc CLI calls to TypeScript 7 while keeping TypeScript 5.x JS API available', () => {
+    const pkg = readPackageJson();
+    expect(pkg.devDependencies?.['typescript-7']).toMatch(
+      /^npm:typescript@7\./,
+    );
+    expect(pkg.devDependencies?.typescript).toBeUndefined();
+    expect(pkg.dependencies?.typescript).toBeUndefined();
+
+    const isWindows = process.platform === 'win32';
+    const tscBin = isWindows
+      ? '.\\node_modules\\.bin\\tsc.cmd'
+      : path.join(root, 'node_modules', '.bin', 'tsc');
+    const result = spawnSync(tscBin, ['--version'], {
+      cwd: root,
+      encoding: 'utf8',
+      shell: isWindows,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toMatch(/^Version 7\./);
+
+    const jsApiPkg = JSON.parse(
+      readFileSync(
+        path.join(root, 'node_modules', 'typescript', 'package.json'),
+        'utf8',
+      ),
+    );
+    expect(jsApiPkg.version).toMatch(/^5\./);
   });
 
   it('keeps the web-shell build heap cap wrapping the whole build chain', () => {
@@ -1197,7 +1309,7 @@ describe('package scripts', () => {
     expect(paths).not.toContain('packages/vscode-ide-companion');
   });
 
-  it('keeps the Mem0 Extension manifest aligned with release versions', () => {
+  it('keeps the Mem0 and Teams extension manifests aligned with release versions', () => {
     const versionScript = readFileSync(
       path.join(root, 'scripts/version.js'),
       'utf8',
@@ -1207,14 +1319,14 @@ describe('package scripts', () => {
       "'integrations/external-context-mem0/qwen-extension.json'",
     );
     expect(versionScript).toContain(
-      'const mem0Manifest = readJson(mem0ManifestPath);',
+      "'packages/channels/msteams/qwen-extension.json'",
     );
-    expect(versionScript).toContain('mem0Manifest.version = newVersion');
+    expect(versionScript).toContain('for (const manifestPath of [');
+    expect(versionScript).toContain('const manifest = readJson(manifestPath);');
+    expect(versionScript).toContain('manifest.version = newVersion');
+    expect(versionScript).toContain('writeJson(manifestPath, manifest);');
     expect(versionScript).toContain(
-      'writeJson(mem0ManifestPath, mem0Manifest);',
-    );
-    expect(versionScript).toContain(
-      "'npx prettier --experimental-cli --write integrations/external-context-mem0/qwen-extension.json'",
+      'run(`npx prettier --experimental-cli --write ${manifestPath}`);',
     );
   });
 
@@ -1798,6 +1910,11 @@ describe('package scripts', () => {
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-fs.test.ts': [
+        'packages/cli/src/test-utils',
+        'packages/core/src/test-utils',
+        'packages/browser-use/src/test-utils',
+      ],
+      'permission-bits.mocked-path.test.ts': [
         'packages/cli/src/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
@@ -3005,7 +3122,7 @@ describe('package scripts', () => {
     );
     expect(setupGitIdx).toBeGreaterThan(exportTokenIdx);
     expect(setupGitIdx).toBeLessThan(
-      releaseStepScript.indexOf('git push --force --set-upstream'),
+      releaseStepScript.indexOf('git push --set-upstream'),
     );
     expect(buildStep).toContain('run-release-step.sh build-package');
   });
@@ -3074,12 +3191,21 @@ describe('package scripts', () => {
             'x64-win32': 0o644,
           },
           { 'x64-linux': 0o755 },
+          {
+            'x64-linux': 0o755,
+            'arm64-linux': 0o755,
+            'arm64-darwin': 0o755,
+            'x64-win32': 0o644,
+          },
         );
         const { entries } = checkReleaseTarballExecBits(fixture);
         expect(entries.map(([name]) => name)).toEqual([
           'package/vendor/landlock-run/x64-linux/qwen-landlock-run',
           'package/vendor/ripgrep/arm64-darwin/rg',
           'package/vendor/ripgrep/x64-linux/rg',
+          'package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+          'package/vendor/session-scan/arm64-linux/qwen-session-scan',
+          'package/vendor/session-scan/x64-linux/qwen-session-scan',
         ]);
         for (const [name, mode] of entries) {
           expect(mode & 0o111, name).toBe(0o111);
@@ -3099,6 +3225,7 @@ describe('package scripts', () => {
           fixture,
           { 'x64-linux': 0o755 },
           { 'x64-linux': 0o644 },
+          { 'x64-linux': 0o755 },
         );
         expect(() => checkReleaseTarballExecBits(fixture)).toThrow(
           /package\/vendor\/landlock-run\/x64-linux\/qwen-landlock-run: 0644 lacks an exec bit/,
@@ -3111,6 +3238,7 @@ describe('package scripts', () => {
           writeVendoredBinaryFixture(
             shrunk,
             { 'arm64-linux': 0o755 },
+            { 'x64-linux': 0o755 },
             { 'x64-linux': 0o755 },
           );
           mkdirSync(path.join(shrunk, 'vendor', 'ripgrep', 'x64-linux'), {
@@ -3133,6 +3261,9 @@ describe('package scripts', () => {
           mkdirSync(path.join(empty, 'vendor', 'landlock-run'), {
             recursive: true,
           });
+          mkdirSync(path.join(empty, 'vendor', 'session-scan'), {
+            recursive: true,
+          });
           expect(() => checkReleaseTarballExecBits(empty)).toThrow(
             /no spawned vendored executables under/,
           );
@@ -3141,6 +3272,231 @@ describe('package scripts', () => {
         }
       } finally {
         rmSync(fixture, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'release tarball gate verifies split dist-native platform packages and rejects leaked main binaries',
+    () => {
+      const workspace = mkdtempSync(path.join(tmpdir(), 'cli-split-gate-'));
+      const distDir = path.join(workspace, 'dist');
+      const nativeRoot = path.join(workspace, 'dist-native');
+      try {
+        mkdirSync(path.join(distDir, 'vendor', 'tree-sitter'), {
+          recursive: true,
+        });
+        writeFileSync(
+          path.join(distDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
+          'wasm',
+        );
+        writeFileSync(
+          path.join(distDir, 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            files: ['vendor'],
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          const pkgDir = path.join(nativeRoot, spec.id);
+          mkdirSync(pkgDir, { recursive: true });
+          writeFileSync(
+            path.join(pkgDir, 'package.json'),
+            JSON.stringify({
+              name: spec.packageName,
+              version: '1.2.3',
+              os: [spec.os],
+              cpu: [spec.cpu],
+              files: ['vendor'],
+            }),
+          );
+          for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+            if (!spec.requiredTools.includes(tool)) continue;
+            const binPath = path.join(
+              pkgDir,
+              'vendor',
+              tool,
+              spec.vendorDir,
+              binaryName(spec.os),
+            );
+            mkdirSync(path.dirname(binPath), { recursive: true });
+            writeFileSync(binPath, '#!/bin/sh\n');
+            chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
+          }
+        }
+
+        const { entries } = checkReleaseTarballExecBits(distDir);
+        expect(entries.map(([name]) => name)).toContain(
+          'linux-x64:package/vendor/ripgrep/x64-linux/rg',
+        );
+        expect(entries.map(([name]) => name)).toContain(
+          'linux-riscv64:package/vendor/session-scan/riscv64-linux/qwen-session-scan',
+        );
+        expect(entries.map(([name]) => name)).toContain(
+          'darwin-arm64:package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+        );
+        for (const [name, mode] of entries) {
+          expect(mode & 0o111, name).toBe(0o111);
+        }
+
+        // Dropping exec bit in a native package must fail.
+        const linuxRg = path.join(
+          nativeRoot,
+          'linux-x64',
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        chmodSync(linuxRg, 0o644);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: package\/vendor\/ripgrep\/x64-linux\/rg: 0644 lacks an exec bit/,
+        );
+        chmodSync(linuxRg, 0o755);
+
+        // Missing or mismatched optionalDependencies pin in dist/package.json must fail.
+        const distPkgPath = path.join(distDir, 'package.json');
+        const originalDistPkg = readFileSync(distPkgPath, 'utf8');
+        const badDistPkg = JSON.parse(originalDistPkg);
+        badDistPkg.optionalDependencies['@qwen-code/native-darwin-arm64'] =
+          '0.0.1';
+        writeFileSync(distPkgPath, JSON.stringify(badDistPkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /darwin-arm64: main optionalDependencies\[@qwen-code\/native-darwin-arm64\] \(0\.0\.1\) !== 1\.2\.3/,
+        );
+        const extraNativePkg = JSON.parse(originalDistPkg);
+        extraNativePkg.optionalDependencies['@qwen-code/native-freebsd-x64'] =
+          '1.2.3';
+        writeFileSync(distPkgPath, JSON.stringify(extraNativePkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /unexpected native optionalDependency in main package\.json: @qwen-code\/native-freebsd-x64/,
+        );
+
+        // A malformed 6-package manifest with an empty or mismatched RISC-V pin must fail.
+        const emptyRiscvPin = JSON.parse(originalDistPkg);
+        emptyRiscvPin.optionalDependencies['@qwen-code/native-linux-riscv64'] =
+          '';
+        writeFileSync(distPkgPath, JSON.stringify(emptyRiscvPin));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: main optionalDependencies\[@qwen-code\/native-linux-riscv64\] \(\) !== 1\.2\.3/,
+        );
+
+        // Removing the RISC-V directory while the 6-package manifest declares it must fail.
+        writeFileSync(distPkgPath, originalDistPkg);
+        const riscvDir = path.join(nativeRoot, 'linux-riscv64');
+        const riscvBackup = path.join(workspace, 'linux-riscv64-backup');
+        renameSync(riscvDir, riscvBackup);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: missing native package directory/,
+        );
+
+        // A historical 5-package commit (frozen to the literal 5 pre-riscv64
+        // package names without linux-riscv64) must pass with all 9 Unix
+        // executables verified.
+        const fivePkgManifest = {
+          ...JSON.parse(originalDistPkg),
+          optionalDependencies: {
+            '@qwen-code/native-linux-x64': '1.2.3',
+            '@qwen-code/native-linux-arm64': '1.2.3',
+            '@qwen-code/native-darwin-arm64': '1.2.3',
+            '@qwen-code/native-darwin-x64': '1.2.3',
+            '@qwen-code/native-win32-x64': '1.2.3',
+          },
+        };
+        writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
+        const fivePkgResult = checkReleaseTarballExecBits(distDir);
+        expect(fivePkgResult.entries).toHaveLength(9);
+        expect(
+          fivePkgResult.entries.some(([name]) =>
+            name.startsWith('linux-riscv64:'),
+          ),
+        ).toBe(false);
+
+        // Dropping one of the 5 core platforms from a split manifest must still fail.
+        const fourCoreManifest = JSON.parse(JSON.stringify(fivePkgManifest));
+        delete fourCoreManifest.optionalDependencies[
+          '@qwen-code/native-linux-x64'
+        ];
+        writeFileSync(distPkgPath, JSON.stringify(fourCoreManifest));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: main optionalDependencies\[@qwen-code\/native-linux-x64\] \(undefined\) !== 1\.2\.3/,
+        );
+
+        // Restore 6-package state before checking leaked binaries.
+        renameSync(riscvBackup, riscvDir);
+        writeFileSync(distPkgPath, originalDistPkg);
+        expect(CORE_NATIVE_PLATFORM_SPECS).toHaveLength(5);
+
+        // Leaking vendored binary back into dist/ must fail.
+        const leakedRg = path.join(
+          distDir,
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        mkdirSync(path.dirname(leakedRg), { recursive: true });
+        writeFileSync(leakedRg, '#!/bin/sh\n');
+        chmodSync(leakedRg, 0o755);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /the CLI tarball still bundles split vendored binaries/,
+        );
+      } finally {
+        rmSync(workspace, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall restores 0755 on linux/riscv64 session-scan helper and skips unsupported pairs',
+    () => {
+      expect(isSessionScanPlatformSupported('linux', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'riscv64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'riscv64')).toBe(false);
+      expect(isSessionScanPlatformSupported('win32', 'x64')).toBe(false);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-riscv64-'));
+      try {
+        const riscvBin = path.join(tmp, 'riscv64-linux', 'qwen-session-scan');
+        mkdirSync(path.dirname(riscvBin), { recursive: true });
+        writeFileSync(riscvBin, '#!/bin/sh\n');
+        chmodSync(riscvBin, 0o644);
+
+        const darwinRiscvBin = path.join(
+          tmp,
+          'riscv64-darwin',
+          'qwen-session-scan',
+        );
+        mkdirSync(path.dirname(darwinRiscvBin), { recursive: true });
+        writeFileSync(darwinRiscvBin, '#!/bin/sh\n');
+        chmodSync(darwinRiscvBin, 0o644);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'linux',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(true);
+        expect(statSync(riscvBin).mode & 0o777).toBe(0o755);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(false);
+        expect(statSync(darwinRiscvBin).mode & 0o777).toBe(0o644);
+      } finally {
+        rmSync(tmp, { force: true, recursive: true });
       }
     },
   );
@@ -3195,6 +3551,7 @@ describe('package scripts', () => {
       'packages/channels/dws',
       'packages/channels/feishu',
       'packages/channels/github',
+      'packages/channels/msteams',
       'packages/channels/qqbot',
       'packages/channels/telegram',
       'packages/channels/wecom',

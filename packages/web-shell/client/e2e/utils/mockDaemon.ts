@@ -110,6 +110,7 @@ export interface WebShellDaemonScenario {
   sessionCatalogVersion: DaemonSessionCatalogVersion;
   events: DaemonEvent[];
   state: DaemonSessionState;
+  savedReasoningDefault?: string;
   contextDelayMs?: number;
   providersDelayMs?: number;
   /** Artifact list returned by `GET /session/:id/artifacts`. */
@@ -457,26 +458,39 @@ export function createWebShellDaemonScenario(
     ...(overrides.mcp ?? {}),
   };
 
-  const sessions = overrides.sessions ?? [
-    {
-      sessionId,
-      workspaceCwd,
-      createdAt: now,
-      updatedAt: now,
-      displayName,
-      clientCount: 1,
-      hasActivePrompt: false,
-    },
-    {
-      sessionId: 'previous-session',
-      workspaceCwd,
-      createdAt: now,
-      updatedAt: now,
-      displayName: 'Previous Session',
-      clientCount: 0,
-      hasActivePrompt: false,
-    },
-  ];
+  // Clone the caller-supplied collections that routes mutate in place:
+  // sessions here, standaloneSessions, midTurnMessages and gitRemotes below,
+  // and goalsByWorkspace. gitRemotes counts because materializeRemotes hands
+  // the array itself to the add/remove routes, which splice and push it.
+  // Notification-path cases mutate these after install, and without the clone
+  // that mutation would reach the caller's fixture and leak into every later
+  // case sharing it. installMockDaemon still holds the scenario itself by
+  // reference, so those mutations stay visible to routes. allocatedSessions is
+  // factory-owned, and whole-field reassignments (capabilities, channels,
+  // providers, pairing*, workspaceOrder, goalSnapshot) replace the reference
+  // rather than writing into the caller's value, so neither needs a clone.
+  const sessions = structuredClone(
+    overrides.sessions ?? [
+      {
+        sessionId,
+        workspaceCwd,
+        createdAt: now,
+        updatedAt: now,
+        displayName,
+        clientCount: 1,
+        hasActivePrompt: false,
+      },
+      {
+        sessionId: 'previous-session',
+        workspaceCwd,
+        createdAt: now,
+        updatedAt: now,
+        displayName: 'Previous Session',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+    ],
+  );
 
   return {
     workspaceCwd,
@@ -503,7 +517,7 @@ export function createWebShellDaemonScenario(
     sessions,
     workspaceOrder: overrides.workspaceOrder ?? [],
     workspaceOrderSaveError: overrides.workspaceOrderSaveError,
-    standaloneSessions: overrides.standaloneSessions ?? [],
+    standaloneSessions: structuredClone(overrides.standaloneSessions ?? []),
     standaloneCreateError: overrides.standaloneCreateError,
     sessionGroups: overrides.sessionGroups ?? [],
     sessionCatalogVersion: overrides.sessionCatalogVersion ?? {
@@ -525,7 +539,9 @@ export function createWebShellDaemonScenario(
     gitHubPrs: overrides.gitHubPrs,
     gitBranches: overrides.gitBranches,
     gitCheckoutDirty: overrides.gitCheckoutDirty,
-    gitRemotes: overrides.gitRemotes,
+    gitRemotes: overrides.gitRemotes
+      ? structuredClone(overrides.gitRemotes)
+      : undefined,
     gitDiff: overrides.gitDiff,
     gitLog: overrides.gitLog,
     btwAnswer: overrides.btwAnswer,
@@ -538,7 +554,7 @@ export function createWebShellDaemonScenario(
       ? structuredClone(overrides.goalsByWorkspace)
       : undefined,
     allocatedSessions: [],
-    midTurnMessages: overrides.midTurnMessages ?? [],
+    midTurnMessages: structuredClone(overrides.midTurnMessages ?? []),
     branch: overrides.branch,
   };
 }
@@ -649,13 +665,16 @@ export async function installMockDaemon(
 
 export function userTextEvent(
   text: string,
-  options: { id?: number; sessionId?: string } = {},
+  options: { id?: number; sessionId?: string; promptId?: string } = {},
 ): DaemonEvent {
   return sessionUpdateEvent(
     {
       sessionUpdate: 'user_message_chunk',
       content: { type: 'text', text },
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      // Mirrors the production replay stamp: the user record's
+      // daemonPromptId lands in the chunk's `_meta.promptId`.
+      ...(options.promptId ? { _meta: { promptId: options.promptId } } : {}),
     },
     options.id,
   );
@@ -875,10 +894,12 @@ function matchWorkspaceSessionsRoute(
 function isDaemonPath(path: string): boolean {
   return (
     path === '/health' ||
+    path === '/daemon/status' ||
     path === '/capabilities' ||
     path === '/workspace-order' ||
     path === '/brand' ||
     path === '/auth/subscription' ||
+    path === '/workspace/models' ||
     path === '/workspace/settings' ||
     path === '/workspace/hooks' ||
     path === '/workspace/providers' ||
@@ -956,11 +977,16 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   if (
     method === 'GET' &&
-    (path === '/health' || path === '/capabilities' || path === '/brand')
+    (path === '/health' ||
+      path === '/daemon/status' ||
+      path === '/capabilities' ||
+      path === '/brand')
   ) {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (method === 'GET' && path === '/workspace/models') return true;
+  if (method === 'DELETE' && path === '/workspace/models') return true;
   if (method === 'GET' && path === '/workspace-path-suggestions') return true;
   if (method === 'GET' && path === '/remote-workspace-path-suggestions') {
     return true;
@@ -1347,6 +1373,61 @@ async function handleDaemonRoute(
     await json(route, { status: 'ok' });
     return;
   }
+  if (method === 'GET' && path === '/daemon/status') {
+    // The overload pause hook polls GET /daemon/status?detail=summary at boot
+    // and every 5 s. Serve a minimal healthy summary (omitting loadAdmission,
+    // matching older daemons so no overload strip triggers unless a spec
+    // overrides **/daemon/status* via Playwright's LIFO page.route). Without
+    // this default, every spec falls through to Vite's proxy and logs 502s.
+    await json(route, {
+      v: 1,
+      detail: searchParams.get('detail') === 'full' ? 'full' : 'summary',
+      generatedAt: new Date().toISOString(),
+      status: 'ok',
+      issues: [],
+      daemon: {
+        pid: 1,
+        uptimeMs: 1000,
+        mode: 'http-bridge',
+        workspaceCwd: scenario.workspaceCwd,
+        qwenCodeVersion: '0.0.0-e2e',
+      },
+      security: {
+        tokenConfigured: false,
+        requireAuth: false,
+        loopbackBind: true,
+        allowOriginConfigured: false,
+        allowOriginMode: 'loopback',
+        sessionShellCommandEnabled: true,
+      },
+      limits: {
+        maxSessions: null,
+        maxPendingPromptsPerSession: 5,
+        eventRingSize: 8000,
+        eventRingMaxBytes: 8 * 1024 * 1024,
+        compactedReplayMaxBytes: 4 * 1024 * 1024,
+        maxJournalEvents: 10000,
+        maxJournalBytes: 8 * 1024 * 1024,
+        channelIdleTimeoutMs: 0,
+        sessionIdleTimeoutMs: 1800000,
+        sessionPromptSettledCloseGraceMs: 0,
+        maxTotalSessions: null,
+      },
+      runtime: {
+        sessions: { active: 0 },
+        permissions: { pending: 0, policy: 'first-responder' },
+        channel: { live: true },
+        process: {
+          rss: 0,
+          heapTotal: 0,
+          heapUsed: 0,
+          external: 0,
+          arrayBuffers: 0,
+        },
+      },
+    });
+    return;
+  }
   if (method === 'GET' && path === '/capabilities') {
     await json(route, scenario.capabilities);
     return;
@@ -1522,6 +1603,10 @@ async function handleDaemonRoute(
       value: getRecordValue(body, 'value'),
       requiresRestart: false,
     });
+    return;
+  }
+  if (method === 'GET' && path === '/workspace/models') {
+    await json(route, { models: [] });
     return;
   }
   if (method === 'DELETE' && path === '/workspace/models') {
@@ -2350,7 +2435,10 @@ async function handleDaemonRoute(
       return;
     }
     const summary = scenario.sessions[index];
-    const displayName = readStringField(body, 'displayName');
+    const initialDisplayName = readStringField(body, 'initialDisplayName');
+    const displayName =
+      readStringField(body, 'displayName') ??
+      (summary.displayName?.trim() ? undefined : initialDisplayName);
     const prInput = getRecordValue(body, 'pr');
     let prs = summary.prs ?? [];
     if (prInput !== undefined) {
@@ -2431,7 +2519,11 @@ async function handleDaemonRoute(
     };
     await json(route, {
       sessionId,
-      ...(displayName !== undefined ? { displayName } : {}),
+      ...(displayName !== undefined
+        ? { displayName }
+        : initialDisplayName !== undefined
+          ? { displayName: summary.displayName }
+          : {}),
       prs,
     });
     return;
@@ -2884,6 +2976,7 @@ async function handleDaemonRoute(
       const configId = readStringField(body, 'configId');
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
+      const persistIfUnset = getRecordValue(body, 'persistIfUnset');
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -2897,7 +2990,8 @@ async function handleDaemonRoute(
         );
         if (
           (value !== 'on' && value !== 'off') ||
-          (isRecord(body) && 'persist' in body) ||
+          persist !== undefined ||
+          persistIfUnset !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -2927,7 +3021,9 @@ async function handleDaemonRoute(
       if (
         configId !== 'reasoning_effort' ||
         !value ||
-        (persist !== undefined && typeof persist !== 'boolean')
+        (persist !== undefined && typeof persist !== 'boolean') ||
+        (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
+        (persistIfUnset === true && persist !== undefined)
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -2971,7 +3067,17 @@ async function handleDaemonRoute(
           : option,
       );
       scenario.state.configOptions = configOptions;
-      await json(route, { configOptions, persisted: persist === true });
+      const persisted =
+        persist === true ||
+        (persistIfUnset === true &&
+          scenario.savedReasoningDefault === undefined &&
+          value !== 'none' &&
+          value !== 'default');
+      if (persisted) {
+        scenario.savedReasoningDefault =
+          value === 'default' ? undefined : value;
+      }
+      await json(route, { configOptions, persisted });
       return;
     }
     if (action === 'approval-mode') {
@@ -3128,7 +3234,7 @@ function maxEventId(events: readonly DaemonEvent[]): number {
   return events.reduce((max, event) => Math.max(max, event.id ?? max), 0);
 }
 
-function promptIdFor(body: PromptRequest): string {
+export function promptIdFor(body: PromptRequest): string {
   const meta = body?._meta;
   if (meta && typeof meta['promptId'] === 'string') return meta['promptId'];
   return 'prompt-e2e';

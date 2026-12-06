@@ -162,7 +162,14 @@ function applyUtf8Prefix(command: string, shell: ShellType): string {
  */
 export type ShellAbortReason =
   | { kind: 'cancel' }
-  | { kind: 'background'; shellId?: string };
+  | {
+      kind: 'background';
+      shellId?: string;
+      /** Moved so that a message from the user could reach the model. */
+      forUserMessage?: boolean;
+      /** Called once the promoted process is registered and can be stopped. */
+      onRegistered?: (shellId: string) => void;
+    };
 
 /**
  * Returns true only for a real process-signal termination.
@@ -212,6 +219,8 @@ export interface ShellExecutionResult {
   rawOutput: Buffer;
   /** The combined, decoded output as a string. */
   output: string;
+  /** Separates retained process text from a runner-generated capture notice. */
+  capturePreview?: { output: string; notice: string };
   /**
    * The process exit code. Child-process signal termination reports null;
    * PTY signal termination may still carry a numeric exit code.
@@ -345,14 +354,14 @@ function decodePreviewTail(buffer: Buffer): string {
   );
 }
 
-function appendOutputCaptureLimitNotice(
+function formatCapturedOutput(
   output: string,
   didExceedLimit: boolean,
   totalBytesReceived: number,
   maxBufferedOutputBytes: number,
-): string {
+): Pick<ShellExecutionResult, 'output' | 'capturePreview'> {
   if (!didExceedLimit) {
-    return output;
+    return { output };
   }
 
   const notice =
@@ -362,7 +371,10 @@ function appendOutputCaptureLimitNotice(
     `${formatMemoryUsage(totalBytesReceived)} and discarded the rest to ` +
     `avoid constructing an oversized JavaScript string.]`;
 
-  return output ? `${output}\n\n${notice}` : notice;
+  return {
+    output: output ? `${output}\n\n${notice}` : notice,
+    capturePreview: { output, notice },
+  };
 }
 
 /**
@@ -1338,23 +1350,33 @@ export class ShellExecutionService {
           const stderrText = stderrPreview.length
             ? stripAnsi(decodePreviewTail(stderrPreview)).trim()
             : '';
-          const boundedOutput =
+          const middleNotice =
+            '[Middle output omitted from this preview; complete bytes are retained in the managed capture.]';
+          const captured =
             rawCapture &&
             isStreamingRawContent &&
             totalOutputBytes > previewHeadBytes
               ? totalOutputBytes <= completePreviewBytes()
-                ? stripAnsi(
-                    decodeBufferedOutput(
-                      Buffer.concat([
-                        finalBuffer,
-                        tailPreview.subarray(
-                          -(totalOutputBytes - capturedOutputBytes),
-                        ),
-                      ]),
-                    ),
-                  ).trim()
-                : `${finalStrippedOutput}\n\n[Middle output omitted from this preview; complete bytes are retained in the managed capture.]\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`
-              : appendOutputCaptureLimitNotice(
+                ? {
+                    output: stripAnsi(
+                      decodeBufferedOutput(
+                        Buffer.concat([
+                          finalBuffer,
+                          tailPreview.subarray(
+                            -(totalOutputBytes - capturedOutputBytes),
+                          ),
+                        ]),
+                      ),
+                    ).trim(),
+                  }
+                : {
+                    output: `${finalStrippedOutput}\n\n${middleNotice}\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`,
+                    capturePreview: {
+                      output: finalStrippedOutput + tailText,
+                      notice: middleNotice,
+                    },
+                  }
+              : formatCapturedOutput(
                   finalStrippedOutput,
                   outputCaptureLimitExceeded,
                   totalOutputBytes,
@@ -1364,8 +1386,8 @@ export class ShellExecutionService {
           if (isStreamingRawContent) {
             // In streaming mode chunks were already emitted as they arrived;
             // re-emitting the final blob would duplicate everything.
-            if (!streamStdout && boundedOutput) {
-              onOutputEvent({ type: 'data', chunk: boundedOutput });
+            if (!streamStdout && captured.output) {
+              onOutputEvent({ type: 'data', chunk: captured.output });
             }
           } else {
             onOutputEvent({ type: 'binary_detected' });
@@ -1373,7 +1395,7 @@ export class ShellExecutionService {
 
           resolve({
             rawOutput: finalBuffer,
-            output: boundedOutput,
+            ...captured,
             outputCaptureLimitExceeded,
             exitCode: code,
             signal: signal ? os.constants.signals[signal] : null,
@@ -1528,7 +1550,7 @@ export class ShellExecutionService {
           const combined =
             snapStdout +
             (snapStderr ? (snapStdout ? separator : '') + snapStderr : '');
-          const boundedOutput = appendOutputCaptureLimitNotice(
+          const captured = formatCapturedOutput(
             stripAnsi(combined).trim(),
             outputCaptureLimitExceeded,
             totalOutputBytes,
@@ -1759,7 +1781,7 @@ export class ShellExecutionService {
           }
           resolve({
             rawOutput: finalBuffer,
-            output: boundedOutput,
+            ...captured,
             exitCode: null,
             signal: null,
             error: null,
@@ -2468,16 +2490,14 @@ export class ShellExecutionService {
                 // Ignore fallback rendering errors and resolve with empty text.
               }
             }
-            fullOutput = appendOutputCaptureLimitNotice(
-              fullOutput,
-              outputCaptureLimitExceeded,
-              totalBytesReceived,
-              maxBufferedOutputBytes,
-            );
-
             resolve({
               rawOutput: finalBuffer,
-              output: fullOutput,
+              ...formatCapturedOutput(
+                fullOutput,
+                outputCaptureLimitExceeded,
+                totalBytesReceived,
+                maxBufferedOutputBytes,
+              ),
               outputCaptureLimitExceeded,
               exitCode,
               signal,
@@ -2891,16 +2911,15 @@ export class ShellExecutionService {
               // Both paths failed — leave snapshot empty.
             }
           }
-          snapshot = appendOutputCaptureLimitNotice(
-            snapshot,
-            outputCaptureLimitExceeded,
-            totalBytesReceived,
-            maxBufferedOutputBytes,
-          );
           try {
             resolve({
               rawOutput: finalBuffer,
-              output: snapshot,
+              ...formatCapturedOutput(
+                snapshot,
+                outputCaptureLimitExceeded,
+                totalBytesReceived,
+                maxBufferedOutputBytes,
+              ),
               exitCode: null,
               signal: null,
               error: null,

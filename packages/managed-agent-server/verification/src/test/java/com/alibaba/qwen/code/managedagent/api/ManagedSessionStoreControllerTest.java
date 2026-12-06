@@ -1,0 +1,128 @@
+package com.alibaba.qwen.code.managedagent.api;
+
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DeadlockLoserDataAccessException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.sql.SQLException;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ManagedSessionStoreControllerTest {
+    private final JdbcManagedSessionStore store = mock(JdbcManagedSessionStore.class);
+    private final ManagedSessionStoreController controller = new ManagedSessionStoreController(
+            store, mock(JdbcManagedUserMessageStore.class),
+            mock(ManagedNativeJournalSnapshots.class), mock(JdbcSessionResourceObjects.class));
+
+    // Both writer endpoints advertise: the Harness client replaces its grant
+    // capabilities on every renewal.
+    @Test
+    void advertisesIndependentCapabilitiesOnAcquireAndRenew() {
+        WriterGrant grant = new WriterGrant(1, 2, 3, 4, null, 0, false);
+        when(store.acquireWriter(any(), any(), any(), any(), any())).thenReturn(grant);
+        when(store.renewWriter(any(), any(), any(), any(), any())).thenReturn(grant);
+        ReflectionTestUtils.setField(controller, "wakeDispatch", true);
+        ReflectionTestUtils.setField(controller, "runtimeObservation", true);
+        ReflectionTestUtils.setField(controller, "actionParking", true);
+        TenantContext tenant = new TenantContext("tenant", "actor");
+
+        for (WriterGrant advertised : List.of(
+                controller.acquire(tenant, "session", "token", null, new HttpHeaders()),
+                controller.renew(tenant, "session", "token", null, new HttpHeaders()))) {
+            assertThat(advertised.wakeDispatch()).isTrue();
+            assertThat(advertised.runtimeObservation()).isTrue();
+            assertThat(advertised.actionParking()).isTrue();
+            assertThat(advertised.backgroundActionParking()).isTrue();
+            assertThat(advertised.wakeActionParking()).isTrue();
+            assertThat(advertised.suspensionPlacementRelease()).isTrue();
+        }
+        ReflectionTestUtils.setField(controller, "wakeDispatch", false);
+        assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
+                .suspensionPlacementRelease()).isFalse();
+        assertThat(grant.wakeDispatch()).isFalse();
+        assertThat(grant.runtimeObservation()).isFalse();
+        assertThat(grant.actionParking()).isFalse();
+        assertThat(grant.backgroundActionParking()).isFalse();
+        assertThat(grant.wakeActionParking()).isFalse();
+        assertThat(grant.suspensionPlacementRelease()).isFalse();
+    }
+
+    @Test
+    void commitRetriesDeadlockVictimsOutsideTransaction() {
+        var receipt = new CommitReceipt(2, "tx-1", "cmd-1", "commitMessage", 1, 1, 1, "a".repeat(64), false);
+        var deadlock = new DeadlockLoserDataAccessException("deadlock", new SQLException("deadlock", "40001", 1213));
+        when(store.commit(any(), any(), any(), any(), any()))
+                .thenThrow(deadlock)
+                .thenThrow(deadlock)
+                .thenReturn(receipt);
+
+        var actual = controller.commit(new TenantContext("tenant", "actor"), "session", "token", null, new HttpHeaders());
+
+        assertThat(actual).isSameAs(receipt);
+        verify(store, times(3)).commit(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void commitBoundsDeadlockRetriesAndPropagatesNonDeadlockLockFailures() {
+        var deadlock = new DeadlockLoserDataAccessException("deadlock", new SQLException("deadlock", "40001", 1213));
+        when(store.commit(any(), any(), any(), any(), any())).thenThrow(deadlock);
+
+        assertThatThrownBy(() -> controller.commit(new TenantContext("tenant", "actor"), "session", "token", null, new HttpHeaders()))
+                .isSameAs(deadlock);
+        verify(store, times(3)).commit(any(), any(), any(), any(), any());
+
+        var lockWait = new CannotAcquireLockException("lock wait", new SQLException("lock wait", "HY000", 1205));
+        doThrow(lockWait).when(store).commit(any(), any(), any(), any(), any());
+        assertThatThrownBy(() -> controller.commit(new TenantContext("tenant", "actor"), "session", "token", null, new HttpHeaders()))
+                .isSameAs(lockWait);
+        verify(store, times(4)).commit(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void commitDoesNotRetryDeadlocksInsideAnActiveTransaction() {
+        var deadlock = new DeadlockLoserDataAccessException("deadlock", new SQLException("deadlock", "40001", 1213));
+        when(store.commit(any(), any(), any(), any(), any())).thenThrow(deadlock);
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            assertThatThrownBy(() -> controller.commit(new TenantContext("tenant", "actor"), "session", "token", null, new HttpHeaders()))
+                    .isSameAs(deadlock);
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+        verify(store, times(1)).commit(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void publishToolResultRetriesDeadlockVictimsOutsideTransaction() {
+        var ref = new ToolResultResourceRef("res-1", "managed-tool-result-content", 1, 10, "a".repeat(64));
+        var deadlock = new DeadlockLoserDataAccessException("deadlock", new SQLException("deadlock", "40001", 1213));
+        when(store.publishToolResult(any(), any(), any(), any(), any()))
+                .thenThrow(deadlock)
+                .thenReturn(ref);
+
+        var actual = controller.publishToolResult(new TenantContext("tenant", "actor"), "session", "token", null, new HttpHeaders());
+
+        assertThat(actual).isSameAs(ref);
+        verify(store, times(2)).publishToolResult(any(), any(), any(), any(), any());
+    }
+}

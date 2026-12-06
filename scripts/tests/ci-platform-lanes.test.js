@@ -43,6 +43,8 @@ import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
+import { PRETTIER_CACHE_LOCATION } from '../lint.js';
+
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const failureIssue = parse(
   readFileSync('.github/workflows/main-ci-failure-issue.yml', 'utf8'),
@@ -79,6 +81,36 @@ describe('complete macOS test groups', () => {
     expect(step.env.MACOS_TEST_SHARD).toBe('${{ matrix.shard }}');
     expect(step.run).toContain(
       'node scripts/run-macos-ci-group.js "$MACOS_TEST_GROUP" "$MACOS_TEST_SHARD"',
+    );
+  });
+
+  it('runs the scripts group on a bash 4 for workflow step tests', () => {
+    // macOS system bash is 3.2; the scripts suite executes workflow steps
+    // that rely on bash 4 expansions, so the group needs a newer one on PATH.
+    const job = ci.jobs.test_macos_shards;
+    const bash = job.steps.find(
+      (candidate) =>
+        candidate.name === 'Select a bash 4 for workflow step tests',
+    );
+    expect(bash).toBeDefined();
+    expect(bash.run).toContain('brew install bash');
+    // A prefix that holds no bash still appends cleanly, so the step must
+    // probe the interpreter it selected; without this it exits 0 and the
+    // only bash-4 case reports skipped instead of failed.
+    expect(bash.run).toContain(
+      '"$bash_bin" -c \'test "${BASH_VERSINFO[0]}" -ge 4\'',
+    );
+    expect(bash.run).toContain(
+      'echo "$RUNNER_TEMP/bash4-bin" >> "$GITHUB_PATH"',
+    );
+    // Promoting the whole Homebrew prefix would put its Node 24 ahead of the
+    // 22.x this job pins for every later step.
+    expect(bash.run).not.toContain("echo '/opt/homebrew/bin'");
+    expect(bash.if).toContain("matrix.group == 'scripts'");
+    expect(job.steps.indexOf(bash)).toBeLessThan(
+      job.steps.findIndex(
+        (candidate) => candidate.name === 'Run tests and generate reports',
+      ),
     );
   });
 
@@ -414,7 +446,7 @@ it('reports the required Linux check only when the build and every shard pass', 
   expect(gate['runs-on']).toBe(
     '${{ fromJSON(needs.classify_pr.outputs.ubuntu_runner || \'["ubuntu-latest"]\') }}',
   );
-  expect(condOf('test_ubuntu')).toBe(condOf('test'));
+  expect(condOf('test_ubuntu')).toBe(condOf('lint_and_static'));
   expect(gate.steps[0].run).toBe(
     'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success',
   );
@@ -582,6 +614,17 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(smoke.run).toMatch(
     / -- --shard=\$\{\{ matrix\.shard \}\}\/2 --workers=2$/,
   );
+  // On self-hosted runners, the smoke command runs in an isolated loopback-only
+  // network namespace so sibling Docker/veth churn cannot trigger Chromium
+  // net::ERR_NETWORK_CHANGED aborts. Keep the `-f` guard for open PRs whose
+  // checked-out head.sha predates the script.
+  expect(smoke.run).toContain(
+    'if [ ! -f .github/scripts/ci/run-in-isolated-netns.sh ]; then',
+  );
+  expect(smoke.run).toContain(
+    'bash .github/scripts/ci/run-in-isolated-netns.sh -- ',
+  );
+  expect(smoke.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
   expect(ci.jobs.web_shell_e2e_smoke.strategy.matrix.shard).toEqual([1, 2]);
   expect(ci.jobs.web_shell_e2e_smoke.strategy['fail-fast']).toBe(false);
   // Same denominator contract as the unit lane: the per-shard name must
@@ -601,6 +644,9 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(ci.jobs.web_shell_e2e_smoke.needs).toEqual([
     'classify_pr',
     'test_build',
+    'lint_and_static',
+    'test_ubuntu',
+    'integration_no_ak_result',
   ]);
   expect(condOf('web_shell_e2e_smoke')).toContain(
     "needs.test_build.result == 'success'",
@@ -612,16 +658,17 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(smokeSteps).not.toContain('Build');
   expect(smokeSteps).toContain('Unpack the built tree');
   expect(result['runs-on']).toBe(ci.jobs.web_shell_e2e_smoke['runs-on']);
-  expect(condOf('web_shell_e2e_smoke_result')).toBe(
-    condOf('web_shell_e2e_smoke'),
-  );
   expect(result.steps[0].run).toBe('test "$SMOKE_RESULT" = success');
   expect(smoke.env.TMPDIR).toBe('${{ runner.temp }}');
   const transcript = ci.jobs.web_shell_e2e_smoke.steps.find(
     (step) => step.name === 'Run transcript document browser gate',
   );
   expect(transcript.env.TMPDIR).toBe('${{ runner.temp }}');
+  expect(transcript.env.NODE_USE_ENV_PROXY).toBe('1');
   expect(transcript.if).toBe('${{ matrix.shard == 1 }}');
+  // The transcript gate fetches the pinned legacy renderer from unpkg/npm, so
+  // it must stay outside the loopback-only netns wrapper.
+  expect(transcript.run).not.toContain('run-in-isolated-netns.sh');
   // Slow hosted browser installs took over 23 min, so reserve time in the
   // 75-minute job for transcript/smoke tests and artifact upload, while the
   // install step itself stays bounded. Two shards run half the suite each,
@@ -635,7 +682,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(hostedInstall['timeout-minutes']).toBe(30);
 });
 
-// One helper for both "an <event> run reaches exactly these jobs" invariants.
+// Evaluate the job conditions for each event and upstream result.
 //
 // It decides by EVALUATING each gate for the event, not by looking for tokens
 // in it — the same substitute-then-evaluate technique
@@ -649,7 +696,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
 // Any context term the substitutions do not model throws rather than reading
 // as false, so a gate that grows a new input is re-read here instead of
 // silently degrading this guard.
-const gateRunsOn = (cond, event) => {
+const gateRunsOn = (cond, event, results = {}) => {
   if (String(cond ?? '').trim() === '') return true;
   let e = String(cond)
     .replace(/\$\{\{/g, ' ')
@@ -667,8 +714,12 @@ const gateRunsOn = (cond, event) => {
     // re-derive this helper's verdict before adding such a gate.
     [/needs\.classify_pr\.outputs\.skip_ci/g, '"false"'],
     [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
-    // A normal run: the build passed and the pull request is not a draft.
-    [/needs\.test_build\.result/g, '"success"'],
+    // One rule per result term: an earlier constant would consume the term
+    // before `results` could override it. `?? 'success'` is a normal run.
+    [
+      /needs\.(test_build|classify_pr|lint_and_static|test_ubuntu|integration_no_ak_result|web_shell_e2e_smoke)\.result/g,
+      (_, job) => JSON.stringify(results[job] ?? 'success'),
+    ],
     [/github\.event\.pull_request\.draft/g, 'false'],
     [
       /github\.event\.pull_request\.head\.repo\.full_name/g,
@@ -689,6 +740,39 @@ const gateRunsOn = (cond, event) => {
   }
   return Boolean(new Function(`return (${e});`)());
 };
+
+it('defers PR browser smoke until every required check passes', () => {
+  const smoke = condOf('web_shell_e2e_smoke');
+  expect(gateRunsOn(smoke, 'pull_request')).toBe(true);
+  for (const job of [
+    'test_build',
+    'lint_and_static',
+    'test_ubuntu',
+    'integration_no_ak_result',
+  ]) {
+    expect(gateRunsOn(smoke, 'pull_request', { [job]: 'failure' })).toBe(false);
+  }
+  const noIntegration = { integration_no_ak_result: 'skipped' };
+  expect(gateRunsOn(smoke, 'pull_request', noIntegration)).toBe(false);
+  expect(gateRunsOn(smoke, 'workflow_dispatch', noIntegration)).toBe(true);
+});
+
+it('reports the browser smoke result only when the shards ran', () => {
+  const summary = condOf('web_shell_e2e_smoke_result');
+  expect(gateRunsOn(summary, 'pull_request')).toBe(true);
+  expect(
+    gateRunsOn(summary, 'pull_request', { web_shell_e2e_smoke: 'skipped' }),
+  ).toBe(false);
+  expect(
+    gateRunsOn(summary, 'pull_request', { web_shell_e2e_smoke: 'failure' }),
+  ).toBe(true);
+  expect(gateRunsOn(summary, 'workflow_dispatch')).toBe(true);
+  expect(
+    gateRunsOn(summary, 'workflow_dispatch', {
+      web_shell_e2e_smoke: 'skipped',
+    }),
+  ).toBe(false);
+});
 
 // Asserts both directions: the jobs that must run on `event` do, and every
 // other job does not. The positive half matters as much — a gate that stops
@@ -856,14 +940,10 @@ describe('post-merge push lane', () => {
     expect(triggers.push).toEqual({ branches: ['main'] });
   });
 
-  it("lint_and_static shares test's exact gate", () => {
-    // The split exists so this job can become a required check on its own;
-    // its gate is therefore as security-relevant as test's. One equality
-    // rides on test's whole-literal pin below: if the two gates ever
-    // diverge — someone widening or narrowing the lint lane independently —
-    // this fails before the divergence ships, and the literal pin still
-    // guards the shared shape.
-    expect(condOf('lint_and_static')).toBe(condOf('test'));
+  it('runs lint and the Linux verdict even when PR shards cannot start', () => {
+    expect(condOf('lint_and_static')).toBe(
+      "${{ !cancelled() && github.event_name != 'schedule' }}",
+    );
   });
 
   it('routes lint_and_static through the classify_pr lint output', () => {
@@ -1582,6 +1662,10 @@ describe('post-merge push lane', () => {
     );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
+    const CACHE_HELPERS = new Set([
+      'Restore Prettier cache',
+      'Report Prettier cache',
+    ]);
     // Order and completeness in one shot: the full-gated steps that are not
     // part of the shared prelude must be exactly this list, in this order.
     expect(
@@ -1589,10 +1673,62 @@ describe('post-merge push lane', () => {
         .filter(
           (x) =>
             String(x.if ?? '').includes("ci_profile == 'full'") &&
-            !prelude.has(x.name),
+            !prelude.has(x.name) &&
+            !CACHE_HELPERS.has(x.name),
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
+    const stepNames = steps.map((x) => x.name);
+    const restorePrettier = stepByName.get('Restore Prettier cache');
+    const savePrettier = stepByName.get('Save Prettier cache');
+    expect(restorePrettier?.uses).toContain('actions/cache/restore@');
+    // The report step names this id; without it the cache-hit report is
+    // empty and a cold cache stays green.
+    expect(restorePrettier?.id).toBe('prettier_cache');
+    expect(restorePrettier?.['continue-on-error']).toBe(true);
+    expect(restorePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
+    const prettierKey = String(restorePrettier?.with?.key ?? '');
+    expect(prettierKey).not.toContain('github.sha');
+    // The key must rotate on every input Prettier hashes into its store
+    // bucket, or a restored entry stays stale (nested Prettier configs) or
+    // cold (root .editorconfig/.gitignore) with both steps green.
+    expect(prettierKey).toContain("hashFiles('**/.prettierrc*'");
+    expect(prettierKey).toContain("'.editorconfig'");
+    expect(prettierKey).toContain("'.gitignore'");
+    expect(prettierKey).toContain("'pnpm-lock.yaml'");
+    expect(prettierKey).toContain("'**/.prettierignore'");
+    expect(prettierKey).toContain("'**/prettier.config.*'");
+    expect(String(restorePrettier?.with?.['restore-keys'] ?? '')).toBe(
+      `${prettierKey}-`,
+    );
+    expect(stepNames.indexOf('Restore Prettier cache')).toBe(
+      stepNames.indexOf('Run Prettier') - 1,
+    );
+    // actions/cache entries are immutable, so the save key must carry a
+    // per-run component; otherwise the first push wins and later runs never
+    // refresh the entry.
+    expect(String(savePrettier?.with?.key)).toBe(
+      `${prettierKey}-` + '${{ github.run_id }}',
+    );
+    expect(savePrettier?.uses).toContain('actions/cache/save@');
+    expect(savePrettier?.['continue-on-error']).toBe(true);
+    expect(savePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
+    expect(String(savePrettier?.if)).toContain(
+      "steps.run_prettier.outcome == 'success'",
+    );
+    // The guard above is only meaningful if the step it names actually
+    // carries that id: a rename leaves `steps.run_prettier.outcome` empty and
+    // the save step silently never runs.
+    expect(stepByName.get('Run Prettier')?.id).toBe('run_prettier');
+    expect(String(savePrettier?.if)).toContain("github.event_name == 'push'");
+    // The save guard's path must match the constant, or a one-sided rename
+    // silently stops persisting the cache while both suites stay green.
+    expect(String(savePrettier?.if)).toContain(
+      `hashFiles('${PRETTIER_CACHE_LOCATION}') != ''`,
+    );
+    expect(stepNames.indexOf('Save Prettier cache')).toBe(
+      stepNames.indexOf('Run Prettier') + 1,
+    );
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;
@@ -1644,7 +1780,7 @@ describe('post-merge push lane', () => {
       'Check Web Shell and VS Code companion notices are up-to-date':
         'git status --porcelain packages/vscode-ide-companion/NOTICES.txt',
       'Run .github/scripts helper tests':
-        'node --test --test-concurrency=1 ${{ env.HELPER_TESTS }}',
+        'node --test --test-concurrency=4 ${{ env.HELPER_TESTS }}',
     };
     expect(
       Object.keys(LOAD_BEARING_RUN).sort(),
@@ -1668,6 +1804,24 @@ describe('post-merge push lane', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+    // The restore runs wherever Run Prettier does. The incremental PR lane
+    // restores a ~1.6 MB entry nobody opens, but a full-scope PR run (lint
+    // config or dependency change) opens the store and needs the warm entry.
+    expect(String(restorePrettier?.if)).toBe(PRETTIER_GATE);
+    // A restore miss and a hit are indistinguishable at the step level, so
+    // the report step is the only observable signal for a cold cache.
+    const reportPrettier = stepByName.get('Report Prettier cache');
+    expect(String(reportPrettier?.if)).toBe(PRETTIER_GATE);
+    expect(String(reportPrettier?.run)).toContain(
+      'steps.prettier_cache.outputs.cache-matched-key',
+    );
+    expect(String(reportPrettier?.run)).toContain('$GITHUB_STEP_SUMMARY');
+    // The report step reads the restore step's output, so it must follow it:
+    // a reorder resolves `cache-matched-key` empty and the summary prints a
+    // bare `Prettier cache matched=` on every run while the suite stays green.
+    expect(stepNames.indexOf('Report Prettier cache')).toBeGreaterThan(
+      stepNames.indexOf('Restore Prettier cache'),
+    );
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const WIDENED_GATES = {
@@ -1728,18 +1882,14 @@ describe('post-merge push lane', () => {
     );
   });
 
-  it('test accepts push while still excluding the nightly', () => {
-    // The allowlist rewrite this guard exists to foreclose — `!cancelled()
-    // && event != 'schedule' && (event == 'pull_request' || event ==
-    // 'merge_group' || event == 'workflow_dispatch')` — contains no
-    // `!= 'push'`, so it passes any exclusion-shaped check; the exclusivity
-    // helper's positive half catches it instead (test is in PUSH_JOBS, so it
-    // must reach push). The literal pin below covers what the evaluator
-    // cannot: `!cancelled()` is substituted to a constant, so a gate that
-    // loses that clause evaluates identically on every event and only the
-    // whole-literal pin catches the change.
+  it('starts Linux shards on a PR only after lint and build pass', () => {
+    expect(ci.jobs.test.needs).toEqual([
+      'classify_pr',
+      'test_build',
+      'lint_and_static',
+    ]);
     expect(condOf('test')).toBe(
-      "${{ !cancelled() && github.event_name != 'schedule' }}",
+      "${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || (needs.test_build.result == 'success' && needs.lint_and_static.result == 'success')) }}",
     );
   });
 
@@ -1909,6 +2059,16 @@ describe('platform lanes — the retired sensitivity classifier', () => {
 });
 
 describe('GitHub helper tests', () => {
+  it('includes the precheck production and real-workflow suites on both lanes', () => {
+    for (const suite of [
+      '.github/scripts/pr-safety-precheck.test.mjs',
+      '.github/scripts/pr-safety-precheck.workflow.test.mjs',
+    ]) {
+      expect(ci.env.HELPER_TESTS).toContain(suite);
+      expect(ci.env.HELPER_TESTS_DEP_FREE).toContain(suite);
+    }
+  });
+
   it('includes the disk-pressure contract suite', () => {
     expect(ci.env.HELPER_TESTS).toContain(
       '.github/scripts/ci-disk-pressure.test.mjs',
@@ -1927,7 +2087,16 @@ describe('GitHub helper tests', () => {
     );
   });
 
-  it('runs every invocation serially', () => {
+  it('includes the isolated-netns wrapper suite on both helper lanes', () => {
+    expect(ci.env.HELPER_TESTS).toContain(
+      '.github/scripts/ci/run-in-isolated-netns.test.mjs',
+    );
+    expect(ci.env.HELPER_TESTS_DEP_FREE).toContain(
+      '.github/scripts/ci/run-in-isolated-netns.test.mjs',
+    );
+  });
+
+  it('bounds concurrency on every helper-test invocation', () => {
     const helperSteps = Object.values(ci.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => String(step.run ?? '').includes('env.HELPER_TESTS'));
@@ -1940,9 +2109,29 @@ describe('GitHub helper tests', () => {
         .filter((segment) => segment.startsWith('node --test'));
       expect(invocations, step.name).not.toHaveLength(0);
       for (const invocation of invocations) {
-        expect(invocation, step.name).toContain('--test-concurrency=1');
+        const match = invocation.match(/--test-concurrency=(\d+)/);
+        expect(match, step.name).not.toBeNull();
+        const concurrency = Number(match[1]);
+        expect(concurrency, step.name).toBeGreaterThanOrEqual(1);
+        expect(concurrency, step.name).toBeLessThanOrEqual(4);
       }
     }
+  });
+
+  it('pins the dependency-free fast lane to concurrency 4', () => {
+    // The dep-free fast lane is the path most fork PRs take, and its ~3x
+    // wall-clock win is this PR's headline gain. The bound above (1..4)
+    // accepts a silent revert to serial, so pin the exact value here or a
+    // future edit gives the parallelization back without a red test.
+    const step = Object.values(ci.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .find((candidate) =>
+        String(candidate.run ?? '').includes('env.HELPER_TESTS_DEP_FREE'),
+      );
+    expect(step, 'dep-free fast lane missing').toBeDefined();
+    expect(String(step.run)).toContain(
+      'node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}',
+    );
   });
 
   it('routes the battery tmpdir off the host /tmp tmpfs', () => {
@@ -1984,8 +2173,10 @@ describe('GitHub helper tests', () => {
     );
     expect(step, 'helper-tests step missing').toBeDefined();
     const invocations =
-      String(step.run).match(/node --test --test-concurrency=1/g) ?? [];
+      String(step.run).match(/node --test --test-concurrency=(\d+)/g) ?? [];
     expect(invocations).toHaveLength(2);
+    // Retry falls back to serial execution to absorb contention flakes.
+    expect(invocations[1]).toBe('node --test --test-concurrency=1');
     expect(String(step.run)).toContain('||');
     // The retry re-runs the SAME battery, not a cheaper subset.
     expect(String(step.run)).not.toContain('HELPER_TESTS_DEP_FREE');
