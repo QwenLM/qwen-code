@@ -167,7 +167,8 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/skill-grants:query")
-    @Transactional(readOnly = true)
+    // Ordinary writer authorization locks the Session root with an upsert.
+    @Transactional
     public Object skillGrants(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @Valid @RequestBody SkillGrantsQuery request) {
