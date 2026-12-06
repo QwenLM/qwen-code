@@ -136,6 +136,7 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerExecutionUnresolved,
   HostedWorkspaceBrokerRejection,
+  isExecutionOutcomeAccounted,
   isTerminalUnknownRejection,
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
@@ -794,12 +795,7 @@ export async function stopParkedRuntimeExecutions(input: {
     const id = item.executionCallId;
     try {
       const before = await observe(id);
-      if (
-        before === undefined ||
-        before === 'settled' ||
-        before === 'abandoned'
-      )
-        continue;
+      if (before === undefined || isExecutionOutcomeAccounted(before)) continue;
       await broker.cancel(id).catch(() => undefined);
       pending.add(id);
     } catch (cause) {
@@ -817,12 +813,7 @@ export async function stopParkedRuntimeExecutions(input: {
           if (state === undefined) unobserved.add(id);
           if (state === 'unknown')
             throw new Error('Runtime execution outcome is unknown.');
-          if (
-            state === undefined ||
-            state === 'abandoned' ||
-            state === 'settled'
-          )
-            return;
+          if (state === undefined || isExecutionOutcomeAccounted(state)) return;
           if (Date.now() >= deadline) {
             unobserved.add(id);
             throw new Error(
@@ -3061,7 +3052,10 @@ export async function recoverHostedRuntimeTurn(input: {
           const status = await broker
             .status(item.executionCallId)
             .catch(() => undefined);
-          if (status?.state !== 'abandoned' && status?.state !== 'settled')
+          if (
+            status === undefined ||
+            !isExecutionOutcomeAccounted(status.state)
+          )
             throw runtimeLostRefusal;
           states.set(item.executionCallId, { state: status.state });
           continue;
