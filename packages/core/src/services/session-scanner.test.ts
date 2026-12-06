@@ -705,6 +705,7 @@ describe.skipIf(!hasLocalScanner)(
         lateParentSeam: '31111111-1111-4111-8111-111111111110',
         lateParentPastCap: '31111111-1111-4111-8111-111111111111',
         over1MiBNoSource: '31111111-1111-4111-8111-111111111112',
+        multiFragment200k: '31111111-1111-4111-8111-111111111113',
       };
 
       // 1. Real issue #19307 shape: parent_session + head title + prompt + 115 KiB
@@ -887,13 +888,15 @@ describe.skipIf(!hasLocalScanner)(
 
       // 6. Multi-byte UTF-8 straddling the 64 KiB continuation boundary inside
       // the extracted prompt itself (plus a second snapshot crossing 128 KiB).
+      // Derive u1's snapshot length from templates so this stays positive even
+      // on hosts with very long TMPDIR paths.
       const u0 = makeLine(ids.utf8ChunkCross, 'system', {
         subtype: 'parent_session',
         systemPayload: { parentSessionId: 'parent-utf8-cross' },
       });
-      const u1 = makeLine(ids.utf8ChunkCross, 'system', {
+      const u1Template = makeLine(ids.utf8ChunkCross, 'system', {
         subtype: 'attribution_snapshot',
-        systemPayload: { snapshot: 'a'.repeat(63 * 1024) },
+        systemPayload: { snapshot: '' },
       });
       const u2Template = makeLine(ids.utf8ChunkCross, 'user', {
         padding: '',
@@ -902,9 +905,18 @@ describe.skipIf(!hasLocalScanner)(
       const u2TextOffset = Buffer.byteLength(
         u2Template.slice(0, u2Template.indexOf('中文边界🎉')),
       );
-      const u2Pad =
-        64 * 1024 - Buffer.byteLength(`${u0}\n${u1}\n`) - u2TextOffset - 1;
-      expect(u2Pad).toBeGreaterThan(0);
+      const u2Pad = 256;
+      const u1SnapLen =
+        64 * 1024 -
+        Buffer.byteLength(`${u0}\n${u1Template}\n`) -
+        u2TextOffset -
+        u2Pad -
+        1;
+      expect(u1SnapLen).toBeGreaterThan(0);
+      const u1 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 'a'.repeat(u1SnapLen) },
+      });
       const u2 = makeLine(ids.utf8ChunkCross, 'user', {
         padding: 'q'.repeat(u2Pad),
         message: {
@@ -1091,16 +1103,47 @@ describe.skipIf(!hasLocalScanner)(
         base + 700,
       );
 
+      // 13. Single ~200 KiB record spanning 3+ 64 KiB chunks (forces multi-fragment
+      // pendingParts / pending_len accumulation before terminating newline) ->
+      // stays on fast path with 0 fallbacks and recovers trailing metadata.
+      writeSession(
+        ids.multiFragment200k,
+        [
+          makeLine(ids.multiFragment200k, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Multi-fragment 200 KiB record' }],
+            },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'm'.repeat(200 * 1024) },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'multi-frag-parent' },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'multi-frag' },
+          }),
+          makeLine(ids.multiFragment200k, 'assistant', {
+            padding: 'r'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 600,
+      );
+
       const jsRes = await listWithMode(false, { size: 100 });
       const rustRes = await listWithMode(true, { size: 100 });
       const baseline = await service.listSessions({ size: 100 });
 
       expect(rustRes).toEqual(jsRes);
       // Only over1MiBSnap, gluedPostSnap, foreignMalformed, lateParentPastCap,
-      // and over1MiBNoSource fall back (5 total); all 7 ordinary large-snapshot
+      // and over1MiBNoSource fall back (5 total); all 8 ordinary large-snapshot
       // sessions stay on the fast path with 0 fallbacks.
       expect(rustRes.catalogReadFallbacks).toBe(5);
-      expect(rustRes.items).toHaveLength(11);
+      expect(rustRes.items).toHaveLength(12);
       expect(
         rustRes.items.map((item) => ({ ...item, goalObjective: undefined })),
       ).toEqual(
@@ -1164,6 +1207,12 @@ describe.skipIf(!hasLocalScanner)(
         prompt: 'Over 1 MiB no source',
       });
       expect(byId.get(ids.over1MiBNoSource)?.sourceType).toBeUndefined();
+      expect(byId.get(ids.multiFragment200k)).toMatchObject({
+        prompt: 'Multi-fragment 200 KiB record',
+        parentSessionId: 'multi-frag-parent',
+        sourceType: 'channel',
+        sourceId: 'multi-frag',
+      });
     });
 
     it('matches JS on adversarial records, non-regular files, deep nesting, BOM, and UTF-8 64 KiB boundaries', async () => {

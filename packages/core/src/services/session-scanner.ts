@@ -21,6 +21,12 @@ const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
+/**
+ * Maximum head bytes scanned on the fast path before escalating to the legacy
+ * fallback reader. Hitting this 1 MiB cap intentionally discards the partial
+ * head read and lets the fallback re-read from offset 0 — an accepted rare-path
+ * cost that keeps the fast-path/fallback boundary simple and strictly bounded.
+ */
 export const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;

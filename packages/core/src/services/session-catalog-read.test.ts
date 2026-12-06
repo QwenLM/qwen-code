@@ -433,23 +433,32 @@ describe('SessionService catalog transcript reads', () => {
       subtype: 'parent_session',
       systemPayload: { parentSessionId: 'parent-utf8' },
     });
-    const l1 = line('system', {
+    const l1Template = line('system', {
       subtype: 'attribution_snapshot',
-      systemPayload: { snapshot: 'a'.repeat(63 * 1024) },
+      systemPayload: { snapshot: '' },
     });
-    const prefixBytes = Buffer.byteLength(`${l0}\n${l1}\n`);
-    const template = line('user', {
+    const l2Template = line('user', {
       padding: '',
       message: { role: 'user', parts: [{ text: '中文跨边界🚀' }] },
     });
     const textOffsetInLine = Buffer.byteLength(
-      template.slice(0, template.indexOf('中文跨边界🚀')),
+      l2Template.slice(0, l2Template.indexOf('中文跨边界🚀')),
     );
-    const padToSplit = 64 * 1024 - prefixBytes - textOffsetInLine - 1;
-    expect(padToSplit).toBeGreaterThan(0);
+    const l2PadLen = 256;
+    const l1SnapLen =
+      64 * 1024 -
+      Buffer.byteLength(`${l0}\n${l1Template}\n`) -
+      textOffsetInLine -
+      l2PadLen -
+      1;
+    expect(l1SnapLen).toBeGreaterThan(0);
+    const l1 = line('system', {
+      subtype: 'attribution_snapshot',
+      systemPayload: { snapshot: 'a'.repeat(l1SnapLen) },
+    });
     // '中' (E4 B8 AD) starts at byte 65535, splitting across 65535 | 65536..65537.
     const l2 = line('user', {
-      padding: 'p'.repeat(padToSplit),
+      padding: 'p'.repeat(l2PadLen),
       message: { role: 'user', parts: [{ text: '中文跨边界🚀' }] },
     });
     const l3 = line('assistant', { padding: 'b'.repeat(70 * 1024) });
@@ -461,6 +470,31 @@ describe('SessionService catalog transcript reads', () => {
     expect(await expectSingleOpen()).toMatchObject({
       prompt: '中文跨边界🚀',
       parentSessionId: 'parent-utf8',
+    });
+  });
+
+  it('reassembles a single ~200 KiB multi-fragment record spanning 3+ chunks on the fast path', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        prompt('单条 200 KiB 多块重组'),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(200 * 1024) },
+        }),
+        line('system', {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'multi-frag-parent' },
+        }),
+        source('channel'),
+        line('assistant', { padding: 'b'.repeat(70 * 1024) }),
+      ].join('\n') + '\n',
+    );
+    expect(await expectSingleOpen()).toMatchObject({
+      prompt: '单条 200 KiB 多块重组',
+      parentSessionId: 'multi-frag-parent',
+      sourceType: 'channel',
+      sourceId: 'source-id',
     });
   });
 
