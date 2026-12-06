@@ -1109,7 +1109,11 @@ describe('package asset scripts', () => {
       false,
     );
     expect(
-      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
     ).toEqual([]);
     for (const spec of NATIVE_PLATFORM_SPECS) {
       for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
@@ -1173,7 +1177,11 @@ describe('package asset scripts', () => {
       readFileSync(path.join(nativeOutDir, 'linux-x64', 'marker.txt'), 'utf8'),
     ).toBe('from-A');
     expect(
-      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
     ).toEqual([]);
 
     // Run two real child processes calling preparePackage concurrently on the
@@ -1209,7 +1217,11 @@ describe('package asset scripts', () => {
       ).toBe(true);
     }
     expect(
-      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
     ).toEqual([]);
   });
 
@@ -1252,7 +1264,11 @@ describe('package asset scripts', () => {
       ).toBe(true);
     }
     expect(
-      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
     ).toEqual([]);
 
     // 3. Simulate crash mid-cleanup: dist/vendor/ripgrep/COPYING deleted while
@@ -1394,7 +1410,77 @@ describe('package asset scripts', () => {
       ).toBe(true);
     }
     expect(
-      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
+    ).toEqual([]);
+
+    // 6. Simulate PID reuse: both an aged (1-day-old) ticket pointing at a
+    //    live unrelated PID and a fresh ticket with a mismatched startTime must
+    //    be reclaimed immediately instead of hanging until timeout.
+    const agedTicket = path.join(lockRoot, '000000000000600.lock');
+    writeFileSync(agedTicket, JSON.stringify({ pid: process.pid }) + '\n');
+    const oneDayAgo = new Date(Date.now() - 86_400_000);
+    fs.utimesSync(agedTicket, oneDayAgo, oneDayAgo);
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    expect(existsSync(path.join(lockRoot, '000000000000600.done'))).toBe(true);
+
+    if (process.platform !== 'win32') {
+      const reusedPidTicket = path.join(lockRoot, '000000000000700.lock');
+      writeFileSync(
+        reusedPidTicket,
+        JSON.stringify({
+          pid: process.pid,
+          startTime: 'previous-process-start-time',
+        }) + '\n',
+      );
+      preparePackage({ rootDir, requireNativeAudioCapture: false });
+      expect(existsSync(path.join(lockRoot, '000000000000700.done'))).toBe(
+        true,
+      );
+    }
+
+    // 7. Processes with different TMPDIR values still share the workspace lock
+    //    at <rootDir>/.dist-native-locks.
+    const tmpA = createFixtureRoot();
+    const tmpB = createFixtureRoot();
+    const runChildWithTmp = (tmpDir) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir },
+          },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stderr }));
+      });
+    const crossTmp = await Promise.all([
+      runChildWithTmp(tmpA),
+      runChildWithTmp(tmpB),
+    ]);
+    for (const res of crossTmp) {
+      expect(res.code, res.stderr).toBe(0);
+    }
+    expect(
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
     ).toEqual([]);
   });
 

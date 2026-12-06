@@ -10,7 +10,7 @@
  * All runtime assets (cli.js, vendor/, *.sb) are already in dist/ from the bundle step
  */
 
-import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -548,17 +548,42 @@ function sleepSync(ms) {
 }
 
 export function nativeStageLockRoot(rootDir) {
-  let canonicalRoot = path.resolve(rootDir);
-  try {
-    canonicalRoot = fs.realpathSync(canonicalRoot);
-  } catch {
-    // Keep resolved path when rootDir cannot be realpath'd.
+  // Keep the lock directory inside rootDir so every process writing to the
+  // same dist-native shares one lock regardless of per-process TMPDIR.
+  return path.join(path.resolve(rootDir), '.dist-native-locks');
+}
+
+function readProcessStartTime(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return null;
   }
-  const digest = createHash('sha256')
-    .update(canonicalRoot)
-    .digest('hex')
-    .slice(0, 24);
-  return path.join(os.tmpdir(), `qwen-prepare-native-lock-${digest}`);
+  if (process.platform === 'linux') {
+    try {
+      const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
+      const closeParen = raw.lastIndexOf(')');
+      if (closeParen === -1) return null;
+      const fields = raw
+        .slice(closeParen + 2)
+        .trim()
+        .split(/\s+/);
+      return fields[19] || null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform !== 'win32') {
+    try {
+      const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf-8',
+        env: { ...process.env, LC_ALL: 'C' },
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      return out || null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function formatTicketSeq(seq) {
@@ -589,23 +614,34 @@ function listTickets(lockRoot) {
 
 function isTicketStale(lockPath) {
   try {
+    if (Date.now() - fs.statSync(lockPath).mtimeMs > NATIVE_LOCK_STALE_MS) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  try {
     const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf-8'));
     if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 0) {
       try {
         process.kill(parsed.pid, 0);
-        return false;
       } catch (error) {
-        return error?.code === 'ESRCH';
+        if (error?.code === 'ESRCH') {
+          return true;
+        }
       }
+      if (typeof parsed.startTime === 'string' && parsed.startTime.length > 0) {
+        const liveStartTime = readProcessStartTime(parsed.pid);
+        if (liveStartTime !== null && liveStartTime !== parsed.startTime) {
+          return true;
+        }
+      }
+      return false;
     }
   } catch {
-    // Fall through to age check if unreadable.
+    // Unreadable ticket stays blocked until NATIVE_LOCK_STALE_MS elapses.
   }
-  try {
-    return Date.now() - fs.statSync(lockPath).mtimeMs > NATIVE_LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 function markTicketDone(lockRoot, seq) {
@@ -640,7 +676,14 @@ function claimMonotonicTicket(lockRoot, deadline) {
     lockRoot,
     `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
-  fs.writeFileSync(tmpFile, JSON.stringify({ pid: process.pid }) + '\n');
+  const startTime = readProcessStartTime(process.pid);
+  fs.writeFileSync(
+    tmpFile,
+    JSON.stringify({
+      pid: process.pid,
+      ...(startTime ? { startTime } : {}),
+    }) + '\n',
+  );
   try {
     while (true) {
       const { maxSeq } = listTickets(lockRoot);
