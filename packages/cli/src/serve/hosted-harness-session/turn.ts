@@ -797,7 +797,7 @@ export async function executeHostedTurn(
         ) => {
           const message = messageRecord(type, parts, model, identity);
           if (type === 'assistant' && deltas) {
-            const streamed = deltas.takeMessageId();
+            const streamed = await deltas.takeMessageId();
             if (streamed !== undefined) message.uuid = streamed;
           }
           await session.managed.sink.write(message, diagnostics);

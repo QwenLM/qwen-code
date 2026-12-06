@@ -178,6 +178,26 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void aPollWithFreeTurnSlotsIsWokenForItsPrompts() throws Exception {
+        var prompt = new Request("t", "held", "request-1", 7, 99,
+                new Exchange("POST", "/session/held/prompt", Map.of(), new byte[3]));
+        var arrived = new AtomicBoolean();
+        when(requests.deliver("boot-b", 32, 16L << 20, 2))
+                .thenAnswer(call -> arrived.get() ? List.of(prompt) : List.of());
+        // Only a boot that reported no free slot is left out for its Turn starts.
+        when(requests.findPendingBoots(Set.of("boot-b"), Set.of()))
+                .thenAnswer(call -> arrived.get() ? Set.of("boot-b") : Set.of());
+
+        var pending = work.poll("test-token", turnPoll(2, 20_000));
+        Thread.sleep(700);
+        assertThat(pending).isNotDone();
+        arrived.set(true);
+
+        assertThat(pending.get(1, TimeUnit.SECONDS).requests())
+                .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
+    }
+
+    @Test
     void aPreparationPollerReceivesSessionFreeWorkWithLinksToItsObjects() throws Exception {
         var objects = mock(ToolPublicationObjectStore.class);
         when(objects.presign(anyString(), anyString(), any())).thenAnswer(call ->
@@ -237,7 +257,9 @@ class HarnessWorkPollTest {
                 + "\",\"features\":[],\"freeSlots\":0,\"waitMillis\":0";
         assertThat(json.readValue(poll + ",\"preparationSlots\":2}", HarnessWorkPoll.Poll.class).preparationSlots())
                 .isEqualTo(2);
-        // An earlier Harness sends none.
+        assertThat(json.readValue(poll + ",\"turnSlots\":2}", HarnessWorkPoll.Poll.class).turnSlots()).isEqualTo(2);
+        // An earlier Harness, or one without a Turn limit, sends none.
+        assertThat(json.readValue(poll + "}", HarnessWorkPoll.Poll.class).turnSlots()).isNull();
         assertThat(json.readValue(poll + "}", HarnessWorkPoll.Poll.class).preparationSlots()).isZero();
         assertThat(json.readValue(poll + "}", HarnessWorkPoll.Poll.class).startedClaims()).isNull();
         assertThat(json.readValue(poll + ",\"startedClaims\":[{\"tenantId\":\"t\",\"sessionId\":\"held\","
