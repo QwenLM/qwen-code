@@ -1724,7 +1724,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     expect(raw.prs[0]?.issues).toEqual(overCapIssues);
   });
 
-  it('heals a parent-repo binding in a fork checkout, where origin is not the repo gh answers about', async () => {
+  it('heals a parent-repo binding in a fork+upstream checkout, where gh resolves the upstream', async () => {
     // origin is the fork; gh resolves the PARENT for PR operations, and that is
     // where the binding lives. An origin-derived key would read it as foreign.
     execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
@@ -1736,9 +1736,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
       cwd: workspaceCwd,
       stdio: 'pipe',
     });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
     attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
-      resolved: 'github.com/me/fork',
-      parent: 'github.com/org/r',
+      resolved: 'github.com/org/r',
     });
     await seedSession(SESSION_A);
     const prPath = sessionService.getPrSessionPathForArchiveState(
@@ -1786,7 +1787,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     expect(healed?.issuesDropped).toBeUndefined();
   });
 
-  it('retires a parent-repo marked merged binding in a fork checkout when the answer omits it', async () => {
+  it('retires a parent-repo marked merged binding in a fork+upstream checkout when the answer omits it', async () => {
     // Retirement is the branch that consults attestation, so it is the one
     // that distinguishes gh's resolved repo from the origin remote.
     execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
@@ -1794,9 +1795,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
       cwd: workspaceCwd,
       stdio: 'pipe',
     });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
     attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
-      resolved: 'github.com/me/fork',
-      parent: 'github.com/org/r',
+      resolved: 'github.com/org/r',
     });
     await seedSession(SESSION_A);
     const prPath = sessionService.getPrSessionPathForArchiveState(
@@ -1833,9 +1835,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
     // Mirror direction: the listing resolves the parent, so a binding in the
     // fork itself is filtered out of the query. The checkout's own key must
     // not attest it just because the checkout lives there.
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
     attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
-      resolved: 'github.com/me/fork',
-      parent: 'github.com/org/r',
+      resolved: 'github.com/org/r',
     });
     await seedSession(SESSION_A);
     const prPath = sessionService.getPrSessionPathForArchiveState(
@@ -1886,6 +1889,47 @@ describe('refreshWorkspaceSessionPrStates', () => {
       prs: Array<{ number: number; issues?: unknown }>;
     };
     expect(raw.prs.find((p) => p.number === 44)?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a marked merged fork binding in an origin-only fork checkout', async () => {
+    // The ONLY layout where `resolved` and `parent` differ: with no upstream
+    // remote gh resolves the fork itself, and the PR queries cover that fork
+    // too (measured: `gh pr list` there returns the fork's own, empty, list).
+    // Preferring `parent` attests the upstream repo the query never covered,
+    // and this binding would re-enter the lookup every sweep forever.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/me/fork',
+      parent: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
   });
 
   it('does not retire a marked merged binding when gh cannot resolve the repo', async () => {

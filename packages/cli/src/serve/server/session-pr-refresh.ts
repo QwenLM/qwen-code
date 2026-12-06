@@ -606,11 +606,15 @@ export async function refreshWorkspaceSessionPrStates(
   let repoKey: string | undefined;
   const isForeign = (url: string): boolean =>
     repoKey !== undefined && pullRequestKey(url)?.repo !== repoKey;
-  // The repository the closing-issues lookup answered about. In a fork
-  // checkout gh resolves the PARENT (forks host no PRs), so this is the
-  // fork-parent key when there is one — `resolved` names the checkout's own
-  // repo, which no PR query covers. Resolved lazily: only a marked merged
-  // binding needs it.
+  // The repository the closing-issues lookup answered about. gh resolves ONE
+  // repo per checkout and uses it for `repo view`, `pr list` and the GraphQL
+  // query alike, preferring `upstream` when present: a fork+upstream checkout
+  // resolves the parent and reports no `parent` key at all. Only an origin-only
+  // fork resolves a repo that is itself a fork, and there the queries cover
+  // that fork too. So `resolved` IS the lookup's repo in every layout, while
+  // preferring `parent` would attest a repo no query covered. Measured with
+  // real gh across all four remote layouts. Resolved lazily: only a marked
+  // merged binding needs it.
   let lookupRepoKey: string | undefined;
   // Repo identity alone cannot authorize a terminal stamp: the number must
   // also have been part of the query that answered. An entry filtered out as
@@ -769,7 +773,7 @@ export async function refreshWorkspaceSessionPrStates(
             runtime.workspaceCwd,
             runtime.env.effectiveEnv,
           );
-          lookupRepoKey = keys.parent ?? keys.resolved;
+          lookupRepoKey = keys.resolved;
           queriedIssueNumbers = new Set(issueNumbers);
         }
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
