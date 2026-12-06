@@ -9365,11 +9365,7 @@ export class HostedWorkspaceToolTurn {
     ...wait: Parameters<HostedWorkspaceToolTurn['pollChildToolResult']>
   ): Promise<Part[]> {
     const end = this.childWait();
-    try {
-      return await this.pollChildToolResult(...wait);
-    } finally {
-      end();
-    }
+    return this.pollChildToolResult(...wait).finally(end);
   }
 
   /**
