@@ -67,6 +67,14 @@ class ManagedAgentReadEntries {
         return sessionQueries.findSessionById(sessionId);
     }
 
+    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
+        return sessionQueries.findSessionWorktree(tenantId, sessionId);
+    }
+
+    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
+        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
+    }
+
     public SessionPage listSessions(String tenantId, String actorId,
             Long beforeCreatedAt, String beforeSessionId, int limit) {
         return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId, limit, "all", "");
@@ -217,5 +225,9 @@ class ManagedAgentReadEntries {
 
     public long databaseNow() {
         return turnExecution.databaseNow();
+    }
+
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
     }
 }

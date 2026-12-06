@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -42,6 +43,9 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 class HarnessRequestChannelTest {
     private static final String TENANT = "tenant";
@@ -174,7 +178,7 @@ class HarnessRequestChannelTest {
         assertThat(response.body()).isEqualTo("{\"v\":1}");
         String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
         assertThat(requests.find(TENANT, id).state()).isEqualTo(State.EXPIRED);
-        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+        assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).isEmpty();
     }
 
     @Test
@@ -198,7 +202,7 @@ class HarnessRequestChannelTest {
             try {
                 holders.submit(() -> {
                     while (!Thread.currentThread().isInterrupted()) {
-                        for (Request request : requests.deliver("boot-a", 32, 16L << 20)) {
+                        for (Request request : requests.deliver("boot-a", 32, 16L << 20, null)) {
                             requests.reply(request.tenantId(), request.requestId(), "boot-a",
                                     new Reply(204, Map.of(), null));
                             local.answered(request.tenantId(), request.requestId());
@@ -246,7 +250,7 @@ class HarnessRequestChannelTest {
                 .isInstanceOf(HttpTimeoutException.class);
         String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
         assertThat(requests.find(TENANT, id)).isEqualTo(new Outcome(State.EXPIRED, false, null));
-        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+        assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).isEmpty();
     }
 
     @Test
@@ -262,7 +266,109 @@ class HarnessRequestChannelTest {
             return null;
         });
         assertThat(queued).hasValue(1);
-        assertThat(requests.deliver("boot-a", 32, 16L << 20)).isEmpty();
+        assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).isEmpty();
+    }
+
+    @Test
+    void aReplyAfterTheQueuedDeadlineReachesTheCallerWhenAPollDeliveredTheItemInTime() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofSeconds(2)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var pending = channel.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        awaitItems(1);
+        long queuedAt = System.nanoTime();
+        Thread.sleep(1_200);
+        var item = requests.deliver("boot-a", 32, 16L << 20, null).getFirst();
+        // Past the deadline it was queued with, inside the time its delivery restarted.
+        Thread.sleep(Math.max(0, 2_600 - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - queuedAt)));
+        assertThat(requests.reply(TENANT, item.requestId(), "boot-a", new Reply(202, Map.of(), bytes("{}"))))
+                .isTrue();
+
+        assertThat(pending.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+    }
+
+    @Test
+    void aLeasedExchangeKeepsItsPlaceInTheQueuePastItsTimeoutUntilAPollDeliversIt() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var pending = channel.whileLeased(() -> true,
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(2_500);
+        assertThat(pending).isNotDone();
+
+        List<Request> delivered = holder(item -> new Reply(202, Map.of(), bytes("{}")));
+        assertThat(pending.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+        assertThat(delivered).hasSize(1);
+        assertThat(queued).hasValue(1);
+    }
+
+    @Test
+    void aLeasedExchangeKeepsRenewingAfterAPollReturnsItToTheQueue() throws Exception {
+        // The first renewal finds the item delivered; that poll's reply then never leaves, so it is returned.
+        var racing = spy(requests);
+        AtomicBoolean raced = new AtomicBoolean();
+        doAnswer(call -> {
+            if (!raced.compareAndSet(false, true)) {
+                return call.callRealMethod();
+            }
+            List<Request> taken = requests.deliver("boot-a", 32, 16L << 20, null);
+            boolean renewed = requests.extendQueued(call.getArgument(0), call.getArgument(1));
+            requests.undeliver("boot-a", taken);
+            return renewed;
+        }).when(racing).extendQueued(anyString(), anyString());
+        var racingChannel = new HarnessRequestChannel("pod-a", "boot-a", placements, racing, waits,
+                queued::incrementAndGet, polled::get);
+        try {
+            var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                    .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+            var pending = racingChannel.whileLeased(() -> true,
+                    () -> racingChannel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+            awaitItems(1);
+            Thread.sleep(2_500);
+            assertThat(raced).isTrue();
+            assertThat(pending).isNotDone();
+
+            holder(item -> new Reply(202, Map.of(), bytes("{}")));
+            assertThat(pending.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+            assertThat(queued).hasValue(1);
+        } finally {
+            racingChannel.close();
+        }
+    }
+
+    @Test
+    void aLeasedExchangeLapsesUndeliveredOnceItsLeaseIsLost() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        AtomicBoolean leased = new AtomicBoolean(true);
+        var pending = channel.whileLeased(leased::get,
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(1_500);
+        assertThat(pending).isNotDone();
+
+        leased.set(false);
+        assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(HttpTimeoutException.class);
+        String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
+        assertThat(requests.find(TENANT, id)).isEqualTo(new Outcome(State.EXPIRED, false, null));
+        assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).isEmpty();
+    }
+
+    @Test
+    void anEventPushStillEndsAtItsDispatchDeadlineAfterADelivery() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events/push"))
+                .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        long started = System.nanoTime();
+        var pending = channel.beforeDeadline(started + TimeUnit.SECONDS.toNanos(1),
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(500);
+        assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).hasSize(1);
+
+        assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(HttpTimeoutException.class);
+        assertThat(System.nanoTime() - started).isLessThan(TimeUnit.MILLISECONDS.toNanos(1_400));
     }
 
     @Test
@@ -283,7 +389,7 @@ class HarnessRequestChannelTest {
             List<Request> delivered = new CopyOnWriteArrayList<>();
             holders.submit(() -> {
                 while (delivered.isEmpty() && !Thread.currentThread().isInterrupted()) {
-                    delivered.addAll(requests.deliver("boot-b", 32, 16L << 20));
+                    delivered.addAll(requests.deliver("boot-b", 32, 16L << 20, null));
                 }
             });
             var pending = later.sendAsync(request, HttpResponse.BodyHandlers.ofString());
@@ -303,7 +409,7 @@ class HarnessRequestChannelTest {
         List<Request> delivered = new CopyOnWriteArrayList<>();
         holders.submit(() -> {
             while (!Thread.currentThread().isInterrupted()) {
-                for (Request request : requests.deliver("boot-a", 32, 16L << 20)) {
+                for (Request request : requests.deliver("boot-a", 32, 16L << 20, null)) {
                     delivered.add(request);
                     requests.reply(request.tenantId(), request.requestId(), "boot-a", answer.apply(request));
                 }

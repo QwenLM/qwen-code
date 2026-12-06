@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # MARKER_HTML is passed inline by the calling reporters (image-build/ecs-fleet-update/codeql-failure-issue.sh); REPO/DEDUP_LABEL are inherited from those callers' workflow step env; RUNNER_TEMP is runner-provided.
 # Print the number of the open issue whose body carries ${MARKER_HTML}, or
 # nothing when none does.
 #

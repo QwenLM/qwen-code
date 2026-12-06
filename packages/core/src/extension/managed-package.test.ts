@@ -13,6 +13,7 @@ import {
   compileManagedExtensionPackage,
   prepareManagedExtensionPackage,
   managedPackageRelativePath,
+  resolveManagedSubagentApprovalMode,
 } from './managed-package.js';
 import { findReleaseAsset } from './github.js';
 
@@ -243,6 +244,148 @@ describe('Managed raw package compiler', () => {
     ).rejects.toThrow('allowedTools');
   });
 
+  it('compiles extension subagent approvalMode and resolves parent/policy caps', async () => {
+    await file(
+      'agents/sql-reviewer.md',
+      [
+        '---',
+        'name: sql-reviewer',
+        'description: Review SQL',
+        'approvalMode: default',
+        '---',
+        'Review the supplied SQL and summarize the findings.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/auto-editor.md',
+      [
+        '---',
+        'name: auto-editor',
+        'description: Edit SQL',
+        'approvalMode: auto-edit',
+        '---',
+        'Edit SQL.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.agents.map((agent) => [agent.name, agent]),
+    );
+    expect(byName.get('fixture:sql-reviewer')?.approvalMode).toBe('default');
+    expect(byName.get('fixture:auto-editor')?.approvalMode).toBe('auto-edit');
+
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', undefined, 'default'),
+    ).toBe('yolo');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'default', 'default'),
+    ).toBe('default');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'auto-edit', 'default'),
+    ).toBe('default');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'auto-edit', 'auto-edit'),
+    ).toBe('auto-edit');
+    expect(resolveManagedSubagentApprovalMode('default', 'yolo', 'yolo')).toBe(
+      'default',
+    );
+    expect(resolveManagedSubagentApprovalMode('yolo', 'plan', 'yolo')).toBe(
+      'default',
+    );
+  });
+
+  it('rejects invalid subagent approvalMode values at compile time', async () => {
+    await file(
+      'agents/bad.md',
+      [
+        '---',
+        'name: bad',
+        'description: Bad approval mode',
+        'approvalMode: superuser',
+        '---',
+        'Body',
+      ].join('\n'),
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('approvalMode: invalid');
+  });
+
+  it('accepts and projects valid subagent maxTurns values', async () => {
+    await file(
+      'agents/bounded-review.md',
+      [
+        '---',
+        'name: bounded-review',
+        'description: Review a workspace using read-only tools.',
+        'maxTurns: 2',
+        '---',
+        'Inspect the requested file and summarize it.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/string-bounded.md',
+      [
+        '---',
+        'name: string-bounded',
+        'description: Review with string maxTurns.',
+        'maxTurns: "64"',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/unbounded.md',
+      [
+        '---',
+        'name: unbounded',
+        'description: Review without maxTurns.',
+        'maxTurns: ""',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/null-bounded.md',
+      [
+        '---',
+        'name: null-bounded',
+        'description: Review with a bare maxTurns key.',
+        'maxTurns:',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.agents.map((agent) => [agent.name, agent]),
+    );
+    expect(byName.get('fixture:bounded-review')?.maxTurns).toBe(2);
+    expect(byName.get('fixture:string-bounded')?.maxTurns).toBe(64);
+    expect(byName.get('fixture:unbounded')).not.toHaveProperty('maxTurns');
+    expect(byName.get('fixture:null-bounded')).not.toHaveProperty('maxTurns');
+  });
+
+  it.each(['0', '-1', '1.5', 'abc', '"   "', 'true', '9007199254740992'])(
+    'rejects invalid subagent maxTurns value %s at compile time',
+    async (rawValue) => {
+      await file(
+        'agents/bad-turns.md',
+        [
+          '---',
+          'name: bad-turns',
+          'description: Invalid maxTurns',
+          `maxTurns: ${rawValue}`,
+          '---',
+          'Body',
+        ].join('\n'),
+      );
+      await expect(
+        compileManagedExtensionPackage(root, { target }),
+      ).rejects.toThrow('agents/bad-turns.md.maxTurns: invalid');
+    },
+  );
+
   it('checks unsupported fields in source format before a converter can discard them', async () => {
     await fs.rm(path.join(root, 'qwen-extension.json'));
     await file(
@@ -367,5 +510,17 @@ describe('Managed raw package compiler', () => {
     expect(
       findReleaseAsset(assets, { platform: 'linux', arch: 'arm64' }),
     ).toBeUndefined();
+  });
+
+  it('rejects extension packages declaring more than 64 agents at compile time', async () => {
+    for (let i = 0; i < 65; i++) {
+      await file(
+        `agents/agent-${i}.md`,
+        `---\nname: agent-${i}\ndescription: Agent ${i}\napprovalMode: default\n---\nBody`,
+      );
+    }
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('component catalog limit exceeded');
   });
 });
