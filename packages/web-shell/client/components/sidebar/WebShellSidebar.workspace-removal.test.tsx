@@ -6006,6 +6006,79 @@ describe('WebShellSidebar session source switch', () => {
     ).toBe('default');
   });
 
+  it('keeps archived standalone chats out of the scheduled-task filter', async () => {
+    const standaloneCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'standalone_sessions_v1'],
+    };
+    connection.capabilities = standaloneCapabilities;
+    workspace.capabilities = standaloneCapabilities;
+    archived.sessions.push({
+      sessionId: 'archived-bound-session',
+      displayName: 'Archived bound session',
+      workspaceCwd: '/tmp/project',
+      sourceType: 'scheduled_task',
+      sourceId: 'task-1',
+      isArchived: true,
+    });
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'archived-standalone-chat',
+          displayName: 'Archived standalone chat',
+          context: { kind: 'standalone' },
+        },
+      ],
+    });
+    renderSidebar({
+      layout: 'rail',
+      activePage: 'settings',
+      primaryNav: { items: ['channels'] },
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    await openArchiveSettings();
+    const filterTrigger =
+      archivedSessionsTarget.querySelector<HTMLButtonElement>(
+        'button[aria-label="Filter and sort archived conversations"]',
+      )!;
+    expect(filterTrigger).not.toBeNull();
+
+    const pickArchiveFilterOption = async (label: string) => {
+      await act(async () => {
+        click(filterTrigger, true);
+        await Promise.resolve();
+      });
+      const item = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ).find((candidate) => candidate.textContent?.trim() === label)!;
+      expect(item).toBeDefined();
+      await act(async () => {
+        click(item, true);
+        await Promise.resolve();
+      });
+    };
+
+    listStandaloneSessionsPage.mockClear();
+    await pickArchiveFilterOption('Scheduled tasks');
+
+    // The archived read is scoped to bound controller sessions...
+    expect(
+      useSessions.mock.calls.findLast(
+        ([options]) => options?.archiveState === 'archived',
+      )?.[0]?.sourceType,
+    ).toBe('scheduled_task');
+    // ...and the standalone catalog is neither fetched nor rendered in the
+    // archived panel under it (the live list keeps showing it: default source).
+    expect(archivedSessionsTarget.textContent).toContain(
+      'Archived bound session',
+    );
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'Archived standalone chat',
+    );
+    expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
+  });
+
   it('switches primary and workspace-qualified lists from tasks to channels', async () => {
     renderSidebar();
 
@@ -6043,6 +6116,21 @@ describe('WebShellSidebar session source switch', () => {
         ([options]) => options?.sourceType === 'channel',
       ),
     ).toBe(true);
+  });
+
+  it('disables New session while a non-default source is selected', async () => {
+    renderSidebar();
+    const newTask = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New session"]',
+    );
+    expect(newTask).not.toBeNull();
+    expect(newTask?.disabled).toBe(false);
+
+    await switchSessionSource('Scheduled tasks');
+    expect(newTask?.disabled).toBe(true);
+
+    await switchSessionSource('Tasks');
+    expect(newTask?.disabled).toBe(false);
   });
 
   it('hides the switch and keeps legacy session requests unfiltered', async () => {

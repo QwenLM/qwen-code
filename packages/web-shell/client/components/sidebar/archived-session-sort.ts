@@ -11,6 +11,7 @@ export type ArchivedConversationType =
   | 'all'
   | 'tasks'
   | 'channels'
+  | 'scheduled_tasks'
   | 'local'
   | 'cloud';
 

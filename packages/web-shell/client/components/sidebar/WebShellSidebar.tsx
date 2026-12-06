@@ -1885,7 +1885,9 @@ export function WebShellSidebar({
   const hasArchivedOriginOptions = managedArchivedSessions !== undefined;
   const effectiveArchiveType: ArchivedConversationType =
     (!hasArchivedSourceOptions &&
-      (archiveType === 'tasks' || archiveType === 'channels')) ||
+      (archiveType === 'tasks' ||
+        archiveType === 'channels' ||
+        archiveType === 'scheduled_tasks')) ||
     (!hasArchivedOriginOptions &&
       (archiveType === 'local' || archiveType === 'cloud'))
       ? 'all'
@@ -1897,7 +1899,9 @@ export function WebShellSidebar({
           ? 'default'
           : effectiveArchiveType === 'channels'
             ? 'channel'
-            : undefined
+            : effectiveArchiveType === 'scheduled_tasks'
+              ? 'scheduled_task'
+              : undefined
         : 'default'
       : undefined;
   const showLocalArchived = effectiveArchiveType !== 'cloud';
@@ -3132,7 +3136,7 @@ export function WebShellSidebar({
     if (
       !archivedExpanded ||
       !showLocalArchived ||
-      archiveSourceType === 'channel'
+      (archiveSourceType !== undefined && archiveSourceType !== 'default')
     ) {
       setStandaloneArchivedStatus((current) =>
         current.count === 0 &&
@@ -3150,7 +3154,10 @@ export function WebShellSidebar({
             },
       );
     }
-    if (!archivedExpanded || archiveSourceType === 'channel') {
+    if (
+      !archivedExpanded ||
+      (archiveSourceType !== undefined && archiveSourceType !== 'default')
+    ) {
       setKnownStandaloneArchivedCount(0);
     }
     if (!archivedExpanded || !showLocalArchived) return;
@@ -3857,7 +3864,15 @@ export function WebShellSidebar({
     '--web-shell-sidebar-min-width': `${sidebarMinWidth}px`,
     '--web-shell-sidebar-max-width': `${getSidebarMaxWidth()}px`,
   } as CSSProperties;
-  const newSessionDisabled = creatingSession || overloadPaused;
+  // On a non-default source tab the created default-source session would not
+  // appear in the scoped list, so the create affordances are disabled instead
+  // of reading as dead buttons.
+  const newSessionDisabled =
+    creatingSession ||
+    overloadPaused ||
+    (!channelNavigationEnabled &&
+      selectedSessionSource !== undefined &&
+      selectedSessionSource !== 'default');
   const renderOverloadStrip = (compactRail = false) => {
     const showLabel = !compactRail && (!collapsed || homePreviewOpen);
     const railTitle = overloadDetail
@@ -8408,7 +8423,7 @@ export function WebShellSidebar({
   const archivedStandaloneSessionsVisible =
     standaloneSessionsSupported &&
     showLocalArchived &&
-    archiveSourceType !== 'channel';
+    (archiveSourceType === undefined || archiveSourceType === 'default');
   const handleStandaloneMutation = useCallback(() => {
     setStandaloneRefreshKey((value) => value + 1);
   }, []);
@@ -8674,6 +8689,10 @@ export function WebShellSidebar({
             {
               value: 'channels' as const,
               label: t('sidebar.sessionSource.channels'),
+            },
+            {
+              value: 'scheduled_tasks' as const,
+              label: t('sidebar.sessionSource.scheduledTasks'),
             },
           ]
         : []),

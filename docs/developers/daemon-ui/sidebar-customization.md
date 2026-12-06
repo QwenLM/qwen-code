@@ -190,7 +190,7 @@ interface WebShellSidebarOptions {
   enabled?: boolean; // show/hide sidebar (default: true, including when sidebar is omitted)
   defaultCollapsed?: boolean; // initial collapsed state (persisted in localStorage)
   showCompactToggle?: boolean; // show the collapse button in the chat area (default: true)
-  showSessionSourceSwitch?: boolean; // show the Tasks/Channels switch (default: true)
+  showSessionSourceSwitch?: boolean; // show the Tasks/Channels/Scheduled tasks switch (default: true)
   showLive?: boolean; // show daemon-owned Live conversations (default: false)
   branding?: false | WebShellSidebarBranding;
   primaryNav?: WebShellSidebarPrimaryNavOptions;
@@ -211,9 +211,12 @@ sidebar={{
 }}
 ```
 
-This removes the Tasks/Channels switch and fixes every active, archived, primary,
-and secondary session query to `sourceType: "default"`. Omitting the option keeps
-channel-session access. When a dedicated Channels rail entry is available, it replaces the source tabs; otherwise the tabs remain.
+This removes the Tasks/Channels/Scheduled tasks switch and fixes every active,
+archived, primary, and secondary session query to `sourceType: "default"`.
+Omitting the option keeps channel-session and scheduled-task-session access.
+The Scheduled tasks tab appears in the same switch and needs no extra option.
+When a dedicated Channels rail entry is available, it replaces the source tabs;
+otherwise the tabs remain.
 
 ### Live conversations — `showLive`
 
