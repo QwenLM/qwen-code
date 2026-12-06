@@ -19,6 +19,7 @@ import {
 import {
   PersistedSessionListCache,
   isSessionCatalogRelevantFilename,
+  type PersistedSessionListLookup,
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
   type WatchSessionListDirectory,
@@ -1498,16 +1499,19 @@ describe('PersistedSessionListCache', () => {
 
         // 2) Concurrent scan ABA: transient.jsonl appears, is read by scan 1,
         // and is deleted before scan 1 finishes; a concurrent lookup arriving
-        // before scan 1 resolves must start a fresh scan and see 0 sessions.
+        // before scan 1 resolves coalesces onto one deferred follow-up scan
+        // (no parallel scan storm) and receives 0 sessions once scan 1 settles.
         cache.invalidate(SCOPE);
         await new Promise((resolve) => setTimeout(resolve, 25));
         const cReady = deferred<void>();
         const cCanRead = deferred<void>();
         const cReadDone = deferred<void>();
         const cCanFinish = deferred<void>();
+        let abaLoaderStarts = 0;
         const concurrentScan = cache.lookup(
           SCOPE,
           async () => {
+            abaLoaderStarts += 1;
             cReady.resolve();
             await cCanRead.promise;
             const snap = await readDiskSessions();
@@ -1529,20 +1533,331 @@ describe('PersistedSessionListCache', () => {
         await cReadDone.promise;
         fs.unlinkSync(transientConcurrent);
 
-        const freshLookup = cache.lookup(SCOPE, readDiskSessions, {
-          watchDir: tempDir,
-        });
-        expect(freshLookup.status).toBe('scan');
-        expect((await freshLookup.promise).sessions).toHaveLength(0);
+        const freshLookup = cache.lookup(
+          SCOPE,
+          async () => {
+            abaLoaderStarts += 1;
+            return readDiskSessions();
+          },
+          { watchDir: tempDir },
+        );
+        expect(freshLookup.status).toBe('single_flight');
+        // No parallel loader launched while scan 1 is still running.
+        expect(abaLoaderStarts).toBe(1);
 
         cCanFinish.resolve();
         expect((await concurrentScan.promise).sessions).toHaveLength(1);
+        expect((await freshLookup.promise).sessions).toHaveLength(0);
+        expect(abaLoaderStarts).toBe(2);
 
         const afterConcurrent = cache.lookup(SCOPE, readDiskSessions, {
           watchDir: tempDir,
         });
         expect(afterConcurrent.status).toBe('cache_hit');
         expect((await afterConcurrent.promise).sessions).toHaveLength(0);
+        expect(watchSpy).not.toHaveBeenCalled();
+      } finally {
+        cache?.clear();
+        watchSpy.mockRestore();
+        if (originalPlatformDescriptor) {
+          Object.defineProperty(
+            process,
+            'platform',
+            originalPlatformDescriptor,
+          );
+        }
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('revalidates via a shared fresh scan when pre-scan fingerprinting hits stat_failed on darwin', async () => {
+      const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'platform',
+      );
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-darwin-stat-failed-'),
+      );
+      const origLstat = fs.lstatSync.bind(fs);
+      let failNextLstat = true;
+      const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((
+        p: fs.PathLike,
+        opts?: fs.StatSyncOptions,
+      ) => {
+        if (failNextLstat && String(p).endsWith('vanishing.jsonl')) {
+          failNextLstat = false;
+          // Simulate the file disappearing between readdirSync and lstatSync.
+          try {
+            fs.unlinkSync(String(p));
+          } catch {
+            // already removed
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return origLstat(p, opts);
+      }) as typeof fs.lstatSync);
+      const watchSpy = vi.spyOn(fs, 'watch');
+      let cache: PersistedSessionListCache | undefined;
+      try {
+        Object.defineProperty(process, 'platform', {
+          value: 'darwin',
+          configurable: true,
+        });
+        cache = new PersistedSessionListCache(2_000, 50_000, {
+          watchedTtlMs: 30_000,
+        });
+
+        const readDiskSessions =
+          async (): Promise<PersistedSessionListSnapshot> => {
+            const files = fs
+              .readdirSync(tempDir)
+              .filter(
+                (name) =>
+                  name.endsWith('.jsonl') && !name.endsWith('.ledger.jsonl'),
+              )
+              .sort();
+            return snapshot(files.length);
+          };
+
+        fs.writeFileSync(path.join(tempDir, 'vanishing.jsonl'), '{"line":1}\n');
+
+        const gate1 = deferred<void>();
+        const entered1 = deferred<void>();
+        const scan1 = cache.lookup(
+          SCOPE,
+          async () => {
+            const initial = await readDiskSessions();
+            entered1.resolve();
+            await gate1.promise;
+            return initial;
+          },
+          { watchDir: tempDir },
+        );
+        expect(scan1.status).toBe('scan');
+        await entered1.promise;
+        expect(failNextLstat).toBe(false);
+
+        // Write a valid new session while scan1 (which started with stat_failed) is paused.
+        fs.writeFileSync(path.join(tempDir, 'created.jsonl'), '{"line":1}\n');
+
+        // Request 2 must NOT join unverified scan1; it starts a revalidated scan2.
+        const gate2 = deferred<void>();
+        const entered2 = deferred<void>();
+        const scan2 = cache.lookup(
+          SCOPE,
+          async () => {
+            const fresh = await readDiskSessions();
+            entered2.resolve();
+            await gate2.promise;
+            return fresh;
+          },
+          { watchDir: tempDir },
+        );
+        expect(scan2.status).toBe('scan');
+        await entered2.promise;
+
+        // Request 3 arriving while scan2 is healthy shares scan2 via single_flight.
+        const req3 = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(req3.status).toBe('single_flight');
+
+        gate2.resolve();
+        expect((await scan2.promise).sessions).toHaveLength(1);
+        expect((await req3.promise).sessions).toHaveLength(1);
+
+        // scan1 completing afterward must not overwrite the fresh cache.
+        gate1.resolve();
+        expect((await scan1.promise).sessions).toHaveLength(0);
+        const cached = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(cached.status).toBe('cache_hit');
+        expect((await cached.promise).sessions).toHaveLength(1);
+        expect(watchSpy).not.toHaveBeenCalled();
+      } finally {
+        cache?.clear();
+        lstatSpy.mockRestore();
+        watchSpy.mockRestore();
+        if (originalPlatformDescriptor) {
+          Object.defineProperty(
+            process,
+            'platform',
+            originalPlatformDescriptor,
+          );
+        }
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('coalesces mid-scan atomic .artifacts.json updates into one follow-up scan without spawning parallel loaders on darwin', async () => {
+      const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'platform',
+      );
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-darwin-artifacts-burst-'),
+      );
+      const watchSpy = vi.spyOn(fs, 'watch');
+      let cache: PersistedSessionListCache | undefined;
+      try {
+        Object.defineProperty(process, 'platform', {
+          value: 'darwin',
+          configurable: true,
+        });
+        cache = new PersistedSessionListCache(2_000, 50_000, {
+          watchedTtlMs: 30_000,
+        });
+
+        const readDiskSessions =
+          async (): Promise<PersistedSessionListSnapshot> => {
+            const files = fs
+              .readdirSync(tempDir)
+              .filter(
+                (name) =>
+                  name.endsWith('.jsonl') && !name.endsWith('.ledger.jsonl'),
+              )
+              .sort();
+            return snapshot(files.length);
+          };
+
+        fs.writeFileSync(path.join(tempDir, 's0.jsonl'), '{"line":1}\n');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+
+        let activeLoaders = 0;
+        let maxActiveLoaders = 0;
+        let totalLoaders = 0;
+        const gate1 = deferred<void>();
+        const entered1 = deferred<void>();
+        const trackedLoader =
+          (gate?: ReturnType<typeof deferred<void>>) => async () => {
+            totalLoaders += 1;
+            activeLoaders += 1;
+            maxActiveLoaders = Math.max(maxActiveLoaders, activeLoaders);
+            try {
+              const snap = await readDiskSessions();
+              if (gate) {
+                entered1.resolve();
+                await gate.promise;
+              }
+              return snap;
+            } finally {
+              activeLoaders -= 1;
+            }
+          };
+
+        const scan1 = cache.lookup(SCOPE, trackedLoader(gate1), {
+          watchDir: tempDir,
+        });
+        expect(scan1.status).toBe('scan');
+        await entered1.promise;
+
+        // Atomically replace .artifacts.json 5 times while scan1 is in flight,
+        // issuing a lookup after each write.
+        const queuedLookups: PersistedSessionListLookup[] = [];
+        for (let i = 0; i < 5; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const tmpArtifact = path.join(tempDir, `.artifacts.tmp.${i}`);
+          const targetArtifact = path.join(tempDir, 's0.artifacts.json');
+          fs.writeFileSync(tmpArtifact, JSON.stringify({ count: i + 1 }));
+          fs.renameSync(tmpArtifact, targetArtifact);
+          const next = cache.lookup(SCOPE, trackedLoader(), {
+            watchDir: tempDir,
+          });
+          expect(next.status).toBe('single_flight');
+          queuedLookups.push(next);
+        }
+
+        // Peak parallelism remains 1 while scan1 is in flight (NOT 6 parallel loaders).
+        expect(totalLoaders).toBe(1);
+        expect(maxActiveLoaders).toBe(1);
+
+        gate1.resolve();
+        expect((await scan1.promise).sessions).toHaveLength(1);
+        const results = await Promise.all(queuedLookups.map((l) => l.promise));
+        expect(results.every((r) => r.sessions.length === 1)).toBe(true);
+        // Only 1 initial scan + 1 coalesced follow-up scan ran sequentially.
+        expect(totalLoaders).toBe(2);
+        expect(maxActiveLoaders).toBe(1);
+
+        // Confirmed relevant session write preempts a queued follow-up immediately.
+        cache.invalidate(SCOPE);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        const gate2 = deferred<void>();
+        const entered2 = deferred<void>();
+        const scan2 = cache.lookup(
+          SCOPE,
+          async () => {
+            const snap = await readDiskSessions();
+            entered2.resolve();
+            await gate2.promise;
+            return snap;
+          },
+          { watchDir: tempDir },
+        );
+        expect(scan2.status).toBe('scan');
+        await entered2.promise;
+
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        const tmpArt = path.join(tempDir, '.artifacts.tmp.preempt');
+        fs.writeFileSync(tmpArt, '{"count":99}');
+        fs.renameSync(tmpArt, path.join(tempDir, 's0.artifacts.json'));
+        const waitingOnArtifacts = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(waitingOnArtifacts.status).toBe('single_flight');
+
+        // Now create a real session file and issue a lookup while scan2 is still paused.
+        fs.writeFileSync(path.join(tempDir, 's1.jsonl'), '{"line":1}\n');
+        const immediateScan = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(immediateScan.status).toBe('scan');
+        expect((await immediateScan.promise).sessions).toHaveLength(2);
+        expect((await waitingOnArtifacts.promise).sessions).toHaveLength(2);
+        gate2.resolve();
+        expect((await scan2.promise).sessions).toHaveLength(1);
+
+        // Aborting all waiters on a queued follow-up cancels it cleanly (0 follow-up scans).
+        cache.invalidate(SCOPE);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        const gate3 = deferred<void>();
+        const entered3 = deferred<void>();
+        let abortedFollowUpCalls = 0;
+        const scan3 = cache.lookup(
+          SCOPE,
+          async () => {
+            const snap = await readDiskSessions();
+            entered3.resolve();
+            await gate3.promise;
+            return snap;
+          },
+          { watchDir: tempDir },
+        );
+        expect(scan3.status).toBe('scan');
+        await entered3.promise;
+
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        const tmpArtAbort = path.join(tempDir, '.artifacts.tmp.abort');
+        fs.writeFileSync(tmpArtAbort, '{"count":100}');
+        fs.renameSync(tmpArtAbort, path.join(tempDir, 's0.artifacts.json'));
+        const abortCtrl = new AbortController();
+        const abortedFollowUp = cache.lookup(
+          SCOPE,
+          async () => {
+            abortedFollowUpCalls += 1;
+            return readDiskSessions();
+          },
+          { watchDir: tempDir, signal: abortCtrl.signal },
+        );
+        expect(abortedFollowUp.status).toBe('single_flight');
+        abortCtrl.abort(new Error('client left'));
+        await expect(abortedFollowUp.promise).rejects.toThrow('client left');
+
+        gate3.resolve();
+        await scan3.promise;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(abortedFollowUpCalls).toBe(0);
         expect(watchSpy).not.toHaveBeenCalled();
       } finally {
         cache?.clear();
