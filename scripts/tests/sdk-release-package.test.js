@@ -412,7 +412,47 @@ it.skipIf(process.platform === 'win32')(
         chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
       }
     }
+    // Seed an undeclared on-disk mirror for linux-riscv64 so the absence
+    // assertion below genuinely proves declaration-driven selection rather than
+    // copying whatever mirror directories happen to sit on disk.
+    const undeclaredRiscvMirror = join(
+      legacySplitWork,
+      'native',
+      'linux-riscv64',
+      'package',
+    );
+    const undeclaredRiscvBin = join(
+      undeclaredRiscvMirror,
+      'vendor',
+      'session-scan',
+      'riscv64-linux',
+      'qwen-session-scan',
+    );
+    mkdirSync(dirname(undeclaredRiscvBin), { recursive: true });
+    writeFileSync(
+      join(undeclaredRiscvMirror, 'package.json'),
+      JSON.stringify({
+        name: '@qwen-code/native-linux-riscv64',
+        version: '0.29.5',
+      }),
+    );
+    writeFileSync(undeclaredRiscvBin, 'undeclared-riscv64-binary');
+    chmodSync(undeclaredRiscvBin, 0o755);
+
     bundleCliFromNpm({ cliDistDir: legacyCliDir, sdkRoot: legacySdkRoot });
+    expect(
+      existsSync(
+        join(
+          legacySdkRoot,
+          'dist',
+          'cli',
+          'vendor',
+          'session-scan',
+          'x64-linux',
+          'qwen-session-scan',
+        ),
+      ),
+    ).toBe(true);
     expect(
       existsSync(
         join(
@@ -426,6 +466,73 @@ it.skipIf(process.platform === 'win32')(
         ),
       ),
     ).toBe(false);
+
+    // Legacy pre-split CLI tarball (no @qwen-code/native-* optionalDependencies,
+    // vendor/ripgrep holding only the 5 core platforms without riscv64) must
+    // bundle cleanly and still fail closed if any core ripgrep binary is missing.
+    const preSplitWork = mkdtempSync(join(tmpdir(), 'sdk-bundle-presplit-'));
+    dirs.push(preSplitWork);
+    const preSplitCliDir = join(preSplitWork, 'package');
+    const preSplitSdkRoot = join(preSplitWork, 'sdk');
+    mkdirSync(join(preSplitSdkRoot, 'dist'), { recursive: true });
+    mkdirSync(join(preSplitCliDir, 'vendor', 'tree-sitter'), {
+      recursive: true,
+    });
+    writeFileSync(join(preSplitCliDir, 'cli.js'), 'console.log("cli");\n');
+    writeFileSync(
+      join(preSplitCliDir, 'package.json'),
+      JSON.stringify({
+        name: '@qwen-code/qwen-code',
+        version: '0.29.4',
+      }),
+    );
+    for (const [vendorDir, rgLeaf] of [
+      ['x64-linux', 'rg'],
+      ['arm64-linux', 'rg'],
+      ['arm64-darwin', 'rg'],
+      ['x64-darwin', 'rg'],
+      ['x64-win32', 'rg.exe'],
+    ]) {
+      const rgPath = join(
+        preSplitCliDir,
+        'vendor',
+        'ripgrep',
+        vendorDir,
+        rgLeaf,
+      );
+      mkdirSync(dirname(rgPath), { recursive: true });
+      writeFileSync(rgPath, `rg:${vendorDir}`);
+      chmodSync(rgPath, rgLeaf.endsWith('.exe') ? 0o644 : 0o755);
+    }
+    expect(() =>
+      bundleCliFromNpm({
+        cliDistDir: preSplitCliDir,
+        sdkRoot: preSplitSdkRoot,
+      }),
+    ).not.toThrow();
+    expect(
+      existsSync(
+        join(
+          preSplitSdkRoot,
+          'dist',
+          'cli',
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        ),
+      ),
+    ).toBe(true);
+
+    rmSync(join(preSplitCliDir, 'vendor', 'ripgrep', 'x64-linux', 'rg'));
+    expect(() =>
+      bundleCliFromNpm({
+        cliDistDir: preSplitCliDir,
+        sdkRoot: preSplitSdkRoot,
+      }),
+    ).toThrow(
+      /Missing bundled ripgrep binary for linux-x64: vendor\/ripgrep\/x64-linux\/rg/,
+    );
 
     // An explicit but malformed/empty additive optionalDependency must fail
     // closed instead of being silently treated as an older 5-package CLI.

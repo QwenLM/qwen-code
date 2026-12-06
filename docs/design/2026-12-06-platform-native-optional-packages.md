@@ -9,7 +9,7 @@ Status: Proposed / Implementing (2026-12-06)
 The published `@qwen-code/qwen-code` npm tarball bundles every supported platform's native executables from `packages/core/vendor/` into a single archive:
 
 - `vendor/ripgrep/` (~24.0 MiB across 5 platforms: `x64-linux`, `arm64-linux`, `arm64-darwin`, `x64-darwin`, `x64-win32`)
-- `vendor/session-scan/` (~1.91 MiB across 3 platforms: `x64-linux`, `arm64-linux`, `arm64-darwin`)
+- `vendor/session-scan/` (~1.91 MiB across 3 platforms at split time: `x64-linux`, `arm64-linux`, `arm64-darwin`; expanded to 4 platforms / ~2.56 MiB total with `riscv64-linux` in the follow-up package)
 - `vendor/landlock-run/` (~77 KiB across 2 Linux platforms: `x64-linux`, `arm64-linux`, plus ~14 KiB of C sources under `src/`)
 
 Every user installs 75%–80% foreign-platform executables they can never run, and the combined unpacked size of `@qwen-code/qwen-code` crossed the `160 MiB` (`167,772,160` bytes) release gate in `scripts/prepare-package.js` (`167,995,783` bytes on release run `47546941740`, `167,996,084` bytes on `dce687714a5`). Even after PR #19206 excluded `vendor/session-scan/src`, headroom before #19163 was only `~14.7 KiB`.

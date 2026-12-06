@@ -9,7 +9,7 @@
 当前发布的 `@qwen-code/qwen-code` npm tarball 将 `packages/core/vendor/` 下所有受支持平台的原生可执行文件全部打包进同一个压缩包：
 
 - `vendor/ripgrep/`（覆盖 5 个平台：`x64-linux`、`arm64-linux`、`arm64-darwin`、`x64-darwin`、`x64-win32`，合计约 24.0 MiB）
-- `vendor/session-scan/`（覆盖 3 个平台：`x64-linux`、`arm64-linux`、`arm64-darwin`，合计约 1.91 MiB）
+- `vendor/session-scan/`（拆包时覆盖 3 个平台：`x64-linux`、`arm64-linux`、`arm64-darwin`，合计约 1.91 MiB；后续随 `riscv64-linux` 包扩展至 4 个平台、合计约 2.56 MiB）
 - `vendor/landlock-run/`（覆盖 2 个 Linux 平台：`x64-linux`、`arm64-linux`，约 77 KiB，外加 `src/` 下约 14 KiB 的 C 源码）
 
 每个用户下载安装的二进制中有 75%–80% 属于异平台文件，永远不会执行；同时 `@qwen-code/qwen-code` 的解包总大小已经突破 `scripts/prepare-package.js` 中的 `160 MiB`（`167,772,160` 字节）发版硬上限（Release run `47546941740` 为 `167,995,783` 字节，`dce687714a5` 为 `167,996,084` 字节）。即便在 PR #19206 排除了 `vendor/session-scan/src` 之后，#19163 合入前的余量也仅剩约 `14.7 KiB`。

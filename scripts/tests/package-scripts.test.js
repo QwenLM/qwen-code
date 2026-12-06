@@ -14,6 +14,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,6 +35,10 @@ import {
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
 } from '../release-packages.mjs';
+import {
+  isSessionScanPlatformSupported,
+  setupSessionScanBinary,
+} from '../../packages/core/scripts/postinstall.js';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
@@ -3442,6 +3447,56 @@ describe('package scripts', () => {
         );
       } finally {
         rmSync(workspace, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall restores 0755 on linux/riscv64 session-scan helper and skips unsupported pairs',
+    () => {
+      expect(isSessionScanPlatformSupported('linux', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'riscv64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'riscv64')).toBe(false);
+      expect(isSessionScanPlatformSupported('win32', 'x64')).toBe(false);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-riscv64-'));
+      try {
+        const riscvBin = path.join(tmp, 'riscv64-linux', 'qwen-session-scan');
+        mkdirSync(path.dirname(riscvBin), { recursive: true });
+        writeFileSync(riscvBin, '#!/bin/sh\n');
+        chmodSync(riscvBin, 0o644);
+
+        const darwinRiscvBin = path.join(
+          tmp,
+          'riscv64-darwin',
+          'qwen-session-scan',
+        );
+        mkdirSync(path.dirname(darwinRiscvBin), { recursive: true });
+        writeFileSync(darwinRiscvBin, '#!/bin/sh\n');
+        chmodSync(darwinRiscvBin, 0o644);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'linux',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(true);
+        expect(statSync(riscvBin).mode & 0o777).toBe(0o755);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(false);
+        expect(statSync(darwinRiscvBin).mode & 0o777).toBe(0o644);
+      } finally {
+        rmSync(tmp, { force: true, recursive: true });
       }
     },
   );
