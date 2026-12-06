@@ -412,14 +412,16 @@ async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    // A durable cron scheduler left running from an earlier test can recreate
-    // <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
     // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
-    // maxRetries absorbs that race.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
     await fsp.rm(runtimeDir, {
       recursive: true,
       force: true,
-      maxRetries: 10,
+      maxRetries: 2,
+      retryDelay: 50,
     });
   }
 }
@@ -1321,14 +1323,16 @@ describe('multi-workspace session dispatch', () => {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    // A durable cron scheduler left running from an earlier test can recreate
-    // <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
     // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
-    // maxRetries absorbs that race.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
     await fsp.rm(testRuntimeDir, {
       recursive: true,
       force: true,
-      maxRetries: 10,
+      maxRetries: 2,
+      retryDelay: 50,
     });
   });
 
