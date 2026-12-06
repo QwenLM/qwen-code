@@ -26,7 +26,11 @@ import {
   reviewSourceDigestForBuild,
 } from '../copy_bundle_assets.js';
 import { copyFiles } from '../copy_files.js';
-import { preparePackage, swapStagedNativeDir } from '../prepare-package.js';
+import {
+  nativeStageLockRoot,
+  preparePackage,
+  swapStagedNativeDir,
+} from '../prepare-package.js';
 import {
   NPM_BUN_OPTIONAL_DEPENDENCIES,
   NPM_OPENTUI_NATIVE_ASSETS,
@@ -58,6 +62,7 @@ describe('package asset scripts', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     for (const tempDir of tempDirs.splice(0)) {
+      rmSync(nativeStageLockRoot(tempDir), { force: true, recursive: true });
       rmSync(tempDir, { force: true, recursive: true });
     }
   });
@@ -1226,18 +1231,20 @@ describe('package asset scripts', () => {
     const deadPid = deadChild.pid;
 
     // 2. Simulate crash mid-swap: dist-native moved to .dist-native-backup,
-    //    leftover staging dir, and dead-PID lock left behind.
+    //    leftover staging dir, and a dead-PID active ticket left behind.
+    const lockRoot = nativeStageLockRoot(rootDir);
     fs.renameSync(nativeOutDir, path.join(rootDir, '.dist-native-backup'));
     mkdirSync(path.join(rootDir, '.dist-native-staging-crashed'), {
       recursive: true,
     });
-    mkdirSync(path.join(rootDir, '.dist-native.lock'), { recursive: true });
+    mkdirSync(lockRoot, { recursive: true });
     writeFileSync(
-      path.join(rootDir, '.dist-native.lock', 'owner.json'),
-      JSON.stringify({ pid: deadPid, token: 'dead-holder' }) + '\n',
+      path.join(lockRoot, '000000000000099.lock'),
+      JSON.stringify({ pid: deadPid }) + '\n',
     );
 
     preparePackage({ rootDir, requireNativeAudioCapture: false });
+    expect(existsSync(path.join(lockRoot, '000000000000099.done'))).toBe(true);
     for (const spec of NATIVE_PLATFORM_SPECS) {
       expect(
         existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
@@ -1248,8 +1255,17 @@ describe('package asset scripts', () => {
       readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
     ).toEqual([]);
 
-    // 3. Simulate crash mid-cleanup: dist/vendor/ripgrep was deleted while
-    //    dist/vendor/session-scan and dist/vendor/landlock-run remain.
+    // 3. Simulate crash mid-cleanup: dist/vendor/ripgrep/COPYING deleted while
+    //    rg files, session-scan, and landlock-run remain. Retry must recover
+    //    COPYING from same-version dist-native and finish cleaning dist/vendor.
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      const rgLeaf = spec.os === 'win32' ? 'rg.exe' : 'rg';
+      writeFile(
+        rootDir,
+        `dist/vendor/ripgrep/${spec.vendorDir}/${rgLeaf}`,
+        `${spec.id}-ripgrep`,
+      );
+    }
     writeFile(
       rootDir,
       'dist/vendor/session-scan/x64-linux/qwen-session-scan',
@@ -1261,6 +1277,9 @@ describe('package asset scripts', () => {
       'leftover-ll',
     );
     preparePackage({ rootDir, requireNativeAudioCapture: false });
+    expect(existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'))).toBe(
+      false,
+    );
     expect(
       existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan')),
     ).toBe(false);
@@ -1272,14 +1291,71 @@ describe('package asset scripts', () => {
         existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
         spec.id,
       ).toBe(true);
+      expect(
+        existsSync(
+          path.join(nativeOutDir, spec.id, 'vendor', 'ripgrep', 'COPYING'),
+        ),
+        `${spec.id} COPYING`,
+      ).toBe(true);
     }
 
-    // 4. Simulate 4 concurrent processes contending on reclaiming the same
-    //    expired lock on a fallback checkout: none may evict a live winner.
-    mkdirSync(path.join(rootDir, '.dist-native.lock'), { recursive: true });
+    // Missing COPYING across every valid same-version source must fail closed.
+    rmSync(
+      path.join(nativeOutDir, 'linux-x64', 'vendor', 'ripgrep', 'COPYING'),
+    );
+    expect(() =>
+      preparePackage({ rootDir, requireNativeAudioCapture: false }),
+    ).toThrow(
+      /Required native asset not found for @qwen-code\/native-linux-x64: vendor\/ripgrep\/COPYING/,
+    );
+    writeFile(rootDir, 'dist-native/linux-x64/vendor/ripgrep/COPYING', 'MIT\n');
+
+    // 4. Reject reusing an older version's dist-native when root version bumps
+    //    and a required binary is missing from the new dist/vendor inputs.
+    const rootPkgPath = path.join(rootDir, 'package.json');
+    const prevRootPkg = readFileSync(rootPkgPath, 'utf8');
+    const bumpedRootPkg = JSON.parse(prevRootPkg);
+    bumpedRootPkg.version = '0.17.1';
+    writeFileSync(rootPkgPath, JSON.stringify(bumpedRootPkg, null, 2));
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        if (spec.id === 'linux-x64' && tool === 'session-scan') continue;
+        writeFile(
+          rootDir,
+          `dist/vendor/${tool}/${spec.vendorDir}/${binaryName(spec.os)}`,
+          `0.17.1-${spec.id}-${tool}`,
+        );
+        for (const extra of extraFiles) {
+          writeFile(rootDir, `dist/vendor/${tool}/${extra}`, 'MIT\n');
+        }
+      }
+    }
+    expect(() =>
+      preparePackage({ rootDir, requireNativeAudioCapture: false }),
+    ).toThrow(
+      /Required native binary not found for @qwen-code\/native-linux-x64: vendor\/session-scan\/x64-linux\/qwen-session-scan/,
+    );
+    writeFileSync(rootPkgPath, prevRootPkg);
+    rmSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(path.join(rootDir, 'dist', 'vendor', 'session-scan'), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run'), {
+      recursive: true,
+      force: true,
+    });
+
+    // 5. Simulate 4 concurrent processes contending on reclaiming the same
+    //    dead active ticket: each marks only the dead generation done without
+    //    ever evicting a live contender's higher ticket.
     writeFileSync(
-      path.join(rootDir, '.dist-native.lock', 'owner.json'),
-      JSON.stringify({ pid: deadPid, token: 'expired-contended' }) + '\n',
+      path.join(lockRoot, '000000000000500.lock'),
+      JSON.stringify({ pid: deadPid }) + '\n',
     );
     const prepareUrl = new URL('../prepare-package.js', import.meta.url).href;
     const runChild = () =>
@@ -1310,6 +1386,7 @@ describe('package asset scripts', () => {
     for (const res of contended) {
       expect(res.code, res.stderr).toBe(0);
     }
+    expect(existsSync(path.join(lockRoot, '000000000000500.done'))).toBe(true);
     for (const spec of NATIVE_PLATFORM_SPECS) {
       expect(
         existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
