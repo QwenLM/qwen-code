@@ -430,6 +430,25 @@ describe('HostedTextDeltaStream coalescing', () => {
     expect(commits).toEqual(['orphan', 'message.retracted', 'replay']);
   });
 
+  it('retracts a commit that is still in flight', async () => {
+    const { stream, commits, append } = fakeStream();
+    await stream.delta('orphan');
+    let release!: () => void;
+    append.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    await stream.delta(' tail');
+    await vi.advanceTimersByTimeAsync(200);
+    const retracted = stream.retract();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(commits).toEqual(['orphan']);
+    release();
+    await retracted;
+    expect(commits).toEqual(['orphan', ' tail', 'message.retracted']);
+    await stream.delta('replay');
+    expect(commits.at(-1)).toBe('replay');
+  });
+
   it('reports a failed background commit to the next caller', async () => {
     const { stream, commits, append } = fakeStream();
     await stream.delta('a');
