@@ -2069,6 +2069,7 @@ describe('SessionDetailsTooltip', () => {
   it('shows autofix-pr actions on open PR rows and hides them for merged or read-only rows', async () => {
     vi.useFakeTimers();
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const startInSession = vi.fn().mockResolvedValue(undefined);
     const openWatch = vi.fn().mockResolvedValue(undefined);
     const lists = new Map([
       [
@@ -2117,7 +2118,7 @@ describe('SessionDetailsTooltip', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
-      startInSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
       openWatch,
     };
 
@@ -2177,11 +2178,12 @@ describe('SessionDetailsTooltip', () => {
       actions[1]!.click();
       await Promise.resolve();
     });
-    expect(startInNewSession).toHaveBeenCalledWith({
-      prompt: '/autofix-pr https://github.com/o/r/pull/9501',
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/9501 --in-place --watch',
+      sessionId: 'session-1',
       workspaceCwd: '/work/qwen-code',
-      sessionTitle: 'Autofix PR #9501',
     });
+    expect(startInNewSession).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     await openDetails(container);
@@ -2295,5 +2297,187 @@ describe('SessionDetailsTooltip', () => {
       'Copy session ID',
     );
     act(() => root.unmount());
+  });
+
+  it('enforces session ownership, archived, and removed-worktree rules inside SessionDetailsTooltip', async () => {
+    vi.useFakeTimers();
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const openWatch = vi.fn().mockResolvedValue(undefined);
+    const idleOwn = {
+      pr: 9502,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/9502',
+      headRefName: 'feat/idle',
+      headSha: 'b'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: 'session-owner',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: false,
+      lastRound: null,
+      stopped: null,
+      watch: { every: 5, reply: true, instructions: '', task: null },
+      ended: null,
+      needsHuman: [],
+      worktreeExists: true,
+      fix: null,
+    };
+    const activeOther = {
+      ...idleOwn,
+      pr: 9503,
+      url: 'https://github.com/o/r/pull/9503',
+      session: 'session-live-owner',
+      checkedRecently: true,
+      watch: { every: 2, reply: true, instructions: '', task: 'task-1' },
+    };
+    const lists = new Map([
+      ['', { available: true, watches: [idleOwn, activeOther] }],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(
+        lists,
+        new Map([['', '/work/qwen-code']]),
+      ),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession,
+      startInSession,
+      openWatch,
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const renderWithSession = (
+      session: Parameters<typeof SessionDetailsTooltip>[0]['session'],
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <AutofixPrContext.Provider value={ctx}>
+              <SessionDetailsTooltip
+                session={session}
+                label="Session"
+                time=""
+                completedUnread={false}
+              >
+                <button type="button">Session</button>
+              </SessionDetailsTooltip>
+            </AutofixPrContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    // Owner session gets Resume and dispatches into itself.
+    renderWithSession({
+      sessionId: 'session-owner',
+      workspaceCwd: '/work/qwen-code',
+      clientCount: 1,
+      prs: [
+        {
+          number: 9502,
+          url: 'https://github.com/o/r/pull/9502',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    const resumeBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="autofix-pr-action"]',
+    );
+    expect(resumeBtn?.textContent).toBe('Resume');
+    await act(async () => {
+      resumeBtn!.click();
+      await Promise.resolve();
+    });
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr resume 9502',
+      sessionId: 'session-owner',
+      workspaceCwd: '/work/qwen-code',
+      failureFallback: 'Could not resume the watch',
+    });
+    expect(startInNewSession).not.toHaveBeenCalled();
+
+    // Non-owner session does not get Resume for somebody else's idle watch.
+    renderWithSession({
+      sessionId: 'session-sibling',
+      workspaceCwd: '/work/qwen-code',
+      clientCount: 1,
+      prs: [
+        {
+          number: 9502,
+          url: 'https://github.com/o/r/pull/9502',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    expect(
+      document.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+
+    // Archived session hides fresh start but keeps active status jump to a
+    // different live owner.
+    renderWithSession({
+      sessionId: 'session-archived',
+      workspaceCwd: '/work/qwen-code',
+      isArchived: true,
+      clientCount: 1,
+      prs: [
+        {
+          number: 9504,
+          url: 'https://github.com/o/r/pull/9504',
+          state: 'open',
+        },
+        {
+          number: 9503,
+          url: 'https://github.com/o/r/pull/9503',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    const archivedActions = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="autofix-pr-action"]',
+      ),
+    );
+    expect(archivedActions).toHaveLength(1);
+    expect(archivedActions[0]?.textContent).toBe('Watching');
+
+    // Session whose worktree was removed hides fresh start too.
+    renderWithSession({
+      sessionId: 'session-reclaimed',
+      workspaceCwd: '/work/qwen-code',
+      worktree: {
+        slug: 'old',
+        path: '/work/qwen-code/.qwen/worktrees/old',
+        branch: '',
+        worktreeRemoved: { archiveKey: 'snap.tar.gz' },
+      },
+      clientCount: 1,
+      prs: [
+        {
+          number: 9504,
+          url: 'https://github.com/o/r/pull/9504',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    expect(
+      document.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+
+    act(() => root.unmount());
+    vi.useRealTimers();
   });
 });

@@ -2101,6 +2101,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       return watcher;
     }) as typeof fsSync.watch);
 
+    const expectNativeWatch = process.platform !== 'darwin';
+
     try {
       const first = await listWorkspaceSessionsForResponse(
         bridge,
@@ -2110,7 +2112,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(first.sessions.map((s) => s.sessionId)).toEqual([firstId]);
       expect(listSpy).toHaveBeenCalledTimes(1);
-      expect(watchCalls).toBe(1);
+      expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
 
       // Wait past the unwatched 2s TTL: with watchDir wired, the second fetch
@@ -2124,7 +2126,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(second.sessions.map((s) => s.sessionId)).toEqual([firstId]);
       expect(listSpy).toHaveBeenCalledTimes(1);
-      expect(watchCalls).toBe(1);
+      expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
 
       // An external transcript write in chats/ detected synchronously on the
@@ -2185,12 +2187,13 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       }
       expect(performance.now() - refreshStart).toBeLessThan(3_000);
       expect(maxEventLoopTickMs).toBeLessThan(1_000);
-      expect(watchCalls).toBe(1);
+      expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
       expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
 
       // Replacing chats/ itself (new directory inode) must close the orphaned
-      // watcher and rebind to the new directory so new transcripts stay visible.
+      // watcher (when native watching is active) and rebind / rescan so new
+      // transcripts stay visible.
       const thirdId = '00000000-0000-4000-8000-000000000103';
       const movedChats = `${chats}-replaced`;
       await fs.rename(chats, movedChats);
@@ -2211,8 +2214,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           },
           { timeout: 3_000 },
         );
-        expect(closeCalls).toBe(1);
-        expect(watchCalls).toBe(2);
+        expect(closeCalls).toBe(expectNativeWatch ? 1 : 0);
+        expect(watchCalls).toBe(expectNativeWatch ? 2 : 0);
       } finally {
         await fs.rm(movedChats, { recursive: true, force: true });
       }
