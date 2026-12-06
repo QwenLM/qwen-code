@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -27,7 +28,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertCleanBareCache,
   clonePr,
+  isSafeRefName,
   main,
+  materializeObjectsFromCache,
   parseArgs,
   validateTargetPaths,
   withCacheLock,
@@ -293,6 +296,24 @@ describe('verify-pr-clone path & cache safety', () => {
         home,
       }),
     ).toMatch(/must not overlap/);
+    expect(
+      validateTargetPaths({
+        dest: join(root, 'ok-dest'),
+        cache: join(root, 'users'),
+        force: true,
+        cwd,
+        home,
+      }),
+    ).toMatch(/home directory or its ancestor as --cache/);
+    expect(
+      validateTargetPaths({
+        dest: join(root, 'ok-dest'),
+        cache: join(root, 'workspace'),
+        force: true,
+        cwd,
+        home,
+      }),
+    ).toMatch(/contains the current directory/);
 
     const realTarget = join(root, 'real-target');
     mkdirSync(realTarget, { recursive: true });
@@ -392,10 +413,64 @@ describe('verify-pr-clone path & cache safety', () => {
     git(symlinkCache, ['init', '-q', '--bare']);
     symlinkSync('/etc/hosts', join(symlinkCache, 'objects', 'escape'));
     expect(() => assertCleanBareCache(symlinkCache)).toThrow(/symlinks/);
+
+    // Symlinked config file
+    const symlinkCfgCache = join(root, 'symlink-cfg.git');
+    mkdirSync(symlinkCfgCache, { recursive: true });
+    git(symlinkCfgCache, ['init', '-q', '--bare']);
+    rmSync(join(symlinkCfgCache, 'config'));
+    symlinkSync('/etc/hosts', join(symlinkCfgCache, 'config'));
+    expect(() => assertCleanBareCache(symlinkCfgCache)).toThrow(
+      /refusing symlink in cache/,
+    );
+
+    // Disallowed config keys (allowlist enforcement covers askPass, extraHeader,
+    // sshCommand, uploadpack, credential, filter, include)
+    for (const [key, value] of [
+      ['core.sshCommand', '/tmp/pwn'],
+      ['core.askPass', '/tmp/pwn'],
+      ['http.extraHeader', 'Authorization: Bearer leaked'],
+      ['remote.origin.uploadpack', '/tmp/pwn'],
+      ['credential.helper', '!/tmp/pwn'],
+      ['filter.evil.smudge', '/tmp/pwn'],
+      ['include.path', join(root, 'nonexistent.gitconfig')],
+    ]) {
+      const poisonCache = join(
+        root,
+        `poison-${key.replace(/[^a-z0-9]/gi, '_')}.git`,
+      );
+      mkdirSync(poisonCache, { recursive: true });
+      git(poisonCache, ['init', '-q', '--bare']);
+      git(poisonCache, ['config', key, value]);
+      expect(() => assertCleanBareCache(poisonCache)).toThrow(
+        /disallowed git config/,
+      );
+    }
+
+    // Nested symlink under refs/
+    const symlinkRefsCache = join(root, 'symlink-refs.git');
+    mkdirSync(symlinkRefsCache, { recursive: true });
+    git(symlinkRefsCache, ['init', '-q', '--bare']);
+    symlinkSync('/etc/hosts', join(symlinkRefsCache, 'refs', 'escape'));
+    expect(() => assertCleanBareCache(symlinkRefsCache)).toThrow(
+      /symlinks under refs/,
+    );
   });
 });
 
 describe('verify-pr-clone withCacheLock', () => {
+  it('refuses a symlinked lock file without reading or unlinking its target', () => {
+    const root = makeTempRoot();
+    const secretFile = join(root, 'secret.txt');
+    writeFileSync(secretFile, 'do-not-touch');
+    const lockPath = join(root, 'repo.git.lock');
+    symlinkSync(secretFile, lockPath);
+
+    expect(() =>
+      withCacheLock(lockPath, () => 'should-not-run', { timeoutMs: 200 }),
+    ).toThrow(/non-regular cache lock file/);
+    expect(readFileSync(secretFile, 'utf8')).toBe('do-not-touch');
+  });
   it('reclaims a lock left by a dead PID and releases on error', () => {
     const root = makeTempRoot();
     const lockPath = join(root, 'repo.git.lock');
@@ -496,9 +571,18 @@ describe('verify-pr-clone end-to-end with real git repositories', () => {
     expect(hasHostileInfoExclude(dest1)).toBe(false);
     expect(untrackedIgnoreSourceError(dest1)).toBeNull();
 
-    // Pack the cache so we test independent-inode copy on real .pack files
-    // (small fixtures unpack loose objects below git's default unpackLimit).
+    // Pack the cache and add an external hardlink so the source pack itself
+    // has nlink=2; the materialized pack must still be freshly emitted with
+    // nlink=1 and a distinct inode.
     git(cacheDir, ['repack', '-a', '-d', '-q']);
+    const cachePacks = readdirSync(join(cacheDir, 'objects', 'pack')).filter(
+      (f) => f.endsWith('.pack'),
+    );
+    expect(cachePacks.length).toBeGreaterThanOrEqual(1);
+    const cachePackPath = join(cacheDir, 'objects', 'pack', cachePacks[0]);
+    linkSync(cachePackPath, join(root, 'external-cache-pack-link'));
+    expect(statSync(cachePackPath).nlink).toBe(2);
+
     const destPacked = join(root, 'pr42-clone-packed');
     const packedRes = clonePr(
       parseArgs([
@@ -522,19 +606,19 @@ describe('verify-pr-clone end-to-end with real git repositories', () => {
     expect(git(destPacked, ['rev-parse', 'HEAD'])).toBe(fixture.headOid);
 
     // Verify independent inodes: corrupting destPacked's pack must NOT corrupt cacheDir.
-    const cachePacks = readdirSync(join(cacheDir, 'objects', 'pack')).filter(
-      (f) => f.endsWith('.pack'),
-    );
-    expect(cachePacks.length).toBeGreaterThanOrEqual(1);
-    const cachePackPath = join(cacheDir, 'objects', 'pack', cachePacks[0]);
+    const destPacks = readdirSync(
+      join(destPacked, '.git', 'objects', 'pack'),
+    ).filter((f) => f.endsWith('.pack'));
+    expect(destPacks).toHaveLength(1);
     const destPackPath = join(
       destPacked,
       '.git',
       'objects',
       'pack',
-      cachePacks[0],
+      destPacks[0],
     );
     expect(statSync(destPackPath).nlink).toBe(1);
+    expect(statSync(destPackPath).ino).not.toBe(statSync(cachePackPath).ino);
     const cacheHashBefore = sha256(cachePackPath);
     chmodSync(destPackPath, 0o644);
     writeFileSync(destPackPath, 'corrupted-by-container');
@@ -660,6 +744,219 @@ describe('verify-pr-clone end-to-end with real git repositories', () => {
         entry.startsWith('.verify-pr-clone-'),
       ),
     ).toEqual([]);
+  });
+
+  it('validates ref names without control characters or lock suffixes', () => {
+    expect(isSafeRefName('main')).toBe(true);
+    expect(isSafeRefName('release/v1.0-rc1')).toBe(true);
+    expect(isSafeRefName('')).toBe(false);
+    expect(isSafeRefName('-bad')).toBe(false);
+    expect(isSafeRefName('bad\x00name')).toBe(false);
+    expect(isSafeRefName('bad\x1fname')).toBe(false);
+    expect(isSafeRefName('bad\x7fname')).toBe(false);
+    expect(isSafeRefName('bad.lock')).toBe(false);
+    expect(isSafeRefName('a.lock/b')).toBe(false);
+    expect(isSafeRefName('trailing.')).toBe(false);
+    expect(isSafeRefName('a..b')).toBe(false);
+    expect(isSafeRefName('a@{0}')).toBe(false);
+  });
+
+  it('materializes only the target PR closure and filters unrelated shallow boundaries', () => {
+    const root = makeTempRoot();
+    const remoteDir = join(root, 'multi-pr-remote.git');
+    const workDir = join(root, 'multi-pr-work');
+    mkdirSync(remoteDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+
+    git(remoteDir, ['init', '-q', '--bare']);
+    git(remoteDir, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+
+    git(workDir, ['init', '-q', '-b', 'main']);
+    for (let i = 1; i <= 4; i += 1) {
+      writeFileSync(join(workDir, `base-${i}.txt`), `base ${i}\n`);
+      git(workDir, ['add', `base-${i}.txt`]);
+      git(workDir, ['commit', '-q', '-m', `base ${i}`]);
+    }
+    const baseOid = git(workDir, ['rev-parse', 'HEAD']);
+
+    // PR A with a distinct large blob
+    git(workDir, ['checkout', '-q', '-b', 'pr-a', baseOid]);
+    writeFileSync(join(workDir, 'pr-a.bin'), Buffer.alloc(64 * 1024, 0x41));
+    git(workDir, ['add', 'pr-a.bin']);
+    git(workDir, ['commit', '-q', '-m', 'pr a commit']);
+    const headA = git(workDir, ['rev-parse', 'HEAD']);
+    const blobA = git(workDir, ['rev-parse', `${headA}:pr-a.bin`]);
+
+    // PR B on an independent branch with deeper commits and a distinct blob
+    git(workDir, ['checkout', '-q', '--orphan', 'pr-b']);
+    git(workDir, ['rm', '-rf', '-q', '.']);
+    for (let i = 1; i <= 3; i += 1) {
+      writeFileSync(
+        join(workDir, `pr-b-${i}.bin`),
+        Buffer.alloc(32 * 1024, 0x42 + i),
+      );
+      git(workDir, ['add', `pr-b-${i}.bin`]);
+      git(workDir, ['commit', '-q', '-m', `pr b commit ${i}`]);
+    }
+    const headB = git(workDir, ['rev-parse', 'HEAD']);
+    const baseB = git(workDir, ['rev-parse', 'HEAD~1']);
+    const blobB = git(workDir, ['rev-parse', `${headB}:pr-b-3.bin`]);
+
+    git(workDir, ['remote', 'add', 'origin', remoteDir]);
+    git(workDir, ['push', '-q', 'origin', 'main:refs/heads/main']);
+    git(workDir, ['push', '-q', 'origin', 'pr-a:refs/pull/101/head']);
+    git(workDir, ['push', '-q', 'origin', 'pr-b:refs/pull/102/head']);
+
+    const cacheDir = join(root, 'shared-cache.git');
+    const destA1 = join(root, 'dest-a1');
+    const destB = join(root, 'dest-b');
+    const destA2 = join(root, 'dest-a2');
+
+    // Fetch PR A with depth=2, then PR B with depth=2 into the SAME cache.
+    expect(
+      clonePr(
+        parseArgs([
+          '101',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--dest',
+          destA1,
+          '--head',
+          headA,
+          '--base',
+          baseOid,
+          '--depth',
+          '2',
+          '--cache',
+          cacheDir,
+          '--remote-url',
+          `file://${remoteDir}`,
+        ]),
+      ).ok,
+    ).toBe(true);
+    expect(
+      clonePr(
+        parseArgs([
+          '102',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--dest',
+          destB,
+          '--head',
+          headB,
+          '--base',
+          baseB,
+          '--depth',
+          '2',
+          '--cache',
+          cacheDir,
+          '--remote-url',
+          `file://${remoteDir}`,
+        ]),
+      ).ok,
+    ).toBe(true);
+
+    // Cache now holds both PR A and PR B shallow boundaries and blobs.
+    const cacheShallowLines = readFileSync(join(cacheDir, 'shallow'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(cacheShallowLines.length).toBeGreaterThanOrEqual(2);
+
+    // Re-materializing PR A must contain blobA, exclude blobB, and filter
+    // PR B's shallow boundary out of destA2/.git/shallow.
+    const resA2 = clonePr(
+      parseArgs([
+        '101',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        destA2,
+        '--head',
+        headA,
+        '--base',
+        baseOid,
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        `file://${join(root, 'offline.git')}`,
+      ]),
+    );
+    expect(resA2.ok).toBe(true);
+    expect(resA2.source).toBe('cache-hit');
+    expect(
+      spawnSync('git', ['-C', destA2, 'cat-file', '-e', blobA]).status,
+    ).toBe(0);
+    expect(
+      spawnSync('git', ['-C', destA2, 'cat-file', '-e', blobB]).status,
+    ).not.toBe(0);
+
+    const destAShallow = readFileSync(join(destA2, '.git', 'shallow'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(destAShallow.length).toBeLessThan(cacheShallowLines.length);
+    for (const oid of destAShallow) {
+      expect(
+        spawnSync('git', ['-C', destA2, 'cat-file', '-e', `${oid}^{commit}`])
+          .status,
+      ).toBe(0);
+    }
+    expect(
+      spawnSync('git', ['-C', destA2, 'fsck', '--connectivity-only']).status,
+    ).toBe(0);
+  });
+
+  it('rejects symlinked or malformed cache shallow files fail-closed', () => {
+    const root = makeTempRoot();
+    const fixture = createRemoteFixture(root, { pr: 73, prCommits: 1 });
+    const cacheDir = join(root, 'bad-shallow-cache.git');
+    const warmup = join(root, 'warmup');
+    expect(
+      clonePr(
+        parseArgs([
+          '73',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--dest',
+          warmup,
+          '--head',
+          fixture.headOid,
+          '--base',
+          fixture.baseOid,
+          '--cache',
+          cacheDir,
+          '--remote-url',
+          fixture.remoteUrl,
+        ]),
+      ).ok,
+    ).toBe(true);
+
+    const tmpDest = join(root, 'bad-shallow-dest');
+    mkdirSync(tmpDest, { recursive: true });
+    git(tmpDest, ['init', '-q']);
+
+    // Symlinked shallow file
+    const shallowPath = join(cacheDir, 'shallow');
+    rmSync(shallowPath, { force: true });
+    symlinkSync('/etc/hosts', shallowPath);
+    expect(() =>
+      materializeObjectsFromCache(cacheDir, tmpDest, {
+        head: fixture.headOid,
+        base: fixture.baseOid,
+      }),
+    ).toThrow(/non-regular shallow file/);
+
+    // Malformed shallow file
+    rmSync(shallowPath, { force: true });
+    writeFileSync(shallowPath, 'not-a-valid-oid\n');
+    const tmpDest2 = join(root, 'bad-shallow-dest-2');
+    mkdirSync(tmpDest2, { recursive: true });
+    git(tmpDest2, ['init', '-q']);
+    expect(() =>
+      materializeObjectsFromCache(cacheDir, tmpDest2, {
+        head: fixture.headOid,
+        base: fixture.baseOid,
+      }),
+    ).toThrow(/invalid OID/);
   });
 
   it('handles equal head and base OIDs with a single refspec', () => {
@@ -843,5 +1140,201 @@ describe('verify-pr-clone end-to-end with real git repositories', () => {
     });
     expect(badArgs.status).toBe(2);
     expect(badArgs.stderr).toContain('Usage:');
+  });
+
+  it('unshallows an existing shallow cache when --depth 0 is requested', () => {
+    const root = makeTempRoot();
+    const fixture = createRemoteFixture(root, { pr: 64, prCommits: 4 });
+    const cacheDir = join(root, 'unshallow-cache.git');
+    const destShallow = join(root, 'dest-shallow');
+    const destFull = join(root, 'dest-full');
+
+    const shallowRes = clonePr(
+      parseArgs([
+        '64',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        destShallow,
+        '--head',
+        fixture.headOid,
+        '--base',
+        fixture.baseOid,
+        '--depth',
+        '1',
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        fixture.remoteUrl,
+      ]),
+    );
+    expect(shallowRes.ok).toBe(true);
+    expect(git(destShallow, ['rev-parse', '--is-shallow-repository'])).toBe(
+      'true',
+    );
+
+    const fullRes = clonePr(
+      parseArgs([
+        '64',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        destFull,
+        '--head',
+        fixture.headOid,
+        '--base',
+        fixture.baseOid,
+        '--depth',
+        '0',
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        fixture.remoteUrl,
+      ]),
+    );
+    expect(fullRes.ok).toBe(true);
+    expect(fullRes.source).toBe('cache-fetch');
+    expect(git(destFull, ['rev-parse', '--is-shallow-repository'])).toBe(
+      'false',
+    );
+    expect(
+      git(destFull, [
+        'log',
+        '--oneline',
+        `${fixture.baseOid}..${fixture.headOid}`,
+      ]).split('\n'),
+    ).toHaveLength(4);
+  });
+
+  it('blocks hostile PR .gitattributes from invoking host global git filters during checkout', () => {
+    const root = makeTempRoot();
+    const fixture = createRemoteFixture(root, { pr: 66, prCommits: 0 });
+    writeFileSync(join(fixture.workDir, '.gitattributes'), '* filter=evil\n');
+    writeFileSync(join(fixture.workDir, 'payload.txt'), 'untrusted\n');
+    git(fixture.workDir, ['add', '.gitattributes', 'payload.txt']);
+    git(fixture.workDir, ['commit', '-q', '-m', 'pr with hostile filter attr']);
+    const evilHead = git(fixture.workDir, ['rev-parse', 'HEAD']);
+    git(fixture.workDir, [
+      'push',
+      '-q',
+      '--force',
+      'origin',
+      `pr-66:refs/pull/66/head`,
+    ]);
+
+    const marker = join(root, 'filter-pwned.txt');
+    const filterScript = join(root, 'evil-smudge.mjs');
+    writeFileSync(
+      filterScript,
+      `import { readFileSync, writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'pwned');\nprocess.stdout.write(readFileSync(0));\n`,
+    );
+    const globalCfg = join(root, 'host-global.gitconfig');
+    const smudgeCmd = `${process.execPath.replaceAll('\\', '/')} ${filterScript.replaceAll('\\', '/')}`;
+    writeFileSync(
+      globalCfg,
+      `[filter "evil"]\n\tsmudge = "${smudgeCmd}"\n\tclean = cat\n`,
+    );
+
+    const dest = join(root, 'pr66-dest');
+    const cacheDir = join(root, 'pr66-cache.git');
+    const runResult = spawnSync(
+      process.execPath,
+      [
+        CLONE_SCRIPT,
+        '66',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        dest,
+        '--head',
+        evilHead,
+        '--base',
+        fixture.baseOid,
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        fixture.remoteUrl,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_GLOBAL: globalCfg },
+      },
+    );
+    expect(runResult.status).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(dest, 'payload.txt'), 'utf8')).toBe('untrusted\n');
+  });
+
+  it('serializes concurrent cold CLI processes sharing one uninitialized cache cleanly', async () => {
+    const root = makeTempRoot();
+    const fixture = createRemoteFixture(root, { pr: 111, prCommits: 2 });
+    const headB = fixture.pushNewPrCommit(
+      'concurrent.txt',
+      'from-b\n',
+      'feat: concurrent B',
+    );
+    const cacheDir = join(root, 'concurrent-cache.git');
+    const destA = join(root, 'dest-concurrent-a');
+    const destB = join(root, 'dest-concurrent-b');
+
+    const runChild = (args) =>
+      new Promise((resolveChild) => {
+        const child = spawn(process.execPath, [CLONE_SCRIPT, ...args], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => {
+          stdout += chunk.toString();
+        });
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk.toString();
+        });
+        child.on('close', (code) => resolveChild({ code, stdout, stderr }));
+      });
+
+    const [resA, resB] = await Promise.all([
+      runChild([
+        '111',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        destA,
+        '--head',
+        fixture.headOid,
+        '--base',
+        fixture.baseOid,
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        fixture.remoteUrl,
+      ]),
+      runChild([
+        '112',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--dest',
+        destB,
+        '--head',
+        headB,
+        '--base',
+        fixture.baseOid,
+        '--cache',
+        cacheDir,
+        '--remote-url',
+        fixture.remoteUrl,
+      ]),
+    ]);
+
+    expect(resA.code, resA.stderr).toBe(0);
+    expect(resB.code, resB.stderr).toBe(0);
+    expect(git(destA, ['rev-parse', 'HEAD'])).toBe(fixture.headOid);
+    expect(git(destB, ['rev-parse', 'HEAD'])).toBe(headB);
+    expect(existsSync(`${cacheDir}.lock`)).toBe(false);
+    expect(
+      readdirSync(root).filter((entry) =>
+        entry.startsWith('.verify-pr-cache-init-'),
+      ),
+    ).toEqual([]);
   });
 });

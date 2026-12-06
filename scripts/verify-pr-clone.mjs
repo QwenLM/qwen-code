@@ -32,7 +32,6 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -58,18 +57,30 @@ export const DEFAULT_LOCK_POLL_MS = 150;
 export const STALE_LOCK_AGE_MS = 15 * 60 * 1000;
 export const REPACK_PACK_THRESHOLD = 16;
 
+const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
+
 export const GIT_SAFE_ENV_OVERRIDES = Object.freeze({
   GIT_NO_LAZY_FETCH: '1',
   GIT_NO_REPLACE_OBJECTS: '1',
+});
+
+export const GIT_LOCAL_ENV_OVERRIDES = Object.freeze({
+  ...GIT_SAFE_ENV_OVERRIDES,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: NULL_DEVICE,
 });
 
 export const GIT_FETCH_HARDENING = Object.freeze([
   '-c',
   'core.fsmonitor=false',
   '-c',
-  'core.hooksPath=/dev/null',
+  `core.hooksPath=${NULL_DEVICE}`,
   '-c',
-  'core.excludesFile=/dev/null',
+  `core.excludesFile=${NULL_DEVICE}`,
+  '-c',
+  'fetch.recurseSubmodules=false',
+  '-c',
+  'protocol.ext.allow=never',
 ]);
 
 export const GIT_LOCAL_HARDENING = Object.freeze([
@@ -129,7 +140,14 @@ export function defaultCachePath(owner, name, env = process.env) {
 
 export function isSafeRefName(name) {
   if (typeof name !== 'string' || name.length === 0) return false;
-  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/')) {
+  if (
+    name.startsWith('-') ||
+    name.startsWith('/') ||
+    name.endsWith('/') ||
+    name.endsWith('.') ||
+    name.endsWith('.lock') ||
+    name.includes('.lock/')
+  ) {
     return false;
   }
   if (
@@ -140,7 +158,11 @@ export function isSafeRefName(name) {
   ) {
     return false;
   }
-  return !/[\x00-\x1f\x7f ~^:?*[\]]/.test(name);
+  for (let i = 0; i < name.length; i += 1) {
+    const code = name.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return !/[ ~^:?*[\]]/.test(name);
 }
 
 export function parseArgs(argv, env = process.env) {
@@ -281,14 +303,20 @@ export function parseArgs(argv, env = process.env) {
 }
 
 function defaultRun(command, args, options = {}) {
+  const { gitScope = 'local', ...spawnOptions } = options;
   const env =
     command === 'git'
-      ? { ...(options.env ?? process.env), ...GIT_SAFE_ENV_OVERRIDES }
-      : options.env;
+      ? {
+          ...(spawnOptions.env ?? process.env),
+          ...(gitScope === 'fetch'
+            ? GIT_SAFE_ENV_OVERRIDES
+            : GIT_LOCAL_ENV_OVERRIDES),
+        }
+      : spawnOptions.env;
   return spawnSync(command, args, {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
-    ...options,
+    ...spawnOptions,
     ...(env ? { env } : {}),
   });
 }
@@ -383,6 +411,18 @@ export function validateTargetPaths({
       }
     }
     const canonCache = canonicalizePath(absCache);
+    if (dirname(canonCache) === canonCache) {
+      return 'refusing to use filesystem root as --cache';
+    }
+    if (isSameOrAncestor(canonCache, canonHome)) {
+      return `refusing home directory or its ancestor as --cache: ${absCache}`;
+    }
+    if (canonCache === canonicalizePath(tmp)) {
+      return `refusing protected directory as --cache: ${absCache}`;
+    }
+    if (isSameOrAncestor(canonCache, canonCwd)) {
+      return `refusing --cache that equals or contains the current directory: ${absCache}`;
+    }
     if (
       isSameOrAncestor(canonDest, canonCache) ||
       isSameOrAncestor(canonCache, canonDest)
@@ -504,6 +544,9 @@ export function withCacheLock(
       let reclaimed = false;
       try {
         const st = lstatSync(lockPath);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          throw new Error(`refusing non-regular cache lock file: ${lockPath}`);
+        }
         const ageMs = Date.now() - st.mtimeMs;
         let holder = null;
         try {
@@ -524,7 +567,11 @@ export function withCacheLock(
           }
         }
       } catch (statErr) {
-        if (statErr.code === 'ENOENT') reclaimed = true;
+        if (statErr.code === 'ENOENT') {
+          reclaimed = true;
+        } else {
+          throw statErr;
+        }
       }
 
       if (reclaimed) continue;
@@ -541,9 +588,12 @@ export function withCacheLock(
     return fn();
   } finally {
     try {
-      const current = JSON.parse(readFileSync(lockPath, 'utf8'));
-      if (current?.token === token) {
-        unlinkSync(lockPath);
+      const unlockStat = lstatSync(lockPath);
+      if (!unlockStat.isSymbolicLink() && unlockStat.isFile()) {
+        const current = JSON.parse(readFileSync(lockPath, 'utf8'));
+        if (current?.token === token) {
+          unlinkSync(lockPath);
+        }
       }
     } catch {
       // Best-effort unlock; never mask the primary result or error.
@@ -566,9 +616,38 @@ function hasSymlinkUnder(dirPath) {
   return false;
 }
 
+const ALLOWED_CACHE_CONFIG_KEYS = new Set([
+  'core.bare',
+  'core.filemode',
+  'core.hidedotfiles',
+  'core.ignorecase',
+  'core.logallrefupdates',
+  'core.precomposeunicode',
+  'core.repositoryformatversion',
+  'core.symlinks',
+  'remote.origin.fetch',
+  'remote.origin.url',
+]);
+
 export function assertCleanBareCache(cacheDir, run = defaultRun) {
   if (lstatSync(cacheDir).isSymbolicLink()) {
     throw new Error(`refusing symlink cache directory: ${cacheDir}`);
+  }
+  for (const topEntry of ['config', 'HEAD', 'refs', 'info']) {
+    const entryPath = join(cacheDir, topEntry);
+    try {
+      const st = lstatSync(entryPath);
+      if (st.isSymbolicLink()) {
+        throw new Error(`refusing symlink in cache repository: ${entryPath}`);
+      }
+      if (st.isDirectory() && hasSymlinkUnder(entryPath)) {
+        throw new Error(
+          `cache directory contains symlinks under ${topEntry}: ${entryPath}`,
+        );
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
   const bare = run('git', [
     ...GIT_LOCAL_HARDENING,
@@ -613,10 +692,12 @@ export function assertCleanBareCache(cacheDir, run = defaultRun) {
   if (cfg.status !== 0 && cfg.status !== 1) {
     throw new Error(`could not inspect cache git config: ${cacheDir}`);
   }
+  const configKeys = [];
   for (const entry of (cfg.stdout || '').split('\0')) {
     if (!entry) continue;
     const nl = entry.indexOf('\n');
     const key = (nl === -1 ? entry : entry.slice(0, nl)).toLowerCase();
+    configKeys.push(key);
     if (
       key === 'extensions.partialclone' ||
       (key.startsWith('remote.') &&
@@ -627,11 +708,29 @@ export function assertCleanBareCache(cacheDir, run = defaultRun) {
       );
     }
   }
+  for (const key of configKeys) {
+    if (!ALLOWED_CACHE_CONFIG_KEYS.has(key)) {
+      throw new Error(
+        `cache repository contains disallowed git config (${key}): ${cacheDir} — remove it and retry`,
+      );
+    }
+  }
   const objectsDir = join(cacheDir, 'objects');
   if (!existsSync(objectsDir) || hasSymlinkUnder(objectsDir)) {
     throw new Error(
       `cache objects directory is missing or contains symlinks: ${objectsDir}`,
     );
+  }
+  const cacheShallow = join(cacheDir, 'shallow');
+  try {
+    const shallowStat = lstatSync(cacheShallow);
+    if (shallowStat.isSymbolicLink() || !shallowStat.isFile()) {
+      throw new Error(
+        `refusing non-regular shallow file in cache: ${cacheShallow}`,
+      );
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
   }
 }
 
@@ -694,28 +793,50 @@ export function fetchPrCommits(
   run = defaultRun,
 ) {
   ensureOriginUrl(repoDir, remoteUrl, run);
-  const depthArgs = depth > 0 ? [`--depth=${depth}`] : [];
+  const isShallow =
+    existsSync(join(repoDir, 'shallow')) ||
+    existsSync(join(repoDir, '.git', 'shallow'));
+  const depthArgs =
+    depth > 0 ? [`--depth=${depth}`] : isShallow ? ['--unshallow'] : [];
   const exactSpecs = [`+${head}:refs/verify/head`];
   if (base !== head) {
     exactSpecs.push(`+${base}:refs/verify/base`);
   }
 
-  const exactFetch = run('git', [
-    ...GIT_FETCH_HARDENING,
-    '-C',
-    repoDir,
-    'fetch',
-    '-q',
-    '--no-tags',
-    ...depthArgs,
-    'origin',
-    ...exactSpecs,
-  ]);
+  const clearStaleBaseRef = () => {
+    if (base === head) {
+      run('git', [
+        ...GIT_LOCAL_HARDENING,
+        '-C',
+        repoDir,
+        'update-ref',
+        '-d',
+        'refs/verify/base',
+      ]);
+    }
+  };
+
+  const exactFetch = run(
+    'git',
+    [
+      ...GIT_FETCH_HARDENING,
+      '-C',
+      repoDir,
+      'fetch',
+      '-q',
+      '--no-tags',
+      ...depthArgs,
+      'origin',
+      ...exactSpecs,
+    ],
+    { gitScope: 'fetch' },
+  );
   if (
     exactFetch.status === 0 &&
     hasCommit(repoDir, head, run) &&
     hasCommit(repoDir, base, run)
   ) {
+    clearStaleBaseRef();
     return;
   }
 
@@ -725,22 +846,27 @@ export function fetchPrCommits(
   if (baseRefName && isSafeRefName(baseRefName)) {
     namedSpecs.push(`+refs/heads/${baseRefName}:refs/verify/base`);
   }
-  const namedFetch = run('git', [
-    ...GIT_FETCH_HARDENING,
-    '-C',
-    repoDir,
-    'fetch',
-    '-q',
-    '--no-tags',
-    ...depthArgs,
-    'origin',
-    ...namedSpecs,
-  ]);
+  const namedFetch = run(
+    'git',
+    [
+      ...GIT_FETCH_HARDENING,
+      '-C',
+      repoDir,
+      'fetch',
+      '-q',
+      '--no-tags',
+      ...depthArgs,
+      'origin',
+      ...namedSpecs,
+    ],
+    { gitScope: 'fetch' },
+  );
   if (
     namedFetch.status === 0 &&
     hasCommit(repoDir, head, run) &&
     hasCommit(repoDir, base, run)
   ) {
+    clearStaleBaseRef();
     return;
   }
 
@@ -782,6 +908,115 @@ function initFreshStandaloneDir(dir, remoteUrl, run) {
     throw new Error(`git init failed: ${summarizeError(inited)}`);
   }
   ensureOriginUrl(dir, remoteUrl, run);
+}
+
+function writeFreshFile(filePath, content, mode = 0o644) {
+  const fd = openSync(filePath, 'wx', mode);
+  try {
+    writeSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function materializeObjectsFromCache(
+  cacheDir,
+  tmpDest,
+  { head, base },
+  run = defaultRun,
+) {
+  // Inspect and parse cacheDir/shallow BEFORE invoking git so a symlinked
+  // shallow file can never be read or leaked into git stderr.
+  const cacheShallow = join(cacheDir, 'shallow');
+  const uniqueShallow = [];
+  let shallowStat = null;
+  try {
+    shallowStat = lstatSync(cacheShallow);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (shallowStat) {
+    if (shallowStat.isSymbolicLink() || !shallowStat.isFile()) {
+      throw new Error(
+        `refusing non-regular shallow file in cache: ${cacheShallow}`,
+      );
+    }
+    const rawLines = readFileSync(cacheShallow, 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const seen = new Set();
+    for (const line of rawLines) {
+      if (!OID.test(line)) {
+        throw new Error(
+          `cache shallow file contains invalid OID (${line}): ${cacheShallow}`,
+        );
+      }
+      if (!seen.has(line)) {
+        seen.add(line);
+        uniqueShallow.push(line);
+      }
+    }
+  }
+
+  const destGit = join(tmpDest, '.git');
+  const destPackDir = join(destGit, 'objects', 'pack');
+  mkdirSync(destPackDir, { recursive: true });
+
+  const revs = base === head ? `${head}\n` : `${head}\n${base}\n`;
+  const packPrefix = join(destPackDir, 'pack');
+  // Stream only the commits/trees/blobs reachable from head and base into a
+  // brand-new pack+idx inside tmpDest. This is structurally hardlink-free on
+  // every OS (never copies or links cache files) and excludes unrelated PR
+  // objects stored in the shared cache.
+  const packed = run(
+    'git',
+    [
+      ...GIT_LOCAL_HARDENING,
+      '-C',
+      cacheDir,
+      'pack-objects',
+      '--revs',
+      '--quiet',
+      packPrefix,
+    ],
+    { input: revs },
+  );
+  const packHash = (packed.stdout || '').trim();
+  if (packed.status !== 0 || !OID.test(packHash)) {
+    throw new Error(
+      `git pack-objects failed while materializing clone: ${summarizeError(packed)}`,
+    );
+  }
+
+  if (uniqueShallow.length > 0) {
+    const checked = run(
+      'git',
+      [
+        ...GIT_LOCAL_HARDENING,
+        '-C',
+        tmpDest,
+        'cat-file',
+        '--batch-check=%(objecttype)',
+      ],
+      { input: `${uniqueShallow.join('\n')}\n` },
+    );
+    if (checked.status !== 0) {
+      throw new Error(
+        `could not filter shallow boundaries for clone: ${summarizeError(checked)}`,
+      );
+    }
+    const types = (checked.stdout || '').split(/\r?\n/);
+    const relevantShallow = uniqueShallow.filter(
+      (_oid, idx) => types[idx]?.trim() === 'commit',
+    );
+    if (relevantShallow.length > 0) {
+      writeFreshFile(
+        join(destGit, 'shallow'),
+        `${relevantShallow.join('\n')}\n`,
+      );
+    }
+  }
 }
 
 function checkoutAndVerify(dir, head, base, run) {
@@ -949,7 +1184,9 @@ export function clonePr(options, deps = {}) {
 
           const headHit = hasCommit(cacheDir, coords.head, run);
           const baseHit = hasCommit(cacheDir, coords.base, run);
-          if (headHit && baseHit) {
+          const needsUnshallow =
+            options.depth === 0 && existsSync(join(cacheDir, 'shallow'));
+          if (headHit && baseHit && !needsUnshallow) {
             source = 'cache-hit';
           } else {
             fetchPrCommits(
@@ -968,25 +1205,16 @@ export function clonePr(options, deps = {}) {
             source = 'cache-fetch';
           }
 
-          // Re-verify before copying and copy with independent inodes inside the
-          // lock so concurrent gc/fetch never races the copy.
+          // Re-verify before packing and stream only this PR's reachable
+          // closure into fresh pack files inside the lock so concurrent
+          // gc/fetch never races the read.
           assertCleanBareCache(cacheDir, run);
-          const destGit = join(tmpDest, '.git');
-          const destObjects = join(destGit, 'objects');
-          rmSync(destObjects, { recursive: true, force: true });
-          cpSync(join(cacheDir, 'objects'), destObjects, {
-            recursive: true,
-            force: true,
-          });
-          const cacheShallow = join(cacheDir, 'shallow');
-          if (existsSync(cacheShallow)) {
-            if (lstatSync(cacheShallow).isSymbolicLink()) {
-              throw new Error(
-                `refusing symlink shallow file in cache: ${cacheShallow}`,
-              );
-            }
-            cpSync(cacheShallow, join(destGit, 'shallow'), { force: true });
-          }
+          materializeObjectsFromCache(
+            cacheDir,
+            tmpDest,
+            { head: coords.head, base: coords.base },
+            run,
+          );
         },
         deps.lockOptions,
       );
