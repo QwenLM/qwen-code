@@ -32,6 +32,11 @@ import {
   NPM_OPENTUI_NATIVE_ASSETS,
   OPENTUI_COMMON_ASSETS,
 } from '../opentui-package-assets.js';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
 
 const realReadFileSync = fs.readFileSync;
@@ -1003,7 +1008,7 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
-  it('copies session-scan binaries without their Rust sources', () => {
+  it('copies helper binaries without vendor/<helper>/src sources', () => {
     const rootDir = createFixtureRoot();
     writeFile(
       rootDir,
@@ -1013,6 +1018,16 @@ describe('package asset scripts', () => {
     writeFile(
       rootDir,
       'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
+      'binary\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/landlock-run/src/qwen-landlock-run.c',
+      'int main(void) { return 0; }\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/landlock-run/x64-linux/qwen-landlock-run',
       'binary\n',
     );
     stubConsole();
@@ -1034,6 +1049,43 @@ describe('package asset scripts', () => {
     expect(
       existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan', 'src')),
     ).toBe(false);
+    expect(
+      existsSync(
+        path.join(
+          rootDir,
+          'dist',
+          'vendor',
+          'landlock-run',
+          'x64-linux',
+          'qwen-landlock-run',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run', 'src')),
+    ).toBe(false);
+  });
+
+  it('rejects npm packaging when a required native platform binary is missing', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    stubConsole();
+    rmSync(
+      path.join(
+        rootDir,
+        'packages',
+        'core',
+        'vendor',
+        'session-scan',
+        'arm64-darwin',
+        'qwen-session-scan',
+      ),
+    );
+    expect(() =>
+      preparePackage({ rootDir, requireNativeAudioCapture: false }),
+    ).toThrow(
+      /Required native binary not found for @qwen-code\/native-darwin-arm64/,
+    );
   });
 
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {
@@ -1084,8 +1136,43 @@ describe('package asset scripts', () => {
     expect(distPackageJson.bundledDependencies).toBeUndefined();
     expect(distPackageJson.optionalDependencies).toMatchObject({
       '@qwen-code/audio-capture': rootPackageJson.version,
+      ...Object.fromEntries(
+        NATIVE_PLATFORM_PACKAGES.map((name) => [name, rootPackageJson.version]),
+      ),
       ...NPM_BUN_OPTIONAL_DEPENDENCIES,
     });
+    expect(existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'))).toBe(
+      false,
+    );
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan')),
+    ).toBe(false);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run')),
+    ).toBe(false);
+    expect(
+      existsSync(
+        path.join(
+          rootDir,
+          'dist',
+          'vendor',
+          'tree-sitter',
+          'tree-sitter-bash.wasm',
+        ),
+      ),
+    ).toBe(true);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      const nativeManifest = JSON.parse(
+        readFileSync(
+          path.join(rootDir, 'dist-native', spec.id, 'package.json'),
+          'utf8',
+        ),
+      );
+      expect(nativeManifest.name).toBe(spec.packageName);
+      expect(nativeManifest.version).toBe(rootPackageJson.version);
+      expect(nativeManifest.os).toEqual([spec.os]);
+      expect(nativeManifest.cpu).toEqual([spec.cpu]);
+    }
 
     expect(distPackageJson.optionalDependencies.sharp).toBe('0.35.4');
     expect(
@@ -1260,6 +1347,17 @@ describe('package asset scripts', () => {
         name.startsWith('@oven/'),
       ),
     ).toBe(false);
+    expect(
+      Object.keys(published.optionalDependencies).some((name) =>
+        name.startsWith('@qwen-code/native-'),
+      ),
+    ).toBe(false);
+    expect(
+      existsSync(
+        path.join(rootDir, 'dist', 'vendor', 'ripgrep', 'x64-linux', 'rg'),
+      ),
+    ).toBe(true);
+    expect(existsSync(path.join(rootDir, 'dist-native'))).toBe(false);
     expect(
       readFileSync(
         path.join(
@@ -1864,8 +1962,33 @@ syncBuiltinESMExports();
     }
   }
 
+  function createNativeVendorArtifacts(rootDir) {
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        const leaf = binaryName(spec.os);
+        writeFile(
+          rootDir,
+          `packages/core/vendor/${tool}/${spec.vendorDir}/${leaf}`,
+          `${spec.id}-${tool}`,
+        );
+        writeFile(
+          rootDir,
+          `dist/vendor/${tool}/${spec.vendorDir}/${leaf}`,
+          `${spec.id}-${tool}`,
+        );
+        for (const extra of extraFiles) {
+          writeFile(rootDir, `packages/core/vendor/${tool}/${extra}`, 'MIT\n');
+          writeFile(rootDir, `dist/vendor/${tool}/${extra}`, 'MIT\n');
+        }
+      }
+    }
+    writeFile(rootDir, 'dist/vendor/tree-sitter/tree-sitter-bash.wasm', 'wasm');
+  }
+
   function createBundleArtifacts(rootDir) {
     createOpenTuiArtifacts(rootDir);
+    createNativeVendorArtifacts(rootDir);
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
     for (const file of [

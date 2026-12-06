@@ -22,6 +22,11 @@ import {
   prepareNpmOpenTuiAssets,
   stageOpenTuiPackages,
 } from './opentui-package-assets.js';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from './release-packages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,7 +57,10 @@ export function preparePackage({
   const distDir = path.join(rootDir, 'dist');
 
   verifyBundleArtifacts(rootDir, distDir);
-  if (npmDistribution) prepareNpmOpenTuiAssets(distDir, opentuiModulesDir);
+  if (npmDistribution) {
+    prepareNpmOpenTuiAssets(distDir, opentuiModulesDir);
+    stageNativePlatformPackages(rootDir, distDir);
+  }
   copyDocumentationFiles(rootDir, distDir);
   copyLocales(rootDir, distDir);
   copyExtensionExamples(rootDir, distDir);
@@ -410,6 +418,14 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
     dependencies: {},
     optionalDependencies: {
       ...(npmDistribution ? NPM_BUN_OPTIONAL_DEPENDENCIES : {}),
+      ...(npmDistribution
+        ? Object.fromEntries(
+            NATIVE_PLATFORM_PACKAGES.map((name) => [
+              name,
+              rootPackageJson.version,
+            ]),
+          )
+        : {}),
       '@qwen-code/audio-capture': rootPackageJson.version,
       ...nodePtyPins,
       '@teddyzhu/clipboard': '0.0.5',
@@ -437,6 +453,98 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
     path.join(distDir, 'package.json'),
     JSON.stringify(distPackageJson, null, 2) + '\n',
   );
+}
+
+function resolveVendorSourceDir(rootDir, distDir) {
+  const coreVendorDir = path.join(rootDir, 'packages', 'core', 'vendor');
+  if (fs.existsSync(coreVendorDir)) {
+    return coreVendorDir;
+  }
+  return path.join(distDir, 'vendor');
+}
+
+function stageNativePlatformPackages(rootDir, distDir) {
+  const rootPackageJson = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'),
+  );
+  const vendorSourceDir = resolveVendorSourceDir(rootDir, distDir);
+  const nativeOutDir = path.join(rootDir, 'dist-native');
+
+  fs.rmSync(nativeOutDir, { recursive: true, force: true });
+  fs.mkdirSync(nativeOutDir, { recursive: true });
+
+  for (const spec of NATIVE_PLATFORM_SPECS) {
+    const pkgDir = path.join(nativeOutDir, spec.id);
+    fs.mkdirSync(pkgDir, { recursive: true });
+
+    for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+      const leaf = binaryName(spec.os);
+      const srcBinary = path.join(vendorSourceDir, tool, spec.vendorDir, leaf);
+      const required = spec.requiredTools.includes(tool);
+      if (!fs.existsSync(srcBinary)) {
+        if (required) {
+          throw new Error(
+            `Required native binary not found for ${spec.packageName}: ${path.relative(rootDir, srcBinary)}`,
+          );
+        }
+        continue;
+      }
+
+      const destBinary = path.join(
+        pkgDir,
+        'vendor',
+        tool,
+        spec.vendorDir,
+        leaf,
+      );
+      fs.mkdirSync(path.dirname(destBinary), { recursive: true });
+      fs.copyFileSync(srcBinary, destBinary);
+      if (spec.os !== 'win32' && process.platform !== 'win32') {
+        fs.chmodSync(destBinary, 0o755);
+      }
+
+      for (const extra of extraFiles) {
+        const srcExtra = path.join(vendorSourceDir, tool, extra);
+        if (fs.existsSync(srcExtra)) {
+          const destExtra = path.join(pkgDir, 'vendor', tool, extra);
+          fs.copyFileSync(srcExtra, destExtra);
+        }
+      }
+    }
+
+    const licenseSrc = path.join(rootDir, 'LICENSE');
+    if (fs.existsSync(licenseSrc)) {
+      fs.copyFileSync(licenseSrc, path.join(pkgDir, 'LICENSE'));
+    }
+
+    fs.writeFileSync(
+      path.join(pkgDir, 'README.md'),
+      `# ${spec.packageName}\n\nPlatform native binaries (${spec.os}-${spec.cpu}) for \`@qwen-code/qwen-code\`.\n`,
+    );
+
+    const nativeManifest = {
+      name: spec.packageName,
+      version: rootPackageJson.version,
+      description: `Platform native binaries for @qwen-code/qwen-code (${spec.id})`,
+      repository: rootPackageJson.repository,
+      license: rootPackageJson.license,
+      os: [spec.os],
+      cpu: [spec.cpu],
+      files: ['vendor', 'LICENSE', 'README.md'],
+      engines: rootPackageJson.engines,
+    };
+    fs.writeFileSync(
+      path.join(pkgDir, 'package.json'),
+      JSON.stringify(nativeManifest, null, 2) + '\n',
+    );
+  }
+
+  for (const { tool } of NATIVE_VENDOR_TOOLS) {
+    fs.rmSync(path.join(distDir, 'vendor', tool), {
+      recursive: true,
+      force: true,
+    });
+  }
 }
 
 function assertNoSensitivePackageScanLiterals(distDir) {

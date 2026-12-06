@@ -526,11 +526,10 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   if (existsSync(coreVendorDir)) {
     const destVendorDir = join(distDir, 'vendor');
     copyRecursiveSync(coreVendorDir, destVendorDir, {
-      // Rust sources are build inputs for the committed helper binaries, not
-      // runtime assets, and shipping them pushes the npm package over its
-      // unpacked-size budget.
-      skipEntry: (_entry, sourcePath) =>
-        sourcePath === join(coreVendorDir, 'session-scan', 'src'),
+      // Source trees under vendor/<helper>/src (session-scan, landlock-run)
+      // are build inputs for the committed helper binaries, not runtime assets.
+      skipEntry: (entry, sourcePath) =>
+        entry === 'src' && dirname(dirname(sourcePath)) === coreVendorDir,
     });
     console.log('Copied vendor directory to dist/');
   } else {
