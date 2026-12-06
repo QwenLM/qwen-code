@@ -1780,7 +1780,9 @@ describe('PersistedSessionListCache', () => {
         expect(totalLoaders).toBe(2);
         expect(maxActiveLoaders).toBe(1);
 
-        // Confirmed relevant session write preempts a queued follow-up immediately.
+        // Confirmed relevant session write preempts a queued follow-up immediately,
+        // and once the shared scan settles for another caller, a late abort on the
+        // queued caller cannot overwrite its resolved result (first-wins settlement).
         cache.invalidate(SCOPE);
         await new Promise((resolve) => setTimeout(resolve, 25));
         const gate2 = deferred<void>();
@@ -1802,8 +1804,10 @@ describe('PersistedSessionListCache', () => {
         const tmpArt = path.join(tempDir, '.artifacts.tmp.preempt');
         fs.writeFileSync(tmpArt, '{"count":99}');
         fs.renameSync(tmpArt, path.join(tempDir, 's0.artifacts.json'));
+        const lateAbortCtrl = new AbortController();
         const waitingOnArtifacts = cache.lookup(SCOPE, readDiskSessions, {
           watchDir: tempDir,
+          signal: lateAbortCtrl.signal,
         });
         expect(waitingOnArtifacts.status).toBe('single_flight');
 
@@ -1814,6 +1818,9 @@ describe('PersistedSessionListCache', () => {
         });
         expect(immediateScan.status).toBe('scan');
         expect((await immediateScan.promise).sessions).toHaveLength(2);
+        // Immediate caller already received the settled shared scan result:
+        // aborting the queued caller now must NOT reject it with AbortError.
+        lateAbortCtrl.abort(new Error('late abort after settlement'));
         expect((await waitingOnArtifacts.promise).sessions).toHaveLength(2);
         gate2.resolve();
         expect((await scan2.promise).sessions).toHaveLength(1);
@@ -1870,6 +1877,195 @@ describe('PersistedSessionListCache', () => {
           );
         }
         fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('coalesces overlapping lookups into one shared retry when lstatSync persistently fails with EACCES on darwin', async () => {
+      const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
+        process,
+        'platform',
+      );
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-darwin-eacces-lstat-'),
+      );
+      const origLstat = fs.lstatSync.bind(fs);
+      const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((
+        p: fs.PathLike,
+        opts?: fs.StatSyncOptions,
+      ) => {
+        if (String(p).endsWith('s0.title.json')) {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        }
+        return origLstat(p, opts);
+      }) as typeof fs.lstatSync);
+      const watchSpy = vi.spyOn(fs, 'watch');
+      let cache: PersistedSessionListCache | undefined;
+      try {
+        Object.defineProperty(process, 'platform', {
+          value: 'darwin',
+          configurable: true,
+        });
+        cache = new PersistedSessionListCache(2_000, 50_000, {
+          watchedTtlMs: 30_000,
+        });
+
+        fs.writeFileSync(path.join(tempDir, 's0.jsonl'), '{"line":1}\n');
+        fs.writeFileSync(
+          path.join(tempDir, 's0.title.json'),
+          '{"version":1,"displayName":"Locked","source":"manual"}',
+        );
+
+        let activeLoaders = 0;
+        let maxActiveLoaders = 0;
+        let totalLoaders = 0;
+        const gate1 = deferred<void>();
+        const entered1 = deferred<void>();
+        const makeLoader =
+          (gate?: ReturnType<typeof deferred<void>>) => async () => {
+            totalLoaders += 1;
+            activeLoaders += 1;
+            maxActiveLoaders = Math.max(maxActiveLoaders, activeLoaders);
+            try {
+              if (gate) {
+                entered1.resolve();
+                await gate.promise;
+              }
+              return snapshot(1);
+            } finally {
+              activeLoaders -= 1;
+            }
+          };
+
+        const scan1 = cache.lookup(SCOPE, makeLoader(gate1), {
+          watchDir: tempDir,
+        });
+        expect(scan1.status).toBe('scan');
+        await entered1.promise;
+
+        // 5 overlapping requests while lstatSync persistently fails on s0.title.json
+        // must coalesce onto one shared follow-up retry (peak=1, not 6 parallel loaders).
+        const overlapping: PersistedSessionListLookup[] = [];
+        for (let i = 0; i < 5; i++) {
+          const req = cache.lookup(SCOPE, makeLoader(), { watchDir: tempDir });
+          expect(req.status).toBe('single_flight');
+          overlapping.push(req);
+        }
+        expect(totalLoaders).toBe(1);
+        expect(maxActiveLoaders).toBe(1);
+
+        gate1.resolve();
+        expect((await scan1.promise).sessions).toHaveLength(1);
+        const results = await Promise.all(overlapping.map((r) => r.promise));
+        expect(results.every((r) => r.sessions.length === 1)).toBe(true);
+        expect(totalLoaders).toBe(2);
+        expect(maxActiveLoaders).toBe(1);
+        expect(watchSpy).not.toHaveBeenCalled();
+      } finally {
+        cache?.clear();
+        lstatSpy.mockRestore();
+        watchSpy.mockRestore();
+        if (originalPlatformDescriptor) {
+          Object.defineProperty(
+            process,
+            'platform',
+            originalPlatformDescriptor,
+          );
+        }
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps same-directory watcher open and skips lstatSync when statSync succeeds but readdirSync throws EACCES', async () => {
+      const fakeDir = '/fake/eacces-readdir-chats';
+      let readdirFails = false;
+      const statSpy = vi.spyOn(fs, 'statSync').mockImplementation((p) => {
+        if (String(p) !== fakeDir) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return {
+          isDirectory: () => true,
+          dev: 1,
+          ino: 777,
+          mtimeMs: 1_000,
+          ctimeMs: 1_000,
+        } as fs.Stats;
+      });
+      const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
+        if (readdirFails) {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        }
+        return [] as unknown as ReturnType<typeof fs.readdirSync>;
+      });
+      const lstatSpy = vi.spyOn(fs, 'lstatSync');
+
+      let watchCount = 0;
+      let closeCount = 0;
+      const cache = new PersistedSessionListCache(100, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: () => {
+          watchCount += 1;
+          return {
+            close: () => {
+              closeCount += 1;
+            },
+          };
+        },
+      });
+      try {
+        // (a) Cached snapshot past ttlMs rescans on EACCES readdirSync without closing same-dir watcher.
+        await cache.lookup(SCOPE, async () => snapshot(1), {
+          watchDir: fakeDir,
+        }).promise;
+        expect(watchCount).toBe(1);
+        expect(closeCount).toBe(0);
+
+        readdirFails = true;
+        await new Promise((resolve) => setTimeout(resolve, 130));
+
+        const gate = deferred<void>();
+        const entered = deferred<void>();
+        let loaderCalls = 0;
+        const afterTtl = cache.lookup(
+          SCOPE,
+          async () => {
+            loaderCalls += 1;
+            entered.resolve();
+            await gate.promise;
+            return snapshot(1);
+          },
+          { watchDir: fakeDir },
+        );
+        expect(afterTtl.status).toBe('scan');
+        await entered.promise;
+        expect(closeCount).toBe(0);
+        expect(watchCount).toBe(1);
+
+        // (b) Concurrent lookup during paused EACCES scan coalesces (single_flight) without closing watcher.
+        const concurrent = cache.lookup(
+          SCOPE,
+          async () => {
+            loaderCalls += 1;
+            return snapshot(1);
+          },
+          { watchDir: fakeDir },
+        );
+        expect(concurrent.status).toBe('single_flight');
+        expect(loaderCalls).toBe(1);
+        expect(closeCount).toBe(0);
+        expect(watchCount).toBe(1);
+
+        gate.resolve();
+        await Promise.all([afterTtl.promise, concurrent.promise]);
+        expect(closeCount).toBe(0);
+        expect(watchCount).toBe(1);
+        // (c) lstatSync is never reached when readdirSync fails.
+        expect(lstatSpy).not.toHaveBeenCalled();
+      } finally {
+        cache.clear();
+        statSpy.mockRestore();
+        readdirSpy.mockRestore();
+        lstatSpy.mockRestore();
       }
     });
 

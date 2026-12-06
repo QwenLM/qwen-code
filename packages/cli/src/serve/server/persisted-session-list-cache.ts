@@ -752,11 +752,18 @@ export class PersistedSessionListCache {
       );
       void promise.catch(() => {});
 
+      let targetLoad: InFlightLoad | undefined;
+      let followUpSettled = false;
       const entry: QueuedFollowUp = {
         controller,
         promise,
         waiterCount: 0,
-        settled: false,
+        get settled(): boolean {
+          return followUpSettled || targetLoad?.settled === true;
+        },
+        set settled(value: boolean) {
+          followUpSettled = value;
+        },
         watchDir,
         loader,
         started: false,
@@ -767,11 +774,11 @@ export class PersistedSessionListCache {
             slot.queuedFollowUp = undefined;
           }
           if (entry.controller.signal.aborted) {
-            entry.settled = true;
+            followUpSettled = true;
             rejectFollowUp(entry.controller.signal.reason);
             return;
           }
-          const targetLoad =
+          targetLoad =
             existingLoad ??
             this.startScan(key, slot, entry.loader, entry.watchDir, Date.now());
           void this.attachWaiter(
@@ -781,11 +788,11 @@ export class PersistedSessionListCache {
             entry.controller.signal,
           ).then(
             (snapshot) => {
-              entry.settled = true;
+              followUpSettled = true;
               resolveFollowUp(snapshot);
             },
             (error: unknown) => {
-              entry.settled = true;
+              followUpSettled = true;
               rejectFollowUp(error);
             },
           );
@@ -793,7 +800,7 @@ export class PersistedSessionListCache {
         cancel: (reason: unknown) => {
           if (entry.started) return;
           entry.started = true;
-          entry.settled = true;
+          followUpSettled = true;
           if (slot.queuedFollowUp === entry) {
             slot.queuedFollowUp = undefined;
           }
@@ -1100,16 +1107,27 @@ export class PersistedSessionListCache {
         : 'fresh';
     }
     if (load.dirStartKind === 'stat_failed') {
+      if (load.watchDir === undefined) return 'content_changed';
+      const probe = captureCatalogDirState(
+        load.watchDir,
+        this.shouldInvalidateFilename,
+      );
+      const probeIdentity =
+        probe.kind === 'missing'
+          ? undefined
+          : probe.kind === 'fingerprinted'
+            ? probe.fingerprint
+            : probe.identity;
       if (
-        load.watchDir !== undefined &&
-        load.dirIdentity !== undefined &&
-        !isDirectorySameInode(
-          load.watchDir,
-          load.dirIdentity.dirDev,
-          load.dirIdentity.dirIno,
-        )
+        probeIdentity === undefined ||
+        (load.dirIdentity !== undefined &&
+          (probeIdentity.dirDev !== load.dirIdentity.dirDev ||
+            probeIdentity.dirIno !== load.dirIdentity.dirIno))
       ) {
         return 'dir_replaced';
+      }
+      if (probe.kind === 'stat_failed') {
+        return 'dir_clock_only';
       }
       return 'content_changed';
     }
