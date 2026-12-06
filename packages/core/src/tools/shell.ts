@@ -42,7 +42,10 @@ import {
   getCurrentToolCallSource,
   shellReceipt,
 } from '../code-mode/tool-call-runtime.js';
-import { SHELL_OUTPUT_UNTRUSTED_FRAMING } from './shell-output-framing.js';
+import {
+  SHELL_OUTPUT_UNTRUSTED_FRAMING,
+  abortedShellOutput,
+} from './shell-output-framing.js';
 import {
   CommitAttributionService,
   type StagedFileInfo,
@@ -4165,39 +4168,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     let llmContent = '';
     if (result.aborted) {
-      // Aborted shapes reach the model too (preserveErrorBody ships the
-      // timed-out body; the cancel path returns llmContent as the result),
-      // so the untrusted-output framing leads here as well (#17318
-      // reviewer round).
-      if (wasTimeout) {
-        llmContent = timeoutSummary!;
-        if (result.output.trim()) {
-          llmContent += `\n${[...SHELL_OUTPUT_UNTRUSTED_FRAMING].join('\n')}`;
-          llmContent += ` Below is the output before it timed out:\n${result.output}`;
-        } else {
-          llmContent += ' There was no output before it timed out.';
-        }
-      } else if (wasPromoteRefused) {
-        // The user pressed Ctrl+B (promote) but the service refused —
-        // typically the child had already terminated by the time the
-        // signal was checked. Treat as a benign race: report what
-        // actually happened (the run completed, just without the
-        // promote handoff) rather than as a cancellation or timeout.
-        llmContent =
-          'Command finished before the background-promote request could be honoured (the child had already exited).';
-        if (result.output.trim()) {
-          llmContent += `\n${[...SHELL_OUTPUT_UNTRUSTED_FRAMING].join('\n')}`;
-          llmContent += ` Output:\n${result.output}`;
-        }
-      } else {
-        llmContent = 'Command was cancelled by user before it could complete.';
-        if (result.output.trim()) {
-          llmContent += `\n${[...SHELL_OUTPUT_UNTRUSTED_FRAMING].join('\n')}`;
-          llmContent += ` Below is the output before it was cancelled:\n${result.output}`;
-        } else {
-          llmContent += ' There was no output before it was cancelled.';
-        }
-      }
+      llmContent = abortedShellOutput({
+        output: result.output,
+        timedOutAfterMs: wasTimeout ? effectiveTimeout : 0,
+        promoteRefused: wasPromoteRefused,
+      });
     } else {
       // Create a formatted error string for display, replacing the wrapper command
       // with the user-facing command.
