@@ -464,7 +464,7 @@ describe('SessionService catalog transcript reads', () => {
     });
   });
 
-  it('still falls back when snapshots exceed the 1 MiB bounded head cap without session_source', async () => {
+  it('still falls back when snapshots push session_source past the 1 MiB bounded head cap', async () => {
     fs.writeFileSync(
       transcript,
       [
@@ -483,6 +483,88 @@ describe('SessionService catalog transcript reads', () => {
     expect(actual.items[0]).toMatchObject({
       prompt: '超 1 MiB 快照回退',
       sourceType: 'channel',
+    });
+  });
+
+  it('still falls back when a >1 MiB snapshot exceeds the bounded head cap with no session_source', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        prompt('无 source 且超 1 MiB 快照回退'),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(1050 * 1024) },
+        }),
+        line('assistant', { padding: 'a'.repeat(70 * 1024) }),
+      ].join('\n'),
+    );
+    const baseline = await service.listSessions();
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 1 });
+    expect(actual.items[0]).toMatchObject({
+      prompt: '无 source 且超 1 MiB 快照回退',
+    });
+    expect(actual.items[0]?.sourceType).toBeUndefined();
+  });
+
+  it('continues scanning past a chunk-boundary session_source to preserve a later parent_session', async () => {
+    const l0 = prompt('跨块边界的延迟 parent');
+    const l2 = source('channel');
+    const l3 = line('system', {
+      subtype: 'parent_session',
+      systemPayload: { parentSessionId: 'late-parent' },
+    });
+    const l4 = line('assistant', { padding: 'b'.repeat(70 * 1024) });
+    const snapTemplate = line('system', {
+      subtype: 'attribution_snapshot',
+      systemPayload: { snapshot: '' },
+    });
+    const snapPad =
+      128 * 1024 - Buffer.byteLength(`${l0}\n${snapTemplate}\n${l2}\n`);
+    expect(snapPad).toBeGreaterThan(64 * 1024);
+    const l1 = line('system', {
+      subtype: 'attribution_snapshot',
+      systemPayload: { snapshot: 's'.repeat(snapPad) },
+    });
+    const prefix = `${l0}\n${l1}\n${l2}\n`;
+    expect(Buffer.byteLength(prefix)).toBe(128 * 1024);
+    fs.writeFileSync(transcript, `${prefix}${l3}\n${l4}\n`);
+    expect(await expectSingleOpen()).toMatchObject({
+      prompt: '跨块边界的延迟 parent',
+      sourceType: 'channel',
+      sourceId: 'source-id',
+      parentSessionId: 'late-parent',
+    });
+  });
+
+  it('falls back at the 1 MiB cap even after session_source is seen so a later parent_session is not lost', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        prompt('1 MiB 上限后的延迟 parent'),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(100 * 1024) },
+        }),
+        source('channel'),
+        line('system', {
+          subtype: 'memory_catalog_snapshot',
+          padding: 'm'.repeat(1050 * 1024),
+        }),
+        line('system', {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'past-cap-parent' },
+        }),
+        line('assistant', { padding: 'b'.repeat(70 * 1024) }),
+      ].join('\n'),
+    );
+    const baseline = await service.listSessions();
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 1 });
+    expect(actual.items[0]).toMatchObject({
+      prompt: '1 MiB 上限后的延迟 parent',
+      sourceType: 'channel',
+      parentSessionId: 'past-cap-parent',
     });
   });
 

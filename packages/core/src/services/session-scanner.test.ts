@@ -702,6 +702,9 @@ describe.skipIf(!hasLocalScanner)(
         over1MiBSnap: '31111111-1111-4111-8111-111111111107',
         gluedPostSnap: '31111111-1111-4111-8111-111111111108',
         foreignMalformed: '31111111-1111-4111-8111-111111111109',
+        lateParentSeam: '31111111-1111-4111-8111-111111111110',
+        lateParentPastCap: '31111111-1111-4111-8111-111111111111',
+        over1MiBNoSource: '31111111-1111-4111-8111-111111111112',
       };
 
       // 1. Real issue #19307 shape: parent_session + head title + prompt + 115 KiB
@@ -995,15 +998,109 @@ describe.skipIf(!hasLocalScanner)(
         base + 1_000,
       );
 
+      // 10. `session_source` ends right at the 128 KiB chunk seam and
+      // `parent_session` starts on byte 131072 (chunk 2) -> continuation must
+      // NOT break early on prompt+sourceType; both tracks keep `late-parent`
+      // with 0 fallbacks.
+      const s0 = makeLine(ids.lateParentSeam, 'user', {
+        message: { role: 'user', parts: [{ text: 'Late parent chunk seam' }] },
+      });
+      const s2 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'channel', sourceId: 'seam-chan' },
+      });
+      const s3 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'seam-parent' },
+      });
+      const s4 = makeLine(ids.lateParentSeam, 'assistant', {
+        padding: 'z'.repeat(70 * 1024),
+      });
+      const seamTemplate = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: '' },
+      });
+      const seamPad =
+        128 * 1024 - Buffer.byteLength(`${s0}\n${seamTemplate}\n${s2}\n`);
+      expect(seamPad).toBeGreaterThan(64 * 1024);
+      const s1 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 's'.repeat(seamPad) },
+      });
+      const seamPrefix = `${s0}\n${s1}\n${s2}\n`;
+      expect(Buffer.byteLength(seamPrefix)).toBe(128 * 1024);
+      writeSession(
+        ids.lateParentSeam,
+        `${seamPrefix}${s3}\n${s4}\n`,
+        base + 900,
+      );
+
+      // 11. `session_source` resolved inside chunk 1, then a >1 MiB snapshot
+      // pushes `parent_session` past the 1 MiB cap -> both tracks fall back so
+      // `past-cap-parent` is preserved.
+      writeSession(
+        ids.lateParentPastCap,
+        [
+          makeLine(ids.lateParentPastCap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Late parent past cap' }],
+            },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(100 * 1024) },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'cap-chan' },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(1050 * 1024),
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'past-cap-parent' },
+          }),
+          makeLine(ids.lateParentPastCap, 'assistant', {
+            padding: 'p'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 800,
+      );
+
+      // 12. >1 MiB snapshot with genuinely no session_source anywhere -> fallback
+      writeSession(
+        ids.over1MiBNoSource,
+        [
+          makeLine(ids.over1MiBNoSource, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Over 1 MiB no source' }],
+            },
+          }),
+          makeLine(ids.over1MiBNoSource, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'n'.repeat(1050 * 1024) },
+          }),
+          makeLine(ids.over1MiBNoSource, 'assistant', {
+            padding: 'q'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 700,
+      );
+
       const jsRes = await listWithMode(false, { size: 100 });
       const rustRes = await listWithMode(true, { size: 100 });
       const baseline = await service.listSessions({ size: 100 });
 
       expect(rustRes).toEqual(jsRes);
-      // Only over1MiBSnap, gluedPostSnap, and foreignMalformed fall back (3 total);
-      // all 6 ordinary large-snapshot sessions stay on the fast path with 0 fallbacks.
-      expect(rustRes.catalogReadFallbacks).toBe(3);
-      expect(rustRes.items).toHaveLength(8);
+      // Only over1MiBSnap, gluedPostSnap, foreignMalformed, lateParentPastCap,
+      // and over1MiBNoSource fall back (5 total); all 7 ordinary large-snapshot
+      // sessions stay on the fast path with 0 fallbacks.
+      expect(rustRes.catalogReadFallbacks).toBe(5);
+      expect(rustRes.items).toHaveLength(11);
       expect(
         rustRes.items.map((item) => ({ ...item, goalObjective: undefined })),
       ).toEqual(
@@ -1051,6 +1148,22 @@ describe.skipIf(!hasLocalScanner)(
         sourceType: 'channel',
         sourceId: 'glued-chan',
       });
+      expect(byId.get(ids.lateParentSeam)).toMatchObject({
+        prompt: 'Late parent chunk seam',
+        sourceType: 'channel',
+        sourceId: 'seam-chan',
+        parentSessionId: 'seam-parent',
+      });
+      expect(byId.get(ids.lateParentPastCap)).toMatchObject({
+        prompt: 'Late parent past cap',
+        sourceType: 'channel',
+        sourceId: 'cap-chan',
+        parentSessionId: 'past-cap-parent',
+      });
+      expect(byId.get(ids.over1MiBNoSource)).toMatchObject({
+        prompt: 'Over 1 MiB no source',
+      });
+      expect(byId.get(ids.over1MiBNoSource)?.sourceType).toBeUndefined();
     });
 
     it('matches JS on adversarial records, non-regular files, deep nesting, BOM, and UTF-8 64 KiB boundaries', async () => {

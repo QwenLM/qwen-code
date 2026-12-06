@@ -1309,9 +1309,11 @@ fn scan_one_catalog_entry(
     // Bounded head continuation: when line 0 completed inside the initial 64 KiB
     // window, fewer than MAX_PROMPT_SCAN_LINES lines were read, and early-complete
     // metadata (prompt + non-empty session_source) is not yet resolved, continue
-    // scanning forward up to MAX_CATALOG_HEAD_BYTES so large early snapshots
-    // (e.g. attribution_snapshot / memory_catalog_snapshot) stay on the fast path
-    // without missing any post-snapshot metadata.
+    // scanning forward up to MAX_CATALOG_HEAD_BYTES until MAX_PROMPT_SCAN_LINES
+    // or EOF so large early snapshots (e.g. attribution_snapshot /
+    // memory_catalog_snapshot) stay on the fast path without missing any later
+    // post-snapshot metadata (including parent_session written after
+    // session_source in a subsequent 64 KiB chunk).
     if !head_complete
         && records.len() < MAX_PROMPT_SCAN_LINES
         && (head_meta.prompt_text.is_none() || head_meta.source_type.is_none())
@@ -1320,10 +1322,6 @@ fn scan_one_catalog_entry(
             if parse_catalog_lines(&buf[head_records_end..size], &mut records).is_err() {
                 return CatalogEntry::status_only(name, mtime_ms, "fallback");
             }
-            let Ok(updated) = extract_head_metadata(&records) else {
-                return CatalogEntry::status_only(name, mtime_ms, "fallback");
-            };
-            head_meta = updated;
         } else {
             let max_head_end = size.min(MAX_CATALOG_HEAD_BYTES);
             let mut pending_len = head_len - head_records_end;
@@ -1363,27 +1361,21 @@ fn scan_one_catalog_entry(
                         buf.copy_within(complete_end..total_len, 0);
                     }
                     pending_len = rem;
-                    let Ok(updated) = extract_head_metadata(&records) else {
-                        return CatalogEntry::status_only(name, mtime_ms, "fallback");
-                    };
-                    head_meta = updated;
-                    if records.len() >= MAX_PROMPT_SCAN_LINES
-                        || reached_eof
-                        || (head_meta.prompt_text.is_some() && head_meta.source_type.is_some())
-                    {
+                    if records.len() >= MAX_PROMPT_SCAN_LINES || reached_eof {
                         break;
                     }
                 } else {
                     pending_len = total_len;
                 }
             }
-            if next_offset != size
-                && records.len() < MAX_PROMPT_SCAN_LINES
-                && (head_meta.prompt_text.is_none() || head_meta.source_type.is_none())
-            {
+            if next_offset != size && records.len() < MAX_PROMPT_SCAN_LINES {
                 return CatalogEntry::status_only(name, mtime_ms, "fallback");
             }
         }
+        let Ok(updated) = extract_head_metadata(&records) else {
+            return CatalogEntry::status_only(name, mtime_ms, "fallback");
+        };
+        head_meta = updated;
     }
 
     let HeadMetadata {

@@ -889,7 +889,8 @@ function findLastLineBreakByte(buffer: Buffer, length: number): number {
  * `attribution_snapshot` or `memory_catalog_snapshot`) pushed the first
  * `maxLines` past 64 KiB before early-complete metadata was resolved,
  * continues reading forward on the already-open handle up to
- * {@link MAX_CATALOG_HEAD_BYTES}.
+ * {@link MAX_CATALOG_HEAD_BYTES} (1 MiB) until `maxLines` or EOF is reached,
+ * emitting `fallback` if that cap is hit before `maxLines` or EOF.
  *
  * Mirrors `scan_one_catalog_entry` in `qwen-session-scan.rs` so the JS and
  * Rust tracks stay identical on both metadata and fallback counts.
@@ -997,11 +998,7 @@ export async function readCatalogHeadWindow<T>(options: {
             chunkCompleteEnd < step
               ? [Buffer.from(buffer.subarray(chunkCompleteEnd, step))]
               : [];
-          if (
-            records.length >= maxLines ||
-            reachedEof ||
-            hasSufficientHead(records)
-          ) {
+          if (records.length >= maxLines || reachedEof) {
             break;
           }
         } else {
@@ -1009,11 +1006,7 @@ export async function readCatalogHeadWindow<T>(options: {
         }
       }
 
-      if (
-        nextOffset !== initialSize &&
-        records.length < maxLines &&
-        !hasSufficientHead(records)
-      ) {
+      if (nextOffset !== initialSize && records.length < maxLines) {
         return { status: 'fallback' };
       }
     }
