@@ -6176,14 +6176,11 @@ describe('trust classification and mandatory escalation (§4)', () => {
         headRefOid: head,
       });
       expect(written.executionApproval).toBeUndefined();
-      // Companion review-threads snapshot is written to an injective full-name
-      // `<outBase>.review-threads.json` beside --context-out and digest-bound
-      // inside the context JSON so distinct output names (including `batch` vs
-      // `batch.json`) never collide or cross-contaminate each other.
-      const hostReviewFile = join(
-        outDir,
-        'trusted-pr42.json.review-threads.json',
-      );
+      // Review state is embedded directly inside the digest-bound host context
+      // (`reviewState`) with zero sibling companion files written beside
+      // `--context-out`, so one `prepare` can never overwrite, delete, or
+      // collide with another round's primary snapshot (including `batch` vs
+      // `batch.json` vs `batch.review-threads.json`).
       const cloneReviewFile = join(
         dir,
         'tmp',
@@ -6191,57 +6188,23 @@ describe('trust classification and mandatory escalation (§4)', () => {
         'pr42-review-threads.json',
       );
       expect(existsSync(cloneReviewFile)).toBe(true);
-      expect(existsSync(hostReviewFile)).toBe(true);
-      const expectedReview = readFileSync(cloneReviewFile, 'utf8');
-      expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
-      expect(expectedReview).toContain('BLOCKER-PR-42');
-      expect(written.reviewThreads).toEqual({
-        file: 'trusted-pr42.json.review-threads.json',
-        sha256: createHash('sha256')
-          .update(expectedReview, 'utf8')
-          .digest('hex'),
-      });
-      // Preparing a second PR into the SAME output directory must write its own
-      // per-context companion file without clobbering PR 42's file, and a third
-      // PR whose review fetch fails must record `reviewThreads: null` without
-      // deleting PR 42 or PR 43's companion files.
-      const secondOut = join(outDir, 'trusted-pr43.json');
-      const secondGhEnv = installFakeGh(
-        {
-          ...snapshotFor({ base, head }),
-          number: 43,
-        },
-        reviewPageWith(43, 'BLOCKER-PR-43'),
-      );
-      const secondRes = runPrepare(
-        dir,
-        [
-          '43',
-          '--repo',
-          REPO,
-          '--execution',
-          'bwrap',
-          '--local-owner',
-          '--context-out',
-          secondOut,
-        ],
-        { ...gitEnv, ...secondGhEnv },
-      );
-      expect(secondRes.status, secondRes.stderr).toBe(0);
-      const secondHostReview = join(
-        outDir,
-        'trusted-pr43.json.review-threads.json',
-      );
-      expect(existsSync(secondHostReview)).toBe(true);
-      expect(readFileSync(secondHostReview, 'utf8')).toContain('BLOCKER-PR-43');
-      expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
+      const expectedReview = JSON.parse(readFileSync(cloneReviewFile, 'utf8'));
+      expect(written.reviewState).toEqual(expectedReview);
+      expect(JSON.stringify(written.reviewState)).toContain('BLOCKER-PR-42');
+      expect(
+        existsSync(join(outDir, 'trusted-pr42.json.review-threads.json')),
+      ).toBe(false);
       expect(existsSync(join(outDir, 'review-threads.json'))).toBe(false);
 
-      // 7453452807 #3: distinct valid output names `batch` and `batch.json` in
-      // the same directory must NOT collide on `batch.review-threads.json`.
-      const batchPlainOut = join(outDir, 'batch');
-      const batchJsonOut = join(outDir, 'batch.json');
-      const batchPlainRes = runPrepare(
+      // 7453669994 #1 exact repro: PR 42 writes its primary snapshot to
+      // `batch.review-threads.json`, then PR 43 writes to `batch` in the same
+      // directory (both when review fetch succeeds AND when it fails). Neither
+      // run may overwrite or delete PR 42's primary snapshot.
+      const primaryNamedLikeCompanion = join(
+        outDir,
+        'batch.review-threads.json',
+      );
+      const pr42AtCompanionRes = runPrepare(
         dir,
         [
           '42',
@@ -6251,10 +6214,77 @@ describe('trust classification and mandatory escalation (§4)', () => {
           'bwrap',
           '--local-owner',
           '--context-out',
-          batchPlainOut,
+          primaryNamedLikeCompanion,
         ],
         { ...gitEnv, ...fakeGhEnv },
       );
+      expect(pr42AtCompanionRes.status, pr42AtCompanionRes.stderr).toBe(0);
+      const pr42PrimaryBytes = readFileSync(primaryNamedLikeCompanion, 'utf8');
+
+      const secondGhEnv = installFakeGh(
+        {
+          ...snapshotFor({ base, head }),
+          number: 43,
+        },
+        reviewPageWith(43, 'BLOCKER-PR-43'),
+      );
+      const batchPlainOut = join(outDir, 'batch');
+      const batchJsonOut = join(outDir, 'batch.json');
+      const batchPlainRes = runPrepare(
+        dir,
+        [
+          '43',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          batchPlainOut,
+        ],
+        { ...gitEnv, ...secondGhEnv },
+      );
+      expect(batchPlainRes.status, batchPlainRes.stderr).toBe(0);
+      // PR 42's primary snapshot at `batch.review-threads.json` is untouched!
+      expect(readFileSync(primaryNamedLikeCompanion, 'utf8')).toBe(
+        pr42PrimaryBytes,
+      );
+      expect(
+        JSON.stringify(
+          JSON.parse(readFileSync(batchPlainOut, 'utf8')).reviewState,
+        ),
+      ).toContain('BLOCKER-PR-43');
+
+      const thirdGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        number: 44,
+      });
+      // Even when review fetch fails for `batch` (PR 44), PR 42's primary
+      // snapshot at `batch.review-threads.json` is NOT deleted, and `batch`
+      // records `reviewState: null`.
+      const batchFailRes = runPrepare(
+        dir,
+        [
+          '44',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          batchPlainOut,
+        ],
+        { ...gitEnv, ...thirdGhEnv },
+      );
+      expect(batchFailRes.status, batchFailRes.stderr).toBe(0);
+      expect(readFileSync(primaryNamedLikeCompanion, 'utf8')).toBe(
+        pr42PrimaryBytes,
+      );
+      expect(
+        JSON.parse(readFileSync(batchPlainOut, 'utf8')).reviewState,
+      ).toBeNull();
+
+      // Distinct `batch.json` writes its own self-contained snapshot cleanly.
       const batchJsonRes = runPrepare(
         dir,
         [
@@ -6269,48 +6299,15 @@ describe('trust classification and mandatory escalation (§4)', () => {
         ],
         { ...gitEnv, ...secondGhEnv },
       );
-      expect(batchPlainRes.status, batchPlainRes.stderr).toBe(0);
       expect(batchJsonRes.status, batchJsonRes.stderr).toBe(0);
-      const batchPlainMeta = JSON.parse(
-        readFileSync(batchPlainOut, 'utf8'),
-      ).reviewThreads;
-      const batchJsonMeta = JSON.parse(
-        readFileSync(batchJsonOut, 'utf8'),
-      ).reviewThreads;
-      expect(batchPlainMeta.file).toBe('batch.review-threads.json');
-      expect(batchJsonMeta.file).toBe('batch.json.review-threads.json');
       expect(
-        readFileSync(join(outDir, 'batch.review-threads.json'), 'utf8'),
-      ).toContain('BLOCKER-PR-42');
-      expect(
-        readFileSync(join(outDir, 'batch.json.review-threads.json'), 'utf8'),
+        JSON.stringify(
+          JSON.parse(readFileSync(batchJsonOut, 'utf8')).reviewState,
+        ),
       ).toContain('BLOCKER-PR-43');
-
-      const thirdOut = join(outDir, 'trusted-pr44.json');
-      const thirdGhEnv = installFakeGh({
-        ...snapshotFor({ base, head }),
-        number: 44,
-      });
-      const thirdRes = runPrepare(
-        dir,
-        [
-          '44',
-          '--repo',
-          REPO,
-          '--execution',
-          'bwrap',
-          '--local-owner',
-          '--context-out',
-          thirdOut,
-        ],
-        { ...gitEnv, ...thirdGhEnv },
+      expect(existsSync(join(outDir, 'batch.json.review-threads.json'))).toBe(
+        false,
       );
-      expect(thirdRes.status, thirdRes.stderr).toBe(0);
-      expect(
-        JSON.parse(readFileSync(thirdOut, 'utf8')).reviewThreads,
-      ).toBeNull();
-      expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
-      expect(readFileSync(secondHostReview, 'utf8')).toContain('BLOCKER-PR-43');
 
       // Fork / hardware-isolated PR is refused fail-closed before writing contextOut.
       const forkGhEnv = installFakeGh({

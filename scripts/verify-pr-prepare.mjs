@@ -2455,41 +2455,25 @@ function main(argv) {
   const reviewBytes = review.state
     ? `${JSON.stringify(review.state, null, 2)}\n`
     : null;
-  let bwrapHostReviewPath = null;
-  let bwrapReviewMeta;
-  if (options.execution === 'bwrap' && options.contextOut) {
-    const resolvedOut = resolve(options.contextOut);
-    const outBase = basename(resolvedOut);
-    // Append `.review-threads.json` to the full output basename (injective) so
-    // distinct names such as `batch` and `batch.json` never collide on disk.
-    bwrapHostReviewPath = join(
-      dirname(resolvedOut),
-      `${outBase}.review-threads.json`,
-    );
-    bwrapReviewMeta = reviewBytes
-      ? {
-          file: basename(bwrapHostReviewPath),
-          sha256: createHash('sha256')
-            .update(reviewBytes, 'utf8')
-            .digest('hex'),
-        }
-      : null;
-  }
+  // For `--execution bwrap --context-out`, embed the review snapshot directly
+  // inside the digest-bound host context (`reviewState`) rather than writing a
+  // second sibling file beside `--context-out`, so one `prepare` can never
+  // overwrite, delete, or collide with another round's primary snapshot.
+  const includeEmbeddedReviewState =
+    options.execution === 'bwrap' && Boolean(options.contextOut);
 
   // The host-held snapshot carries the slug too: the checker compares a
   // waiver's approval permalink against these coordinates, and gh's field
   // selector has no repo member, so it is added where the snapshot is
-  // written, not to FIELDS. For `--execution bwrap --context-out`, also bind
-  // this round's per-context companion review-threads file and digest so two
-  // PRs prepared into the same directory never cross-contaminate each other.
+  // written, not to FIELDS.
   const contextBytes = `${JSON.stringify(
     {
       ...snapshot,
       repo: slug,
       trustClassification,
       ...(executionApproval ? { executionApproval } : {}),
-      ...(bwrapReviewMeta !== undefined
-        ? { reviewThreads: bwrapReviewMeta }
+      ...(includeEmbeddedReviewState
+        ? { reviewState: review.state ?? null }
         : {}),
     },
     null,
@@ -2716,17 +2700,6 @@ function main(argv) {
         expectedParent: outParentCanonical,
         next: contextBytes,
       });
-      if (
-        bwrapHostReviewPath &&
-        normalizeFsPath(bwrapHostReviewPath) !== normalizeFsPath(outPath)
-      ) {
-        planned.push({
-          path: bwrapHostReviewPath,
-          label: 'host review snapshot',
-          expectedParent: outParentCanonical,
-          next: reviewBytes,
-        });
-      }
     }
     const records = [];
     for (const item of planned) {

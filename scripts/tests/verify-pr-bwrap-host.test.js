@@ -2789,18 +2789,18 @@ esac
         /git filter configuration could not be neutralized at launch/,
       );
 
-      // 11. Plan delivery of verified context + companion review-threads snapshot
-      // uses immutable --ro-bind-data (never mutable --ro-bind of contextPath),
-      // and refuses symlinked companion files.
+      // 11. Plan delivery of verified context + embedded reviewState uses
+      // immutable --ro-bind-data (never mutable --ro-bind of contextPath),
+      // ignores stray sibling files when reviewState is embedded/null, and
+      // refuses symlinked PR-numbered legacy companions.
       const rtCtxDir = join(root, 'rt-ctx');
       mkdirSync(rtCtxDir, { recursive: true });
-      const rtCtx = writeHostContext(rtCtxDir, { headRefOid: headIdx });
-      writeFileSync(
-        `${rtCtx.path}.review-threads.json`,
-        JSON.stringify({
-          threads: [{ id: 'PRRT_test', body: 'known blocker' }],
-        }),
-      );
+      const rtCtx = writeHostContext(rtCtxDir, {
+        headRefOid: headIdx,
+        reviewState: {
+          threads: [{ id: 'PRRT_test', body: 'known embedded blocker' }],
+        },
+      });
       const rtPlan = buildBwrapLaunchPlan({
         runId: 'bw-ctx-data-01',
         prCloneDir: cloneIdx,
@@ -2817,14 +2817,54 @@ esac
         rtPlan.fdDescriptors.some((d) => d.filename === 'verify-context.json'),
       ).toBe(true);
       expect(
-        rtPlan.fdDescriptors.some((d) => d.filename === 'review-threads.json'),
-      ).toBe(true);
+        rtPlan.fdDescriptors
+          .find((d) => d.filename === 'review-threads.json')
+          ?.content.toString('utf8'),
+      ).toContain('known embedded blocker');
+      // Embedded reviewState: null mounts no review-threads.json even if a
+      // stray sibling file exists.
+      const nullEmbCtx = writeHostContext(rtCtxDir, {
+        headRefOid: headIdx,
+        reviewState: null,
+      });
+      writeFileSync(
+        join(rtCtxDir, 'review-threads.json'),
+        JSON.stringify({ threads: [{ body: 'stray' }] }),
+      );
+      const nullEmbPlan = buildBwrapLaunchPlan({
+        runId: 'bw-ctx-null-emb',
+        prCloneDir: cloneIdx,
+        artifactDir: artIdx,
+        contextFile: nullEmbCtx.path,
+        prlimitPath: '/usr/bin/prlimit',
+        command: ['/usr/bin/true'],
+      });
+      expect(nullEmbPlan.reviewThreadsMounted).toBe(false);
+      // Malformed embedded reviewState fails closed.
+      const badEmbCtx = writeHostContext(rtCtxDir, {
+        headRefOid: headIdx,
+        reviewState: 'not-an-object',
+      });
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-ctx-bad-emb',
+          prCloneDir: cloneIdx,
+          artifactDir: artIdx,
+          contextFile: badEmbCtx.path,
+          prlimitPath: '/usr/bin/prlimit',
+          command: ['/usr/bin/true'],
+        }),
+      ).toThrow(/reviewState metadata is malformed/);
+
       const symRtDir = join(root, 'rt-sym');
       mkdirSync(symRtDir, { recursive: true });
-      const symRtCtx = writeHostContext(symRtDir, { headRefOid: headIdx });
+      const symRtCtx = writeHostContext(symRtDir, {
+        headRefOid: headIdx,
+        pr: 18900,
+      });
       const rtTarget = join(root, 'rt-target.json');
       writeFileSync(rtTarget, '[]');
-      symlinkSync(rtTarget, `${symRtCtx.path}.review-threads.json`);
+      symlinkSync(rtTarget, join(symRtDir, 'pr18900-review-threads.json'));
       expect(() =>
         buildBwrapLaunchPlan({
           runId: 'bw-ctx-sym-01',
@@ -2924,10 +2964,11 @@ esac
         }),
       ).toThrow(/review-threads\.json sha256 mismatch/);
 
-      // 7453452807 #2: legacy context using `number` (not `pr`) must locate
-      // `pr42-review-threads.json` instead of falling through to a shared bare
-      // `review-threads.json`, and when only an unowned bare `review-threads.json`
-      // exists beside a legacy context, fail closed and demand re-prepare.
+      // 7453452807 #2 + 7453669994 #2: legacy context using `number` (not `pr`)
+      // must locate `pr42-review-threads.json` over both a stale
+      // `legacy.json.review-threads.json` (from another PR prepared at the same
+      // path) and a bare `review-threads.json`; without `pr42-review-threads.json`,
+      // any unowned sibling file fails closed and demands re-prepare.
       const legacyDir = join(root, 'legacy-number-ctx');
       mkdirSync(legacyDir, { recursive: true });
       const legacyCtxPath = join(legacyDir, 'legacy.json');
@@ -2947,6 +2988,10 @@ esac
         }),
       );
       writeFileSync(join(legacyDir, 'pr42-review-threads.json'), rt42Text);
+      writeFileSync(
+        join(legacyDir, 'legacy.json.review-threads.json'),
+        rt43Text,
+      );
       writeFileSync(join(legacyDir, 'review-threads.json'), rt43Text);
       const legacyOkPlan = buildBwrapLaunchPlan({
         runId: 'bw-legacy-42',
@@ -2963,9 +3008,25 @@ esac
       expect(legacyRtDesc?.content.toString('utf8')).not.toContain(
         'from-pr-43',
       );
-      // Without `pr42-review-threads.json`, the unowned bare `review-threads.json`
-      // must be refused fail-closed rather than silently mounting PR 43's threads.
+      // Without `pr42-review-threads.json`, stale `legacy.json.review-threads.json`
+      // alone (7453669994 #2) and bare `review-threads.json` alone must EACH be
+      // refused fail-closed rather than silently mounting PR 43's threads.
       rmSync(join(legacyDir, 'pr42-review-threads.json'), { force: true });
+      rmSync(join(legacyDir, 'review-threads.json'), { force: true });
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-legacy-stale-refused',
+          prCloneDir: cloneIdx,
+          artifactDir: artIdx,
+          contextFile: legacyCtxPath,
+          prlimitPath: '/usr/bin/prlimit',
+          command: ['/usr/bin/true'],
+        }),
+      ).toThrow(/ambiguous unowned review-threads file/);
+      rmSync(join(legacyDir, 'legacy.json.review-threads.json'), {
+        force: true,
+      });
+      writeFileSync(join(legacyDir, 'review-threads.json'), rt43Text);
       expect(() =>
         buildBwrapLaunchPlan({
           runId: 'bw-legacy-bare-refused',
@@ -2975,7 +3036,30 @@ esac
           prlimitPath: '/usr/bin/prlimit',
           command: ['/usr/bin/true'],
         }),
-      ).toThrow(/ambiguous bare review-threads\.json/);
+      ).toThrow(/ambiguous unowned review-threads file/);
+
+      // 7453669994 #3: programmatic runBwrapRound must validate `runId` BEFORE
+      // creating launcherDir or writing frozenContextPath so an invalid or
+      // path-traversing runId never creates or overwrites host files.
+      for (const badRunId of ['../escape', 'a/b', '..', '']) {
+        const untouchedLauncher = join(
+          root,
+          `untouched-${badRunId.replace(/[^a-z0-9]/gi, '_')}`,
+        );
+        const badIdOut = await runBwrapRound({
+          contextPath: ctxIdx.path,
+          contextSha256: ctxIdx.sha256,
+          artifactDir: artIdx,
+          prCloneDir: cloneIdx,
+          launcherDir: untouchedLauncher,
+          runId: badRunId,
+          command: ['/usr/bin/true'],
+        });
+        expect(badIdOut.ok).toBe(false);
+        expect(badIdOut.errors.join('\n')).toMatch(/invalid runId/);
+        expect(existsSync(untouchedLauncher)).toBe(false);
+      }
+      expect(existsSync(join(root, 'context-..'))).toBe(false);
 
       // 13. 7451106772 #5: preflight fails closed when required /usr/bin/python3
       // is reported missing inside the minimal root.
@@ -5087,21 +5171,23 @@ describe.skipIf(!liveProbe.ok)(
       rmSync(fsHook, { force: true });
       expect(fsOut.ok).toBe(true);
 
-      // R5 + 7449917662 #2 & #3: the sandboxed command reads the immutable
-      // verified context at the fixed guest path AND the companion
-      // review-threads snapshot right beside it, both delivered via --ro-bind-data.
-      writeFileSync(
-        `${trackedCtx.path}.review-threads.json`,
-        JSON.stringify({
+      // R5 + 7449917662 #2 & #3 + 7453669994 #1: the sandboxed command reads
+      // the immutable verified context at the fixed guest path AND the embedded
+      // reviewState delivered read-only at `/review-threads.json` via
+      // --ro-bind-data (zero extra host sibling file).
+      const embeddedCtx = writeHostContext(ctxDir, {
+        headRefOid: JSON.parse(readFileSync(trackedCtx.path, 'utf8'))
+          .headRefOid,
+        reviewState: {
           threads: [
             { id: 'PRRT_known_blocker', body: 'live-bwrap-thread-witness' },
           ],
-        }),
-      );
+        },
+      });
       const okOut = await runBwrapRound({
         ...base,
-        contextPath: trackedCtx.path,
-        contextSha256: trackedCtx.sha256,
+        contextPath: embeddedCtx.path,
+        contextSha256: embeddedCtx.sha256,
         launcherDir: join(root, 'l-ctx'),
         command: [
           '/usr/bin/sh',
@@ -5120,7 +5206,6 @@ describe.skipIf(!liveProbe.ok)(
       expect(okOut.stdout.trim().endsWith('RT_READONLY')).toBe(true);
       expect(GUEST_REVIEW_THREADS_PATH).toBe('/review-threads.json');
       expect(cleanCtx.sha256).toMatch(/^[0-9a-f]{64}$/);
-      rmSync(`${trackedCtx.path}.review-threads.json`, { force: true });
 
       // R11-1 + 7449917662 #1 live bwrap witnesses: a committed UTF-8 BOM
       // shebang and an ELF binary with a missing dynamic loader must NOT be

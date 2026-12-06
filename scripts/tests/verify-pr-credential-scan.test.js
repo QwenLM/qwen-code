@@ -235,6 +235,20 @@ describe('scanIgnoredCredentials', () => {
     });
     expect(nestedCli.status).toBe(1);
     expect(nestedCli.stderr).toContain('nested git repository');
+    // S1 discriminator: a missing GIT_OBJECT_DIRECTORY aborts git under the
+    // old 4-var module-load snapshot, whereas per-call buildSafeGitEnv() strips
+    // it so the CLI still reports the exact credential entry on stdout.
+    const missingObjCli = spawnSync(process.execPath, [SCRIPT, dir], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_OBJECT_DIRECTORY: join(dir, 'no-such-objects-dir'),
+      },
+    });
+    expect(missingObjCli.status).toBe(1);
+    expect(missingObjCli.stdout).toContain(
+      'credential-shaped ignored entry: secrets/live.key',
+    );
 
     // Post-import arm: late mutations to process.env after module load also
     // cannot steer the scan because buildSafeGitEnv() scrubs per invocation.

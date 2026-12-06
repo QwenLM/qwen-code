@@ -887,10 +887,29 @@ function isSensitiveHostPath(realTarget, protectedHomes, rawTarget = null) {
 }
 
 function resolveCompanionReviewThreads(realContext, contextSnapshot) {
+  // Primary path: `prepare --execution bwrap --context-out` embeds the review
+  // snapshot directly inside the digest-bound host context (`reviewState`), so
+  // no second host file is ever written beside `--context-out`, eliminating all
+  // sibling filename collisions and cross-PR overwrites.
+  if (
+    contextSnapshot &&
+    Object.prototype.hasOwnProperty.call(contextSnapshot, 'reviewState')
+  ) {
+    const embedded = contextSnapshot.reviewState;
+    if (embedded === null) {
+      return { text: null, error: null };
+    }
+    if (typeof embedded !== 'object' || Array.isArray(embedded)) {
+      return {
+        text: null,
+        error: 'host context reviewState metadata is malformed',
+      };
+    }
+    return { text: `${JSON.stringify(embedded, null, 2)}\n`, error: null };
+  }
   const meta = contextSnapshot?.reviewThreads;
-  // When `prepare --execution bwrap --context-out` recorded `reviewThreads: null`
-  // (e.g. review fetch failed), explicitly deliver no review-threads file and
-  // never fall back to a shared `review-threads.json` from another PR.
+  // Explicit digest-bound companion reference (`reviewThreads: null` or
+  // `{ file, sha256 }`) for snapshots produced by an earlier format.
   if (meta === null) {
     return { text: null, error: null };
   }
@@ -929,12 +948,13 @@ function resolveCompanionReviewThreads(realContext, contextSnapshot) {
     }
     return { text: rtRead.text, error: null };
   }
-  // Backwards-compatible fallback for legacy contexts without a `reviewThreads`
-  // binding: match only ownership-unambiguous filenames (full-basename
-  // `<context>.review-threads.json` or PR-numbered `pr<N>-review-threads.json`,
-  // reading both `pr` and legacy `number`). Never silently mount an unowned
-  // bare `review-threads.json` from a shared directory — refuse fail-closed and
-  // require re-running `prepare --execution bwrap` instead.
+  // Legacy fallback for contexts carrying neither embedded `reviewState` nor
+  // digest-bound `reviewThreads`: accept ONLY a PR-numbered companion
+  // `pr<N>-review-threads.json` (reading `pr` or legacy `number`), because bare
+  // `review-threads.json` and unbound `<context>.review-threads.json` carry no
+  // PR identity and could belong to a different PR prepared earlier at the same
+  // path. If an unowned companion file sits beside a legacy context without a
+  // PR-numbered file, fail closed and demand re-running `prepare --execution bwrap`.
   const ctxBase = basename(realContext);
   const prNumber =
     Number.isInteger(contextSnapshot?.pr) && contextSnapshot.pr > 0
@@ -942,29 +962,25 @@ function resolveCompanionReviewThreads(realContext, contextSnapshot) {
       : Number.isInteger(contextSnapshot?.number) && contextSnapshot.number > 0
         ? contextSnapshot.number
         : null;
-  const candidates = [
-    join(dirname(realContext), `${ctxBase}.review-threads.json`),
-  ];
   if (prNumber !== null) {
-    candidates.push(
-      join(dirname(realContext), `pr${prNumber}-review-threads.json`),
+    const prNumberedPath = join(
+      dirname(realContext),
+      `pr${prNumber}-review-threads.json`,
     );
-  }
-  for (const candidate of candidates) {
     let st = null;
     try {
-      st = lstatSync(candidate);
+      st = lstatSync(prNumberedPath);
     } catch (error) {
       if (error.code !== 'ENOENT') {
         return {
           text: null,
-          error: `review-threads.json unreadable (${error.code ?? 'ERR'}): ${candidate}`,
+          error: `review-threads.json unreadable (${error.code ?? 'ERR'}): ${prNumberedPath}`,
         };
       }
     }
     if (st !== null) {
       const rtRead = readSingleLinkJsonFile(
-        candidate,
+        prNumberedPath,
         'review threads snapshot',
       );
       if (rtRead.error) {
@@ -973,19 +989,22 @@ function resolveCompanionReviewThreads(realContext, contextSnapshot) {
       return { text: rtRead.text, error: null };
     }
   }
-  const barePath = join(dirname(realContext), 'review-threads.json');
-  if (barePath !== realContext) {
+  for (const unownedPath of [
+    join(dirname(realContext), `${ctxBase}.review-threads.json`),
+    join(dirname(realContext), 'review-threads.json'),
+  ]) {
+    if (unownedPath === realContext) continue;
     try {
-      lstatSync(barePath);
+      lstatSync(unownedPath);
       return {
         text: null,
-        error: `ambiguous bare review-threads.json beside legacy context without reviewThreads binding (${barePath}) — re-run prepare --execution bwrap so review threads are bound by PR and digest`,
+        error: `ambiguous unowned review-threads file beside legacy context without embedded reviewState (${unownedPath}) — re-run prepare --execution bwrap so review threads are bound inside the context snapshot`,
       };
     } catch (error) {
       if (error.code !== 'ENOENT') {
         return {
           text: null,
-          error: `review-threads.json unreadable (${error.code ?? 'ERR'}): ${barePath}`,
+          error: `review-threads.json unreadable (${error.code ?? 'ERR'}): ${unownedPath}`,
         };
       }
     }
@@ -2281,6 +2300,10 @@ export async function runBwrapRound({
     errors,
   };
 
+  if (typeof runId !== 'string' || !RUN_ID_RE.test(runId)) {
+    errors.push(`invalid runId: ${runId}`);
+    return result;
+  }
   if (typeof contextPath !== 'string' || !isAbsolute(contextPath)) {
     errors.push('contextPath must be an absolute path');
     return result;
