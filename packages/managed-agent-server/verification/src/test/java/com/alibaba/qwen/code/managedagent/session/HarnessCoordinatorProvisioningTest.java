@@ -392,13 +392,11 @@ class HarnessCoordinatorProvisioningTest {
         Duration loadTimeout = Duration.ofSeconds(5);
         try (Fixture fixture = new Fixture(loadTimeout, false, Duration.ofMillis(200), 5)) {
             fixture.warming.complete(null);
-            // The READY is aged several load timeouts by the time the sixth
-            // (decision) drive runs: five daemon-side refusals plus backoff
-            // outlast the window at shipped defaults. The wait must still
-            // grant a fresh window from the first classified refusal and
-            // reload after a realistic initial delay, not a 32 s one.
-            when(fixture.store.findSourceEventTime("tenant", "session", "runtime:ready:turn"))
-                    .thenReturn(System.currentTimeMillis() - 3 * loadTimeout.toMillis());
+            // By the sixth (decision) drive, five daemon-side refusals plus
+            // backoff have outlasted several load timeouts at shipped
+            // defaults. The wait must still grant a fresh window from the
+            // first classified refusal and reload after a realistic initial
+            // delay, not a 32 s one seeded from the lifetime retry count.
             AtomicInteger loads = new AtomicInteger();
             when(fixture.harness.createOrLoad("tenant", "session", false)).thenAnswer(call -> {
                 if (loads.incrementAndGet() <= 6) {
@@ -479,7 +477,6 @@ class HarnessCoordinatorProvisioningTest {
             fixture.start();
             fixture.join();
             verify(fixture.harness).recoverManagedRuntime("tenant", "session", false);
-            verify(fixture.store, never()).findSourceEventTime(anyString(), anyString(), anyString());
             verify(fixture.store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), anyLong(), eq(false));
             verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
