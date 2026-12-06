@@ -199,8 +199,11 @@ final class JournalFencing {
     // returns what the commit needs from the row. acquireWriter registers the
     // root, so the upsert runs only when no writer has done so yet.
     JdbcHarnessPlacementStore.SessionRoot lockCommitRoot(String tenantId, String sessionId) {
+        if (!transactional()) {
+            return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
+        }
         var root = namedRootDeadlock(() -> JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId));
-        if (root != null && root.registered() || !transactional()) {
+        if (root != null && root.registered()) {
             return root;
         }
         ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
