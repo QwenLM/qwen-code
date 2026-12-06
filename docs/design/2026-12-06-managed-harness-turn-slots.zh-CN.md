@@ -4,6 +4,8 @@
 
 状态：已随本设计实现，2026-12-06。现状描述基于 `main` 的 `4ef193f064` 核对，此时 A0（#19250）、B1（#19233）、A2（#19251）、A1（#19270）以及 C1 的第一部分（#19274）均已合入。本文是 #19232 的 D 项。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的 work pull 协议（§4 的"请求"与"处理"）及其持有者通道（§7）。它依赖 [请求截止时间自投递起算](2026-12-05-managed-harness-request-delivery-deadline.zh-CN.md)（A1），后者让被扣住的 prompt 在队列中保持有效。
 
+2026-12-06 根据 #19289 的审阅修订：新增一条索引，使默认下发查询保持按 `id` 顺序（§4.3）；等待驱动的恢复 Turn 计入 `running`（§4.1）；§4.5 按实现写明 `childWait` 的约定。
+
 ## 1. 问题与现状
 
 pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 work poll 交给它，Harness 收到一项就立即执行一项：
@@ -56,7 +58,7 @@ pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 wor
 
 ### 4.1 在 Harness 上计数槽位
 
-- `running` 是这样一组 Session：其 `active` Turn 已设置，且没有在等待前台子任务（§4.5）。`delivering` 是这样一组 Session：存在已下发的 `POST /session/{id}/prompt` 请求项，且 Harness 尚未应答它。
+- `running` 是这样一组 Session：其 `active` Turn 已设置，且没有在等待前台子任务（§4.5）；再加上没有 `active` Turn、但有恢复的 Turn 等待驱动（`recoveredTurn`）的 Session，prompt 路由已经把这种 Session 当作忙碌而拒绝新 prompt。`delivering` 是这样一组 Session：存在已下发的 `POST /session/{id}/prompt` 请求项，且 Harness 尚未应答它。
 - `turnSlots = min(100, max(0, maxTurns − |running ∪ delivering|))`，每次 poll 时计算。
 - Harness 自己启动的 Turn 会出现在 `running` 中，所以 Harness 运行的 Turn 可能超过上限。此时它上报 0，直到足够多的 Turn 结束。不会为这些 Turn 扣住任何东西。
 - Session 注册表提供 `freeTurnSlots(delivering)`；未设上限或实例不接受新工作时返回 `undefined`。`delivering` 由 work poll 维护，因为只有它能看到下发的请求项。
@@ -70,7 +72,7 @@ pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 wor
 
 ### 4.3 Java 中的标记与下发
 
-- Schema：`ma_harness_request.is_turn_start TINYINT UNSIGNED NOT NULL DEFAULT 0`，并加一条检查约束限定为 0 或 1。索引 `idx_ma_harness_request_delivery` 改为 `(holder_boot_id, state, is_turn_start)`，使下面两次下发查询都是按 `id` 顺序的索引范围扫描。
+- Schema：`ma_harness_request.is_turn_start TINYINT UNSIGNED NOT NULL DEFAULT 0`，并加一条检查约束限定为 0 或 1。`idx_ma_harness_request_delivery (holder_boot_id, state)` 保持不变，供不设上限的 poll 与无 Session 的请求使用，它们按 `id` 顺序取所有类型的请求项。新增第二条索引 `idx_ma_harness_request_turn_delivery (holder_boot_id, state, is_turn_start)`，供设了上限的 poll 的两次查询使用。这样三种查询都是按 `id` 顺序的索引范围扫描。若三者共用一条三列索引，默认查询就要读出该 boot 的全部积压再排序。
 - `HarnessRequestStore.Exchange` 新增 `startsTurn()`：方法为 `POST` 且路径匹配 `^/session/[^/?]+/prompt$`。`enqueue` 写入它。通道及其调用方不变；无 Session 的请求项永远不是 Turn 启动。
 - `HarnessRequestStore.deliver(bootId, limit, maxBodyBytes, turnSlots)`，`turnSlots` 可为 null：
   - `null`：对所有待下发请求项执行一次查询，从旧到新，与现在完全相同。
@@ -89,7 +91,7 @@ pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 wor
 
 前台子任务启动（`run_in_background: false` 的 `agent` 工具，或前台的 `workflow` 启动）会创建一个子 Session，并在父 Turn 内等待其结果。Java 创建子 Session，并把它的第一个 Turn 作为普通 prompt 派发给子 Session 的持有者，而持有者可能就是同一个 Harness。如果等待中的父 Turn 计入占用，父 Turn 可能占满所有槽位，而它们的子任务 prompt 在 Java 中等待槽位；每个父 Turn 都要等到自己的 Turn 截止时间。
 
-所以，Turn 在等待子任务期间不计入占用。`HostedWorkspaceToolTurn.awaitChildToolResult` 是实时启动、workflow 启动与恢复后的等待（`resumeAgentWaitRuns`）共用的唯一等待点。它从 tool turn 的选项中接收可选的 `childWait(delta)` 回调，进入时以 +1 调用，在 `finally` 中以 −1 调用。构造 tool turn 的两处（`executeHostedTurn` 与 takeover 的继续执行）都传入一个回调，用来调整 Session 的 `active` Turn 上的计数器。计数器为 0 时，该 Turn 属于 `running`。计数器挂在 `active` 上，所以 Turn 结束时它也随之消失。
+所以，Turn 在等待子任务期间不计入占用。`HostedWorkspaceToolTurn.awaitChildToolResult` 是实时启动、workflow 启动与恢复后的等待（`resumeAgentWaitRuns`）共用的唯一等待点。它从 tool turn 的子 agent 选项中接收可选的 `childWait: () => () => void` 回调：进入时调用它，使 Session 的 `active` Turn 上的计数器加一；在 `finally` 中调用它返回的函数，使计数器减一。构造 tool turn 的两处（`executeHostedTurn` 与 takeover 的继续执行）都传入这个回调。计数器为 0 时，该 Turn 属于 `running`。计数器挂在 `active` 上，所以 Turn 结束时它也随之消失。
 
 等待中的父 Turn 让出的槽位会给最旧的被扣住的 prompt，不一定是它的子任务。这已经足够：此时槽位只被不在等待子任务的 Turn 占用，而这些 Turn 都会在各自的截止时间之前结束，所以被扣住的 prompt 会持续向前推进。子 Session 永远不会获得 `agent` 或 `workflow` 工具，workflow 子任务在进程内运行它的 agent，所以调用链只有一层。
 
@@ -99,7 +101,7 @@ pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 wor
 
 | 范围                      | 改动                                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Schema（V1，原地修改）    | `ma_harness_request.is_turn_start` 及其检查约束；`idx_ma_harness_request_delivery` 增加 `is_turn_start` |
+| Schema（V1，原地修改）    | `ma_harness_request.is_turn_start` 及其检查约束；新增索引 `idx_ma_harness_request_turn_delivery`        |
 | `HarnessRequestStore`     | `Exchange.startsTurn()`；带可空 `turnSlots` 的 `deliver`；`findPendingBoots` 忽略已满 boot 的 Turn 启动 |
 | `JdbcHarnessRequestStore` | `enqueue` 写入标记；两步下发；扩展后的待下发 boot 查询                                                  |
 | `HarnessWorkPoll`         | `Poll.turnSlots` 及其校验；下发时传入它；tick 的唤醒规则                                                |
