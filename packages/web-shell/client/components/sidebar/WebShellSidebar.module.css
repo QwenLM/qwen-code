@@ -93,17 +93,43 @@
   align-items: center;
   justify-content: center;
   flex: 1;
-  gap: 8px;
-  padding: 6px 8px;
+  min-width: 0;
+  overflow: hidden;
+  gap: 6px;
+  padding: 6px 4px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.selectionActions button svg {
+  flex-shrink: 0;
+}
+
+.selectionActions button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .selectionActions button + button {
   border-inline-start: 1px solid var(--sidebar-border);
+}
+
+.selectionActions button.selectionDeleteAction {
+  color: var(--destructive, var(--error-color));
+}
+
+.selectionActions button.selectionDeleteAction:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--destructive, var(--error-color)) 10%,
+    transparent
+  );
 }
 
 .collapsed {
@@ -238,10 +264,49 @@
   flex: 0 0 auto;
   padding: 4px 6px;
   border-radius: 6px;
+  font: inherit;
   font-size: 12px;
+  text-align: start;
+  cursor: pointer;
   background: var(--warning-bg);
   border: 1px solid var(--warning-border);
   color: var(--warning-color);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.overloadStrip:hover {
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--warning-bg));
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color) 55%,
+    var(--warning-border)
+  );
+}
+
+.overloadStrip:focus-visible {
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--warning-bg));
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color) 55%,
+    var(--warning-border)
+  );
+  outline: 1px solid var(--warning-color);
+  outline-offset: -1px;
+}
+
+.overloadStripLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overloadStripChevron {
+  flex: 0 0 auto;
+  opacity: 0.8;
 }
 
 .newChatButton:hover:where(:not(:disabled)),
@@ -1300,6 +1365,17 @@ button.livePendingSession:hover {
 
 .sessionDetailsRow a:hover {
   color: var(--foreground);
+}
+
+.sessionDetailsPrGroup {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sessionDetailsPrAttention {
+  padding-inline-start: 24px;
 }
 
 .sessionDetailsIdRow {

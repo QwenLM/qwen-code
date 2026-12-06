@@ -340,9 +340,8 @@ import {
   useSessionAgentRuns,
 } from './components/workspace-agents/use-session-agent-runs';
 import {
-  PendingAgentMentions,
-  SessionAgentLiveRuns,
   StopAllAgentsButton,
+  useSessionAgentSurfaces,
   type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
 import { MemoryMessage } from './components/messages/MemoryMessage';
@@ -441,10 +440,9 @@ import {
 } from './components/autofixPr/AutofixPrContext';
 import {
   autofixPrWatchesKey,
-  useAutofixPrWatches,
+  useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
-  indexAutofixPrWatches,
   nonEmptyCwd,
   watchOfTask,
   type IndexedAutofixPrWatch,
@@ -1692,6 +1690,11 @@ export interface WebShellProps {
   chatMaxWidth?: number;
   /** Workspace sidebar. Defaults to Home only; false hides it. */
   sidebar?: boolean | WebShellSidebarOptions;
+  /**
+   * Channel type IDs offered for new connections. Omit for all available types
+   * or pass [] to hide setup. Existing connections remain manageable.
+   */
+  channelSetupTypes?: readonly string[];
   /** Persistent chat header options. */
   header?: WebShellChatHeaderOptions;
   /** Right extension panel options. */
@@ -4100,6 +4103,7 @@ export function App({
   bottomStatusItems,
   chatMaxWidth,
   sidebar,
+  channelSetupTypes,
   activeCustomSidebarItemId,
   onActiveCustomSidebarItemChange,
   settings: settingsPresentation,
@@ -5175,6 +5179,9 @@ export function App({
   // The daemon lists the `/autofix-pr` watches of its workspaces' clones.
   const prWatchesAvailable =
     workspace.capabilities?.features?.includes('autofix_pr_watches') === true;
+  const prWatchesBatchAvailable =
+    workspace.capabilities?.features?.includes('autofix_pr_watches_batch') ===
+    true;
   const workspaceArtifactLibraryAvailable =
     workspace.capabilities?.features?.includes(
       WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
@@ -11605,6 +11612,17 @@ export function App({
           reason: pollLoadAdmission.reason ?? 'unknown',
         })
       : overloadRefusalMessage;
+  const overloadHintSource: 'poll' | 'refusal' | undefined =
+    pollOverloaded && pollLoadAdmission
+      ? 'poll'
+      : overloadRefusalMessage
+        ? 'refusal'
+        : undefined;
+  // Stable onset announcement for poll-driven overload only: omits volatile
+  // 5 s numbers (R1-8) and mutable reason transitions (R3-7a), and stays empty
+  // on refusal-only pauses where pushToast already announces via ToastHost (R3-7b).
+  const overloadLiveAnnouncement =
+    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '';
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
@@ -11736,9 +11754,15 @@ export function App({
       if (!parent) break;
       for (const sibling of Array.from(parent.children)) {
         if (sibling === node) continue;
-        // The elevated toast host shares this portal root and must stay
-        // announced (and dismissible) while the surface is up.
-        if (sibling.matches('[data-web-shell-toast-host]')) continue;
+        // The elevated toast host and overload status live region share this
+        // portal root and must stay announced while the surface is up.
+        if (
+          sibling.matches(
+            '[data-web-shell-toast-host], [data-web-shell-overload-status]',
+          )
+        ) {
+          continue;
+        }
         hidden.push({
           element: sibling,
           // A live hideOthers lock (e.g. the floating drawer unmounting in
@@ -12024,6 +12048,10 @@ export function App({
   const [activePanel, setActivePanel] = useState<
     BuiltinActivePanel | CustomSidebarPageKey | null
   >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
+    tab: 'overview' | 'metrics';
+    key: number;
+  }>({ tab: 'overview', key: 0 });
   const customSidebarItemsById = useMemo(() => {
     const map = new Map<string, WebShellSidebarCustomItem>();
     const primary = normalizeCustomSidebarItems(sidebarPrimaryNav.customItems);
@@ -21274,36 +21302,21 @@ export function App({
     }
     return autofixPrWorkspaces.filter((ws) => ws.primary);
   }, [autofixPrWorkspaces, lockedWorkspaceCapability]);
-  const autofixPrWatchWorkspaceIds = useMemo(
-    () =>
-      autofixPrOperableWorkspaces.length > 0
-        ? autofixPrOperableWorkspaces.map((ws) =>
-            ws.primary ? undefined : ws.id,
-          )
-        : [undefined],
-    [autofixPrOperableWorkspaces],
-  );
   const autofixPrEnabled =
     prWatchesAvailable && projectFeaturesAvailable && !managedMode;
-  const sharedAutofixPrWatches = useAutofixPrWatches(
+  const {
+    workspaceIds: autofixPrWatchWorkspaceIds,
+    watches: sharedAutofixPrWatches,
+    watchIndex: autofixPrWatchIndex,
+  } = useSharedAutofixPrWatches(
     autofixPrEnabled,
-    autofixPrWatchWorkspaceIds,
-  );
-  const autofixPrWatchIndex = useMemo(() => {
-    const cwdByKey = new Map<string, string>();
-    autofixPrWatchWorkspaceIds.forEach((id, index) => {
-      const cwd =
-        autofixPrOperableWorkspaces[index]?.cwd ??
-        (id === undefined ? workspace.capabilities?.workspaceCwd : undefined);
-      if (cwd) cwdByKey.set(autofixPrWatchesKey(id), cwd);
-    });
-    return indexAutofixPrWatches(sharedAutofixPrWatches.lists, cwdByKey);
-  }, [
     autofixPrOperableWorkspaces,
-    autofixPrWatchWorkspaceIds,
-    sharedAutofixPrWatches.lists,
     workspace.capabilities?.workspaceCwd,
-  ]);
+    {
+      activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
+      batchAvailable: prWatchesBatchAvailable,
+    },
+  );
   const resolveAutofixWorkspaceCwd = useCallback(
     (requestedCwd?: string): string | undefined => {
       const normalized = nonEmptyCwd(requestedCwd);
@@ -26455,31 +26468,22 @@ export function App({
       submitAgentChat,
     ],
   );
-  const sessionAgentTail = useMemo(
-    () =>
-      sessionAgentRuns.runs.length > 0 ||
-      agentChatEntry.pendingMentions.length > 0 ? (
-        <>
-          <PendingAgentMentions mentions={agentChatEntry.pendingMentions} />
-          <SessionAgentLiveRuns
-            runs={sessionAgentRuns.runs}
-            focusRequest={currentRunFocus}
-            onFocusedCardRemoved={setRemovedRunFocus}
-            onCancel={cancelSessionAgentRun}
-            onRespond={respondToSessionAgentPermission}
-            onRetry={retrySessionAgentRun}
-          />
-        </>
-      ) : undefined,
-    [
-      agentChatEntry.pendingMentions,
-      cancelSessionAgentRun,
-      currentRunFocus,
-      respondToSessionAgentPermission,
-      retrySessionAgentRun,
-      sessionAgentRuns.runs,
-    ],
-  );
+  const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
+    sessionId: connection.sessionId,
+    runs: sessionAgentRuns.runs,
+    focusRequest: currentRunFocus,
+    onFocusedCardRemoved: setRemovedRunFocus,
+    onCancel: cancelSessionAgentRun,
+    onRespond: respondToSessionAgentPermission,
+    onRetry: retrySessionAgentRun,
+    mentions: agentChatEntry.pendingMentions,
+    daemonTarget,
+    locked: Boolean(lockedWorkspaceCwd || lockedWorkspaceCapability),
+    focusedHostOrigin,
+    ordinaryWorkspaces,
+    fanoutOrigins,
+    workspacesByOrigin,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -27847,6 +27851,23 @@ export function App({
             </DialogShell>
           )}
 
+          {portalRoot
+            ? createPortal(
+                // No `role="status"`: this region is always mounted, so claiming
+                // the status role would make it a second match for every
+                // page-wide `getByRole('status')` query. `aria-live` +
+                // `aria-atomic` announce identically without the role.
+                <span
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className={styles.srOnly}
+                  data-web-shell-overload-status
+                >
+                  {overloadLiveAnnouncement}
+                </span>,
+                portalRoot,
+              )
+            : null}
           <div
             className={styles.appShell}
             ref={sidebarLayoutRef}
@@ -27981,6 +28002,10 @@ export function App({
                   }
                   onOpenDaemonStatus={() => {
                     closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'overview',
+                      key: prev.key + 1,
+                    }));
                     openPanel('status');
                   }}
                   onOpenScheduledTasks={() => {
@@ -28044,6 +28069,14 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
+                  onInspectOverload={() => {
+                    closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'metrics',
+                      key: prev.key + 1,
+                    }));
+                    openPanel('status');
+                  }}
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
@@ -28936,7 +28969,20 @@ export function App({
                         );
                       })()
                     ) : activePanel === 'status' ? (
-                      <DaemonStatusDialog />
+                      <DaemonStatusDialog
+                        initialTab={daemonStatusTabRequest.tab}
+                        tabRequestKey={daemonStatusTabRequest.key}
+                        overloadHint={
+                          overloadPaused && !managedMode
+                            ? overloadDetail
+                            : undefined
+                        }
+                        overloadHintSource={
+                          overloadPaused && !managedMode
+                            ? overloadHintSource
+                            : undefined
+                        }
+                      />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
                         managed={managedMode && managedAgentProvider ? { provider: managedAgentProvider, workspaceId: managedWorkspaceId ?? undefined, sessionId: managedSessionId } : undefined}
@@ -29010,19 +29056,13 @@ export function App({
                       />
                     ) : activePanel === 'channels' ? (
                       <ChannelsManagerPage
+                        channelSetupTypes={channelSetupTypes}
                         onClose={
                           channelSidebarEnabled && navigationRailVisible
                             ? undefined
                             : returnToChat
                         }
                         initialFocusRef={panelHeadingRef}
-                        // A cleared session keeps clientId and workspaceCwd,
-                        // so the workspace comparison alone would still send
-                        // an id the daemon no longer knows (400).
-                        clientId={
-                          connection.sessionId ? connection.clientId : undefined
-                        }
-                        sessionWorkspaceCwd={connection.workspaceCwd}
                         initialWorkspaceCwd={channelsWorkspaceCwd}
                         navigationRequest={channelsNavigationRequest}
                       />
@@ -31290,6 +31330,7 @@ export function App({
             )}
               </div>
             </div>
+            {remoteAgentPanel}
             {/* Stays mounted even when the panel is closed: the fullscreen
                 effect moves it to the portal root, and React must never
                 delete it while it is parked there. */}

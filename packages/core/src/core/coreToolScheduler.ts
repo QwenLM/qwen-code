@@ -276,6 +276,8 @@ import {
 } from '../goals/goal-tool-result-provenance.js';
 import {
   extractCodeModeImageContent,
+  codeModeResultText,
+  getCodeModeResultProjection,
   runWithoutToolCallRuntime,
   runWithToolCallRuntime,
   runWithToolCallSource,
@@ -2187,7 +2189,18 @@ export class CoreToolScheduler {
             resolver.reject(error);
             continue;
           }
-          if (call.status === 'success') {
+          const project = call.response.projectCodeModeResult;
+          const isNativeShell = call.tool?.codeModeResultKind === 'shell';
+          if (
+            call.status === 'success' ||
+            (call.status === 'error' &&
+              project &&
+              isNativeShell &&
+              call.response.errorType === ToolErrorType.SHELL_EXECUTE_ERROR)
+          ) {
+            const output = extractCodeModeToolOutput(
+              call.response.responseParts,
+            );
             const content = extractCodeModeImageContent(
               call.response.responseParts,
             );
@@ -2195,7 +2208,12 @@ export class CoreToolScheduler {
               callId: call.request.callId,
               name: call.request.name,
               status: 'success',
-              output: extractCodeModeToolOutput(call.response.responseParts),
+              ...codeModeResultText(
+                isNativeShell,
+                output,
+                call.response.responseParts,
+                project,
+              ),
               ...(content ? { content } : {}),
               ...(isToolOutputTruncated(call.response.responseParts) && {
                 truncated: true,
@@ -6978,8 +6996,7 @@ export class CoreToolScheduler {
                 canPromoteForegroundShell,
               );
             };
-            return scheduledCall.request.name === ToolNames.EXEC ||
-              scheduledCall.request.name === ToolNames.TOOL_SEARCH
+            return scheduledCall.request.name === ToolNames.EXEC
               ? runWithToolCallRuntime(
                   {
                     parentCallId: callId,
@@ -7023,8 +7040,7 @@ export class CoreToolScheduler {
                 shellExecutionConfig,
               );
             };
-            return scheduledCall.request.name === ToolNames.EXEC ||
-              scheduledCall.request.name === ToolNames.TOOL_SEARCH
+            return scheduledCall.request.name === ToolNames.EXEC
               ? runWithToolCallRuntime(
                   {
                     parentCallId: callId,
@@ -7686,6 +7702,7 @@ export class CoreToolScheduler {
         // this also covers legacy aliases (e.g. 'task' → agent) that
         // getTool(toolName) — keyed by the raw request name — would miss,
         // silently dropping maxOutputChars / truncateKeep.
+        let normalizedReceipt: string | undefined;
         const limitsTool = scheduledCall.tool;
         const perToolMax = limitsTool.maxOutputChars;
         const perToolKeep = limitsTool.truncateKeep;
@@ -7728,6 +7745,12 @@ export class CoreToolScheduler {
               truncated,
             ),
           );
+          if (
+            contentBeforeTruncation === toolResult.llmContent &&
+            typeof content === 'string'
+          ) {
+            normalizedReceipt = content;
+          }
         } catch (truncErr) {
           // A truncation/IO failure must never demote a successful tool call
           // to an error — keep the content and warn.
@@ -7895,7 +7918,12 @@ export class CoreToolScheduler {
           });
           if (cancelIfFinished()) return;
         }
+        const project =
+          scheduledCall.request.source === 'code_mode'
+            ? getCodeModeResultProjection(toolResult, normalizedReceipt)
+            : undefined;
         const successResponse: CoreToolCallResponseInfo = {
+          ...(project && { projectCodeModeResult: project }),
           callId,
           responseParts: response,
           resultDisplay: this.compactResultDisplayForInteractiveHistory(
@@ -8363,6 +8391,12 @@ export class CoreToolScheduler {
           )
         ) {
           return;
+        }
+        if (
+          toolResult.projectCodeModeShell &&
+          executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+        ) {
+          errorResponse.projectCodeModeResult = toolResult.projectCodeModeShell;
         }
         observeProducerOutput(errorResponse);
         this.setStatusInternal(callId, 'error', errorResponse);

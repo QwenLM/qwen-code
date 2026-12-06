@@ -268,7 +268,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         this.payloadAdmission = new RuntimeDispatchPayloadAdmission(publicationVerifier,
                 executionRepository, clock);
         this.executionState = new RuntimeExecutionState(bindingRepository, sessionRepository, executionRepository,
-                this.brokerOwnerId, this.dispatchLeaseDuration, clock);
+                transport, this.brokerOwnerId, this.dispatchLeaseDuration, clock);
         this.executionDispatcher = new RuntimeExecutionDispatcher(bindingRegistry, executionState,
                 bindingRepository, sessionRepository, executionRepository, provisioner, transport,
                 publicationVerifier, this.brokerOwnerId, this.dispatchLeaseDuration, this.v3ResultWindow,
@@ -735,8 +735,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             BindingContext live = bindingRegistry.requireLiveBinding(record);
             var context = CompletableFuture.completedFuture(new SessionContext(saved.getSession(), record, live.lease()));
             var existing = bindingRegistry.registerSession(runtimeSessionId, context);
-            SessionContext selected = context.join();
-            if (existing != null) {
+            SessionContext selected;
+            if (existing == null) {
+                selected = context.join();
+            } else {
                 if (!existing.isDone() || existing.isCompletedExceptionally()) {
                     throw conflict("workspace_close_identity_unverified", "Original Hook Session is not attested in this Broker");
                 }
@@ -747,7 +749,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 }
             }
             selected.mountClaim(mountClaimId);
-            return reclaimMount(selected, saved);
+            return safeStage(() -> transport.reclaimRecoveryMount(selected.lease(), selected.session()))
+                    .thenApply(ignored -> saved);
         });
     }
 
@@ -798,6 +801,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 ? observationCoordinator.requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
                 : observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId))
                 .thenCompose(context -> {
+                    if (WorkspaceExecutionProfile.isConfined(context.session().getScope().getCapabilityDigest())) {
+                        throw WorkspaceExecutionProfile.confinementDenied();
+                    }
                     if (ManagedMcpProtocol.isOperation(immutable)) {
                         ManagedMcpProtocol.validateSession(context.session(), immutable);
                     }
@@ -837,7 +843,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     // run, so the watch's own turn finishing during an
                     // auto-stop answers held, never busy (#13896).
                     boolean fenced = watch == null;
-                    context.lock();
+                    if (fenced) {
+                        context.lock();
+                    }
                     try {
                         bindingRegistry.requireReadySessionRecord(context);
                         if (ManagedExtensionCommandProtocol.isOperation(immutable)) {
@@ -851,7 +859,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             context.beginControl();
                         }
                     } finally {
-                        context.unlock();
+                        if (fenced) {
+                            context.unlock();
+                        }
                     }
                     CompletionStage<Object> result;
                     try {
@@ -1013,6 +1023,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     try {
                         bindingRegistry.requireReadySessionRecord(context);
                         ToolExecutionRecord record = executionState.requireExecution(context, executionId);
+                        transport.requireExecutionAdmission(context.lease(), context.session());
                         if (RuntimeToolMeasurements.selected(record.getReference())) {
                             RuntimeToolMeasurements.requireProfile(context.session());
                         }
@@ -1036,6 +1047,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         Map<String, Object> payload = admitted.payload();
                         String toolName = (String) payload.get("toolName");
                         var verifiedPayload = admitted.verified();
+                        executionState.requireConfinedShellForDispatch(
+                                context.session().getScope(), record, toolName, payload.get("input"));
                         if (v3) {
                             if (!"run_shell_command".equals(payload.get("toolName"))
                                     && !"monitor".equals(payload.get("toolName"))) {
@@ -1120,21 +1133,16 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(
                 harnessSessionId, runtimeSessionId)
                 .thenApply(context -> {
-                    context.lock();
-                    try {
-                        bindingRegistry.requireReadySessionRecord(context);
-                        ToolExecutionRecord record = executionState.requireExecution(context, executionId);
-                        if (!ProviderRuntimeProtocol.isReference(record.getReference())) {
-                            throw invalid("runtime_payload_invalid", "Deferred execution requires payloadJson");
-                        }
-                        ProviderRuntimeProtocol.reference(record.getReference(), runtimeSessionId);
-                        if (shouldDriveDispatch(record)) {
-                            executionDispatcher.beginDispatch(context, record);
-                        }
-                        return executionState.requireExecution(context, executionId);
-                    } finally {
-                        context.unlock();
+                    bindingRegistry.requireReadySessionRecord(context);
+                    ToolExecutionRecord record = executionState.requireExecution(context, executionId);
+                    if (!ProviderRuntimeProtocol.isReference(record.getReference())) {
+                        throw invalid("runtime_payload_invalid", "Deferred execution requires payloadJson");
                     }
+                    ProviderRuntimeProtocol.reference(record.getReference(), runtimeSessionId);
+                    if (shouldDriveDispatch(record)) {
+                        executionDispatcher.beginDispatch(context, record);
+                    }
+                    return executionState.requireExecution(context, executionId);
                 });
         return mapStoreFailure(executionState.unknownWhenAdmissionClosed(started,
                 harnessSessionId, runtimeSessionId, executionId));
@@ -1529,17 +1537,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         "Runtime Session belongs to another Harness Session");
             }
             requireLifecycleRelease(context.binding().getRequest(), context.session(), authority);
-            // The check and the clear share the lock every acquire records
-            // its claim under, so a re-drive that claimed this identity
-            // after the block can never lose its mount to the old handback.
-            context.lock();
-            try {
-                if (!claimId.equals(context.mountClaim())) {
-                    throw conflict("runtime_session_conflict",
-                            "Mount claim was superseded by a later acquire");
-                }
-            } finally {
-                context.unlock();
+            // Fast pre-check before the sweep; releaseMountAfterSweep re-checks
+            // mountClaim under context.lock() alongside the mount handback.
+            if (!claimId.equals(context.mountClaim())) {
+                throw conflict("runtime_session_conflict",
+                        "Mount claim was superseded by a later acquire");
             }
             // R17-2 / R18-1: observe the unproven background rows (stop nothing —
             // observe-and-hold, #13800), then hand back under the claim/busy/
@@ -1630,6 +1632,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             bindingRegistry.requireReadySessionRecord(context);
             Map<String, Object> safeReference = immutableMap(reference,
                     "reference");
+            RuntimeBrokerSupport.requireConfinedExecutionReference(context.session().getScope(), safeReference, dispatch);
             String referenceSessionId = referenceString(safeReference,
                     "sessionId");
             if (!context.session().getRuntimeSessionId().equals(
@@ -1656,17 +1659,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 throw invalid("runtime_reference_invalid",
                         "reference must be well-formed text");
             }
-            try {
-                record = bindingRepository.admitExecution(sessionRepository,
-                        executionRepository, candidate);
-            } catch (IllegalArgumentException exception) {
-                throw conflict("runtime_execution_conflict",
-                        "execution identity is already in use", exception);
-            }
-            if (!record.sameRequest(candidate)) {
-                throw conflict("runtime_idempotency_conflict",
-                        "idempotency key belongs to another request");
-            }
+            record = executionState.admitExecution(context, candidate, dispatch);
         } finally {
             context.unlock();
         }

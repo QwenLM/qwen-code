@@ -419,11 +419,6 @@ final class AgentTurnExecution {
         if (eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
             return;
         }
-        jdbc.queryForObject("SELECT covered_sequence FROM"
-                        + " ma_event_stream WHERE tenant_id"
-                        + " = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''"
-                        + " FOR UPDATE",
-                Long.class, tenantId, sessionId);
         List<EventRecord> deltas =
                 jdbc.query(
                         "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id"
@@ -492,13 +487,6 @@ final class AgentTurnExecution {
         String reconciliationKey = "reconcile:inband:" + sourcePrefix + turnId
                 + ":" + fromSourceId + (bounded ? ":" + throughSourceId : "");
         if (!eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
-            jdbc.queryForObject(
-                    "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
-                        + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR"
-                        + " UPDATE",
-                    Long.class,
-                    tenantId,
-                    sessionId);
             List<EventRecord> deltas =
                     jdbc.query(
                             "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND"
@@ -513,8 +501,8 @@ final class AgentTurnExecution {
             for (EventRecord event : deltas) {
                 if (event.sourceKey() == null
                         || (!bounded && !event.sourceKey().startsWith(sourcePrefix))
-                        || sourceIdOf(event.sourceKey()) < fromSourceId
-                        || (bounded && sourceIdOf(event.sourceKey()) > throughSourceId)) {
+                        || AgentEventJournal.harnessSourceId(event.sourceKey()) < fromSourceId
+                        || (bounded && AgentEventJournal.harnessSourceId(event.sourceKey()) > throughSourceId)) {
                     continue;
                 }
                 Map<String, Object> data = new LinkedHashMap<>(event.data());
@@ -547,18 +535,6 @@ final class AgentTurnExecution {
                 eventEpoch, retractionSourceId, now);
         if (updated != 1) {
             throw new IllegalStateException("Turn dispatch lease was lost");
-        }
-    }
-
-    // A Harness source key ends in the journal sequence of its journal event;
-    // the boot and epoch prefixes are colon-free by construction but the
-    // suffix is what the range compares.
-    static long sourceIdOf(String sourceKey) {
-        try {
-            return Long.parseLong(
-                    sourceKey.substring(sourceKey.lastIndexOf(':') + 1));
-        } catch (NumberFormatException error) {
-            return -1;
         }
     }
 
@@ -620,6 +596,19 @@ final class AgentTurnExecution {
             sessionCommands.settleTurnCommands(tenantId, sessionId, turnId, now);
         }
         eventJournal.publishAfterCommit(committed);
+    }
+
+    // Only a terminal event recorded from the Harness journal carries a
+    // source key; the ones Java writes when it fails or cancels a Turn
+    // itself have none.
+    boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        List<Boolean> terminal = jdbc.queryForList("SELECT e.source_key IS NOT NULL FROM ma_turn t"
+                        + " JOIN ma_public_event e ON e.tenant_id = t.tenant_id AND e.session_id = t.session_id"
+                        + " AND e.turn_id = t.turn_id WHERE t.tenant_id = ? AND t.session_id = ? AND t.prompt_id = ?"
+                        + " AND e.stream_kind = 'SESSION' AND e.is_terminal = 1"
+                        + " ORDER BY e.sequence_id DESC LIMIT 1",
+                Boolean.class, tenantId, sessionId, promptId);
+        return !terminal.isEmpty() && terminal.getFirst();
     }
 
     int updateHarnessCursor(String tenantId, String sessionId,

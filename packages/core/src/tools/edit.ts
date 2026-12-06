@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
@@ -1078,6 +1079,12 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       }
 
       return {
+        ...codeModeFields(() => ({
+          created: editData.isNewFile,
+          ...(!editData.isNewFile && { replacements: editData.occurrences }),
+          ...(editData.recoveredFromStale && { recoveredFromStale: true }),
+          ...(this.params.modified_by_user && { modifiedByUser: true }),
+        })),
         llmContent: llmSuccessMessageParts.join(' '),
         returnDisplay: displayResult,
         ...(artifact ? { artifacts: [artifact] } : {}),
@@ -1125,6 +1132,8 @@ export class EditTool
   implements ModifiableDeclarativeTool<EditToolParams>
 {
   static readonly Name = ToolNames.EDIT;
+  override readonly codeModeResultSignature =
+    'created?: boolean; replacements?: number; recoveredFromStale?: boolean; modifiedByUser?: boolean';
   constructor(private readonly config: Config) {
     super(
       EditTool.Name,

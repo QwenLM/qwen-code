@@ -92,6 +92,10 @@ CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_pr
 
 CREATE INDEX idx_ma_session_storage_scope ON ma_session (tenant_id, workspace_storage_id, is_resource_gc_completed, session_id);
 
+CREATE INDEX idx_ma_session_parent_child_run ON ma_session (tenant_id, parent_session_id, parent_child_run_id);
+
+CREATE INDEX idx_ma_session_workspace ON ma_session (tenant_id, workspace_id, session_id);
+
 CREATE TABLE ma_user_message_queue (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
@@ -892,6 +896,8 @@ CREATE TABLE ma_extension_package (
     manifest_json LONGTEXT NOT NULL COMMENT 'Validated extension package manifest.',
     source_json LONGTEXT NULL COMMENT 'External source identity, exact business revision and verified source digest, null for direct uploads.',
     standalone_skill_json LONGTEXT NULL COMMENT 'Compiled standalone Skill metadata for the initial Session catalog.',
+    publisher_actor_id VARCHAR(36) NULL COMMENT 'Raw actor identity that published this package revision.',
+    permission_declarations_json LONGTEXT NULL COMMENT 'Compiled extension permission declarations (such as skill allowedTools) for policy evaluation.',
     is_catalog_listed TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Whether an explicit publication lists this revision in the Workspace catalog.',
     byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Total published package size in bytes.',
     state VARCHAR(16) NOT NULL COMMENT 'Package publication state: PREPARING or PUBLISHED.',
@@ -1001,7 +1007,7 @@ CREATE TABLE ma_runtime_binding (
         COMMENT 'Generated flag indicating durable provisioning seed evidence.',
     credential_key_id VARBINARY(2048) COMMENT 'Encryption key identifier for the provisioning seed.',
     resource_handle_version INT UNSIGNED COMMENT 'Version of the provisioner resource-handle format.',
-    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
+    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 OR (provisioner_kind = 'local-process' AND resource_handle_version = 3) THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
         COMMENT 'Generated eligibility for ordered Runtime recovery discovery.',
     resource_handle_json LONGTEXT COMMENT 'Durable provisioner resource handle for lookup, stop, and recovery.',
     loss_evidence_json LONGTEXT COMMENT 'Evidence that the original Runtime was lost.',
@@ -1452,6 +1458,8 @@ CREATE INDEX idx_ma_runtime_retention ON ma_runtime_binding (binding_state, last
 
 CREATE INDEX idx_ma_runtime_tenant_state ON ma_runtime_binding (tenant_id, binding_state);
 
+CREATE INDEX idx_ma_runtime_workspace ON ma_runtime_binding (tenant_id, workspace_id, binding_state, binding_id);
+
 CREATE INDEX idx_ma_capture_execution ON ma_output_capture (execution_call_id);
 
 CREATE INDEX idx_ma_work_execution ON ma_operation_work (work_kind, target_id, operation_ref);
@@ -1575,7 +1583,8 @@ CREATE TABLE ma_harness_request (
     headers_json MEDIUMTEXT NOT NULL COMMENT 'Allowlisted request headers as a JSON object, never credentials.',
     body MEDIUMBLOB COMMENT 'Request body with credentials removed, or NULL when the exchange has none.',
     state VARCHAR(16) NOT NULL COMMENT 'Request lifecycle state: PENDING, DELIVERED, ANSWERED, or EXPIRED.',
-    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered.',
+    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered; delivering a Session request restarts it as delivered_at plus timeout_millis.',
+    timeout_millis BIGINT UNSIGNED COMMENT 'Caller timeout of a Session request in milliseconds, by which delivery, and the renewal of a caller under a dispatch lease, restart the deadline; NULL for Session-free work, whose deadline stays where it was queued.',
     delivered_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when a holder poll received the request, or NULL when none did.',
     reply_status INT UNSIGNED COMMENT 'HTTP status of the holder reply.',
     reply_headers_json MEDIUMTEXT COMMENT 'Headers of the holder reply as a JSON object.',

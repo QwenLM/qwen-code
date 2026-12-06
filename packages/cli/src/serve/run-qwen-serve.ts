@@ -8307,9 +8307,8 @@ async function runQwenServeImpl(
           })();
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
-            // The coordinator lives on the serve app (createServeApp below),
-            // which is built after this timer starts; read it per tick like
-            // the metrics sampler reads `acpHandle`.
+            daemonLog,
+            // Coordinator lives on the serve app built below; read per tick.
             getArchiveCoordinator: () =>
               (
                 app.locals as {
@@ -9583,6 +9582,7 @@ async function runQwenServeImpl(
         },
       }),
       getMetricsSeries: () => metricsRing.snapshot(),
+      getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??
@@ -9598,8 +9598,8 @@ async function runQwenServeImpl(
             },
           }
         : {}),
-      recordDaemonRequest: (durationMs, statusCode) =>
-        metricsRing.recordRequest(durationMs, statusCode),
+      recordDaemonRequest: (durationMs, statusCode, route) =>
+        metricsRing.recordRequest(durationMs, statusCode, route),
       workspace: workspaceService,
       // Reverse tool channel (#5626): the SAME registry wired into `bridge` above,
       // so the WS provider and the child-answering bridge share one sender map.

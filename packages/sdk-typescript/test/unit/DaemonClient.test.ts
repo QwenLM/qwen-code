@@ -7249,6 +7249,23 @@ describe('DaemonClient', () => {
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     });
 
+    it('sends requireIdle option with optional client identity', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { removed: ['s-1'], notFound: [], errors: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.deleteSessionsData(
+        ['s-1'],
+        { requireIdle: true },
+        'client-2',
+      );
+      expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-2');
+      expect(JSON.parse(calls[0]!.body!)).toEqual({
+        sessionIds: ['s-1'],
+        requireIdle: true,
+      });
+    });
+
     it('sends Content-Type application/json', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { removed: [], notFound: [], errors: [] }),
@@ -13072,6 +13089,13 @@ describe('DaemonClient', () => {
         workspace.deleteSessionsData(['s-1'], 'client-1'),
       ).resolves.toEqual(replies['/sessions/delete']);
       await expect(
+        workspace.deleteSessionsData(
+          ['s-1'],
+          { requireIdle: true },
+          'client-4',
+        ),
+      ).resolves.toEqual(replies['/sessions/delete']);
+      await expect(
         workspace.archiveSessionsData(
           ['s-1'],
           { resolveConflicts: true, requireIdle: true },
@@ -13084,16 +13108,19 @@ describe('DaemonClient', () => {
 
       expect(calls.map((c) => [c.method, c.url])).toEqual([
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
+        ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/archive'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/unarchive'],
       ]);
       expect(calls.map((c) => c.headers['x-qwen-client-id'])).toEqual([
         'client-1',
+        'client-4',
         'client-2',
         'client-3',
       ]);
       expect(calls.map((call) => JSON.parse(call.body!))).toEqual([
         { sessionIds: ['s-1'] },
+        { sessionIds: ['s-1'], requireIdle: true },
         {
           sessionIds: ['s-1'],
           resolveConflicts: true,
