@@ -168,10 +168,20 @@ implementation of the write path for both CI and local use. It:
 1. Parses and validates the whole draft set before writing anything
    (fail-closed preflight): unknown actions or fields reject the set;
    `marker` must be in the allowlist (`stage=1`, `stage=2`, `stage=3`,
-   `stage=1-pre`, `stage=1b`); every comment body must start with the exact
-   `<!-- qwen-triage <marker> -->` line (the publisher enforces the prefix,
-   the agent is not trusted for it); bodies over GitHub's 65,536-character
-   limit are rejected, not truncated (truncation could cut the CI-region or
+   `stage=1-pre`, `stage=1b`); every published comment body is guaranteed to
+   start with the exact `<!-- qwen-triage <marker> -->` line (the publisher
+   owns the prefix — it prepends the marker when omitted, normalizes harmless
+   leading blank lines or whitespace on a matching marker, emits a
+   `::warning::` annotation on Actions or a plain `note:` locally when it
+   repairs a draft, and rejects empty bodies or any mismatched/malformed
+   leading `<!-- qwen-triage ... -->` comment; stamping an omitted marker is
+   a rendering robustness measure rather than a security barrier against the
+   same agent that writes `actions.jsonl`, while the security boundary for
+   `qwen-triage-finalize.yml` remains bot authorship plus isolating triage
+   comments from other bot lanes such as `serve-ab` / `visuals`); bodies over
+   GitHub's 65,536-character
+   limit (including after marker prefixing) are rejected, not truncated
+   (truncation could cut the CI-region or
    approve-on-green markers); review events are limited to `APPROVE` and
    `REQUEST_CHANGES`; `APPROVE` requires `commit_id`; body paths must resolve
    to regular files inside the draft directory; `actions.jsonl` and `bodies/`
@@ -203,10 +213,19 @@ a timeout or failure still publish), per-RUN concurrency group and 10-minute
 cap like the sibling publishers, `publish-tmux` runner routing, and a sparse
 checkout of only the publisher script, `assign-issue-owner.mjs`, and
 `issue-owners.json`, pinned to `github.sha` with `persist-credentials: false`
-(the `publish-verify` pattern). It downloads the drafts artifact — collected
-with the sibling lanes' symlink/non-regular-file strip — and runs the script
-with the bot PAT. The PAT never enters the triage job's agent environment,
-and the publisher never executes agent-provided code, only data.
+(the `publish-verify` pattern). Because the job may land on the persistent
+pool, it takes the agent jobs' workspace precautions before that checkout:
+ownership restore and a `Recreate runner Git metadata` step, so git metadata
+planted by an earlier run cannot execute in the job that then publishes with
+the PAT (the reset step's placement is pinned by
+`qwen-runner-checkout-workflow.test.js`, whose qwen-triage job list is
+derived from the pool-routed jobs that check out; the ownership restore's
+fallback chain and the publisher's bare-specifier-free import closure are
+pinned by `.github/scripts/qwen-triage-workflow.test.mjs`). It downloads the
+drafts artifact — collected with the sibling lanes' symlink/non-regular-file
+strip — and runs the script with the bot PAT. The PAT never enters the triage
+job's agent environment, and the publisher never executes agent-provided
+code, only data.
 
 Locally, the skill runs the same script at the end of the run with the user's
 own `gh` auth. One protocol, one implementation, two credential contexts.
@@ -274,8 +293,9 @@ openai --approval-mode yolo --prompt '/triage …' --output-format stream-json`.
 ## Contract preservation
 
 - Markers (`stage=N`, `qwen-triage-ci sha=…` region, `approve-on-green sha=…`,
-  lifecycle) stay byte-identical; the publisher posts bodies as-is after
-  prefix validation.
+  lifecycle) stay byte-identical; the publisher preserves body text verbatim
+  after enforcing the leading stage marker (prepending if omitted, normalizing
+  harmless whitespace on a matching marker, and rejecting mismatches).
 - All writes still land under the PAT's bot identity, so
   `qwen-triage-finalize.yml`'s author filters, CI-region replacement, and
   deferred approvals work unchanged.
@@ -314,8 +334,11 @@ openai --approval-mode yolo --prompt '/triage …' --output-format stream-json`.
   pin moves to the `env -i` list; new assertions cover the publish job and
   the drafts artifact strip. The verify-lane runuser-count pin is untouched
   (this change adds no step to that interval).
-- `scripts/tests/qwen-runner-checkout-workflow.test.js` — no change expected:
-  `Recreate runner Git metadata` stays immediately before checkout.
+- `scripts/tests/qwen-runner-checkout-workflow.test.js` — gains
+  `publish-triage` coverage: the qwen-triage entries are now derived from
+  the pool-routed jobs that check out (a hand-typed list is what missed
+  `publish-triage` in the first place); `Recreate runner Git metadata`
+  stays immediately before checkout.
 - `scripts/tests/triage-publish.test.js` — new unit tests for the publisher
   (validation fail-closed cases, dedup, idempotence, resolver, per-action
   failure reporting) against a stubbed `gh`.

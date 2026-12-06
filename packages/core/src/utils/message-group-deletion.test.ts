@@ -8,11 +8,18 @@ import { describe, expect, it } from 'vitest';
 import { computeInitialTurnFromHistory } from '../services/session-turn-state.js';
 import type { Content } from '@google/genai';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { EVENT_API_RESPONSE } from '../telemetry/constants.js';
+import { ApiResponseEvent } from '../telemetry/types.js';
+import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import { SessionFileHistoryAccumulator } from '../services/session-file-history-state.js';
 import { CompressionStatus } from '../core/turn.js';
 import { detectTurnInterruption } from '../core/turn-interruption.js';
 import { buildApiHistoryFromConversation } from '../services/session-api-history.js';
-import { prepareTranscriptRecords } from './transcript-records.js';
+import {
+  prepareTranscriptRecords,
+  selectActiveGeneratedUiStateRecordUuids,
+  selectActiveSideArtifactRecordUuids,
+} from './transcript-records.js';
 import {
   deleteTranscriptMessageGroups,
   getTranscriptMessageGroups,
@@ -69,6 +76,57 @@ function snapshot(id: string, parent: string | null, text: string): ChatRecord {
 }
 
 describe('message group deletion', () => {
+  it('groups legacy agent metrics by their launch when a later turn reuses the call ID', () => {
+    const oldLaunchTime = '2026-10-15T00:00:01Z';
+    const reusedCall = (uuid: string, parentUuid: string, timestamp: string) =>
+      record(uuid, parentUuid, 'assistant', {
+        timestamp,
+        message: {
+          role: 'model',
+          parts: [
+            { functionCall: { id: 'reused', name: 'tool_call', args: {} } },
+          ],
+        },
+      });
+    const metrics = record('metrics', 'a2', 'system', {
+      timestamp: '2026-10-15T00:00:04Z',
+      subtype: 'ui_telemetry',
+      systemPayload: {
+        rootAgentToolUseId: 'reused',
+        rootAgentLegacyLaunchId: JSON.stringify([
+          'old-agent',
+          oldLaunchTime,
+          'reused',
+        ]),
+        uiEvent: {
+          ...new ApiResponseEvent('old', 'classifier', 100, 'child-prompt'),
+          'event.name': EVENT_API_RESPONSE,
+          permission_classifier: true,
+          subagent_id: 'old-agent',
+        } as UiEvent,
+      },
+    });
+    const records = [
+      user('u1', null),
+      reusedCall('a1', 'u1', '2026-10-15T00:00:00Z'),
+      user('u2', 'a1'),
+      reusedCall('a2', 'u2', '2026-10-15T00:00:03Z'),
+      metrics,
+    ];
+    expect(
+      getTranscriptMessageGroups(records).map(({ recordIds }) => recordIds),
+    ).toEqual([
+      ['u1', 'a1', 'metrics'],
+      ['u2', 'a2'],
+    ]);
+    const deleted = deleteTranscriptMessageGroups(records, ['u1'], anchor);
+    expect(deleted.records.map(({ uuid }) => uuid)).toEqual([
+      'u2',
+      'a2',
+      'anchor',
+    ]);
+  });
+
   it('deletes nonconsecutive complete turns and repairs only removed edges', () => {
     const records = [
       user('u1', null),
@@ -132,8 +190,53 @@ describe('message group deletion', () => {
       ['only'],
       anchor,
     );
-    expect(kept).toEqual([anchor]);
+    expect(kept).toEqual([
+      { ...anchor, deletedTelemetryPromptIds: ['api-only', 'daemon-only'] },
+    ]);
     expect(getTranscriptMessageGroups(kept)).toEqual([]);
+  });
+
+  it('preserves workspace ownership and active artifacts when saved state needs a new root', () => {
+    const artifact = (id: string, parent: string | null) =>
+      record(id, parent, 'system', {
+        subtype: 'session_artifact_event',
+        gitBranch: 'original-branch',
+      });
+    const records = [
+      artifact('abandoned-artifact', null),
+      user('abandoned', null),
+      record('abandoned-reply', 'abandoned', 'assistant'),
+      artifact('before-turn', null),
+      user('u1', null),
+      record('a1', 'u1', 'assistant'),
+      artifact('after-turn', 'a1'),
+      artifact('artifact-child', 'after-turn'),
+      record('card-save', 'a1', 'system', { subtype: 'generated_ui_state' }),
+      user('u2', 'a1'),
+      record('a2', 'u2', 'assistant'),
+    ];
+    const { records: kept } = deleteTranscriptMessageGroups(records, ['u1'], {
+      ...anchor,
+      cwd: '/project/subdirectory',
+      gitBranch: 'nested-branch',
+    });
+    const root = kept[0]!;
+    const active = prepareTranscriptRecords(kept).records.map(
+      ({ uuid }) => uuid,
+    );
+    expect(root).toMatchObject({
+      cwd: '/project',
+      gitBranch: 'original-branch',
+    });
+    expect(active).toEqual([root.uuid, 'u2', 'a2', anchor.uuid]);
+    expect(selectActiveGeneratedUiStateRecordUuids(kept, active)).toEqual([
+      'card-save',
+    ]);
+    expect(selectActiveSideArtifactRecordUuids(kept, active)).toEqual([
+      'before-turn',
+      'after-turn',
+      'artifact-child',
+    ]);
   });
 
   it('remaps directory context identities across a deleted checkpoint turn', () => {
@@ -360,7 +463,12 @@ describe('message group deletion', () => {
       ['user'],
       anchor,
     );
-    expect(kept).toEqual([anchor]);
+    expect(kept).toEqual([
+      {
+        ...anchor,
+        deletedTelemetryPromptIds: ['api-user', 'daemon-user', 'daemon-retry'],
+      },
+    ]);
     expect(result.deletedPromptIds).toEqual(['daemon-user', 'daemon-retry']);
   });
 
@@ -729,33 +837,36 @@ describe('message group deletion', () => {
       deleteTranscriptMessageGroups([legacy, compression], ['legacy'], anchor),
     ).toThrow('legacy turn');
   });
-  it('deletes a turn together with the catalog snapshot it appended', () => {
-    // The snapshot is written during the turn whose durable request appended
-    // it to the model history. Keeping the record after the turn is gone
-    // would replay it onto an earlier turn on restore.
-    const records = [
-      user('u1', null),
-      record('a1', 'u1', 'assistant'),
-      snapshot('s1', 'a1', 'catalog A'),
-      user('u2', 's1'),
-      record('a2', 'u2', 'assistant'),
-    ];
-    const groups = getTranscriptMessageGroups(records);
-    expect(groups.find((group) => group.id === 'u1')!.recordIds).toContain(
-      's1',
-    );
+  it.each(['memory_catalog_snapshot', 'permission_context_snapshot'] as const)(
+    'deletes a turn together with its %s',
+    (subtype) => {
+      // The snapshot is written during the turn whose durable request appended
+      // it to the model history. Keeping the record after the turn is gone
+      // would replay it onto an earlier turn on restore.
+      const records = [
+        user('u1', null),
+        record('a1', 'u1', 'assistant'),
+        { ...snapshot('s1', 'a1', 'catalog A'), subtype },
+        user('u2', 's1'),
+        record('a2', 'u2', 'assistant'),
+      ];
+      const groups = getTranscriptMessageGroups(records);
+      expect(groups.find((group) => group.id === 'u1')!.recordIds).toContain(
+        's1',
+      );
 
-    const { records: kept } = deleteTranscriptMessageGroups(
-      records,
-      ['u1'],
-      anchor,
-    );
+      const { records: kept } = deleteTranscriptMessageGroups(
+        records,
+        ['u1'],
+        anchor,
+      );
 
-    expect(kept.map((item) => item.uuid)).toEqual(['u2', 'a2', 'anchor']);
-    expect(
-      JSON.stringify(buildApiHistoryFromConversation({ messages: kept })),
-    ).not.toContain('catalog A');
-  });
+      expect(kept.map((item) => item.uuid)).toEqual(['u2', 'a2', 'anchor']);
+      expect(
+        JSON.stringify(buildApiHistoryFromConversation({ messages: kept })),
+      ).not.toContain('catalog A');
+    },
+  );
 
   it('keeps an earlier turn’s catalog snapshot when a later turn is deleted', () => {
     const records = [

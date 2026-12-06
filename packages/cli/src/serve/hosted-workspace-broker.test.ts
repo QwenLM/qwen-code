@@ -10,18 +10,22 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerExecutionUnresolved,
   HostedWorkspaceBrokerRejection,
+  HostedWorkspaceBrokerTransportError,
 } from './hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 
-let server: Server;
+const servers: Server[] = [];
 afterEach(async () => {
-  server?.closeAllConnections();
-  if (server)
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await server[Symbol.asyncDispose]();
+  }
 });
 const identity = {
   protocolVersion: 1,
@@ -59,6 +63,111 @@ it('resolves and pins Harness capability once without acquiring or warming a Run
   expect(broker.acquired).toBe(false);
   expect(broker.runtime).toBeUndefined();
 });
+
+it('retains frozen measurements observed by a cancellation status poll', async () => {
+  const metadata = {
+    protocolVersion: 4,
+    executionProtocol: 2,
+    resultDigest: 'a'.repeat(64),
+    measurements: {
+      protocol: 'managed-tool-measurements/1',
+      executionDurationMs: 0,
+      executionOutcome: 'success',
+      file: null,
+    },
+  };
+  const broker = await fixture(() => ({
+    body: {
+      ...identity,
+      executionCallId: 'execution',
+      status: {
+        state: 'settled',
+        result: {
+          executionStatus: 'success',
+          responseParts: [],
+          diagnostics: metadata,
+        },
+      },
+    },
+  }));
+  expect(await broker.status('execution')).toEqual({
+    state: 'settled',
+    executionStatus: 'success',
+  });
+  expect(broker.toolMeasurements('execution')).toEqual({
+    resultDigest: metadata.resultDigest,
+    measurements: metadata.measurements,
+  });
+  broker.releaseToolMeasurements('execution');
+  expect(broker.toolMeasurements('execution')).toBeUndefined();
+});
+
+it('reads a fresh saved Workspace context after capabilities were cached', async () => {
+  let generation = 0;
+  const broker = await fixture(() => ({
+    body: {
+      protocolVersion: 1,
+      harnessSessionId: 'session',
+      scope: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        workspaceGeneration: '1',
+        capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+        isolationClass: 'session',
+      },
+      workspaceContext: {
+        cwdRelative: `project-${++generation}`,
+        contextRevision: String(generation),
+      },
+    },
+  }));
+  await broker.resolveCapabilities();
+  expect(await broker.readWorkspaceContext()).toEqual({
+    cwdRelative: 'project-2',
+    contextRevision: '2',
+  });
+  expect(await broker.readWorkspaceContext()).toEqual({
+    cwdRelative: 'project-3',
+    contextRevision: '3',
+  });
+  expect(broker.acquired).toBe(false);
+});
+
+it.each([
+  { cwdRelative: '.', contextRevision: 1 },
+  { cwdRelative: '.', contextRevision: '0' },
+  { cwdRelative: '.', contextRevision: '01' },
+  { cwdRelative: '.', contextRevision: '1.5' },
+  { cwdRelative: '.', contextRevision: '9'.repeat(20) },
+  { cwdRelative: '/absolute', contextRevision: '1' },
+  { cwdRelative: '../escape', contextRevision: '1' },
+  { cwdRelative: 'a\\b', contextRevision: '1' },
+  { cwdRelative: 'https://other', contextRevision: '1' },
+  { cwdRelative: 'a//b', contextRevision: '1' },
+  { cwdRelative: 'a\u0000b', contextRevision: '1' },
+])(
+  'rejects an invalid saved Workspace context %j without acquiring a Runtime',
+  async (workspaceContext) => {
+    const broker = await fixture(() => ({
+      body: {
+        protocolVersion: 1,
+        harnessSessionId: 'session',
+        scope: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          workspaceGeneration: '1',
+          capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+          isolationClass: 'session',
+        },
+        workspaceContext,
+      },
+    }));
+    await expect(broker.readWorkspaceContext()).rejects.toThrow(
+      'Invalid saved Workspace context.',
+    );
+    expect(broker.acquired).toBe(false);
+  },
+);
 
 it.each(['http503', 'connection-drop', 'scope-mismatch'])(
   'retries capability resolution after %s while sharing concurrent reads',
@@ -137,7 +246,7 @@ async function fixture(
     body: Record<string, unknown>,
   ) => { code?: number; body?: unknown; drop?: boolean },
 ) {
-  server = createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     expect(req.headers.authorization).toBe('Bearer test');
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -155,6 +264,7 @@ async function fixture(
     res.end(JSON.stringify(response.body));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
   const address = server.address();
   if (!address || typeof address === 'string')
     throw new Error('No fixture listener');
@@ -348,6 +458,42 @@ it('refuses the resident capability with Session isolation', async () => {
   }));
   await expect(broker.acquire()).rejects.toThrow('scope');
 });
+
+it.each([EXTERNAL_SHELL_CAPABILITY_DIGEST, PRIVATE_ROOT_CAPABILITY_DIGEST])(
+  'admits %s with Session isolation and refuses Workspace isolation',
+  async (capabilityDigest) => {
+    let isolationClass: 'session' | 'workspace' = 'session';
+    const broker = await fixture(() => ({
+      body: {
+        ...identity,
+        acquired: true,
+        scope: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          isolationClass,
+          capabilityDigest,
+        },
+      },
+    }));
+    await broker.acquire();
+    expect(broker.capabilityDigest).toBe(capabilityDigest);
+
+    isolationClass = 'workspace';
+    const workspaceIsolated = await fixture(() => ({
+      body: {
+        ...identity,
+        acquired: true,
+        scope: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          isolationClass,
+          capabilityDigest,
+        },
+      },
+    }));
+    await expect(workspaceIsolated.acquire()).rejects.toThrow('scope');
+  },
+);
 
 it('preserves payload identity separately from the explicitly selected v3 input digest', async () => {
   const requests: Array<Record<string, unknown>> = [];
@@ -622,6 +768,37 @@ it('waits for original terminal evidence after a cancellation request', async ()
   expect(starts).toBe(1);
 });
 
+it.each(['v2', 'v3'] as const)(
+  'marks a dropped execution poll in Tool %s',
+  async (protocol) => {
+    const paths: string[] = [];
+    const broker = await fixture((path) => {
+      paths.push(path);
+      return path.endsWith(':start')
+        ? {
+            body: {
+              ...identity,
+              executionCallId: 'execution',
+              status: { state: 'executing' },
+            },
+          }
+        : { drop: true };
+    });
+    const signal = new AbortController().signal;
+    const result =
+      protocol === 'v2'
+        ? broker.execute('execution', '{}', signal)
+        : broker.executeV3('execution', '{}', 'publication', 'token', signal);
+    await expect(result).rejects.toBeInstanceOf(
+      HostedWorkspaceBrokerTransportError,
+    );
+    expect(paths).toEqual([
+      '/internal/runtime-broker/v1/executions/execution:start',
+      '/internal/runtime-broker/v1/executions/execution',
+    ]);
+  },
+);
+
 it('retries a lost prepare reply with the original reservation', async () => {
   const requests: Array<Record<string, unknown>> = [];
   const broker = await fixture((path, body) => {
@@ -719,6 +896,71 @@ it.each(['runtime_idempotency_conflict', 'runtime_execution_conflict'])(
     ]);
   },
 );
+
+it.each([
+  { window: undefined, settles: false },
+  { window: 360_000, settles: true },
+])(
+  'observes a late result according to the requested window ($window)',
+  async ({ window, settles }) => {
+    let now = 0;
+    let polls = 0;
+    const broker = await fixture((path) => {
+      const isPoll = !path.endsWith(':start');
+      if (isPoll) {
+        polls++;
+        now = 180_000;
+      }
+      return {
+        body: {
+          ...identity,
+          executionCallId: 'execution',
+          status:
+            polls < 2
+              ? { state: 'executing' }
+              : {
+                  state: 'settled',
+                  result: { executionStatus: 'success', responseParts: [] },
+                },
+        },
+      };
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const result = broker.execute(
+        'execution',
+        '{}',
+        new AbortController().signal,
+        window,
+      );
+      if (settles) {
+        await expect(result).resolves.toMatchObject({
+          executionStatus: 'success',
+        });
+        expect(polls).toBe(2);
+      } else {
+        await expect(result).rejects.toThrow('observation window');
+        expect(polls).toBe(1);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it('preserves a definite payload-invalid start rejection without polling', async () => {
+  const paths: string[] = [];
+  const broker = await fixture((path) => {
+    paths.push(path);
+    return { code: 400, body: { code: 'runtime_payload_invalid' } };
+  });
+  await expect(
+    broker.execute('execution', '{}', new AbortController().signal, 50),
+  ).rejects.toMatchObject({ status: 400, code: 'runtime_payload_invalid' });
+  expect(paths).toEqual([
+    '/internal/runtime-broker/v1/executions/execution:start',
+  ]);
+});
 
 it('queries the original identity when start reports an unknown execution', async () => {
   const paths: string[] = [];

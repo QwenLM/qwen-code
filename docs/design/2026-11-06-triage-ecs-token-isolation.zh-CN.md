@@ -140,9 +140,15 @@ bodies/<name>.md     # 动作引用的评论/review 正文
 
 1. 在写入任何内容之前解析并校验整个 draft 集（fail-closed 预检）：未知动作或
    字段拒绝整组；`marker` 必须在允许列表（`stage=1`、`stage=2`、`stage=3`、
-   `stage=1-pre`、`stage=1b`）；每条评论正文必须以精确的
-   `<!-- qwen-triage <marker> -->` 行开头（前缀由 publisher 强制，不信任
-   agent）；超过 GitHub 65,536 字符上限的正文拒绝而非截断（截断可能切掉 CI 区域
+   `stage=1-pre`、`stage=1b`）；每条发布出的评论正文都保证以精确的
+   `<!-- qwen-triage <marker> -->` 行开头（前缀由 publisher 负责——正文漏写时
+   自动前置补齐，匹配 marker 上无害的前导空行或空白自动规范化到首行，触发修复时
+   在 Actions 上输出 `::warning::` 注解、本地退化为普通 `note:`，空正文或
+   不匹配/畸形的顶部 `<!-- qwen-triage ... -->` 注释仍 fail-closed 拒绝；补齐
+   遗漏的 marker 属于渲染健壮性而非与同进程写入 `actions.jsonl` 的 agent 之间的
+   安全屏障，`qwen-triage-finalize.yml` 的安全边界仍是 bot 身份及将 triage 评论
+   与 `serve-ab` / `visuals` 等其他 bot 车道隔离）；超过
+   GitHub 65,536 字符上限的正文（含补齐前缀后）拒绝而非截断（截断可能切掉 CI 区域
    或 approve-on-green marker）；review event 仅限 `APPROVE` 与
    `REQUEST_CHANGES`；`APPROVE` 必须带 `commit_id`；body 路径必须解析为 draft
    目录内的常规文件；`actions.jsonl` 与 `bodies/` 本身必须分别是常规文件与
@@ -167,9 +173,17 @@ CI 里由新 job `publish-triage` 运行该脚本：`needs: triage`、
 仍能发布）、与兄弟 publisher 相同的 per-RUN 并发组与 10 分钟上限、
 `publish-tmux` 的 runner 路由，以及只含 publisher 脚本、`assign-issue-owner.mjs`、
 `issue-owners.json` 的 sparse checkout，钉 `github.sha`、
-`persist-credentials: false`（`publish-verify` 的模式）。它下载 drafts artifact
-（按兄弟 lane 的规矩剥离符号链接与非常规文件），持 bot PAT 运行脚本。PAT 从不
-进入 triage job 的 agent 环境；publisher 从不执行 agent 提供的代码，只处理数据。
+`persist-credentials: false`（`publish-verify` 的模式）。由于该 job 可能落在
+持久池上，checkout 之前先采取与 agent job 相同的 workspace 防护：属主恢复 +
+`Recreate runner Git metadata` 步骤，使早前 run 种下的 git 元数据无法在随后
+用 PAT 发布的 job 里执行（重置步骤的位置由
+`qwen-runner-checkout-workflow.test.js` 钉住，其 qwen-triage job 列表改为从
+「路由到池且含 checkout 的 job」派生；属主恢复的兜底链与 publisher 无
+bare-specifier 的 import 闭包由
+`.github/scripts/qwen-triage-workflow.test.mjs` 钉住）。
+它下载 drafts artifact（按兄弟 lane 的规矩剥离符号链接与非常规文件），持 bot
+PAT 运行脚本。PAT 从不进入 triage job 的 agent 环境；publisher 从不执行 agent 提供的
+代码，只处理数据。
 
 本地则由 skill 在运行末尾用用户自己的 `gh` 认证运行同一脚本。一套协议、一份
 实现、两种凭据上下文。
@@ -226,7 +240,8 @@ stream-json`。显式环境携带只读 `GH_TOKEN`、`BOT_LOGIN`、draft 目录�
 ## 契约保全
 
 - marker（`stage=N`、`qwen-triage-ci sha=…` 区域、`approve-on-green sha=…`、
-  lifecycle）字节不变；publisher 前缀校验后原样发布正文。
+  lifecycle）字节不变；publisher 在确保顶部 stage marker 精确后原样发布正文
+  （漏写时自动前置补齐，匹配 marker 上无害空白规范化，不匹配则拒绝）。
 - 所有写入仍落在 PAT 的 bot 身份下，`qwen-triage-finalize.yml` 的作者过滤、
   CI 区域替换、延迟批准原样工作。
 - `Finalize triage status comment` 留在 triage job（`always()`），消费 agent
@@ -256,7 +271,9 @@ stream-json`。显式环境携带只读 `GH_TOKEN`、`BOT_LOGIN`、draft 目录�
   `QWEN_HOME` 路径）；`QWEN_HOME` env 字面量 pin 移入 `env -i` 列表；新增
   publish job 与 drafts artifact 剥离的断言。verify lane 的 runuser 计数 pin
   不受影响（本改动不在该区间加步骤）。
-- `scripts/tests/qwen-runner-checkout-workflow.test.js` —— 预期无需改动：
+- `scripts/tests/qwen-runner-checkout-workflow.test.js` —— 新增
+  `publish-triage` 覆盖：qwen-triage 条目改为从「路由到池且含 checkout 的
+  job」派生（手工列表正是当初漏掉 `publish-triage` 的原因）；
   `Recreate runner Git metadata` 仍紧邻 checkout 之前。
 - `scripts/tests/triage-publish.test.js` —— publisher 新单测（校验 fail-closed
   用例、去重、幂等、解析器、逐动作失败报告），对 stub 的 `gh` 运行。

@@ -44,6 +44,7 @@ import {
 import {
   ApprovalMode,
   ToolConfirmationOutcome,
+  runOutsideAgentContext,
   type Config,
   type Logger,
 } from '@qwen-code/qwen-code-core';
@@ -59,6 +60,8 @@ import type { SessionStatsState } from '../contexts/SessionContext.js';
 import { useWorktreeSession } from '../hooks/useWorktreeSession.js';
 import { useGitBranchName } from '../hooks/useGitBranchName.js';
 import { useStatusLineState } from '../hooks/useStatusLine.js';
+import type { StatusLinePresetConfig } from '../statusLinePresets.js';
+import { useStatusLinePreviewHeight } from '../hooks/use-status-line-preview-height.js';
 import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
 import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import {
@@ -82,10 +85,11 @@ import {
   selectAutoApprovals,
   type WaitingCallInfo,
 } from './live-session.js';
-import type {
-  ForegroundShellOwner,
-  OpenTuiLiveTurn,
-  OpenTuiSubmitOptions,
+import {
+  goalOwnsSessionTurns,
+  type ForegroundShellOwner,
+  type OpenTuiLiveTurn,
+  type OpenTuiSubmitOptions,
 } from './live-turn.js';
 import {
   restoreInputSubmissions,
@@ -112,7 +116,11 @@ import { OpenTuiAppHost } from './opentui-host.js';
 import { executeUserShell } from './shell-mode.js';
 import { STATUS_INDICATOR_WIDTH } from './messages.js';
 import { useKeyboard, useTerminalDimensions } from '@opentui/react';
-import type { KeyEvent, BoxRenderable } from '@opentui/core';
+import type {
+  KeyEvent,
+  BoxRenderable,
+  ScrollBoxRenderable,
+} from '@opentui/core';
 import { Command, matchesCommand, toOriginalKey } from './key-map.js';
 import { keyToAnsi } from '../hooks/keyToAnsi.js';
 import {
@@ -124,6 +132,7 @@ import {
   type OpenTuiDispatchOutcome,
 } from './commands-dispatch.js';
 import { isExitInProgress } from './exit-lifecycle.js';
+import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import { injectCapturedInput } from './early-input.js';
 import { OpenTuiErrorBoundary } from './opentui-error-boundary.js';
 import { OpenTuiDialogMount } from './opentui-dialog-mount.js';
@@ -147,6 +156,10 @@ import { dialogAreaWidth } from './dialogs-shared.js';
 import { sanitizeTerminalText } from '../utils/textUtils.js';
 import { C } from './theme.js';
 import {
+  ExtensionSettingInput,
+  ExtensionPluginChoice,
+} from './ExtensionAcquisition.js';
+import {
   getDialogMaxHeight,
   STATIC_EXTRA_HEIGHT,
 } from '../utils/layoutUtils.js';
@@ -154,12 +167,15 @@ import {
 const debugLogger = createDebugLogger('OPEN_TUI_APP');
 
 export interface OpenTuiAppProps {
+  screenReader?: boolean;
   config: Config;
   settings: LoadedSettings;
   logger: Logger | null;
   startupHistory?: HistoryItem[];
   /** Preloaded slash registry; when omitted the shell loads it on mount. */
   commands?: readonly SlashCommand[];
+  /** Shared with the entry's keyboard exit guard. */
+  slashGateway?: OpenTuiSlashGateway;
   /** Owned by a Batch-6 stats provider; commands read it through the host. */
   getSessionStats: () => SessionStatsState;
   /** Reactive provider snapshot; the getter remains for imperative commands. */
@@ -205,10 +221,18 @@ export interface OpenTuiAppProps {
     args: Record<string, unknown>,
     restoreResponseBinding?: RestoreToolResponseBinding,
   ) => boolean;
+  /**
+   * Runs the next prompt a Mod submitted with `$.prompt.submit` as a turn of
+   * its own; false when none could start.
+   */
+  onRunModPrompt?: () => boolean;
   onRetryPrompt?: () => void;
   onInputProcessed?: () => void;
   /** Reaches the entry after `/quit`; receives the closing history rows. */
-  onQuit?: (messages: readonly HistoryItem[]) => void;
+  onQuit?: (
+    messages: readonly HistoryItem[],
+    invocationItemId?: number,
+  ) => void;
   /** Replays a transcript batch (session switch / resume). */
   onTranscriptReset?: (events: OpenTuiStreamEvent[]) => void;
   /**
@@ -294,10 +318,13 @@ interface ActionModal {
   kind: 'action';
   id: number;
   prompt: ReactNode;
+  allowHistoryScroll?: boolean;
   resolve: (confirmed: boolean) => void;
 }
 
-type ConfirmationModal = ShellModal | ActionModal;
+type SettingModal = Parameters<typeof ExtensionSettingInput>[0]['permission'];
+type ChoiceModal = Parameters<typeof ExtensionPluginChoice>[0]['permission'];
+type ConfirmationModal = ShellModal | ActionModal | SettingModal | ChoiceModal;
 
 export function OpenTuiApp(props: OpenTuiAppProps) {
   const {
@@ -305,10 +332,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     settings,
     logger,
     commands,
+    slashGateway,
     getSessionStats,
     extensionRefreshState,
     renderMain,
     onSubmitPrompt,
+    onRunModPrompt,
     onQuit,
     onTranscriptReset,
     onTranscriptEvent,
@@ -338,6 +367,9 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const [dialog, setDialog] = useState<OpenTuiDialogRequest | null>(
     props.initialDialog ?? null,
   );
+  const isStatusLineDialogOpen = dialog?.dialog === 'statusline';
+  const [statusLinePreviewConfig, setStatusLinePreviewConfig] =
+    useState<StatusLinePresetConfig>();
   const [noticeText, setNoticeText] = useState<string | null>(null);
   const [commandList, setCommandList] = useState<readonly SlashCommand[]>(
     commands ?? [],
@@ -358,20 +390,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const { width: terminalWidth, height: terminalHeight } =
     useTerminalDimensions();
   const modBand = useModBand(config);
-  // ink renders every dialog inside a region of exactly this height, clipped,
-  // with the composer swapped out (`DefaultAppLayout`'s dialog wrapper) — in
-  // ink's default state: its show-more-lines key lifts `constrainHeight`, which
-  // drops both the height and the clip, while this port keeps the region fixed
-  // in every state (recorded as a divergence in the parity design doc). The
-  // clip reaches content that shrinks with the region; a child that holds its
-  // own size paints past the bottom edge instead of being cut. A
-  // content-height region bottom-anchors the popup instead: the transcript
-  // keeps the free rows above it, so the box sits lower than ink's and a
-  // dialog ink stretches to fill the viewport stays short.
-  const dialogRegionHeight = getDialogMaxHeight(
-    terminalHeight,
-    STATIC_EXTRA_HEIGHT,
-  );
   const toggleShellMode = useCallback(
     () => setShellModeActive((active) => !active),
     [],
@@ -584,9 +602,85 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             },
           ]);
         }),
+      presentChoice: (
+        marketplace: ChoiceModal['marketplace'],
+        signal: AbortSignal,
+      ) =>
+        new Promise<string>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(new Error(t('Plugin selection cancelled.')));
+            return;
+          }
+          const id = ++modalSeq.current;
+          let settled = false;
+          const finish = (value: string | null, remove = true) => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', abort);
+            ownedActionModals.current.delete(lifetime);
+            if (remove) setModals((prev) => prev.filter((m) => m.id !== id));
+            if (value !== null && !signal.aborted) resolve(value);
+            else reject(new Error(t('Plugin selection cancelled.')));
+          };
+          const abort = () => finish(null);
+          const lifetime = {
+            cancel: abort,
+            dispose: () => finish(null, false),
+          };
+          signal.addEventListener('abort', abort, { once: true });
+          ownedActionModals.current.add(lifetime);
+          setModals((prev) => [
+            ...prev,
+            {
+              kind: 'choice',
+              id,
+              marketplace,
+              resolve: (value) => finish(value),
+              cancel: abort,
+            },
+          ]);
+        }),
+      presentSetting: (setting: SettingModal['setting'], signal: AbortSignal) =>
+        new Promise<string>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(new Error(t('Setting input cancelled')));
+            return;
+          }
+          const id = ++modalSeq.current;
+          let settled = false;
+          const finish = (value: string | null, remove = true) => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', abort);
+            ownedActionModals.current.delete(lifetime);
+            if (remove) setModals((prev) => prev.filter((m) => m.id !== id));
+            if (value !== null && !signal.aborted) resolve(value);
+            else reject(new Error(t('Setting input cancelled')));
+          };
+          const abort = () => finish(null);
+          const lifetime = {
+            cancel: abort,
+            dispose: () => finish(null, false),
+          };
+          signal.addEventListener('abort', abort, { once: true });
+          ownedActionModals.current.add(lifetime);
+          setModals((prev) => [
+            ...prev,
+            {
+              kind: 'setting',
+              id,
+              setting,
+              resolve: (value) => finish(value),
+              cancel: abort,
+            },
+          ]);
+        }),
       presentAction: (
         prompt: ReactNode,
-        options?: Pick<ConfirmationRequest, 'signal' | 'isCurrent'>,
+        options?: Pick<
+          ConfirmationRequest,
+          'signal' | 'isCurrent' | 'allowHistoryScroll'
+        >,
       ) =>
         new Promise<boolean>((resolve) => {
           const signal = options?.signal;
@@ -621,6 +715,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
               kind: 'action',
               id,
               prompt,
+              allowHistoryScroll: options?.allowHistoryScroll,
               resolve: (confirmed) => finish(confirmed),
             },
           ]);
@@ -649,6 +744,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
         options,
       );
     });
+    manager.setRequestSetting((setting) =>
+      confirmations.presentSetting(setting, controller.signal),
+    );
+    manager.setRequestChoicePlugin((marketplace) =>
+      confirmations.presentChoice(marketplace, controller.signal),
+    );
     return () => controller.abort();
   }, [config, confirmations]);
 
@@ -673,8 +774,32 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   // app level; without it a `.mcp.json` checked into the project is never
   // offered here and its servers stay silently disconnected.
   const mcpApproval = useMcpApproval(config);
-  const hooksApproval = useProjectHooksApproval(config, settings, (text) =>
-    addInfoItem({ type: MessageType.INFO, text }),
+  const hooksApproval = useProjectHooksApproval(config, settings, (notice) =>
+    onTranscriptEvent?.(notice),
+  );
+
+  const confirmationReplacesComposer = Boolean(
+    activeModal ||
+      activeToolCall ||
+      (mcpApproval.isMcpApprovalDialogOpen && mcpApproval.currentMcpApproval) ||
+      (hooksApproval.isProjectHooksApprovalDialogOpen &&
+        hooksApproval.pendingProjectHooks),
+  );
+  const confirmationReplacesComposerRef = useRef(confirmationReplacesComposer);
+  useEffect(() => {
+    confirmationReplacesComposerRef.current = confirmationReplacesComposer;
+  }, [confirmationReplacesComposer]);
+  const showStatusLinePreview =
+    isStatusLineDialogOpen && !confirmationReplacesComposer;
+  const statusLinePreviewHeight = useStatusLinePreviewHeight(
+    showStatusLinePreview,
+  );
+  // Match Ink's bounded dialog region. Status-line preview keeps the composer
+  // mounted and reserves its rows; other dialogs replace it. Unlike Ink's
+  // show-more-lines mode, OpenTUI always constrains this region.
+  const dialogRegionHeight = getDialogMaxHeight(
+    terminalHeight,
+    STATIC_EXTRA_HEIGHT + statusLinePreviewHeight.reservedRows,
   );
 
   const shellControl = props.foregroundShellControl;
@@ -701,6 +826,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   }, [shellFocused]);
 
   const controlsRef = useRef<BoxRenderable | null>(null);
+  const historyScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const [controlsHeight, setControlsHeight] = useState(0);
   const shellColumns = Math.max(1, Math.floor(terminalWidth * 0.89));
   const shellRows = Math.max(1, terminalHeight - controlsHeight - 10);
@@ -781,6 +907,39 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   // keeps only the Windows bare-Tab fallback — the one route that has to know
   // whether Tab was already spent on a completion.
   useKeyboard((key: KeyEvent) => {
+    const historyScroll = historyScrollRef.current;
+    const reviewingHistory =
+      activeModal?.kind === 'action' && activeModal.allowHistoryScroll;
+    if (
+      (props.screenReader || reviewingHistory) &&
+      historyScroll &&
+      key.eventType !== 'release' &&
+      !shellFocused &&
+      !dialog &&
+      (!activeModal || reviewingHistory) &&
+      !activeToolCall &&
+      !mcpApproval.isMcpApprovalDialogOpen &&
+      !hooksApproval.isProjectHooksApprovalDialogOpen
+    ) {
+      let consumed = true;
+      if (matchesCommand(Command.SCROLL_UP, key)) historyScroll.scrollBy(-1);
+      else if (matchesCommand(Command.SCROLL_DOWN, key))
+        historyScroll.scrollBy(1);
+      else if (matchesCommand(Command.PAGE_UP, key))
+        historyScroll.scrollBy(-Math.max(1, historyScroll.viewport.height));
+      else if (matchesCommand(Command.PAGE_DOWN, key))
+        historyScroll.scrollBy(Math.max(1, historyScroll.viewport.height));
+      else if (matchesCommand(Command.SCROLL_HOME, key))
+        historyScroll.scrollTo(0);
+      else if (matchesCommand(Command.SCROLL_END, key))
+        historyScroll.scrollTo(historyScroll.scrollHeight);
+      else consumed = false;
+      if (consumed) {
+        key.preventDefault();
+        key.stopPropagation();
+        return;
+      }
+    }
     if (shellFocused && handleShellKey(key)) {
       key.preventDefault();
       key.stopPropagation();
@@ -1007,6 +1166,9 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const [currentModel, setCurrentModel] = useState(() => config.getModel());
   useEffect(() => config.onModelChange(setCurrentModel), [config]);
   const statusLineState = {
+    statusLinePreviewConfig: isStatusLineDialogOpen
+      ? statusLinePreviewConfig
+      : undefined,
     sessionStats: props.sessionStats ?? getSessionStats(),
     currentModel,
     branchName,
@@ -1040,7 +1202,10 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     );
   }, [config, settings.merged.ui?.disableWorkflowKeywordTrigger]);
 
-  const gateway = useMemo(() => new OpenTuiSlashGateway(), []);
+  const gateway = useMemo(
+    () => slashGateway ?? new OpenTuiSlashGateway(),
+    [slashGateway],
+  );
   const reloadRef = useRef<(() => void | Promise<void>) | null>(null);
   // Slash and shell submissions held back while a model turn streams (ink's
   // message queue; a queued shell entry carries its routing so the drain
@@ -1174,8 +1339,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
               return true;
             }
           }
-          // Read before the render that mounts the dialog, so a drain that
-          // opened it sees the composer is about to unmount.
+          // The drain must see the new dialog before its next render.
           dialogRef.current = outcome.request;
           setDialog(outcome.request);
           return true;
@@ -1214,7 +1378,11 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           // cleanup chain (recording flush, config.shutdown) against a turn
           // that is still writing. A no-op when nothing is in flight.
           onInterrupt?.();
-          onQuit?.(outcome.messages);
+          if (outcome.invocationItemId === undefined) {
+            onQuit?.(outcome.messages);
+          } else {
+            onQuit?.(outcome.messages, outcome.invocationItemId);
+          }
           return true;
         default: {
           const exhaustive: never = outcome;
@@ -1236,7 +1404,17 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     ],
   );
 
-  const onSubmit = useCallback(
+  // The person's own command or `!` command lets the Mods' prompts start
+  // turns again once it runs; a prompt does so when its turn starts (ink's
+  // submitQuery), so input the shell refuses or only queues resets nothing.
+  // A `?`-form counts once the dispatcher takes it, even when a Mod's hook
+  // then drops it, as in ink.
+  const notePersonPrompt = useCallback(
+    () => getInteractiveModSession(config)?.notePersonPrompt(),
+    [config],
+  );
+
+  const submitInput = useCallback(
     async (
       text: string,
       imagePaths?: readonly string[],
@@ -1319,10 +1497,14 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
         return false;
       const settlement = hasImages
         ? { kind: 'settled' as const, outcome: false as const }
-        : await gateway.dispatch(submission, {
-            displayText: options?.displayText,
-            pasteExpansions: options?.pasteExpansions,
-          });
+        : await gateway.dispatch(
+            submission,
+            {
+              displayText: options?.displayText,
+              pasteExpansions: options?.pasteExpansions,
+            },
+            notePersonPrompt,
+          );
       if (settlement.kind === 'rejected') {
         notify(settlement.reason);
         return false;
@@ -1352,6 +1534,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           }
         }
         if (shellModeActive && query) {
+          notePersonPrompt();
           const started = runShellCommand(query);
           if (!started)
             notify('The shell command owner is not wired in this shell.');
@@ -1385,7 +1568,33 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
       commandList,
       addInfoItem,
       props.onTranscriptEvent,
+      notePersonPrompt,
     ],
+  );
+
+  // Composer submissions still being routed: the gate awaits the command
+  // registry and the dispatch before any turn starts, so a Mod's prompt must
+  // not take the idle moment from under them.
+  const submittingRef = useRef(0);
+  // Re-runs the drain of the Mods' prompts below.
+  const [modPromptRevision, setModPromptRevision] = useState(0);
+  const onSubmit = useCallback(
+    async (
+      text: string,
+      imagePaths?: readonly string[],
+      options?: OpenTuiSubmitOptions,
+    ): Promise<boolean> => {
+      submittingRef.current += 1;
+      try {
+        return await submitInput(text, imagePaths, options);
+      } finally {
+        submittingRef.current -= 1;
+        // Only a Mod's prompt waiting on this submission needs the re-run.
+        if (getInteractiveModSession(config)?.hasSubmittedPrompts)
+          setModPromptRevision((revision) => revision + 1);
+      }
+    },
+    [config, submitInput],
   );
 
   // Runs the commands the mid-turn gate held back, in submission order, once
@@ -1443,6 +1652,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             return;
           }
           if (entry.shell) {
+            notePersonPrompt();
             await runShellCommand(entry.text);
             continue;
           }
@@ -1477,10 +1687,14 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             }
             return;
           }
-          const settlement = await gateway.dispatch(entry.text, {
-            displayText: entry.options?.displayText,
-            pasteExpansions: entry.options?.pasteExpansions,
-          });
+          const settlement = await gateway.dispatch(
+            entry.text,
+            {
+              displayText: entry.options?.displayText,
+              pasteExpansions: entry.options?.pasteExpansions,
+            },
+            notePersonPrompt,
+          );
           if (settlement.kind === 'rejected') {
             notify(settlement.reason);
             continue;
@@ -1519,7 +1733,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           returnToComposer(
             props.composerHandle,
             restoreInputSubmissions(refused),
-            { unmounting: dialogRef.current !== null },
+            {
+              unmounting:
+                confirmationReplacesComposerRef.current ||
+                (dialogRef.current !== null &&
+                  dialogRef.current.dialog !== 'statusline'),
+            },
           );
         drainingRef.current = false;
         // Entries that arrived mid-drain strand unless the completion re-arms
@@ -1540,6 +1759,61 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     runShellCommand,
     config,
     props.composerHandle,
+    notePersonPrompt,
+  ]);
+
+  // A Mod's own prompts (`$.prompt.submit`) run each as a turn of its own
+  // once the session is idle: after the person's queued input, and not
+  // while a dialog owns the UI, a `!` command runs, a submission or command
+  // is still being routed, or a Goal owns the session's turns.
+  useEffect(
+    () =>
+      getInteractiveModSession(config)?.subscribePrompts(() =>
+        setModPromptRevision((revision) => revision + 1),
+      ),
+    [config],
+  );
+  // A Goal lets go of the session's turns on its own schedule, after the
+  // session is already idle, so the drain hears the Goal too.
+  const goalSessionId = config.getSessionId();
+  useEffect(() => {
+    try {
+      return config.getGoalRuntime().subscribe(() => {
+        if (getInteractiveModSession(config)?.hasSubmittedPrompts)
+          setModPromptRevision((revision) => revision + 1);
+      });
+    } catch {
+      // The Goal runtime is optional (early initialization, persistence off).
+      return undefined;
+    }
+  }, [config, goalSessionId]);
+  useEffect(() => {
+    if (
+      !onRunModPrompt ||
+      isExitInProgress() ||
+      streaming ||
+      dialog ||
+      shellControllersRef.current.size > 0 ||
+      deferredCommandsRef.current.length > 0 ||
+      drainingRef.current ||
+      submittingRef.current > 0 ||
+      gateway.isBusy() ||
+      !getInteractiveModSession(config)?.hasSubmittedPrompts ||
+      goalOwnsSessionTurns(config)
+    )
+      return;
+    // As ink's drain (#7156): this effect can run in a commit that batched a
+    // subagent's progress update made inside its agent frame, and the turn,
+    // with everything it starts, would then resolve the subagent's model.
+    runOutsideAgentContext(() => onRunModPrompt());
+  }, [
+    streaming,
+    dialog,
+    deferredRevision,
+    modPromptRevision,
+    gateway,
+    onRunModPrompt,
+    config,
   ]);
 
   const hostHistory = host.getHistory();
@@ -1562,10 +1836,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     const typed = props.userMessages ?? realUserPromptTexts(hostHistory);
     return [...new Set([...typed].reverse().concat(pastMessages))].reverse();
   }, [props.userMessages, hostHistory, pastMessages]);
-
-  // ink's Composer drops the phrase (not the row) when this setting is off.
-  const showLoadingPhrases =
-    config.getAccessibility()?.enableLoadingPhrases !== false;
 
   return (
     <OpenTuiErrorBoundary
@@ -1592,6 +1862,9 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             of them can write the composer's focus — that is a React prop — so
             a click there changes nothing. */}
         <scrollbox
+          ref={(el) => {
+            historyScrollRef.current = el as ScrollBoxRenderable | null;
+          }}
           flexGrow={1}
           flexShrink={1}
           minHeight={0}
@@ -1621,14 +1894,27 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             column and squeezes the composer's three border rows into one row
             painted three times. */}
         <box
+          id={
+            dialog ||
+            activeModal ||
+            activeToolCall ||
+            (mcpApproval.isMcpApprovalDialogOpen &&
+              mcpApproval.currentMcpApproval) ||
+            (hooksApproval.isProjectHooksApprovalDialogOpen &&
+              hooksApproval.pendingProjectHooks)
+              ? 'screen-reader-dialog'
+              : 'screen-reader-composer'
+          }
           flexDirection="column"
           flexShrink={0}
           ref={(el) => {
             controlsRef.current = el as BoxRenderable | null;
           }}
-          onSizeChange={() =>
-            setControlsHeight(controlsRef.current?.height ?? 0)
-          }
+          onSizeChange={() => {
+            const height = controlsRef.current?.height ?? 0;
+            setControlsHeight(height);
+            statusLinePreviewHeight.measure(height, dialogRegionHeight);
+          }}
         >
           {mcpApproval.isMcpApprovalDialogOpen &&
           mcpApproval.currentMcpApproval ? (
@@ -1661,14 +1947,28 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                 own bottom padding and the waiting row. */}
               <box marginTop={1}>
                 <OpenTuiLoadingIndicator
+                  screenReader={props.screenReader}
                   streaming={Boolean(streaming)}
                   waiting
-                  showPhrase={showLoadingPhrases}
                 />
               </box>
             </box>
           ) : activeModal ? (
-            activeModal.kind === 'shell' ? (
+            activeModal.kind === 'choice' ? (
+              <ExtensionPluginChoice
+                key={`choice-${activeModal.id}`}
+                permission={activeModal}
+                width={Math.max(0, terminalWidth - 4)}
+                height={dialogRegionHeight}
+              />
+            ) : activeModal.kind === 'setting' ? (
+              <ExtensionSettingInput
+                key={`setting-${activeModal.id}`}
+                permission={activeModal}
+                width={Math.max(0, terminalWidth - 4)}
+                height={dialogRegionHeight}
+              />
+            ) : activeModal.kind === 'shell' ? (
               <OpenTuiShellConfirmation
                 key={`shell-${activeModal.id}`}
                 commands={activeModal.commands}
@@ -1685,132 +1985,147 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                 }
               />
             )
-          ) : dialog ? (
-            // ink's layout wraps every popup in a two-column margin and caps its
-            // width, so a dialog's border runs from column 2 to column 97 instead
-            // of spanning the terminal. The confirmations stay outside: their
-            // body reads the terminal width to estimate line wrapping.
-            //
-            // The keys on this branch and the composer's are load-bearing: both
-            // are a `<box>` in the same slot, so without them React reuses one
-            // instance and diffs props — and @opentui's margin/width setters
-            // ignore the `null` its reconciler passes for a removed prop, leaving
-            // the previous branch's layout stuck on the node.
-            <box
-              key="dialog-area"
-              flexDirection="column"
-              marginLeft={2}
-              width={dialogAreaWidth(terminalWidth)}
-              height={dialogRegionHeight}
-              overflow="hidden"
-            >
-              <OpenTuiDialogMount
-                extensionRefreshState={extensionRefreshState}
-                key={dialog.dialog}
-                request={dialog}
-                host={host}
-                config={config}
-                settings={settings}
-                commands={presentedCommands}
-                onClose={() => {
-                  if (dialog.dialog === 'auth') {
-                    setCurrentModel(config.getModel());
-                  }
-                  setDialog(null);
-                }}
-                notify={notify}
-                fillInput={fillComposer}
-                onSelectSetting={handleSelectSetting}
-                onRestartRequest={() =>
-                  applyOutcome({ kind: 'quit', messages: [] })
-                }
-                onApprovalModeChanged={adoptApprovalMode}
-                availableTerminalHeight={dialogRegionHeight}
-                statusLineState={statusLineState}
-                rewindTurns={rewindBoundaryHistory(
-                  props.historyItems ?? [],
-                ).flatMap((boundary) => {
-                  const item = props.historyItems?.[boundary.id];
-                  return item?.kind === 'user' && isRewindableUserTurn(boundary)
-                    ? [item]
-                    : [];
-                })}
-                onRewind={(turn, option) => rewind(turn.id, option)}
-              />
-            </box>
           ) : (
-            <box key="composer" flexDirection="column" marginTop={1}>
-              <OpenTuiLoadingIndicator
-                streaming={Boolean(streaming) && !shellFocused}
-                streamingCharsRef={streamingCharsRef}
-                isReceivingContent={isReceivingContent}
-                showPhrase={showLoadingPhrases}
-              />
-              <OpenTuiQueuedMessageDisplay messageQueue={displayedQueue} />
-              <OpenTuiModBand
-                band={modBand}
-                maxRows={modBandMaxRows(terminalHeight)}
-              />
-              <OpenTuiInputPrompt
-                placeholder={
-                  subscriptionActive
-                    ? '  ' + t('Type your request, or /usage')
-                    : undefined
-                }
-                onSubmit={onSubmit}
-                onNotice={notify}
-                voice={{
-                  settings,
-                  voiceMicWarnedStatusRef,
-                  addItem: (item, at) => host.addItem(item, at),
-                }}
-                preferredEditor={settings.merged.general?.preferredEditor}
-                topRightLabel={host.sessionName ?? undefined}
-                userMessages={userMessages}
-                config={config}
-                focus={!shellFocused}
-                onShellKey={handleShellKey}
-                onShellPaste={handleShellPaste}
-                streaming={streaming}
-                onInterrupt={onInterrupt}
-                onRetry={
-                  props.onRetryPrompt
-                    ? () => {
-                        if (shellControllersRef.current.size > 0) return;
-                        if (gateway.isBusy()) {
-                          notify('A slash command is already running.');
-                          return;
-                        }
-                        props.onRetryPrompt?.();
+            <>
+              {dialog && (
+                // ink's layout wraps every popup in a two-column margin and caps its
+                // width, so a dialog's border runs from column 2 to column 97 instead
+                // of spanning the terminal. The confirmations stay outside: their
+                // body reads the terminal width to estimate line wrapping.
+                //
+                // The keys on this branch and the composer's are load-bearing: both
+                // are a `<box>` in the same slot, so without them React reuses one
+                // instance and diffs props — and @opentui's margin/width setters
+                // ignore the `null` its reconciler passes for a removed prop, leaving
+                // the previous branch's layout stuck on the node.
+                <box
+                  key="dialog-area"
+                  flexDirection="column"
+                  marginLeft={2}
+                  width={dialogAreaWidth(terminalWidth)}
+                  height={dialogRegionHeight}
+                  overflow="hidden"
+                >
+                  <OpenTuiDialogMount
+                    extensionRefreshState={extensionRefreshState}
+                    key={dialog.dialog}
+                    request={dialog}
+                    host={host}
+                    config={config}
+                    settings={settings}
+                    commands={presentedCommands}
+                    onClose={() => {
+                      if (dialog.dialog === 'auth') {
+                        setCurrentModel(config.getModel());
                       }
-                    : undefined
-                }
-                onRewind={() => {
-                  if (
-                    !config.getIdeMode() &&
-                    props.historyItems?.some((item) => item.kind === 'user')
-                  )
-                    setDialog({ dialog: 'rewind' });
-                }}
-                onCancelCommand={() => {
-                  if (!gateway.isBusy()) return false;
-                  gateway.cancel();
-                  return true;
-                }}
-                approvalMode={currentApprovalMode}
-                queueLength={queueLength}
-                onPopQueue={popQueue}
-                composerHandle={props.composerHandle}
-                vim={props.vim}
-                promptSuggestion={promptSuggestion}
-                onPromptSuggestionDismiss={onPromptSuggestionDismiss}
-                onPromptSuggestionAbort={onPromptSuggestionAbort}
-                shellModeActive={shellModeActive}
-                onToggleShellMode={toggleShellMode}
-                onSuggestionsVisibilityChange={onSuggestionsVisibilityChange}
-                onCycleApprovalMode={cycleApprovalMode}
-              />
-            </box>
+                      setDialog(null);
+                    }}
+                    notify={notify}
+                    fillInput={fillComposer}
+                    onSelectSetting={handleSelectSetting}
+                    onRestartRequest={() =>
+                      applyOutcome({ kind: 'quit', messages: [] })
+                    }
+                    onApprovalModeChanged={adoptApprovalMode}
+                    availableTerminalHeight={dialogRegionHeight}
+                    onStatusLinePreviewChange={setStatusLinePreviewConfig}
+                    rewindTurns={rewindBoundaryHistory(
+                      props.historyItems ?? [],
+                    ).flatMap((boundary) => {
+                      const item = props.historyItems?.[boundary.id];
+                      return item?.kind === 'user' &&
+                        isRewindableUserTurn(boundary)
+                        ? [item]
+                        : [];
+                    })}
+                    onRewind={(turn, option) => rewind(turn.id, option)}
+                  />
+                </box>
+              )}
+              {(!dialog || isStatusLineDialogOpen) && (
+                <box key="composer" flexDirection="column" marginTop={1}>
+                  <OpenTuiLoadingIndicator
+                    screenReader={props.screenReader}
+                    streaming={Boolean(streaming) && !shellFocused}
+                    streamingCharsRef={streamingCharsRef}
+                    isReceivingContent={isReceivingContent}
+                  />
+                  {!isStatusLineDialogOpen && (
+                    <OpenTuiQueuedMessageDisplay
+                      messageQueue={displayedQueue}
+                    />
+                  )}
+                  {!isStatusLineDialogOpen && (
+                    <OpenTuiModBand
+                      band={modBand}
+                      maxRows={modBandMaxRows(terminalHeight)}
+                    />
+                  )}
+                  <OpenTuiInputPrompt
+                    screenReader={props.screenReader}
+                    placeholder={
+                      subscriptionActive
+                        ? '  ' + t('Type your request, or /usage')
+                        : undefined
+                    }
+                    onSubmit={onSubmit}
+                    onNotice={notify}
+                    voice={{
+                      settings,
+                      voiceMicWarnedStatusRef,
+                      addItem: (item, at) => host.addItem(item, at),
+                    }}
+                    preferredEditor={settings.merged.general?.preferredEditor}
+                    topRightLabel={host.sessionName ?? undefined}
+                    userMessages={userMessages}
+                    config={config}
+                    focus={!shellFocused && !dialog}
+                    onShellKey={handleShellKey}
+                    onShellPaste={handleShellPaste}
+                    streaming={streaming}
+                    onInterrupt={onInterrupt}
+                    onRetry={
+                      props.onRetryPrompt
+                        ? () => {
+                            if (shellControllersRef.current.size > 0) return;
+                            if (gateway.isBusy()) {
+                              notify('A slash command is already running.');
+                              return;
+                            }
+                            props.onRetryPrompt?.();
+                          }
+                        : undefined
+                    }
+                    onRewind={() => {
+                      if (
+                        !config.getIdeMode() &&
+                        props.historyItems?.some((item) => item.kind === 'user')
+                      )
+                        setDialog({ dialog: 'rewind' });
+                    }}
+                    onCancelCommand={() => {
+                      if (!gateway.isBusy()) return false;
+                      gateway.cancel();
+                      return true;
+                    }}
+                    approvalMode={currentApprovalMode}
+                    queueLength={queueLength}
+                    onPopQueue={popQueue}
+                    composerHandle={props.composerHandle}
+                    vim={props.vim}
+                    promptSuggestion={promptSuggestion}
+                    onPromptSuggestionDismiss={onPromptSuggestionDismiss}
+                    onPromptSuggestionAbort={onPromptSuggestionAbort}
+                    shellModeActive={shellModeActive}
+                    onToggleShellMode={toggleShellMode}
+                    onSuggestionsVisibilityChange={
+                      onSuggestionsVisibilityChange
+                    }
+                    onCycleApprovalMode={cycleApprovalMode}
+                  />
+                </box>
+              )}
+            </>
           )}
           {/* An armed quit warning forces the footer to mount: a dialog unmounts
             the composer, so nothing intercepts Ctrl+C and the app-level guard
@@ -1818,13 +2133,14 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             the user that a second press exits. With the warning set the footer
             returns just that row, so nothing else appears. */}
           {exitHint ||
-          (!dialog &&
+          ((!dialog || isStatusLineDialogOpen) &&
             !activeModal &&
             !activeToolCall &&
             !mcpApproval.isMcpApprovalDialogOpen &&
             !hooksApproval.isProjectHooksApprovalDialogOpen &&
-            !showSuggestions) ? (
+            (!showSuggestions || isStatusLineDialogOpen)) ? (
             <OpenTuiFooter
+              screenReader={props.screenReader}
               config={config}
               settings={settings}
               statusLine={statusLine}

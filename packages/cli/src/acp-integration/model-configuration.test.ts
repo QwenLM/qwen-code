@@ -35,6 +35,8 @@ import {
   getModelConfiguration,
   getGptReasoningOverrideState,
   getReasoningEffortsForConfig,
+  getThinkingStrengthForConfig,
+  getReasoningEffortForDisplay,
   type ModelReasoningConfiguration,
   isReasoningSelectionSupported,
   resolvePersistedReasoningConfigState,
@@ -745,7 +747,6 @@ describe('model configuration manifest', () => {
     'QWEN-LATEST-SERIES-INVITE-202610-m6',
     'qwen4',
     'qwen4-plus',
-    'Qwen4-Max-2026-10-01',
   ])('registers the stable tiered controls for %s', (modelId) => {
     expect(getModelConfiguration(modelId)).toEqual(
       getModelConfiguration('qwen3.8-max'),
@@ -765,6 +766,28 @@ describe('model configuration manifest', () => {
     });
   });
 
+  it.each(['qwen4-max', 'Qwen4-Max-2026-10-01'])(
+    'registers the qwen4 native controls for %s',
+    (modelId) => {
+      expect(getModelConfiguration(modelId)).toEqual(
+        getModelConfiguration('qwen4-max'),
+      );
+      expect(buildModelReasoningConfigOption(modelId)).toMatchObject({
+        id: 'reasoning_effort',
+        currentValue: 'high',
+        options: [
+          { value: 'none' },
+          { value: 'low' },
+          { value: 'high' },
+          { value: 'xhigh' },
+        ],
+        _meta: {
+          'qwenCode/reasoning': { defaultEffort: 'high' },
+        },
+      });
+    },
+  );
+
   it.each(['qwen-latest-series-other', 'company-qwen4', 'qwen3.9-max'])(
     'does not register tiered controls for %s',
     (modelId) => {
@@ -772,9 +795,17 @@ describe('model configuration manifest', () => {
     },
   );
 
-  it.each(['qwen4-plus', 'qwen-latest-series-invite-202610-m6'])(
+  it.each([
+    [
+      'qwen-latest-series-invite-202610-m6',
+      'xhigh',
+      ['none', 'low', 'medium', 'xhigh'],
+    ],
+    ['qwen4-plus', 'xhigh', ['none', 'low', 'medium', 'xhigh']],
+    ['qwen4-max', 'high', ['none', 'low', 'high', 'xhigh']],
+  ] as const)(
     'projects tiered controls for %s on opaque duplicate-endpoint routes',
-    (model) => {
+    (model, currentValue, tiers) => {
       const baseUrl =
         'https://llm-a.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
       const generation = {
@@ -801,13 +832,8 @@ describe('model configuration manifest', () => {
           true,
         )?.[0],
       ).toMatchObject({
-        currentValue: 'xhigh',
-        options: [
-          { value: 'none' },
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'xhigh' },
-        ],
+        currentValue,
+        options: tiers.map((value) => ({ value })),
       });
     },
   );
@@ -932,6 +958,16 @@ describe('model configuration manifest', () => {
     ['qwen-latest-series-invite-202610-m6', 'max', false, false],
     ['qwen4-plus', 'none', false, true],
     ['qwen4-plus', 'none', true, false],
+    ['qwen4-plus', 'low', false, true],
+    ['qwen4-plus', 'medium', false, true],
+    ['qwen4-plus', 'xhigh', false, true],
+    ['qwen4-plus', 'high', false, false],
+    ['qwen4-plus', 'max', false, false],
+    ['qwen4-max', 'low', false, true],
+    ['qwen4-max', 'high', false, true],
+    ['qwen4-max', 'xhigh', false, true],
+    ['qwen4-max', 'medium', false, false],
+    ['qwen4-max', 'max', false, false],
     ['qwen3.7-plus', 'default', false, true],
     ['qwen3.7-plus', 'none', false, true],
     ['qwen3.7-plus', 'low', false, false],
@@ -1268,13 +1304,108 @@ describe('GPT raw reasoning reporting', () => {
 // `/effort` and a workflow agent's per-call effort share one tier rule (core's
 // reasoningEffortsForCapability); these pin it at the `/effort` read site.
 describe('getReasoningEffortsForConfig', () => {
-  const configWith = (reasoning: unknown) =>
+  it.each([
+    [AuthType.QWEN_SUBSCRIPTION, { effort: 'medium' as const }, 'xhigh'],
+    [AuthType.QWEN_SUBSCRIPTION, false as const, undefined],
+    [AuthType.USE_OPENAI, { effort: 'medium' as const }, 'medium'],
+  ])(
+    'displays the effective effort only for the account route (%s, %j)',
+    (authType, reasoning, expected) => {
+      const capability = {
+        thinking: true as const,
+        efforts: ['xhigh', 'low'] as const,
+        defaultEffort: 'xhigh' as const,
+        disableField: 'enable_thinking' as const,
+      };
+      const generation: ContentGeneratorConfig = {
+        model: 'server-model',
+        authType,
+        reasoning,
+      };
+      const config = {
+        getModel: () => generation.model,
+        getAuthType: () => authType,
+        getContentGeneratorConfig: () => generation,
+        getReasoningEffort: () => (reasoning ? reasoning.effort : undefined),
+        getResolvedModelConfig: () => ({
+          capabilities: { reasoning: capability },
+        }),
+      } as unknown as Config;
+      expect(getReasoningEffortForDisplay(config)).toBe(expected);
+      if (authType === AuthType.QWEN_SUBSCRIPTION) {
+        expect(
+          buildModelReasoningRoutePreview(
+            generation,
+            capability,
+            undefined,
+          )?.[0].currentValue,
+        ).toBe(reasoning === false ? 'none' : expected);
+      }
+      expect(generation.reasoning).toEqual(reasoning);
+    },
+  );
+  it('uses the account declaration and exposes budget descriptions in protocol previews', () => {
+    const thinkingStrength = [
+      { level: 'xhigh' as const, budget_tokens: 32768 },
+      { level: 'low' as const, budget_tokens: 4096 },
+    ];
+    const reasoning = {
+      thinking: true as const,
+      efforts: ['xhigh', 'low'] as const,
+      defaultEffort: 'xhigh' as const,
+      disableField: 'enable_thinking' as const,
+    };
+    const generation: ContentGeneratorConfig = {
+      model: 'server-model',
+      authType: AuthType.QWEN_SUBSCRIPTION,
+    };
+    const config = {
+      getModel: () => generation.model,
+      getAuthType: () => generation.authType,
+      getContentGeneratorConfig: () => generation,
+      getResolvedModelConfig: () => ({
+        capabilities: { reasoning },
+        thinkingStrength,
+      }),
+    } as unknown as Config;
+    expect(getReasoningEffortsForConfig(config)).toEqual(['xhigh', 'low']);
+    expect(getThinkingStrengthForConfig(config)).toEqual(thinkingStrength);
+    const option = buildModelReasoningConfigOption(
+      generation.model,
+      {},
+      reasoning,
+      thinkingStrength,
+    );
+    const preview = buildModelReasoningRoutePreview(
+      generation,
+      reasoning,
+      undefined,
+      false,
+      undefined,
+      thinkingStrength,
+    );
+    expect(option?.options).toEqual([
+      expect.objectContaining({ value: 'none' }),
+      expect.objectContaining({ value: 'xhigh', description: '32,768 tokens' }),
+      expect.objectContaining({ value: 'low', description: '4,096 tokens' }),
+    ]);
+    expect(preview?.[0].options).toEqual(option?.options);
+    expect(generation).toEqual({
+      model: 'server-model',
+      authType: AuthType.QWEN_SUBSCRIPTION,
+    });
+  });
+  const configWith = (
+    reasoning: unknown,
+    modelId = 'custom-model',
+    authType = 'openai',
+  ) =>
     ({
-      getModel: () => 'custom-model',
-      getAuthType: () => 'openai',
+      getModel: () => modelId,
+      getAuthType: () => authType,
       getContentGeneratorConfig: () => ({
-        model: 'custom-model',
-        authType: 'openai',
+        model: modelId,
+        authType,
         baseUrl: 'https://example.com',
       }),
       getResolvedModelConfig: () => ({ capabilities: { reasoning } }),
@@ -1309,6 +1440,58 @@ describe('getReasoningEffortsForConfig', () => {
       REASONING_EFFORT_TIERS,
     );
   });
+
+  // The built-in tables are the only tier source for these models, so skipping
+  // them offered the whole ladder and let `/effort` persist a tier the wire
+  // then re-tiered (#17411).
+  it.each([
+    { modelId: 'gpt-5-pro', tiers: ['high'] },
+    { modelId: 'gpt-5.1', tiers: ['low', 'medium', 'high'] },
+    { modelId: 'qwen3.8-max', tiers: ['low', 'medium', 'xhigh'] },
+    { modelId: 'qwen4-max', tiers: ['low', 'high', 'xhigh'] },
+  ])(
+    'offers the built-in tiers for $modelId with no declaration',
+    ({ modelId, tiers }) => {
+      expect(
+        getReasoningEffortsForConfig(configWith(undefined, modelId)),
+      ).toEqual(tiers);
+    },
+  );
+
+  it('offers nothing for a toggle-only manifest model with no declaration', () => {
+    expect(
+      getReasoningEffortsForConfig(configWith(undefined, 'qwen3.7-max')),
+    ).toEqual([]);
+  });
+
+  it('offers only the native Gemini 4 tiers on a Gemini route', () => {
+    expect(
+      getReasoningEffortsForConfig(
+        configWith(undefined, 'gemini-4-neon', 'gemini'),
+      ),
+    ).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(
+      getReasoningEffortsForConfig(
+        configWith(undefined, 'gemini-4-neon', 'vertex-ai'),
+      ),
+    ).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(
+      getReasoningEffortsForConfig(
+        configWith(undefined, 'gemini-4-hydrogen', 'gemini'),
+      ),
+    ).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(
+      getReasoningEffortsForConfig(
+        configWith(undefined, 'gemini-4-argon-high', 'gemini'),
+      ),
+    ).toEqual(['low', 'medium', 'high']);
+  });
+
+  it('does not apply Gemini protocol capabilities to an OpenAI route', () => {
+    expect(
+      getReasoningEffortsForConfig(configWith(undefined, 'gemini-4-neon')),
+    ).toEqual(REASONING_EFFORT_TIERS);
+  });
 });
 
 describe('external reasoning controls', () => {
@@ -1322,6 +1505,73 @@ describe('external reasoning controls', () => {
     authType: 'openai',
     baseUrl: 'https://gateway.example/v1',
   } as ContentGeneratorConfig;
+
+  it.each([undefined, 'openai-reasoning'] as const)(
+    'previews a saved enabled-only GPT preference with profile %s',
+    (profile) => {
+      const gpt = { ...generation, model: 'gpt-5.4' };
+      const reasoning = resolveReasoningCapabilities(
+        gpt,
+        profile ? { profile } : undefined,
+      );
+      expect(
+        buildModelReasoningRoutePreview(gpt, reasoning, undefined)?.[0]
+          .currentValue,
+      ).toBe('none');
+      expect(
+        buildModelReasoningRoutePreview(gpt, reasoning, undefined, false, {
+          enabled: true,
+        })?.[0].currentValue,
+      ).toBe('medium');
+    },
+  );
+
+  it('previews the built-in Gemini 4 ladder without persisting its default', () => {
+    const geminiGeneration: ContentGeneratorConfig = {
+      model: 'gemini-4-neon',
+      authType: AuthType.USE_GEMINI,
+      baseUrl: 'https://proxy.example.test',
+    };
+    const resolved = resolveReasoningForModel(undefined, geminiGeneration);
+    expect(
+      buildModelReasoningRoutePreview(
+        geminiGeneration,
+        resolved,
+        undefined,
+      )?.[0],
+    ).toMatchObject({
+      currentValue: 'high',
+      options: [
+        { value: 'none' },
+        { value: 'low' },
+        { value: 'medium' },
+        { value: 'high' },
+        { value: 'xhigh' },
+      ],
+    });
+    expect(geminiGeneration.reasoning).toBeUndefined();
+
+    const argonGeneration: ContentGeneratorConfig = {
+      ...geminiGeneration,
+      model: 'gemini-4-argon',
+    };
+    const argonResolved = resolveReasoningForModel(undefined, argonGeneration);
+    expect(
+      buildModelReasoningRoutePreview(
+        argonGeneration,
+        argonResolved,
+        undefined,
+      )?.[0],
+    ).toMatchObject({
+      currentValue: 'high',
+      options: [
+        { value: 'none' },
+        { value: 'low' },
+        { value: 'medium' },
+        { value: 'high' },
+      ],
+    });
+  });
 
   it('shows concrete defaults without persisting them as a selection', () => {
     const config = {

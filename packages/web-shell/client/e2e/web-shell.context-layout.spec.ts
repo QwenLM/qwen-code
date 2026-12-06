@@ -183,6 +183,20 @@ for (const theme of ['light', 'dark']) {
         )
         .toBe(true);
     }
+    await surface.evaluate((element) => {
+      (element as HTMLElement).style.width = '850px';
+    });
+    await expect(
+      page.getByRole('button', { name: 'Ultra wide', exact: true }),
+    ).toBeVisible();
+    const expandedToolbar = surface.locator('[class*="toolbarLeft"]');
+    await expect
+      .poll(() =>
+        expandedToolbar.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth + 1,
+        ),
+      )
+      .toBe(true);
     await surface.evaluate((element) =>
       (element as HTMLElement).style.removeProperty('width'),
     );
@@ -422,7 +436,9 @@ for (const theme of ['light', 'dark']) {
           .locator('[class*="value"]');
         await expect(usedValue).toHaveText('120.0k (>100%)');
         await expect(usedValue).toHaveCSS('color', errorColor);
-        await expect(usedValue).toHaveCSS('text-align', 'right');
+        // Logical alignment: Chromium reports the keyword, not the edge it
+        // resolves to, so the RTL-capable value reads back as `end`.
+        await expect(usedValue).toHaveCSS('text-align', 'end');
       }
     }
   });

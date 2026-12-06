@@ -1963,6 +1963,7 @@ describe('createProductionDispatch', () => {
   it('bubbles a production subagent approval through the run registry and resumes after ProceedOnce', async () => {
     const registry = new WorkflowRunRegistry();
     registry.setApprovalChangeCallback(() => {});
+    registry.setApprovalRequestCallback(() => {});
     const config = {
       getWorkflowRunRegistry: () => registry,
     } as unknown as Config;
@@ -2148,6 +2149,22 @@ describe('createProductionDispatch', () => {
     const caught = await dispatchHello().catch((e) => e);
     expect(caught).toBeInstanceOf(Error);
     expect(isWorkflowAgentFailedError(caught)).toBe(false);
+  });
+
+  it('reports the hook stop reason while settling the workflow agent to null', async () => {
+    nextTerminateMode.value = 'HOOK_STOPPED';
+    nextFinalText.value = 'A hook stopped the agent: budget spent';
+    const agentCompleted = vi.fn();
+    const outcome = await runWf({
+      dispatch: createProductionDispatch(fakeConfig()),
+      script: "return await agent('read');",
+      emitter: { agentCompleted },
+    });
+    expect(outcome.result).toBeNull();
+    expect(agentCompleted).toHaveBeenCalledWith(
+      undefined,
+      expect.stringContaining('A hook stopped the agent: budget spent'),
+    );
   });
 
   // ── R1 (#1 + #3): token reporting across all terminate modes ──────────
@@ -3079,6 +3096,10 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       }),
       getSessionId: () => 'sess_fake_test_id',
       getProjectRoot: () => opts.transcriptDir ?? '/fake/repo',
+      getProjectMemoryOwner: () => ({
+        cwd: opts.transcriptDir ?? '/fake/repo',
+        memoryBaseDir: '/fake/runtime',
+      }),
       getCliVersion: () => '9.9.9',
       storage: opts.transcriptDir
         ? { getProjectDir: () => opts.transcriptDir }
@@ -4796,6 +4817,67 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
   const isolated = (mgrOpts: MgrOpts = {}) =>
     dispatchVia(mgrOpts, 'hi', { isolation: 'worktree' });
 
+  it('reports a pending worktree tool timeout before dispatch settlement', async () => {
+    let releaseTool!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseTool = resolve;
+    });
+    let reportStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      reportStarted = resolve;
+    });
+    const message = 'Tool write_file timed out. Waiting for it to stop.';
+    const { config } = fakeConfigWithMgr({
+      onCreate: async () => ({
+        finalText: 'done',
+        terminateMode: 'GOAL',
+        runWithEmitter: async (emitter) => {
+          emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+            subagentId: 'sub-1',
+            callId: 'write-1',
+            outputChunk: message,
+            pendingTimeout: { toolName: 'write_file', message },
+          });
+          reportStarted();
+          await held;
+        },
+      }),
+    });
+    const toolTimeoutPending = vi.fn();
+    const dispatchSettled = vi.fn();
+    const orchestrator = new WorkflowOrchestrator(
+      createProductionDispatch(config),
+    );
+    const running = orchestrator.run({
+      script: `return await agent('write', { label: 'writer', isolation: 'worktree' });`,
+      args: {},
+      emitter: { logAppended: toolTimeoutPending, dispatchSettled },
+    });
+    try {
+      await Promise.race([started, running]);
+      expect(toolTimeoutPending).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(message),
+        true,
+      );
+      expect(dispatchSettled).not.toHaveBeenCalled();
+      expect(
+        worktreeStubs.instances.flatMap(
+          (stub) => stub.removeUserWorktree.mock.calls,
+        ),
+      ).toHaveLength(0);
+    } finally {
+      releaseTool();
+      await running;
+    }
+    expect((await running).logs).toEqual([expect.stringContaining(message)]);
+    expect(dispatchSettled).toHaveBeenCalledOnce();
+    expect(
+      worktreeStubs.instances.flatMap(
+        (stub) => stub.removeUserWorktree.mock.calls,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("isolation:'worktree' refuses when parent cwd is already inside a worktree", async () => {
     const { config } = fakeConfigWithMgr({});
     // A target dir that looks nested-worktree-ish.
@@ -5043,6 +5125,19 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
           `workflow-agent-[0-9a-f]{16} did not complete \\(terminate mode: ${mode}\\)\\.`,
         ),
       );
+    },
+  );
+
+  it.each([{ model: 'other-model' }, { schema: { type: 'object' } }])(
+    'reports the hook stop reason with dispatch overrides %o',
+    async (opts) => {
+      const reason = 'A hook stopped the agent: budget spent';
+      const { result } = dispatchVia(
+        { onCreate: ends(reason, 'HOOK_STOPPED') },
+        'read',
+        opts,
+      );
+      await expect(result).rejects.toThrow(reason);
     },
   );
 

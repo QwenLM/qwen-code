@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import {
   fetchGitBranches,
   gitCheckout,
+  GitCheckoutFailure,
   gitCreateBranch,
   gitPush,
   gitPull,
@@ -46,13 +47,22 @@ function redactGitPaths(detail: string, cwd: string): string {
   if (managedWorktreeOffset > 0) {
     roots.add(path.resolve(cwd).slice(0, managedWorktreeOffset));
   }
+  // For custom worktree.root the default-marker heuristic above misses the
+  // owning repository root. The externals probe already finds the shared
+  // .git dir (via commondir); its parent IS the owning repo root regardless
+  // of which worktree.root created the checkout.
+  const externals = gitExternalDirs(gitRoot ?? cwd);
+  for (const dir of externals.dirs) {
+    if (path.basename(dir) === '.git') {
+      roots.add(path.dirname(dir));
+    }
+  }
   let message = detail;
   // The gitdir git echoes for config writes can live OUTSIDE the cwd's
   // tree: a linked worktree shares the MAIN repository's .git dir (`could
   // not lock config file /srv/main/.git/config`), a submodule's gitdir
   // lives under the superproject's .git/modules. Probe from the git root
   // (it holds the .git file; cwd may be a sub-directory).
-  const externals = gitExternalDirs(gitRoot ?? cwd);
   for (const key of externals.truncatedKeys) {
     // A target longer than the read head: git echoes it whole, so the
     // head is redacted as a PREFIX up to the end of its whitespace-
@@ -455,7 +465,9 @@ export function sendGitError(
     res.status(404).json({ error: 'not_a_git_repository', message });
     return;
   }
-  if (/dirty|uncommitted|would be overwritten/i.test(message)) {
+  if (
+    /dirty|uncommitted|would be overwritten|would lose untracked/i.test(message)
+  ) {
     res.status(409).json({ error: 'dirty_working_tree', message });
     return;
   }
@@ -529,10 +541,43 @@ async function handleCheckout(
       .json({ error: 'invalid_ref', message: 'Invalid checkout ref' });
     return;
   }
+  if (body['stash'] !== undefined && typeof body['stash'] !== 'boolean') {
+    res
+      .status(400)
+      .json({ error: 'invalid_stash', message: 'stash must be a boolean' });
+    return;
+  }
+  if (body['force'] !== undefined && typeof body['force'] !== 'boolean') {
+    res
+      .status(400)
+      .json({ error: 'invalid_force', message: 'force must be a boolean' });
+    return;
+  }
+  const stash = body['stash'] === true;
+  const force = body['force'] === true;
+  if (stash && force) {
+    res.status(400).json({
+      error: 'invalid_stash_force',
+      message: 'stash and force are mutually exclusive',
+    });
+    return;
+  }
   try {
-    const result = await gitCheckout(cwd, ref.trim(), env);
+    const result = await gitCheckout(cwd, ref.trim(), { stash, force }, env);
     res.status(200).json(result);
   } catch (err) {
+    if (err instanceof GitCheckoutFailure) {
+      // A typed refusal or a failure the core already recovered from: the
+      // repository is in a known state and the code tells the client what
+      // it can offer next. A kept stash entry rides along as data so the
+      // client can render its whereabouts as a standing warning.
+      res.status(409).json({
+        error: err.code,
+        message: redactGitMessage(err.message, cwd),
+        ...(err.stashSha ? { stashSha: err.stashSha } : {}),
+      });
+      return;
+    }
     sendGitError(res, err, route, sendBridgeError, cwd);
   }
 }

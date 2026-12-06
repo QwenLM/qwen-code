@@ -224,7 +224,9 @@ describe('createForkedChat', () => {
   });
 
   it('marks the fork so its history rewrites skip parent skill tracking', () => {
-    const forked = {} as unknown as LlmChat;
+    const forked = {
+      scopeInheritedSystemInstructionToModel: vi.fn(),
+    } as unknown as LlmChat;
     vi.mocked(LlmChat).mockImplementation(() => forked);
 
     saveCacheSafeParams({ systemInstruction: 'si' }, [], 'test-model');
@@ -234,6 +236,7 @@ describe('createForkedChat', () => {
     );
 
     expect(chat.isForkedChat).toBe(true);
+    expect(chat.scopeInheritedSystemInstructionToModel).toHaveBeenCalledOnce();
   });
 });
 
@@ -262,7 +265,12 @@ function mockForkStream(chunks: GenerateContentResponse[], extra = {}) {
     ),
   );
   vi.mocked(LlmChat).mockImplementation(
-    () => ({ sendMessageStream: send, ...extra }) as unknown as LlmChat,
+    () =>
+      ({
+        scopeInheritedSystemInstructionToModel: vi.fn(),
+        sendMessageStream: send,
+        ...extra,
+      }) as unknown as LlmChat,
   );
   return send;
 }
@@ -596,6 +604,64 @@ describe('runForkedAgent (cache path)', () => {
     expect(sentConfig(send).tools).toBeUndefined();
   });
 
+  it('strips tools when the provider cannot disable function calls', async () => {
+    saveCacheSafeParams(
+      {
+        systemInstruction: 'You are helpful',
+        tools: parentTools('edit', 'shell'),
+      },
+      [userText('hello')],
+      'test-model',
+    );
+    const send = mockForkStream([modelChunk([{ text: 'answer' }])]);
+    const config = {
+      getModel: () => 'test-model',
+      getContentGeneratorConfig: () => ({
+        model: 'test-model',
+        authType: AuthType.USE_ANTHROPIC,
+      }),
+    } as unknown as Config;
+
+    await runFork({
+      config,
+      preserveTools: true,
+      disableFunctionCalls: true,
+    });
+
+    expect(sentConfig(send).tools).toEqual([]);
+    expect(sentConfig(send).toolConfig).toBeUndefined();
+  });
+
+  it('keeps tools with NONE mode where the provider supports it', async () => {
+    saveCacheSafeParams(
+      {
+        systemInstruction: 'You are helpful',
+        tools: parentTools('edit', 'shell'),
+      },
+      [userText('hello')],
+      'test-model',
+    );
+    const send = mockForkStream([modelChunk([{ text: 'answer' }])]);
+    const config = {
+      getModel: () => 'test-model',
+      getContentGeneratorConfig: () => ({
+        model: 'test-model',
+        authType: AuthType.USE_GEMINI,
+      }),
+    } as unknown as Config;
+
+    await runFork({
+      config,
+      preserveTools: true,
+      disableFunctionCalls: true,
+    });
+
+    expect(sentConfig(send).tools).toBeUndefined();
+    expect(sentConfig(send).toolConfig).toEqual({
+      functionCallingConfig: { mode: 'NONE' },
+    });
+  });
+
   it('strips tools when preserveTools is explicitly false', async () => {
     saveCacheSafeParams({ tools: parentTools('edit') }, [], 'test-model');
     const send = mockForkStream([modelChunk([{ text: 'ok' }])]);
@@ -680,5 +746,127 @@ describe('runForkedAgent (cache path)', () => {
     // explicitly; the null guard lives in the callers (btwCommand,
     // suggestionGenerator), which check getCacheSafeParams() first.
     expect(getCacheSafeParams()).toBeNull();
+  });
+
+  it('keeps tools but disables function calls when asked to', async () => {
+    saveCacheSafeParams(
+      { tools: parentTools('edit') },
+      [userText('hello')],
+      'test-model',
+    );
+    const send = mockForkStream([modelChunk([{ text: 'answer' }])]);
+
+    await runFork({ preserveTools: true, disableFunctionCalls: true });
+
+    const config = sentConfig(send);
+    expect(config.tools).toBeUndefined();
+    expect(config.toolConfig).toEqual({
+      functionCallingConfig: { mode: 'NONE' },
+    });
+  });
+
+  it('drops text from an attempt that a restarting retry replaced', async () => {
+    saveCacheSafeParams({}, [userText('hello')], 'test-model');
+    vi.mocked(LlmChat).mockImplementation(
+      () =>
+        ({
+          scopeInheritedSystemInstructionToModel: vi.fn(),
+          sendMessageStream: vi.fn(async () =>
+            streamOf(
+              {
+                type: StreamEventType.CHUNK,
+                value: modelChunk([{ text: 'partial' }]),
+              },
+              {
+                type: StreamEventType.RETRY,
+                retryInfo: {
+                  attempt: 1,
+                  maxRetries: 3,
+                  delayMs: 1000,
+                  skipDelay: () => {},
+                },
+              },
+              {
+                type: StreamEventType.CHUNK,
+                value: modelChunk([{ text: 'final' }]),
+              },
+            ),
+          ),
+        }) as unknown as LlmChat,
+    );
+    const onRetry = vi.fn();
+    const onText = vi.fn();
+
+    const result = await runFork({ onRetry, onText });
+
+    expect(result.text).toBe('final');
+    expect(onText.mock.calls.map(([text]) => text)).toEqual([
+      'partial',
+      'final',
+    ]);
+    expect(onRetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        restart: true,
+        retryInfo: expect.objectContaining({ attempt: 1, maxRetries: 3 }),
+      }),
+    );
+  });
+
+  it('keeps text across a continuation retry', async () => {
+    saveCacheSafeParams({}, [userText('hello')], 'test-model');
+    vi.mocked(LlmChat).mockImplementation(
+      () =>
+        ({
+          scopeInheritedSystemInstructionToModel: vi.fn(),
+          sendMessageStream: vi.fn(async () =>
+            streamOf(
+              {
+                type: StreamEventType.CHUNK,
+                value: modelChunk([{ text: 'first ' }]),
+              },
+              { type: StreamEventType.RETRY, isContinuation: true },
+              {
+                type: StreamEventType.CHUNK,
+                value: modelChunk([{ text: 'second' }]),
+              },
+            ),
+          ),
+        }) as unknown as LlmChat,
+    );
+    const onRetry = vi.fn();
+
+    const result = await runFork({ onRetry });
+
+    expect(result.text).toBe('first second');
+    expect(onRetry).toHaveBeenCalledWith({
+      restart: false,
+      retryInfo: undefined,
+    });
+  });
+
+  it('reports the tool a preserved-tools fork tried to call', async () => {
+    saveCacheSafeParams(
+      { tools: parentTools('shell') },
+      [userText('hello')],
+      'test-model',
+    );
+    mockForkStream([modelChunk([fnCall('shell', { command: 'ls' })])]);
+
+    const result = await runFork({ preserveTools: true });
+
+    expect(result.text).toBeNull();
+    expect(result.toolCallName).toBe('shell');
+  });
+
+  it('keeps the whole parent history when fullHistory is set', async () => {
+    const history = Array.from({ length: 50 }, (_, index) =>
+      index % 2 === 0 ? userText(`q${index}`) : modelText(`a${index}`),
+    );
+    saveCacheSafeParams({}, history, 'test-model');
+    mockForkStream([modelChunk([{ text: 'ok' }])]);
+
+    await runFork({ fullHistory: true });
+
+    expect(vi.mocked(LlmChat).mock.calls[0][2]).toHaveLength(50);
   });
 });

@@ -2,13 +2,16 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.host.MacOsHostIdentity;
 import com.alibaba.qwen.code.runtimebroker.host.RuntimeStateFiles;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import org.apache.commons.codec.digest.DigestUtils;
 
 import java.io.IOException;
@@ -17,29 +20,34 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.ReentrantLock;
 
 /** Private local-disk authority; its records never contain worker credentials. */
 final class LocalRuntimeStore {
     private static final int RECORD_LIMIT = 64 * 1024;
-    private static final Map<Path, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
+    private static final Set<Path> IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private final Path directory;
     private final UserPrincipal owner;
     private final HostIdentity identity;
+    private final Path cgroupRoot;
+    private final Path privateRootfs;
 
     record HostIdentity(String hostId, String bootId, String pidNamespace, String timeNamespace) {
         HostIdentity {
@@ -91,7 +99,7 @@ final class LocalRuntimeStore {
         }
     }
 
-    enum State { INTENT, LAUNCHING, REGISTERED, READY, RETIRED }
+    enum State { INTENT, LAUNCHING, REGISTERED, READY, RETIRING, RETIRED }
 
     record Registration(RuntimeResourceHandle handle, State state, long pid, String started, URI endpoint) {
         Registration {
@@ -99,6 +107,8 @@ final class LocalRuntimeStore {
                     || pid < 0 || (pid == 0) != (started == null)
                     || ((state == State.REGISTERED || state == State.READY) && pid == 0)
                     || ((state == State.INTENT || state == State.LAUNCHING) && pid != 0)
+                    || (state == State.RETIRING
+                            && (endpoint != null || !RuntimeProviderKinds.isLocalProcessCgroup(handle)))
                     || (state == State.READY && endpoint == null)) {
                 throw new IllegalArgumentException("Invalid local worker registration");
             }
@@ -156,7 +166,7 @@ final class LocalRuntimeStore {
             }
             char state = text.substring(text.lastIndexOf(')') + 1).strip().charAt(0);
             return state == 'Z' || state == 'X' || state == 'x';
-        } catch (java.nio.file.NoSuchFileException absent) {
+        } catch (NoSuchFileException absent) {
             return true;
         } catch (IOException | IllegalArgumentException uncertain) {
             return false;
@@ -184,6 +194,23 @@ final class LocalRuntimeStore {
     }
 
     LocalRuntimeStore(Path directory, HostIdentity identity) {
+        this(directory, identity, null);
+    }
+
+    LocalRuntimeStore(Path directory, HostIdentity identity, Path cgroupRoot) {
+        this(directory, identity, cgroupRoot, null);
+    }
+
+    LocalRuntimeStore(Path directory, HostIdentity identity, Path cgroupRoot, Path privateRootfs) {
+        this.cgroupRoot = cgroupRoot;
+        this.privateRootfs = privateRootfs;
+        if (cgroupRoot != null) {
+            try {
+                LinuxRuntimeCgroup.validateRoot(cgroupRoot);
+            } catch (IOException error) {
+                throw new IllegalStateException("Local Runtime provider-options.cgroup-root is unavailable.", error);
+            }
+        }
         try {
             this.directory = directory.toAbsolutePath().normalize();
             this.identity = Objects.requireNonNull(identity);
@@ -200,7 +227,7 @@ final class LocalRuntimeStore {
                     Files.createDirectory(this.directory, PosixFilePermissions.asFileAttribute(
                             PosixFilePermissions.fromString("rwx------")));
                     syncDirectory(this.directory.getParent());
-                } catch (java.nio.file.FileAlreadyExistsException ignored) {
+                } catch (FileAlreadyExistsException ignored) {
                     // A second Broker initialized the directory; validate it below.
                 }
             }
@@ -215,16 +242,15 @@ final class LocalRuntimeStore {
     }
 
     static boolean supported(RuntimeResourceHandle handle) {
-        return handle != null && com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS.equals(handle.getKind())
-                && handle.getVersion() == 2;
+        return handle != null && RuntimeProviderKinds.LOCAL_PROCESS.equals(handle.getKind())
+                && (handle.getVersion() == 2 || RuntimeProviderKinds.isLocalProcessCgroup(handle));
     }
 
     <T> T locked(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle known, boolean create, Operation<T> operation) {
         String key = digest(seed.getProvisionRequestId().getBytes(StandardCharsets.UTF_8));
         Path lockPath = directory.resolve(key + ".lock");
-        ReentrantLock local = LOCKS.computeIfAbsent(lockPath, ignored -> new ReentrantLock());
-        if (!local.tryLock()) {
+        if (!IN_FLIGHT.add(lockPath)) {
             throw busy();
         }
         try {
@@ -240,7 +266,7 @@ final class LocalRuntimeStore {
                             PosixFilePermissions.fromString("rw-------")));
                     syncDirectory(directory);
                     createdLock = true;
-                } catch (java.nio.file.FileAlreadyExistsException ignored) {
+                } catch (FileAlreadyExistsException ignored) {
                     // Another Broker created the permanent lock inode.
                 }
             }
@@ -256,7 +282,26 @@ final class LocalRuntimeStore {
                     if (!create || known != null || !createdLock) {
                         throw blocked();
                     }
-                    registration = new Registration(handle(request, seed, key, identity),
+                    Map<?, ?> recipe = null;
+                    if (WorkspaceExecutionProfile.isConfined(request.getScope().getCapabilityDigest())) {
+                        if (!request.isManagedContext() || cgroupRoot == null) {
+                            throw WorkspaceExecutionProfile.confinementUnavailable();
+                        }
+                        recipe = currentPrivateRoot();
+                    }
+                    LinuxRuntimeCgroup unit = null;
+                    if (cgroupRoot != null && request.isManagedContext()) {
+                        String capability = request.getScope().getCapabilityDigest();
+                        if (request.getIsolationKey() == null
+                                || !WorkspaceExecutionProfile.admitsIsolationClass(request.getScope().getIsolationClass())
+                                || !WorkspaceExecutionProfile.admitsCapabilityDigest(capability)
+                                || ManagedExtensionExecutionProfile.admits(capability)) {
+                            throw new RuntimeBrokerException(409, "runtime_placement_invalid",
+                                    "The local cgroup profile requires a supported Session-exclusive Workspace binding.", false);
+                        }
+                        unit = LinuxRuntimeCgroup.create(cgroupRoot, key);
+                    }
+                    registration = new Registration(handle(request, seed, key, identity, unit, recipe),
                             State.INTENT, 0, null, null);
                     resource.save(registration);
                 }
@@ -264,7 +309,10 @@ final class LocalRuntimeStore {
                         new HostIdentity((String) registration.handle().getValue().get("hostId"),
                                 (String) registration.handle().getValue().get("bootId"),
                                 (String) registration.handle().getValue().get("pidNamespace"),
-                                (String) registration.handle().getValue().get("timeNamespace")));
+                                (String) registration.handle().getValue().get("timeNamespace")),
+                        RuntimeProviderKinds.isLocalProcessCgroup(registration.handle())
+                                ? LinuxRuntimeCgroup.saved(registration.handle()) : null,
+                        savedPrivateRoot(request, registration.handle()));
                 if (!registration.handle().equals(expected)
                         || known != null && !known.equals(registration.handle())) {
                     throw blocked();
@@ -275,13 +323,13 @@ final class LocalRuntimeStore {
             throw new RuntimeBrokerException(409, "runtime_broker_recovery_blocked",
                     "Local Runtime identity cannot be verified.", false, error);
         } finally {
-            local.unlock();
+            IN_FLIGHT.remove(lockPath);
         }
     }
 
     boolean rebooted(Registration registration) {
-        return !"macos".equals(identity.pidNamespace())
-                && !"macos".equals(registration.handle().getValue().get("pidNamespace"))
+        return "macos".equals(identity.pidNamespace())
+                        == "macos".equals(registration.handle().getValue().get("pidNamespace"))
                 && identity.hostId().equals(registration.handle().getValue().get("hostId"))
                 && !identity.bootId().equals(registration.handle().getValue().get("bootId"));
     }
@@ -319,7 +367,7 @@ final class LocalRuntimeStore {
             byte[] bytes = readBounded(ready);
             for (int i = 0; i < bytes.length; i++) {
                 if (bytes[i] == '\n') {
-                    return java.util.Arrays.copyOf(bytes, i);
+                    return Arrays.copyOf(bytes, i);
                 }
             }
             return null;
@@ -332,11 +380,13 @@ final class LocalRuntimeStore {
             validate(record, false);
             try {
                 Map<String, Object> value = JsonCodec.parseObject(readBounded(record), "local Runtime registration");
-                if (!value.keySet().equals(java.util.Set.of("version", "handle", "state", "pid", "started", "endpoint"))
-                        || !Objects.equals(value.get("version"), 1)) {
+                boolean contained = Objects.equals(value.get("version"), 2);
+                if (!value.keySet().equals(Set.of("version", "handle", "state", "pid", "started", "endpoint"))
+                        || !contained && !Objects.equals(value.get("version"), 1)) {
                     throw blocked();
                 }
-                return new Registration(RuntimeResourceHandle.fromJson(com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS, 2,
+                return new Registration(RuntimeResourceHandle.fromJson(RuntimeProviderKinds.LOCAL_PROCESS,
+                        contained ? RuntimeProviderKinds.LOCAL_PROCESS_CGROUP_HANDLE_VERSION : 2,
                         (String) value.get("handle")), State.valueOf((String) value.get("state")),
                         ((Number) value.get("pid")).longValue(),
                         "".equals(value.get("started")) ? null : (String) value.get("started"),
@@ -348,7 +398,7 @@ final class LocalRuntimeStore {
 
         void save(Registration registration) throws IOException {
             Map<String, Object> value = new LinkedHashMap<>();
-            value.put("version", 1);
+            value.put("version", RuntimeProviderKinds.isLocalProcessCgroup(registration.handle()) ? 2 : 1);
             value.put("handle", registration.handle().toJson());
             value.put("state", registration.state().name());
             value.put("pid", registration.pid());
@@ -389,12 +439,12 @@ final class LocalRuntimeStore {
             if (bytes.position() > RECORD_LIMIT) {
                 throw new IOException("Recovery record exceeds its size limit");
             }
-            return java.util.Arrays.copyOf(bytes.array(), bytes.position());
+            return Arrays.copyOf(bytes.array(), bytes.position());
         }
     }
 
     private static RuntimeResourceHandle handle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
-            String key, HostIdentity identity) {
+            String key, HostIdentity identity, LinuxRuntimeCgroup unit, Map<?, ?> privateRoot) {
         RuntimeScope scope = request.getScope();
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("resourceId", key);
@@ -407,7 +457,52 @@ final class LocalRuntimeStore {
                 scope.getTenantId(), scope.getWorkspaceId(), scope.getWorkspaceGeneration(), scope.getCanonicalCwd(),
                 scope.getCapabilityDigest(), scope.getIsolationClass(), request.getProvisionerKind(),
                 Objects.toString(request.getIsolationKey(), ""), Objects.toString(request.getStorageId(), "")))));
-        return new RuntimeResourceHandle(com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS, 2, values);
+        if (unit != null) {
+            unit.writeIdentity(values);
+        }
+        if (privateRoot != null) {
+            values.put("privateRoot", privateRoot);
+        }
+        return new RuntimeResourceHandle(RuntimeProviderKinds.LOCAL_PROCESS,
+                unit == null ? 2 : RuntimeProviderKinds.LOCAL_PROCESS_CGROUP_HANDLE_VERSION, values);
+    }
+
+    Map<String, Object> currentPrivateRoot() {
+        if (privateRootfs == null) {
+            throw WorkspaceExecutionProfile.confinementUnavailable();
+        }
+        try {
+            Path bwrap = Path.of("/usr/bin/bwrap");
+            if (!privateRootfs.equals(privateRootfs.toRealPath()) || !Files.isDirectory(privateRootfs)
+                    || !bwrap.equals(bwrap.toRealPath()) || !Files.isExecutable(bwrap)) {
+                throw WorkspaceExecutionProfile.confinementUnavailable();
+            }
+            return Map.of("version", 1, "rootfs", privateRootfs.toString(),
+                    "rootfsIdentity", fileIdentity(privateRootfs), "bwrapIdentity", fileIdentity(bwrap));
+        } catch (IOException error) {
+            throw WorkspaceExecutionProfile.confinementUnavailable();
+        }
+    }
+
+    private static String fileIdentity(Path path) throws IOException {
+        var attributes = Files.readAttributes(path, "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
+        return Long.toUnsignedString(((Number) attributes.get("dev")).longValue()) + ":"
+                + Long.toUnsignedString(((Number) attributes.get("ino")).longValue());
+    }
+
+    private static Map<?, ?> savedPrivateRoot(RuntimeProvisionRequest request, RuntimeResourceHandle handle) {
+        Object recipe = handle.getValue().get("privateRoot");
+        if (WorkspaceExecutionProfile.isConfined(request.getScope().getCapabilityDigest())) {
+            if (!RuntimeProviderKinds.isLocalProcessCgroup(handle) || !(recipe instanceof Map<?, ?> config)
+                    || !com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol.validPrivateRoot(config)) {
+                throw blocked();
+            }
+            return config;
+        }
+        if (recipe != null) {
+            throw blocked();
+        }
+        return null;
     }
 
     private static String digest(byte[] bytes) {
