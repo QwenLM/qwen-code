@@ -3196,6 +3196,31 @@ export async function runBwrapRound({
   }
 
   if (runChecker) {
+    // The sandbox ran with the bound review snapshot, so the checker deciding
+    // the publish verdict must read the same bytes. Without them a merge-ready
+    // round is refused for a missing --review-threads binding it was never
+    // handed, even though the launcher validated and delivered that snapshot.
+    let reviewArgs = [];
+    if (reviewThreadsText !== null) {
+      const frozenReviewPath = join(
+        realLauncher,
+        `review-threads-${runId}.json`,
+      );
+      try {
+        writeAtomicPrivate(frozenReviewPath, reviewThreadsText);
+      } catch (error) {
+        errors.push(
+          `frozen-review-write-failed:${error.code ?? error.message}`,
+        );
+        return result;
+      }
+      reviewArgs = [
+        '--review-threads',
+        frozenReviewPath,
+        '--review-threads-sha256',
+        createHash('sha256').update(reviewThreadsText, 'utf8').digest('hex'),
+      ];
+    }
     const checkerArgs = [
       CHECK_SCRIPT,
       '--context',
@@ -3209,6 +3234,7 @@ export async function runBwrapRound({
       finalized.executionRecordPath,
       '--execution-record-sha256',
       finalized.executionRecordSha256,
+      ...reviewArgs,
       realArtifact,
     ];
     const checkRes = spawnSync(process.execPath, checkerArgs, {

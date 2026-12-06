@@ -4806,7 +4806,13 @@ function main(argv) {
       process.stderr.write(`verify-pr check: ${reason}\n`);
       return 1;
     }
-    const rawReviewThreads = readIfExists(reviewThreadsPath);
+    // Host-held snapshot, not a PR artifact: the bwrap lane embeds it in a
+    // context bounded by MAX_HOST_CONTEXT_BYTES, so the artifact budget here
+    // would refuse a snapshot that lane legitimately accepts.
+    const rawReviewThreads = readIfExists(
+      reviewThreadsPath,
+      MAX_HOST_CONTEXT_BYTES,
+    );
     if (rawReviewThreads === null || rawReviewThreads === UNREADABLE) {
       process.stderr.write(
         `verify-pr check: --review-threads ${reviewThreadsPath} is missing or unreadable (symlinks, directories, FIFOs, and oversized files are refused)\n`,

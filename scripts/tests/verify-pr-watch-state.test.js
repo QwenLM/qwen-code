@@ -53,6 +53,21 @@ function makeRoot() {
   return dir;
 }
 
+// The watch-state CLI imports VERDICTS from the checker, so a sparse copy has
+// to carry the checker's whole relative import chain. Copying only
+// entry-point.js left the module graph broken and every invocation exited 1
+// before reaching the behaviour under test.
+function copyScriptLib(fromScripts, toScripts) {
+  mkdirSync(join(toScripts, 'lib', 'vendor'), { recursive: true });
+  for (const rel of [
+    ['lib', 'entry-point.js'],
+    ['lib', 'verify-pr-markdown.mjs'],
+    ['lib', 'vendor', 'markdown-it.esm.min.mjs'],
+  ]) {
+    cpSync(join(fromScripts, ...rel), join(toScripts, ...rel));
+  }
+}
+
 // Modern starts need to carry their registration identity into completion
 // and release. The unwrapped imports retain missing/stale-nonce controls.
 function withRegistrationNonce(root, invocation, allowHeadOnly = false) {
@@ -2256,10 +2271,7 @@ describe('CLI', () => {
     ]) {
       cpSync(join(dirname(SCRIPT), f), join(trusted, 'scripts', f));
     }
-    cpSync(
-      join(dirname(SCRIPT), 'lib', 'entry-point.js'),
-      join(trusted, 'scripts', 'lib', 'entry-point.js'),
-    );
+    copyScriptLib(dirname(SCRIPT), join(trusted, 'scripts'));
     const script = join(trusted, 'scripts', 'verify-pr-watch-state.mjs');
     const arm = join(trusted, 'arm');
     git(['worktree', 'add', '--quiet', '--detach', arm, 'HEAD'], trusted);
@@ -2306,10 +2318,7 @@ describe('CLI', () => {
     ]) {
       cpSync(join(trusted, 'scripts', f), join(arm, 'scripts', f));
     }
-    cpSync(
-      join(trusted, 'scripts', 'lib', 'entry-point.js'),
-      join(arm, 'scripts', 'lib', 'entry-point.js'),
-    );
+    copyScriptLib(join(trusted, 'scripts'), join(arm, 'scripts'));
     const fromArmCopy = spawnSync(
       process.execPath,
       [
@@ -2371,10 +2380,7 @@ describe('CLI', () => {
     ]) {
       cpSync(join(dirname(SCRIPT), f), join(copy, 'scripts', f));
     }
-    cpSync(
-      join(dirname(SCRIPT), 'lib', 'entry-point.js'),
-      join(copy, 'scripts', 'lib', 'entry-point.js'),
-    );
+    copyScriptLib(dirname(SCRIPT), join(copy, 'scripts'));
     const script = join(copy, 'scripts', 'verify-pr-watch-state.mjs');
     const args = [
       script,
@@ -3196,10 +3202,7 @@ describe.skipIf(process.platform === 'win32')('default root git-ness', () => {
     ]) {
       cpSync(join(dirname(SCRIPT), f), join(dir, 'scripts', f));
     }
-    cpSync(
-      join(dirname(SCRIPT), 'lib', 'entry-point.js'),
-      join(dir, 'scripts', 'lib', 'entry-point.js'),
-    );
+    copyScriptLib(dirname(SCRIPT), join(dir, 'scripts'));
     return join(dir, 'scripts', 'verify-pr-watch-state.mjs');
   };
   const startArgs = (script) => [
