@@ -993,6 +993,101 @@ describe('HTTP Managed Session store', () => {
     },
   );
 
+  it('commits the declared nested refs of a resource without parsing or reading it back', async () => {
+    const server = new FakeManagedSessionStore();
+    const open = await createSessionOpener(server);
+    const session = await open('harness-a', TOKEN_A);
+    const { definitionRef, rootSnapshotRef } = session.authority.sessionHeader;
+    const unparsable = Buffer.from('not json');
+    await expect(
+      session.resources.publish('hosted-model-request', unparsable, undefined, [
+        { ...definitionRef, extra: true } as ManagedSessionDurableRef,
+      ]),
+    ).rejects.toThrow(/nested resource/);
+    const recoveryRef = await session.resources.publish(
+      'hosted-model-request',
+      unparsable,
+      undefined,
+      [definitionRef, rootSnapshotRef],
+    );
+    expect(() => collectNestedResourceRefs(recoveryRef, unparsable)).toThrow(
+      /not valid JSON/,
+    );
+    const routeRef = await session.resources.publish(
+      'managed-hosted-model-route',
+      Buffer.from('{}'),
+    );
+    const commitAttempt = (state: 'started' | 'output_committed') =>
+      session.authority.appendExecutionEvent(
+        {
+          operation: 'model.attempt',
+          commandId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          contentDigest: 'e'.repeat(64),
+        },
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `model-1:${state}`,
+          sessionKey: SESSION_KEY,
+          kind: 'model.attempt',
+          occurredAt: Date.now(),
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          payload: {
+            attemptId: 'prompt:main:0',
+            routeRef,
+            inputCheckpointRef: null,
+            state,
+            usageRef: null,
+            recoveryRef,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+    await commitAttempt('started');
+    const resources = server.commits.at(-1)?.['resources'];
+    expect(resources).toHaveLength(4);
+    expect(resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ...recoveryRef,
+          bytesBase64: unparsable.toString('base64'),
+        }),
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+
+    await commitAttempt('output_committed');
+    const terminal = server.commits.at(-1)?.['resources'] as Array<
+      Record<string, unknown>
+    >;
+    expect(terminal).toHaveLength(4);
+    expect(terminal).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(routeRef),
+        expect.objectContaining(definitionRef),
+        expect.objectContaining(rootSnapshotRef),
+      ]),
+    );
+    expect(
+      terminal.find(
+        (resource) => resource['resourceId'] === recoveryRef.resourceId,
+      ),
+    ).toEqual(recoveryRef);
+    expect(
+      server.fetch.mock.calls.filter(([url]) =>
+        requestUrl(url).includes(`/resources/${recoveryRef.resourceId}`),
+      ),
+    ).toHaveLength(0);
+    await session.close();
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     await Promise.all(

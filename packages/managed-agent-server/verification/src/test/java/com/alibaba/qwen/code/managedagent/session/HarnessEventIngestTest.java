@@ -2,11 +2,18 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestReceipt;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessMutationUnknownFailure;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
@@ -25,17 +32,30 @@ import javax.sql.DataSource;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class HarnessEventIngestTest {
@@ -44,8 +64,10 @@ class HarnessEventIngestTest {
     private static final String OWNER = HarnessEventIngest.OWNER_PREFIX + WRITER;
     private static final String EPOCH = "epoch_1";
     private final AtomicLong committed = new AtomicLong();
+    private final ManagedAgentProperties properties = new ManagedAgentProperties();
     private ManagedAgentStore store;
     private JdbcTemplate jdbc;
+    private final HarnessConnector harness = mock(HarnessConnector.class);
     private HarnessEventIngest ingest;
     private String sessionId;
     private TurnRecord turn;
@@ -62,7 +84,6 @@ class HarnessEventIngestTest {
         DataSource source = dataSource();
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
-        ManagedAgentProperties properties = new ManagedAgentProperties();
         store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
                 ignored -> {}, new JdbcManagedWorkspaceRegistry(jdbc), properties,
                 new SdkHarnessRules());
@@ -83,7 +104,7 @@ class HarnessEventIngestTest {
         ManagedSessionStore sessions = mock(ManagedSessionStore.class);
         when(sessions.authenticateEventIngest(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyBoolean())).thenAnswer(ignored -> committed.get());
-        ingest = new HarnessEventIngest(store, sessions, new HarnessEventProjector(), properties);
+        ingest = new HarnessEventIngest(store, sessions, new HarnessEventProjector(), harness, properties);
     }
 
     @Test
@@ -92,8 +113,13 @@ class HarnessEventIngestTest {
         assertThat(first.cursor()).isEqualTo(3);
         assertThat(first.leaseRenewAfterMillis()).isEqualTo(20_000);
         assertThat(first.terminal()).isFalse();
+        verifyNoInteractions(harness);
+        assertThat(store.isHarnessSettledPrompt(TENANT, sessionId, turn.promptId())).isFalse();
 
         assertThat(ingest(3, 4, null, complete(4)).terminal()).isTrue();
+        verify(harness).observeTerminal(TENANT, sessionId, WRITER, turn.promptId());
+        assertThat(store.isHarnessSettledPrompt(TENANT, sessionId, turn.promptId())).isTrue();
+        assertThat(store.isHarnessSettledPrompt("other-tenant", sessionId, turn.promptId())).isFalse();
 
         TurnRecord settled = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
         assertThat(settled.status()).isEqualTo("COMPLETED");
@@ -101,6 +127,16 @@ class HarnessEventIngestTest {
         assertThat(settled.harnessLastEventId()).isEqualTo(4);
         assertThat(deltaTexts()).containsExactly("Hel", "lo");
         assertThat(sourceKeys()).allMatch(key -> key.startsWith(WRITER + ":" + EPOCH + ":"));
+    }
+
+    @Test
+    void aTurnJavaFailedItselfIsNotProvedSettledByTheHarness() {
+        ingest(0, 1, null, text(1, "a"));
+        store.failTurn(TENANT, sessionId, turn.turnId(), OWNER, "hosted_harness_unavailable_after_admission",
+                "The Hosted Harness was unavailable after admission.");
+
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status()).isEqualTo("FAILED");
+        assertThat(store.isHarnessSettledPrompt(TENANT, sessionId, turn.promptId())).isFalse();
     }
 
     @Test
@@ -274,6 +310,135 @@ class HarnessEventIngestTest {
     }
 
     @Test
+    void adoptsTheAdmissionWhoseLateReplyWasRefused() {
+        strand();
+        assertThat(store.findDispatchable(10)).extracting(DispatchTarget::turnId).contains(turn.turnId());
+
+        long before = store.databaseNow();
+        assertThat(ingest(3, 4, null, text(4, "a")).cursor()).isEqualTo(4);
+
+        TurnRecord adopted = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(adopted.status()).isEqualTo("RUNNING");
+        assertThat(adopted.harnessEventEpoch()).isEqualTo(EPOCH);
+        assertThat(adopted.harnessLastEventId()).isEqualTo(4);
+        assertThat(adopted.dispatchOwner()).isEqualTo(OWNER);
+        assertLeasedFor60s(adopted, before);
+        assertThat(adopted.consecutiveFailures()).isZero();
+        assertThat(store.requireSession(TENANT, sessionId).harnessEventEpoch()).isEqualTo(EPOCH);
+        assertThat(store.findDispatchable(10)).extracting(DispatchTarget::turnId).doesNotContain(turn.turnId());
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "dispatcher-2", Duration.ofMinutes(1)))
+                .isEmpty();
+
+        assertThat(ingest(4, 5, null, complete(5)).terminal()).isTrue();
+        TurnRecord settled = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(settled.status()).isEqualTo("COMPLETED");
+        assertThat(settled.dispatchOwner()).isNull();
+        assertThat(deltaTexts()).containsExactly("a");
+        assertThat(eventCount("turn.started")).isEqualTo(1);
+        assertThat(eventCount("turn.completed")).isEqualTo(1);
+    }
+
+    @Test
+    void refusesWithoutWritingAPushThatCannotStandInForTheLostReply() {
+        Map<String, Runnable> changes = new LinkedHashMap<>();
+        changes.put("a cancelling Turn", () -> jdbc.update(
+                "UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId()));
+        changes.put("an unsubmitted Turn", () -> jdbc.update(
+                "UPDATE ma_turn SET is_submission_attempted = FALSE WHERE turn_id = ?", turn.turnId()));
+        for (String code : List.of(AgentStateStore.WORKFLOW_RECOVERY_BLOCKED,
+                AgentStateStore.RUNTIME_RECOVERY_BLOCKED, AgentStateStore.HARNESS_RECOVERY_BLOCKED)) {
+            changes.put(code, () -> jdbc.update("UPDATE ma_turn SET error_code = ? WHERE turn_id = ?", code,
+                    turn.turnId()));
+        }
+        changes.put("a Session bound to another boot", () -> jdbc.update(
+                "UPDATE ma_session SET harness_boot_id = 'other-boot' WHERE session_id = ?", sessionId));
+        changes.put("a live dispatcher lease", () -> jdbc.update("UPDATE ma_turn SET dispatch_owner = 'dispatcher-2',"
+                + " dispatch_lease_until = " + ManagedSchemaTime.SQL_NOW + " + 60000 WHERE turn_id = ?",
+                turn.turnId()));
+        changes.forEach((name, change) -> {
+            strand();
+            change.run();
+            refusedWithoutWrite(name, () -> ingest(3, 4, null, text(4, "a")));
+        });
+
+        strand();
+        committed.set(4);
+        refusedWithoutWrite("a park marker",
+                () -> ingest(3, 4, ManagedSessionStoreModels.INGEST_END_PARKED, text(4, "a")));
+        refusedWithoutWrite("a recovery block marker",
+                () -> ingest(3, 4, ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED, text(4, "a")));
+    }
+
+    @Test
+    void anAdoptionAndAClaimRacingForTheTurnHaveOneWinner() throws Exception {
+        for (int round = 0; round < 10; round++) {
+            strand();
+            boolean[] won = race(() -> adopts(() -> ingest(3, 3, null)), () -> store.claimTurn(TENANT, sessionId,
+                    turn.turnId(), "dispatcher-2", Duration.ofMinutes(1)).isPresent());
+            assertThat(won[0]).isNotEqualTo(won[1]);
+            assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
+                    .isEqualTo(won[0] ? OWNER : "dispatcher-2");
+        }
+    }
+
+    @Test
+    void adoptsATurnWhoseDispatcherGaveUpOnTheUnansweredSubmission() {
+        acceptTurn();
+        HarnessConnector harness = holder();
+        when(harness.submit(eq(TENANT), eq(sessionId), anyString(), any(), anyString(), eq(turn.turnId()),
+                any(BooleanSupplier.class)))
+                .thenThrow(unanswered());
+        HarnessCoordinator coordinator = coordinator(harness);
+        try {
+            coordinator.dispatch(TENANT, sessionId, turn.turnId());
+            TurnRecord abandoned = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+            assertThat(abandoned.status()).isEqualTo("ACCEPTED");
+            assertThat(abandoned.submissionAttempted()).isTrue();
+            assertThat(abandoned.harnessEventEpoch()).isNull();
+            assertThat(abandoned.dispatchOwner()).isNull();
+
+            assertThat(ingest(3, 4, null, text(4, "a")).cursor()).isEqualTo(4);
+            elapse(2_000);
+            coordinator.recoverExpiredTurns();
+            assertThat(ingest(4, 5, null, complete(5)).terminal()).isTrue();
+        } finally {
+            coordinator.close();
+        }
+        verify(harness, times(1)).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(),
+                any(BooleanSupplier.class));
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status()).isEqualTo("COMPLETED");
+        assertThat(eventCount("turn.started")).isEqualTo(1);
+    }
+
+    @Test
+    void aRedispatchThatClaimsFirstHandsTheTurnOffOnTheReplayedReply() {
+        acceptTurn();
+        HarnessConnector harness = holder();
+        when(harness.submit(eq(TENANT), eq(sessionId), anyString(), any(), anyString(), eq(turn.turnId()),
+                any(BooleanSupplier.class)))
+                .thenThrow(unanswered())
+                .thenAnswer(replay -> {
+                    refused(() -> ingest(3, 3, null), ManagedSessionStoreModels.ERROR_INGEST_NOT_READY);
+                    return new Admission(3, EPOCH);
+                });
+        HarnessCoordinator coordinator = coordinator(harness);
+        try {
+            coordinator.dispatch(TENANT, sessionId, turn.turnId());
+            elapse(2_000);
+            coordinator.dispatch(TENANT, sessionId, turn.turnId());
+        } finally {
+            coordinator.close();
+        }
+        TurnRecord handed = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(handed.status()).isEqualTo("RUNNING");
+        assertThat(handed.dispatchOwner()).isEqualTo(OWNER);
+        assertThat(ingest(3, 4, null, complete(4)).terminal()).isTrue();
+        verify(harness, times(2)).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(),
+                any(BooleanSupplier.class));
+        assertThat(eventCount("turn.started")).isEqualTo(1);
+    }
+
+    @Test
     void refusesAnEndMarkerBeforeTheJournalIsDrained() {
         committed.set(5);
         refused(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")),
@@ -300,6 +465,88 @@ class HarnessEventIngestTest {
         assertThatThrownBy(() -> ingest(0, 2, null, text(2, "a"), text(1, "b")))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getStatus()).isEqualTo(400));
+    }
+
+    private void acceptTurn() {
+        sessionId = store.insertSessionCommand(TENANT, "CREATE_SESSION", UUID.randomUUID().toString(), "digest",
+                "qwen-code", null, null, List.of(), null).sessionId();
+        String turnId = store.insertTurnCommand(TENANT, "SUBMIT_TURN", UUID.randomUUID().toString(), "digest",
+                sessionId, List.of(Map.of("type", "text", "text", "again")), "sha256:" + "d".repeat(64), "actor")
+                .turnId();
+        turn = store.findTurn(TENANT, sessionId, turnId).orElseThrow();
+    }
+
+    // What a dispatcher leaves when the exchange that carried the Turn's 202 expired: bound and submitted, with
+    // no epoch, no owner and a retry due.
+    private void strand() {
+        acceptTurn();
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "dispatcher", Duration.ofMinutes(1)))
+                .isPresent();
+        assertThat(store.bindHarness(TENANT, sessionId, turn.turnId(), "dispatcher", WRITER)).isTrue();
+        store.markSubmissionAttempted(TENANT, sessionId, turn.turnId(), "dispatcher");
+        store.scheduleTurnRetry(TENANT, sessionId, turn.turnId(), "dispatcher", 0, false);
+        turn = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+    }
+
+    private HarnessConnector holder() {
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.supportsEventIngest()).thenReturn(true);
+        when(harness.createOrLoad(TENANT, sessionId, false)).thenReturn(new Attachment(WRITER));
+        when(harness.recoverManagedRuntime(TENANT, sessionId, false)).thenReturn(new Attachment(WRITER));
+        return harness;
+    }
+
+    private HarnessCoordinator coordinator(HarnessConnector harness) {
+        return new HarnessCoordinator(store, harness, new HarnessEventProjector(), mock(RuntimeWarmer.class),
+                CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), properties);
+    }
+
+    private static HarnessMutationUnknownFailure unanswered() {
+        return new HarnessMutationUnknownFailure("The holder answered no reply; its outcome is unknown", null,
+                "POST /session/:id/prompt");
+    }
+
+    private void refusedWithoutWrite(String push, Runnable call) {
+        TurnRecord before = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThatThrownBy(call::run).as(push).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_NOT_READY));
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId())).as(push).contains(before);
+    }
+
+    private static boolean adopts(Runnable push) {
+        try {
+            push.run();
+            return true;
+        } catch (ManagedAgentException refused) {
+            if (!ManagedSessionStoreModels.ERROR_INGEST_NOT_READY.equals(refused.getCode())) {
+                throw refused;
+            }
+            return false;
+        }
+    }
+
+    private static boolean[] race(Callable<Boolean> first, Callable<Boolean> second) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            CyclicBarrier start = new CyclicBarrier(2);
+            Future<Boolean> one = pool.submit(() -> {
+                start.await();
+                return first.call();
+            });
+            Future<Boolean> two = pool.submit(() -> {
+                start.await();
+                return second.call();
+            });
+            return new boolean[] {one.get(30, TimeUnit.SECONDS), two.get(30, TimeUnit.SECONDS)};
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private int eventCount(String type) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ? AND event_type = ?", Integer.class, TENANT, sessionId, turn.turnId(), type);
     }
 
     // Ages the Turn lease and retry deadlines as if that much database time had passed.

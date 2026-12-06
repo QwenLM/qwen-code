@@ -908,8 +908,19 @@ const LEGACY_EXTENSION_CLOSURE_KINDS = new Set([
 class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   private readonly staged = new Map<
     string,
-    { ref: ManagedSessionDurableRef; bytes: Buffer; external?: boolean }
+    {
+      ref: ManagedSessionDurableRef;
+      bytes: Buffer;
+      external?: boolean;
+      nested?: ManagedSessionDurableRef[];
+    }
   >();
+  // The last declared resource a commit released. A Hosted model request is
+  // committed again by its attempt's terminal event, which then needs neither
+  // a read of up to 32 MiB nor a parse to list its references.
+  private released:
+    | { ref: ManagedSessionDurableRef; nested: ManagedSessionDurableRef[] }
+    | undefined;
   private client: ManagedSessionStoreHttpClient | undefined;
 
   bind(client: ManagedSessionStoreHttpClient): void {
@@ -920,8 +931,15 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     kind: string,
     source: Buffer,
     resourceId?: string,
+    nestedRefs?: readonly ManagedSessionDurableRef[],
   ): Promise<ManagedSessionDurableRef> {
     const safeKind = assertManagedSessionStableId(kind, 'resource kind');
+    const nested = nestedRefs?.map((nestedRef) =>
+      assertManagedSessionDurableRef(
+        nestedRef as unknown as ManagedSessionJsonValue,
+        'nested resource',
+      ),
+    );
     const maxBytes = managedSessionInlineResourceBytes(safeKind);
     const bytes = Buffer.from(source);
     const ref: ManagedSessionDurableRef = {
@@ -938,10 +956,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         );
       }
       await this.client.externalizeResource(ref, bytes);
-      this.staged.set(ref.resourceId, { ref, bytes, external: true });
+      this.staged.set(ref.resourceId, { ref, bytes, external: true, nested });
       return ref;
     }
-    this.staged.set(ref.resourceId, { ref, bytes });
+    this.staged.set(ref.resourceId, { ref, bytes, nested });
     return ref;
   }
 
@@ -1031,7 +1049,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       const staged = this.staged.get(ref.resourceId);
       if (staged !== undefined) {
         requireSameRef(staged.ref, ref);
-        const nested = collectNestedResourceRefs(ref, staged.bytes);
+        // Declared references come from the publisher's own bytes, so they are
+        // not parsed here; the store still validates the resource at commit.
+        const nested =
+          staged.nested ?? collectNestedResourceRefs(ref, staged.bytes);
         const children =
           ref.kind === CHECKPOINT_HISTORY_KIND
             ? nested.filter((child) => this.staged.has(child.resourceId))
@@ -1050,10 +1071,13 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         ref.kind !== CHECKPOINT_HISTORY_KIND &&
         isReferenceContainer(ref.kind)
       ) {
-        for (const nested of collectNestedResourceRefs(
-          ref,
-          await this.read(ref),
-        )) {
+        const released =
+          this.released?.ref.resourceId === ref.resourceId
+            ? this.released
+            : undefined;
+        if (released !== undefined) requireSameRef(released.ref, ref);
+        for (const nested of released?.nested ??
+          collectNestedResourceRefs(ref, await this.read(ref))) {
           // A legacy bundle may name a contributions child (or part) that was
           // never staged — the commit-side counterpart of the read-side
           // tolerance (R6-1 / R7-1). Drop only an absent one from the closure;
@@ -1084,11 +1108,17 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   }
 
   releaseCommitted(refs: readonly ManagedSessionDurableRef[]): void {
-    for (const ref of refs) this.staged.delete(ref.resourceId);
+    for (const ref of refs) {
+      const staged = this.staged.get(ref.resourceId);
+      if (staged?.nested !== undefined)
+        this.released = { ref: staged.ref, nested: staged.nested };
+      this.staged.delete(ref.resourceId);
+    }
   }
 
   clear(): void {
     this.staged.clear();
+    this.released = undefined;
   }
 }
 

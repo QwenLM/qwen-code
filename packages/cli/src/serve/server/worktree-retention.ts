@@ -63,6 +63,18 @@ import { safeLogValue } from './request-helpers.js';
 
 const DEFAULT_RETENTION_COUNT = 15;
 const RETENTION_INTERVAL_MS = 30_000;
+const RETENTION_FAILURE_BACKOFF_BASE_MS = 60_000;
+const RETENTION_FAILURE_BACKOFF_MAX_MS = 30 * 60_000;
+
+/**
+ * Per-session backoff state for candidates whose removal attempt errored
+ * (typically a snapshot capture or guard failure). Without it a persistently
+ * failing checkout is re-captured in full on every 30 s tick.
+ */
+export interface RetentionFailureBackoff {
+  failures: number;
+  retryAt: number;
+}
 
 export interface RetentionScope {
   runtime: WorkspaceRuntime;
@@ -423,7 +435,10 @@ async function collectEligible(
   service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
   coordinator: SessionArchiveCoordinator,
   report: WorktreeRetentionReport,
-): Promise<WorktreeCleanupPlan[]> {
+): Promise<{
+  candidates: WorktreeCleanupPlan[];
+  presentSessionIds: ReadonlySet<string>;
+}> {
   const boundSessions = await boundRetentionSessionIds(scope.runtime);
   const candidates: Array<WorktreeCleanupPlan & { activityNs: bigint }> = [];
   const seen = new Set<string>();
@@ -563,19 +578,22 @@ async function collectEligible(
       });
     }
   }
-  return candidates
-    .sort(
-      (a, b) =>
-        (a.activityNs === b.activityNs
-          ? 0
-          : a.activityNs < b.activityNs
-            ? 1
-            : -1) ||
-        (a.lockKey < b.lockKey ? -1 : a.lockKey > b.lockKey ? 1 : 0),
-    )
-    .slice(scope.limit)
-    .reverse()
-    .map(({ activityNs: _activityNs, ...plan }) => plan);
+  return {
+    candidates: candidates
+      .sort(
+        (a, b) =>
+          (a.activityNs === b.activityNs
+            ? 0
+            : a.activityNs < b.activityNs
+              ? 1
+              : -1) ||
+          (a.lockKey < b.lockKey ? -1 : a.lockKey > b.lockKey ? 1 : 0),
+      )
+      .slice(scope.limit)
+      .reverse()
+      .map(({ activityNs: _activityNs, ...plan }) => plan),
+    presentSessionIds: seen,
+  };
 }
 
 async function discardPreservedAttemptSnapshot(
@@ -751,6 +769,7 @@ async function clearRejectedAttemptBinding(
 type RetainedCheckoutRemovalOutcome =
   | 'removed'
   | 'skipped'
+  | 'failed'
   | 'disabled'
   | 'limit-changed'
   | 'root-changed';
@@ -957,7 +976,8 @@ async function removeRetainedCheckout(
           plan,
           attemptSnapshot,
           outcome.removal !== undefined,
-        ))
+        )) &&
+        outcome.failed !== true
       ) {
         return 'skipped';
       }
@@ -973,7 +993,7 @@ async function removeRetainedCheckout(
           canContinue,
         );
       }
-      return 'skipped';
+      return outcome.failed === true ? 'failed' : 'skipped';
     });
   } finally {
     release();
@@ -985,6 +1005,7 @@ export async function sweepWorktreeRetentionOnce(
   registry: WorkspaceRegistry,
   coordinator: SessionArchiveCoordinator,
   canContinue: () => boolean = () => true,
+  failureBackoff?: Map<string, RetentionFailureBackoff>,
 ): Promise<WorktreeRetentionReport> {
   return runWithWorkspaceRuntimeStorage(runtime, () =>
     sweepWorktreeRetentionOnceInStorage(
@@ -992,6 +1013,7 @@ export async function sweepWorktreeRetentionOnce(
       registry,
       coordinator,
       canContinue,
+      failureBackoff,
     ),
   );
 }
@@ -1001,6 +1023,7 @@ async function sweepWorktreeRetentionOnceInStorage(
   registry: WorkspaceRegistry,
   coordinator: SessionArchiveCoordinator,
   canContinue: () => boolean,
+  failureBackoff?: Map<string, RetentionFailureBackoff>,
 ): Promise<WorktreeRetentionReport> {
   const report: WorktreeRetentionReport = {
     removed: [],
@@ -1060,16 +1083,19 @@ async function sweepWorktreeRetentionOnceInStorage(
   }
   const service = createWorkspaceRuntimeSessionService(runtime);
   let candidates: WorktreeCleanupPlan[];
+  let presentSessionIds: ReadonlySet<string>;
   let bindingPersisted = false;
   try {
     try {
-      candidates = await collectEligible(
+      const collected = await collectEligible(
         scope,
         registry,
         service,
         coordinator,
         report,
       );
+      candidates = collected.candidates;
+      presentSessionIds = collected.presentSessionIds;
     } catch (error) {
       report.issues.push(
         error instanceof Error ? error.message : String(error),
@@ -1079,6 +1105,37 @@ async function sweepWorktreeRetentionOnceInStorage(
     writeStderrLine(
       `qwen serve: retention candidates workspace=${safeLogValue(runtime.workspaceCwd)} count=${candidates.length}`,
     );
+    if (failureBackoff) {
+      // Shed entries only for sessions that are really gone (their sidecar is
+      // absent) or whose backoff is far past the maximum window. A session
+      // merely absent from this sweep's candidates (pinned, live owner,
+      // registered workspace) keeps its accumulated failure count.
+      for (const [sessionId, entry] of failureBackoff) {
+        const sidecarAbsent = !presentSessionIds.has(sessionId);
+        const stale =
+          Date.now() >= entry.retryAt + RETENTION_FAILURE_BACKOFF_MAX_MS;
+        if (sidecarAbsent || stale) failureBackoff.delete(sessionId);
+      }
+    }
+    const recordFailure = (sessionId: string) => {
+      if (!failureBackoff) return;
+      const failures = (failureBackoff.get(sessionId)?.failures ?? 0) + 1;
+      const delay = Math.min(
+        RETENTION_FAILURE_BACKOFF_BASE_MS * 2 ** (failures - 1),
+        RETENTION_FAILURE_BACKOFF_MAX_MS,
+      );
+      failureBackoff.set(sessionId, {
+        failures,
+        retryAt: Date.now() + delay,
+      });
+      // The suppressed sweep is otherwise silent (it pushes nothing into
+      // report.skipped/issues), so log each escalation once here — not per
+      // tick — to keep "backed off, still over limit" distinguishable from
+      // "converged".
+      writeStderrLine(
+        `qwen serve: worktree retention backed off session=${safeLogValue(sessionId)} failures=${failures} nextRetryMs=${delay}`,
+      );
+    };
     for (const plan of candidates) {
       if (!assertCurrentRuntime(registry, runtime, canContinue)) {
         report.skipped.push(`${plan.sessionId}: runtime drained`);
@@ -1112,6 +1169,10 @@ async function sweepWorktreeRetentionOnceInStorage(
         report.skipped.push('retention limit changed during sweep');
         break;
       }
+      const backoff = failureBackoff?.get(plan.sessionId);
+      if (backoff !== undefined && Date.now() < backoff.retryAt) {
+        continue;
+      }
       try {
         const outcome = await removeRetainedCheckout(
           runtime,
@@ -1128,6 +1189,7 @@ async function sweepWorktreeRetentionOnceInStorage(
           },
         );
         if (outcome === 'removed') {
+          failureBackoff?.delete(plan.sessionId);
           report.removed.push(plan.sessionId);
         } else if (outcome === 'disabled') {
           report.skipped.push('retention disabled during sweep');
@@ -1139,12 +1201,14 @@ async function sweepWorktreeRetentionOnceInStorage(
           report.skipped.push('retention limit changed during sweep');
           break;
         } else {
+          if (outcome === 'failed') recordFailure(plan.sessionId);
           report.skipped.push(plan.sessionId);
         }
       } catch (error) {
         report.issues.push(
           `${plan.sessionId}: ${error instanceof Error ? error.message : String(error)}`,
         );
+        recordFailure(plan.sessionId);
       }
     }
     return report;
@@ -1184,6 +1248,7 @@ export function startWorktreeRetention(
   );
   let stopped = false;
   let inFlight: Promise<void> | undefined;
+  const failureBackoff = new Map<string, RetentionFailureBackoff>();
   const tick = () => {
     if (stopped || inFlight) return;
     inFlight = runWithWorkspaceRuntimeStorage(runtime, () =>
@@ -1192,6 +1257,7 @@ export function startWorktreeRetention(
         registry,
         coordinator,
         () => !stopped,
+        failureBackoff,
       ),
     )
       .then((result) => {
