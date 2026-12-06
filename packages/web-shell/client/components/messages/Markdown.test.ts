@@ -387,6 +387,9 @@ describe('isLocalFilePath', () => {
     '~\\shot.png',
     '~alice/pic.png',
     '~alice\\pic.png',
+    '~john-doe/pic.png',
+    '~jane.doe/pic.png',
+    '~张三/pic.png',
     '/usr/share/shot.png',
     '/etc/shot.png',
     '/root/shot.png',
@@ -400,6 +403,7 @@ describe('isLocalFilePath', () => {
     '/lib/shot.png',
     '/lib64/shot.png',
     '/run/shot.png',
+    '/workspace/shot.png',
   ])('detects %s', (src) => {
     expect(isLocalFilePath(src)).toBe(true);
   });
@@ -520,6 +524,8 @@ describe('markdown image fallback', () => {
   it.each([
     ['![shot](</data/my shot.png>)', '/data/my shot.png'],
     ['![shot](<~alice/my shot.png>)', '~alice/my shot.png'],
+    ['![shot](<~john-doe/My Shots/a.png>)', '~john-doe/My Shots/a.png'],
+    ['![shot](/workspace/shot.png)', '/workspace/shot.png'],
   ])(
     'shows the decoded path for extended local roots (%s)',
     (markdown, path) => {
