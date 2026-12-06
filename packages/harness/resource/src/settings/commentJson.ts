@@ -140,6 +140,20 @@ function preserveCommentsOnPropertyDeletion(
   }
 }
 
+/** Keep surviving entries' comments when an array edit only removes values. */
+function removeArrayEntries(current: unknown[], remaining: unknown[]): boolean {
+  if (remaining.length >= current.length) return false;
+  const removed: number[] = [];
+  let kept = 0;
+  for (const [index, entry] of current.entries()) {
+    if (kept < remaining.length && Object.is(entry, remaining[kept])) kept++;
+    else removed.push(index);
+  }
+  if (kept !== remaining.length) return false;
+  for (const index of removed.reverse()) current.splice(index, 1);
+  return true;
+}
+
 /**
  * 按路径设置一个 JSONC 值，并保留未触碰字段及其注释。
  */
@@ -175,8 +189,10 @@ export function setCommentJsonProperty(
   if (isRecord(currentValue) && isRecord(plainValue)) {
     applyKeyDiff(currentValue, plainValue);
   } else if (Array.isArray(currentValue) && Array.isArray(plainValue)) {
-    currentValue.length = 0;
-    currentValue.push(...structuredClone(plainValue));
+    if (!removeArrayEntries(currentValue, plainValue)) {
+      currentValue.length = 0;
+      currentValue.push(...structuredClone(plainValue));
+    }
   } else {
     setOwnProperty(current, lastKey, structuredClone(plainValue));
   }

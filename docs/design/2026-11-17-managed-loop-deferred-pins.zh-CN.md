@@ -3,9 +3,27 @@
 - 状态：已合入 — [#17594](https://github.com/QwenLM/qwen-code/pull/17594)，squash `4612552f46`，2026-11-20T03:51:54Z（由 yiliang114 与 qqqys 批准）
 - 日期：2026-11-17
 - 合入 head 的验证：已折入十四轮评审与三轮独立验证。core 35/35、scripts 元 185/185、cli i18n 22/22、`ManagedLoopSkillTest` 19/19、core 邻近面 88 文件 / 4187 测试，且整栈重建后两条打包臂均绿——skill session `78f20402-0a2f-441d-9615-21b66959ad1a`，fire session `8d2a1796-8e93-4765-97c6-21ef29f1a4c1`、occurrenceKey `schedule:2026-11-19T19:28:00Z`（scheduled/fired/completed）。四项必需检查全部通过。下文记录承载每一条变异见证、每一次字节级还原与每一条 CI 归因。
-- 后续：[#17673](https://github.com/QwenLM/qwen-code/issues/17673)——六条开放加固项，含终结拼写 evasion 家族的「执行判定」接缝；[#17885](https://github.com/QwenLM/qwen-code/issues/17885)——windows-latest Java 车道的 argv 上限，属 main 自有、在此已归因。
+- 后续：[#17673](https://github.com/QwenLM/qwen-code/issues/17673)——此处开了六条加固项；**第 1 项（执行判定接缝）已在 #18010 关闭，第 4、6 项（形态无关的 Java 路由断言与机读 creator 声明）已在 #18701 关闭**，余**三条**开放（第 2、3、5 项）；[#17885](https://github.com/QwenLM/qwen-code/issues/17885)——windows-latest Java 车道的 argv 上限，属 main 自有、在此已归因。
 - 关联：[Managed loop skill 资产](2026-11-14-managed-loop-skill-asset.zh-CN.md)（#17272）、[skill E2E CI 接线](2026-11-14-managed-loop-skill-asset.zh-CN.md)（#17433、#17470）、[定时触发 E2E](2026-11-17-managed-loop-fire-e2e.zh-CN.md)（#17506）
 - English version: [2026-11-17-managed-loop-deferred-pins.md](2026-11-17-managed-loop-deferred-pins.md)
+
+## 本记录之后已被取代的部分
+
+下文描述的两个机制已不存在。#17673 第 4、6 项（#18701）用一份机读声明取代了它们：
+[Managed loop 路由改为机读声明](2026-11-30-managed-loop-routing-declaration.zh-CN.md)。
+现在由 `ManagedLoopSkill.PROFILE_KEYS` 承载 profile→key 映射，`forProfile` 查表，
+Java 测试用独立期望映射对每个已声明 profile 验证 `forProfile()` 运行时行为，core
+parity 读声明并检查 `ManagedLoopSkill.java` 在声明之外读取了 `PROFILE_KEYS`，不再
+刮取控制流。**`resolveJavaRouting` 与 `loopBearingProfiles` 已删除**，且
+`forProfile()` 已完全没有 `if / else-if` 链。故取代范围比两个 helper 名字更宽：**下文凡描述路由链、其
+`key = "…";` 目标、路由钉子、路由「持久修复」、或「删掉某个分支」见证的段落，描述的都是该轮当时的状态**，
+无论是否点名 helper；Javadoc 散文 oracle 只以单向子集（有文档即须已声明）保留，相等式已消失。
+
+**#17673 第 4、6 项已由 #18701 关闭**，第 1 项更早已在 #18010 关闭。下文凡说某项
+「仍」「留在」「跟踪于」#17673 的句子，陈述的是该轮状态而非今天：第 1、4、6 项已关闭，
+第 2、3、5 项仍开放。下文描述的文档捕获夹具**仍是已提交的**——
+它们现在住在单向子集用例里，针对 `documentedLoopProfiles` 而非已删除的
+`loopBearingProfiles`。
 
 ## 问题陈述
 
@@ -120,7 +138,7 @@
 
 - **别名写入**——`const propsAlias = blockProperties; propsAlias['shouldBlock'] = …`——**存活**（88/88 绿）。在下一节的提交中通过「被跟踪绑定集随别名声明增长」关闭。
 - **两参 `fakeToolCall('respond_in_schema', blockAnswer)`** 与**拼写工具名的手搭 tool call**——两者**本已红**（按回调域的工具名计数移动）。记为实测已闭，避免后续轮次重复上报。但两参且名字为*计算值*是另一回事，见下文 Round-8。
-- **Java 刮取依赖形态**（对 `forProfile()` 做保持行为的 switch 重写会红到 `packages/core`）与 **Parsing 规则语法被抄三份**（bundled 库存测试、各 shell 库存测试、生产 drift guard）。两者属实且仍在 #17673 开放：它们是「钉子如何读 Java」与「语法住在哪」的重构，不是对本 PR 所交付内容的更正。
+- **Java 刮取依赖形态**（对 `forProfile()` 做保持行为的 switch 重写会红到 `packages/core`）与 **Parsing 规则语法被抄三份**（bundled 库存测试、各 shell 库存测试、生产 drift guard）。两者在该轮均属实。**Java 刮取此后已由路由声明关闭**（#17673 第 4 项）；Parsing 语法被抄三份（第 5 项）仍开放。两者都不是对本 PR 所交付内容的更正。
 
 ## 第三轮验证：剩余的写入与 tool-call 兄弟形状
 
@@ -134,7 +152,7 @@
 
 每种形态都进入被执行的敌意控制（故无库存空转），并注入真实 fire 回调实测：`Reflect.set`、`Object.defineProperties`、计算名手搭调用、别名写入各使钉红（1 失败 / 87 通过）；此前全部形态仍红——第二绑定、换 call id、拼写名字的手搭调用、`let` + 内联 allow、`??=`、伪造来源、usage 行 `??`、计算工具名、门改宽、成员写入、模板字面量 sibling、`Object.assign`、短 `fakeToolCall`——而提到绑定名的注释保持绿。全部字节级还原。
 
-**为何反复出现、什么能终结它。** 这些兄弟形状都是「写同一个值或发同一个答案，但不按扫描器寻找的拼写来写」。扫描器是对内联判定的拼写级守卫，故 evasion 面无界。打包 `--loop-fire` 臂端到端驱动 fake 的真实回答，因而是行为级守卫，而这些结构钉是快速层的尽力近似；「该臂在每个具体兄弟形状下会失败」是从变异对 fake 的作用推断的，此处未单独实测。持久修复是把接缝画在整个判定之外——schema 查找、收窄、门、answer——每臂执行一个纯函数并退役库存。该重构、`CronSlots.java` fixture 绑定、与形态无关的 Java 路由断言、唯一导出的 Parsing 语法，以及派生退化阈值，均记于 #17673。
+**为何反复出现、什么能终结它。** 这些兄弟形状都是「写同一个值或发同一个答案，但不按扫描器寻找的拼写来写」。扫描器是对内联判定的拼写级守卫，故 evasion 面无界。打包 `--loop-fire` 臂端到端驱动 fake 的真实回答，因而是行为级守卫，而这些结构钉是快速层的尽力近似；「该臂在每个具体兄弟形状下会失败」是从变异对 fake 的作用推断的，此处未单独实测。持久修复是把接缝画在整个判定之外——schema 查找、收窄、门、answer——每臂执行一个纯函数并退役库存。该重构（此后已于 #18010 关闭）、`CronSlots.java` fixture 绑定、与形态无关的 Java 路由断言（此后已于 #18701 关闭）、唯一导出的 Parsing 语法，以及派生退化阈值，当时均记于 #17673。
 
 ## Round-8 评审精化
 
@@ -222,7 +240,7 @@ core 邻近面是整面跑而非抽样：`src/managed-runtime` 加 `src/skills/b
 - **记录说验收标准承载 core 33，而它们写的是 34。** 该 nit 是那一轮规模的历史记录；现已如此限定，验收标准承载当前规模。
 - **控制计数记为 5/7/4，而已提交断言是 6/10/4。** round 9 在该句写下之后又扩充了同一控制。该句现陈述演进（round 8：4/6/3 → 合并后审计：5/7/4 → round 9：6/10/4）并点名该轮当时已提交的值；round 12 又扩充了一次，上面那句给出的是当前值。
 - **`assignmentTarget` 的对象模式臂没有见证。** 控制此前只带数组模式。已补两种对象形态——属性目标（`{ x: blockProperties.shouldBlock } = …`）与 shorthand 重绑（`{ blockProperties } = …`）——两者都被重赋值库存记录。
-- **未被路由的 profile 常量未被分类。** 映射无法区分「无 creator 的 profile」与「链忘记路由的 loop-bearing profile」。Java 没有机读的 creator 声明——该事实只存在于每个常量上方的 Javadoc——故 `loopBearingProfiles` 从该散文派生 loop-bearing 集合，钉子要求它等于被路由集合，并为派生本身配合成见证。这是漂移守卫而非机制钉：改写文档可绕过它，#17673 里与形态无关的路由断言仍是持久修复。
+- **未被路由的 profile 常量未被分类。** 映射无法区分「无 creator 的 profile」与「链忘记路由的 loop-bearing profile」。Java 没有机读的 creator 声明——该事实只存在于每个常量上方的 Javadoc——故 `loopBearingProfiles` 从该散文派生 loop-bearing 集合，钉子要求它等于被路由集合，并为派生本身配合成见证。这是漂移守卫而非机制钉：改写文档可绕过它，#17673 里与形态无关的路由断言当时是计划中的持久修复（此后已于 #18701 关闭）。
 
 分支在本会话之外被合入 main（合并提交 `00f24627d4`）；本地树已快进到它，且该合并未改动本 PR 的任何文件。incoming 的 `7171fc776e`（#17753）恢复了 class-size 与 facade-population 两道门：`AgentSessionPolicies` 回到 779 行对 791 上限，分解清单已含 `creationToolProfile`，故**两条继承的 Java 红均已由上游解决**。在该合并提交上测得的所有 CI 车道均通过，含 `SDK Java (fast) / ubuntu-latest / Java 21` 与 `Managed Agent fast tier`，以及四项必需检查。
 
@@ -254,7 +272,7 @@ core 邻近面是整面跑而非抽样：`src/managed-runtime` 加 `src/skills/b
 - **引号 `toolCalls` 键逃过手搭库存。** 实测：`return { 'toolCalls': [ …手搭… ] }` 使该库存 file-wide 为零，与 round 9 修复前的引号 allow 键完全同类。键匹配现接受标识符、字符串或无插值模板，被执行控制携带引号形态。见证：回退为只匹配标识符即打红手搭计数。
 - **file-wide 伪造判定按绑定名拼写键控，会误红合法臂。** 实测：第三个臂做同样查找与同样门控、但把绑定命名为 `schemaProps`，被报为伪造。判定现**穿过绑定**解析实参到它被赋予的初始化式，并要求该初始化式就是那个查找。收集器保留一个名字曾被绑定的**每一个**初始化式，因为它对作用域不敏感：不同作用域的同名绑定于是失败关闭，而不是静默解析到最后收集的那个。内联对象代表自身、未绑定名字解析为标记，故两者仍会红。控制现携带一个合法的改名臂并断言它不新增成员。见证：把并集改按绑定文本键控即列出 `schemaProps` 并打红。
 - **两个 AST 扫描器各自定义了自己的字面量文本提取器。** 已提为一个模块级 `literalText` 供两者共用；`mintedIdWiring` 里的重复副本已删除。见证：把共享提取器收窄为只认字符串字面量即打红模板字面量答案站点。
-- **core parity 测试用正则刮 Java 源码与 Javadoc 来分类路由与 loop-bearing profile。** 早已披露：round-10 记录明说这是漂移守卫而非机制钉，#17673 承载与形态无关的路由断言作为持久修复。无新工作；在此记录以免该条被静默丢弃。
+- **core parity 测试用正则刮 Java 源码与 Javadoc 来分类路由与 loop-bearing profile。** 早已披露：round-10 记录明说这是漂移守卫而非机制钉，#17673 当时承载与形态无关的路由断言作为持久修复（此后已于 #18701 关闭）。无新工作；在此记录以免该条被静默丢弃。
 
 门与声明库存仍按规范决策名键控，故改名臂的门不被计数；它的 helper 调用会被计数，而这正是伪造解析所检验的部分。这是扫描器既有设计，不是本轮的改动。
 
@@ -272,7 +290,7 @@ core 邻近面是整面跑而非抽样：`src/managed-runtime` 加 `src/skills/b
 
 - **shorthand 形式的 `toolCalls` 键逃过了手搭库存。** 在按字节抽取出的扫描器上实测：`return { toolCalls }` 使该库存在 file-wide 与 loop 域内都为零，与 round 12 修复前的引号键完全一样——shorthand 是 `ShorthandPropertyAssignment`，故按 `isPropertyAssignment` 键控的分支根本看不到它。该分支现同时接受两种节点，且 shorthand 被记为一个站点，因为它的值是绑定引用、无法内联枚举。被执行控制用例携带该 shorthand 形态。三个见证，每次还原都字节相等：把**两个**新析取项都还原（即修复前的原码）打红手搭计数（`expected … to have a length of 4 but got 3`）；只还原外层析取项打红同一计数；只还原内层则以 `TypeError: Cannot read properties of undefined (reading 'kind')` 崩溃，因为 shorthand 不带 `initializer`，数组判定不可对它执行。故内层析取项是承重的、并非冗余——「它冗余」这一假设被该实测否掉。下面那条 allow 站点用例使套件增长后，三个见证都在最终树重跑：1 失败 / 88 通过，干净基线 **89/89**。
 - **记录与控制用例自己的注释仍带着上一版计数。** 在 round-12 的 head 实测：已提交断言是 7 个 answer 站点、13 个工具名站点、5 次 helper 调用，而记录的演进句停在 round 9 的 6/10/4，控制注释写着「Six answer sites」。两处都在两种语言里改正。该增长归属 round 12（改名臂与引号键元素），不是本轮：这三个库存在此不变，而 round 13 把手搭库存扩到 loop 域内 4、file-wide 5，并把 allow 站点库存由 2 扩到 4。round-10 那条点名演进的 nit 现限定为该轮当时的值。
-- **Javadoc prose oracle 在两个方向都会失效，现两个都已实测。** Java 不带机器可读的 creator 声明：`WorkspaceToolProfiles` 的全部八个公开 helper（`isPublicShell`、`isInternalTeamLead`、`isShellOrMcp`、两个 `lifecycleProtocol` 重载、`supportsApprovalMode`、`supportsApprovalSelection`、`requiresApproval`）分类的是 shell/team-lead/MCP 归属、生命周期协议或审批模式，没有一个枚举哪些 profile 带 /loop creator——该事实只存在于四个已路由常量上方的 Javadoc 里。在真实 Java 文件上实测，每次还原字节相等：把已路由的 `SHELL_V3` 的 doc 改写为不含关键词、路由一字未动，即打红本套件（`expected [ 'FILES_V4', …(2) ] to deeply equal [ 'FILES_V4', …(3) ]`，1 失败 / 34 跳过）——一次**纯文档**的 Java 改动打红 `packages/core`；而新增一个未路由的 `SHELL_V5`、其 doc 写作 "Autonomous scheduled revision"，则保持**绿**（1 通过）——守卫对链路遗忘的 loop-bearing profile 是盲的。守卫自己的注释曾无条件断言第二个方向会红；现改为陈述两个已实测的方向。这是漂移守卫已披露的代价，保留它是因为替代方案是完全没有漂移检测。#17673 中与形态无关的路由断言仍是持久修复；此处不改 Java 契约。
+- **Javadoc prose oracle 在两个方向都会失效，现两个都已实测。** Java 不带机器可读的 creator 声明：`WorkspaceToolProfiles` 的全部八个公开 helper（`isPublicShell`、`isInternalTeamLead`、`isShellOrMcp`、两个 `lifecycleProtocol` 重载、`supportsApprovalMode`、`supportsApprovalSelection`、`requiresApproval`）分类的是 shell/team-lead/MCP 归属、生命周期协议或审批模式，没有一个枚举哪些 profile 带 /loop creator——该事实只存在于四个已路由常量上方的 Javadoc 里。在真实 Java 文件上实测，每次还原字节相等：把已路由的 `SHELL_V3` 的 doc 改写为不含关键词、路由一字未动，即打红本套件（`expected [ 'FILES_V4', …(2) ] to deeply equal [ 'FILES_V4', …(3) ]`，1 失败 / 34 跳过）——一次**纯文档**的 Java 改动打红 `packages/core`；而新增一个未路由的 `SHELL_V5`、其 doc 写作 "Autonomous scheduled revision"，则保持**绿**（1 通过）——守卫对链路遗忘的 loop-bearing profile 是盲的。守卫自己的注释曾无条件断言第二个方向会红；现改为陈述两个已实测的方向。这是漂移守卫已披露的代价，保留它是因为替代方案是完全没有漂移检测。#17673 中与形态无关的路由断言当时是计划中的持久修复（此后已于 #18701 关闭）；此处未改 Java 契约。
 - **自查发现、非评审项：allow 构造库存对同一 allow 的另两种拼写也是盲的。** `allowSites` 分支要求 `shouldBlock` 属性处出现字面量 `false`。在真实 runner 源码上经按字节抽取的扫描器实测，并带负向控制：提到模块级的 `return { shouldBlock: false }` 会把 `hoistedAllowSite` 加进库存，故钉子会红；但 `const shouldBlock = false; return { shouldBlock }` 与 `const flag = false; return { 'shouldBlock': flag }` 都使库存停在 `['classifierBlockAnswer']`——**绿**，尽管 allow 是在 helper 之外构造的。该分支现记录每一个 shorthand `shouldBlock` 站点，以及每一个显式键、其值为 `false` 或曾被初始化为 `false` 的绑定，复用 round 12 建起的对作用域不敏感的初始化式映射。shorthand 规则按设计是无条件的：shorthand 的值是绑定引用，故库存无法区分 shorthand 的 allow 与 shorthand 的 schema，而钉子要求那唯一构造点位于 helper 内——未来若把 schema 夹具写成 shorthand 就会红，改为显式拼写即可。修复后四臂全部正确：基线仍是 `['classifierBlockAnswer']`，三个注入站点都被记录。同样这三个注入随后**经 vitest 在真实 runner 上**跑过，而不只经抽取出的扫描器：每个都使钉子红，报 `expected [ 'classifierBlockAnswer', …(1) ] to deeply equal [ 'classifierBlockAnswer' ]`（1 失败 / 88 跳过），未变异的 runner 在前后都通过，每次还原字节相等。控制上的子句级见证，各字节级还原：还原整个加宽打红 2 个用例；只删 shorthand 规则打红那个隔离用例（`expected [] to deeply equal [ 'allow' ]`）；只删绑定解析规则打红大控制（3 个站点对 4 个）。隔离 shorthand 规则的第一次尝试**存活**了：放进大控制的参数绑定 `{ shouldBlock }` 会经该控制自己的 `const shouldBlock = false` 解析到，因为初始化式映射对作用域不敏感。故该规则现有一份自己的源、其中任何地方都没有 `false` 初始化式，另加一条负向控制断言对象值的 `shouldBlock`（那是 schema、不是 allow）不被记录。套件由 88 增至 89。这一族现在是枚举而非抽样：扫描器恰好有三处按 property 键控的分支——`assignmentTarget`（round 10 已教会它两种形态）、`toolCalls` 键与 `shouldBlock` 键——三者都接受 shorthand。残留属同一无界家族、但在**值**这一维：以 `!true` 或 `Boolean(false)` 算出的值仍不拼写 `false`，随执行接缝留在 #17673。
 
 第九次合入 main（合并提交 `26ada0b6cd`，23 个 incoming 提交，以 merge base `457656e0ab` 判定零文件重叠；本 PR 的 delta 仍恰好 11 个文件）。incoming 提交没有一个碰到这些守卫读取的 oracle，且 `pnpm-lock.yaml` 未变——根 `package.json` 的唯一改动是往一个脚本清单里加了一个集成测试文件——故这次没有依赖漂移。由于 84 个 incoming 文件属 cli/core/scripts，整栈重建而非复用：全量构建 **rc=0** 且 core 与 cli 的 dist 按构建起点时间戳断言已刷新（`web-templates` 体积门在此 base 通过），jar 重建，重建 jar 内**四个** sidecar 与已提交契约逐字节相等，`ManagedLoopSkillTest` **19/19**（`Tests run: 19, Failures: 0, Errors: 0, Skipped: 0`），bundle 重建并断言已刷新。臂：`--loop-skill` success（session `8fd6030e-4f2b-4f7f-b9cc-d3ccc8103d2d`、modelRounds 6、cronToolResults 3、create/list/delete 均见证）；`--loop-fire` success（session `55d866f6-37c7-4b6b-98d8-a5f6e9d82cf8`、schedule `asch_4af32a5b77188e883ba652d269dd912e`、fireTrigger=scheduled、fireOutcome=fired、fireState=completed、occurrenceKey `schedule:2026-11-19T15:11:00Z`、modelRounds 5）。本 head 快速套件：core **35/35**、scripts 元 **185/185**（改动文件 89 条加 96 条）；core `tsc --build`、eslint 与 prettier 净。
@@ -288,7 +306,7 @@ core 邻近面在本 head 整面跑而非抽样：`src/managed-runtime` 加 `src
 第 14 轮因上文归因的那条 CI 红（main #17830 的俄语覆盖缺口，已由上游 #17858 修好并在此合入）把自己的 Approve 降级为 Comment。它未发内联发现，给了四条延后项，并披露其边界既跑不了两个改动套件（没有已构建的 `packages/core/dist`）也重放不了记录里的变异见证。四条都先实测再处置：三条是本 PR 所交付内容的缺陷或覆盖缺口，在此修复；第四条实测为已被覆盖，并关闭其唯一残留。随后对第一条修复排查同族兄弟，又查出七种全盲的写入形态，同样在此修复。
 
 - **rest 解构写入逃过写入库存（rounds 7/8 遗留）。** 在按字节抽取出的扫描器上实测并带负向控制：成员写入使 file-wide 重赋值库存 0 → 1，但 `[...blockProperties] = […]`、`({ ...blockProperties } = …)` 与嵌套 `[[...blockProperties]] = […]` 都使它停在 **0**。赋值模式里的 rest 元素是写**进**既有绑定、而非声明新绑定，故属对决策输入的原地写入。`assignmentTarget` 现把 `SpreadElement`（数组 rest）与 `SpreadAssignment`（对象 rest）当模式叶子走，被执行控制用例携带两种形态。
-- **`loopBearingProfiles` 的文档捕获吞掉了夹在中间的注释。** 实测三种形态：loop Javadoc 后接 creator-less Javadoc，会把 creator-less 常量判为 loop-bearing；loop Javadoc 后接非 Javadoc 块注释，同样误判；loop Javadoc 与其声明之间隔一行注释，则把 loop-bearing 常量整个漏掉——相对被路由集合是假红。惰性 `[\s\S]*?` 的 body 能越过自身的 `*/`。现 body 改 tempered（`(?:[^*]|\*(?!\/))*`）使其不能越过自身终止符，间隙容许行注释（Java 允许文档与声明之间有行注释）。三种形态都成为已提交的合成夹具，且真实 Java 文件仍分类为恰好被路由集合（`FILES_V4`、`INTERNAL_TEAM_LEAD_V2`、`SHELL_V3`、`SHELL_V4`），独立于套件复测过。
+- **`loopBearingProfiles` 的文档捕获吞掉了夹在中间的注释。** 实测三种形态：loop Javadoc 后接 creator-less Javadoc，会把 creator-less 常量判为 loop-bearing；loop Javadoc 后接非 Javadoc 块注释，同样误判；loop Javadoc 与其声明之间隔一行注释，则把 loop-bearing 常量整个漏掉——相对被路由集合是假红。惰性 `[\s\S]*?` 的 body 能越过自身的 `*/`。现 body 改 tempered（`(?:[^*]|\*(?!\/))*`）使其不能越过自身终止符，间隙容许行注释（Java 允许文档与声明之间有行注释）。三种形态都成为已提交的合成夹具（分类器收窄后保留在单向子集用例里），且真实 Java 文件仍分类为恰好被路由集合（`FILES_V4`、`INTERNAL_TEAM_LEAD_V2`、`SHELL_V3`、`SHELL_V4`），独立于套件复测过。
 - **Managed Nd 格的 timezone 子句无钉。** `(pass the user's IANA ``timezone`` for local midnight)` 只出现在生成器的替换串与重生 sidecar 里；既有断言读 UTC 那半句并禁止 `midnight local`，故删掉该子句时全套件仍绿，却丢掉了唯一区分 UTC 午夜与用户本地午夜的模型可见文案。Nd 格测试现按 profile 断言它。
 - **bundled 源 Nd 行没有直接内容钉——实测为已被传递性覆盖。** `sub()` 是 fail-closed：源句缺失即抛 `Managed loop substitution source not found in bundled SKILL.md: …`。经真实生成器在内存中实测，把源行还原为 `every N days`、以及丢掉其日域语义，两者都抛，故 parity 构建会红。残留是**协同**改动源行与 `sub()` 的源串，两者会一致而滑过；现也直接断言源行语义，关闭该残留。
 - **对 rest 修复排查同族兄弟时自查发现：另有七种写入形态全盲。** 在按字节抽取出的扫描器上实测，`for (blockProperties of …)`、`for (blockProperties in …)`、`for (blockProperties.shouldBlock of …)`、`(blockProperties) = …` 与 `(blockProperties as any) = …` 都使 file-wide 重赋值库存停在 **0**，而 nullish 与逻辑或成员写入本已被抓。for-of / for-in 的初始化器是循环写入的赋值目标、不带任何赋值运算符；带括号或带类型转换的目标则是直接解析器不认识的包装后面的同一目标。`assignmentTarget` 现解包目标，并新增分支记录 for-of / for-in 初始化器。包装集合本身也是实测而非假设：第一版只带 `ParenthesizedExpression` 与 `AsExpression`，理由是「TypeScript 允许出现在赋值左侧的包装就这两种」——逐形态解析后发现 `blockProperties! = …`（NonNullExpression）与 `(blockProperties satisfies any) = …`（括号包 SatisfiesExpression）同样零解析错误，而 `<any>blockProperties = …` 是解析错误、不可能出现。四种全部入集合、也全部成为夹具。这是写入形态枚举的**有界**补全、不是又一次拼写追逐：AST 里赋值目标的形态集合是有限的。负向控制重要且已实测：`for (const blockProperties of [])` 声明的是新绑定、必须不被记录，实测确实如此；嵌套 `((blockProperties)) = …` 与 for-of 解构模式都被抓。控制用例携带全部七种形态，写入值用 schema 形状对象，以隔离写入库存而不同时构造内联 allow——第一次尝试用了 `{ shouldBlock: false }`，结果打红的是 allow 库存，两个维度由此分开。

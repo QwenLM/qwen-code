@@ -18,6 +18,7 @@ const DROPDOWN_ONLY_ITEMS: readonly WebShellSidebarSessionActionItem[] = [
   'archive',
   'group',
   'split',
+  'move',
 ];
 
 interface VisibilityResult {
@@ -78,6 +79,7 @@ describe('session action visibility matrix', () => {
         'delete',
         'export',
         'group',
+        'move',
         'pin',
         'rename',
         'split',
@@ -123,6 +125,7 @@ describe('session action visibility matrix', () => {
         'bindPr',
         'export',
         'group',
+        'move',
         'pin',
         'rename',
         'split',

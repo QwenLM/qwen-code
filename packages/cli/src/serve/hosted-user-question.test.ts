@@ -258,7 +258,7 @@ it.each(scenarios)(
       sessionId: sessionKey.sessionId,
       sessionKey,
       version: 'question-test',
-      activationLeaseDurationMs: 60000,
+      activationLeaseDurationMs: terminal === 'expired' ? 120_000 : 60_000,
     };
     const resources = LocalManagedSessionResourceStore.create({
       runtimeBaseDir: root,
@@ -424,7 +424,7 @@ it.each(scenarios)(
           {
             settings: {
               mode,
-              timeoutMs: terminal === 'expired' ? 1000 : 60000,
+              timeoutMs: 60_000,
             },
             waiters: ownerWaiters,
           },
@@ -585,7 +585,14 @@ it.each(scenarios)(
       ).toBe(400);
       if (terminal) {
         if (terminal === 'cancelled') controller.abort();
-        const result = await running;
+        // Expire after observing the saved continuation and mount handback.
+        // A one-second wall-clock deadline can race both under CI load.
+        const expiryClock =
+          terminal === 'expired'
+            ? vi.spyOn(Date, 'now').mockReturnValue(options.expiresAt)
+            : undefined;
+        if (expiryClock) waiters.notify(actionId);
+        const result = await running.finally(() => expiryClock?.mockRestore());
         if (terminal === 'cancelled')
           expect(result).toMatchObject({ name: 'AbortError' });
         else expect(result).not.toBeInstanceOf(Error);

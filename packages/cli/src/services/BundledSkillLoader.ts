@@ -161,6 +161,8 @@ export class BundledSkillLoader implements ICommandLoader {
           const skillPrompt = buildSkillLlmContent(
             dirname(selected.filePath),
             body,
+            selected,
+            this.config,
           );
 
           // Write the arguments down before the model gets a say in them. A

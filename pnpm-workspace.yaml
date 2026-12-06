@@ -77,6 +77,8 @@ overrides:
   'undici@7': '7.30.2'
   'brace-expansion@1': '1.1.21'
   'brace-expansion@2': '2.1.7'
+  # `typescript-7` in package.json is the native CLI compiler; keep the name
+  # distinct from this `typescript` override or it silently pins to 5.8.3.
   typescript: '5.8.3'
   '@microsoft/api-extractor>typescript': '5.9.3'
   '@qwen-code/mobile-mcp>typescript': '5.8.2'

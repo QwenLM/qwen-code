@@ -128,6 +128,52 @@ test('distinguishes copied image URLs from PPT text and command arguments @smoke
   }
 });
 
+test('keeps attachment remove buttons round under host button sizing @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  const editor = page.locator(COMPOSER_EDITOR);
+  await page.addStyleTag({ content: 'button { min-height: 36px; }' });
+
+  await editor.evaluate((element) => {
+    const clipboard = new DataTransfer();
+    const bytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=',
+      ),
+      (c) => c.charCodeAt(0),
+    );
+    clipboard.items.add(new File([bytes], 'image.png', { type: 'image/png' }));
+    element.dispatchEvent(
+      new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: clipboard,
+      }),
+    );
+  });
+
+  await pasteText(editor, longText(250));
+
+  const images = page.locator('[data-web-shell-composer-images]');
+  const attachments = page.locator(COMPOSER_ATTACHMENTS);
+  const imageRemove = images.getByRole('button', { name: 'Remove image' });
+  const fileRemove = attachments.getByRole('button', { name: /^Remove / });
+
+  await expect(imageRemove).toBeEnabled();
+  await expect(fileRemove).toBeEnabled();
+  await expect(imageRemove).toHaveCSS('width', '16px');
+  await expect(imageRemove).toHaveCSS('height', '16px');
+  await expect(fileRemove).toHaveCSS('width', '20px');
+  await expect(fileRemove).toHaveCSS('height', '20px');
+  await imageRemove.click();
+  await fileRemove.click();
+  await expect(images).toHaveCount(0);
+  await expect(attachments).toHaveCount(0);
+});
+
 test('warns for an advertised file paste with no available files @smoke', async ({
   page,
 }, testInfo) => {
