@@ -61,6 +61,9 @@ describe('nativePlatformPackageName', () => {
     expect(nativePlatformPackageName('linux', 'arm64')).toBe(
       '@qwen-code/native-linux-arm64',
     );
+    expect(nativePlatformPackageName('linux', 'riscv64')).toBe(
+      '@qwen-code/native-linux-riscv64',
+    );
     expect(nativePlatformPackageName('darwin', 'arm64')).toBe(
       '@qwen-code/native-darwin-arm64',
     );
@@ -147,6 +150,50 @@ describe('resolveNativePlatformBinary', () => {
         'arm64',
       ),
     ).toBe(realpathSync(scannerPath));
+  });
+
+  it('resolves linux/riscv64 session-scan from @qwen-code/native-linux-riscv64', () => {
+    const prefix = createTempDir('qwen-native-riscv64-');
+    const cliDir = path.join(prefix, 'node_modules', '@qwen-code', 'qwen-code');
+    const nativeDir = path.join(
+      prefix,
+      'node_modules',
+      '@qwen-code',
+      'native-linux-riscv64',
+    );
+    const scannerPath = path.join(
+      nativeDir,
+      'vendor',
+      'session-scan',
+      'riscv64-linux',
+      'qwen-session-scan',
+    );
+
+    writeJson(path.join(cliDir, 'package.json'), {
+      name: '@qwen-code/qwen-code',
+      version: '0.29.5',
+      optionalDependencies: {
+        '@qwen-code/native-linux-riscv64': '0.29.5',
+      },
+    });
+    writeJson(path.join(nativeDir, 'package.json'), {
+      name: '@qwen-code/native-linux-riscv64',
+      version: '0.29.5',
+    });
+    writeFile(scannerPath, 'riscv64-scanner-binary');
+
+    expect(
+      resolveNativePlatformBinary(
+        cliDir,
+        'session-scan',
+        'qwen-session-scan',
+        'linux',
+        'riscv64',
+      ),
+    ).toBe(realpathSync(scannerPath));
+    expect(
+      resolveNativePlatformBinary(cliDir, 'ripgrep', 'rg', 'linux', 'riscv64'),
+    ).toBeNull();
   });
 
   it.skipIf(process.platform === 'win32')(
