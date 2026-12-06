@@ -408,7 +408,7 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
                       ],
                     },
                   ]
-                : [{ resolved: false, comments: [] }],
+                : [],
               changeRequests: [],
               reviewCount: 1,
               reviewBodies: [

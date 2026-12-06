@@ -112,7 +112,11 @@
   基于可信变更路径列表（宿主 prepare 走 `git diff --raw --no-renames -z`，CI
   `publish-verify` 走 GitHub GraphQL PR `files`；路径不可算或超出 100 文件窗口时
   fail-closed 记为 `null`）计算宿主可验的 `fidelityTriggerPaths`，连同 `commits`
-  与 `reviewSha256` 在计算 `pr.sha256` 前一并写入宿主 `pr.json` 快照。
+  与 `reviewSha256` 在计算 `pr.sha256` 前一并写入宿主 `pr.json` 快照。触发关键词
+  按**每个**路径分段的分隔词元匹配（外加少量连字符/下划线复合词），绝不按 basename
+  子串匹配：子串匹配既漏掉以目录组织的 repacker（`scripts/rootfs/build.mjs`），
+  又误报 107 个名字里恰好含 `tar` 的普通文件（`startup-prefetch.ts`、`Avatar.tsx`）。
+  通用英文词（`extract`、`archive`、`overlayfs`）刻意不作为触发词。
 - **`scripts/verify-pr-fidelity-probe.mjs`**：
   零依赖独立探针，对两个互不重叠的目录执行五轴实测（`file-type` 要求 `symlink` +
   支持 `mkfifo` 时的 `fifo`，`inode-topology` 双向硬链接等价类，`metadata`
@@ -124,7 +128,10 @@
   - 要求每轮 `merge-ready` 同时声明一致的 `assertions.json transform`（`"none"` |
     `"extract-repack"` | `"full-differential-oracle"`）与 `report.md` `Methodology`
     小节中可见的 `**Transform.** <value>` 行（忽略代码块、HTML 注释与 `<details>`
-    折叠区）。
+    折叠区）。裸列表项只有在下一可见行是 `**Boundary.**` 声明时才开启
+    Methodology，因此目录条目（`2. Methodology`）不能承载 Transform 声明。
+    取值模式用单一字符类拼写强调符：把 `\*\*` 与 `[*_]` 并列会使该析取产生歧义，
+    40 个星号加失败尾部即可挂死 checker。
   - 当宿主 `fidelityTriggerPaths` 非空、为 `null`，或在绑定评审的宿主上下文中缺省
     时（拉取失败导致 `reviewSha256=null` 时保留单行错误路由），或 `fidelityAxes`
     非空时，fail-closed 拒绝 `transform: "none"`。
@@ -137,6 +144,8 @@
     - `manifestSha256` 校验通过、非 root `uid` 与 `boundary-gate.json` 一致、
       `xattrsSupported === true` 且 `xattrsObservedCount >= 1`、真实稀疏字节、以及
       在剥除 HTML 注释的 `report.md` 可见正文中引用 12 位 `manifestSha256` 前缀。
+      剥除既移除成对注释，**也**在 unclosed 起始符处截断——其后内容正如 GitHub
+      渲染那样不可见；行内代码跨度中的起始符是字面文本，不触发截断。
       能解析但不是对象的载荷（`null`、`[]`、`{}`）与解析失败同样拒绝：
       `JSON.parse('null')` 会成功，故仅凭解析成功不构成已测量的证据。
   - CI `publish-verify` 在 `$pub_ctx_dir/fidelity-probe.json` + `.sha256` 存在时
@@ -194,8 +203,12 @@
       单，也无严重度列标题要求，二者曾使 `Critical overflow` 漏检而
       `P1 overflow` 阻塞。严格 2 列行中另一格为零计数或带单位的数值度量，才是
       该行报告指标而非发现的正面证据（`| Critical path | 120ms |`、
-      `| Critical | 0 |`），且不限列标题名称；裸数字是计数列，不构成豁免
-      （`| Critical overflow | 3 |`）。
+      `| Critical | 0 |`），且不限列标题名称。计数列不构成豁免，无论是裸数字
+      （`| Critical overflow | 3 |`）还是带名词（`| Critical regression | 1 regression |`、
+      `3 issues`）；只有零计数才豁免（`0 issues`、`0 crashes`）。标签也不因其装饰
+      或容器而失效：任务列表项（`- [ ] P1: worker leak`）、带 emoji 的标题
+      （`## 🔴 P1 leaking fd`）与多词描述（`| Critical regression in auth |`）都是
+      同一个标签；而作为列表项首个子块的围栏仍是代码，不会造出幻影阻塞项。
     - `extractBlockingReviewItems` 强制校验 PR URL 坐标归属，并按**规范 GitHub URL
       1 对 1 映射为 1 条阻塞项**（无双语重复计数、无散文状态表推理）：
       - 每条未解决行内评审线程（`resolved: false`）；

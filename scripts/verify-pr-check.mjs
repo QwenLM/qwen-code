@@ -103,7 +103,7 @@ const BRACKET_BLOCKING_TAG_RE =
 // carrying an open cue (`fixed in abc1234 but still crashes`) is not a discharge.
 const ZERO_COUNT_TOKEN = '0\\b|none\\b|n\\/a\\b|无(?:缺陷|问题|阻塞项)?';
 const ZERO_COUNT_NOUN =
-  'issues?|findings?|items?|defects?|bugs?|problems?|缺陷|问题|阻塞项?';
+  'issues?|findings?|items?|defects?|bugs?|problems?|crash(?:es)?|regressions?|occurrences?|errors?|failures?|hits?|cases?|缺陷|问题|阻塞项?';
 const OPEN_CUE_GUARD =
   '(?![^\\n]*(?:\\bbut\\b|\\bhowever\\b|\\byet\\b|\\bstill\\b|但|仍|却))';
 const ZERO_COUNT_ASSERTION =
@@ -125,8 +125,17 @@ const RESOLVED_ASSERTION =
 // `[*_ \t]*` is the linear spelling of the ambiguous `(?:[*_]+[ \t]*)*`: the
 // star-of-stars enumerates every partition of an emphasis run, so a 36-character
 // `## P1 ` + 30 asterisks comment hung the publish-lane verdict check.
+// Maintainers decorate labels (`## 🔴 P1 leaking fd`) and file them as task-list
+// items (`- [ ] P1: worker leak`); both are the same label, not a different one.
+// Each repetition must start with a decoration character: a leading `[ \t]*`
+// inside the star overlaps the marker's own `[ \t]+` and made a 20k-space line
+// take seconds, which is the super-linear behaviour this classifier must not have.
+const LABEL_DECORATION =
+  '(?:(?:\\p{Extended_Pictographic}|\\uFE0F|\\u200D)[ \\t]*)*';
 const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
-  '^[ \\t]*(?:>[ \\t]*)*(?:[-*+][ \\t]+|\\d+[.)][ \\t]+|#{1,6}[ \\t]+)?(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)' +
+  '^[ \\t]*(?:>[ \\t]*)*(?:[-*+][ \\t]+(?:\\[[ xX]\\][ \\t]+)?|\\d+[.)][ \\t]+|#{1,6}[ \\t]+)?' +
+    LABEL_DECORATION +
+    '(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)' +
     '(?:[:：—–](?:\\*\\*|__)|(?:\\*\\*|__)[ \\t]*[:：—–]|[ \\t]*[:：—–]|[ \\t]+-|(?:\\*\\*|__)[ \\t]+)' +
     '(?![*_ \\t]*(?:' +
     ZERO_COUNT_ASSERTION +
@@ -135,10 +144,12 @@ const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
     RESOLVED_ASSERTION +
     '))' +
     '(?=[*_ \\t]*[^*_\\s])',
-  'im',
+  'imu',
 );
 const HEADING_BLOCKING_TAG_RE = new RegExp(
-  '^[ \\t]*(?:>[ \\t]*)*#{1,6}[ \\t]+(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)(?:\\*\\*|__)?' +
+  '^[ \\t]*(?:>[ \\t]*)*#{1,6}[ \\t]+' +
+    LABEL_DECORATION +
+    '(?:\\*\\*|__)?(?:P0|P1|Critical|Blocker)(?:\\*\\*|__)?' +
     '(?=$|[ \\t]+(?![:：—–-])' +
     '(?![*_ \\t]*(?:' +
     ZERO_COUNT_ASSERTION +
@@ -146,7 +157,7 @@ const HEADING_BLOCKING_TAG_RE = new RegExp(
     '(?![*_ \\t]*(?:' +
     RESOLVED_ASSERTION +
     ')))',
-  'im',
+  'imu',
 );
 const REVIEW_LEDGER_COMMENT_RE =
   /^[ \t]*<!--\s*qwen-review-ledger\s+([\s\S]*?)\s*-->[ \t]*$/gim;
@@ -1628,7 +1639,18 @@ function extractMethodologyTransform(text) {
   const { lines, fenced } = scanMarkdownVisibility(normalizeNewlines(text));
   const isMethodologyOpening = (line, i) => {
     if (fenced[i]) return false;
-    return isMethodologyOpeningLine(line, null);
+    // Mirror boundaryLineWarnings: a bare list entry only opens a Methodology
+    // when the next visible line is the Boundary declaration, so a table-of-
+    // contents entry (`2. Methodology`) cannot host the Transform declaration.
+    let next = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (fenced[j] || lines[j].trim() === '') continue;
+      next = lines[j];
+      break;
+    }
+    return isMethodologyOpeningLine(line, next, {
+      requireBoundaryAfterBareList: true,
+    });
   };
   const extractSection = (openIdx, level) => {
     const out = [lines[openIdx]];
@@ -1675,10 +1697,13 @@ function extractMethodologyTransform(text) {
   if (candidates.length === 0) {
     return { present: false, raw: null, normalized: null, conflicting: false };
   }
+  // `[*_`]` already spells `\*\*` and `__`; listing both alternatives made the
+  // group ambiguous, so a run of asterisks after `**Transform.**` partitioned
+  // exponentially and hung the checker on a short report line.
   const transformValSource =
-    String.raw`((?:\*\*|__|[*_` +
+    String.raw`((?:[*_` +
     '`' +
-    String.raw`]|<(?:b|strong|em|i)>)*[A-Za-z0-9][A-Za-z0-9_/-]*(?:\*\*|__|[*_` +
+    String.raw`]|<(?:b|strong|em|i)>)*[A-Za-z0-9][A-Za-z0-9_/-]*(?:[*_` +
     '`' +
     String.raw`]|<\/(?:b|strong|em|i)>)*)`;
   const lineStartTokenRe = new RegExp(
@@ -1993,7 +2018,15 @@ function normalizeTableCellToken(cell) {
 
 function stripHtmlComments(text) {
   if (typeof text !== 'string') return '';
-  return normalizeNewlines(text).replace(/<!--[\s\S]*?-->/g, ' ');
+  const paired = normalizeNewlines(text).replace(/<!--[\s\S]*?-->/g, ' ');
+  // A paired-tag regex alone leaves the tail of an UNCLOSED comment visible, so
+  // a manifest citation hidden after `<!--` bound while GitHub rendered nothing.
+  // An unclosed opener runs to end of document; one inside an inline code span is
+  // literal text and must not truncate.
+  const unclosed = stripInlineCodeSpans(paired, { keepLength: true }).indexOf(
+    '<!--',
+  );
+  return unclosed === -1 ? paired : paired.slice(0, unclosed);
 }
 
 function indentWidth(prefix) {
@@ -2085,7 +2118,15 @@ function scanMarkdownVisibility(body, { keepHtmlComments = false } = {}) {
       continue;
     }
 
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(unquoted.trimStart());
+    // A fence may be the first child of a list item (`- ```), so the opener can
+    // share its line with the list marker; missing it read the fenced example as
+    // prose and invented a phantom blocker. Only the opener is probed this way —
+    // a closing fence carries no marker.
+    const fenceSource =
+      fenceChar === null
+        ? unquoted.trimStart().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, '')
+        : unquoted.trimStart();
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(fenceSource);
     const fenceIndentOk = unquotedIndent < listContentCol + 4;
     if (fenceMatch && fenceIndentOk) {
       const [, marks, rest] = fenceMatch;
@@ -2265,16 +2306,25 @@ const BARE_OR_PAREN_BLOCKING_CELL_RE =
 // of "finding nouns" after `Critical` left `Critical overflow` / `Critical race`
 // invisible while `P1 overflow` blocked. A two-column row whose other cell is a
 // numeric measurement *with a unit* is the positive evidence that the row
-// reports a metric, not a finding (`| Critical path | 120ms |`); a bare number is
-// a count column and does not discharge (`| Critical overflow | 3 |`).
+// reports a metric, not a finding (`| Critical path | 120ms |`); a count column
+// does not discharge, whether bare (`| Critical overflow | 3 |`) or spelled out
+// (`| Critical regression | 1 regression |`).
 const QUALIFIED_BLOCKING_CELL_RE = new RegExp(
   '^(?:p0|p1|critical|blocker)\\s*[:：—–]?\\s+(?!(?:' +
     ZERO_COUNT_ASSERTION +
-    '))[a-z\\u4e00-\\u9fff][a-z0-9_\\u4e00-\\u9fff-]{0,20}(?:\\s+[a-z\\u4e00-\\u9fff][a-z0-9_\\u4e00-\\u9fff-]{0,20})?$',
+    '))\\S[^\\n]*$',
   'i',
 );
-const MEASUREMENT_CELL_RE = /^\d[\d.,]*\s*[a-z%µ]+$/i;
-const ZERO_COUNT_CELL_RE = /^(?:0|none|n\/a|无)$/i;
+const MEASUREMENT_CELL_RE = new RegExp(
+  '^\\d[\\d.,]*\\s*(?!(?:' + ZERO_COUNT_NOUN + ')$)[a-z%µ]+$',
+  'i',
+);
+const ZERO_COUNT_CELL_RE = new RegExp(
+  '^(?:0(?:\\s+(?:' +
+    ZERO_COUNT_NOUN +
+    '))?|none|n\\/a|无(?:缺陷|问题|阻塞项)?)$',
+  'i',
+);
 const EDGE_EMOJI_RE =
   /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+|(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\s)+$/gu;
 

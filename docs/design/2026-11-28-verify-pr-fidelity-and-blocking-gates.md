@@ -136,7 +136,13 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   `files` on CI `publish-verify`; `null` fail-closed when paths cannot be
   computed or exceed the 100-file window) and embed it alongside `commits` and
   `reviewSha256` inside the host-held `pr.json` snapshot before hashing
-  `pr.sha256`.
+  `pr.sha256`. Trigger keywords are matched as delimited tokens of **every**
+  path segment (plus a small set of hyphen/underscore compounds), never as
+  substrings of the basename: substring matching both missed a repacker
+  organised into a directory (`scripts/rootfs/build.mjs`) and flagged 107
+  ordinary files whose names merely contain `tar` (`startup-prefetch.ts`,
+  `Avatar.tsx`). Generic English words (`extract`, `archive`, `overlayfs`) are
+  deliberately not triggers.
 - **`scripts/verify-pr-fidelity-probe.mjs`**:
   Standalone zero-dependency probe measuring two distinct non-overlapping
   directories across all five axes (`file-type` requiring `symlink` + `fifo`
@@ -150,7 +156,12 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     `assertions.json transform` (`"none"` | `"extract-repack"` |
     `"full-differential-oracle"`) and visible `**Transform.** <value>` inside
     `report.md`'s `Methodology` section (ignoring fenced code blocks, HTML
-    comments, and `<details>` folds).
+    comments, and `<details>` folds). A bare list entry opens a Methodology
+    only when the next visible line is the `**Boundary.**` declaration, so a
+    table-of-contents entry (`2. Methodology`) cannot host the Transform
+    declaration. The value pattern spells emphasis with a single character
+    class: listing `\*\*` beside `[*_]` made the alternation ambiguous and a
+    40-star value with a failing tail hung the checker.
   - Refuse `transform: "none"` fail-closed when host `fidelityTriggerPaths` is
     non-empty, `null`, or omitted on a review-bound host context (preserving
     single-line `reviewSha256=null` error routing when review fetch failed), or
@@ -165,7 +176,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     - valid `manifestSha256`, non-root `uid` matching `boundary-gate.json`,
       `xattrsSupported === true` with `xattrsObservedCount >= 1`, real sparse
       bytes, and a visible 12-hex `manifestSha256` prefix cited in `report.md`
-      (HTML comments stripped). A payload that parses but is not an object
+      (HTML comments stripped). Stripping removes paired comments **and**
+      truncates at an unclosed opener, which hides its tail exactly as GitHub
+      renders it; an opener inside an inline code span is literal text and does
+      not truncate. A payload that parses but is not an object
       (`null`, `[]`, `{}`) is refused like an unparsable one:
       `JSON.parse('null')` succeeds, so parse success alone is not evidence
       of a measurement.
@@ -239,8 +253,16 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       zero count or a numeric measurement with a unit is the positive
       evidence that the row reports a metric, not a finding
       (`| Critical path | 120ms |`, `| Critical | 0 |`), under any header
-      name; a bare number is a count column and does not discharge
-      (`| Critical overflow | 3 |`).
+      name. A count column does not discharge, whether bare
+      (`| Critical overflow | 3 |`) or spelled out
+      (`| Critical regression | 1 regression |`, `3 issues`); only a zero
+      count does (`0 issues`, `0 crashes`). A label also survives its
+      decoration and its container: a task-list item
+      (`- [ ] P1: worker leak`), an emoji-decorated heading
+      (`## 🔴 P1 leaking fd`) and a multi-word description
+      (`| Critical regression in auth |`) are the same label, while a fence
+      that is the first child of a list item stays code and invents no
+      phantom blocker.
     - `extractBlockingReviewItems` enforces PR URL coordinate binding and maps
       review signals **1-to-1 by canonical GitHub URL** (zero bilingual
       duplication and zero prose state-table inference):

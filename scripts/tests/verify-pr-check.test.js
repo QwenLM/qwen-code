@@ -7302,6 +7302,76 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         /report\.md Methodology must include a \*\*Transform\.\*\* line/,
       );
 
+      // Review R14-2: a table-of-contents entry is not a Methodology section, so
+      // a Transform declaration parked below it must not satisfy the gate.
+      const tocOnlyReport = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Contents',
+            '1. Summary',
+            '2. Methodology',
+            '3. Results',
+            '',
+            '**Transform.** none',
+            '',
+            '## Results',
+          ].join('\n'),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(tocOnlyReport.errors.join('\n')).toMatch(
+        /report\.md Methodology must include a \*\*Transform\.\*\* line/,
+      );
+
+      // A bare-list Methodology whose next line IS the Boundary declaration
+      // still opens a real section.
+      const bareListMethodology = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '2. Methodology',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** none.',
+          ].join('\n'),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(bareListMethodology.errors.join('\n')).not.toMatch(
+        /report\.md Methodology must include a \*\*Transform\.\*\* line/,
+      );
+
+      // The Transform value regex listed `\*\*` alongside `[*_]`, an ambiguous
+      // alternation that partitioned an emphasis run exponentially: a 40-star
+      // value with a failing tail hung the checker. It must answer promptly.
+      const emphasisStarted = Date.now();
+      const emphasisRun = checkArtifacts({
+        files: makePassingFiles({
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            `**Transform.** ${'*'.repeat(40)}!`,
+          ].join('\n'),
+        }),
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityTriggerPaths: [],
+      });
+      expect(Array.isArray(emphasisRun.errors)).toBe(true);
+      expect(Date.now() - emphasisStarted).toBeLessThan(4000);
+
       const conflicting = checkArtifacts({
         files: makePassingFiles({
           report: [
@@ -7507,6 +7577,56 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         fidelityProbeText: b0.probeText,
       });
       expect(hiddenManifest.errors.join('\n')).toMatch(
+        /report\.md must cite the host fidelity probe manifestSha256 prefix/,
+      );
+
+      // Review R1-4 (round 14): an UNCLOSED comment hides its tail on GitHub, so
+      // a paired-tag regex alone let the only citation bind while invisible.
+      const unclosedManifest = checkArtifacts({
+        files: {
+          ...makeTransformFiles('extract-repack', b0),
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** extract-repack.',
+            '<!--',
+            `probe manifest ${b0.manifestPrefix}`,
+            '',
+          ].join('\n'),
+        },
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: b0.probeText,
+      });
+      expect(unclosedManifest.errors.join('\n')).toMatch(
+        /report\.md must cite the host fidelity probe manifestSha256 prefix/,
+      );
+
+      // A backticked opener is literal text and must not truncate the report.
+      const literalOpener = checkArtifacts({
+        files: {
+          ...makeTransformFiles('extract-repack', b0),
+          report: [
+            `PR #18581 (${HEAD_OID}) — **Verdict: merge-ready**`,
+            '',
+            '## Methodology',
+            '',
+            '**Boundary.** Ran inside a detached container.',
+            '**Transform.** extract-repack.',
+            'The marker `<!--` is literal here.',
+            `probe manifest ${b0.manifestPrefix}`,
+          ].join('\n'),
+        },
+        expectedBase: BASE_OID,
+        expectedHead: HEAD_OID,
+        coordinates: COORDS,
+        fidelityProbeText: b0.probeText,
+      });
+      expect(literalOpener.errors.join('\n')).not.toMatch(
         /report\.md must cite the host fidelity probe manifestSha256 prefix/,
       );
 
@@ -8319,6 +8439,110 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
           '| Finding | Count |\n| --- | --- |\n| Critical overflow | 3 |',
         ),
       ).toBe(true);
+
+      // Verify-19 F2: a spelled-out positive count is a count column too. Only
+      // a zero count discharges, and a real measurement keeps its unit.
+      for (const count of [
+        '1 regression',
+        '3 issues',
+        '2 occurrences',
+        '1 crash',
+        '3 failures',
+        '3 errors',
+        '3 hits',
+        '3 cases',
+        '3 crashes',
+        '3 regressions',
+      ]) {
+        expect(
+          hasBlockingSeverityTag(
+            `| Finding | Count |\n| --- | --- |\n| Critical overflow | ${count} |`,
+          ),
+          count,
+        ).toBe(true);
+      }
+      for (const zero of ['0 issues', '0 crashes', '0 regressions']) {
+        expect(
+          hasBlockingSeverityTag(
+            `| Finding | Count |\n| --- | --- |\n| Critical overflow | ${zero} |`,
+          ),
+          zero,
+        ).toBe(false);
+      }
+      for (const measure of ['120ms', '3K', '3x', '3 hours', '1.2s', '45%']) {
+        expect(
+          hasBlockingSeverityTag(
+            `| Metric | Value |\n| --- | --- |\n| Critical path | ${measure} |`,
+          ),
+          measure,
+        ).toBe(false);
+      }
+
+      // Review R1-1 (round 14): task-list items, emoji-decorated headings and
+      // multi-word descriptions are the same label, not unenumerated layouts.
+      expect(hasBlockingSeverityTag('- [ ] P1: worker leak')).toBe(true);
+      expect(hasBlockingSeverityTag('- [ ] **P1** session leak')).toBe(true);
+      expect(hasBlockingSeverityTag('- [x] Critical: session leak')).toBe(true);
+      expect(hasBlockingSeverityTag('## 🔴 P1 leaking fd')).toBe(true);
+      expect(hasBlockingSeverityTag('## 🔴 Critical null deref')).toBe(true);
+      expect(
+        hasBlockingSeverityTag(
+          '| Finding | Notes |\n| --- | --- |\n| Critical regression in auth | Crash |',
+        ),
+      ).toBe(true);
+      // A fence that is the first child of a list item is code, not a blocker.
+      expect(
+        hasBlockingSeverityTag('- ```\n  [P1] this is an example\n  ```'),
+      ).toBe(false);
+      expect(
+        hasBlockingSeverityTag(
+          '- ```\n  [P1] real blocker\n  ```\n\n[P1] real blocker outside',
+        ),
+      ).toBe(true);
+
+      // The Transform value regex must stay linear on an emphasis run too.
+      for (const stars of [30, 2000]) {
+        const started = Date.now();
+        expect(hasBlockingSeverityTag(`## P1 ${'*'.repeat(stars)}`)).toBe(true);
+        expect(Date.now() - started).toBeLessThan(2000);
+      }
+
+      // Whitespace consumers must not overlap either: a decoration star with a
+      // leading `[ \t]*` made a 20k-space heading take seconds.
+      for (const body of [
+        `## ${' '.repeat(20000)}x`,
+        `- [ ]${' '.repeat(20000)}x`,
+        `## ${'🔴'.repeat(10000)}x`,
+      ]) {
+        const started = Date.now();
+        expect(typeof hasBlockingSeverityTag(body)).toBe('boolean');
+        expect(Date.now() - started).toBeLessThan(2000);
+      }
+    });
+
+    it('extractBlockingReviewItems recognises a task-list blocker in a maintainer top-level comment', () => {
+      const url =
+        'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-310';
+      const res = extractBlockingReviewItems(
+        {
+          threads: [],
+          changeRequests: [],
+          reviewBodies: [],
+          issueComments: [
+            {
+              url,
+              author: 'maintainer',
+              association: 'MEMBER',
+              body: '- [ ] P1: worker leak',
+            },
+          ],
+        },
+        { coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18581 } },
+      );
+      expect(res.errors).toEqual([]);
+      expect(res.items.map((i) => [i.kind, i.url])).toEqual([
+        ['issue-comment', url],
+      ]);
     });
 
     it('extractBlockingReviewItems applies 1 URL = 1 item deterministically (no bilingual duplication, enforces coordinates and trust)', () => {

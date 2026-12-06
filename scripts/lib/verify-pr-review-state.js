@@ -168,8 +168,44 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 const FIDELITY_TRIGGER_NON_PROD_PATH_RE =
   /(?:^|\/)(?:docs|\.qwen|__tests__|__fixtures__|test|tests)\/|\.(?:md|mdx|txt)$|\.(?:test|spec)\.[cm]?[jt]sx?$|^scripts\/verify-pr-(?:check|prepare|guard|fidelity-probe|vm-runner|vm-local)\./i;
-const FIDELITY_TRIGGER_PATH_RE =
-  /(?:^|\/)[^/]*(?:repack|unpack|extract|archive|tar(?:ball)?|cpio|initrd|initramfs|squashfs|rootfs|ext[234]|mkfs|disk[-_]?image|vm[-_]?image|vm[-_]?host|vm[-_]?disk|image[-_]?build|build[-_]?(?:image|vm|rootfs|disk|ext[234]|squashfs|initrd)|fs[-_]?image|overlayfs)[^/]*\.(?:[cm]?[jt]sx?|sh|py|bash)$/i;
+const FIDELITY_TRIGGER_EXT_RE = /\.(?:[cm]?[jt]sx?|sh|py|bash)$/i;
+// Keywords are matched as delimited tokens of *every* path segment, not as
+// substrings of the basename: `[^/]*tar[^/]*` both missed directory-organised
+// repackers (`scripts/rootfs/build.mjs`) and flagged 107 ordinary files whose
+// names merely contain `tar` (`startup-prefetch.ts`, `Avatar.tsx`). Generic
+// English words (`extract`, `archive`, `overlayfs`) are deliberately absent —
+// they name unrelated utilities far more often than image derivation.
+const FIDELITY_TRIGGER_TOKENS = new Set([
+  'repack',
+  'repacker',
+  'unpack',
+  'unpacker',
+  'cpio',
+  'initrd',
+  'initramfs',
+  'squashfs',
+  'rootfs',
+  'ext2',
+  'ext3',
+  'ext4',
+  'e2fsprogs',
+  'mkfs',
+  'tar',
+  'tarball',
+]);
+const FIDELITY_TRIGGER_COMPOUND_RE =
+  /(?:disk|vm|fs|image)[-_](?:image|host|disk|build)|(?:image|build)[-_](?:image|vm|rootfs|disk|ext[234]|squashfs|initrd)|build[-_](?:image|vm|rootfs|disk)/i;
+
+function isFidelityTriggerPath(p) {
+  if (!FIDELITY_TRIGGER_EXT_RE.test(p)) return false;
+  for (const segment of p.split('/')) {
+    if (FIDELITY_TRIGGER_COMPOUND_RE.test(segment)) return true;
+    for (const token of segment.toLowerCase().split(/[^a-z0-9]+/)) {
+      if (FIDELITY_TRIGGER_TOKENS.has(token)) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Host-verifiable path-based detector for extract-repack / archive / image-
@@ -184,7 +220,7 @@ export function detectFidelityTriggerPaths(changedPaths) {
   for (const rawPath of changedPaths) {
     const p = String(rawPath).replace(/\\/g, '/').replace(/^\.\//, '');
     if (!p || FIDELITY_TRIGGER_NON_PROD_PATH_RE.test(p)) continue;
-    if (FIDELITY_TRIGGER_PATH_RE.test(p)) {
+    if (isFidelityTriggerPath(p)) {
       triggered.add(p);
     }
   }

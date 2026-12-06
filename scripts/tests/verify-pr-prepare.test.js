@@ -6143,6 +6143,30 @@ describe('trust classification and mandatory escalation (§4)', () => {
         'tools/build-image.sh',
       ]);
 
+      // Review R14-1: keywords are matched per path segment, so a repacker
+      // organised into a directory still triggers, while ordinary files whose
+      // names merely contain `tar`/`extract`/`archive` do not.
+      expect(
+        detectFidelityTriggerPaths([
+          'scripts/e2fsprogs/derive.mjs',
+          'scripts/rootfs/build.mjs',
+          'scripts/repack/index.mjs',
+        ]),
+      ).toEqual([
+        'scripts/e2fsprogs/derive.mjs',
+        'scripts/repack/index.mjs',
+        'scripts/rootfs/build.mjs',
+      ]);
+      expect(
+        detectFidelityTriggerPaths([
+          'packages/cli/src/startup/startup-prefetch.ts',
+          'packages/core/src/memory/extract.ts',
+          'packages/web-shell/client/components/Avatar.tsx',
+          'packages/core/src/utils/session-archive.ts',
+          'packages/acp-bridge/src/channel-startup.ts',
+        ]),
+      ).toEqual([]);
+
       // End-to-end prepare writes fidelityTriggerPaths into the digest-bound
       // host snapshot even when `.gitattributes` marks the file `-diff`.
       const { dir, base } = makeRepo();

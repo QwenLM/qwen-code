@@ -3545,10 +3545,16 @@ the report what the count holds.
    description merely opening with a status or zero token stays blocking,
    and a resolution claim carrying an open cue stays blocking too. A
    two-column table row is discharged only when its other cell is a zero
-   count or a numeric measurement with a unit, while a bare number is a
-   count column and does not discharge a finding row. Every severity word
-   takes the same qualified form in any table column, with no finding-noun
-   allowlist and no severity-column header requirement.
+   count or a numeric measurement with a unit, while a count column does not
+   discharge a finding row whether it is a bare number or a spelled-out
+   positive count. Every severity word takes the same qualified form in any
+   table column, with no finding-noun allowlist and no severity-column
+   header requirement, and a label keeps its force inside a task-list item,
+   under an emoji-decorated heading, or with a multi-word description. A
+   Methodology section is opened by a heading or by a bare list entry whose
+   next visible line is the Boundary declaration, never by a table-of-
+   contents entry, and the manifest citation must be visible: an unclosed
+   HTML comment hides everything after it.
 5. **Corrections**, when an earlier review round or bot comment described
    the code inaccurately (a wrong ARIA role, a wrong mechanism, a
    misattributed cause). State the correct fact with its evidence and label
