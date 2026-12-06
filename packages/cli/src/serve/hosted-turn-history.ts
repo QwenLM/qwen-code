@@ -148,3 +148,15 @@ export function filterHostedTurnHistory(
     return !excluded;
   });
 }
+
+export function consumedHostedModelRounds(
+  records: readonly ChatRecord[],
+  promptId: string,
+): number {
+  return records.filter(
+    (entry) =>
+      entry.daemonPromptId === promptId &&
+      entry.type === 'assistant' &&
+      !entry.clientInitiatedSkills,
+  ).length;
+}

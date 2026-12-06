@@ -32,6 +32,7 @@ import {
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
+  HostedModelRoundLimitError,
   hostedToolOutputBudget,
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
@@ -51,6 +52,7 @@ import {
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
+  consumedHostedModelRounds,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
@@ -777,6 +779,10 @@ export function registerHostedTakeoverRoutes({
             skills: session.skills,
             toolTurn,
             resumeFromToolResults: resumeParts,
+            initialRound: consumedHostedModelRounds(projected, promptId),
+            ...(session.extensionAgentMaxTurns !== undefined
+              ? { maxRounds: session.extensionAgentMaxTurns }
+              : {}),
             textDeltas: deltas,
           });
           await commit(
@@ -794,6 +800,8 @@ export function registerHostedTakeoverRoutes({
             failureReason = 'image_input_unsupported';
           if (state === 'error' && cause instanceof HostedModelUnavailableError)
             failureReason = 'model_unavailable';
+          if (state === 'error' && cause instanceof HostedModelRoundLimitError)
+            failureReason = 'model_round_limit';
           if (state === 'error' && cause instanceof HostedModelApiError)
             failureReason = cause.code;
           if (state === 'error') {

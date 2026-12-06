@@ -2314,7 +2314,11 @@ export function registerHostedSessionOpenRoutes({
             (name) =>
               (agent.tools && !agent.tools.includes(name)) ||
               agent.disallowedTools?.includes(name),
-          )
+          ) ||
+          (agent.maxTurns !== undefined &&
+            (typeof agent.maxTurns !== 'number' ||
+              !Number.isSafeInteger(agent.maxTurns) ||
+              agent.maxTurns <= 0))
         )
           throw new Error('Child extension descriptor changed.');
         session.extensionAgentTools = descriptor.toolNames;
@@ -2322,6 +2326,8 @@ export function registerHostedSessionOpenRoutes({
           agent.systemPrompt,
           descriptor.pin.extensionId,
         );
+        if (agent.maxTurns !== undefined)
+          session.extensionAgentMaxTurns = agent.maxTurns;
         session.extensionAgentPins = source.packages.map((entry) => entry.pin);
         if (!passiveRecovery)
           await extensionManagement.bootstrap(

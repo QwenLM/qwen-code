@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { ManagedSessionEvent } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
+  consumedHostedModelRounds,
   excludedHostedPrompts,
   filterHostedTurnHistory,
   isExcludedHostedRecord,
@@ -245,4 +246,32 @@ describe('Hosted snapshot turn identities', () => {
       expect(records).toEqual(original);
     },
   );
+
+  it('counts only non-client-initiated assistant records for the active prompt', () => {
+    const base = {
+      parentUuid: null,
+      sessionId: 'session',
+      timestamp: '2026-12-06T00:00:00.000Z',
+      cwd: '/workspace',
+      version: 'hosted-harness/1',
+    };
+    const records: ChatRecord[] = [
+      { ...base, uuid: 'p0-a', type: 'assistant', daemonPromptId: 'other' },
+      { ...base, uuid: 'p1-u', type: 'user', daemonPromptId: 'p1' },
+      {
+        ...base,
+        uuid: 'p1-skill',
+        type: 'assistant',
+        daemonPromptId: 'p1',
+        clientInitiatedSkills: true,
+      },
+      { ...base, uuid: 'p1-tr0', type: 'tool_result', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-a1', type: 'assistant', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-tr1', type: 'tool_result', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-a2', type: 'assistant', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-sys', type: 'system', daemonPromptId: 'p1' },
+    ];
+    expect(consumedHostedModelRounds(records, 'p1')).toBe(2);
+    expect(consumedHostedModelRounds(records, 'missing')).toBe(0);
+  });
 });

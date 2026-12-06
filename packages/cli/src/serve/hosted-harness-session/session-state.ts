@@ -109,6 +109,7 @@ export interface HostedSession {
   extensionAgentPins?: ManagedExtensionApplyCommand['extensions'];
   extensionAgentTools?: readonly string[];
   extensionAgentPrompt?: string;
+  extensionAgentMaxTurns?: number;
   clientId: string;
   cwd: string;
   streams: Set<() => void>;
