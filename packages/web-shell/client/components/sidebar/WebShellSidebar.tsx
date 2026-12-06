@@ -237,6 +237,7 @@ import {
 } from '../../session-catalog/session-live-work';
 import { useWorkspaceSessionLiveState } from '../../session-catalog/workspace-session-live-state';
 import { StandaloneRecents } from './StandaloneRecents';
+import { useSessionDeleteState } from './use-session-delete-state';
 import { RecentSessions } from './RecentSessions';
 import { ActivityDateSessions } from './ActivityDateSessions';
 import { LocalFilesControl } from '../LocalFilesControl';
@@ -6934,36 +6935,10 @@ export function WebShellSidebar({
     [autofixPrCtx, resolveSessionWorkspaceScope, sessionActionItems, t],
   );
 
-  const standaloneDeleteReady =
-    connection.status === 'connected' &&
-    Boolean(connection.clientId) &&
-    !connection.error &&
-    !connection.loadingTranscript &&
-    !connection.catchingUp;
-  const getSessionDeleteState = useCallback(
-    (
-      session: DaemonSessionSummary,
-      isCurrent: boolean,
-      isCurrentStandalone: boolean,
-      busy: boolean,
-    ) => {
-      const notReady = isCurrentStandalone && !standaloneDeleteReady;
-      const standaloneRunning =
-        isCurrentStandalone && currentSessionRunning === true;
-      const blocked =
-        sessionBlocksDelete(session, isCurrent) || standaloneRunning;
-      return {
-        deleteDisabled: busy || notReady || blocked,
-        deleteDisabledTitle: notReady
-          ? t('sidebar.currentStandaloneNotReady')
-          : isCurrent && (standaloneRunning || hasLiveWork(session))
-            ? t('sidebar.currentDeleteDisabled')
-            : blocked
-              ? t('sidebar.deleteRunningDisabled')
-              : undefined,
-      };
-    },
-    [currentSessionRunning, standaloneDeleteReady, t],
+  const getSessionDeleteState = useSessionDeleteState(
+    connection,
+    currentSessionRunning,
+    t,
   );
 
   const renderSessionRow = useCallback(

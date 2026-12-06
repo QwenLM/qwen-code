@@ -595,6 +595,11 @@ import {
 } from './hooks/useMessages';
 import { useSessionSources } from './hooks/useSessionSources';
 import { useContextCompressionReconcile } from './hooks/useContextCompressionReconcile';
+import {
+  useLeaveStandaloneForDelete,
+  type NewSessionIntent,
+  type SessionActionsWithCreate,
+} from './hooks/use-leave-standalone-for-delete';
 import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
@@ -2007,42 +2012,6 @@ interface AppProps extends WebShellProps {
   restartSseOnPrompt?: boolean;
   historyPageSize?: number;
 }
-
-type SessionActionsWithCreate = {
-  createSession: (options?: {
-    workspaceCwd?: string;
-    getCurrentWorkspaceCwd?: () => string | undefined;
-    sessionContext?: DaemonProductSessionContext;
-    approvalMode?: string;
-    sourceType?: string;
-    worktree?: { slug?: string };
-    branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-  }>;
-  attachSession: () => Promise<void>;
-  clearSession: (options?: {
-    dropSessionContext?: boolean;
-    requireDetachSessionId?: string;
-  }) => Promise<void>;
-  releaseSession: (sessionId: string) => Promise<void>;
-};
-
-type NewSessionIntent =
-  | { kind: 'global' }
-  /**
-   * Stay in the current context. From a Live chat that means a fresh Live
-   * conversation, unless `leaveLive` sends the new chat to the trusted
-   * primary workspace the way a cold draft starts (or to a standalone draft
-   * when there is no trusted primary, or to a plain cwd-less draft when the
-   * daemon offers neither). Leaving also drops the connection's live session
-   * context, so the resulting draft does not inherit Live on its first
-   * prompt.
-   */
-  | { kind: 'inherit'; leaveLive?: boolean }
-  | { kind: 'workspace'; cwd: string };
 
 /**
  * Result of creating the session a submitted prompt owns. `detachedSession`
@@ -19032,39 +19001,13 @@ export function App({
       workspace.status,
     ],
   );
-  const leaveCurrentStandaloneForDelete = useCallback(
-    (sessionId: string) => {
-      const current = connectionRef.current;
-      // A retry can outlive a successful leave. An unsettled connection must
-      // not certify that this tab no longer holds the candidate attachment.
-      if (
-        current.sessionId !== sessionId &&
-        current.status === 'connected' &&
-        !current.error &&
-        !current.loadingTranscript &&
-        !current.catchingUp &&
-        (!current.sessionId || current.clientId)
-      ) {
-        return Promise.resolve(true);
-      }
-      if (
-        current.sessionId !== sessionId ||
-        current.sessionContext?.kind !== 'standalone'
-      ) {
-        pushToast('warning', t('sidebar.standaloneDeleteCancelled'));
-        return Promise.resolve(false);
-      }
-      if (currentSessionRunningRef.current) {
-        pushToast('warning', t('sidebar.currentDeleteDisabled'));
-        return Promise.resolve(false);
-      }
-      return createNewSession(
-        { kind: 'global' },
-        { requireDetachSessionId: sessionId },
-      );
-    },
-    [createNewSession, pushToast, t],
-  );
+  const leaveCurrentStandaloneForDelete = useLeaveStandaloneForDelete({
+    connectionRef,
+    currentSessionRunningRef,
+    createNewSession,
+    pushToast,
+    t,
+  });
   /**
    * Serializes workspace intent. An active session keeps its owner and is
    * replaced by a fresh chat; a draft only changes its next-session target.
