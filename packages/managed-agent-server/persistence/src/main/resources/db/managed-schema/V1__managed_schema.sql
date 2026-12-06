@@ -1624,7 +1624,8 @@ CREATE TABLE ma_harness_request (
     CONSTRAINT pk_ma_harness_request_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed through the Harness work poll, to the holder of a pull-held Session or to any capable poller for Session-free work; never journaled.';
 
-CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state, is_turn_start);
+CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
+CREATE INDEX idx_ma_harness_request_turn_delivery ON ma_harness_request (holder_boot_id, state, is_turn_start);
 CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
 CREATE INDEX idx_ma_harness_request_deadline ON ma_harness_request (deadline);
 
