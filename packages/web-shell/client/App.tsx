@@ -21357,11 +21357,10 @@ export function App({
       Boolean(resolveAutofixWorkspaceCwd(workspaceCwd)),
     [resolveAutofixWorkspaceCwd],
   );
-  const isAutofixWatchStateReadyForWorkspace = useCallback(
-    (workspaceCwd?: string): boolean => {
-      if (!sharedAutofixPrWatches.loaded) return false;
+  const resolveAutofixWatchListKeyForWorkspace = useCallback(
+    (workspaceCwd?: string): string | undefined => {
       const targetCwd = resolveAutofixWorkspaceCwd(workspaceCwd);
-      if (!targetCwd) return false;
+      if (!targetCwd) return undefined;
       const idx = autofixPrOperableWorkspaces.findIndex(
         (ws) => ws.cwd === targetCwd,
       );
@@ -21371,17 +21370,36 @@ export function App({
           : targetCwd === workspace.capabilities?.workspaceCwd
             ? undefined
             : null;
-      if (id === null) return false;
-      return sharedAutofixPrWatches.lists.has(autofixPrWatchesKey(id));
+      if (id === null) return undefined;
+      return autofixPrWatchesKey(id);
     },
     [
       autofixPrOperableWorkspaces,
       autofixPrWatchWorkspaceIds,
       resolveAutofixWorkspaceCwd,
-      sharedAutofixPrWatches.lists,
-      sharedAutofixPrWatches.loaded,
       workspace.capabilities?.workspaceCwd,
     ],
+  );
+  const isAutofixWatchStateReadyForWorkspace = useCallback(
+    (workspaceCwd?: string): boolean => {
+      if (!sharedAutofixPrWatches.loaded) return false;
+      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
+      return key !== undefined && sharedAutofixPrWatches.lists.has(key);
+    },
+    [
+      resolveAutofixWatchListKeyForWorkspace,
+      sharedAutofixPrWatches.lists,
+      sharedAutofixPrWatches.loaded,
+    ],
+  );
+  const getAutofixWatchListForWorkspace = useCallback(
+    (workspaceCwd?: string) => {
+      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
+      return key === undefined
+        ? undefined
+        : sharedAutofixPrWatches.lists.get(key);
+    },
+    [resolveAutofixWatchListKeyForWorkspace, sharedAutofixPrWatches.lists],
   );
   const canStartAnyAutofixWatch = useMemo(
     () =>
@@ -21598,6 +21616,7 @@ export function App({
             loaded: sharedAutofixPrWatches.loaded,
             reload: sharedAutofixPrWatches.reload,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
+            getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
@@ -21608,6 +21627,7 @@ export function App({
       autofixPrEnabled,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
+      getAutofixWatchListForWorkspace,
       isAutofixWatchStateReadyForWorkspace,
       openAutofixPrWatch,
       sharedAutofixPrWatches.error,

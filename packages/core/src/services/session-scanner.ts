@@ -6,11 +6,13 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, statSync } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
 import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
 import type { TitleSource } from './chatRecordingService.js';
@@ -21,6 +23,13 @@ const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
+/**
+ * Maximum head bytes scanned on the fast path before escalating to the legacy
+ * fallback reader. Hitting this 1 MiB cap intentionally discards the partial
+ * head read and lets the fallback re-read from offset 0 — an accepted rare-path
+ * cost that keeps the fast-path/fallback boundary simple and strictly bounded.
+ */
+export const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
@@ -1132,4 +1141,161 @@ export async function forEachPrunedTranscriptLine(
     return undefined;
   }
   return hashMeta ? { ...meta, hash: hashMeta } : meta;
+}
+
+export type CatalogHeadWindowResult<T> =
+  | {
+      status: 'ok';
+      records: T[];
+      headComplete: boolean;
+      headTitleWindow: string;
+    }
+  | { status: 'empty' }
+  | { status: 'fallback' };
+
+function findLastLineBreakByte(buffer: Buffer, length: number): number {
+  for (let i = length - 1; i >= 0; i--) {
+    const b = buffer[i];
+    if (b === 0x0a || b === 0x0d) {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Parses the initial 64 KiB head window of a catalog transcript and, when
+ * line 0 already parsed cleanly but early large snapshots (such as
+ * `attribution_snapshot` or `memory_catalog_snapshot`) pushed the first
+ * `maxLines` past 64 KiB before early-complete metadata was resolved,
+ * continues reading forward on the already-open handle up to
+ * {@link MAX_CATALOG_HEAD_BYTES} (1 MiB) until `maxLines` or EOF is reached,
+ * emitting `fallback` if that cap is hit before `maxLines` or EOF.
+ *
+ * Mirrors `scan_one_catalog_entry` in `qwen-session-scan.rs` so the JS and
+ * Rust tracks stay identical on both metadata and fallback counts.
+ */
+export async function readCatalogHeadWindow<T>(options: {
+  handle: FileHandle;
+  filePath: string;
+  buffer: Buffer;
+  initialSize: number;
+  fits: boolean;
+  headLength: number;
+  maxLines: number;
+  chunkSize: number;
+  isManagedFirstRecord: (record: T) => boolean;
+  hasSufficientHead: (records: T[]) => boolean;
+  signal?: AbortSignal;
+}): Promise<CatalogHeadWindowResult<T>> {
+  const {
+    handle,
+    filePath,
+    buffer,
+    initialSize,
+    fits,
+    headLength,
+    maxLines,
+    chunkSize,
+    isManagedFirstRecord,
+    hasSufficientHead,
+    signal,
+  } = options;
+
+  const headWindowLen = Math.min(headLength, chunkSize);
+  const headComplete = initialSize <= chunkSize;
+  const headRecordsEnd = headComplete
+    ? headWindowLen
+    : findLastLineBreakByte(buffer, headWindowLen);
+  const headTitleEnd = headComplete
+    ? 0
+    : buffer.subarray(0, headWindowLen).lastIndexOf(0x0a) + 1;
+  const headTitleWindow =
+    !headComplete && headTitleEnd > 0
+      ? buffer.toString('utf8', 0, headTitleEnd)
+      : '';
+
+  const records: T[] = [];
+  const appendLines = (text: string): boolean => {
+    for (const line of text.split(/\r\n|[\r\n]/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
+      if (!parsed.complete || parsed.records.length !== 1) return false;
+      if (records.length === 0 && isManagedFirstRecord(parsed.records[0])) {
+        return false;
+      }
+      records.push(parsed.records[0]);
+      if (records.length === maxLines) break;
+    }
+    return true;
+  };
+
+  if (!appendLines(buffer.toString('utf8', 0, headRecordsEnd))) {
+    return { status: 'fallback' };
+  }
+  if (records.length === 0) {
+    return headComplete ? { status: 'empty' } : { status: 'fallback' };
+  }
+
+  if (
+    !headComplete &&
+    records.length < maxLines &&
+    !hasSufficientHead(records)
+  ) {
+    if (fits) {
+      if (!appendLines(buffer.toString('utf8', headRecordsEnd, headLength))) {
+        return { status: 'fallback' };
+      }
+    } else {
+      const maxHeadEnd = Math.min(initialSize, MAX_CATALOG_HEAD_BYTES);
+      let pendingParts: Buffer[] =
+        headRecordsEnd < headLength
+          ? [Buffer.from(buffer.subarray(headRecordsEnd, headLength))]
+          : [];
+      let nextOffset = headLength;
+
+      while (records.length < maxLines && nextOffset < maxHeadEnd) {
+        const step = Math.min(chunkSize, maxHeadEnd - nextOffset);
+        const chunkRead = await handle.read(buffer, 0, step, nextOffset);
+        signal?.throwIfAborted();
+        if (chunkRead.bytesRead !== step) return { status: 'fallback' };
+        nextOffset += step;
+
+        const reachedEof = nextOffset === initialSize;
+        const chunkCompleteEnd = reachedEof
+          ? step
+          : findLastLineBreakByte(buffer, step);
+
+        if (chunkCompleteEnd > 0) {
+          const chunkSlice = buffer.subarray(0, chunkCompleteEnd);
+          const text =
+            pendingParts.length === 0
+              ? chunkSlice.toString('utf8')
+              : Buffer.concat([...pendingParts, chunkSlice]).toString('utf8');
+          if (!appendLines(text)) return { status: 'fallback' };
+          pendingParts =
+            chunkCompleteEnd < step
+              ? [Buffer.from(buffer.subarray(chunkCompleteEnd, step))]
+              : [];
+          if (records.length >= maxLines || reachedEof) {
+            break;
+          }
+        } else {
+          pendingParts.push(Buffer.from(buffer.subarray(0, step)));
+        }
+      }
+
+      if (nextOffset !== initialSize && records.length < maxLines) {
+        return { status: 'fallback' };
+      }
+    }
+  }
+
+  return {
+    status: 'ok',
+    records,
+    headComplete,
+    headTitleWindow,
+  };
 }

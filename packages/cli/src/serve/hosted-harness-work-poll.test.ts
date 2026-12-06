@@ -503,6 +503,80 @@ describe('Hosted Harness work poll', () => {
     );
   });
 
+  it('counts only delivered prompts against its Turn slots, and frees a refused prompt once its refusal is posted', async () => {
+    const other = '33333333-3333-4333-8333-333333333333';
+    const item = (requestId: string, sessionId: string, path: string) => ({
+      requestId,
+      tenantId: 'tenant-a',
+      sessionId,
+      placementEpoch: 2,
+      method: 'POST',
+      path,
+      headers: { 'Content-Type': 'application/json' },
+      body: Buffer.from('{}').toString('base64'),
+      deadline: Date.now() + 30_000,
+    });
+    let answer: (poll: number) => Reply = () => undefined;
+    const java = await controlPlane((poll) => answer(poll));
+    answer = (poll) => {
+      if (poll === 1)
+        return {
+          status: 200,
+          body: {
+            claims: [],
+            requests: [
+              item('decision-1', SESSION_ID, `/session/${SESSION_ID}/decision`),
+              item('prompt-1', other, `/session/${other}/prompt`),
+            ],
+          },
+        };
+      return java.polls[poll - 1]!.body['turnSlots'] === 0
+        ? { status: 200, body: { claims: [], requests: [] } }
+        : undefined;
+    };
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const app = express();
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session/:id/decision', async (_req, res) => {
+      await released;
+      res.status(204).end();
+    });
+    app.post('/session/:id/prompt', async (_req, res) => {
+      await released;
+      res.status(409).json({ code: 'hosted_turn_active' });
+    });
+    const delivering: string[][] = [];
+    const stop = startHostedHarnessWorkPoll({
+      workUrl: java.url,
+      dispatch: localDispatch(app),
+      token: 'harness-secret',
+      contract,
+      freeSlots: () => 1,
+      turnSlots: (sessions) => {
+        delivering.push([...sessions]);
+        return 1 - sessions.size;
+      },
+      owns: () => true,
+      stopWriterRenewal: () => {},
+      pauseMs: 20,
+    });
+    stops.add(stop);
+
+    await vi.waitFor(() => expect(delivering).toContainEqual([other]));
+    // The decision in flight for SESSION_ID holds no slot.
+    expect(delivering.flat()).not.toContain(SESSION_ID);
+    release();
+    await vi.waitFor(() => expect(java.replies).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(java.polls.at(-1)!.body).toMatchObject({ turnSlots: 1 }),
+    );
+  });
+
   it('skips a Session request whose deadline has passed without dispatching or replying', async () => {
     const expired = {
       requestId: 'expired-1',
