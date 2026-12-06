@@ -2608,16 +2608,13 @@ describe('git extension helpers', () => {
         allowContainedSymlinks: true,
       });
 
-    // Aborts once extraction has written data. `expectPartial` asserts the
-    // destination stays half-written (zip cancels promptly); tar 8 has no
-    // `signal` option, so its extraction runs to completion and only surfaces
-    // the abort reason afterwards (expectPartial=false).
+    // Aborts once extraction has written data; the destination must stay
+    // half-written.
     async function expectCancelledMidway(
       archivePath: string,
       extractionDest: string,
       fullSize: number,
       reasonMessage: string,
-      expectPartial: boolean,
     ): Promise<void> {
       const extractedFilePath = path.join(extractionDest, 'large.bin');
       const controller = new AbortController();
@@ -2636,12 +2633,9 @@ describe('git extension helpers', () => {
       }
       controller.abort(abortReason);
       await expect(extraction).rejects.toBe(abortReason);
-      const finalSize = await waitForStableFileSize(extractedFilePath);
-      if (expectPartial) {
-        expect(finalSize).toBeLessThan(fullSize);
-      } else {
-        expect(finalSize).toBe(fullSize);
-      }
+      expect(await waitForStableFileSize(extractedFilePath)).toBeLessThan(
+        fullSize,
+      );
     }
 
     async function tarAgentsSymlink(
@@ -2682,19 +2676,40 @@ describe('git extension helpers', () => {
       await expect(scan).rejects.toBe(abortReason);
     });
 
-    it('surfaces an abort raised during tar extraction after it completes', async () => {
-      const archivePath = inTemp('extract-cancel.tar.gz');
-      const content = randomBytes(32 * 1024 * 1024);
+    it('aborts a tar extraction midway and leaves remaining entries unwritten', async () => {
+      const archivePath = inTemp('extract-cancel-multi.tar.gz');
       const extractionDest = await makeDest();
-      await fs.writeFile(inTemp('large.bin'), content);
-      await tgz(archivePath, tempDir, ['large.bin']);
+      const sourceDir = await makeDest('multi-source');
+      // Enough entries that the abort, which fires a few milliseconds after
+      // the first file lands, is guaranteed to arrive before tar.x finishes.
+      const entryCount = 256;
+      const entrySize = 128 * 1024;
+      const payload = randomBytes(entrySize);
+      const entries: string[] = [];
+      await Promise.all(
+        Array.from({ length: entryCount }, async (_, index) => {
+          const name = `entry-${index}.bin`;
+          entries.push(name);
+          await fs.writeFile(path.join(sourceDir, name), payload);
+        }),
+      );
+      await tgz(archivePath, sourceDir, entries);
 
-      await expectCancelledMidway(
+      const controller = new AbortController();
+      const abortReason = new Error('cancel tar extraction');
+      const extraction = extractFile(
         archivePath,
         extractionDest,
-        content.length,
-        'cancel tar extraction',
-        false,
+        controller.signal,
+      );
+      await waitForFileData(path.join(extractionDest, 'entry-0.bin'));
+      controller.abort(abortReason);
+
+      await expect(extraction).rejects.toBe(abortReason);
+      // `onEntry` cancels between entries; without the guard, tar.x runs the
+      // whole archive to completion and this assertion fails.
+      expect((await fs.readdir(extractionDest)).length).toBeLessThan(
+        entryCount,
       );
     });
 
@@ -2781,7 +2796,6 @@ describe('git extension helpers', () => {
         extractionDest,
         content.length,
         'cancel zip extraction',
-        true,
       );
     });
 

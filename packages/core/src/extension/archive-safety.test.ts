@@ -115,9 +115,9 @@ describe('assertTarArchiveLinksAreSafe', () => {
   };
 
   /** Packs `entries` (relative to `cwd`) into an archive under `root`. */
-  const pack = async (entries: string[], cwd = root) => {
+  const pack = async (entries: string[], cwd = root, gzip = false) => {
     const archive = path.join(root, 'packed.tar');
-    await tar.c({ cwd, file: archive }, entries);
+    await tar.c({ cwd, file: archive, gzip }, entries);
     return archive;
   };
 
@@ -174,7 +174,10 @@ describe('assertTarArchiveLinksAreSafe', () => {
   it('stops reading the archive when the signal aborts mid-scan', async () => {
     const archiveBytes = 16 * 1024 * 1024;
     await fs.writeFile(path.join(root, 'large.bin'), randomBytes(archiveBytes));
-    const archive = await pack(['large.bin']);
+    // Production callers always hand the scan a gzip archive (`github.ts`
+    // passes `.tar.gz`, `npm.ts` passes `.tgz`); the abort here must go
+    // through the decompression codec, not a plain `.tar` stream end.
+    const archive = await pack(['large.bin'], root, true);
 
     let bytesRead = 0;
     streamProbe.onReadStream = (filePath, options, original) => {

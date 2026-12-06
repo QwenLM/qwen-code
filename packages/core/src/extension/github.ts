@@ -1373,27 +1373,19 @@ export async function extractFile(
   if (file.endsWith('.tar.gz')) {
     await assertTarArchiveLinksAreSafe(file, signal, options);
     signal?.throwIfAborted();
-    const stream = fs.createReadStream(file);
     // tar 8 exposes no `signal` option, and destroying the input stream while
-    // the gzip codec is still draining makes tar enqueue on an already-closed
+    // the gzip codec is draining makes tar enqueue on an already-closed
     // ReadableStream controller (an uncaught ERR_INVALID_STATE that kills the
-    // process). Leave the stream alive: the post-call signal?.throwIfAborted()
-    // below surfaces the abort reason once tar.x returns, and extractArchiveFile
-    // re-checks the signal afterwards.
-    try {
-      await tar.x({
-        input: stream,
-        cwd: dest,
-        // The opt-in fallback intentionally treats every tar warning as a
-        // failure; see docs/design/safe-archive-symlinks.md.
-        strict: options.allowContainedSymlinks === true,
-      });
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw error;
-    } finally {
-      stream.destroy();
-    }
+    // process). Cancel through `onEntry` instead: tar awaits it before each
+    // entry, and throwing there rejects without destroying the gzip input.
+    await tar.x({
+      file,
+      cwd: dest,
+      // The opt-in fallback intentionally treats every tar warning as a
+      // failure; see docs/design/safe-archive-symlinks.md.
+      strict: options.allowContainedSymlinks === true,
+      onEntry: () => signal?.throwIfAborted(),
+    });
   } else if (file.endsWith('.zip')) {
     await extractZipArchive(file, dest, signal, options);
   } else {
