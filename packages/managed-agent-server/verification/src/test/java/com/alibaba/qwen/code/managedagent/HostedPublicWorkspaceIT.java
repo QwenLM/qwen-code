@@ -90,6 +90,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachment;
@@ -2410,7 +2411,7 @@ class HostedPublicWorkspaceIT {
                 tenant, session);
         verify(observed).createOrLoad(tenant, session, false);
         verify(observed).submit(eq(tenant), eq(session), eq((String) admitted.get("prompt_id")),
-                any(), anyString(), eq((String) admitted.get("turn_id")));
+                any(), anyString(), eq((String) admitted.get("turn_id")), any(BooleanSupplier.class));
         assertThat(modelRequests).hasSize(4);
         assertThat(modelFailure.get()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
@@ -2494,7 +2495,8 @@ class HostedPublicWorkspaceIT {
         verify(observed, never()).createOrLoad(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).recoverManagedRuntime(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString());
-        verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString(), anyString());
+        verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString(), anyString(),
+                any(BooleanSupplier.class));
         assertThat(modelRequests).isEmpty();
         assertThat(modelFailure.get()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
