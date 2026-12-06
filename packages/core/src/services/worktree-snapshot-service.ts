@@ -576,9 +576,7 @@ async function checkoutMatchesCapture(
         }
         captureEntry(
           rel,
-          `file:${hash.digest('hex')}:${
-            (entry.mode ?? 0) & 0o100 ? '1' : '0'
-          }`,
+          `file:${hash.digest('hex')}:${(entry.mode ?? 0) & 0o100 ? '1' : '0'}`,
         );
       } else if (entry.type === 'SymbolicLink') {
         captureEntry(rel, `symlink:${JSON.stringify(entry.linkpath ?? '')}`);
