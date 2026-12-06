@@ -44,6 +44,44 @@
   text-align: start;
 }
 
+.selectionRow.selectionTreeChildRow {
+  padding-inline-start: 44px;
+}
+
+.selectionRow.selectionTreeChildRow .selectionCircle {
+  inset-inline-start: 22px;
+}
+
+.selectionRow.selectionTreeChildRow::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  bottom: 0;
+  inset-inline-start: 12px;
+  width: 8px;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent);
+  background-image: linear-gradient(
+    to bottom,
+    transparent calc(50% - 0.5px),
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent)
+      calc(50% - 0.5px),
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent)
+      calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.selectionRow.selectionTreeChildRow.sessionTreeChildRowLast::after {
+  bottom: 50%;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent);
+  border-end-start-radius: 4px;
+  background-image: none;
+}
+
 .selectionRow:hover,
 .sessionRow.selectionRowChecked {
   background: var(--sidebar-accent);
@@ -1102,24 +1140,66 @@ button.livePendingSession:hover {
   }
 }
 
-/* A parent row keeps its chevron at the start of the title; a child row aligns its
-   title under the parent's, so the lineage reads as one block. */
+/* A parent row places its chevron inside the leading gutter while keeping its
+   title aligned with sibling root rows; nested child rows indent further with
+   a tree connector rail aligned directly beneath the parent's chevron. */
 .sessionRow.sessionTreeRow {
-  padding-inline-start: 40px;
+  padding-inline-start: 42px;
+}
+
+.sessionRow.sessionTreeChildRow {
+  padding-inline-start: 56px;
+}
+
+.sessionRow.sessionTreeChildRow .sessionStatusSlot {
+  inset-inline-start: 37px;
+}
+
+/* Vertical stem and horizontal branch under the parent chevron (center at 30px
+   on fine pointers). Using ::after keeps ::before free for .currentSession's
+   active indicator bar and stays intact on hover/selected backgrounds. */
+.sessionRow.sessionTreeChildRow::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  bottom: 0;
+  inset-inline-start: 29px;
+  width: 10px;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent);
+  background-image: linear-gradient(
+    to bottom,
+    transparent calc(50% - 0.5px),
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent)
+      calc(50% - 0.5px),
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent)
+      calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.sessionRow.sessionTreeChildRowLast::after {
+  bottom: 50%;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--sidebar-foreground) 18%, transparent);
+  border-end-start-radius: 4px;
+  background-image: none;
 }
 
 .sessionTreeToggle {
   position: absolute;
   top: 50%;
-  inset-inline-start: 25px;
-  width: 14px;
-  height: 14px;
+  inset-inline-start: 20px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 3px;
+  border-radius: 4px;
   background: transparent;
   color: color-mix(in srgb, currentColor 70%, transparent);
   cursor: pointer;
@@ -1132,6 +1212,46 @@ button.livePendingSession:hover {
 }
 
 .sessionTreeToggle:focus-visible {
+  outline: 2px solid var(--sidebar-ring, currentColor);
+  outline-offset: 1px;
+}
+
+.sessionTreeCountBadge,
+.sessionTreeCountBadgeStatic {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid
+    color-mix(in srgb, var(--sidebar-foreground) 14%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
+  color: color-mix(in srgb, var(--sidebar-foreground) 72%, transparent);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.sessionTreeCountBadge {
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.sessionTreeCountBadge:hover,
+.sessionTreeCountBadgeExpanded {
+  background: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 22%, transparent);
+  color: var(--sidebar-foreground);
+}
+
+.sessionTreeCountBadge:focus-visible {
   outline: 2px solid var(--sidebar-ring, currentColor);
   outline-offset: 1px;
 }
@@ -1508,7 +1628,7 @@ button.livePendingSession:hover {
     linear forwards;
 }
 
-.sessionRow:focus-within .sessionTextInner {
+.sessionRow:focus-visible .sessionTextInner {
   animation: sessionTitleScroll var(--session-title-scroll-duration, 0s) 0.3s
     linear forwards;
 }
@@ -1909,14 +2029,14 @@ button.livePendingSession:hover {
 
 @media (prefers-reduced-motion: no-preference) {
   :global([dir='rtl']) .sessionRow:hover .sessionTextInner,
-  :global([dir='rtl']) .sessionRow:focus-within .sessionTextInner {
+  :global([dir='rtl']) .sessionRow:focus-visible .sessionTextInner {
     animation-name: sessionTitleScrollRtl;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sessionRow:hover .sessionTextInner,
-  .sessionRow:focus-within .sessionTextInner {
+  .sessionRow:focus-visible .sessionTextInner {
     animation: none;
   }
 }
@@ -1993,12 +2113,61 @@ button.livePendingSession:hover {
   }
 
   .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow):not(.sessionTreeRow) {
+    .sessionRow:not(.archivedRow):not(.sessionTreeRow):not(.selectionRow) {
     padding-left: 16px;
   }
 
+  /* Reserve space for the leading status dot on coarse/mobile parent rows so
+     it sits cleanly beside the larger chevron. */
   .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow):not(.sessionTreeRow)
+    .sessionRow:not(.archivedRow).sessionTreeRow:not(.sessionTreeChildRow) {
+    padding-inline-start: 44px;
+  }
+
+  .sidebar:not([data-narrow])
+    .sessionRow:not(.archivedRow).sessionTreeRow:not(.sessionTreeChildRow)
+    .sessionStatusSlot {
+    inset-inline-start: 1px;
+    width: 14px;
+  }
+
+  .sidebar:not([data-narrow])
+    .sessionRow:not(.archivedRow).sessionTreeRow
+    .sessionTreeToggle {
+    inset-inline-start: 14px;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+  }
+
+  .sidebar:not([data-narrow])
+    .sessionRow:not(.archivedRow).sessionTreeChildRow {
+    padding-inline-start: 56px;
+  }
+
+  .sidebar:not([data-narrow])
+    .sessionRow:not(.archivedRow).sessionTreeChildRow::after {
+    inset-inline-start: 27px;
+    width: 10px;
+  }
+
+  .sidebar:not([data-narrow])
+    .sessionRow:not(.archivedRow).sessionTreeChildRow
+    .sessionStatusSlot {
+    inset-inline-start: 38px;
+    width: 14px;
+  }
+
+  .sidebar:not([data-narrow])
+    .sessionRow:not(.archivedRow)
+    .sessionTreeCountBadge {
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+  }
+
+  .sidebar:not([data-narrow])
+    .sessionRow:not(.archivedRow):not(.sessionTreeRow):not(.selectionRow)
     .sessionStatusSlot {
     left: 1px;
     width: 14px;
@@ -2075,12 +2244,59 @@ button.livePendingSession:hover {
 }
 
 .sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow) {
+  .sessionRow:not(.archivedRow):not(.sessionTreeRow):not(.selectionRow) {
   padding-left: 16px;
 }
 
 .sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow)
+  .sessionRow:not(.archivedRow).sessionTreeRow:not(.sessionTreeChildRow) {
+  padding-inline-start: 44px;
+}
+
+.sidebar.mobileOpen:not([data-narrow])
+  .sessionRow:not(.archivedRow).sessionTreeRow:not(.sessionTreeChildRow)
+  .sessionStatusSlot {
+  inset-inline-start: 1px;
+  width: 14px;
+}
+
+.sidebar.mobileOpen:not([data-narrow])
+  .sessionRow:not(.archivedRow).sessionTreeRow
+  .sessionTreeToggle {
+  inset-inline-start: 14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.sidebar.mobileOpen:not([data-narrow])
+  .sessionRow:not(.archivedRow).sessionTreeChildRow {
+  padding-inline-start: 56px;
+}
+
+.sidebar.mobileOpen:not([data-narrow])
+  .sessionRow:not(.archivedRow).sessionTreeChildRow::after {
+  inset-inline-start: 27px;
+  width: 10px;
+}
+
+.sidebar.mobileOpen:not([data-narrow])
+  .sessionRow:not(.archivedRow).sessionTreeChildRow
+  .sessionStatusSlot {
+  inset-inline-start: 38px;
+  width: 14px;
+}
+
+.sidebar.mobileOpen:not([data-narrow])
+  .sessionRow:not(.archivedRow)
+  .sessionTreeCountBadge {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+}
+
+.sidebar.mobileOpen:not([data-narrow])
+  .sessionRow:not(.archivedRow):not(.sessionTreeRow):not(.selectionRow)
   .sessionStatusSlot {
   left: 1px;
   width: 14px;

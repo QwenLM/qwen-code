@@ -31,6 +31,7 @@ export function useSessionTree(
   storageId: string,
   searchedSessions: readonly DaemonSessionSummary[],
   searchActive: boolean,
+  activeSessionId?: string | null,
 ): SessionTreeControllers {
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
@@ -45,6 +46,31 @@ export function useSessionTree(
     previousStorageIdRef.current = storageId;
     setExpandedParentIds(readSessionTreeExpanded(storageId));
   }, [storageId]);
+
+  // Auto-reveal the active derived session once when it becomes current so a
+  // newly opened sub-session is never hidden behind a collapsed parent, while
+  // still letting the user manually collapse that parent afterward.
+  const revealedActiveSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeSessionId) {
+      revealedActiveSessionRef.current = null;
+      return;
+    }
+    const activeSession = searchedSessions.find(
+      (session) => session.sessionId === activeSessionId,
+    );
+    const parentId = activeSession?.parentSessionId;
+    if (!parentId) return;
+    const key = `${storageId}\0${activeSessionId}`;
+    if (revealedActiveSessionRef.current === key) return;
+    revealedActiveSessionRef.current = key;
+    setExpandedParentIds((current) => {
+      if (current.has(parentId)) return current;
+      const next = new Set(current);
+      next.add(parentId);
+      return next;
+    });
+  }, [activeSessionId, searchedSessions, storageId]);
 
   const toggle = useCallback(
     (parentId: string) => {
@@ -86,6 +112,9 @@ export function useSessionTree(
       depth: row.depth,
       childCount: row.childCount,
       expanded: row.expanded,
+      ...(row.isLastChild !== undefined
+        ? { isLastChild: row.isLastChild }
+        : {}),
       onToggle: () => toggle(row.session.sessionId),
     }),
     [toggle],

@@ -291,3 +291,26 @@ it('scopes custom active styles and excludes disabled rail buttons from hover', 
     /\.railLayout\s+\.rail\s+:is\(\.pluginButton, \.footerButton, \.collapseButton\):is\(\s*:hover:where\(:not\(:disabled\)\),/,
   );
 });
+
+describe('WebShellSidebar session tree & selection stylesheet', () => {
+  it('excludes selection rows from the coarse/mobile 16px leading-padding shrink', () => {
+    expect(touchMedia).toMatch(
+      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\):not\(\.sessionTreeRow\):not\(\.selectionRow\)\s*\{[^}]*padding-left:\s*16px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\):not\(\.sessionTreeRow\):not\(\.selectionRow\)\s*\{[^}]*padding-left:\s*16px;/,
+    );
+  });
+
+  it('enlarges sessionTreeToggle to 28x28 on touch/mobile and uses logical connector insets', () => {
+    expect(touchMedia).toMatch(
+      /\.sessionTreeToggle\s*\{[^}]*inset-inline-start:\s*14px;[^}]*width:\s*28px;[^}]*height:\s*28px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\s+\.sessionTreeToggle\s*\{[^}]*inset-inline-start:\s*14px;[^}]*width:\s*28px;[^}]*height:\s*28px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeChildRow::after\s*\{[^}]*inset-inline-start:\s*29px;[^}]*border-inline-start:\s*1px solid/,
+    );
+  });
+});

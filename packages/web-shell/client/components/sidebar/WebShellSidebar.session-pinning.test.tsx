@@ -2252,12 +2252,19 @@ describe('WebShellSidebar session tree', () => {
     active.data = active.sessions;
   }
 
-  function toggleOf(sessionTitle: string): HTMLElement | null {
-    const row = [
-      ...container.querySelectorAll<HTMLElement>('[role="button"]'),
-    ].find((candidate) => candidate.textContent?.includes(sessionTitle));
+  function rowByTitle(sessionTitle: string): HTMLElement | null {
     return (
-      row?.querySelector<HTMLElement>('[class*="sessionTreeToggle"]') ?? null
+      [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
+        (candidate) => candidate.textContent?.includes(sessionTitle),
+      ) ?? null
+    );
+  }
+
+  function toggleOf(sessionTitle: string): HTMLElement | null {
+    return (
+      rowByTitle(sessionTitle)?.querySelector<HTMLElement>(
+        '[class*="sessionTreeToggle"]',
+      ) ?? null
     );
   }
 
@@ -2409,5 +2416,117 @@ describe('WebShellSidebar session tree', () => {
     await flushSidebar();
 
     expect(container.textContent).toContain('Derived session');
+  });
+
+  it('shows a child-count badge that toggles expansion without opening the parent', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      makeSession('child-1', {
+        displayName: 'Child one',
+        parentSessionId: 'parent',
+      }),
+      makeSession('child-2', {
+        displayName: 'Child two',
+        parentSessionId: 'parent',
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const parentRow = rowByTitle('Parent session');
+    const badge = parentRow?.querySelector<HTMLElement>(
+      '[data-session-tree-count]',
+    );
+    expect(badge?.textContent).toBe('2');
+    expect(badge?.getAttribute('aria-expanded')).toBe('false');
+
+    act(() => click(badge!));
+    await flushSidebar();
+
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(rowByTitle('Child one')).not.toBeNull();
+    expect(
+      rowByTitle('Child one')?.getAttribute('data-session-tree-last'),
+    ).toBeNull();
+    expect(
+      rowByTitle('Child two')?.getAttribute('data-session-tree-last'),
+    ).toBe('true');
+    expect(
+      rowByTitle('Parent session')
+        ?.querySelector('[data-session-tree-count]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+  });
+
+  it('expands and collapses a parent row with ArrowRight and ArrowLeft keys', async () => {
+    primeDerived();
+    renderSidebar();
+    await flushSidebar();
+
+    const parentRow = rowByTitle('Parent session')!;
+    act(() => {
+      parentRow.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    await flushSidebar();
+    expect(rowByTitle('Derived session')).not.toBeNull();
+
+    act(() => {
+      rowByTitle('Parent session')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+    });
+    await flushSidebar();
+    expect(rowByTitle('Derived session')).toBeNull();
+  });
+
+  it('auto-reveals the active derived session while still letting the user collapse its parent', async () => {
+    primeDerived();
+    connection.sessionId = 'child';
+    renderSidebar();
+    await flushSidebar();
+
+    expect(rowByTitle('Derived session')).not.toBeNull();
+    expect(toggleOf('Parent session')?.getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+
+    act(() => click(toggleOf('Parent session')!));
+    await flushSidebar();
+    expect(rowByTitle('Derived session')).toBeNull();
+  });
+
+  it('preserves child indentation and count badge in selection mode', async () => {
+    primeDerived();
+    renderSidebar();
+    await flushSidebar();
+
+    act(() => click(toggleOf('Parent session')!));
+    await flushSidebar();
+
+    const selectToggle = container.querySelector<HTMLElement>(
+      'button[aria-label="Select sessions"]',
+    );
+    expect(selectToggle).not.toBeNull();
+    act(() => click(selectToggle!));
+    await flushSidebar();
+
+    const checkboxes = [
+      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
+    ];
+    const parentBox = checkboxes.find((el) =>
+      el.textContent?.includes('Parent session'),
+    );
+    const childBox = checkboxes.find((el) =>
+      el.textContent?.includes('Derived session'),
+    );
+    expect(parentBox?.getAttribute('data-session-tree-depth')).toBe('0');
+    expect(
+      parentBox?.querySelector('[data-session-tree-count]')?.textContent,
+    ).toBe('1');
+    expect(childBox?.getAttribute('data-session-tree-depth')).toBe('1');
+    expect(childBox?.getAttribute('data-session-tree-last')).toBe('true');
   });
 });

@@ -251,6 +251,8 @@ interface WorkspaceSectionProps {
    * sidebar leaves this undefined when the Pinned section hosts the editor.
    */
   editingSessionId?: string;
+  /** Currently active session id, used to auto-reveal its parent tree row. */
+  activeSessionId?: string | null;
   /**
    * Whether the sidebar-level Pinned section renders this session. Pinned
    * rows have one owner: a pinned content-search ghost is kept in this
@@ -358,6 +360,7 @@ export function WorkspaceSection({
   excludePinned = false,
   limitSessions = true,
   editingSessionId,
+  activeSessionId,
   isPinnedSectionMember,
   onOpenPathLocally,
   onOpenTerminalLocally,
@@ -935,7 +938,12 @@ export function WorkspaceSection({
       SIDEBAR_SESSION_PREVIEW_LIMIT,
     );
 
-  const sessionTree = useSessionTree(storageId, searchedSessions, searchActive);
+  const sessionTree = useSessionTree(
+    storageId,
+    searchedSessions,
+    searchActive,
+    activeSessionId,
+  );
   const buildSessionTreeRows = (
     treeSessions: readonly DaemonSessionSummary[],
   ) => {
