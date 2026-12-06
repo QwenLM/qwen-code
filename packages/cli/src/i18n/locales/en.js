@@ -8,6 +8,51 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  user: 'user',
+  assistant: 'assistant',
+  thinking: 'thinking',
+  task: 'task',
+  compaction: 'compaction',
+  info: 'info',
+  warning: 'warning',
+  retry: 'retry',
+  'stop-hook': 'stop-hook',
+  'away-recap': 'away-recap',
+  'user-shell': 'user-shell',
+  advisor: 'advisor',
+  'arena-agent': 'arena-agent',
+  'arena-session': 'arena-session',
+  goal: 'goal',
+  'Protected input': 'Protected input',
+  'Focused input. Cursor: {{position}}': 'Focused input. Cursor: {{position}}',
+  'Unfocused input.': 'Unfocused input.',
+  'Focused Prompt: {{value}}': 'Focused Prompt: {{value}}',
+  'Prompt: {{value}}': 'Prompt: {{value}}',
+  'Focused Input: {{value}}': 'Focused Input: {{value}}',
+  'Input: {{value}}': 'Input: {{value}}',
+  'Placeholder: {{value}}': 'Placeholder: {{value}}',
+  'Cursor: {{position}}': 'Cursor: {{position}}',
+  'Selected {{value}}': 'Selected {{value}}',
+  'Disabled {{value}}': 'Disabled {{value}}',
+  'Focused Toggle on: {{value}}': 'Focused Toggle on: {{value}}',
+  'Focused Toggle off: {{value}}': 'Focused Toggle off: {{value}}',
+  'Toggle on: {{value}}': 'Toggle on: {{value}}',
+  'Toggle off: {{value}}': 'Toggle off: {{value}}',
+  'Conversation cleared.': 'Conversation cleared.',
+  '{{role}}: {{value}}': '{{role}}: {{value}}',
+  'Revision {{value}}': 'Revision {{value}}',
+  Dialog: 'Dialog',
+  'Dialog closed. Focus: prompt.': 'Dialog closed. Focus: prompt.',
+  'Dialog closed.': 'Dialog closed.',
+  'Waiting for confirmation': 'Waiting for confirmation',
+  'Working. Escape to cancel.': 'Working. Escape to cancel.',
+  'History items {{start}}-{{end}} of {{total}}':
+    'History items {{start}}-{{end}} of {{total}}',
+  'Worktree: {{value}}': 'Worktree: {{value}}',
+  'Workflow mode: on': 'Workflow mode: on',
+  'Workflow mode: on (unavailable)': 'Workflow mode: on (unavailable)',
+  'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.':
+    'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.',
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.",
   "You've used up your weekly credits.{{reset}} Please try again after the reset.":
@@ -24,6 +69,8 @@ export default {
   Retry: 'Retry',
   'Connecting…': 'Connecting…',
   'Loading models from provider…': 'Loading models from provider…',
+  'Could not list models. Enter model IDs manually.':
+    'Could not list models. Enter model IDs manually.',
   'Recommended models · provider list unavailable, showing built-ins':
     'Recommended models · provider list unavailable, showing built-ins',
   'Generated UI': 'Generated UI',
@@ -782,10 +829,15 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': 'Code Mode Only (Experimental)',
+  'Tool Mode': 'Tool Mode',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.',
+  Direct: 'Direct',
+  'Code Mode': 'Code Mode',
+  'Persistent REPL': 'Persistent REPL',
   'Mods (Experimental)': 'Mods (Experimental)',
-  'Enable experimental Mods from enabled extensions in trusted local terminal and headless sessions. Restart required.':
-    'Enable experimental Mods from enabled extensions in trusted local terminal and headless sessions. Restart required.',
+  'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
+    'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.',
   'Vim Mode': 'Vim Mode',
   'Attribution: commit': 'Attribution: commit',
   'Terminal Bell Notification': 'Terminal Bell Notification',
@@ -796,6 +848,7 @@ export default {
   'Debug Keystroke Logging': 'Debug Keystroke Logging',
   'Language: UI': 'Language: UI',
   'Language: Model': 'Language: Model',
+  'Language: Display Translation': 'Language: Display Translation',
   'Output Format': 'Output Format',
   'Hide Window Title': 'Hide Window Title',
   'Show Status in Title': 'Show Status in Title',
@@ -815,7 +868,6 @@ export default {
   'Screen Reader Mode': 'Screen Reader Mode',
   'Max Session Turns': 'Max Session Turns',
   'Skip Next Speaker Check': 'Skip Next Speaker Check',
-  'Skip Loop Detection': 'Skip Loop Detection',
   'Skip Startup Context': 'Skip Startup Context',
   'Enable OpenAI Logging': 'Enable OpenAI Logging',
   'OpenAI Logging Directory': 'OpenAI Logging Directory',
@@ -1138,8 +1190,11 @@ export default {
   // ============================================================================
   'Manage Qwen Code hooks': 'Manage Qwen Code hooks',
   'List all configured hooks': 'List all configured hooks',
+  'No hooks were loaded.': 'No hooks were loaded.',
+  'skipped (invalid args)': 'skipped (invalid args)',
   // Hooks - Dialog
   Hooks: 'Hooks',
+  'A hook stopped the turn: {{reason}}': 'A hook stopped the turn: {{reason}}',
   'Loading hooks...': 'Loading hooks...',
   'Error loading hooks:': 'Error loading hooks:',
   'Press Escape to close': 'Press Escape to close',
@@ -1655,6 +1710,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.',
   'Voice Model': 'Voice Model',
+  'No voice detected. Please start speaking':
+    'No voice detected. Please start speaking',
   'Selected compaction model is unavailable.':
     'Selected compaction model is unavailable.',
   'Selected voice model is unavailable.':
@@ -1740,6 +1797,8 @@ export default {
     'Could not compress chat history because the compression summary was truncated.',
   'Could not compress chat history due to an API error.':
     'Could not compress chat history due to an API error.',
+  'Could not compress chat history because it is too large for the context window.':
+    'Could not compress chat history because it is too large for the context window.',
   // ============================================================================
   // Commands - Directory
   // ============================================================================
@@ -1914,10 +1973,6 @@ export default {
     'Press any key to return to authentication type selection.',
   'Waiting for Qwen OAuth authentication...':
     'Waiting for Qwen OAuth authentication...',
-  'Authentication timed out. Please try again.':
-    'Authentication timed out. Please try again.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Waiting for auth... (Press ESC or CTRL+C to cancel)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1959,6 +2014,18 @@ export default {
     'Current voice model: {{voiceModel}}\nUse "/model --voice <model-id>" to set voice model.',
   'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.':
     'Current vision model: {{visionModel}}\nUse "/model --vision <model-id>" to set the vision bridge model.',
+  'Set the vision bridge timeout in seconds (use with --vision)':
+    'Set the vision bridge timeout in seconds (use with --vision)',
+  '--timeout can only be used with --vision.':
+    '--timeout can only be used with --vision.',
+  'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.':
+    'Invalid --timeout value "{{value}}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.',
+  'Vision bridge timeout: {{timeout}}': 'Vision bridge timeout: {{timeout}}',
+  'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.':
+    'Saved vision bridge timeout {{timeout}}{{scope}}. A higher-priority setting keeps the effective timeout at {{effectiveTimeout}}.',
+  'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.':
+    'Vision bridge timeout: {{timeout}}\nUse "/model --vision --timeout <seconds>" to change it.',
+  '{{timeout}} (default)': '{{timeout}} (default)',
   'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.':
     'Current image model: {{imageModel}}\nUse "/model --image <model-id>" to set the image generation model.',
   "Voice model '{{modelName}}' is ambiguous. Configure a unique model id before using /model --voice.":
@@ -2283,135 +2350,6 @@ export default {
   // ============================================================================
   // Loading Phrases
   // ============================================================================
-  WITTY_LOADING_PHRASES: [
-    "I'm Feeling Lucky",
-    'Shipping awesomeness... ',
-    'Painting the serifs back on...',
-    'Navigating the slime mold...',
-    'Consulting the digital spirits...',
-    'Reticulating splines...',
-    'Warming up the AI hamsters...',
-    'Asking the magic conch shell...',
-    'Generating witty retort...',
-    'Polishing the algorithms...',
-    "Don't rush perfection (or my code)...",
-    'Brewing fresh bytes...',
-    'Counting electrons...',
-    'Engaging cognitive processors...',
-    'Checking for syntax errors in the universe...',
-    'One moment, optimizing humor...',
-    'Shuffling punchlines...',
-    'Untangling neural nets...',
-    'Compiling brilliance...',
-    'Loading wit.exe...',
-    'Summoning the cloud of wisdom...',
-    'Preparing a witty response...',
-    "Just a sec, I'm debugging reality...",
-    'Confuzzling the options...',
-    'Tuning the cosmic frequencies...',
-    'Crafting a response worthy of your patience...',
-    'Compiling the 1s and 0s...',
-    'Resolving dependencies... and existential crises...',
-    'Defragmenting memories... both RAM and personal...',
-    'Rebooting the humor module...',
-    'Caching the essentials (mostly cat memes)...',
-    'Optimizing for ludicrous speed',
-    "Swapping bits... don't tell the bytes...",
-    'Garbage collecting... be right back...',
-    'Assembling the interwebs...',
-    'Converting coffee into code...',
-    'Updating the syntax for reality...',
-    'Rewiring the synapses...',
-    'Looking for a misplaced semicolon...',
-    "Greasin' the cogs of the machine...",
-    'Pre-heating the servers...',
-    'Calibrating the flux capacitor...',
-    'Engaging the improbability drive...',
-    'Channeling the Force...',
-    'Aligning the stars for optimal response...',
-    'So say we all...',
-    'Loading the next great idea...',
-    "Just a moment, I'm in the zone...",
-    'Preparing to dazzle you with brilliance...',
-    "Just a tick, I'm polishing my wit...",
-    "Hold tight, I'm crafting a masterpiece...",
-    "Just a jiffy, I'm debugging the universe...",
-    "Just a moment, I'm aligning the pixels...",
-    "Just a sec, I'm optimizing the humor...",
-    "Just a moment, I'm tuning the algorithms...",
-    'Warp speed engaged...',
-    'Mining for more Dilithium crystals...',
-    "Don't panic...",
-    'Following the white rabbit...',
-    'The truth is in here... somewhere...',
-    'Blowing on the cartridge...',
-    'Loading... Do a barrel roll!',
-    'Waiting for the respawn...',
-    'Finishing the Kessel Run in less than 12 parsecs...',
-    "The cake is not a lie, it's just still loading...",
-    'Fiddling with the character creation screen...',
-    "Just a moment, I'm finding the right meme...",
-    "Pressing 'A' to continue...",
-    'Herding digital cats...',
-    'Polishing the pixels...',
-    'Finding a suitable loading screen pun...',
-    'Distracting you with this witty phrase...',
-    'Almost there... probably...',
-    'Our hamsters are working as fast as they can...',
-    'Giving Cloudy a pat on the head...',
-    'Petting the cat...',
-    'Rickrolling my boss...',
-    'Never gonna give you up, never gonna let you down...',
-    'Slapping the bass...',
-    'Tasting the snozberries...',
-    "I'm going the distance, I'm going for speed...",
-    'Is this the real life? Is this just fantasy?...',
-    "I've got a good feeling about this...",
-    'Poking the bear...',
-    'Doing research on the latest memes...',
-    'Figuring out how to make this more witty...',
-    'Hmmm... let me think...',
-    'What do you call a fish with no eyes? A fsh...',
-    'Why did the computer go to therapy? It had too many bytes...',
-    "Why don't programmers like nature? It has too many bugs...",
-    'Why do programmers prefer dark mode? Because light attracts bugs...',
-    'Why did the developer go broke? Because they used up all their cache...',
-    "What can you do with a broken pencil? Nothing, it's pointless...",
-    'Applying percussive maintenance...',
-    'Searching for the correct USB orientation...',
-    'Ensuring the magic smoke stays inside the wires...',
-    'Trying to exit Vim...',
-    'Spinning up the hamster wheel...',
-    "That's not a bug, it's an undocumented feature...",
-    'Engage.',
-    "I'll be back... with an answer.",
-    'My other process is a TARDIS...',
-    'Communing with the machine spirit...',
-    'Letting the thoughts marinate...',
-    'Just remembered where I put my keys...',
-    'Pondering the orb...',
-    "I've seen things you people wouldn't believe... like a user who reads loading messages.",
-    'Initiating thoughtful gaze...',
-    "What's a computer's favorite snack? Microchips.",
-    "Why do Java developers wear glasses? Because they don't C#.",
-    'Charging the laser... pew pew!',
-    'Dividing by zero... just kidding!',
-    'Looking for an adult superviso... I mean, processing.',
-    'Making it go beep boop.',
-    'Buffering... because even AIs need a moment.',
-    'Entangling quantum particles for a faster response...',
-    'Polishing the chrome... on the algorithms.',
-    'Are you not entertained? (Working on it!)',
-    'Summoning the code gremlins... to help, of course.',
-    'Just waiting for the dial-up tone to finish...',
-    'Recalibrating the humor-o-meter.',
-    'My other loading screen is even funnier.',
-    "Pretty sure there's a cat walking on the keyboard somewhere...",
-    'Enhancing... Enhancing... Still loading.',
-    "It's not a bug, it's a feature... of this loading screen.",
-    'Have you tried turning it off and on again? (The loading screen, not me.)',
-    'Constructing additional pylons...',
-  ],
 
   // ============================================================================
   // Extension Settings Input
@@ -2568,6 +2506,8 @@ export default {
     'Run /context detail for per-item breakdown.',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':
     'Show context window usage breakdown. Use "/context detail" for per-item breakdown.',
+  'Save the context window for the current model.':
+    'Save the context window for the current model.',
   'body loaded': 'body loaded',
   memory: 'memory',
   '{{region}} configuration updated successfully.':

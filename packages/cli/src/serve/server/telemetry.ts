@@ -51,6 +51,18 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/sessions/recovery',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery',
+  },
+  {
+    method: 'POST',
+    path: '/sessions/recovery/continue',
+    attribution: 'handler_resolved',
+    route: 'POST /sessions/recovery/continue',
+  },
+  {
+    method: 'POST',
     path: '/sessions/catalog',
     attribution: 'handler_resolved',
     route: 'POST /sessions/catalog',
@@ -81,6 +93,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/worktree-restore',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/worktree-restore',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/worktree-branch',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/worktree-branch',
@@ -90,6 +108,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/worktree-handoff',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/worktree-handoff',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/move',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/move',
   },
   {
     method: 'POST',
@@ -108,6 +132,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/side-task',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/side-task',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/sub-sessions',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/sub-sessions',
   },
   {
     method: 'POST',
@@ -216,6 +246,18 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/mcp-app/tools/call',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/mcp-app/tools/call',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/retirements/:operationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/retirements/:operationId',
+  },
+  {
+    method: 'PUT',
+    path: '/session/:id/retirements/:operationId',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/retirements/:operationId',
   },
   {
     method: 'GET',
@@ -447,6 +489,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/feedback',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/feedback',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/config-option',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/config-option',
@@ -456,6 +504,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/recap',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/recap',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mod-row',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mod-row',
   },
   {
     method: 'POST',
@@ -798,6 +852,16 @@ export function resolveDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceArchivedExport[1]),
     };
   }
+  if (
+    req.method === 'GET' &&
+    (path === '/autofix-pr/watches' ||
+      /^\/workspaces\/[^/]+\/autofix-pr\/watches$/.test(path))
+  ) {
+    return { route: 'GET /workspaces/:workspace/autofix-pr/watches' };
+  }
+  if (req.method === 'POST' && /^\/autofix-pr\/watches$/i.test(path)) {
+    return { route: 'POST /autofix-pr/watches' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   if (pluralWorkspacePrefix.test(path)) {
     const suffix = path.replace(pluralWorkspacePrefix, '/workspace');
@@ -842,6 +906,7 @@ export function resolveDaemonTelemetryRoute(
     if (req.method === 'POST') {
       if (
         suffix === '/workspace/settings' ||
+        suffix === '/workspace/settings/vision-bridge' ||
         suffix === '/workspace/voice' ||
         suffix === '/workspace/voice/transcribe' ||
         suffix === '/workspace/permissions' ||
@@ -1014,7 +1079,11 @@ export function daemonTelemetryMiddleware(
   // routes (those `resolveDaemonTelemetryRoute` matches) are counted, matching
   // the OTel counter's scope, so the "requests" line reflects daemon API
   // traffic rather than static-asset or unrouted noise.
-  recordRequest?: (durationMs: number, statusCode: number) => void,
+  recordRequest?: (
+    durationMs: number,
+    statusCode: number,
+    route?: string,
+  ) => void,
 ): (req: Request, res: Response, next: NextFunction) => void {
   const workspaceHashByCwd = new Map<string, string>();
   // The rejected-traceparent breadcrumb is rate-limited per middleware
@@ -1169,11 +1238,16 @@ export function daemonTelemetryMiddleware(
             }
             recordDaemonHttpResponse(span, res.statusCode);
             const durationMs = Date.now() - startMs;
-            const successfulSse =
+            // Exclude only genuinely long-lived subscription SSE streams by
+            // normalized route label (NOT by `text/event-stream` content-type,
+            // which would silently drop bounded request-scoped GET SSE routes
+            // such as `GET /workspaces/:workspace/artifact-library` from the
+            // request chart and slow-route hotspots).
+            const successfulLongLivedSse =
               route.route === 'GET /session/:id/events' &&
               res.statusCode === 200 &&
               res.headersSent;
-            if (!successfulSse) {
+            if (!successfulLongLivedSse) {
               recordDaemonHttpRequest(
                 durationMs,
                 route.route,
@@ -1181,16 +1255,14 @@ export function daemonTelemetryMiddleware(
                 deferredRuntime?.path,
               );
             }
-            // Exclude the dashboard's own status poll from the metrics-ring
-            // request rate/latency, or the Requests chart shows a baseline of
-            // ≥1/window with no external traffic (the dashboard counting itself)
-            // — misleading an operator investigating load. OTel still counts it.
+            // Exclude the dashboard's own status poll and long-lived session
+            // event subscriptions from the metrics-ring request rate/latency.
             if (
-              !successfulSse &&
+              !successfulLongLivedSse &&
               route.route !== 'GET /daemon/status' &&
               route.route !== 'POST /session/:id/heartbeat'
             ) {
-              recordRequest?.(durationMs, res.statusCode);
+              recordRequest?.(durationMs, res.statusCode, route.route);
             }
             resolve();
           };

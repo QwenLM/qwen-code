@@ -1,0 +1,2566 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionService } from './sessionService.js';
+import {
+  forEachPrunedTranscriptLine,
+  getRustSessionScanMinFiles,
+  getRustTranscriptIndexMinBytes,
+  isRustSessionScanDisabled,
+  isRustTranscriptIndexDisabled,
+  resetSessionScannerCacheForTesting,
+  resolveSessionScanner,
+  RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+  RustTranscriptLineTooLargeError,
+  scanCatalogWithRust,
+  scanProjectIdsWithRust,
+  sessionScannerPath,
+  setSessionScannerExecFileForTesting,
+  setSessionScannerSpawnForTesting,
+  type SessionScannerExecFile,
+  type SessionScannerSpawn,
+} from './session-scanner.js';
+import {
+  sessionTitleSidecarPath,
+  writeSessionTitleSidecar,
+} from './session-title-sidecar.js';
+
+const hasLocalScanner = resolveSessionScanner() !== undefined;
+
+describe('session-scanner helper resolution', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetSessionScannerCacheForTesting();
+  });
+
+  it('computes platform-scoped vendor paths for supported targets', () => {
+    expect(sessionScannerPath('linux', 'x64')).toMatch(
+      /vendor[/\\]session-scan[/\\]x64-linux[/\\]qwen-session-scan$/,
+    );
+    expect(sessionScannerPath('linux', 'arm64')).toMatch(
+      /vendor[/\\]session-scan[/\\]arm64-linux[/\\]qwen-session-scan$/,
+    );
+    expect(sessionScannerPath('darwin', 'arm64')).toMatch(
+      /vendor[/\\]session-scan[/\\]arm64-darwin[/\\]qwen-session-scan$/,
+    );
+    expect(sessionScannerPath('win32', 'x64')).toMatch(
+      /vendor[/\\]session-scan[/\\]x64-win32[/\\]qwen-session-scan\.exe$/,
+    );
+    expect(sessionScannerPath('freebsd', 'x64')).toBeUndefined();
+  });
+
+  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, and arm64-darwin', () => {
+    for (const [arch, machine] of [
+      ['x64', 62],
+      ['arm64', 183],
+    ] as const) {
+      const linuxBinary = sessionScannerPath('linux', arch);
+      expect(linuxBinary).toBeDefined();
+      const linuxHeader = fs.readFileSync(linuxBinary!).subarray(0, 20);
+      expect([...linuxHeader.subarray(0, 4)]).toEqual([0x7f, 0x45, 0x4c, 0x46]);
+      expect(linuxHeader[4]).toBe(2);
+      expect(linuxHeader[5]).toBe(1);
+      expect(linuxHeader.readUInt16LE(18)).toBe(machine);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(linuxBinary!).mode & 0o111).not.toBe(0);
+      }
+    }
+
+    const darwinBinary = sessionScannerPath('darwin', 'arm64');
+    expect(darwinBinary).toBeDefined();
+    const darwinHeader = fs.readFileSync(darwinBinary!).subarray(0, 8);
+    expect([...darwinHeader.subarray(0, 4)]).toEqual([0xcf, 0xfa, 0xed, 0xfe]);
+    expect(darwinHeader.readUInt32LE(4)).toBe(0x0100000c);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(darwinBinary!).mode & 0o111).not.toBe(0);
+    }
+  });
+
+  it('honors QWEN_DISABLE_RUST_SESSION_SCAN and QWEN_SESSION_SCAN_MIN_FILES', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    expect(isRustSessionScanDisabled()).toBe(true);
+    expect(resolveSessionScanner()).toBeUndefined();
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+    expect(getRustSessionScanMinFiles()).toBe(0);
+
+    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', 'invalid');
+    expect(getRustSessionScanMinFiles()).toBe(32);
+  });
+
+  it('returns undefined when binary path is missing or relative', async () => {
+    expect(resolveSessionScanner('relative/path')).toBeUndefined();
+    expect(
+      resolveSessionScanner('/nonexistent/qwen-session-scan'),
+    ).toBeUndefined();
+    expect(
+      await scanCatalogWithRust('/tmp', {
+        binaryPath: '/nonexistent/qwen-session-scan',
+      }),
+    ).toBeUndefined();
+    expect(
+      await scanProjectIdsWithRust('/tmp', {
+        binaryPath: '/nonexistent/qwen-session-scan',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('pins Linux x86_64 and aarch64 O_NOFOLLOW literals in session-scan source', () => {
+    const rsPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../vendor/session-scan/src/qwen-session-scan.rs',
+    );
+    const source = fs.readFileSync(rsPath, 'utf8');
+    expect(source).toMatch(
+      /target_arch = "x86_64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
+    );
+    expect(source).toMatch(
+      /target_arch = "aarch64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+    );
+  });
+
+  it.skipIf(!hasLocalScanner)(
+    'stamps the local helper binary with the exact sha256 of qwen-session-scan.rs',
+    () => {
+      const binary = resolveSessionScanner()!;
+      const rsPath = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../vendor/session-scan/src/qwen-session-scan.rs',
+      );
+      const expectedSha = createHash('sha256')
+        .update(fs.readFileSync(rsPath))
+        .digest('hex');
+      const stampedSha = execFileSync(binary, ['--source-sha256'], {
+        encoding: 'utf8',
+      }).trim();
+      expect(stampedSha).toBe(expectedSha);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'caches permanent exit-126, exit-127, and EPERM failures without poisoning transient exit-1 errors and aborts mid-flight',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-life-'));
+      try {
+        for (const exitCode of [126, 127]) {
+          const countFile = path.join(dir, `count${exitCode}`);
+          const bin = path.join(dir, `fail${exitCode}.sh`);
+          fs.writeFileSync(
+            bin,
+            `#!/bin/sh\necho x >> ${JSON.stringify(countFile)}\nexit ${exitCode}\n`,
+            { mode: 0o755 },
+          );
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: bin }),
+          ).toBeUndefined();
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: bin }),
+          ).toBeUndefined();
+          expect(
+            fs.readFileSync(countFile, 'utf8').trim().split('\n'),
+          ).toHaveLength(1);
+        }
+
+        const binEperm = path.join(dir, 'fail-eperm.sh');
+        fs.writeFileSync(binEperm, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        let epermCalls = 0;
+        const fakeExecFile = ((
+          _file: string,
+          _args: readonly string[],
+          _opts: unknown,
+          cb: (error: Error | null, stdout: string) => void,
+        ) => {
+          epermCalls += 1;
+          const err = Object.assign(new Error('spawn EPERM'), {
+            code: 'EPERM',
+          });
+          cb(err, '');
+          return undefined as never;
+        }) as unknown as SessionScannerExecFile;
+        setSessionScannerExecFileForTesting(fakeExecFile);
+        try {
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: binEperm }),
+          ).toBeUndefined();
+          expect(
+            await scanCatalogWithRust(dir, { binaryPath: binEperm }),
+          ).toBeUndefined();
+          expect(epermCalls).toBe(1);
+        } finally {
+          setSessionScannerExecFileForTesting(undefined);
+        }
+
+        const count1 = path.join(dir, 'count1');
+        const bin1 = path.join(dir, 'fail1.sh');
+        fs.writeFileSync(
+          bin1,
+          `#!/bin/sh\necho x >> ${JSON.stringify(count1)}\nexit 1\n`,
+          { mode: 0o755 },
+        );
+        expect(
+          await scanCatalogWithRust(dir, { binaryPath: bin1 }),
+        ).toBeUndefined();
+        expect(
+          await scanCatalogWithRust(dir, { binaryPath: bin1 }),
+        ).toBeUndefined();
+        expect(fs.readFileSync(count1, 'utf8').trim().split('\n')).toHaveLength(
+          2,
+        );
+
+        const slowBin = path.join(dir, 'slow.sh');
+        fs.writeFileSync(slowBin, '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+        const ac = new AbortController();
+        const reason = new Error('mid-flight-abort');
+        setTimeout(() => ac.abort(reason), 50);
+        await expect(
+          scanCatalogWithRust(dir, { binaryPath: slowBin, signal: ac.signal }),
+        ).rejects.toBe(reason);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe.skipIf(!hasLocalScanner)(
+  'Rust dual-track SessionService parity',
+  () => {
+    let root: string;
+    let otherRoot: string;
+    let runtimeBaseDir: string;
+    let service: SessionService;
+    let chatsDir: string;
+
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(tmpdir(), 'qwen-rust-scan-'));
+      otherRoot = path.join(root, 'other-project');
+      runtimeBaseDir = path.join(root, '.qwen');
+      service = new SessionService(root, { runtimeBaseDir });
+      chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(chatsDir, { recursive: true });
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    function makeLine(
+      sessionId: string,
+      type: string,
+      fields: Record<string, unknown> = {},
+      cwd = root,
+    ): string {
+      return JSON.stringify({
+        type,
+        uuid: 'rec-uuid',
+        parentUuid: null,
+        cwd,
+        sessionId,
+        timestamp: '2026-12-03T00:00:00.000Z',
+        gitBranch: 'main',
+        ...fields,
+      });
+    }
+
+    function writeSession(
+      sessionId: string,
+      content: string,
+      mtimeMs: number,
+    ): string {
+      const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+      fs.writeFileSync(filePath, content);
+      const sec = mtimeMs / 1000;
+      fs.utimesSync(filePath, sec, sec);
+      return filePath;
+    }
+
+    async function listWithMode(
+      useRust: boolean,
+      options: Parameters<SessionService['listSessions']>[0] = {},
+    ) {
+      if (useRust) {
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+        vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+      } else {
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      }
+      return service.listSessions({ forCatalog: true, ...options });
+    }
+
+    it('matches JS output byte-for-byte across diverse transcript shapes', async () => {
+      const baseTime = 1_760_000_000_000;
+      const ids = {
+        crlf: '11111111-1111-4111-8111-111111111111',
+        unicode: '22222222-2222-4222-8222-222222222222',
+        memSnap: '33333333-3333-4333-8333-333333333333',
+        displayEmpty: '44444444-4444-4444-8444-444444444444',
+        legacyEmptySource: '55555555-5555-4555-8555-555555555555',
+        longTailSource: '66666666-6666-4666-8666-666666666666',
+        sidecarOnly: '77777777-7777-4777-8777-777777777777',
+        glued: '88888888-8888-4888-8888-888888888888',
+        managedHeader: '99999999-9999-4999-8999-999999999999',
+        managedOwner: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        longFirstLine: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        otherProject: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        tieA: 'dddddddd-dddd-4ddd-8ddd-ddddddddddda',
+        tieB: 'dddddddd-dddd-4ddd-8ddd-dddddddddddb',
+      };
+
+      // 1. Short CRLF with parent_session, source, auto then manual title
+      writeSession(
+        ids.crlf,
+        [
+          makeLine(ids.crlf, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-001' },
+          }),
+          makeLine(ids.crlf, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'chan-1' },
+          }),
+          makeLine(ids.crlf, 'user', {
+            message: { role: 'user', parts: [{ text: 'CRLF prompt' }] },
+          }),
+          makeLine(ids.crlf, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '自动标题', titleSource: 'auto' },
+          }),
+          makeLine(ids.crlf, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '手动标题 "引号" \\斜杠' },
+          }),
+        ].join('\r\n'),
+        baseTime + 14_000,
+      );
+
+      // 2. Unicode + emoji surrogate pairs exceeding 200 code points
+      const longEmojiPrompt = '🚀中文测试'.repeat(60);
+      writeSession(
+        ids.unicode,
+        [
+          makeLine(ids.unicode, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'default' },
+          }),
+          makeLine(ids.unicode, 'user', {
+            message: { role: 'user', parts: [{ text: longEmojiPrompt }] },
+          }),
+          makeLine(ids.unicode, 'system', {
+            subtype: 'custom_title',
+            systemPayload: {
+              customTitle: '🔥表情标题🎉',
+              titleSource: 'manual',
+            },
+          }),
+        ].join('\n'),
+        baseTime + 13_000,
+      );
+
+      // 3. 55 KiB memory_catalog_snapshot at line 4 (stays fast path on both!)
+      writeSession(
+        ids.memSnap,
+        [
+          makeLine(ids.memSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'default' },
+          }),
+          makeLine(ids.memSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Snapshot fast path' }] },
+          }),
+          makeLine(ids.memSnap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(55 * 1024),
+          }),
+          makeLine(ids.memSnap, 'assistant', {
+            padding: 'a'.repeat(25 * 1024),
+          }),
+        ].join('\n'),
+        baseTime + 12_000,
+      );
+
+      // 4. First user has displayText: "" (must skip to second user's displayText)
+      writeSession(
+        ids.displayEmpty,
+        [
+          makeLine(ids.displayEmpty, 'user', {
+            systemPayload: { displayText: '' },
+            message: { role: 'user', parts: [{ text: 'should-not-use' }] },
+          }),
+          makeLine(ids.displayEmpty, 'user', {
+            systemPayload: { displayText: 'second-user-display' },
+            message: { role: 'user', parts: [{ text: 'ignored-part' }] },
+          }),
+        ].join('\n'),
+        baseTime + 11_000,
+      );
+
+      // 5. Legacy empty sourceType followed by tail session_source
+      writeSession(
+        ids.legacyEmptySource,
+        [
+          makeLine(ids.legacyEmptySource, 'user', {
+            message: { role: 'user', parts: [{ text: 'Legacy source' }] },
+          }),
+          makeLine(ids.legacyEmptySource, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: '', sourceId: 'old-id' },
+          }),
+          makeLine(ids.legacyEmptySource, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'new-id' },
+          }),
+        ].join('\n'),
+        baseTime + 10_000,
+      );
+
+      // 6. Long >128 KiB file with head title and boundary-aligned tail source
+      const tailSource = `${makeLine(ids.longTailSource, 'system', {
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'channel', sourceId: 'tail-chan' },
+      })}\n`;
+      const emptyTail = `${makeLine(ids.longTailSource, 'assistant', { padding: '' })}\n`;
+      const padLen = 64 * 1024 - Buffer.byteLength(tailSource + emptyTail);
+      const tail =
+        tailSource +
+        makeLine(ids.longTailSource, 'assistant', {
+          padding: 'x'.repeat(padLen),
+        }) +
+        '\n';
+      writeSession(
+        ids.longTailSource,
+        [
+          makeLine(ids.longTailSource, 'user', {
+            message: { role: 'user', parts: [{ text: 'Long transcript' }] },
+          }),
+          makeLine(ids.longTailSource, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '头部标题', titleSource: 'manual' },
+          }),
+          ...Array(8).fill(makeLine(ids.longTailSource, 'assistant')),
+          makeLine(ids.longTailSource, 'assistant', {
+            padding: 'z'.repeat(130 * 1024),
+          }),
+          tail,
+        ].join('\n'),
+        baseTime + 9_000,
+      );
+
+      // 7. Assistant-only transcript backed by .title.json sidecar
+      writeSession(
+        ids.sidecarOnly,
+        makeLine(ids.sidecarOnly, 'assistant'),
+        baseTime + 8_000,
+      );
+      writeSessionTitleSidecar(
+        sessionTitleSidecarPath(chatsDir, ids.sidecarOnly),
+        '侧车恢复标题',
+        'manual',
+      );
+
+      // 8. Glued `}{` line -> fallback
+      writeSession(
+        ids.glued,
+        makeLine(ids.glued, 'user', {
+          message: { role: 'user', parts: [{ text: 'Glued prompt' }] },
+        }) +
+          makeLine(ids.glued, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '粘连恢复标题' },
+          }),
+        baseTime + 7_000,
+      );
+
+      // 9. Managed header -> fallback
+      writeSession(
+        ids.managedHeader,
+        [
+          makeLine(ids.managedHeader, 'system', {
+            subtype: 'managed_session_header_v1',
+          }),
+          makeLine(ids.managedHeader, 'user', {
+            message: { role: 'user', parts: [{ text: 'Managed header' }] },
+          }),
+        ].join('\n'),
+        baseTime + 6_000,
+      );
+
+      // 10. Managed execution engine owner -> fallback
+      writeSession(
+        ids.managedOwner,
+        [
+          makeLine(ids.managedOwner, 'system', {
+            subtype: 'session_execution_engine',
+            systemPayload: { engine: 'managed' },
+          }),
+          makeLine(ids.managedOwner, 'user', {
+            message: { role: 'user', parts: [{ text: 'Managed owner' }] },
+          }),
+        ].join('\n'),
+        baseTime + 5_000,
+      );
+
+      // 11. Oversized first line (>64 KiB) -> fallback
+      writeSession(
+        ids.longFirstLine,
+        [
+          makeLine(ids.longFirstLine, 'user', {
+            message: { role: 'user', parts: [{ text: '字'.repeat(30_000) }] },
+          }),
+          makeLine(ids.longFirstLine, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '超长首行' },
+          }),
+        ].join('\n'),
+        baseTime + 4_000,
+      );
+
+      // 12. Another project's session -> filtered out by TS project ownership
+      writeSession(
+        ids.otherProject,
+        makeLine(
+          ids.otherProject,
+          'user',
+          { message: { role: 'user', parts: [{ text: 'Other project' }] } },
+          otherRoot,
+        ),
+        baseTime + 3_000,
+      );
+
+      // 13 & 14. Equal mtime tie-break pair
+      writeSession(
+        ids.tieA,
+        makeLine(ids.tieA, 'user', {
+          message: { role: 'user', parts: [{ text: 'Tie A' }] },
+        }),
+        baseTime + 2_000,
+      );
+      writeSession(
+        ids.tieB,
+        makeLine(ids.tieB, 'user', {
+          message: { role: 'user', parts: [{ text: 'Tie B' }] },
+        }),
+        baseTime + 2_000,
+      );
+
+      // 15. Symlink outside chatsDir -> skipped without fallback on Unix
+      if (process.platform !== 'win32') {
+        const outside = path.join(root, 'outside.jsonl');
+        const symId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+        fs.writeFileSync(
+          outside,
+          makeLine(symId, 'user', {
+            message: { role: 'user', parts: [{ text: 'Symlink target' }] },
+          }),
+        );
+        fs.symlinkSync(outside, path.join(chatsDir, `${symId}.jsonl`));
+      }
+
+      const jsFull = await listWithMode(false, { size: 100 });
+      const rustFull = await listWithMode(true, { size: 100 });
+      expect(rustFull).toEqual(jsFull);
+      // Only the 4 expected fallback shapes (glued, managedHeader, managedOwner, longFirstLine)
+      expect(rustFull.catalogReadFallbacks).toBe(4);
+      expect(rustFull.items).toHaveLength(13);
+
+      // Verify excludeSourceTypes parity
+      const jsFiltered = await listWithMode(false, {
+        size: 100,
+        excludeSourceTypes: ['channel'],
+      });
+      const rustFiltered = await listWithMode(true, {
+        size: 100,
+        excludeSourceTypes: ['channel'],
+      });
+      expect(rustFiltered).toEqual(jsFiltered);
+
+      // Verify paginated cursor traversal including equal-mtime tie group
+      const rustPagedIds: string[] = [];
+      let cursor: number | string | undefined;
+      for (;;) {
+        const page = await listWithMode(true, { size: 3, cursor });
+        rustPagedIds.push(...page.items.map((item) => item.sessionId));
+        cursor = page.nextCursor;
+        if (!page.hasMore || cursor === undefined) break;
+      }
+      expect(rustPagedIds).toEqual(jsFull.items.map((item) => item.sessionId));
+    });
+
+    it('matches JS output for listAllProjectSessionIds', async () => {
+      const own1 = '11111111-1111-4111-8111-111111111111';
+      const ownLong = '22222222-2222-4222-8222-222222222222';
+      const other = '33333333-3333-4333-8333-333333333333';
+      const empty = '44444444-4444-4444-8444-444444444444';
+
+      writeSession(
+        own1,
+        makeLine(own1, 'user', {
+          message: { role: 'user', parts: [{ text: 'hi' }] },
+        }),
+        1_760_000_001_000,
+      );
+      writeSession(
+        ownLong,
+        makeLine(ownLong, 'user', {
+          message: { role: 'user', parts: [{ text: '长'.repeat(30_000) }] },
+        }),
+        1_760_000_002_000,
+      );
+      writeSession(
+        other,
+        makeLine(
+          other,
+          'user',
+          { message: { role: 'user', parts: [{ text: 'other' }] } },
+          otherRoot,
+        ),
+        1_760_000_003_000,
+      );
+      writeSession(empty, '', 1_760_000_004_000);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      const jsIds = await service.listAllProjectSessionIds('active');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+      const rustIds = await service.listAllProjectSessionIds('active');
+
+      expect(rustIds).toEqual(jsIds);
+      expect(rustIds).toEqual([own1, ownLong]);
+    });
+
+    it('propagates exact AbortSignal reason and falls back cleanly when binary fails', async () => {
+      const id = '11111111-1111-4111-8111-111111111111';
+      writeSession(
+        id,
+        makeLine(id, 'user', {
+          message: { role: 'user', parts: [{ text: 'ok' }] },
+        }),
+        1_760_000_001_000,
+      );
+
+      const controller = new AbortController();
+      const reason = new Error('caller aborted rust scan');
+      controller.abort(reason);
+      await expect(
+        listWithMode(true, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+
+      // Pointing QWEN_SESSION_SCAN_BIN to a broken path falls back cleanly to JS
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/broken-scanner');
+      const fallbackResult = await listWithMode(true);
+      expect(fallbackResult.items).toHaveLength(1);
+      expect(fallbackResult.items[0]?.sessionId).toBe(id);
+    });
+
+    it('matches JS on adversarial records, non-regular files, deep nesting, BOM, and UTF-8 64 KiB boundaries', async () => {
+      const base = 1_760_100_000_000;
+      const ids = {
+        inlineThenText: '21111111-1111-4111-8111-111111111101',
+        escapedTitleSource: '21111111-1111-4111-8111-111111111102',
+        utf8Boundary: '21111111-1111-4111-8111-111111111103',
+        deepNested: '21111111-1111-4111-8111-111111111104',
+        bomPrefix: '21111111-1111-4111-8111-111111111105',
+        crOnly: '21111111-1111-4111-8111-111111111106',
+        nulAndLineSep: '21111111-1111-4111-8111-111111111107',
+        dirSession: '21111111-1111-4111-8111-111111111108',
+        fifoSession: '21111111-1111-4111-8111-111111111109',
+      };
+
+      // Non-text first part followed by text part
+      writeSession(
+        ids.inlineThenText,
+        `${makeLine(ids.inlineThenText, 'user', {
+          message: {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'image/png', data: 'AA==' } },
+              { text: 'from part 1' },
+            ],
+          },
+        })}\n`,
+        base + 1_000,
+      );
+
+      // Escaped `"titleSource":"auto"` inside customTitle value
+      writeSession(
+        ids.escapedTitleSource,
+        `${makeLine(ids.escapedTitleSource, 'user', {
+          message: { role: 'user', parts: [{ text: 'escaped title' }] },
+        })}\n${makeLine(ids.escapedTitleSource, 'system', {
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 'say "titleSource":"auto"',
+            titleSource: 'manual',
+          },
+        })}\n`,
+        base + 2_000,
+      );
+
+      // Multi-byte UTF-8 CJK character straddling byte 65535..65537
+      const l0 = makeLine(ids.utf8Boundary, 'system', {
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'default' },
+      });
+      const l1 = makeLine(ids.utf8Boundary, 'user', {
+        message: { role: 'user', parts: [{ text: 'utf8 boundary' }] },
+      });
+      const padLen = Math.max(
+        1,
+        65_535 - Buffer.byteLength(`${l0}\n${l1}\n`) - 20,
+      );
+      const l2 = makeLine(ids.utf8Boundary, 'assistant', {
+        padding: `${'a'.repeat(padLen)}${'中'.repeat(500)}`,
+      });
+      writeSession(
+        ids.utf8Boundary,
+        `${[l0, l1, l2].join('\n')}\n`,
+        base + 3_000,
+      );
+
+      // 400-deep nested array -> Rust depth guard falls back cleanly without stack overflow
+      writeSession(
+        ids.deepNested,
+        `{"type":"user","cwd":${JSON.stringify(root)},"sessionId":"${ids.deepNested}","timestamp":"2026-12-03T00:00:00.000Z","deep":${'['.repeat(400)}0${']'.repeat(400)},"message":{"role":"user","parts":[{"text":"deep ok"}]}}\n`,
+        base + 4_000,
+      );
+
+      // UTF-8 BOM prefix -> Rust falls back cleanly and matches JS
+      const bomPath = path.join(chatsDir, `${ids.bomPrefix}.jsonl`);
+      fs.writeFileSync(
+        bomPath,
+        Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(
+            `${makeLine(ids.bomPrefix, 'user', {
+              message: { role: 'user', parts: [{ text: 'bom ok' }] },
+            })}\n`,
+          ),
+        ]),
+      );
+      const bomSec = (base + 5_000) / 1000;
+      fs.utimesSync(bomPath, bomSec, bomSec);
+
+      // CR-only line endings
+      writeSession(
+        ids.crOnly,
+        `${makeLine(ids.crOnly, 'user', {
+          message: { role: 'user', parts: [{ text: 'cr only' }] },
+        })}\r${makeLine(ids.crOnly, 'assistant')}\r`,
+        base + 6_000,
+      );
+
+      // NUL byte and Unicode line/paragraph separators
+      writeSession(
+        ids.nulAndLineSep,
+        `${makeLine(ids.nulAndLineSep, 'user', {
+          message: {
+            role: 'user',
+            parts: [{ text: 'hello\u0000world\u2028line\u2029sep' }],
+          },
+        })}\n${makeLine(ids.nulAndLineSep, 'system', {
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 't\u0000itle\u2028x',
+            titleSource: 'manual',
+          },
+        })}\n`,
+        base + 7_000,
+      );
+
+      // Directory and FIFO pretending to be session transcripts -> skipped cleanly without hanging
+      fs.mkdirSync(path.join(chatsDir, `${ids.dirSession}.jsonl`));
+      if (process.platform !== 'win32') {
+        execFileSync('mkfifo', [
+          path.join(chatsDir, `${ids.fifoSession}.jsonl`),
+        ]);
+      }
+
+      const jsRes = await listWithMode(false, { size: 100 });
+      const rustRes = await listWithMode(true, { size: 100 });
+      expect(rustRes.items).toEqual(jsRes.items);
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.inlineThenText)?.prompt,
+      ).toBe('from part 1');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.escapedTitleSource)
+          ?.titleSource,
+      ).toBe('manual');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.utf8Boundary)?.prompt,
+      ).toBe('utf8 boundary');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.deepNested)?.prompt,
+      ).toBe('deep ok');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.bomPrefix)?.prompt,
+      ).toBe('bom ok');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.crOnly)?.prompt,
+      ).toBe('cr only');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.nulAndLineSep)?.prompt,
+      ).toBe('hello\u0000world\u2028line\u2029sep');
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'delegates to JS pagination when Rust cap truncation splits an equal-mtime group, but stays on Rust when mtime decreases strictly',
+      async () => {
+        const lowerId = 'a0000000-0000-4000-8000-000000000001';
+        const upperId = 'B0000000-0000-4000-8000-000000000001';
+        const sameMtime = 1_760_500_000_000;
+        writeSession(
+          lowerId,
+          makeLine(lowerId, 'user', {
+            message: { role: 'user', parts: [{ text: 'lower-a' }] },
+          }),
+          sameMtime,
+        );
+        writeSession(
+          upperId,
+          makeLine(upperId, 'user', {
+            message: { role: 'user', parts: [{ text: 'upper-B' }] },
+          }),
+          sameMtime,
+        );
+
+        // Stub binary emitting 10,001 entries where entries[9999] and entries[10000]
+        // share the same mtimeMs (simulating 10,000 uppercase 'B*' + 1 lowercase 'a*').
+        const tieBin = path.join(root, 'stub-tie-cap.mjs');
+        fs.writeFileSync(
+          tieBin,
+          `#!${process.execPath}\nconst entries = [];\nfor (let i = 0; i < 10001; i++) {\n  const id = 'B' + String(i).padStart(7, '0') + '-0000-4000-8000-000000000000';\n  entries.push({ name: id + '.jsonl', mtimeMs: ${sameMtime}, status: 'ok', sessionId: id, cwd: ${JSON.stringify(root)}, startTime: '2026-12-03T00:00:00.000Z', promptText: 'stub-' + i });\n}\nprocess.stdout.write(JSON.stringify({ version: 1, truncated: true, entries }) + '\\n');\n`,
+          { mode: 0o755 },
+        );
+
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+        vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+        vi.stubEnv('QWEN_SESSION_SCAN_BIN', tieBin);
+        const tieRes = await service.listSessions({
+          forCatalog: true,
+          size: 10_000,
+        });
+        // Equal-mtime cap split must fall back to JS, which reads disk in
+        // localeCompare order ('a...' before 'B...'), never dropping lowercase 'a'.
+        expect(tieRes.items.map((i) => i.sessionId)).toEqual([
+          lowerId,
+          upperId,
+        ]);
+
+        // Contrast: when entries[9999].mtimeMs > entries[10000].mtimeMs (strictly
+        // decreasing mtime across the cap boundary), the top 10,000 set is order-invariant
+        // and stays on the Rust fast track with hasMore=true.
+        const strictBin = path.join(root, 'stub-strict-cap.mjs');
+        fs.writeFileSync(
+          strictBin,
+          `#!${process.execPath}\nconst entries = [];\nfor (let i = 0; i < 10001; i++) {\n  const id = 'B' + String(i).padStart(7, '0') + '-0000-4000-8000-000000000000';\n  entries.push({ name: id + '.jsonl', mtimeMs: ${sameMtime} - (i === 10000 ? 1000 : 0), status: 'ok', sessionId: id, cwd: ${JSON.stringify(root)}, startTime: '2026-12-03T00:00:00.000Z', promptText: 'stub-' + i });\n}\nprocess.stdout.write(JSON.stringify({ version: 1, truncated: true, entries }) + '\\n');\n`,
+          { mode: 0o755 },
+        );
+        vi.stubEnv('QWEN_SESSION_SCAN_BIN', strictBin);
+        const strictRes = await service.listSessions({
+          forCatalog: true,
+          size: 5,
+        });
+        expect(strictRes.items).toHaveLength(5);
+        expect(strictRes.items[0]?.prompt).toBe('stub-0');
+        expect(strictRes.hasMore).toBe(true);
+      },
+    );
+
+    it('matches JS on zero-byte transcripts, tail lone surrogates, missing timestamp, non-string gitBranch, duplicate sidecar versions, and refuses FIFO/symlink title sidecars', async () => {
+      const base = 1_760_200_000_000;
+      const ids = {
+        noTimestamp: '31111111-1111-4111-8111-111111111101',
+        nullBranch: '31111111-1111-4111-8111-111111111102',
+        numBranch: '31111111-1111-4111-8111-111111111103',
+        highSurrogate: '31111111-1111-4111-8111-111111111104',
+        lowSurrogate: '31111111-1111-4111-8111-111111111105',
+        dupVerReject: '31111111-1111-4111-8111-111111111106',
+        dupVerAccept: '31111111-1111-4111-8111-111111111107',
+        fifoSidecar: '31111111-1111-4111-8111-111111111108',
+        symlinkSidecar: '31111111-1111-4111-8111-111111111109',
+      };
+
+      // 50 zero-byte transcripts: both Rust and JS must skip with 0 fallbacks.
+      for (let i = 0; i < 50; i++) {
+        const emptyId = `30000000-0000-4000-8000-00000000${i.toString(16).padStart(4, '0')}`;
+        writeSession(emptyId, '', base + i);
+      }
+
+      // Missing timestamp -> undefined via fallback
+      writeSession(
+        ids.noTimestamp,
+        `${JSON.stringify({
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          cwd: root,
+          sessionId: ids.noTimestamp,
+          message: { role: 'user', parts: [{ text: 'no ts' }] },
+        })}\n`,
+        base + 1_000,
+      );
+
+      // Non-string gitBranch: null and numeric 123 -> preserved via fallback
+      writeSession(
+        ids.nullBranch,
+        `${JSON.stringify({
+          type: 'user',
+          uuid: 'u2',
+          parentUuid: null,
+          cwd: root,
+          sessionId: ids.nullBranch,
+          timestamp: '2026-12-03T00:00:00.000Z',
+          gitBranch: null,
+          message: { role: 'user', parts: [{ text: 'null branch' }] },
+        })}\n`,
+        base + 2_000,
+      );
+      writeSession(
+        ids.numBranch,
+        `${JSON.stringify({
+          type: 'user',
+          uuid: 'u3',
+          parentUuid: null,
+          cwd: root,
+          sessionId: ids.numBranch,
+          timestamp: '2026-12-03T00:00:00.000Z',
+          gitBranch: 123,
+          message: { role: 'user', parts: [{ text: 'num branch' }] },
+        })}\n`,
+        base + 3_000,
+      );
+
+      // Tail custom_title with lone high (\uD800) and lone low (\uDC00) surrogates
+      writeSession(
+        ids.highSurrogate,
+        `${makeLine(ids.highSurrogate, 'user', {
+          message: { role: 'user', parts: [{ text: 'hi sur' }] },
+        })}\n{"type":"system","subtype":"custom_title","cwd":${JSON.stringify(root)},"sessionId":"${ids.highSurrogate}","timestamp":"2026-12-03T00:00:01.000Z","systemPayload":{"customTitle":"bad\\uD800title","titleSource":"manual"}}\n`,
+        base + 4_000,
+      );
+      writeSession(
+        ids.lowSurrogate,
+        `${makeLine(ids.lowSurrogate, 'user', {
+          message: { role: 'user', parts: [{ text: 'lo sur' }] },
+        })}\n{"type":"system","subtype":"custom_title","cwd":${JSON.stringify(root)},"sessionId":"${ids.lowSurrogate}","timestamp":"2026-12-03T00:00:01.000Z","systemPayload":{"customTitle":"bad\\uDC00title","titleSource":"manual"}}\n`,
+        base + 5_000,
+      );
+
+      // Duplicate version keys in .title.json (1,2 rejected; 2,1 accepted)
+      writeSession(
+        ids.dupVerReject,
+        `${makeLine(ids.dupVerReject, 'assistant')}\n`,
+        base + 6_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, ids.dupVerReject),
+        '{"version":1,"version":2,"displayName":"dup rev","source":"manual","updatedAt":"2026-12-03T00:00:00.000Z"}',
+      );
+      writeSession(
+        ids.dupVerAccept,
+        `${makeLine(ids.dupVerAccept, 'assistant')}\n`,
+        base + 7_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, ids.dupVerAccept),
+        '{"version":2,"version":1,"displayName":"dup ok","source":"manual","updatedAt":"2026-12-03T00:00:00.000Z"}',
+      );
+
+      // Both Rust fast path, Rust->JS fallback path (managed_session_header_v1),
+      // and pure JS path must refuse FIFO and symlinked .title.json sidecars via
+      // public `listSessions({ forCatalog: true })` without blocking or disclosing
+      // outside titles.
+      const managedFifoId = '31111111-1111-4111-8111-11111111110a';
+      const managedSymId = '31111111-1111-4111-8111-11111111110b';
+      if (process.platform !== 'win32') {
+        const outsideTitle = path.join(root, 'outside.title.json');
+        fs.writeFileSync(
+          outsideTitle,
+          JSON.stringify({
+            version: 1,
+            displayName: 'OUTSIDE TITLE',
+            source: 'manual',
+            updatedAt: '2026-12-03T00:00:00.000Z',
+          }),
+        );
+        writeSession(
+          ids.fifoSidecar,
+          `${makeLine(ids.fifoSidecar, 'assistant')}\n`,
+          base + 8_000,
+        );
+        execFileSync('mkfifo', [
+          sessionTitleSidecarPath(chatsDir, ids.fifoSidecar),
+        ]);
+
+        writeSession(
+          ids.symlinkSidecar,
+          `${makeLine(ids.symlinkSidecar, 'assistant')}\n`,
+          base + 9_000,
+        );
+        fs.symlinkSync(
+          outsideTitle,
+          sessionTitleSidecarPath(chatsDir, ids.symlinkSidecar),
+        );
+
+        // Managed headers escalate through the per-entry fallback path in
+        // listSessionsWithRustCatalog -> readSessionTitleSidecarForSession.
+        writeSession(
+          managedFifoId,
+          `${makeLine(managedFifoId, 'system', { subtype: 'managed_session_header_v1' })}\n${makeLine(managedFifoId, 'assistant')}\n`,
+          base + 10_000,
+        );
+        execFileSync('mkfifo', [
+          sessionTitleSidecarPath(chatsDir, managedFifoId),
+        ]);
+
+        writeSession(
+          managedSymId,
+          `${makeLine(managedSymId, 'system', { subtype: 'managed_session_header_v1' })}\n${makeLine(managedSymId, 'assistant')}\n`,
+          base + 11_000,
+        );
+        fs.symlinkSync(
+          outsideTitle,
+          sessionTitleSidecarPath(chatsDir, managedSymId),
+        );
+      }
+
+      const jsRes = await listWithMode(false, { size: 100 });
+      const rustRes = await listWithMode(true, { size: 100 });
+      expect(rustRes.items).toEqual(jsRes.items);
+      // Zero-byte files contribute 0 fallbacks on both tracks. On Unix, the two
+      // managed_session_header_v1 sessions fall back on BOTH tracks (2 on JS,
+      // 5 + 2 = 7 on Rust).
+      expect(jsRes.catalogReadFallbacks).toBe(
+        process.platform === 'win32' ? 0 : 2,
+      );
+      expect(rustRes.catalogReadFallbacks).toBe(
+        process.platform === 'win32' ? 5 : 7,
+      );
+      if (process.platform !== 'win32') {
+        for (const sid of [
+          ids.fifoSidecar,
+          ids.symlinkSidecar,
+          managedFifoId,
+          managedSymId,
+        ]) {
+          expect(
+            rustRes.items.find((i) => i.sessionId === sid)?.customTitle,
+          ).toBeUndefined();
+          expect(
+            jsRes.items.find((i) => i.sessionId === sid)?.customTitle,
+          ).toBeUndefined();
+        }
+      }
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.noTimestamp)?.startTime,
+      ).toBeUndefined();
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.nullBranch)?.gitBranch,
+      ).toBeNull();
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.numBranch)?.gitBranch,
+      ).toBe(123);
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.highSurrogate)
+          ?.customTitle,
+      ).toBe('bad\ud800title');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.lowSurrogate)
+          ?.customTitle,
+      ).toBe('bad\udc00title');
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.dupVerReject)
+          ?.customTitle,
+      ).toBeUndefined();
+      expect(
+        rustRes.items.find((i) => i.sessionId === ids.dupVerAccept)
+          ?.customTitle,
+      ).toBe('dup ok');
+    });
+
+    it('matches JS across the 31->32 default threshold for 65,536-byte and 65,537-byte .title.json sidecars', async () => {
+      const base = 1_760_300_000_000;
+      const makePaddedSidecar = (targetBytes: number): string => {
+        const core = JSON.stringify({
+          version: 1,
+          displayName: 'Saved title',
+          source: 'manual',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+        });
+        const padded = `${core}${' '.repeat(targetBytes - Buffer.byteLength(core))}`;
+        expect(Buffer.byteLength(padded)).toBe(targetBytes);
+        return padded;
+      };
+
+      const id64k = '40000000-0000-4000-8000-000000000001';
+      const id64kPlus1 = '40000000-0000-4000-8000-000000000002';
+      writeSession(id64k, `${makeLine(id64k, 'assistant')}\n`, base + 1_000);
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, id64k),
+        makePaddedSidecar(65_536),
+      );
+      writeSession(
+        id64kPlus1,
+        `${makeLine(id64kPlus1, 'assistant')}\n`,
+        base + 2_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, id64kPlus1),
+        makePaddedSidecar(65_537),
+      );
+
+      // Bring total to 31 sessions (below default 32-file threshold -> JS track).
+      for (let i = 3; i <= 31; i++) {
+        const fillerId = `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+        writeSession(
+          fillerId,
+          `${makeLine(fillerId, 'user', { message: { role: 'user', parts: [{ text: `f${i}` }] } })}\n`,
+          base + i * 100,
+        );
+      }
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '');
+      let rustInvocations = 0;
+      setSessionScannerExecFileForTesting(((...args: unknown[]) => {
+        rustInvocations += 1;
+        return (execFile as (...callArgs: unknown[]) => unknown)(...args);
+      }) as SessionScannerExecFile);
+      const at31 = await service.listSessions({ forCatalog: true, size: 100 });
+      expect(rustInvocations).toBe(0);
+      expect(at31.items.find((i) => i.sessionId === id64k)?.customTitle).toBe(
+        'Saved title',
+      );
+      expect(
+        at31.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
+      ).toBe('Saved title');
+
+      // Add 32nd session (crosses default threshold -> Rust track).
+      const filler32 = '40000000-0000-4000-8000-000000000032';
+      writeSession(
+        filler32,
+        `${makeLine(filler32, 'user', { message: { role: 'user', parts: [{ text: 'f32' }] } })}\n`,
+        base + 3_200,
+      );
+      const at32Rust = await service.listSessions({
+        forCatalog: true,
+        size: 100,
+      });
+      expect(rustInvocations).toBe(1);
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      const at32Js = await service.listSessions({
+        forCatalog: true,
+        size: 100,
+      });
+      expect(rustInvocations).toBe(1);
+      expect(at32Rust).toEqual(at32Js);
+      expect(
+        at32Rust.items.find((i) => i.sessionId === id64k)?.customTitle,
+      ).toBe('Saved title');
+      expect(
+        at32Rust.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
+      ).toBe('Saved title');
+    });
+  },
+);
+
+describe('forEachPrunedTranscriptLine env controls', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetSessionScannerCacheForTesting();
+    setSessionScannerSpawnForTesting(undefined);
+  });
+
+  it('honors QWEN_DISABLE_RUST_TRANSCRIPT_INDEX, QWEN_DISABLE_RUST_SESSION_SCAN, and min-bytes threshold', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+    expect(isRustTranscriptIndexDisabled()).toBe(false);
+    expect(getRustTranscriptIndexMinBytes()).toBe(
+      RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+    );
+
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+    expect(isRustTranscriptIndexDisabled()).toBe(true);
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', 'true');
+    expect(isRustTranscriptIndexDisabled()).toBe(true);
+
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1024');
+    expect(getRustTranscriptIndexMinBytes()).toBe(1024);
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', 'not-a-number');
+    expect(getRustTranscriptIndexMinBytes()).toBe(
+      RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '-5');
+    expect(getRustTranscriptIndexMinBytes()).toBe(
+      RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
+    );
+  });
+
+  it('returns undefined when spawn fails permanently and memoizes unusable helper', async () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    let spawns = 0;
+    setSessionScannerSpawnForTesting((() => {
+      spawns += 1;
+      const err = Object.assign(new Error('bad binary'), { code: 'ENOEXEC' });
+      throw err;
+    }) as unknown as SessionScannerSpawn);
+
+    const first = await forEachPrunedTranscriptLine(
+      '/tmp/nonexistent.jsonl',
+      { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+      () => {},
+    );
+    const second = await forEachPrunedTranscriptLine(
+      '/tmp/nonexistent.jsonl',
+      { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+      () => {},
+    );
+    expect(first).toBeUndefined();
+    expect(second).toBeUndefined();
+    expect(spawns).toBe(hasLocalScanner ? 1 : 0);
+  });
+
+  it.runIf(hasLocalScanner)(
+    'resets idle watchdog while stdout streams steadily and times out only on a real stall',
+    async () => {
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+
+      // 1) Steady streaming across >idleTimeoutMs succeeds with generous per-chunk slack (190 ms).
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        const line = '{"uuid":"u1"}';
+        const totalBytes = Buffer.byteLength(line) * 6 + 6;
+        setTimeout(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: totalBytes, endsWithNewline: true })}\n`,
+          );
+        }, 20);
+        for (let i = 0; i < 6; i += 1) {
+          setTimeout(
+            () => {
+              proc.stdout.write(`${i * 15}\t${line.length}\t${line}\n`);
+              if (i === 5) {
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', 0, null);
+              }
+            },
+            70 + i * 60,
+          );
+        }
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const seen: string[] = [];
+      const steadyMeta = await forEachPrunedTranscriptLine(
+        '/tmp/steady.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 100,
+          maxLineBytes: 1024 * 1024,
+          idleTimeoutMs: 250,
+          maxTimeoutMs: 5_000,
+        },
+        (text) => {
+          seen.push(text);
+        },
+      );
+      expect(steadyMeta).toEqual({ bytesRead: 84, endsWithNewline: true });
+      expect(seen).toHaveLength(6);
+
+      // 2) Stalled helper producing no stdout trips idleTimeoutMs well before maxTimeoutMs.
+      let killed = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          killed = true;
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const tStallStart = Date.now();
+      const stalledMeta = await forEachPrunedTranscriptLine(
+        '/tmp/stalled.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 100,
+          maxLineBytes: 1024 * 1024,
+          idleTimeoutMs: 40,
+          maxTimeoutMs: 10_000,
+        },
+        () => {},
+      );
+      expect(killed).toBe(true);
+      expect(stalledMeta).toBeUndefined();
+      // Must fire on the 40 ms idle timer, not the 10 s max ceiling.
+      expect(Date.now() - tStallStart).toBeLessThan(2_000);
+
+      // 3) Wedged child ignoring SIGTERM and never closing stdout/close escalates to SIGKILL,
+      // unrefs the ChildProcess handle (R2-6), and settles cleanly.
+      const signals: Array<string | undefined> = [];
+      let unrefCalled = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: (sig?: string) => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = (sig?: string) => {
+          signals.push(sig);
+          // Intentionally ignore SIGTERM and never emit 'close' or end stdout.
+          return true;
+        };
+        proc.unref = () => {
+          unrefCalled = true;
+        };
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 100, endsWithNewline: true })}\n`,
+          );
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const tWedged = Date.now();
+      const wedgedMeta = await forEachPrunedTranscriptLine(
+        '/tmp/wedged.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 100,
+          maxLineBytes: 1024 * 1024,
+          idleTimeoutMs: 25,
+          maxTimeoutMs: 10_000,
+        },
+        () => {},
+      );
+      expect(wedgedMeta).toBeUndefined();
+      expect(signals).toContain('SIGTERM');
+      expect(signals).toContain('SIGKILL');
+      expect(unrefCalled).toBe(true);
+      expect(Date.now() - tWedged).toBeLessThan(2_000);
+
+      // 4) Kill switch reaches forEachPrunedTranscriptLine without spawning.
+      let disabledSpawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        disabledSpawns += 1;
+        throw new Error('must not spawn when disabled');
+      }) as unknown as SessionScannerSpawn);
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/disabled.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(disabledSpawns).toBe(0);
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+
+      // 5) Exit code 1 is transient (re-spawns); exit code 126 is permanent (memoized).
+      let transientSpawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        transientSpawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 1, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit1.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit1.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(transientSpawns).toBe(2);
+
+      let perm126Spawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        perm126Spawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 126, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit126.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/exit126.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(perm126Spawns).toBe(1);
+      resetSessionScannerCacheForTesting();
+
+      // 6) Post-stdout-EOF lingering child still enforces maxTimeoutMs and AbortSignal!
+      let postEofKilled = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        let closeTimer: ReturnType<typeof setTimeout> | undefined;
+        proc.kill = () => {
+          postEofKilled = true;
+          if (closeTimer) clearTimeout(closeTimer);
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 14, endsWithNewline: true })}\n`,
+          );
+          proc.stdout.write('0\t13\t{"uuid":"u1"}\n');
+          proc.stdout.end();
+          proc.stderr.end();
+          // Deliberately delay 'close' well past maxTimeoutMs (50 ms).
+          closeTimer = setTimeout(() => {
+            proc.emit('close', 0, null);
+          }, 260);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const tPostEofTimeout = Date.now();
+      const postEofTimeoutMeta = await forEachPrunedTranscriptLine(
+        '/tmp/post-eof-timeout.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 14,
+          maxLineBytes: 1024,
+          idleTimeoutMs: 50,
+          maxTimeoutMs: 50,
+        },
+        () => {},
+      );
+      expect(postEofKilled).toBe(true);
+      expect(postEofTimeoutMeta).toBeUndefined();
+      expect(Date.now() - tPostEofTimeout).toBeLessThan(200);
+
+      // Post-stdout-EOF AbortSignal cancels immediately instead of waiting for close.
+      let postEofAbortKilled = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        let closeTimer: ReturnType<typeof setTimeout> | undefined;
+        proc.kill = () => {
+          postEofAbortKilled = true;
+          if (closeTimer) clearTimeout(closeTimer);
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 14, endsWithNewline: true })}\n`,
+          );
+          proc.stdout.write('0\t13\t{"uuid":"u1"}\n');
+          proc.stdout.end();
+          proc.stderr.end();
+          closeTimer = setTimeout(() => {
+            proc.emit('close', 0, null);
+          }, 260);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const postEofCtrl = new AbortController();
+      const abortTimer = setTimeout(() => {
+        postEofCtrl.abort(new Error('post-eof-aborted'));
+      }, 30);
+      const tPostEofAbort = Date.now();
+      try {
+        await expect(
+          forEachPrunedTranscriptLine(
+            '/tmp/post-eof-abort.jsonl',
+            {
+              startOffset: 0,
+              endOffset: 14,
+              maxLineBytes: 1024,
+              idleTimeoutMs: 5_000,
+              maxTimeoutMs: 5_000,
+              signal: postEofCtrl.signal,
+            },
+            () => {},
+          ),
+        ).rejects.toThrow('post-eof-aborted');
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      expect(postEofAbortKilled).toBe(true);
+      expect(Date.now() - tPostEofAbort).toBeLessThan(200);
+    },
+  );
+
+  it.runIf(hasLocalScanner)(
+    'memoizes async spawn error events and rejects bad protocol headers or malformed record lines',
+    async () => {
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+
+      // 1) Bad protocol header (version !== 1) returns undefined cleanly.
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        queueMicrotask(() => {
+          proc.stdout.write(
+            '{"version":2,"bytesRead":10,"endsWithNewline":true}\n',
+          );
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/bad-ver.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+
+      // 2) Malformed record line (missing tab delimiters) returns undefined cleanly.
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        queueMicrotask(() => {
+          proc.stdout.write(
+            '{"version":1,"bytesRead":10,"endsWithNewline":true}\n',
+          );
+          proc.stdout.write('malformed-no-tabs\n');
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/bad-rec.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+
+      // 3) Async child 'error' event with permanent code ENOEXEC memoizes failed binary.
+      let asyncSpawns = 0;
+      setSessionScannerSpawnForTesting((() => {
+        asyncSpawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit(
+            'error',
+            Object.assign(new Error('exec format'), { code: 'ENOEXEC' }),
+          );
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/async-err.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/async-err.jsonl',
+          { startOffset: 0, endOffset: 10, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(asyncSpawns).toBe(1);
+    },
+  );
+});
+
+describe.runIf(hasLocalScanner)(
+  'forEachPrunedTranscriptLine Rust binary parity & safety',
+  () => {
+    let tempDir: string;
+
+    beforeEach(() => {
+      tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-prune-transcript-'));
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      resetSessionScannerCacheForTesting();
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetSessionScannerCacheForTesting();
+      setSessionScannerSpawnForTesting(undefined);
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it('preserves framing, provenance, hook_lifecycle, inlineData mimeType, and emits malformed/ambiguous lines verbatim', async () => {
+      const file = path.join(tempDir, 'sample.jsonl');
+      const l1 = JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: '/secret/cwd',
+        gitBranch: 'main',
+        model: 'qwen-max',
+        version: '0.29.4',
+        toolCallResult: { stdout: 'huge'.repeat(100) },
+        message: {
+          role: 'user',
+          parts: [
+            { text: 'keep exact user text' },
+            {
+              inlineData: {
+                mimeType: 'image/png',
+                data: 'A'.repeat(200),
+              },
+            },
+          ],
+        },
+      });
+      const l2 = JSON.stringify({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:01.000Z',
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            { text: 'B'.repeat(400) },
+            {
+              functionCall: {
+                id: 'c1',
+                name: 'read_file',
+                args: { p: 'x'.repeat(500) },
+              },
+            },
+            {
+              functionResponse: {
+                id: 'c1',
+                name: 'read_file',
+                response: { out: 'y'.repeat(500) },
+              },
+            },
+          ],
+        },
+      });
+      const l3 = JSON.stringify({
+        uuid: 'u3',
+        parentUuid: 'u2',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:02.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'hook_lifecycle',
+            status: 'completed',
+            hookName: 'pre_tool',
+            customPayload: { nested: 42 },
+          },
+        },
+      });
+      const l4MalformedDropped = '{"uuid":"u4","toolCallResult":NaN}';
+      const l5DuplicateKey = '{"uuid":"u5","uuid":"u5b","type":"assistant"}';
+      const l6EscapedKey = '{"\\u0075uid":"u6","type":"assistant"}';
+      const l7Glued = '{"uuid":"u7a"}{"uuid":"u7b"}';
+      const l7bKindHook = JSON.stringify({
+        uuid: 'u7b-hook',
+        parentUuid: 'u3',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:02.500Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            v: 1,
+            kind: 'hook',
+            agentId: null,
+            promptId: 'p-1',
+            executionId: 'e-1',
+          },
+        },
+      });
+      const l7cEscapedType =
+        '{"uuid":"u7c","type":"\\u0075ser","toolCallResult":{"keep":1}}';
+      const l7dUnicodeSpaces = `{"uuid":"u7d","parentUuid":"u3","sessionId":"s1","timestamp":"2026-12-04T00:00:02.750Z","type":"assistant","message":{"role":"model","parts":[{"text":"${'\\u0020'.repeat(50)}"}]}}`;
+      const l8NoTrailingNewline = JSON.stringify({
+        uuid: 'u8',
+        parentUuid: 'u3',
+        sessionId: 's1',
+        timestamp: '2026-12-04T00:00:03.000Z',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'short text' }] },
+      });
+
+      const content =
+        l1 +
+        '\r\n' +
+        l2 +
+        '\n' +
+        l3 +
+        '\r\n' +
+        l4MalformedDropped +
+        '\n' +
+        l5DuplicateKey +
+        '\n' +
+        l6EscapedKey +
+        '\n' +
+        l7Glued +
+        '\n' +
+        l7bKindHook +
+        '\n' +
+        l7cEscapedType +
+        '\n' +
+        l7dUnicodeSpaces +
+        '\n' +
+        l8NoTrailingNewline;
+      fs.writeFileSync(file, content);
+
+      const seen: Array<{ text: string; offset: number; length: number }> = [];
+      const meta = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: Buffer.byteLength(content),
+          maxLineBytes: 1024 * 1024,
+        },
+        (text, offset, length) => {
+          seen.push({ text, offset, length });
+        },
+      );
+
+      expect(meta).toEqual({
+        bytesRead: Buffer.byteLength(content),
+        endsWithNewline: false,
+      });
+      expect(seen).toHaveLength(11);
+
+      // Verify exact byte offsets & lengths excluding \r and \n
+      expect(seen[0]!.offset).toBe(0);
+      expect(seen[0]!.length).toBe(Buffer.byteLength(l1));
+      const p1 = JSON.parse(seen[0]!.text);
+      expect(p1.provenance).toBe('real_user');
+      expect(p1.toolCallResult).toBeUndefined();
+      expect(p1.cwd).toBeUndefined();
+      expect(p1.message.parts[0].text).toBe('keep exact user text');
+      expect(p1.message.parts[1].inlineData).toEqual({
+        mimeType: 'image/png',
+        data: '',
+      });
+
+      const expectedOffset2 = Buffer.byteLength(l1 + '\r\n');
+      expect(seen[1]!.offset).toBe(expectedOffset2);
+      expect(seen[1]!.length).toBe(Buffer.byteLength(l2));
+      const p2 = JSON.parse(seen[1]!.text);
+      expect(p2.message.parts[0].text).toBe('x');
+      expect(p2.message.parts[1].functionCall).toEqual({
+        id: 'c1',
+        name: 'read_file',
+      });
+      expect(p2.message.parts[2].functionResponse).toEqual({
+        id: 'c1',
+        name: 'read_file',
+      });
+
+      // hook_lifecycle preserved verbatim
+      const p3 = JSON.parse(seen[2]!.text);
+      expect(p3.systemPayload.uiEvent).toEqual({
+        'event.name': 'hook_lifecycle',
+        status: 'completed',
+        hookName: 'pre_tool',
+        customPayload: { nested: 42 },
+      });
+
+      // Fail-closed: malformed dropped key, duplicate key, escaped key, glued JSON all verbatim
+      expect(seen[3]!.text).toBe(l4MalformedDropped);
+      expect(seen[4]!.text).toBe(l5DuplicateKey);
+      expect(seen[5]!.text).toBe(l6EscapedKey);
+      expect(seen[6]!.text).toBe(l7Glued);
+      // ui_telemetry with kind:"hook" preserved verbatim even without event.name:"hook_lifecycle"
+      expect(JSON.parse(seen[7]!.text).systemPayload.uiEvent).toEqual({
+        v: 1,
+        kind: 'hook',
+        agentId: null,
+        promptId: 'p-1',
+        executionId: 'e-1',
+      });
+      // Escaped type value emitted verbatim
+      expect(seen[8]!.text).toBe(l7cEscapedType);
+      // Long assistant text consisting solely of \u0020 escaped spaces must NOT be collapsed to "x"
+      const p7d = JSON.parse(seen[9]!.text);
+      expect(p7d.message.parts[0].text).toBe(' '.repeat(50));
+
+      // Short assistant text preserved verbatim
+      const p8 = JSON.parse(seen[10]!.text);
+      expect(p8.message.parts[0].text).toBe('short text');
+    });
+
+    it('supports parallel multi-threaded slicing (>1 MiB) and incremental startOffset/endOffset slices with exact offsets', async () => {
+      const file = path.join(tempDir, 'parallel.jsonl');
+      const lines: string[] = [];
+      const expectedMeta: Array<{
+        offset: number;
+        length: number;
+        uuid: string;
+      }> = [];
+      let cursor = 0;
+      const padding = 'Z'.repeat(2048);
+      for (let i = 0; i < 650; i++) {
+        const uuid = `u-${i}`;
+        const line = JSON.stringify({
+          uuid,
+          parentUuid: i === 0 ? null : `u-${i - 1}`,
+          sessionId: 's-par',
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'assistant',
+          toolCallResult: { big: padding },
+          message: { role: 'model', parts: [{ text: `中文🚀-${i}` }] },
+        });
+        const delim = i % 3 === 0 ? '\r\n' : '\n';
+        lines.push(line + delim);
+        expectedMeta.push({
+          offset: cursor,
+          length: Buffer.byteLength(line),
+          uuid,
+        });
+        cursor += Buffer.byteLength(line + delim);
+      }
+      fs.writeFileSync(file, lines.join(''));
+      expect(cursor).toBeGreaterThan(1024 * 1024);
+
+      const collected: Array<{ offset: number; length: number; uuid: string }> =
+        [];
+      const meta = await forEachPrunedTranscriptLine(
+        file,
+        { startOffset: 0, endOffset: cursor, maxLineBytes: 1024 * 1024 },
+        (text, offset, length) => {
+          const parsed = JSON.parse(text);
+          collected.push({ offset, length, uuid: parsed.uuid });
+        },
+      );
+      expect(meta).toEqual({ bytesRead: cursor, endsWithNewline: true });
+      expect(collected).toEqual(expectedMeta);
+
+      // Incremental slice from line 400 to line 550
+      const sliceStart = expectedMeta[400]!.offset;
+      const sliceEnd = expectedMeta[550]!.offset;
+      const sliced: Array<{ offset: number; length: number; uuid: string }> =
+        [];
+      const sliceMeta = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: sliceStart,
+          endOffset: sliceEnd,
+          maxLineBytes: 1024 * 1024,
+        },
+        (text, offset, length) => {
+          const parsed = JSON.parse(text);
+          sliced.push({ offset, length, uuid: parsed.uuid });
+        },
+      );
+      expect(sliceMeta).toEqual({
+        bytesRead: sliceEnd - sliceStart,
+        endsWithNewline: true,
+      });
+      expect(sliced).toEqual(expectedMeta.slice(400, 550));
+    });
+
+    it('matches --threads 1 byte-for-byte against multi-threaded --threads 4 on a >2 MiB fixture', async () => {
+      const file = path.join(tempDir, 'mt-2mib.jsonl');
+      const pad = 'P'.repeat(3000);
+      const lines: string[] = [];
+      for (let i = 0; i < 750; i += 1) {
+        lines.push(
+          JSON.stringify({
+            uuid: `mt-${i}`,
+            parentUuid: i === 0 ? null : `mt-${i - 1}`,
+            sessionId: 's-mt',
+            timestamp: '2026-12-04T00:00:00.000Z',
+            type: i % 5 === 0 ? 'user' : 'assistant',
+            provenance: i % 5 === 0 ? 'real_user' : undefined,
+            toolCallResult: { big: pad },
+            message: {
+              role: i % 5 === 0 ? 'user' : 'model',
+              parts: [{ text: `record-${i}-中文🚀` }],
+            },
+          }) + (i % 4 === 0 ? '\r\n' : '\n'),
+        );
+      }
+      const content = lines.join('');
+      fs.writeFileSync(file, content);
+      const size = Buffer.byteLength(content);
+      expect(size).toBeGreaterThan(2 * 1024 * 1024);
+
+      const single: Array<[number, number, string]> = [];
+      const parallel: Array<[number, number, string]> = [];
+      const meta1 = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: size,
+          maxLineBytes: 1024 * 1024,
+          threads: 1,
+        },
+        (text, offset, length) => {
+          single.push([offset, length, text]);
+        },
+      );
+      const meta4 = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: size,
+          maxLineBytes: 1024 * 1024,
+          threads: 4,
+        },
+        (text, offset, length) => {
+          parallel.push([offset, length, text]);
+        },
+      );
+
+      expect(meta4).toEqual(meta1);
+      expect(parallel).toEqual(single);
+      expect(parallel).toHaveLength(750);
+    });
+
+    it('throws RustTranscriptLineTooLargeError with measuredBytes when a line exceeds maxLineBytes', async () => {
+      const file = path.join(tempDir, 'oversized.jsonl');
+      const longLine = JSON.stringify({ uuid: 'u1', pad: 'x'.repeat(200) });
+      fs.writeFileSync(file, longLine + '\r\n');
+
+      await expect(
+        forEachPrunedTranscriptLine(
+          file,
+          {
+            startOffset: 0,
+            endOffset: Buffer.byteLength(longLine) + 2,
+            maxLineBytes: 100,
+          },
+          () => {},
+        ),
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(RustTranscriptLineTooLargeError);
+        // Raw line length before \n includes the trailing \r
+        expect((err as RustTranscriptLineTooLargeError).measuredBytes).toBe(
+          Buffer.byteLength(longLine) + 1,
+        );
+        return true;
+      });
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'refuses symlink and FIFO targets cleanly without hanging while accepting the regular target',
+      async () => {
+        const realFile = path.join(tempDir, 'real.jsonl');
+        fs.writeFileSync(realFile, '{"uuid":"u1"}\n');
+        const symFile = path.join(tempDir, 'sym.jsonl');
+        fs.symlinkSync(realFile, symFile);
+
+        // Positive control: the regular file succeeds with the real helper binary.
+        const bin = resolveSessionScanner()!;
+        const okOut = execFileSync(bin, ['prune-transcript', realFile], {
+          encoding: 'utf8',
+          timeout: 5_000,
+        });
+        expect(JSON.parse(okOut.split('\n')[0]!).bytesRead).toBe(14);
+
+        const symResult = await forEachPrunedTranscriptLine(
+          symFile,
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+          () => {},
+        );
+        expect(symResult).toBeUndefined();
+
+        // Direct binary check verifies refusal exit code + stderr identity (not a crash/stub).
+        let symStatus = 0;
+        let symStderr = '';
+        try {
+          execFileSync(bin, ['prune-transcript', symFile], {
+            stdio: 'pipe',
+            timeout: 5_000,
+          });
+        } catch (err) {
+          const e = err as { status?: number; stderr?: Buffer | string };
+          symStatus = e.status ?? 0;
+          symStderr = String(e.stderr ?? '');
+        }
+        expect(symStatus).toBe(1);
+        expect(symStderr).toMatch(/not a regular file|unable to open/i);
+
+        const fifoFile = path.join(tempDir, 'pipe.jsonl');
+        execFileSync('mkfifo', [fifoFile]);
+        const fifoResult = await forEachPrunedTranscriptLine(
+          fifoFile,
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 * 1024 },
+          () => {},
+        );
+        expect(fifoResult).toBeUndefined();
+
+        let fifoStatus = 0;
+        let fifoStderr = '';
+        try {
+          execFileSync(bin, ['prune-transcript', fifoFile], {
+            stdio: 'pipe',
+            timeout: 5_000,
+          });
+        } catch (err) {
+          const e = err as { status?: number; stderr?: Buffer | string };
+          fifoStatus = e.status ?? 0;
+          fifoStderr = String(e.stderr ?? '');
+        }
+        expect(fifoStatus).toBe(1);
+        expect(fifoStderr).toMatch(/not a regular file|unable to open/i);
+      },
+    );
+
+    it('propagates AbortSignal cancellation immediately and mid-stream', async () => {
+      const file = path.join(tempDir, 'abort.jsonl');
+      const lines =
+        Array.from({ length: 50 }, (_, i) =>
+          JSON.stringify({
+            uuid: `a-${i}`,
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'hi' }] },
+          }),
+        ).join('\n') + '\n';
+      fs.writeFileSync(file, lines);
+
+      // 1) Pre-aborted signal rejects immediately.
+      const pre = new AbortController();
+      pre.abort(new Error('cancelled-before'));
+      await expect(
+        forEachPrunedTranscriptLine(
+          file,
+          {
+            startOffset: 0,
+            endOffset: Buffer.byteLength(lines),
+            maxLineBytes: 1024 * 1024,
+            signal: pre.signal,
+          },
+          () => {},
+        ),
+      ).rejects.toThrow('cancelled-before');
+
+      // 2) Mid-stream abort triggered after line 1 stops iteration and abandons child.
+      const mid = new AbortController();
+      let delivered = 0;
+      await expect(
+        forEachPrunedTranscriptLine(
+          file,
+          {
+            startOffset: 0,
+            endOffset: Buffer.byteLength(lines),
+            maxLineBytes: 1024 * 1024,
+            signal: mid.signal,
+          },
+          () => {
+            delivered += 1;
+            if (delivered === 1) {
+              mid.abort(new Error('cancelled-mid-stream'));
+            }
+          },
+        ),
+      ).rejects.toThrow('cancelled-mid-stream');
+      expect(delivered).toBe(1);
+    });
+
+    it('covers all transforming pruning-contract subtypes and exact text/inlineData/info gates', async () => {
+      const file = path.join(tempDir, 'all-subtypes.jsonl');
+      const records = [
+        // Non-hook ui_telemetry reduced to { event.name, prompt_id }
+        JSON.stringify({
+          uuid: 's-tel',
+          parentUuid: null,
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'api_response',
+              prompt_id: 'p-1',
+              hugeExtra: 'E'.repeat(500),
+            },
+          },
+        }),
+        // chat_compression with truthy compressedHistory and null info (key stays present as true)
+        JSON.stringify({
+          uuid: 's-cc1',
+          parentUuid: 's-tel',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:01.000Z',
+          type: 'system',
+          subtype: 'chat_compression',
+          systemPayload: {
+            compressedHistory: [{ role: 'user', parts: [{ text: 'big' }] }],
+            info: null,
+          },
+        }),
+        // chat_compression with falsy compressedHistory
+        JSON.stringify({
+          uuid: 's-cc2',
+          parentUuid: 's-cc1',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:02.000Z',
+          type: 'system',
+          subtype: 'chat_compression',
+          systemPayload: { compressedHistory: false },
+        }),
+        // file_history_snapshot reduced to snapshots[*].promptId
+        JSON.stringify({
+          uuid: 's-fh',
+          parentUuid: 's-cc2',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:03.000Z',
+          type: 'system',
+          subtype: 'file_history_snapshot',
+          systemPayload: {
+            snapshots: [{ promptId: 'p-1', backups: { a: 'B'.repeat(500) } }],
+          },
+        }),
+        // attribution_snapshot reduced to { snapshot: true }
+        JSON.stringify({
+          uuid: 's-attr',
+          parentUuid: 's-fh',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:04.000Z',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: { entries: ['x'] }, extra: 123 },
+        }),
+        // memory_catalog_snapshot & permission_context_snapshot omit systemPayload
+        JSON.stringify({
+          uuid: 's-mem',
+          parentUuid: 's-attr',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:05.000Z',
+          type: 'system',
+          subtype: 'memory_catalog_snapshot',
+          systemPayload: { catalog: 'C'.repeat(500) },
+        }),
+        JSON.stringify({
+          uuid: 's-perm',
+          parentUuid: 's-mem',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:06.000Z',
+          type: 'system',
+          subtype: 'permission_context_snapshot',
+          systemPayload: { rules: ['allow'] },
+        }),
+        // tool_result omits toolCallResult and functionResponse.response while keeping {id, name}
+        JSON.stringify({
+          uuid: 's-tr',
+          parentUuid: 's-perm',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:07.000Z',
+          type: 'tool_result',
+          toolCallResult: { stdout: 'T'.repeat(500) },
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  id: 'fc-9',
+                  name: 'read_file',
+                  response: { content: 'F'.repeat(500) },
+                },
+              },
+            ],
+          },
+        }),
+        // assistant 100-byte text + whitespace-only text kept verbatim; assistant inlineData omitted
+        JSON.stringify({
+          uuid: 's-asst',
+          parentUuid: 's-tr',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:08.000Z',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              { text: 'a'.repeat(100) },
+              { text: ' '.repeat(300) },
+              { inlineData: { mimeType: 'image/png', data: 'D'.repeat(200) } },
+            ],
+          },
+        }),
+        // user short (<=64B) inlineData.data kept verbatim
+        JSON.stringify({
+          uuid: 's-u-short',
+          parentUuid: 's-asst',
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:09.000Z',
+          type: 'user',
+          message: {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'image/png', data: 'QUJDREVGRw==' } },
+            ],
+          },
+        }),
+      ];
+      const payload = `${records.join('\n')}\n`;
+      fs.writeFileSync(file, payload);
+
+      const parsed: Array<Record<string, unknown>> = [];
+      const meta = await forEachPrunedTranscriptLine(
+        file,
+        {
+          startOffset: 0,
+          endOffset: Buffer.byteLength(payload),
+          maxLineBytes: 1024 * 1024,
+        },
+        (text) => {
+          parsed.push(JSON.parse(text));
+        },
+      );
+      expect(meta).toEqual({
+        bytesRead: Buffer.byteLength(payload),
+        endsWithNewline: true,
+      });
+      expect(parsed).toHaveLength(10);
+
+      expect(parsed[0]!['systemPayload']).toEqual({
+        uiEvent: { 'event.name': 'api_response', prompt_id: 'p-1' },
+      });
+      expect(parsed[1]!['systemPayload']).toEqual({
+        compressedHistory: true,
+        info: true,
+      });
+      expect(parsed[2]!['systemPayload']).toEqual({ compressedHistory: false });
+      expect(parsed[3]!['systemPayload']).toEqual({
+        snapshots: [{ promptId: 'p-1' }],
+      });
+      expect(parsed[4]!['systemPayload']).toEqual({ snapshot: true });
+      expect(parsed[5]!['systemPayload']).toBeUndefined();
+      expect(parsed[6]!['systemPayload']).toBeUndefined();
+      expect(parsed[7]!['toolCallResult']).toBeUndefined();
+      expect(parsed[7]!['message']).toEqual({
+        role: 'user',
+        parts: [{ functionResponse: { id: 'fc-9', name: 'read_file' } }],
+      });
+      expect(parsed[8]!['message']).toEqual({
+        role: 'model',
+        parts: [{ text: 'a'.repeat(100) }, { text: ' '.repeat(300) }, {}],
+      });
+      expect(parsed[9]!['message']).toEqual({
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType: 'image/png', data: 'QUJDREVGRw==' } },
+        ],
+      });
+    });
+
+    it('streams an 8 MiB single-line record linearly without quadratic slowdown', async () => {
+      // Measure pure stdout chunk assembly scaling (1 MiB vs 8 MiB in 64 KiB chunks)
+      // so restoring quadratic O(k^2) concatenation (~350 ms vs ~12 ms) fails loudly.
+      const runChunkedAssembly = async (sizeMiB: number) => {
+        const bodyLen = sizeMiB * 1024 * 1024;
+        const header = `${JSON.stringify({ version: 1, bytesRead: bodyLen + 1, endsWithNewline: true })}\n`;
+        const prefix = `0\t${bodyLen}\t`;
+        const chunk64k = Buffer.alloc(64 * 1024, 0x55);
+        setSessionScannerSpawnForTesting((() => {
+          const proc = new EventEmitter() as EventEmitter & {
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+          };
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          queueMicrotask(() => {
+            proc.stdout.write(header);
+            proc.stdout.write(prefix);
+            for (let i = 0; i < sizeMiB * 16; i += 1) {
+              proc.stdout.write(chunk64k);
+            }
+            proc.stdout.write('\n');
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          });
+          return proc;
+        }) as unknown as SessionScannerSpawn);
+
+        let measuredLen = 0;
+        const t0 = performance.now();
+        const meta = await forEachPrunedTranscriptLine(
+          '/tmp/chunked.jsonl',
+          {
+            startOffset: 0,
+            endOffset: bodyLen + 1,
+            maxLineBytes: 32 * 1024 * 1024,
+          },
+          (text) => {
+            measuredLen = text.length;
+          },
+        );
+        const ms = performance.now() - t0;
+        expect(meta).toEqual({ bytesRead: bodyLen + 1, endsWithNewline: true });
+        expect(measuredLen).toBe(bodyLen);
+        return ms;
+      };
+
+      const ms1 = await runChunkedAssembly(1);
+      const ms8 = await runChunkedAssembly(8);
+      setSessionScannerSpawnForTesting(undefined);
+      // Linear assembly of 8 MiB takes ~10-25 ms; quadratic takes >300 ms and scales ~64x.
+      expect(ms8).toBeLessThan(150);
+      expect(ms8).toBeLessThan(Math.max(80, ms1 * 20));
+    });
+
+    it('enforces maxTimeoutMs independently while stdout keeps resetting idleTimeoutMs (R3-4)', async () => {
+      let maxKilled = false;
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        let dripTimer: ReturnType<typeof setInterval> | undefined;
+        proc.kill = () => {
+          maxKilled = true;
+          if (dripTimer) clearInterval(dripTimer);
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGTERM');
+          return true;
+        };
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: 1000, endsWithNewline: true })}\n`,
+          );
+          let seq = 0;
+          // Emit a line every 25 ms so idleTimeoutMs (5,000 ms) never expires,
+          // ensuring maxTimeoutMs (160 ms) is the sole timer that terminates the child.
+          dripTimer = setInterval(() => {
+            seq += 1;
+            if (!proc.stdout.destroyed) {
+              proc.stdout.write(`${seq * 15}\t14\t{"uuid":"u${seq}"}\n`);
+            }
+          }, 25);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      let linesSeen = 0;
+      const t0 = Date.now();
+      const meta = await forEachPrunedTranscriptLine(
+        '/tmp/max-timeout-only.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 1000,
+          maxLineBytes: 1024,
+          idleTimeoutMs: 5_000,
+          maxTimeoutMs: 160,
+        },
+        () => {
+          linesSeen += 1;
+        },
+      );
+      const elapsed = Date.now() - t0;
+      setSessionScannerSpawnForTesting(undefined);
+
+      expect(maxKilled).toBe(true);
+      expect(meta).toBeUndefined();
+      expect(linesSeen).toBeGreaterThanOrEqual(1);
+      expect(elapsed).toBeLessThan(1_500);
+    });
+
+    it('prunes a 100k-member wide uiEvent object in O(m) time and still emits wide duplicate-key objects verbatim (R3-1)', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-wide-prune-'));
+      try {
+        const widePath = path.join(tmpDir, 'wide-100k.jsonl');
+        const fields = ['"event.name":"wide_evt"', '"prompt_id":"p-wide"'];
+        for (let i = 0; i < 100_000; i += 1) {
+          fields.push(`"k${i}":1`);
+        }
+        const wideLine = `{"uuid":"w1","parentUuid":null,"sessionId":"s1","timestamp":"2026-12-04T00:00:00.000Z","type":"system","subtype":"ui_telemetry","systemPayload":{"uiEvent":{${fields.join(',')}}}}\n`;
+        fs.writeFileSync(widePath, wideLine, 'utf8');
+        const wideSize = fs.statSync(widePath).size;
+
+        const outWide: string[] = [];
+        const t0 = performance.now();
+        const wideMeta = await forEachPrunedTranscriptLine(
+          widePath,
+          {
+            startOffset: 0,
+            endOffset: wideSize,
+            maxLineBytes: 32 * 1024 * 1024,
+          },
+          (text) => {
+            outWide.push(text);
+          },
+        );
+        const elapsedMs = performance.now() - t0;
+        expect(wideMeta).toEqual({
+          bytesRead: wideSize,
+          endsWithNewline: true,
+        });
+        expect(outWide).toHaveLength(1);
+        expect(JSON.parse(outWide[0]!)).toEqual({
+          uuid: 'w1',
+          parentUuid: null,
+          sessionId: 's1',
+          timestamp: '2026-12-04T00:00:00.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'wide_evt',
+              prompt_id: 'p-wide',
+            },
+          },
+        });
+        // O(m) HashSet pruning completes in ~20-80 ms; O(m^2) linear scan takes >11,000 ms.
+        expect(elapsedMs).toBeLessThan(3_000);
+
+        const dupPath = path.join(tmpDir, 'dup-wide.jsonl');
+        const dupFields: string[] = [];
+        for (let i = 0; i < 32; i += 1) dupFields.push(`"d${i}":1`);
+        dupFields.push('"d5":2');
+        const dupLine = `{"uuid":"w2","parentUuid":null,"sessionId":"s1","timestamp":"2026-12-04T00:00:00.000Z","type":"system","subtype":"ui_telemetry","systemPayload":{"uiEvent":{${dupFields.join(',')}}}}`;
+        fs.writeFileSync(dupPath, `${dupLine}\n`, 'utf8');
+        const dupSize = fs.statSync(dupPath).size;
+        const outDup: string[] = [];
+        await forEachPrunedTranscriptLine(
+          dupPath,
+          {
+            startOffset: 0,
+            endOffset: dupSize,
+            maxLineBytes: 1024 * 1024,
+          },
+          (text) => {
+            outDup.push(text);
+          },
+        );
+        expect(outDup).toEqual([dupLine]);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  },
+);

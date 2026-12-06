@@ -209,7 +209,10 @@ export function supportsVoiceModelSettings(
   ].every((feature) => features.includes(feature));
 }
 
-function qualifiedClient(client: DaemonClient, target: VoiceWorkspaceTarget) {
+export function qualifiedWorkspaceClient(
+  client: DaemonClient,
+  target: VoiceWorkspaceTarget,
+) {
   if (target.route !== 'workspace-qualified') return undefined;
   return target.selector.kind === 'id'
     ? client.workspaceById(target.selector.value)
@@ -219,11 +222,15 @@ function qualifiedClient(client: DaemonClient, target: VoiceWorkspaceTarget) {
 export async function loadVoiceStatus(
   client: DaemonClient,
   target: VoiceWorkspaceTarget,
+  options?: { refreshModels?: boolean },
 ): Promise<DaemonWorkspaceVoiceStatus> {
   const status =
     target.route === 'legacy-primary'
-      ? await client.workspaceVoice()
-      : await qualifiedClient(client, target)!.workspaceVoice();
+      ? await client.workspaceVoice(undefined, options)
+      : await qualifiedWorkspaceClient(client, target)!.workspaceVoice(
+          undefined,
+          options,
+        );
   if (target.cwd && status.workspaceCwd !== target.cwd) {
     throw new Error(
       'Voice status workspace does not match the selected target.',
@@ -238,7 +245,7 @@ export async function loadVoiceSettings(
 ): Promise<DaemonWorkspaceSettingsStatus> {
   return target.route === 'legacy-primary'
     ? await client.workspaceSettings()
-    : await qualifiedClient(client, target)!.workspaceSettings();
+    : await qualifiedWorkspaceClient(client, target)!.workspaceSettings();
 }
 
 export async function setVoiceModelSetting(
@@ -248,7 +255,7 @@ export async function setVoiceModelSetting(
   value: string,
 ): Promise<DaemonSettingUpdateResult> {
   if (target.route === 'workspace-qualified' && scope === 'workspace') {
-    return await qualifiedClient(client, target)!.setWorkspaceSetting(
+    return await qualifiedWorkspaceClient(client, target)!.setWorkspaceSetting(
       'workspace',
       'voiceModel',
       value,
