@@ -262,7 +262,22 @@ describe('activate', () => {
 
       const sent = await runTerminalCommand(context);
 
-      expect(sent).toBe('"/usr/bin/node" "/extension/dist/qwen-cli/cli.js"');
+      expect(sent).toBe("'/usr/bin/node' '/extension/dist/qwen-cli/cli.js'");
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'single-quotes a resolved Node path containing a space',
+    async () => {
+      getCliNodeExecutableMock.mockReturnValueOnce(
+        '/home/My Projects/.nvm/versions/node/v24.15.0/bin/node',
+      );
+
+      const sent = await runTerminalCommand(context);
+
+      expect(sent).toBe(
+        "'/home/My Projects/.nvm/versions/node/v24.15.0/bin/node' '/extension/dist/qwen-cli/cli.js'",
+      );
     },
   );
 
@@ -274,7 +289,7 @@ describe('activate', () => {
       const sent = await runTerminalCommand(context);
 
       expect(sent).toBe(
-        `ELECTRON_RUN_AS_NODE=1 "${process.execPath}" "/extension/dist/qwen-cli/cli.js"`,
+        `ELECTRON_RUN_AS_NODE=1 '${process.execPath}' '/extension/dist/qwen-cli/cli.js'`,
       );
     },
   );
