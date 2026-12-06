@@ -250,13 +250,22 @@ final class HarnessRequestChannel extends HttpClient {
                     // A delivery restarted the stored deadline before this read; a return to the queue kept it.
                     delivered = outcome.delivered();
                     deadline = now + timeoutNanos;
+                    refused = false;
                 }
-                boolean renewing = !refused && !delivered && leased.getAsBoolean();
+                boolean renewing = !delivered && leased.getAsBoolean();
                 if (renewing && deadline - now < timeoutNanos / 2) {
-                    // Refused once a poll took the item, which the next read shows, or once it lapsed.
-                    refused = !requests.extendQueued(tenant, requestId);
-                    deadline = refused ? now : System.nanoTime() + timeoutNanos;
-                    continue;
+                    if (requests.extendQueued(tenant, requestId)) {
+                        deadline = System.nanoTime() + timeoutNanos;
+                        refused = false;
+                        continue;
+                    }
+                    if (!refused) {
+                        // A poll took the item and may have returned it since, or it lapsed; the next read tells.
+                        refused = true;
+                        continue;
+                    }
+                    // Refused again while it is still pending: it lapsed.
+                    deadline = now;
                 }
                 long end = dispatchDeadline == null ? deadline : Math.min(deadline, dispatchDeadline);
                 long remaining = end - System.nanoTime();

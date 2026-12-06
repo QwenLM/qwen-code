@@ -67,7 +67,7 @@ So the time an item spends in the queue is taken from the holder's time to answe
 
 1. After the insert returns, the local deadline is `now + timeout`, which is no earlier than the stored `enqueue + timeout`.
 2. When a read shows a different delivery state than the previous one, the local deadline becomes `now + timeout`. A delivery restarted the stored deadline at or before this read, and an item returned to the queue keeps that deadline, so the local deadline is again no earlier than the stored one.
-3. For a Turn submission whose item is still pending, the caller renews when less than half the timeout remains locally: a successful `extendQueued` sets the local deadline to `now + timeout` read after the update. A refused one means a poll delivered the item or it lapsed, so the caller reads it again: a delivery restarts the deadline (step 2), and a lapsed item is closed at once.
+3. For a Turn submission whose item is still pending, the caller renews when less than half the timeout remains locally: a successful `extendQueued` sets the local deadline to `now + timeout` read after the update. A refused one means a poll delivered the item, and may have returned it to the queue since, or that it lapsed, so the caller reads it again: a delivery restarts the deadline (step 2), and an item still pending is renewed again. A second refusal while it is still pending means it lapsed, and the caller closes it.
 4. An event-push hand-off also stops at its dispatch deadline, as today.
 5. When the local deadline passes, the caller closes the item, as today. A closed undelivered item that a takeover expired answers `harness_placement_changed`; any other end is an unknown outcome.
 
@@ -81,7 +81,7 @@ The caller can close an item up to one wake interval after its stored deadline. 
 2. `HarnessPoolConnector` selects the Session's channel and runs the leaf submission inside `HarnessRequestChannel.whileLeased(dispatchLeased, ...)`. Every exchange of that submission is covered: the attach, the A0 fallback status probe when it still runs, and the prompt.
 3. While its item is pending and `dispatchLeased` holds, the caller renews it (§4.2, step 3). With the defaults this is one single-row update per pending submission every 15 s.
 4. When the lease is lost, renewal stops. The item lapses within one timeout and the dispatch ends as it does today.
-5. When the Java instance stops, nothing renews and the item lapses within one timeout of its last renewal. With the defaults that is before another instance can claim the Turn (at least 40 s of lease remain at any time). With other settings a second instance may queue the same prompt again, and the Harness answers the repeated prompt ID from its replay.
+5. When the Java instance stops, nothing renews and the item lapses within one timeout of its last renewal. Another instance can claim the Turn only after the lease lapses, at least the lease duration minus the renew interval after the last renewal. When the timeout is no longer than that, as with the defaults (30 s against 40 s), the item lapses first. Otherwise a second instance may queue the same prompt again, and the Harness answers the repeated prompt ID from its replay.
 
 A fixed longer bound would not do: D will keep prompts in the queue until the Harness reports a free Turn slot, which can take longer than any fixed bound, while the lease already says exactly whether anyone still waits for the prompt.
 
@@ -100,17 +100,17 @@ A fixed longer bound would not do: D will keep prompts in the queue until the Ha
 
 ## 6. Failure and race semantics
 
-| Case                                            | Outcome                                                                                                                                                    |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Item delivered after most of its timeout queued | The holder still gets the full timeout, and its reply lands.                                                                                               |
-| Delivery and renewal race                       | Both are compare-and-sets on `PENDING`; one wins. A renewal first is followed by the delivery's own restart. A delivery first refuses the renewal.         |
-| Delivery and the caller's close race            | Unchanged: `close` expires the item in either state and reports whether a poll received it.                                                                |
-| Takeover                                        | Unchanged: every item of the old epoch expires whatever its deadline; undelivered ones answer `harness_placement_changed`, delivered ones are unknown.     |
-| Poll ends before its reply leaves (`undeliver`) | The item returns to `PENDING` with its delivery's deadline; the next poll delivers it and restarts it again.                                               |
-| Reply after the restarted deadline              | Refused with `409 harness_request_not_open`, as today; the caller reports an unknown outcome.                                                              |
-| Lease lost while the prompt is queued           | Renewal stops, the item lapses within one timeout, and `requireLease` ends the dispatch.                                                                   |
-| Java instance stops while the prompt is queued  | The item lapses within one timeout; a repeated delivery of the same prompt ID is answered from the Harness's replay.                                       |
-| Clocks                                          | Stored deadlines use database time. The caller uses its own monotonic clock and is never earlier than the stored deadline. The A2 skip's skew is as today. |
+| Case                                            | Outcome                                                                                                                                                                                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Item delivered after most of its timeout queued | The holder still gets the full timeout, and its reply lands.                                                                                                                                                                                           |
+| Delivery and renewal race                       | Both are compare-and-sets on `PENDING`; one wins. A renewal first is followed by the delivery's own restart. A delivery first refuses the renewal.                                                                                                     |
+| Delivery and the caller's close race            | Unchanged: `close` expires the item in either state and reports whether a poll received it.                                                                                                                                                            |
+| Takeover                                        | Unchanged: every item of the old epoch expires whatever its deadline; undelivered ones answer `harness_placement_changed`, delivered ones are unknown.                                                                                                 |
+| Poll ends before its reply leaves (`undeliver`) | The item returns to `PENDING` with its delivery's deadline; a leased caller keeps renewing it, and the next poll delivers it and restarts it again.                                                                                                    |
+| Reply after the restarted deadline              | Refused with `409 harness_request_not_open`, as today; the caller reports an unknown outcome.                                                                                                                                                          |
+| Lease lost while the prompt is queued           | Renewal stops, the item lapses within one timeout, and `requireLease` ends the dispatch.                                                                                                                                                               |
+| Java instance stops while the prompt is queued  | The item lapses within one timeout of its last renewal. If another instance claims the Turn first, which needs a timeout longer than the lease minus the renew interval, it may queue the same prompt again; the Harness answers that from its replay. |
+| Clocks                                          | Stored deadlines use database time. The caller uses its own monotonic clock and is never earlier than the stored deadline. The A2 skip's skew is as today.                                                                                             |
 
 ## 7. Compatibility and rollout
 
@@ -121,12 +121,13 @@ A fixed longer bound would not do: D will keep prompts in the queue until the Ha
 ## 8. Validation plan
 
 - Store (H2, and MySQL through `HarnessRequestStoreMySqlIT`, which inherits the cases): delivery sets `deadline = delivered_at + timeout_millis`; a reply after the queued deadline but inside the reply window is accepted; `extendQueued` renews only a pending item inside its deadline and refuses delivered, closed and lapsed items; Session-free delivery keeps its deadline.
-- Channel: a reply that lands after the queued deadline reaches the caller; a leased pending item outlives its timeout and is then delivered and answered; when the lease drops it lapses and the caller times out; an unleased pending item still lapses at its timeout; an event push still stops at its dispatch deadline.
+- Channel: a reply that lands after the queued deadline reaches the caller; a leased pending item outlives its timeout and is then delivered and answered; one that a poll delivered and returned to the queue during a renewal keeps renewing; when the lease drops it lapses and the caller times out; an unleased pending item still lapses at its timeout; an event push still stops at its dispatch deadline.
+- Pool: an ingest submission's exchanges on the holder's channel are renewed while the supplier holds and lapse at their timeout when it does not.
 - Coordinator: an ingest submission passes a supplier that holds while the lease is held and turns false once a renewal fails.
 - CI: the full Managed Agent tier, including SpotBugs and the Hosted fault and failover gates, since the channel carries every pull-held exchange.
 - Benchmark: rerun the #19230 15/s control and 32/s load and count, by prompt ID, items that lapsed undelivered and were queued again, and `harness_request_not_open` refusals.
 
-Run locally on this change: the store, channel, coordinator, event ingest, pool, work poll, placement, sweep, package preparation, configuration, SDK boundary and schema time contract classes on H2 (210 cases); `HarnessRequestStoreMySqlIT` on MySQL 8.4.2 (18 cases; CI uses 8.4.6); Checkstyle. The CI tier and the benchmark rerun are pending.
+Run locally on this change: the store, channel, coordinator, event ingest, pool, work poll, placement, sweep, package preparation, configuration, SDK boundary and schema time contract classes on H2 (212 cases); `HarnessRequestStoreMySqlIT` on MySQL 8.4.2 (18 cases; CI uses 8.4.6); Checkstyle. The CI tier and the benchmark rerun are pending.
 
 ## 9. Acceptance criteria
 

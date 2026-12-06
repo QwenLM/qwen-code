@@ -43,6 +43,9 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 class HarnessRequestChannelTest {
     private static final String TENANT = "tenant";
@@ -286,11 +289,11 @@ class HarnessRequestChannelTest {
     @Test
     void aLeasedExchangeKeepsItsPlaceInTheQueuePastItsTimeoutUntilAPollDeliversIt() throws Exception {
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
-                .timeout(Duration.ofMillis(300)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         var pending = channel.whileLeased(() -> true,
                 () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
         awaitItems(1);
-        Thread.sleep(1_000);
+        Thread.sleep(2_500);
         assertThat(pending).isNotDone();
 
         List<Request> delivered = holder(item -> new Reply(202, Map.of(), bytes("{}")));
@@ -300,14 +303,48 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void aLeasedExchangeKeepsRenewingAfterAPollReturnsItToTheQueue() throws Exception {
+        // The first renewal finds the item delivered; that poll's reply then never leaves, so it is returned.
+        var racing = spy(requests);
+        AtomicBoolean raced = new AtomicBoolean();
+        doAnswer(call -> {
+            if (!raced.compareAndSet(false, true)) {
+                return call.callRealMethod();
+            }
+            List<Request> taken = requests.deliver("boot-a", 32, 16L << 20);
+            boolean renewed = requests.extendQueued(call.getArgument(0), call.getArgument(1));
+            requests.undeliver("boot-a", taken);
+            return renewed;
+        }).when(racing).extendQueued(anyString(), anyString());
+        var racingChannel = new HarnessRequestChannel("pod-a", "boot-a", placements, racing, waits,
+                queued::incrementAndGet, polled::get);
+        try {
+            var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                    .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+            var pending = racingChannel.whileLeased(() -> true,
+                    () -> racingChannel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+            awaitItems(1);
+            Thread.sleep(2_500);
+            assertThat(raced).isTrue();
+            assertThat(pending).isNotDone();
+
+            holder(item -> new Reply(202, Map.of(), bytes("{}")));
+            assertThat(pending.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+            assertThat(queued).hasValue(1);
+        } finally {
+            racingChannel.close();
+        }
+    }
+
+    @Test
     void aLeasedExchangeLapsesUndeliveredOnceItsLeaseIsLost() throws Exception {
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
-                .timeout(Duration.ofMillis(300)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         AtomicBoolean leased = new AtomicBoolean(true);
         var pending = channel.whileLeased(leased::get,
                 () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
         awaitItems(1);
-        Thread.sleep(600);
+        Thread.sleep(1_500);
         assertThat(pending).isNotDone();
 
         leased.set(false);
