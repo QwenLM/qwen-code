@@ -33,6 +33,7 @@ import {
   isVisionBridgeNoticeDisplay,
 } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
 import { AGENT_TOOL_NAMES } from '../../utils/agent-tool-names.js';
+import { formatMcpProgressLabel } from '../../utils/format-mcp-progress.js';
 import {
   formatAdvisorDisplay,
   isAdvisorDisplay,
@@ -272,11 +273,9 @@ const useResultDisplayRenderer = (
       resultDisplay.type === 'mcp_tool_progress'
     ) {
       const progress = resultDisplay as McpToolProgressData;
-      const msg = progress.message ?? `Progress: ${progress.progress}`;
-      const totalStr = progress.total != null ? `/${progress.total}` : '';
       return {
         type: 'string',
-        data: `◌ [${progress.progress}${totalStr}] ${msg}`,
+        data: `◌ ${formatMcpProgressLabel(progress)}`,
       };
     }
 
