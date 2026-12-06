@@ -36,12 +36,15 @@ import {
   type SessionArtifactRuntime,
 } from '../../../session/artifacts/sessionArtifactRuntime.js';
 import {
-  buildSdkCommandSnapshot,
+  readSdkCommandSnapshot,
   SdkCommandCatalogPublisher,
 } from '../../../sdkCommandCatalog.js';
 import { buildGoalSnapshot } from '../../../utils/goalControlProtocol.js';
 import { buildAvailableModelsSnapshot } from '../../../worker/availableModelsSnapshot.js';
-import type { ThreadNotice } from '../contract/hostContext.js';
+import type {
+  ThreadHostRequests,
+  ThreadNotice,
+} from '../contract/hostContext.js';
 import type { ThreadSessionDeclarations } from '../contract/threadSessionTypes.js';
 
 /** artifact 观察 flush 的超时上界。 */
@@ -62,6 +65,7 @@ function supportsSdkCommandsChanged(
 export interface SessionBroadcastParams {
   readonly config: Config;
   readonly sessionId: string;
+  readonly buildSessionModelList?: ThreadHostRequests['buildSessionModelList'];
   /**
    * 出站写一条语义通知；subtype 字符串、`uuid` 与 `session_id` 信封、蛇形字段名归宿主。
    */
@@ -91,6 +95,8 @@ export interface SessionBroadcast {
   observeQueryEvent(event: QueryEvent): void;
   /** 最终 assistant 出站前等待本轮 artifact observation 完成。 */
   waitForArtifacts(): Promise<void>;
+  /** Queue every accepted catalog change before a reload response is returned. */
+  flushCommandCatalog(signal: AbortSignal): Promise<void>;
   /** 每会话独占的 artifact 运行时；host refresh 与 `resolve_session_artifacts` 要用。 */
   readonly artifactRuntime: SessionArtifactRuntime;
   /** 会话关闭时调用：停派发 → 等在途 → 退订。幂等。 */
@@ -136,14 +142,17 @@ export function createSessionBroadcast(
   let modelStateRevision = 0;
   const publishModelState = async (force = false): Promise<void> => {
     if (!modelStatePublisherStarted || disposed) return;
-    // 快照仍要读：fingerprint 自比对是「变了才发」的唯一依据。models 是原始目录快照，
-    // wire 投影归宿主。
+    // 快照仍要读：fingerprint 自比对是「变了才发」的唯一依据，包含宿主提供的展示字段。
+    // 产品目录投影归宿主；帧信封与 wire 字段映射仍归宿主。
     const revision = ++modelStateRevision;
     const model = config.getModel();
     const identity = config.getModelRequestIdentity();
     const targetSessionId = config.getSessionId();
     try {
-      const snapshot = await buildAvailableModelsSnapshot(config);
+      const models = params.buildSessionModelList
+        ? await params.buildSessionModelList(config)
+        : undefined;
+      const snapshot = await buildAvailableModelsSnapshot(config, models);
       if (
         !modelStatePublisherStarted ||
         disposed ||
@@ -285,7 +294,7 @@ export function createSessionBroadcast(
     });
 
     const publisher = new SdkCommandCatalogPublisher(
-      () => buildSdkCommandSnapshot(config),
+      (signal) => readSdkCommandSnapshot(config, signal),
       (commands) => {
         // commands 是命令目录快照，原样透传；宿主渲染成 `commands_changed` 帧。
         emitNoticeLogged({ kind: 'commandsChanged', commands });
@@ -351,7 +360,9 @@ export function createSessionBroadcast(
 
     // ── plan_mode_changed ───────────────────────────────────────────────────
     // PlanStateChangedPayload 带 sessionId，经 onSessionEvent 过滤到本会话。
-    const reportPlanModeChanged = (payload: PlanStateChangedPayload): void => {
+    const buildPlanModeChangedAttributes = (
+      payload: PlanStateChangedPayload,
+    ): void => {
       if (disposed) return;
       // 帧上把 active 包在 plan_mode 一层是 wire 形状，归宿主。
       emitNoticeLogged({ kind: 'planModeChanged', active: payload.active });
@@ -360,7 +371,7 @@ export function createSessionBroadcast(
       coreEvents.onSessionEvent(
         CoreEvent.PlanStateChanged,
         sessionId,
-        reportPlanModeChanged,
+        buildPlanModeChangedAttributes,
       ),
     );
   }
@@ -396,8 +407,9 @@ export function createSessionBroadcast(
         const policyManager = config.getProcessPermissionManager() as
           | { subscribePolicyChanges?: (listener: () => void) => () => void }
           | undefined;
-        unsubscribePermissionPolicy =
-          policyManager?.subscribePolicyChanges?.(publishPermissionPolicy);
+        unsubscribePermissionPolicy = policyManager?.subscribePolicyChanges?.(
+          publishPermissionPolicy,
+        );
         // 先订阅，再补发当前快照，覆盖初始化期间发生的变化。
         publishPermissionPolicy();
       }
@@ -421,6 +433,11 @@ export function createSessionBroadcast(
     initializeArtifacts,
     observeQueryEvent,
     waitForArtifacts: () => artifactQueue,
+    flushCommandCatalog: async (signal) => {
+      // Startup change events are debounced. Reconcile now; the fingerprint
+      // still suppresses a duplicate when the queued event arrives later.
+      await commandCatalogPublisher?.flush(signal);
+    },
 
     dispose() {
       disposePromise ??= runDispose();

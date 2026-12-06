@@ -375,9 +375,10 @@ export class InteractiveSession {
   ): Promise<string> {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-      await sleep(3000);
       const s = await this.screen();
       if (predicate(s)) return s;
+      const remaining = timeout - (Date.now() - start);
+      if (remaining > 0) await sleep(Math.min(50, remaining));
     }
     const finalScreen = await this.screen();
     throw new Error(

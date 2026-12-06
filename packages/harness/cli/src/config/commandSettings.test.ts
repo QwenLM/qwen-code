@@ -115,13 +115,13 @@ it('passes settings through MCP helpers without falling back to the legacy loade
   expect(legacy.loadSettings).not.toHaveBeenCalled();
 });
 
-it('retains source filtering for writes and performs deprecated-field migrations', async () => {
+it('retains source filtering for writes and keeps deprecated fields without a product migrator', async () => {
   write(join(user, 'settings.json'), { general: { disableAutoUpdate: true } });
   process.argv.push('--setting-sources', 'user');
   const settings = await resolveCommandSettings(project);
   expect(
     JSON.parse(readFileSync(join(user, 'settings.json'), 'utf8')).general,
-  ).toEqual({ enableAutoUpdate: false });
+  ).toEqual({ disableAutoUpdate: true });
   expect(settings.forScope(legacy.SettingScope.Local).readOnly).toBe(true);
   expect(
     settings.setValue(
@@ -180,7 +180,7 @@ it('persists project MCP approval decisions through the Service snapshot', async
     rejectProjectMcpServer,
     approveAllProjectMcpServers,
     resetProjectMcpChoices,
-  } = await import('./mcp/projectMcpApproval.js');
+  } = await import('@qwen-code/core');
   write(join(user, 'settings.json'), {
     mcp: {
       enabledProjectMcpServers: ['keep'],
@@ -299,7 +299,7 @@ it('does not read an untrusted project .env', async () => {
 it('keeps project MCP approvals across a restart', async () => {
   const { getPendingProjectMcpServers } = await import('./config.js');
   const { approveAllProjectMcpServers } = await import(
-    './mcp/projectMcpApproval.js'
+    '@qwen-code/core'
   );
   write(join(user, 'settings.json'), {
     security: { folderTrust: { enabled: true } },

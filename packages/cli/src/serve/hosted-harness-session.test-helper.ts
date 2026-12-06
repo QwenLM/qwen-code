@@ -174,6 +174,7 @@ const state = vi.hoisted(() => ({
   ownershipQuiesces: [] as Array<Record<string, unknown>>,
   ownershipReleases: [] as Array<Record<string, unknown>>,
   ownershipTransitions: [] as string[],
+  ingestRequests: [] as Array<Record<string, unknown>>,
   ownershipReleaseFault: undefined as
     | ((
         request: Record<string, unknown>,
@@ -191,6 +192,11 @@ const state = vi.hoisted(() => ({
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
   >(),
   approvalQueries: [] as string[],
+  skillGrantAuthorizations: new Map<
+    string,
+    import('@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js').ManagedSessionSkillGrantAuthorization
+  >(),
+  skillGrantQueries: [] as string[],
   appendFault: undefined as
     | ((
         journal: LocalJsonlManagedSessionJournalHandle,
@@ -391,6 +397,12 @@ vi.mock(
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
         },
+        skillGrants: async () => {
+          state.skillGrantQueries.push(options.sessionKey.sessionId);
+          return state.skillGrantAuthorizations.get(
+            options.sessionKey.sessionId,
+          );
+        },
         publication: {
           owner: async () => ({ writerId: BOOT_ID, writerGeneration: 1 }),
           request: (route: string, body: unknown, token?: string) =>
@@ -407,6 +419,18 @@ vi.mock(
         ) => {
           state.ownershipQuiesces.push(placement);
           state.ownershipTransitions.push('quiesce');
+        },
+        ingestEvents: async (
+          request: Record<string, unknown> & { throughSequence: number },
+        ) => {
+          state.ingestRequests.push(request);
+          if (request['end'] !== undefined)
+            state.ownershipTransitions.push(`ingest:${String(request['end'])}`);
+          return {
+            cursor: request.throughSequence,
+            leaseRenewAfterMillis: 60_000,
+            terminal: false,
+          };
         },
         releaseOwnership: async (
           request: Record<string, unknown> & {
@@ -577,6 +601,8 @@ beforeEach(({ task }) => {
   ).mockResolvedValue();
   state.approvalSelections.clear();
   state.approvalQueries.length = 0;
+  state.skillGrantAuthorizations.clear();
+  state.skillGrantQueries.length = 0;
   state.appendFault = undefined;
   state.writerRenewalStops = 0;
   state.automationCreates.length = 0;
@@ -613,8 +639,11 @@ async function app(
     suspendRetryCap?: number;
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
+    maxSessions?: number;
+    insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,
+  lifecycleV2Profiles = ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
 ) {
   const result = express();
   result.use(express.json());
@@ -622,7 +651,7 @@ async function app(
     `sha256:${'a'.repeat(64)}`,
     BOOT_ID,
 
-    ['hosted-workspace-shell/1', 'hosted-workspace-mcp/1'],
+    lifecycleV2Profiles,
     instanceId,
   );
   const contract = extensionPackages
@@ -1082,6 +1111,7 @@ async function setupHostedTextSession() {
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;
+  state.ingestRequests.length = 0;
   state.ownershipReleaseFault = undefined;
   state.wakeStamps.length = 0;
   state.assertWritable.mockReset();

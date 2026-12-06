@@ -996,8 +996,11 @@ export const RU_PART6: Record<
   'localControl.openSettings': 'Открыть настройки',
   'welcome.changeModel': '(/model — сменить)',
   'welcome.defaultModel': 'неизвестная модель',
+  'welcome.exitShellForSuggestion':
+    'Выйдите из режима командной оболочки, чтобы использовать предложенную задачу.',
   'welcome.modeHint': 'Shift+Tab или /approval-mode',
   'welcome.prompt': 'Что вы хотите сделать?',
+  'welcome.taskSuggestions': 'Предлагаемые задачи',
   'welcome.titlePrefix': 'Добро пожаловать в',
   'welcome.tipLabel': 'Подсказки:',
 };
