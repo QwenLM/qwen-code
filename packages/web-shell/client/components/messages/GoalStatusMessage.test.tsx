@@ -40,6 +40,15 @@ async function renderStatus(
   });
 }
 
+// The check reason renders inside the collapsible details, which
+// unmounts its content while closed.
+async function expandDetails(el: HTMLDivElement) {
+  const toggle = el.querySelector('button')!;
+  await act(async () => {
+    toggle.click();
+  });
+}
+
 const budgetCard: SerializedGoalStatusMessage = {
   kind: 'usage_limited',
   condition: 'ship the release notes',
@@ -106,6 +115,7 @@ it('starts compact and toggles the complete objective and check reason', () => {
 describe('GoalStatusMessage budget stop-reason', () => {
   it('renders the composed RU reason for a threaded budget card', async () => {
     await renderStatus(budgetCard, 'ru');
+    await expandDetails(container!);
     expect(container!.textContent).toContain(
       'Цель исчерпала автономный бюджет токенов (30\u00A0000\u00A0000 токенов)',
     );
@@ -113,6 +123,7 @@ describe('GoalStatusMessage budget stop-reason', () => {
 
   it('keeps the composed EN reason byte-identical to the recorded prose', async () => {
     await renderStatus(budgetCard, 'en');
+    await expandDetails(container!);
     expect(container!.textContent).toContain(budgetCard.lastReason);
   });
 
@@ -125,6 +136,7 @@ describe('GoalStatusMessage budget stop-reason', () => {
       },
       'ru',
     );
+    await expandDetails(container!);
     expect(container!.textContent).toContain('The provider rate-limited us.');
   });
 
