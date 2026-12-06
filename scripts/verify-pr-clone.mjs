@@ -17,15 +17,17 @@
  * `git clone --no-local` fails inside `git-upload-pack` when historical blobs
  * are absent, and two separate unreferenced `git fetch --depth=1` calls
  * download the full tree pack twice. This script keeps a dedicated, public,
- * non-promisor shallow bare cache per repository, fetches both PR coordinates
- * in a single transfer, and materializes `<dest>` with independent inodes
- * (never hardlinks or alternates) so untrusted container code cannot corrupt
- * the host cache.
+ * non-promisor bare cache per repository, fetches both PR coordinates in a
+ * single transfer, streams only the target PR's reachable closure into fresh
+ * pack files on the destination filesystem (structurally hardlink-free on
+ * every OS and immune to cross-device EXDEV), and atomically swaps `<dest>`
+ * into place.
  *
  * Exit codes:
- *   0  standalone PR clone ready at `--dest`
- *   2  usage or argument error
- *   3  git, gh, lock, safety-check, or filesystem failure
+ *   0    standalone PR clone ready at `--dest`
+ *   2    usage or argument error
+ *   3    git, gh, lock, safety-check, or filesystem failure
+ *   129/130/143  interrupted by SIGHUP / SIGINT / SIGTERM after staging cleanup
  */
 
 import { spawnSync } from 'node:child_process';
@@ -43,6 +45,7 @@ import {
   renameSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   writeSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -52,12 +55,24 @@ import { isEntryPoint } from './lib/entry-point.js';
 export const OID = /^[0-9a-f]{40}$/;
 export const REPO = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
 export const DEFAULT_DEPTH = 50;
+export const MERGE_BASE_DEEPEN_STEP = 200;
 export const DEFAULT_LOCK_TIMEOUT_MS = 120_000;
 export const DEFAULT_LOCK_POLL_MS = 150;
 export const STALE_LOCK_AGE_MS = 15 * 60 * 1000;
 export const REPACK_PACK_THRESHOLD = 16;
+export const OWNERSHIP_MARKER_NAME = 'verify-pr-clone.json';
+export const CACHE_DEPTH_META_NAME = 'verify-pr-cache-depth';
 
 const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
+
+export const GIT_ENV_SCRUB_KEYS = Object.freeze([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+]);
 
 export const GIT_SAFE_ENV_OVERRIDES = Object.freeze({
   GIT_NO_LAZY_FETCH: '1',
@@ -78,6 +93,8 @@ export const GIT_FETCH_HARDENING = Object.freeze([
   '-c',
   `core.excludesFile=${NULL_DEVICE}`,
   '-c',
+  `core.attributesFile=${NULL_DEVICE}`,
+  '-c',
   'fetch.recurseSubmodules=false',
   '-c',
   'protocol.ext.allow=never',
@@ -88,6 +105,12 @@ export const GIT_LOCAL_HARDENING = Object.freeze([
   '-c',
   'credential.helper=',
 ]);
+
+const SIGNAL_EXIT_CODES = Object.freeze({
+  SIGHUP: 129,
+  SIGINT: 130,
+  SIGTERM: 143,
+});
 
 const HELP = `Usage: node scripts/verify-pr-clone.mjs <pr> --repo <owner>/<repo> --dest <dir> [options]
 
@@ -105,8 +128,9 @@ Options:
                          or $QWEN_VERIFY_REPO_CACHE)
   --remote-url <url>     Override remote git URL (default: https://github.com/<owner>/<repo>.git)
   --no-cache             Bypass the shared bare cache and run one direct remote fetch
-  --depth <n>            Shallow fetch depth (default: ${DEFAULT_DEPTH}; 0 disables --depth)
-  --force                Atomically replace an existing non-empty --dest directory
+  --depth <n>            Shallow fetch depth (default: ${DEFAULT_DEPTH} with automatic merge-base deepening;
+                         0 disables --depth for full history)
+  --force                Atomically replace an existing verify-pr-clone-managed --dest directory
   -h, --help             Show this help message
 `;
 
@@ -143,10 +167,12 @@ export function isSafeRefName(name) {
   if (
     name.startsWith('-') ||
     name.startsWith('/') ||
+    name.startsWith('.') ||
     name.endsWith('/') ||
     name.endsWith('.') ||
     name.endsWith('.lock') ||
-    name.includes('.lock/')
+    name.includes('.lock/') ||
+    name.includes('/.')
   ) {
     return false;
   }
@@ -177,6 +203,7 @@ export function parseArgs(argv, env = process.env) {
     remoteUrl: null,
     noCache: false,
     depth: DEFAULT_DEPTH,
+    explicitDepth: false,
     force: false,
     help: false,
   };
@@ -243,6 +270,7 @@ export function parseArgs(argv, env = process.env) {
           return { error: `--depth must be a non-negative integer: ${value}` };
         }
         options.depth = Number(value);
+        options.explicitDepth = true;
       }
       continue;
     }
@@ -302,16 +330,22 @@ export function parseArgs(argv, env = process.env) {
   };
 }
 
+export function buildSafeGitEnv(baseEnv = process.env, scope = 'local') {
+  const env = {
+    ...baseEnv,
+    ...(scope === 'fetch' ? GIT_SAFE_ENV_OVERRIDES : GIT_LOCAL_ENV_OVERRIDES),
+  };
+  for (const key of GIT_ENV_SCRUB_KEYS) {
+    delete env[key];
+  }
+  return env;
+}
+
 function defaultRun(command, args, options = {}) {
   const { gitScope = 'local', ...spawnOptions } = options;
   const env =
     command === 'git'
-      ? {
-          ...(spawnOptions.env ?? process.env),
-          ...(gitScope === 'fetch'
-            ? GIT_SAFE_ENV_OVERRIDES
-            : GIT_LOCAL_ENV_OVERRIDES),
-        }
+      ? buildSafeGitEnv(spawnOptions.env ?? process.env, gitScope)
       : spawnOptions.env;
   return spawnSync(command, args, {
     encoding: 'utf8',
@@ -322,12 +356,22 @@ function defaultRun(command, args, options = {}) {
 }
 
 function summarizeError(result) {
+  if (result.signal) return `terminated by ${result.signal}`;
   const text = `${result.stderr || ''}\n${result.stdout || ''}`.trim();
   if (text) {
     return text.split('\n').slice(0, 6).join(' | ');
   }
   if (result.error?.message) return result.error.message;
   return `exit ${result.status}`;
+}
+
+function throwIfSignaled(result) {
+  if (result?.signal && Object.hasOwn(SIGNAL_EXIT_CODES, result.signal)) {
+    const error = new Error(`interrupted by ${result.signal}`);
+    error.signal = result.signal;
+    error.exitCode = SIGNAL_EXIT_CODES[result.signal];
+    throw error;
+  }
 }
 
 function canonicalizePath(targetPath) {
@@ -353,6 +397,23 @@ function isSameOrAncestor(ancestor, descendant) {
   if (ancestor === descendant) return true;
   const prefix = ancestor.endsWith(sep) ? ancestor : `${ancestor}${sep}`;
   return descendant.startsWith(prefix);
+}
+
+export function hasOwnershipMarker(dir) {
+  const gitDir = join(dir, '.git');
+  const markerPath = join(gitDir, OWNERSHIP_MARKER_NAME);
+  try {
+    const dirStat = lstatSync(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+    const gitStat = lstatSync(gitDir);
+    if (gitStat.isSymbolicLink() || !gitStat.isDirectory()) return false;
+    const markerStat = lstatSync(markerPath);
+    if (markerStat.isSymbolicLink() || !markerStat.isFile()) return false;
+    const parsed = JSON.parse(readFileSync(markerPath, 'utf8'));
+    return parsed?.managedBy === 'verify-pr-clone';
+  } catch {
+    return false;
+  }
 }
 
 export function validateTargetPaths({
@@ -433,11 +494,21 @@ export function validateTargetPaths({
 
   if (destStat) {
     if (!destStat.isDirectory()) {
+      return `refusing to replace non-directory --dest (${absDest}) — remove it manually or choose a fresh --dest`;
+    }
+    let entries;
+    try {
+      entries = readdirSync(absDest);
+    } catch (error) {
+      return `cannot inspect --dest ${absDest}: ${error.message}`;
+    }
+    if (entries.length > 0) {
       if (!force) {
-        return `--dest already exists and is not a directory (${absDest}) — pass --force to replace it`;
+        return `--dest already exists and is not empty (${absDest}) — pass --force to replace a verify-pr-clone checkout`;
       }
-    } else if (readdirSync(absDest).length > 0 && !force) {
-      return `--dest already exists and is not empty (${absDest}) — pass --force to replace it`;
+      if (!hasOwnershipMarker(absDest)) {
+        return `refusing --force on non-empty --dest without verify-pr-clone ownership marker (.git/${OWNERSHIP_MARKER_NAME}): ${absDest} — remove it manually or choose a fresh --dest`;
+      }
     }
   }
   return null;
@@ -461,6 +532,7 @@ export function resolveCoordinates(options, run = defaultRun) {
     '--json',
     'baseRefName,baseRefOid,headRefOid',
   ]);
+  throwIfSignaled(view);
   if (view.status !== 0) {
     return { ok: false, error: `gh pr view failed: ${summarizeError(view)}` };
   }
@@ -540,7 +612,9 @@ export function withCacheLock(
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
 
-      // Reclaim lock files left behind by crashed processes.
+      // Reclaim lock files left behind by dead processes or corrupt/PID-less
+      // stale files, but never steal a lock held by a live same-host PID on
+      // age alone.
       let reclaimed = false;
       try {
         const st = lstatSync(lockPath);
@@ -554,11 +628,12 @@ export function withCacheLock(
         } catch {
           holder = null;
         }
-        const deadHolder =
-          holder && Number.isInteger(holder.pid) && !isPidAlive(holder.pid);
+        const hasValidPid =
+          holder && Number.isInteger(holder.pid) && holder.pid > 0;
+        const deadHolder = hasValidPid && !isPidAlive(holder.pid);
         const corruptOld = !holder && ageMs > 5_000;
-        const expired = ageMs > staleMs;
-        if (deadHolder || corruptOld || expired) {
+        const expiredWithoutPid = !hasValidPid && ageMs > staleMs;
+        if (deadHolder || corruptOld || expiredWithoutPid) {
           try {
             unlinkSync(lockPath);
             reclaimed = true;
@@ -584,8 +659,23 @@ export function withCacheLock(
     }
   }
 
+  const touchLock = () => {
+    try {
+      const st = lstatSync(lockPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        const current = JSON.parse(readFileSync(lockPath, 'utf8'));
+        if (current?.token === token) {
+          const now = new Date();
+          utimesSync(lockPath, now, now);
+        }
+      }
+    } catch {
+      // Best-effort heartbeat.
+    }
+  };
+
   try {
-    return fn();
+    return fn(touchLock);
   } finally {
     try {
       const unlockStat = lstatSync(lockPath);
@@ -599,6 +689,35 @@ export function withCacheLock(
       // Best-effort unlock; never mask the primary result or error.
     }
   }
+}
+
+export function reapStaleStagingDirs(
+  parentDir,
+  prefixes,
+  maxAgeMs = STALE_LOCK_AGE_MS,
+) {
+  let entries;
+  try {
+    entries = readdirSync(parentDir);
+  } catch {
+    return 0;
+  }
+  const now = Date.now();
+  let removed = 0;
+  for (const entry of entries) {
+    if (!prefixes.some((prefix) => entry.startsWith(prefix))) continue;
+    const fullPath = join(parentDir, entry);
+    try {
+      const st = lstatSync(fullPath);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      if (now - st.mtimeMs <= maxAgeMs) continue;
+      rmSync(fullPath, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      // Best-effort sweep; never fail the current clone.
+    }
+  }
+  return removed;
 }
 
 function hasSymlinkUnder(dirPath) {
@@ -633,7 +752,13 @@ export function assertCleanBareCache(cacheDir, run = defaultRun) {
   if (lstatSync(cacheDir).isSymbolicLink()) {
     throw new Error(`refusing symlink cache directory: ${cacheDir}`);
   }
-  for (const topEntry of ['config', 'HEAD', 'refs', 'info']) {
+  for (const topEntry of [
+    'config',
+    'HEAD',
+    'refs',
+    'info',
+    CACHE_DEPTH_META_NAME,
+  ]) {
     const entryPath = join(cacheDir, topEntry);
     try {
       const st = lstatSync(entryPath);
@@ -734,17 +859,77 @@ export function assertCleanBareCache(cacheDir, run = defaultRun) {
   }
 }
 
-function hasCommit(repoDir, oid, run) {
-  return (
-    run('git', [
-      ...GIT_LOCAL_HARDENING,
-      '-C',
-      repoDir,
-      'cat-file',
-      '-e',
-      `${oid}^{commit}`,
-    ]).status === 0
+function readRecordedCacheDepth(cacheDir) {
+  const metaPath = join(cacheDir, CACHE_DEPTH_META_NAME);
+  try {
+    const st = lstatSync(metaPath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const text = readFileSync(metaPath, 'utf8').trim();
+    if (!/^[1-9]\d*$/.test(text)) return null;
+    return Number(text);
+  } catch {
+    return null;
+  }
+}
+
+function writeRecordedCacheDepth(cacheDir, depth) {
+  const metaPath = join(cacheDir, CACHE_DEPTH_META_NAME);
+  if (!existsSync(join(cacheDir, 'shallow')) || depth <= 0) {
+    rmSync(metaPath, { force: true });
+    return;
+  }
+  const tmpMeta = join(
+    cacheDir,
+    `.${CACHE_DEPTH_META_NAME}-${process.pid}-${randomBytes(4).toString('hex')}`,
   );
+  writeFreshFile(tmpMeta, `${depth}\n`);
+  renameSync(tmpMeta, metaPath);
+}
+
+function hasCommit(repoDir, oid, run) {
+  const res = run('git', [
+    ...GIT_LOCAL_HARDENING,
+    '-C',
+    repoDir,
+    'cat-file',
+    '-e',
+    `${oid}^{commit}`,
+  ]);
+  throwIfSignaled(res);
+  return res.status === 0;
+}
+
+function hasMergeBase(repoDir, base, head, run) {
+  const res = run('git', [
+    ...GIT_LOCAL_HARDENING,
+    '-C',
+    repoDir,
+    'merge-base',
+    base,
+    head,
+  ]);
+  throwIfSignaled(res);
+  return res.status === 0;
+}
+
+function isRepoShallow(repoDir) {
+  return (
+    existsSync(join(repoDir, 'shallow')) ||
+    existsSync(join(repoDir, '.git', 'shallow'))
+  );
+}
+
+function isEmptyRepo(repoDir, run) {
+  const res = run('git', [
+    ...GIT_LOCAL_HARDENING,
+    '-C',
+    repoDir,
+    'rev-list',
+    '-n1',
+    '--all',
+  ]);
+  throwIfSignaled(res);
+  return res.status === 0 && (res.stdout || '').trim() === '';
 }
 
 function ensureOriginUrl(repoDir, remoteUrl, run) {
@@ -756,6 +941,7 @@ function ensureOriginUrl(repoDir, remoteUrl, run) {
     'get-url',
     'origin',
   ]);
+  throwIfSignaled(existing);
   if (existing.status !== 0) {
     const added = run('git', [
       ...GIT_LOCAL_HARDENING,
@@ -766,6 +952,7 @@ function ensureOriginUrl(repoDir, remoteUrl, run) {
       'origin',
       remoteUrl,
     ]);
+    throwIfSignaled(added);
     if (added.status !== 0) {
       throw new Error(`git remote add failed: ${summarizeError(added)}`);
     }
@@ -781,26 +968,58 @@ function ensureOriginUrl(repoDir, remoteUrl, run) {
       'origin',
       remoteUrl,
     ]);
+    throwIfSignaled(updated);
     if (updated.status !== 0) {
       throw new Error(`git remote set-url failed: ${summarizeError(updated)}`);
     }
   }
 }
 
+function runSingleFetch(repoDir, depthArgs, specs, run) {
+  const res = run(
+    'git',
+    [
+      ...GIT_FETCH_HARDENING,
+      '-C',
+      repoDir,
+      'fetch',
+      '-q',
+      '--no-tags',
+      ...depthArgs,
+      'origin',
+      ...specs,
+    ],
+    { gitScope: 'fetch' },
+  );
+  throwIfSignaled(res);
+  return res;
+}
+
 export function fetchPrCommits(
   repoDir,
-  { remoteUrl, head, base, pr, baseRefName, depth },
+  { remoteUrl, head, base, pr, baseRefName, depth, ensureMergeBase = false },
   run = defaultRun,
 ) {
   ensureOriginUrl(repoDir, remoteUrl, run);
-  const isShallow =
-    existsSync(join(repoDir, 'shallow')) ||
-    existsSync(join(repoDir, '.git', 'shallow'));
-  const depthArgs =
-    depth > 0 ? [`--depth=${depth}`] : isShallow ? ['--unshallow'] : [];
+  const isShallow = isRepoShallow(repoDir);
+  const isEmpty = isEmptyRepo(repoDir, run);
+  // Never pass --depth to an already-complete non-empty cache; git fetch
+  // --depth would silently truncate the persistent cache back into shallow.
+  const depthArgs = isShallow
+    ? depth > 0
+      ? [`--depth=${depth}`]
+      : ['--unshallow']
+    : isEmpty && depth > 0
+      ? [`--depth=${depth}`]
+      : [];
+
   const exactSpecs = [`+${head}:refs/verify/head`];
   if (base !== head) {
     exactSpecs.push(`+${base}:refs/verify/base`);
+  }
+  const namedSpecs = [`+refs/pull/${pr}/head:refs/verify/head`];
+  if (baseRefName && isSafeRefName(baseRefName)) {
+    namedSpecs.push(`+refs/heads/${baseRefName}:refs/verify/base`);
   }
 
   const clearStaleBaseRef = () => {
@@ -816,94 +1035,93 @@ export function fetchPrCommits(
     }
   };
 
-  const exactFetch = run(
-    'git',
-    [
-      ...GIT_FETCH_HARDENING,
-      '-C',
-      repoDir,
-      'fetch',
-      '-q',
-      '--no-tags',
-      ...depthArgs,
-      'origin',
-      ...exactSpecs,
-    ],
-    { gitScope: 'fetch' },
-  );
+  let activeSpecs = null;
+  const exactFetch = runSingleFetch(repoDir, depthArgs, exactSpecs, run);
   if (
     exactFetch.status === 0 &&
     hasCommit(repoDir, head, run) &&
     hasCommit(repoDir, base, run)
   ) {
-    clearStaleBaseRef();
-    return;
+    activeSpecs = exactSpecs;
+  } else {
+    // Fallback for remotes that reject fetching by raw commit OID: fetch named
+    // refs in a single transfer, then strictly verify both expected OIDs landed.
+    const namedFetch = runSingleFetch(repoDir, depthArgs, namedSpecs, run);
+    if (
+      namedFetch.status === 0 &&
+      hasCommit(repoDir, head, run) &&
+      hasCommit(repoDir, base, run)
+    ) {
+      activeSpecs = namedSpecs;
+    } else {
+      const missing = [];
+      if (!hasCommit(repoDir, head, run)) missing.push(`head ${head}`);
+      if (!hasCommit(repoDir, base, run)) missing.push(`base ${base}`);
+      const fetchErr =
+        exactFetch.status !== 0
+          ? summarizeError(exactFetch)
+          : namedFetch.status !== 0
+            ? summarizeError(namedFetch)
+            : null;
+      const parts = [];
+      if (missing.length > 0) parts.push(`missing ${missing.join(' and ')}`);
+      if (fetchErr) parts.push(fetchErr);
+      throw new Error(
+        `failed to fetch PR #${pr} commits (${head.slice(0, 10)}, ${base.slice(0, 10)}) from ${remoteUrl}: ${parts.join(' — ') || 'unknown fetch failure'}`,
+      );
+    }
   }
 
-  // Fallback for remotes that reject fetching by raw commit OID: fetch named
-  // refs in a single transfer, then strictly verify both expected OIDs landed.
-  const namedSpecs = [`+refs/pull/${pr}/head:refs/verify/head`];
-  if (baseRefName && isSafeRefName(baseRefName)) {
-    namedSpecs.push(`+refs/heads/${baseRefName}:refs/verify/base`);
-  }
-  const namedFetch = run(
-    'git',
-    [
-      ...GIT_FETCH_HARDENING,
-      '-C',
-      repoDir,
-      'fetch',
-      '-q',
-      '--no-tags',
-      ...depthArgs,
-      'origin',
-      ...namedSpecs,
-    ],
-    { gitScope: 'fetch' },
-  );
+  clearStaleBaseRef();
+
+  // For default shallow fetches on stale PRs (> DEFAULT_DEPTH commits from
+  // base), deepen automatically so downstream merge-base / trial-merge steps
+  // never fail with "refusing to merge unrelated histories".
   if (
-    namedFetch.status === 0 &&
-    hasCommit(repoDir, head, run) &&
-    hasCommit(repoDir, base, run)
+    ensureMergeBase &&
+    head !== base &&
+    isRepoShallow(repoDir) &&
+    !hasMergeBase(repoDir, base, head, run)
   ) {
+    runSingleFetch(
+      repoDir,
+      [`--deepen=${MERGE_BASE_DEEPEN_STEP}`],
+      activeSpecs,
+      run,
+    );
+    if (isRepoShallow(repoDir) && !hasMergeBase(repoDir, base, head, run)) {
+      runSingleFetch(repoDir, ['--unshallow'], activeSpecs, run);
+    }
     clearStaleBaseRef();
-    return;
   }
-
-  const missing = [];
-  if (!hasCommit(repoDir, head, run)) missing.push(`head ${head}`);
-  if (!hasCommit(repoDir, base, run)) missing.push(`base ${base}`);
-  const fetchErr =
-    exactFetch.status !== 0
-      ? summarizeError(exactFetch)
-      : namedFetch.status !== 0
-        ? summarizeError(namedFetch)
-        : null;
-  const parts = [];
-  if (missing.length > 0) parts.push(`missing ${missing.join(' and ')}`);
-  if (fetchErr) parts.push(fetchErr);
-  throw new Error(
-    `failed to fetch PR #${pr} commits (${head.slice(0, 10)}, ${base.slice(0, 10)}) from ${remoteUrl}: ${parts.join(' — ') || 'unknown fetch failure'}`,
-  );
 }
 
-function maybeCompactCache(cacheDir, run) {
+export function maybeCompactCache(cacheDir, run = defaultRun) {
   const packDir = join(cacheDir, 'objects', 'pack');
-  if (!existsSync(packDir)) return;
+  if (!existsSync(packDir)) return false;
   let packCount = 0;
   try {
     packCount = readdirSync(packDir).filter((entry) =>
       entry.endsWith('.pack'),
     ).length;
   } catch {
-    return;
+    return false;
   }
-  if (packCount <= REPACK_PACK_THRESHOLD) return;
-  run('git', [...GIT_LOCAL_HARDENING, '-C', cacheDir, 'gc', '--quiet']);
+  if (packCount <= REPACK_PACK_THRESHOLD) return false;
+  const res = run('git', [
+    ...GIT_LOCAL_HARDENING,
+    '-C',
+    cacheDir,
+    'gc',
+    '--quiet',
+  ]);
+  throwIfSignaled(res);
+  return res.status === 0;
 }
 
 function initFreshStandaloneDir(dir, remoteUrl, run) {
   const inited = run('git', [...GIT_LOCAL_HARDENING, 'init', '-q', dir]);
+  throwIfSignaled(inited);
   if (inited.status !== 0) {
     throw new Error(`git init failed: ${summarizeError(inited)}`);
   }
@@ -919,12 +1137,7 @@ function writeFreshFile(filePath, content, mode = 0o644) {
   }
 }
 
-export function materializeObjectsFromCache(
-  cacheDir,
-  tmpDest,
-  { head, base },
-  run = defaultRun,
-) {
+function readAndValidateCacheShallow(cacheDir) {
   // Inspect and parse cacheDir/shallow BEFORE invoking git so a symlinked
   // shallow file can never be read or leaked into git stderr.
   const cacheShallow = join(cacheDir, 'shallow');
@@ -958,35 +1171,80 @@ export function materializeObjectsFromCache(
       }
     }
   }
+  return uniqueShallow;
+}
 
-  const destGit = join(tmpDest, '.git');
-  const destPackDir = join(destGit, 'objects', 'pack');
+function streamPackFromCache(cacheDir, tmpDest, { head, base }, run) {
+  const uniqueShallow = readAndValidateCacheShallow(cacheDir);
+  const destPackDir = join(tmpDest, '.git', 'objects', 'pack');
   mkdirSync(destPackDir, { recursive: true });
 
   const revs = base === head ? `${head}\n` : `${head}\n${base}\n`;
-  const packPrefix = join(destPackDir, 'pack');
-  // Stream only the commits/trees/blobs reachable from head and base into a
-  // brand-new pack+idx inside tmpDest. This is structurally hardlink-free on
-  // every OS (never copies or links cache files) and excludes unrelated PR
-  // objects stored in the shared cache.
-  const packed = run(
-    'git',
-    [
-      ...GIT_LOCAL_HARDENING,
-      '-C',
-      cacheDir,
-      'pack-objects',
-      '--revs',
-      '--quiet',
-      packPrefix,
-    ],
-    { input: revs },
+  const tmpPackPath = join(
+    destPackDir,
+    `.incoming-${process.pid}-${randomBytes(6).toString('hex')}.pack`,
   );
-  const packHash = (packed.stdout || '').trim();
-  if (packed.status !== 0 || !OID.test(packHash)) {
+
+  // Stream only the commits/trees/blobs reachable from head and base straight
+  // into a fresh file on the destination filesystem. This is structurally
+  // hardlink-free on every OS, avoids cross-device EXDEV renames when cache
+  // and dest sit on different filesystems, avoids buffering large packs in
+  // Node memory, and excludes unrelated PR objects stored in the shared cache.
+  const outFd = openSync(tmpPackPath, 'wx', 0o644);
+  let packed;
+  try {
+    packed = run(
+      'git',
+      [
+        ...GIT_LOCAL_HARDENING,
+        '-C',
+        cacheDir,
+        'pack-objects',
+        '--revs',
+        '--quiet',
+        '--stdout',
+      ],
+      { input: revs, stdio: ['pipe', outFd, 'pipe'] },
+    );
+  } finally {
+    closeSync(outFd);
+  }
+  throwIfSignaled(packed);
+  if (packed.status !== 0) {
+    rmSync(tmpPackPath, { force: true });
     throw new Error(
       `git pack-objects failed while materializing clone: ${summarizeError(packed)}`,
     );
+  }
+
+  return { tmpPackPath, uniqueShallow };
+}
+
+function finalizeStreamedPack(tmpDest, { tmpPackPath, uniqueShallow }, run) {
+  const destGit = join(tmpDest, '.git');
+  const destPackDir = join(destGit, 'objects', 'pack');
+  const tmpIdxPath = tmpPackPath.replace(/\.pack$/, '.idx');
+  const indexed = run('git', [
+    ...GIT_LOCAL_HARDENING,
+    '-C',
+    tmpDest,
+    'index-pack',
+    tmpPackPath,
+  ]);
+  try {
+    throwIfSignaled(indexed);
+    const packHash = (indexed.stdout || '').trim().replace(/^pack\t/, '');
+    if (indexed.status !== 0 || !OID.test(packHash)) {
+      throw new Error(
+        `git index-pack failed while materializing clone: ${summarizeError(indexed)}`,
+      );
+    }
+    renameSync(tmpPackPath, join(destPackDir, `pack-${packHash}.pack`));
+    renameSync(tmpIdxPath, join(destPackDir, `pack-${packHash}.idx`));
+  } catch (error) {
+    rmSync(tmpPackPath, { force: true });
+    rmSync(tmpIdxPath, { force: true });
+    throw error;
   }
 
   if (uniqueShallow.length > 0) {
@@ -1001,6 +1259,7 @@ export function materializeObjectsFromCache(
       ],
       { input: `${uniqueShallow.join('\n')}\n` },
     );
+    throwIfSignaled(checked);
     if (checked.status !== 0) {
       throw new Error(
         `could not filter shallow boundaries for clone: ${summarizeError(checked)}`,
@@ -1019,6 +1278,16 @@ export function materializeObjectsFromCache(
   }
 }
 
+export function materializeObjectsFromCache(
+  cacheDir,
+  tmpDest,
+  { head, base },
+  run = defaultRun,
+) {
+  const streamed = streamPackFromCache(cacheDir, tmpDest, { head, base }, run);
+  finalizeStreamedPack(tmpDest, streamed, run);
+}
+
 function checkoutAndVerify(dir, head, base, run) {
   const checkedOut = run('git', [
     ...GIT_LOCAL_HARDENING,
@@ -1029,6 +1298,7 @@ function checkoutAndVerify(dir, head, base, run) {
     '--detach',
     head,
   ]);
+  throwIfSignaled(checkedOut);
   if (checkedOut.status !== 0) {
     throw new Error(`git checkout failed: ${summarizeError(checkedOut)}`);
   }
@@ -1039,6 +1309,7 @@ function checkoutAndVerify(dir, head, base, run) {
     'rev-parse',
     'HEAD',
   ]);
+  throwIfSignaled(actualHead);
   if (actualHead.status !== 0 || actualHead.stdout.trim() !== head) {
     throw new Error(
       `post-checkout HEAD mismatch: expected ${head}, got ${actualHead.stdout.trim() || 'unreadable'}`,
@@ -1062,9 +1333,18 @@ function swapIntoDestination(tmpDest, dest, force) {
     if (existingStat.isSymbolicLink()) {
       throw new Error(`refusing symlink --dest: ${dest}`);
     }
-    if (!force) {
-      if (!existingStat.isDirectory() || readdirSync(dest).length > 0) {
+    if (!existingStat.isDirectory()) {
+      throw new Error(`refusing to replace non-directory --dest: ${dest}`);
+    }
+    const entries = readdirSync(dest);
+    if (entries.length > 0) {
+      if (!force) {
         throw new Error(`--dest already exists (${dest}) — pass --force`);
+      }
+      if (!hasOwnershipMarker(dest)) {
+        throw new Error(
+          `refusing --force on non-empty --dest without verify-pr-clone ownership marker (.git/${OWNERSHIP_MARKER_NAME}): ${dest}`,
+        );
       }
     }
     backup = join(
@@ -1109,17 +1389,81 @@ export function clonePr(options, deps = {}) {
     return { ok: false, code: 3, error: pathError };
   }
 
-  const coords = resolveCoordinates(options, run);
+  let coords;
+  try {
+    coords = resolveCoordinates(options, run);
+  } catch (error) {
+    return {
+      ok: false,
+      code: error?.exitCode ?? 3,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
   if (!coords.ok) {
     return { ok: false, code: 3, error: coords.error };
   }
 
   const destParent = dirname(options.dest);
-  mkdirSync(destParent, { recursive: true });
-  const tmpDest = mkdtempSync(join(destParent, '.verify-pr-clone-'));
+  reapStaleStagingDirs(
+    destParent,
+    ['.verify-pr-clone-', '.verify-pr-clone-old-'],
+    deps.staleStagingMs ?? STALE_LOCK_AGE_MS,
+  );
+  if (options.cache) {
+    reapStaleStagingDirs(
+      dirname(options.cache),
+      ['.verify-pr-cache-init-'],
+      deps.staleStagingMs ?? STALE_LOCK_AGE_MS,
+    );
+  }
+
+  let tmpDest = null;
+  let activeTmpCache = null;
   let source = 'direct-fetch';
+  const ensureMergeBase = !options.explicitDepth && options.depth > 0;
+
+  const cleanupStaging = () => {
+    if (activeTmpCache) {
+      try {
+        rmSync(activeTmpCache, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+      activeTmpCache = null;
+    }
+    if (tmpDest) {
+      try {
+        rmSync(tmpDest, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+      tmpDest = null;
+    }
+  };
+
+  const signalHandlers = [];
+  const installSignalHandlers = () => {
+    for (const sig of Object.keys(SIGNAL_EXIT_CODES)) {
+      const handler = () => {
+        cleanupStaging();
+        process.exit(SIGNAL_EXIT_CODES[sig]);
+      };
+      signalHandlers.push([sig, handler]);
+      process.once(sig, handler);
+    }
+  };
+  const removeSignalHandlers = () => {
+    while (signalHandlers.length > 0) {
+      const [sig, handler] = signalHandlers.pop();
+      process.off(sig, handler);
+    }
+  };
+
+  installSignalHandlers();
 
   try {
+    mkdirSync(destParent, { recursive: true });
+    tmpDest = mkdtempSync(join(destParent, '.verify-pr-clone-'));
     initFreshStandaloneDir(tmpDest, options.remoteUrl, run);
 
     if (options.noCache) {
@@ -1132,6 +1476,7 @@ export function clonePr(options, deps = {}) {
           pr: options.pr,
           baseRefName: coords.baseRefName,
           depth: options.depth,
+          ensureMergeBase,
         },
         run,
       );
@@ -1150,15 +1495,18 @@ export function clonePr(options, deps = {}) {
     } else {
       const cacheDir = options.cache;
       const lockPath = `${cacheDir}.lock`;
+      let streamedPack = null;
+
       withCacheLock(
         lockPath,
-        () => {
+        (touchLock) => {
           if (!existsSync(cacheDir)) {
             const cacheParent = dirname(cacheDir);
             mkdirSync(cacheParent, { recursive: true });
             const tmpCache = mkdtempSync(
               join(cacheParent, '.verify-pr-cache-init-'),
             );
+            activeTmpCache = tmpCache;
             try {
               const initBare = run('git', [
                 ...GIT_LOCAL_HARDENING,
@@ -1167,6 +1515,7 @@ export function clonePr(options, deps = {}) {
                 '--bare',
                 tmpCache,
               ]);
+              throwIfSignaled(initBare);
               if (initBare.status !== 0) {
                 throw new Error(
                   `git init --bare failed: ${summarizeError(initBare)}`,
@@ -1174,21 +1523,39 @@ export function clonePr(options, deps = {}) {
               }
               ensureOriginUrl(tmpCache, options.remoteUrl, run);
               renameSync(tmpCache, cacheDir);
+              activeTmpCache = null;
             } catch (error) {
               rmSync(tmpCache, { recursive: true, force: true });
+              activeTmpCache = null;
               throw error;
             }
+            touchLock();
           }
 
           assertCleanBareCache(cacheDir, run);
 
           const headHit = hasCommit(cacheDir, coords.head, run);
           const baseHit = hasCommit(cacheDir, coords.base, run);
-          const needsUnshallow =
-            options.depth === 0 && existsSync(join(cacheDir, 'shallow'));
-          if (headHit && baseHit && !needsUnshallow) {
+          const cacheShallow = existsSync(join(cacheDir, 'shallow'));
+          const recordedDepth = readRecordedCacheDepth(cacheDir);
+          const depthSatisfied =
+            !cacheShallow ||
+            (options.depth > 0 &&
+              recordedDepth !== null &&
+              recordedDepth >= options.depth);
+          const mergeBaseSatisfied =
+            !ensureMergeBase ||
+            coords.head === coords.base ||
+            !cacheShallow ||
+            hasMergeBase(cacheDir, coords.base, coords.head, run);
+
+          if (headHit && baseHit && depthSatisfied && mergeBaseSatisfied) {
             source = 'cache-hit';
           } else {
+            const effectiveDepth =
+              options.depth === 0
+                ? 0
+                : Math.max(options.depth, recordedDepth ?? 0);
             fetchPrCommits(
               cacheDir,
               {
@@ -1197,27 +1564,36 @@ export function clonePr(options, deps = {}) {
                 base: coords.base,
                 pr: options.pr,
                 baseRefName: coords.baseRefName,
-                depth: options.depth,
+                depth: effectiveDepth,
+                ensureMergeBase,
               },
               run,
             );
+            writeRecordedCacheDepth(cacheDir, effectiveDepth);
+            touchLock();
             maybeCompactCache(cacheDir, run);
+            touchLock();
             source = 'cache-fetch';
           }
 
           // Re-verify before packing and stream only this PR's reachable
-          // closure into fresh pack files inside the lock so concurrent
-          // gc/fetch never races the read.
+          // closure onto the destination filesystem inside the lock so
+          // concurrent gc/fetch never races the read.
           assertCleanBareCache(cacheDir, run);
-          materializeObjectsFromCache(
+          streamedPack = streamPackFromCache(
             cacheDir,
             tmpDest,
             { head: coords.head, base: coords.base },
             run,
           );
+          touchLock();
         },
         deps.lockOptions,
       );
+
+      // Finalize indexing and shallow filtering outside the cache lock so
+      // concurrent rounds do not wait on CPU-bound index-pack / checkout.
+      finalizeStreamedPack(tmpDest, streamedPack, run);
     }
 
     checkoutAndVerify(tmpDest, coords.head, coords.base, run);
@@ -1247,14 +1623,28 @@ export function clonePr(options, deps = {}) {
       }
     }
 
+    // Stamp ownership marker so subsequent --force runs can safely distinguish
+    // helper-managed checkouts from arbitrary user directories.
+    writeFreshFile(
+      join(tmpDest, '.git', OWNERSHIP_MARKER_NAME),
+      `${JSON.stringify({
+        managedBy: 'verify-pr-clone',
+        repo: options.slug,
+        pr: options.pr,
+      })}\n`,
+    );
+
     swapIntoDestination(tmpDest, options.dest, options.force);
+    tmpDest = null;
   } catch (error) {
-    rmSync(tmpDest, { recursive: true, force: true });
+    cleanupStaging();
     return {
       ok: false,
-      code: 3,
+      code: error?.exitCode ?? 3,
       error: error instanceof Error ? error.message : String(error),
     };
+  } finally {
+    removeSignalHandlers();
   }
 
   return {

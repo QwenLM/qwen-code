@@ -999,10 +999,10 @@ describe('local container recipe pins', () => {
       if (kind === 'clone') {
         const match = text.match(
           exact(
-            String.raw` <n> --repo (${repo}) --dest (${pathValue})(?: --force)?`,
+            String.raw` <n> --repo (${repo}) --dest (${pathValue}) --force`,
           ),
         );
-        return match !== null && validDocumentedPath(match[2]);
+        return match !== null && match[2] === '<pr-clone>';
       }
       if (kind === 'prepare') {
         return (
@@ -7725,6 +7725,20 @@ describe('local container recipe pins', () => {
         skill.replace(
           'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
           'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ../escape --force',
+        ),
+      ],
+      [
+        'clone helper retargets --dest onto host guard state',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ~/.cache/qwen-verify-guard/pr<n>/<round-id> --force',
+        ),
+      ],
+      [
+        'clone helper omits --force required for re-runs',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone>',
         ),
       ],
       [

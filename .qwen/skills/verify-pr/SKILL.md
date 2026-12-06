@@ -527,9 +527,11 @@ node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --des
 The helper maintains a dedicated public, non-promisor shallow bare cache per
 `<owner>/<repo>` under `~/.cache/qwen-verify/repo-cache/` (overridable via
 `--cache` or `$QWEN_VERIFY_REPO_CACHE`, or bypassed with `--no-cache`), fetches
-both PR coordinates in a single HTTPS transfer, and materializes `<pr-clone>`
-with independent pack files (no hardlinks, alternates, or promisor markers) so
-untrusted PR code cannot corrupt the host cache.
+both PR coordinates in a single HTTPS transfer (default depth 50 with automatic
+deepening whenever `merge-base` is truncated on a stale PR, or `--depth 0` for
+full history), and materializes `<pr-clone>` with fresh, independent pack files
+containing only that PR's reachable objects (no hardlinks, alternates, or
+promisor markers) so untrusted PR code cannot corrupt the host cache.
 
 On local `--publish` rounds, allocate `<round-id>` and capture the per-round
 `guard-start.json` outside the container-mounted verify cache **before**
