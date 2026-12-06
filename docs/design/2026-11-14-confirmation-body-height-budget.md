@@ -177,6 +177,18 @@ is a gap entry below.
 Each of these was checked against a render. They are open on purpose: closing
 them means moving layout code that this PR's size no longer justifies.
 
+- **A frame that fits the grant can still disclose incompletely.** A
+  twelve-destination confirmation at 30 columns and a 12-row grant names one
+  destination, drops the count of the other eleven, replaces the prompt with
+  `... prompt hidden ...`, and still offers a live `Yes, allow once`. Nothing
+  overruns: the layout is exact while the subject being authorized is thin. No
+  row arithmetic in this component closes that, because the rows are spent as
+  designed — the block keeps its last host and gives up its count and then its
+  prose, in that order. This is a decision-readiness gap rather than a height
+  gap, and it is the subject of #17715 (see
+  [permission decision readiness](2026-11-18-permission-decision-readiness.md)).
+  Every height figure in this document, including the sweep under Validation,
+  measures layout fit and not complete inspection of the subject.
 - **Inline-Markdown prose is never measured.** The built-in WebFetch
   confirmation draws its prompt through the inline renderer, which has no budget
   of its own and gets none from this component, so that arm stays unbounded.
@@ -311,7 +323,9 @@ in 44, by at most 9 rows, and every one of those 44 is a terminal shorter than
 the dialog's own floor at that width — 13 rows at 30 columns, 12 at 40, 11 at 50
 to 80, 10 at 100 — where the title, the question and the two options need those
 rows before a single line of body is drawn. In the 22 cells that clear the floor
-the frame matches the grant exactly.
+the frame matches the grant exactly. That 22 is **layout fit**, not complete
+inspection of the subject: a frame that fits can still name one destination of
+twelve, which the gap list above records.
 
 Every case asserts that body content survives, not only that the frame is under
 a bound — an empty body satisfies a bound. The arms this change does not bound —
