@@ -12,6 +12,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
+import { WINDOWS_NPM_CLI_SEGMENTS } from '../utils/installationInfo.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
 import {
   IdeClient,
@@ -91,37 +92,56 @@ const VERSION_PROBE_TIMEOUT_MS = 5_000;
  * each call individually — the promisified value would otherwise capture
  * the original `execFile` reference at module load.
  */
+interface ProbeResult {
+  version: string;
+  errorCode?: string;
+}
+
+function getErrnoCode(err: unknown): string | undefined {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    typeof (err as NodeJS.ErrnoException).code === 'string'
+  ) {
+    return (err as NodeJS.ErrnoException).code;
+  }
+  return undefined;
+}
+
 function probeVersion(
   binary: string,
   args: readonly string[] = ['--version'],
-): Promise<string> {
-  return new Promise<string>((resolve) => {
+  timeoutMs: number = VERSION_PROBE_TIMEOUT_MS,
+): Promise<ProbeResult> {
+  return new Promise<ProbeResult>((resolve) => {
     try {
       execFile(
         binary,
         args,
-        { timeout: VERSION_PROBE_TIMEOUT_MS, encoding: 'utf-8' },
+        { timeout: timeoutMs, encoding: 'utf-8' },
         (err, stdout) => {
           if (err) {
-            resolve('unknown');
+            const errorCode = getErrnoCode(err);
+            debugLogger.debug(
+              `Version probe failed for ${binary} ${args.join(' ')}: ${errorCode ?? err.message}`,
+            );
+            resolve({ version: 'unknown', errorCode });
             return;
           }
           const trimmed = typeof stdout === 'string' ? stdout.trim() : '';
-          resolve(trimmed || 'unknown');
+          resolve({ version: trimmed || 'unknown' });
         },
       );
-    } catch {
-      resolve('unknown');
+    } catch (err) {
+      const errorCode = getErrnoCode(err);
+      debugLogger.debug(
+        `Version probe threw synchronously for ${binary} ${args.join(' ')}: ${errorCode ?? (err instanceof Error ? err.message : String(err))}`,
+      );
+      resolve({ version: 'unknown', errorCode });
     }
   });
 }
-
-const NPM_CLI_RELATIVE_SEGMENTS = [
-  'node_modules',
-  'npm',
-  'bin',
-  'npm-cli.js',
-] as const;
 
 /**
  * On Windows, standard Node.js distributions ship `npm.cmd` / `npm.ps1`
@@ -130,20 +150,46 @@ const NPM_CLI_RELATIVE_SEGMENTS = [
  * throws `EINVAL` since CVE-2024-27980 and `shell: true` triggers `DEP0190`.
  * Resolve `npm-cli.js` directly so we can probe it with `process.execPath`
  * without invoking a shell.
+ *
+ * Resolution order:
+ * 1. `npm_execpath` (non-heuristic: names the exact npm that launched us,
+ *    guarded to `npm-cli.js` and distinct from our own entrypoint).
+ * 2. All case-variants of `PATH` (intentionally ahead of the `execPath`
+ *    sibling so `/doctor` reports the npm a user's shell resolves).
+ * 3. Sibling of `process.execPath` using shared `WINDOWS_NPM_CLI_SEGMENTS`.
  */
 function resolveWindowsNpmCliPath(): string | null {
-  const pathEntry = Object.entries(process.env).find(
-    ([key]) => key.toLowerCase() === 'path',
-  )?.[1];
-  if (pathEntry) {
+  const npmExecPath = process.env['npm_execpath'];
+  const currentEntrypoint = process.argv[1]
+    ? path.resolve(process.argv[1])
+    : null;
+  if (
+    npmExecPath &&
+    /(?:^|[/\\])npm-cli\.js$/i.test(npmExecPath) &&
+    path.resolve(npmExecPath) !== currentEntrypoint &&
+    fs.existsSync(npmExecPath)
+  ) {
+    debugLogger.debug(
+      `Resolved Windows npm-cli.js from npm_execpath: ${npmExecPath}`,
+    );
+    return npmExecPath;
+  }
+
+  for (const [key, pathEntry] of Object.entries(process.env)) {
+    if (key.toLowerCase() !== 'path' || !pathEntry) {
+      continue;
+    }
     for (const rawDir of pathEntry.split(';')) {
       const dir = rawDir.trim().replace(/^"(.*)"$/, '$1');
       if (!dir) {
         continue;
       }
       if (fs.existsSync(path.join(dir, 'npm.cmd'))) {
-        const candidate = path.join(dir, ...NPM_CLI_RELATIVE_SEGMENTS);
+        const candidate = path.join(dir, ...WINDOWS_NPM_CLI_SEGMENTS);
         if (fs.existsSync(candidate)) {
+          debugLogger.debug(
+            `Resolved Windows npm-cli.js from ${key}: ${candidate}`,
+          );
           return candidate;
         }
       }
@@ -152,21 +198,16 @@ function resolveWindowsNpmCliPath(): string | null {
 
   const execSibling = path.join(
     path.dirname(process.execPath),
-    ...NPM_CLI_RELATIVE_SEGMENTS,
+    ...WINDOWS_NPM_CLI_SEGMENTS,
   );
   if (fs.existsSync(execSibling)) {
+    debugLogger.debug(
+      `Resolved Windows npm-cli.js alongside process.execPath: ${execSibling}`,
+    );
     return execSibling;
   }
 
-  const npmExecPath = process.env['npm_execpath'];
-  if (
-    npmExecPath &&
-    /(?:^|[/\\])npm-cli\.js$/i.test(npmExecPath) &&
-    fs.existsSync(npmExecPath)
-  ) {
-    return npmExecPath;
-  }
-
+  debugLogger.debug('Resolved Windows npm-cli.js: <not found>');
   return null;
 }
 
@@ -176,15 +217,30 @@ function resolveWindowsNpmCliPath(): string | null {
  * version-probe timeout.
  */
 export async function getNpmVersion(): Promise<string> {
+  const startedAt = Date.now();
   const direct = await probeVersion('npm');
-  if (direct !== 'unknown' || process.platform !== 'win32') {
-    return direct;
+  if (
+    direct.version !== 'unknown' ||
+    process.platform !== 'win32' ||
+    (direct.errorCode !== 'ENOENT' && direct.errorCode !== 'EINVAL')
+  ) {
+    return direct.version;
+  }
+  const remainingTimeoutMs =
+    VERSION_PROBE_TIMEOUT_MS - (Date.now() - startedAt);
+  if (remainingTimeoutMs <= 0) {
+    return 'unknown';
   }
   const npmCliPath = resolveWindowsNpmCliPath();
   if (!npmCliPath) {
     return 'unknown';
   }
-  return probeVersion(process.execPath, [npmCliPath, '--version']);
+  const fallback = await probeVersion(
+    process.execPath,
+    [npmCliPath, '--version'],
+    remainingTimeoutMs,
+  );
+  return fallback.version;
 }
 
 /**
@@ -193,7 +249,7 @@ export async function getNpmVersion(): Promise<string> {
  * version-probe timeout.
  */
 export async function getGitVersion(): Promise<string> {
-  return probeVersion('git');
+  return (await probeVersion('git')).version;
 }
 
 /**

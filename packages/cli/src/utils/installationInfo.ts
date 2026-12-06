@@ -25,6 +25,13 @@ export enum PackageManager {
   UNKNOWN = 'unknown',
 }
 
+export const WINDOWS_NPM_CLI_SEGMENTS = [
+  'node_modules',
+  'npm',
+  'bin',
+  'npm-cli.js',
+] as const;
+
 export function getNpmCliPath(
   nodePath = getNpmNodePath(),
   platform = process.platform,
@@ -32,10 +39,7 @@ export function getNpmCliPath(
   if (platform === 'win32') {
     return path.win32.join(
       path.win32.dirname(nodePath),
-      'node_modules',
-      'npm',
-      'bin',
-      'npm-cli.js',
+      ...WINDOWS_NPM_CLI_SEGMENTS,
     );
   }
   // Prefer the npm symlink that sits next to the node binary and resolve it to
