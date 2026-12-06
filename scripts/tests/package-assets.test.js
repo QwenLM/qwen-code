@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
@@ -26,7 +26,7 @@ import {
   reviewSourceDigestForBuild,
 } from '../copy_bundle_assets.js';
 import { copyFiles } from '../copy_files.js';
-import { preparePackage } from '../prepare-package.js';
+import { preparePackage, swapStagedNativeDir } from '../prepare-package.js';
 import {
   NPM_BUN_OPTIONAL_DEPENDENCIES,
   NPM_OPENTUI_NATIVE_ASSETS,
@@ -1103,7 +1103,9 @@ describe('package asset scripts', () => {
     expect(existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'))).toBe(
       false,
     );
-    expect(existsSync(path.join(rootDir, '.dist-native-staging'))).toBe(false);
+    expect(
+      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+    ).toEqual([]);
     for (const spec of NATIVE_PLATFORM_SPECS) {
       for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
         if (!spec.requiredTools.includes(tool)) continue;
@@ -1122,6 +1124,88 @@ describe('package asset scripts', () => {
         ).toBe(true);
       }
     }
+  });
+
+  it('preserves completed dist-native on swap failure rollback and serializes concurrent preparePackage calls', async () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    rmSync(path.join(rootDir, 'packages', 'core', 'vendor'), {
+      recursive: true,
+      force: true,
+    });
+    stubConsole();
+
+    // Process B completes first on the dist/vendor fallback layout.
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    const nativeOutDir = path.join(rootDir, 'dist-native');
+
+    // Simulate Process A attempting to swap after its staging dir vanished:
+    // rollback must restore Process B's completed dist-native so all 5
+    // packages survive and a subsequent preparePackage still succeeds.
+    const vanishedStaging = path.join(rootDir, '.dist-native-staging-vanished');
+    expect(() => swapStagedNativeDir(vanishedStaging, nativeOutDir)).toThrow(
+      /ENOENT/,
+    );
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+
+    // Simulate Process A having staged into its own unique directory while B
+    // completed: A's swap replaces dist-native cleanly without deleting it.
+    const stagingA = path.join(rootDir, '.dist-native-staging-procA');
+    fs.cpSync(nativeOutDir, stagingA, { recursive: true });
+    writeFile(
+      rootDir,
+      '.dist-native-staging-procA/linux-x64/marker.txt',
+      'from-A',
+    );
+    swapStagedNativeDir(stagingA, nativeOutDir);
+    expect(
+      readFileSync(path.join(nativeOutDir, 'linux-x64', 'marker.txt'), 'utf8'),
+    ).toBe('from-A');
+    expect(
+      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+    ).toEqual([]);
+
+    // Run two real child processes calling preparePackage concurrently on the
+    // same fallback checkout: both must succeed and leave all 5 packages intact.
+    const prepareUrl = new URL('../prepare-package.js', import.meta.url).href;
+    const runChild = () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stderr }));
+      });
+    const results = await Promise.all([runChild(), runChild()]);
+    for (const res of results) {
+      expect(res.code, res.stderr).toBe(0);
+    }
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    expect(
+      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+    ).toEqual([]);
   });
 
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {

@@ -475,107 +475,210 @@ function resolveVendorSourceDirForSpec(rootDir, distDir, nativeOutDir, spec) {
   return distVendorDir;
 }
 
+const NATIVE_LOCK_TIMEOUT_MS = 30_000;
+const NATIVE_LOCK_STALE_MS = 60_000;
+const NATIVE_LOCK_DEAD_PID_GRACE_MS = 5_000;
+const NATIVE_LOCK_POLL_MS = 25;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isLockStale(lockDir) {
+  try {
+    const ageMs = Date.now() - fs.statSync(lockDir).mtimeMs;
+    const pidFile = path.join(lockDir, 'pid');
+    if (ageMs >= NATIVE_LOCK_DEAD_PID_GRACE_MS && fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, 'utf-8').trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch (error) {
+          if (error?.code === 'ESRCH') {
+            return true;
+          }
+          return false;
+        }
+      }
+    }
+    return ageMs > NATIVE_LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function withNativeStageLock(rootDir, fn) {
+  const lockDir = path.join(rootDir, '.dist-native.lock');
+  const pidFile = path.join(lockDir, 'pid');
+  const deadline = Date.now() + NATIVE_LOCK_TIMEOUT_MS;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      fs.mkdirSync(lockDir);
+      acquired = true;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') {
+        throw error;
+      }
+      if (isLockStale(lockDir)) {
+        const tombstone = `${lockDir}.stale-${process.pid}-${Date.now()}`;
+        try {
+          fs.renameSync(lockDir, tombstone);
+          fs.rmSync(tombstone, { recursive: true, force: true });
+        } catch {
+          // Another process already reclaimed or cleared the stale lock.
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out waiting for native package staging lock: ${lockDir}`,
+        );
+      }
+      sleepSync(NATIVE_LOCK_POLL_MS);
+    }
+  }
+  try {
+    fs.writeFileSync(pidFile, `${process.pid}\n`);
+    return fn();
+  } finally {
+    try {
+      if (
+        !fs.existsSync(pidFile) ||
+        fs.readFileSync(pidFile, 'utf-8').trim() === String(process.pid)
+      ) {
+        fs.rmSync(lockDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Lock already removed.
+    }
+  }
+}
+
+export function swapStagedNativeDir(stagingDir, nativeOutDir) {
+  const backupDir = `${stagingDir}-prev`;
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  let backedUp = false;
+  try {
+    if (fs.existsSync(nativeOutDir)) {
+      fs.renameSync(nativeOutDir, backupDir);
+      backedUp = true;
+    }
+    fs.renameSync(stagingDir, nativeOutDir);
+  } catch (error) {
+    if (backedUp && !fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+      fs.renameSync(backupDir, nativeOutDir);
+    }
+    throw error;
+  }
+  if (backedUp) {
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  }
+}
+
 function stageNativePlatformPackages(rootDir, distDir) {
   const rootPackageJson = JSON.parse(
     fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'),
   );
   const nativeOutDir = path.join(rootDir, 'dist-native');
-  const stagingDir = path.join(rootDir, '.dist-native-staging');
 
-  fs.rmSync(stagingDir, { recursive: true, force: true });
-  fs.mkdirSync(stagingDir, { recursive: true });
+  withNativeStageLock(rootDir, () => {
+    const stagingDir = fs.mkdtempSync(
+      path.join(rootDir, '.dist-native-staging-'),
+    );
 
-  try {
-    for (const spec of NATIVE_PLATFORM_SPECS) {
-      const vendorSourceDir = resolveVendorSourceDirForSpec(
-        rootDir,
-        distDir,
-        nativeOutDir,
-        spec,
-      );
-      const pkgDir = path.join(stagingDir, spec.id);
-      fs.mkdirSync(pkgDir, { recursive: true });
-
-      for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
-        const leaf = binaryName(spec.os);
-        const srcBinary = path.join(
-          vendorSourceDir,
-          tool,
-          spec.vendorDir,
-          leaf,
+    try {
+      for (const spec of NATIVE_PLATFORM_SPECS) {
+        const vendorSourceDir = resolveVendorSourceDirForSpec(
+          rootDir,
+          distDir,
+          nativeOutDir,
+          spec,
         );
-        const required = spec.requiredTools.includes(tool);
-        if (!fs.existsSync(srcBinary)) {
-          if (required) {
-            throw new Error(
-              `Required native binary not found for ${spec.packageName}: ${path.relative(rootDir, srcBinary)}`,
-            );
+        const pkgDir = path.join(stagingDir, spec.id);
+        fs.mkdirSync(pkgDir, { recursive: true });
+
+        for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+          const leaf = binaryName(spec.os);
+          const srcBinary = path.join(
+            vendorSourceDir,
+            tool,
+            spec.vendorDir,
+            leaf,
+          );
+          const required = spec.requiredTools.includes(tool);
+          if (!fs.existsSync(srcBinary)) {
+            if (required) {
+              throw new Error(
+                `Required native binary not found for ${spec.packageName}: ${path.relative(rootDir, srcBinary)}`,
+              );
+            }
+            continue;
           }
-          continue;
+
+          const destBinary = path.join(
+            pkgDir,
+            'vendor',
+            tool,
+            spec.vendorDir,
+            leaf,
+          );
+          fs.mkdirSync(path.dirname(destBinary), { recursive: true });
+          fs.copyFileSync(srcBinary, destBinary);
+          if (spec.os !== 'win32' && process.platform !== 'win32') {
+            fs.chmodSync(destBinary, 0o755);
+          }
+
+          for (const extra of extraFiles) {
+            const srcExtra = path.join(vendorSourceDir, tool, extra);
+            if (fs.existsSync(srcExtra)) {
+              const destExtra = path.join(pkgDir, 'vendor', tool, extra);
+              fs.copyFileSync(srcExtra, destExtra);
+            }
+          }
         }
 
-        const destBinary = path.join(
-          pkgDir,
-          'vendor',
-          tool,
-          spec.vendorDir,
-          leaf,
+        const licenseSrc = path.join(rootDir, 'LICENSE');
+        if (fs.existsSync(licenseSrc)) {
+          fs.copyFileSync(licenseSrc, path.join(pkgDir, 'LICENSE'));
+        }
+
+        fs.writeFileSync(
+          path.join(pkgDir, 'README.md'),
+          `# ${spec.packageName}\n\nPlatform native binaries (${spec.os}-${spec.cpu}) for \`@qwen-code/qwen-code\`.\n`,
         );
-        fs.mkdirSync(path.dirname(destBinary), { recursive: true });
-        fs.copyFileSync(srcBinary, destBinary);
-        if (spec.os !== 'win32' && process.platform !== 'win32') {
-          fs.chmodSync(destBinary, 0o755);
-        }
 
-        for (const extra of extraFiles) {
-          const srcExtra = path.join(vendorSourceDir, tool, extra);
-          if (fs.existsSync(srcExtra)) {
-            const destExtra = path.join(pkgDir, 'vendor', tool, extra);
-            fs.copyFileSync(srcExtra, destExtra);
-          }
-        }
+        const nativeManifest = {
+          name: spec.packageName,
+          version: rootPackageJson.version,
+          description: `Platform native binaries for @qwen-code/qwen-code (${spec.id})`,
+          repository: rootPackageJson.repository,
+          license: rootPackageJson.license,
+          os: [spec.os],
+          cpu: [spec.cpu],
+          files: ['vendor', 'LICENSE', 'README.md'],
+          engines: rootPackageJson.engines,
+        };
+        fs.writeFileSync(
+          path.join(pkgDir, 'package.json'),
+          JSON.stringify(nativeManifest, null, 2) + '\n',
+        );
       }
 
-      const licenseSrc = path.join(rootDir, 'LICENSE');
-      if (fs.existsSync(licenseSrc)) {
-        fs.copyFileSync(licenseSrc, path.join(pkgDir, 'LICENSE'));
-      }
-
-      fs.writeFileSync(
-        path.join(pkgDir, 'README.md'),
-        `# ${spec.packageName}\n\nPlatform native binaries (${spec.os}-${spec.cpu}) for \`@qwen-code/qwen-code\`.\n`,
-      );
-
-      const nativeManifest = {
-        name: spec.packageName,
-        version: rootPackageJson.version,
-        description: `Platform native binaries for @qwen-code/qwen-code (${spec.id})`,
-        repository: rootPackageJson.repository,
-        license: rootPackageJson.license,
-        os: [spec.os],
-        cpu: [spec.cpu],
-        files: ['vendor', 'LICENSE', 'README.md'],
-        engines: rootPackageJson.engines,
-      };
-      fs.writeFileSync(
-        path.join(pkgDir, 'package.json'),
-        JSON.stringify(nativeManifest, null, 2) + '\n',
-      );
+      swapStagedNativeDir(stagingDir, nativeOutDir);
+    } catch (error) {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      throw error;
     }
 
-    fs.rmSync(nativeOutDir, { recursive: true, force: true });
-    fs.renameSync(stagingDir, nativeOutDir);
-  } catch (error) {
-    fs.rmSync(stagingDir, { recursive: true, force: true });
-    throw error;
-  }
-
-  for (const { tool } of NATIVE_VENDOR_TOOLS) {
-    fs.rmSync(path.join(distDir, 'vendor', tool), {
-      recursive: true,
-      force: true,
-    });
-  }
+    for (const { tool } of NATIVE_VENDOR_TOOLS) {
+      fs.rmSync(path.join(distDir, 'vendor', tool), {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
 }
 
 function assertNoSensitivePackageScanLiterals(distDir) {

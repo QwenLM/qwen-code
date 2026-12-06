@@ -66,8 +66,7 @@ export const REQUIRED_SDK_NATIVE_BINARIES = [
   },
 ];
 
-const OPTIONAL_HELPER_TOOLS = ['session-scan', 'landlock-run'];
-const REQUIRED_TOOLS_SIDECAR = 'required-native-tools.json';
+const REQUIRED_BINARIES_SIDECAR = 'required-native-binaries.json';
 
 function hasSplitNativeOptionalDeps(manifestPath) {
   if (!existsSync(manifestPath)) return false;
@@ -96,7 +95,8 @@ export function inferRequiredToolsFromVersion(cliVersion) {
   const atLeast = (a, b, c) =>
     major > a || (major === a && (minor > b || (minor === b && patch >= c)));
 
-  if (atLeast(0, 29, 0)) {
+  // landlock-run (x64-linux + arm64-linux) first shipped in v0.24.7.
+  if (atLeast(0, 24, 7)) {
     tools.push('landlock-run');
   }
   if (atLeast(0, 29, 5)) {
@@ -112,22 +112,41 @@ export function inferRequiredToolsFromVersion(cliVersion) {
   return tools;
 }
 
-export function detectRequiredSdkNativeTools(
+function inferRequiredBinariesFromVersion(cliVersion) {
+  const tools = new Set(inferRequiredToolsFromVersion(cliVersion));
+  return REQUIRED_SDK_NATIVE_BINARIES.filter((entry) =>
+    tools.has(entry.tool),
+  ).map(({ path, unix }) => ({ path, unix }));
+}
+
+function collectLegacySourceBinaries(sourceVendorDir) {
+  const required = [];
+  for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
+    if (entry.tool === 'ripgrep') {
+      required.push({ path: entry.path, unix: entry.unix });
+      continue;
+    }
+    const vendorRel = entry.path.replace(/^dist\/cli\/vendor\//, '');
+    if (existsSync(join(sourceVendorDir, vendorRel))) {
+      required.push({ path: entry.path, unix: entry.unix });
+    }
+  }
+  return required;
+}
+
+export function detectRequiredSdkNativeBinaries(
   sdkDirectory,
   cliVersion,
   cliPackagePath = process.env.CLI_PACKAGE_PATH,
 ) {
+  const allSplitBinaries = () =>
+    REQUIRED_SDK_NATIVE_BINARIES.map(({ path, unix }) => ({ path, unix }));
+
   if (cliPackagePath && existsSync(cliPackagePath)) {
     if (hasSplitNativeOptionalDeps(join(cliPackagePath, 'package.json'))) {
-      return ['ripgrep', ...OPTIONAL_HELPER_TOOLS];
+      return allSplitBinaries();
     }
-    const vendorDir = join(cliPackagePath, 'vendor');
-    return [
-      'ripgrep',
-      ...OPTIONAL_HELPER_TOOLS.filter((tool) =>
-        existsSync(join(vendorDir, tool)),
-      ),
-    ];
+    return collectLegacySourceBinaries(join(cliPackagePath, 'vendor'));
   }
 
   const coreVendorDir = resolve(sdkDirectory, '..', 'core', 'vendor');
@@ -137,17 +156,12 @@ export function detectRequiredSdkNativeTools(
         resolve(sdkDirectory, '..', '..', 'dist', 'package.json'),
       )
     ) {
-      return ['ripgrep', ...OPTIONAL_HELPER_TOOLS];
+      return allSplitBinaries();
     }
-    return [
-      'ripgrep',
-      ...OPTIONAL_HELPER_TOOLS.filter((tool) =>
-        existsSync(join(coreVendorDir, tool)),
-      ),
-    ];
+    return collectLegacySourceBinaries(coreVendorDir);
   }
 
-  return inferRequiredToolsFromVersion(cliVersion);
+  return inferRequiredBinariesFromVersion(cliVersion);
 }
 
 function listTarEntryPermissions(tarball) {
@@ -163,11 +177,22 @@ function listTarEntryPermissions(tarball) {
   return entries;
 }
 
-function readSidecarRequiredTools(tarball) {
-  const sidecarPath = join(dirname(tarball), REQUIRED_TOOLS_SIDECAR);
+function readSidecarRequiredBinaries(tarball) {
+  const sidecarPath = join(dirname(tarball), REQUIRED_BINARIES_SIDECAR);
   if (!existsSync(sidecarPath)) return null;
   const parsed = JSON.parse(readFileSync(sidecarPath, 'utf8'));
-  return Array.isArray(parsed) ? parsed : null;
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every(
+      (entry) =>
+        entry &&
+        typeof entry.path === 'string' &&
+        typeof entry.unix === 'boolean',
+    )
+  ) {
+    throw new Error(`Invalid ${REQUIRED_BINARIES_SIDECAR} manifest`);
+  }
+  return parsed;
 }
 
 export function validateSdkTarball(tarball, version, cliVersion, options = {}) {
@@ -184,26 +209,28 @@ export function validateSdkTarball(tarball, version, cliVersion, options = {}) {
       .trim()
       .split('\n'),
   );
-  const requiredTools = new Set(
-    options.requiredTools ??
-      readSidecarRequiredTools(tarball) ??
-      inferRequiredToolsFromVersion(cliVersion),
-  );
-  requiredTools.add('ripgrep');
-  // Any helper tool partially present in the tarball must ship its complete
-  // platform set rather than silently dropping architectures.
-  for (const tool of OPTIONAL_HELPER_TOOLS) {
-    const prefix = `package/dist/cli/vendor/${tool}/`;
-    for (const file of files) {
-      if (file.startsWith(prefix)) {
-        requiredTools.add(tool);
-        break;
-      }
+  const byPath = new Map();
+  // Ripgrep is always required on every CLI version.
+  for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
+    if (entry.tool === 'ripgrep') {
+      byPath.set(entry.path, { path: entry.path, unix: entry.unix });
     }
   }
-  const requiredBinaries = REQUIRED_SDK_NATIVE_BINARIES.filter((entry) =>
-    requiredTools.has(entry.tool),
-  );
+  const expectedList =
+    options.requiredBinaries ??
+    readSidecarRequiredBinaries(tarball) ??
+    inferRequiredBinariesFromVersion(cliVersion);
+  for (const entry of expectedList) {
+    byPath.set(entry.path, { path: entry.path, unix: entry.unix });
+  }
+  // Any known native binary shipped inside the tarball must also keep its
+  // POSIX exec bit, even if not inferred from cliVersion alone.
+  for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
+    if (files.has(`package/${entry.path}`)) {
+      byPath.set(entry.path, { path: entry.path, unix: entry.unix });
+    }
+  }
+  const requiredBinaries = [...byPath.values()];
 
   const targets = (value) =>
     typeof value === 'string'
@@ -238,7 +265,10 @@ export function validateSdkTarball(tarball, version, cliVersion, options = {}) {
 
 export function packSdk(sdkDirectory, destination, version, cliVersion) {
   mkdirSync(destination, { recursive: true });
-  const requiredTools = detectRequiredSdkNativeTools(sdkDirectory, cliVersion);
+  const requiredBinaries = detectRequiredSdkNativeBinaries(
+    sdkDirectory,
+    cliVersion,
+  );
   const output = execFileSync(
     'npm',
     [
@@ -252,11 +282,11 @@ export function packSdk(sdkDirectory, destination, version, cliVersion) {
   );
   const [{ filename }] = JSON.parse(output);
   const tarball = join(destination, filename);
-  validateSdkTarball(tarball, version, cliVersion, { requiredTools });
+  validateSdkTarball(tarball, version, cliVersion, { requiredBinaries });
   renameSync(tarball, join(destination, 'sdk.tgz'));
   writeFileSync(
-    join(destination, REQUIRED_TOOLS_SIDECAR),
-    JSON.stringify(requiredTools) + '\n',
+    join(destination, REQUIRED_BINARIES_SIDECAR),
+    JSON.stringify(requiredBinaries, null, 2) + '\n',
   );
 }
 

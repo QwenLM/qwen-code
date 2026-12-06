@@ -86,7 +86,10 @@ it('keeps REQUIRED_SDK_NATIVE_BINARIES aligned with scripts/release-packages.mjs
 it.skipIf(process.platform === 'win32')(
   'packs existing bytes without hooks, preserving CLI metadata and executable modes',
   () => {
-    const { root, out } = fixture({ cliVersion: '0.26.3', tools: ['ripgrep'] });
+    const { root, out } = fixture({
+      cliVersion: '0.26.3',
+      tools: ['ripgrep', 'landlock-run'],
+    });
     packSdk(root, out, '1.2.3', '0.26.3');
     const tarball = join(out, 'sdk.tgz');
     expect(validateSdkTarball(tarball, '1.2.3', '0.26.3').name).toBe(
@@ -109,7 +112,7 @@ it.skipIf(process.platform === 'win32')(
   },
 );
 it.skipIf(process.platform === 'win32')(
-  'allows older CLI releases like v0.29.3 without session-scan while enforcing all 10 binaries on split CLIs',
+  'validates historical refs per platform file list and enforces v0.24.7+ landlock in version-only fallback',
   () => {
     // v0.29.3 shipped 5 ripgrep + 2 landlock-run binaries and no session-scan.
     const legacy = fixture({
@@ -121,21 +124,110 @@ it.skipIf(process.platform === 'win32')(
       validateSdkTarball(join(legacy.out, 'sdk.tgz'), '1.2.3', '0.29.3').name,
     ).toBe('@qwen-code/sdk');
 
-    // Missing landlock-run on v0.29.3 must still fail.
-    const legacyMissingLandlock = fixture({
-      cliVersion: '0.29.3',
-      tools: ['ripgrep'],
-    });
+    // Partial-platform ref (e.g. e2e52dc95037 with x64-linux session-scan only):
+    // packSdk records the exact file list from packages/core/vendor and passes
+    // without demanding arm64-linux/arm64-darwin session-scan, while still
+    // failing if x64-linux session-scan is missing.
+    const partialRepo = mkdtempSync(join(tmpdir(), 'sdk-partial-ref-'));
+    dirs.push(partialRepo);
+    const partialSdk = join(partialRepo, 'packages', 'sdk-typescript');
+    mkdirSync(join(partialSdk, 'dist', 'cli', 'vendor'), { recursive: true });
+    writeFileSync(
+      join(partialSdk, 'package.json'),
+      JSON.stringify({
+        name: '@qwen-code/sdk',
+        version: '1.2.3',
+        files: ['dist'],
+        exports: { '.': './dist/index.mjs' },
+      }),
+    );
+    writeFileSync(join(partialSdk, 'dist', 'index.mjs'), 'export {};\n');
+    writeFileSync(join(partialSdk, 'dist', 'cli', 'cli.js'), 'cli\n');
+    writeFileSync(
+      join(partialSdk, 'dist', 'BUNDLED_CLI_VERSION'),
+      '0.29.4-nightly.20261203.e2e52dc9\n',
+    );
+    const partialEntries = REQUIRED_SDK_NATIVE_BINARIES.filter(
+      (entry) =>
+        entry.tool !== 'session-scan' ||
+        entry.path.includes('x64-linux/qwen-session-scan'),
+    );
+    for (const entry of partialEntries) {
+      const rel = entry.path.replace(/^dist\/cli\/vendor\//, '');
+      for (const target of [
+        join(partialRepo, 'packages', 'core', 'vendor', rel),
+        join(partialSdk, entry.path),
+      ]) {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, '#!/bin/sh\n');
+        chmodSync(target, entry.unix ? 0o755 : 0o644);
+      }
+    }
+    const partialOut = join(partialRepo, 'handoff');
+    packSdk(
+      partialSdk,
+      partialOut,
+      '1.2.3',
+      '0.29.4-nightly.20261203.e2e52dc9',
+    );
+    const recorded = JSON.parse(
+      readFileSync(join(partialOut, 'required-native-binaries.json'), 'utf8'),
+    );
+    expect(recorded.map((entry) => entry.path)).toEqual(
+      partialEntries.map((entry) => entry.path),
+    );
+    expect(
+      validateSdkTarball(
+        join(partialOut, 'sdk.tgz'),
+        '1.2.3',
+        '0.29.4-nightly.20261203.e2e52dc9',
+      ).name,
+    ).toBe('@qwen-code/sdk');
+
+    // Dropping the single x64-linux session-scan present in that ref must fail.
+    rmSync(
+      join(
+        partialSdk,
+        'dist/cli/vendor/session-scan/x64-linux/qwen-session-scan',
+      ),
+    );
     expect(() =>
       packSdk(
-        legacyMissingLandlock.root,
-        legacyMissingLandlock.out,
+        partialSdk,
+        join(partialRepo, 'handoff-missing'),
         '1.2.3',
-        '0.29.3',
+        '0.29.4-nightly.20261203.e2e52dc9',
       ),
     ).toThrow(
-      /missing dist\/cli\/vendor\/landlock-run\/x64-linux\/qwen-landlock-run/,
+      /missing dist\/cli\/vendor\/session-scan\/x64-linux\/qwen-session-scan/,
     );
+
+    // Direct validateSdkTarball without sidecar: v0.24.6 passes without
+    // landlock-run, while v0.24.7 and v0.26.3 fail when landlock-run/ is absent.
+    const v0246 = fixture({ cliVersion: '0.24.6', tools: ['ripgrep'] });
+    packSdk(v0246.root, v0246.out, '1.2.3', '0.24.6');
+    rmSync(join(v0246.out, 'required-native-binaries.json'));
+    expect(
+      validateSdkTarball(join(v0246.out, 'sdk.tgz'), '1.2.3', '0.24.6').name,
+    ).toBe('@qwen-code/sdk');
+
+    for (const ver of ['0.24.7', '0.26.3']) {
+      const noLandlock = fixture({ cliVersion: ver, tools: ['ripgrep'] });
+      const rawOut = join(noLandlock.root, 'raw-pack');
+      mkdirSync(rawOut, { recursive: true });
+      const [{ filename }] = JSON.parse(
+        execFileSync(
+          'npm',
+          ['pack', '--ignore-scripts', '--json', '--pack-destination', rawOut],
+          { cwd: noLandlock.root, encoding: 'utf8' },
+        ),
+      );
+      expect(() =>
+        validateSdkTarball(join(rawOut, filename), '1.2.3', ver),
+      ).toThrow(
+        /missing dist\/cli\/vendor\/landlock-run\/x64-linux\/qwen-landlock-run/,
+      );
+    }
 
     // Split/current CLI (0.29.5) without session-scan must fail.
     const splitMissingSessionScan = fixture({
