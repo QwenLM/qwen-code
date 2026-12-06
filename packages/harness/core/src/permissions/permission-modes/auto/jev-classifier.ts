@@ -140,7 +140,7 @@ export async function classifyJevAutoModeAction(
   const start = Date.now();
   let model = 'jev';
   let judgeReady = false;
-  let requestUsage: Partial<JevAutoModeClassifierResult> = {};
+  let requestTelemetry: Partial<JevAutoModeClassifierResult> = {};
   try {
     signal.throwIfAborted();
     if (!action.trim() || input === undefined)
@@ -185,7 +185,7 @@ export async function classifyJevAutoModeAction(
         ...(executionMode === 'shadow' ? { sideEffectFree: true } : {}),
       },
     );
-    requestUsage = {
+    requestTelemetry = {
       requestId: result.requestId,
       serverRequestId: result.serverRequestId,
       serverTraceId: result.serverTraceId,
@@ -230,7 +230,7 @@ export async function classifyJevAutoModeAction(
           .join(', ')}`,
         model,
         durationMs: Date.now() - start,
-        ...requestUsage,
+        ...requestTelemetry,
       };
     }
     const answer = result.answers?.['permission'];
@@ -250,7 +250,7 @@ export async function classifyJevAutoModeAction(
       model,
       allowProbability: answer.probabilities?.['allow'],
       durationMs: Date.now() - start,
-      ...requestUsage,
+      ...requestTelemetry,
     };
   } catch (error) {
     const details = getJevErrorDetails(error);
@@ -298,7 +298,7 @@ export async function classifyJevAutoModeAction(
             ),
           }
         : {}),
-      ...requestUsage,
+      ...requestTelemetry,
       ...correlation,
       reason,
       model,

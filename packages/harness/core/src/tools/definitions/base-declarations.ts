@@ -120,6 +120,7 @@ export const ASK_USER_TOOL_NAME = 'AskUserQuestion';
 export const ASK_USER_PARAM_QUESTIONS = 'questions';
 export const ASK_USER_PARAM_ANSWERS = 'answers';
 export const ASK_USER_PARAM_ANNOTATIONS = 'annotations';
+export const ASK_USER_PARAM_METADATA = 'metadata';
 // AskUserQuestion question item params
 export const ASK_USER_QUESTION_PARAM_QUESTION = 'question';
 export const ASK_USER_QUESTION_PARAM_HEADER = 'header';

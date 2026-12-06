@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.ByteArrayOutputStream;
@@ -539,11 +540,16 @@ final class ManagedActivityDiagnosticProjection {
         require(bytes.length <= 65_536, "Activity projection exceeds 64 KiB.");
         String digest = DigestUtils.sha256Hex(bytes);
         String resource = ManagedActivityDiagnostics.PROJECTION_KIND + ":" + digest;
-        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
-                        + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
-                        + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW
-                        + ") ON DUPLICATE KEY UPDATE resource_id = resource_id",
-                tenant, workspace, session, resource, ManagedActivityDiagnostics.PROJECTION_KIND, bytes.length, digest, bytes);
+        try {
+            jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                            + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                            + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', "
+                            + ManagedSchemaTime.SQL_NOW + ")",
+                    tenant, workspace, session, resource, ManagedActivityDiagnostics.PROJECTION_KIND,
+                    bytes.length, digest, bytes);
+        } catch (DuplicateKeyException ignored) {
+            // Same digest already stored for this Session; verify its contents below.
+        }
         StoredResource saved = store.readResource(tenant, session, resource);
         require(saved.kind().equals(ManagedActivityDiagnostics.PROJECTION_KIND) && saved.schemaVersion() == 1
                 && Arrays.equals(saved.bytes(), bytes), "Activity projection digest conflict.");

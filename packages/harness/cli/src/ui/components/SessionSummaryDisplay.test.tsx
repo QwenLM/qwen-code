@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SessionSummaryDisplay } from './SessionSummaryDisplay.js';
 import * as SessionContext from '../contexts/SessionContext.js';
 import { useConfig } from '../contexts/ConfigContext.js';
-import { type SessionStats } from '../contexts/SessionContext.js';
+import { type SessionMetrics } from '../contexts/SessionContext.js';
 import {
   ToolCallDecision,
   getShellConfiguration,
@@ -54,7 +54,7 @@ const getShellConfigurationMock = vi.mocked(getShellConfiguration);
 const useSessionStatsMock = vi.mocked(SessionContext.useSessionStats);
 
 const renderWithMockedStats = async (
-  stats: SessionStats,
+  metrics: SessionMetrics,
   sessionId = 'test-session',
   worktreeSettings?: WorktreeSettings,
   permissionMode: PermissionMode = 'default',
@@ -68,7 +68,7 @@ const renderWithMockedStats = async (
     stats: {
       sessionId,
       sessionStartTime: new Date(),
-      stats,
+      metrics,
       lastPromptTokenCount: 0,
       promptCount,
     },
@@ -96,7 +96,7 @@ const renderWithMockedStats = async (
 };
 
 describe('<SessionSummaryDisplay />', () => {
-  const emptyStats: SessionStats = {
+  const emptyMetrics: SessionMetrics = {
     models: {},
     tools: {
       totalCalls: 0,
@@ -126,8 +126,8 @@ describe('<SessionSummaryDisplay />', () => {
   });
 
   it('renders the summary display with a title', async () => {
-    const stats: SessionStats = {
-      ...emptyStats,
+    const metrics: SessionMetrics = {
+      ...emptyMetrics,
       models: {
         'gemini-2.5-pro': {
           api: { totalRequests: 10, totalErrors: 1, totalLatencyMs: 50234 },
@@ -149,7 +149,7 @@ describe('<SessionSummaryDisplay />', () => {
       },
     };
 
-    const { lastFrame, unmount } = await renderWithMockedStats(stats);
+    const { lastFrame, unmount } = await renderWithMockedStats(metrics);
     const output = lastFrame();
 
     expect(output).toContain('Agent powering down. Goodbye!');
@@ -160,7 +160,7 @@ describe('<SessionSummaryDisplay />', () => {
   describe('Empty sessions', () => {
     it('omits the resume hint when exiting a fresh session without messages', async () => {
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'empty-session',
         undefined,
         'default',
@@ -177,7 +177,7 @@ describe('<SessionSummaryDisplay />', () => {
     it('omits the new session resume hint after /clear removes existing messages', async () => {
       const messages: Message[] = [createUserMessage('Previous conversation')];
       const previous = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'previous-session',
         undefined,
         'default',
@@ -190,7 +190,7 @@ describe('<SessionSummaryDisplay />', () => {
       // /clear replaces the current history and publishes a fresh session ID.
       messages.length = 0;
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'cleared-session',
         undefined,
         'default',
@@ -205,7 +205,7 @@ describe('<SessionSummaryDisplay />', () => {
 
     it('does not treat local command and system messages as resumable history', async () => {
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'local-only-session',
         undefined,
         'default',
@@ -224,7 +224,7 @@ describe('<SessionSummaryDisplay />', () => {
 
     it('keeps the resume hint for restored history without new prompts', async () => {
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'restored-session',
         undefined,
         'default',
@@ -238,7 +238,7 @@ describe('<SessionSummaryDisplay />', () => {
 
     it('keeps worktree cleanup instructions without an empty-session resume hint', async () => {
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'empty-worktree-session',
         {
           name: 'foo-bar',
@@ -273,7 +273,7 @@ describe('<SessionSummaryDisplay />', () => {
 
         const uuidSessionId = '12345678-abcd-1234-abcd-123456789abc';
         const { lastFrame, unmount } = await renderWithMockedStats(
-          emptyStats,
+          emptyMetrics,
           uuidSessionId,
         );
 
@@ -285,7 +285,7 @@ describe('<SessionSummaryDisplay />', () => {
     it('sanitizes a malicious session ID in the footer (bash)', async () => {
       const maliciousSessionId = "'; rm -rf / #";
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         maliciousSessionId,
       );
       const output = lastFrame();
@@ -304,7 +304,7 @@ describe('<SessionSummaryDisplay />', () => {
 
       const maliciousSessionId = "'; rm -rf / #";
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         maliciousSessionId,
       );
       const output = lastFrame();
@@ -317,7 +317,7 @@ describe('<SessionSummaryDisplay />', () => {
     it('omits --yolo when the session started in bypassPermissions mode but exits in default', async () => {
       const uuidSessionId = '1234-abcd-5678-efgh';
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         uuidSessionId,
         undefined,
         'default',
@@ -335,7 +335,7 @@ describe('<SessionSummaryDisplay />', () => {
     it('falls back to current bypassPermissions mode when the session base mode is unavailable', async () => {
       const uuidSessionId = '1234-abcd-5678-efgh';
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         uuidSessionId,
         undefined,
         'yolo',
@@ -351,7 +351,7 @@ describe('<SessionSummaryDisplay />', () => {
     it('includes --yolo when the session switches to bypassPermissions before exit', async () => {
       const uuidSessionId = '1234-abcd-5678-efgh';
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         uuidSessionId,
         undefined,
         'yolo',
@@ -378,7 +378,7 @@ describe('<SessionSummaryDisplay />', () => {
       };
 
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'test-session',
         worktreeSettings,
       );
@@ -405,7 +405,7 @@ describe('<SessionSummaryDisplay />', () => {
       };
 
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'test-session',
         worktreeSettings,
         'yolo',
@@ -427,7 +427,7 @@ describe('<SessionSummaryDisplay />', () => {
       };
 
       const { lastFrame, unmount } = await renderWithMockedStats(
-        emptyStats,
+        emptyMetrics,
         'test-session',
         worktreeSettings,
       );

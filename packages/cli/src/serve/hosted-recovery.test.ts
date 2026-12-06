@@ -12,6 +12,7 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
+import { collectNestedResourceRefs } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { Part } from '@google/genai';
@@ -776,6 +777,32 @@ const prepared: LlmPreparedRequest = {
   providerPin: 'a'.repeat(64),
   promptTokensForClamp: 12,
 };
+
+it('declares the nested refs the commit would parse from a model request', async () => {
+  const f = await fixture();
+  const publish = vi.spyOn(f.session.resources, 'publish');
+  try {
+    const ref = await publishHostedModelRequest(
+      f.session,
+      createHostedModelRequest(
+        f.session,
+        f.promptId,
+        prepared,
+        0,
+        false,
+        undefined,
+        { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+      ),
+    );
+    const [kind, bytes, , nestedRefs] = publish.mock.calls[0]!;
+    expect(kind).toBe('hosted-model-request');
+    const header = f.session.authority.sessionHeader;
+    expect(nestedRefs).toEqual([header.definitionRef, header.rootSnapshotRef]);
+    expect(nestedRefs).toEqual(collectNestedResourceRefs(ref!, bytes));
+  } finally {
+    await f.session.close();
+  }
+});
 
 it('restores a screenshot-sized model request from a cold session owner', async () => {
   const f = await fixture();

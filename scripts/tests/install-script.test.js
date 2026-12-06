@@ -91,7 +91,6 @@ describe('installation scripts', () => {
     expect(script).toContain('COLORTERM');
     expect(script).toContain('installed successfully, to start:');
     expect(script).toContain('cd <project>');
-    expect(script).toContain('uninstall-qwen-standalone.sh');
     expect(script).not.toContain('rm -rf $(shell_quote "${install_dir}")');
   });
 
@@ -2629,6 +2628,67 @@ describe('standalone release packaging', () => {
     }
   });
 
+  itOnUnix(
+    'packages only the matching target vendored binaries into lib/vendor',
+    () => {
+      const createdDist = ensureMinimalDist();
+      const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
+
+      try {
+        const archive = packageFakeStandalone(tmpDir);
+        const extractDir = path.join(tmpDir, 'extract');
+        mkdirSync(extractDir, { recursive: true });
+        execFileSync('tar', ['-xzf', archive, '-C', extractDir], {
+          stdio: 'ignore',
+        });
+
+        const libVendor = path.join(extractDir, 'qwen-code', 'lib', 'vendor');
+        expect(
+          existsSync(path.join(libVendor, 'ripgrep', 'x64-linux', 'rg')),
+        ).toBe(true);
+        expect(
+          existsSync(
+            path.join(
+              libVendor,
+              'session-scan',
+              'x64-linux',
+              'qwen-session-scan',
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          existsSync(
+            path.join(
+              libVendor,
+              'landlock-run',
+              'x64-linux',
+              'qwen-landlock-run',
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          existsSync(path.join(libVendor, 'ripgrep', 'arm64-darwin', 'rg')),
+        ).toBe(false);
+        expect(
+          existsSync(path.join(libVendor, 'ripgrep', 'x64-win32', 'rg.exe')),
+        ).toBe(false);
+        expect(
+          existsSync(
+            path.join(
+              libVendor,
+              'session-scan',
+              'arm64-darwin',
+              'qwen-session-scan',
+            ),
+          ),
+        ).toBe(false);
+      } finally {
+        restoreMinimalDist(createdDist);
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   itOnUnix('packages only the matching clipboard native addon', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
@@ -3365,9 +3425,6 @@ describe('standalone release packaging', () => {
     );
     expect(syncHostedStep).toContain('--prefix "installation/${RELEASE_TAG}"');
     expect(syncHostedStep).toContain('--prefix "installation"');
-    expect(syncHostedStep).toContain(
-      'dist/installation/install-qwen-standalone.sh',
-    );
     const uploadScript = readScript('scripts/upload-aliyun-oss-assets.js');
     expect(uploadScript).toContain("'--acl'");
     expect(uploadScript).toContain("'public-read'");

@@ -5,6 +5,7 @@
  */
 
 import { measureToolOutput } from './tool-output-size.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
 import type {
   ToolCallConfirmationDetails,
@@ -1078,13 +1079,26 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
             },
           ]
         : rawResponseParts;
+    const boundedParts = await this.boundImages(parts, signal);
+    const structuredContent =
+      boundedParts[0]?.functionResponse?.response?.['structuredContent'];
+    const structuredText = JSON.stringify(structuredContent);
     const transformedParts = await this.clampInlineMedia(
-      transformMcpContentToParts(await this.boundImages(parts, signal)),
+      transformMcpContentToParts(boundedParts, structuredText),
     );
     const truncated = await this.truncateTextParts(transformedParts);
 
     return {
       llmContent: truncated.parts,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' &&
+        !isError &&
+        structuredText !== undefined && {
+          codeModeData: truncated.parts.some(
+            (part) => part.text === structuredText,
+          )
+            ? { structuredContent }
+            : { structuredContent: undefined, truncated: true as const },
+        }),
       rawOutputSize: measureToolOutput(transformedParts, this.cliConfig),
       returnDisplay: getDisplayFromPartsWithPersistedOutput(
         isError ? truncated.parts : transformedParts,
@@ -1253,6 +1267,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
     readonly appResourceUi?: Record<string, unknown>,
     readonly appResourceLimits?: McpAppResourceLimits,
     readonly appVisibility?: readonly string[],
+    readonly codeModeOutputSchema?: unknown,
   ) {
     super(
       nameOverride ??
@@ -1327,6 +1342,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1353,6 +1369,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1408,6 +1425,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1724,16 +1742,18 @@ function transformResourceLinkBlock(block: McpResourceLinkBlock): Part {
  * @param sdkResponse The raw Part[] array from `mcpTool.callTool()`.
  * @returns A clean Part[] array ready for the scheduler.
  */
-function transformMcpContentToParts(sdkResponse: Part[]): Part[] {
+function transformMcpContentToParts(
+  sdkResponse: Part[],
+  structuredText: string | undefined,
+): Part[] {
   const funcResponse = sdkResponse?.[0]?.functionResponse;
   const mcpContent = funcResponse?.response?.['content'] as McpContentBlock[];
   const toolName = funcResponse?.name || 'unknown tool';
   // Structured MCP output can contain required follow-up arguments (for
   // example CUA snapshot IDs and element tokens) absent from the text summary.
   // Preserve it for both ordinary tool turns and nested exec calls.
-  const structured = funcResponse?.response?.['structuredContent'];
   const structuredParts: Part[] =
-    structured !== undefined ? [{ text: JSON.stringify(structured) }] : [];
+    structuredText !== undefined ? [{ text: structuredText }] : [];
 
   if (!Array.isArray(mcpContent)) {
     return structuredParts.length

@@ -106,6 +106,16 @@ function statsFixture(): DaemonSessionStatsStatus {
   };
 }
 
+function toolStats(count: number, durationMs: number, fail = 0) {
+  return {
+    count,
+    success: count - fail,
+    fail,
+    durationMs,
+    decisions: { accept: 0, reject: 0, modify: 0, auto_accept: count },
+  };
+}
+
 function renderPanel(
   getStats?: ReturnType<typeof vi.fn>,
   language: 'en' | 'zh-CN' = 'en',
@@ -131,6 +141,80 @@ function renderPanel(
   return container;
 }
 
+async function renderLoaded(
+  stats: DaemonSessionStatsStatus,
+  language: 'en' | 'zh-CN' = 'en',
+): Promise<HTMLElement> {
+  const container = renderPanel(vi.fn().mockResolvedValue(stats), language);
+  await act(async () => {});
+  return container;
+}
+
+function section(
+  container: HTMLElement,
+  name: 'hero' | 'tokens' | 'time' | 'performance' | 'tools' | 'speed',
+): HTMLElement {
+  return container.querySelector<HTMLElement>(
+    `[data-testid="token-usage-${name}"]`,
+  )!;
+}
+
+function rows(scope: Element): Element[] {
+  return Array.from(scope.querySelectorAll('[data-share-color], [data-tool]'))
+    .filter((node) => node.matches('details, div'))
+    .filter(
+      (node) => node.parentElement?.closest('[data-share-color]') == null,
+    );
+}
+
+/** Name, caption, value and share as a row shows them. */
+function rowCells(row: Element): Array<string | null> {
+  const head = row.querySelector(':scope > summary, :scope > div')!;
+  const [, name, value, share] = Array.from(head.children);
+  return [
+    name!.children[0]!.textContent,
+    name!.children[1]?.textContent ?? null,
+    value!.textContent,
+    share!.textContent,
+  ];
+}
+
+function rowDetails(row: Element): Array<[string, string]> {
+  return Array.from(row.querySelectorAll('dl > div')).map((item) => [
+    item.querySelector('dt')?.textContent ?? '',
+    item.querySelector('dd')?.textContent ?? '',
+  ]);
+}
+
+function legend(scope: Element): string[] {
+  return Array.from(scope.querySelectorAll(':scope > div > ul > li')).map(
+    (item) => item.textContent ?? '',
+  );
+}
+
+async function showAgents(container: HTMLElement): Promise<Element[]> {
+  const tokens = section(container, 'tokens');
+  const button = Array.from(tokens.querySelectorAll('button')).find(
+    (node) => node.textContent === 'By agent' || node.textContent === '按agent',
+  )!;
+  await act(async () => button.click());
+  return rows(tokens);
+}
+
+async function openSpeedDetails(container: HTMLElement): Promise<void> {
+  const board = section(container, 'speed') as HTMLDetailsElement;
+  await act(async () => {
+    board.open = true;
+    board.dispatchEvent(new Event('toggle'));
+  });
+}
+
+function speedSpread(container: HTMLElement, color: string) {
+  return section(container, 'speed').querySelector(
+    `[data-share-color="${color}"] [data-testid="token-usage-speed-spread"]`,
+  )?.textContent;
+}
+
 function modelStats(card: Element): Array<[string, string]> {
   // The first <dl> in a model card is its always-visible API timing grid.
   return Array.from(
@@ -143,86 +227,222 @@ function modelStats(card: Element): Array<[string, string]> {
 
 describe('TokenUsagePanel', () => {
   it.each(['en', 'zh-CN'] as const)(
-    'renders complete hero metrics in %s',
+    'answers tokens and time in the hero in %s',
     async (language) => {
       const getStats = vi.fn().mockResolvedValue(statsFixture());
       const container = renderPanel(getStats, language);
       await act(async () => {});
-      const zh = language === 'zh-CN';
       expect(getStats).toHaveBeenCalledTimes(1);
-      // Hero grand total uses the provider-reported total across models.
-      expect(container.textContent).toContain(
-        zh ? '1.35M总 Token' : '1.35MTotal tokens',
-      );
-      expect(
-        Array.from(container.querySelector('dl')!.querySelectorAll('dt')).map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(
-        zh
-          ? ['输入', '总输出', '成功率']
-          : ['Input', 'Total output', 'Success rate'],
-      );
-      // Model cards sorted by total tokens desc.
-      expect(container.textContent).toContain('qwen-plus::hybrid');
-      expect(container.textContent).toContain('qwen-max::auto');
-      expect(container.querySelector('dl')?.textContent).toBe(
-        zh
-          ? '输入1M缓存：300K（30.0%）总输出350K思考：40K成功率80.0%5 次请求中 1 次失败'
-          : 'Input1MCache: 300K (30.0%)Total output350KReasoning: 40KSuccess rate80.0%1 of 5 requests failed',
+      // Time is API latency plus tool time: 4.4 s + 3.7 s. Without timed
+      // requests there is no speed to show.
+      expect(section(container, 'hero').textContent).toBe(
+        language === 'zh-CN'
+          ? '总 Token1.35M缓存命中30.0%累计耗时8.1s'
+          : 'Total tokens1.35MCache hit30.0%Total time8.1s',
       );
     },
   );
 
-  it('shows model shares, metadata and token details without disclosure', async () => {
+  it('shows session output speed across timed models in the hero', async () => {
+    const stats = statsFixture();
+    stats.models['qwen-plus::hybrid'].generation = {
+      timedRequests: 3,
+      totalTtftMs: 3_000,
+      totalGenerationDurationMs: 2_000,
+      totalThroughputOutputTokens: 200,
+      totalTimedGenerationDurationMs: 2_000,
+      totalOutputSpeedTokens: 200,
+      totalOutputSpeedDurationMs: 5_000,
+    };
+    stats.models['qwen-max::auto'].generation = {
+      timedRequests: 1,
+      totalTtftMs: 1_000,
+      totalGenerationDurationMs: 2_000,
+      totalThroughputOutputTokens: 400,
+      totalTimedGenerationDurationMs: 2_000,
+      totalOutputSpeedTokens: 400,
+      totalOutputSpeedDurationMs: 3_000,
+    };
+    const hero = section(await renderLoaded(stats, 'zh-CN'), 'hero');
+    // 600 tokens over 4 s of TTFT plus 4 s of generation; TTFT averaged
+    // over 4 requests.
+    expect(
+      Array.from(hero.children)
+        .slice(3)
+        .map((figure) => figure.textContent),
+    ).toEqual(['输出速度75.0 tok/s', '首 token1.0s']);
+    expect(hero.querySelector('[data-level]')).toBeNull();
+  });
+
+  it('lists the boards in a fixed order with only Tokens open', async () => {
+    window.localStorage.clear();
+    const container = await renderLoaded(timedStats());
+    const boards = Array.from(
+      container.querySelectorAll<HTMLDetailsElement>('details[data-testid]'),
+    ).filter((node) => node.parentElement?.closest('details') == null);
+    expect(boards.map((node) => node.getAttribute('data-testid'))).toEqual([
+      'token-usage-tokens',
+      'token-usage-time',
+      'token-usage-performance',
+      'token-usage-tools',
+      'token-usage-speed',
+    ]);
+    expect(boards.map((board) => board.open)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(boards[1]?.querySelector(':scope > summary')?.textContent).toContain(
+      'API 54.3% · Tools 45.7%',
+    );
+    // A closed board still says what is inside.
+    expect(
+      boards.map((board) => {
+        const summary = board.querySelector(':scope > summary')!;
+        return (
+          summary.querySelector('[role="img"]')?.getAttribute('aria-label') ??
+          summary.children[1]?.textContent
+        );
+      }),
+    ).toEqual([
+      'Input 1M (cache rate: 30.0%) · Output 350K',
+      'API 54.3% · Tools 45.7%',
+      '2 models · 4/5',
+      '10 calls · 1 unsuccessful',
+      '6 timed requests',
+    ]);
+  });
+
+  it('remembers which boards are open', async () => {
+    window.localStorage.clear();
+    const first = await renderLoaded(statsFixture());
+    const time = section(first, 'time') as HTMLDetailsElement;
+    await act(async () => {
+      time.open = true;
+      time.dispatchEvent(new Event('toggle'));
+    });
+    const tokens = section(first, 'tokens') as HTMLDetailsElement;
+    await act(async () => {
+      tokens.open = false;
+      tokens.dispatchEvent(new Event('toggle'));
+    });
+    const second = await renderLoaded(statsFixture());
+    expect((section(second, 'time') as HTMLDetailsElement).open).toBe(true);
+    // Closing the default-open board is remembered too.
+    expect((section(second, 'tokens') as HTMLDetailsElement).open).toBe(false);
+    window.localStorage.clear();
+  });
+
+  it('does not change the remembered board state when a nested row opens', async () => {
+    window.localStorage.clear();
+    const first = await renderLoaded(statsFixture());
+    const second = await renderLoaded(statsFixture());
+    const firstTokens = section(first, 'tokens') as HTMLDetailsElement;
+    const secondTokens = section(second, 'tokens') as HTMLDetailsElement;
+    const row = secondTokens.querySelector('details')!;
+    expect(secondTokens.open).toBe(true);
+
+    await act(async () => {
+      firstTokens.open = false;
+      firstTokens.dispatchEvent(new Event('toggle'));
+      row.open = true;
+      row.dispatchEvent(new Event('toggle'));
+    });
+
+    const reopened = await renderLoaded(statsFixture());
+    expect((section(reopened, 'tokens') as HTMLDetailsElement).open).toBe(
+      false,
+    );
+    window.localStorage.clear();
+  });
+
+  it('lists tools by how often they ran', async () => {
+    const tools = section(await renderLoaded(statsFixture()), 'tools');
+    expect(rows(tools).map((row) => row.getAttribute('title'))).toEqual([
+      'edit',
+      'read',
+    ]);
+    expect(rows(tools).map((row) => rowCells(row).slice(1))).toEqual([
+      ['avg 400ms', '7 calls', '70.0%'],
+      ['avg 300ms · 1 unsuccessful', '3 calls', '30.0%'],
+    ]);
+  });
+
+  it.each(['en', 'zh-CN'] as const)(
+    'splits session tokens into cache, uncached input and output in %s',
+    async (language) => {
+      const tokens = section(
+        await renderLoaded(statsFixture(), language),
+        'tokens',
+      );
+      const zh = language === 'zh-CN';
+      expect(tokens.querySelector('h3')?.textContent).toBe(
+        'Token' + (zh ? '' : 's'),
+      );
+      expect(
+        tokens.querySelector(':scope > div > div > span')?.textContent,
+      ).toBe(zh ? '输入：1M' : 'Input: 1M');
+      expect(legend(tokens)).toEqual(
+        zh
+          ? [
+              '缓存：300K（30.0%）',
+              '未命中输入：700K',
+              '输出：350K（思考 40K）',
+            ]
+          : [
+              'Cache: 300K (30.0%)',
+              'Uncached input: 700K',
+              'Output: 350K (reasoning 40K)',
+            ],
+      );
+      const bar = tokens.querySelector('[role="img"]')!;
+      expect(bar.getAttribute('aria-label')).toBe(
+        zh
+          ? '输入 1M（缓存率 30.0%） · 输出 350K'
+          : 'Input 1M (cache rate: 30.0%) · Output 350K',
+      );
+      expect(
+        Array.from(bar.children).map((part) => [
+          part.getAttribute('data-kind'),
+          (part as HTMLElement).style.flexGrow,
+        ]),
+      ).toEqual([
+        ['cached', '300000'],
+        ['uncached', '700000'],
+        ['output', '350000'],
+      ]);
+    },
+  );
+
+  it('lists models by tokens with details on demand', async () => {
     const stats = statsFixture();
     stats.models = Object.fromEntries(Object.entries(stats.models).reverse());
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-    const models = container.querySelectorAll('[data-color]');
-    expect(models).toHaveLength(2);
+    const tokens = section(await renderLoaded(stats), 'tokens');
+    const models = rows(tokens);
     // Colors follow first use, not the token ranking.
-    expect(models[0]?.getAttribute('data-color')).toBe('1');
-    expect(models[1]?.getAttribute('data-color')).toBe('0');
-    expect(models[0]?.textContent).toMatch(/^qwen-plus::hybrid/);
-    expect(models[1]?.textContent).toMatch(/^qwen-max::auto/);
-    expect(models[0]?.querySelector('details, summary')).toBeNull();
-    expect(container.querySelector('[data-color] button')).toBeNull();
-    expect(Array.from(models).map(modelStats)).toEqual([
-      [
-        ['Requests', '4'],
-        ['Success rate', '75.0%'],
-        ['Avg latency', '800ms'],
-      ],
-      [
-        ['Requests', '1'],
-        ['Success rate', '100%'],
-        ['Avg latency', '1.2s'],
-      ],
+    expect(models.map((row) => row.getAttribute('data-share-color'))).toEqual([
+      '1',
+      '0',
     ]);
-    expect(models[0]?.textContent).toBe(
-      'qwen-plus::hybridRequests4Success rate75.0%Avg latency800msInput900K (cache rate: 33.3%)Total output300K88.9%',
-    );
-    expect(models[1]?.textContent).toBe(
-      'qwen-max::autoRequests1Success rate100%Avg latency1.2sInput100K (cache rate: 0.0%)Total output50K11.1%',
-    );
-    const shares = container.querySelector(
-      '[data-testid="token-usage-model-shares"]',
-    )!;
-    expect(
-      Array.from(shares.querySelectorAll('li')).map((item) => [
-        item.getAttribute('data-share-color'),
-        item.textContent,
-      ]),
-    ).toEqual([
-      ['1', 'qwen-plus::hybrid88.9%'],
-      ['0', 'qwen-max::auto11.1%'],
+    expect(models.map(rowCells)).toEqual([
+      ['qwen-plus::hybrid', 'cache 33.3%', '1.2M', '88.9%'],
+      ['qwen-max::auto', 'cache 0.0%', '150K', '11.1%'],
     ]);
-    expect(
-      Array.from(shares.querySelectorAll('[role="img"] > div')).map((segment) =>
-        segment.getAttribute('data-share-color'),
-      ),
-    ).toEqual(['1', '0']);
+    expect(models.map((row) => row.getAttribute('title'))).toEqual([
+      'qwen-plus::hybrid',
+      'qwen-max::auto',
+    ]);
+    expect(models.every((row) => !(row as HTMLDetailsElement).open)).toBe(true);
+    expect(rowDetails(models[0]!)).toEqual([
+      ['Input', '900K (cache rate: 33.3%)'],
+      ['Cache', '300K'],
+      ['Total output', '300K'],
+      ['Reasoning', '30K'],
+    ]);
+    act(() => models[0]!.querySelector('summary')!.click());
+    expect((models[0] as HTMLDetailsElement).open).toBe(true);
   });
 
   it.each([
@@ -248,20 +468,49 @@ describe('TokenUsagePanel', () => {
           tokens: { prompt, candidates: 30, total: 0, cached, thoughts: 10 },
         },
       };
-      const container = renderPanel(vi.fn().mockResolvedValue(stats));
-      await act(async () => {});
-      const models = container.querySelectorAll('[data-color]');
-      expect(
-        Array.from(models).map((model) =>
-          model.querySelector('[title]')?.getAttribute('title'),
-        ),
-      ).toEqual(['legacy', 'reported']);
-      expect(models[0]?.lastElementChild?.textContent).toBe('66.7%');
-      expect(container.querySelector('dl')?.textContent).toBe(
-        `Input300Cache: ${cached} (${((cached / 300) * 100).toFixed(1)}%)Total output60Reasoning: 15Success rate100%All 2 requests succeeded`,
-      );
+      const tokens = section(await renderLoaded(stats), 'tokens');
+      const models = rows(tokens);
+      expect(models.map((row) => row.getAttribute('title'))).toEqual([
+        'legacy',
+        'reported',
+      ]);
+      expect(rowCells(models[0]!)[3]).toBe('66.7%');
+      expect(legend(tokens)).toEqual([
+        `Cache: ${cached} (${((cached / 300) * 100).toFixed(1)}%)`,
+        `Uncached input: ${300 - cached}`,
+        'Output: 60 (reasoning 15)',
+      ]);
     },
   );
+
+  it('switches the token rows to agents', async () => {
+    const container = await renderLoaded(statsFixture());
+    const tokens = section(container, 'tokens');
+    const toggle = tokens.querySelector('[role="group"]')!;
+    expect(
+      Array.from(toggle.querySelectorAll('button')).map((button) => [
+        button.textContent,
+        button.getAttribute('aria-pressed'),
+      ]),
+    ).toEqual([
+      ['By model', 'true'],
+      ['By agent', 'false'],
+    ]);
+    const agents = await showAgents(container);
+    expect(
+      Array.from(toggle.querySelectorAll('button')).map((button) =>
+        button.getAttribute('aria-pressed'),
+      ),
+    ).toEqual(['false', 'true']);
+    expect(agents.map(rowCells)).toEqual([
+      ['Main Agent', null, '900K', '66.7%'],
+      ['echoer', 'General-purpose', '300K', '22.2%'],
+      ['review the diff', 'code-reviewer', '150K', '11.1%'],
+    ]);
+    // The cache, input and output split stays the session's.
+    expect(legend(tokens)[0]).toBe('Cache: 300K (30.0%)');
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+  });
 
   it('keeps individual sources sorted by normalized totals without grouping', async () => {
     const stats = statsFixture();
@@ -289,52 +538,56 @@ describe('TokenUsagePanel', () => {
         },
       },
     ];
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
+    const container = await renderLoaded(stats);
+    await showAgents(container);
     const cards = container.querySelectorAll('[data-source-id]');
     expect(cards).toHaveLength(2);
-    expect(cards[0]?.getAttribute('data-source-id')).toBe('invocation-two');
-    expect(cards[1]?.getAttribute('data-source-id')).toBe('invocation-one');
+    expect(
+      Array.from(cards).map((card) => card.getAttribute('data-source-id')),
+    ).toEqual(['invocation-two', 'invocation-one']);
     expect(Array.from(cards).map((card) => card.getAttribute('title'))).toEqual(
       ['invocation-two', 'invocation-one'],
     );
-    expect(cards[0]?.firstElementChild?.children).toHaveLength(2);
-    expect(cards[0]?.firstElementChild?.children[0]?.textContent).toBe(
+    expect(rowCells(cards[0]!).slice(0, 2)).toEqual([
       'echoer',
-    );
-    expect(cards[0]?.firstElementChild?.children[1]?.textContent).toBe(
       'General-purpose',
-    );
-    expect(cards[0]?.textContent).toContain('Input100');
-    expect(cards[0]?.textContent).toContain('Total output40');
-    expect(cards[0]?.textContent).toContain('Input100 (cache rate: 80.0%)');
+    ]);
+    expect(rowDetails(cards[0]!)).toEqual([
+      ['Input', '100 (cache rate: 80.0%)'],
+      ['Cache', '80'],
+      ['Total output', '40'],
+      ['Reasoning', '10'],
+    ]);
   });
 
   it('puts Main Agent first with the remaining session usage', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(statsFixture()));
-    await act(async () => {});
-    const main = container.querySelector('[data-main-agent]');
-    expect(main?.parentElement?.firstElementChild).toBe(main);
-    expect(main?.getAttribute('data-source-id')).toBeNull();
-    expect(main?.textContent).toContain('Main Agent');
-    expect(main?.textContent).toContain('Input700K (cache rate: 28.6%)');
-    expect(main?.textContent).toContain('Total output200K');
-    expect(main?.lastElementChild?.lastElementChild?.textContent).toBe('66.7%');
+    const container = await renderLoaded(statsFixture());
+    await showAgents(container);
+    const main = container.querySelector('[data-main-agent]')!;
+    expect(main.parentElement?.firstElementChild).toBe(main);
+    expect(main.getAttribute('data-source-id')).toBeNull();
+    expect(rowCells(main)[3]).toBe('66.7%');
+    expect(rowDetails(main)).toEqual([
+      ['Input', '700K (cache rate: 28.6%)'],
+      ['Cache', '200K'],
+      ['Total output', '200K'],
+      ['Reasoning', '20K'],
+    ]);
   });
 
   it('shows only Main Agent when there are no subagent calls', async () => {
     const stats = statsFixture();
     stats.sources = [];
-    const container = renderPanel(vi.fn().mockResolvedValue(stats), 'zh-CN');
-    await act(async () => {});
-    const main = container.querySelector('[data-main-agent]');
-    expect(container.textContent).toContain('按agent');
-    expect(main?.textContent).toContain('主Agent');
-    expect(main?.textContent).toContain('输入1M（缓存率：30.0%）');
-    expect(main?.textContent).toContain('总输出350K');
-    expect(main?.lastElementChild?.lastElementChild?.textContent).toBe(
-      '100.0%',
-    );
+    const container = await renderLoaded(stats, 'zh-CN');
+    const agents = await showAgents(container);
+    expect(agents).toHaveLength(1);
+    expect(rowCells(agents[0]!)).toEqual(['主Agent', null, '1.35M', '100.0%']);
+    expect(rowDetails(agents[0]!)).toEqual([
+      ['输入', '1M（缓存率：30.0%）'],
+      ['缓存', '300K'],
+      ['总输出', '350K'],
+      ['思考', '40K'],
+    ]);
     expect(container.querySelectorAll('[data-source-id]')).toHaveLength(0);
   });
 
@@ -370,12 +623,15 @@ describe('TokenUsagePanel', () => {
         },
       },
     ];
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-    const main = container.querySelector('[data-main-agent]');
-    expect(main?.textContent).toContain('Input80 (cache rate: 42.5%)');
-    expect(main?.textContent).toContain('Total output48');
-    expect(main?.lastElementChild?.lastElementChild?.textContent).toBe('80.0%');
+    const container = await renderLoaded(stats);
+    await showAgents(container);
+    const main = container.querySelector('[data-main-agent]')!;
+    expect(rowDetails(main).slice(0, 3)).toEqual([
+      ['Input', '80 (cache rate: 42.5%)'],
+      ['Cache', '34'],
+      ['Total output', '48'],
+    ]);
+    expect(rowCells(main)[3]).toBe('80.0%');
   });
 
   it.each(['en', 'zh-CN'] as const)(
@@ -406,43 +662,19 @@ describe('TokenUsagePanel', () => {
           },
         },
       ];
-      const container = renderPanel(vi.fn().mockResolvedValue(stats), language);
-      await act(async () => {});
-      expect(modelStats(container.querySelector('[data-color]')!)).toEqual(
+      const container = await renderLoaded(stats, language);
+      await showAgents(container);
+      expect(rowDetails(container.querySelector('[data-main-agent]')!)).toEqual(
         language === 'zh-CN'
           ? [
-              ['请求', '1'],
-              ['成功率', '100%'],
-              ['平均延迟', '100ms'],
-            ]
-          : [
-              ['Requests', '1'],
-              ['Success rate', '100%'],
-              ['Avg latency', '100ms'],
-            ],
-      );
-      const main = container.querySelector('[data-main-agent]')!;
-      await act(async () => main.querySelector<HTMLElement>('dl')!.focus());
-      expect(
-        Array.from(
-          document
-            .querySelector('[data-slot="tooltip-content"]')!
-            .querySelectorAll(':scope > dl > div'),
-        ).map((row) => [
-          row.querySelector('dt')?.textContent,
-          row.querySelector('dd')?.textContent,
-        ]),
-      ).toEqual(
-        language === 'zh-CN'
-          ? [
-              ['输入', '20'],
-              ['缓存', '20（100.0%）'],
+              ['输入', '20（缓存率：100.0%）'],
+              ['缓存', '20'],
               ['总输出', '10'],
               ['思考', '10'],
             ]
           : [
-              ['Input', '20'],
-              ['Cache', '20 (100.0%)'],
+              ['Input', '20 (cache rate: 100.0%)'],
+              ['Cache', '20'],
               ['Total output', '10'],
               ['Reasoning', '10'],
             ],
@@ -461,7 +693,7 @@ describe('TokenUsagePanel', () => {
         thoughts: 10,
       },
       source: { prompt: 0, candidates: 5, total: 20, cached: 12, thoughts: 1 },
-      values: ['88', '28 (31.8%)', '52', '9'],
+      values: ['88 (cache rate: 31.8%)', '28', '52', '9'],
     },
     {
       name: 'over-reported input, cache and reasoning',
@@ -479,7 +711,7 @@ describe('TokenUsagePanel', () => {
         cached: 60,
         thoughts: 15,
       },
-      values: ['0', '0 (0.0%)', '40', '0'],
+      values: ['0 (cache rate: 0.0%)', '0', '40', '0'],
     },
   ])(
     'normalizes and floors Main Agent for $name',
@@ -489,16 +721,12 @@ describe('TokenUsagePanel', () => {
         model: { ...stats.models['qwen-plus::hybrid']!, tokens: model },
       };
       stats.sources = [{ ...stats.sources![0]!, tokens: source }];
-      const container = renderPanel(vi.fn().mockResolvedValue(stats));
-      await act(async () => {});
-      const main = container.querySelector('[data-main-agent]')!;
-      await act(async () => main.querySelector<HTMLElement>('dl')!.focus());
+      const container = await renderLoaded(stats);
+      await showAgents(container);
       expect(
-        Array.from(
-          document.querySelectorAll(
-            '[data-slot="tooltip-content"] > dl > div > dd',
-          ),
-        ).map((node) => node.textContent),
+        rowDetails(container.querySelector('[data-main-agent]')!).map(
+          ([, value]) => value,
+        ),
       ).toEqual(values);
     },
   );
@@ -531,49 +759,30 @@ describe('TokenUsagePanel', () => {
           },
         },
       ];
-      const container = renderPanel(vi.fn().mockResolvedValue(stats));
-      await act(async () => {});
-      const main = container.querySelector('[data-main-agent]');
-      expect(main?.parentElement?.firstElementChild).toBe(main);
-      expect(main?.textContent).toContain('Input0 (cache rate: 0.0%)');
-      expect(main?.textContent).toContain('Total output0');
-      expect(main?.lastElementChild?.lastElementChild?.textContent).toBe(
-        '0.0%',
-      );
-      expect(main?.textContent).not.toMatch(/NaN|Infinity|-/);
+      const container = await renderLoaded(stats);
+      await showAgents(container);
+      const main = container.querySelector('[data-main-agent]')!;
+      expect(main.parentElement?.firstElementChild).toBe(main);
+      expect(rowCells(main)[3]).toBe('0.0%');
+      expect(rowDetails(main).map(([, value]) => value)).toEqual([
+        '0 (cache rate: 0.0%)',
+        '0',
+        '0',
+        '0',
+      ]);
+      expect(main.textContent).not.toMatch(/NaN|Infinity|-/);
       if (factor === 2) {
+        const source = container.querySelector('[data-source-id]')!;
+        expect(rowCells(source)[3]).toBe('200.0%');
         expect(
-          container
-            .querySelector('[data-source-id] [role="img"]')
-            ?.getAttribute('aria-label'),
-        ).toBe('Token share: 200.0%');
-        await act(async () => main!.querySelector<HTMLElement>('dl')!.focus());
-        expect(
-          Array.from(
-            document
-              .querySelector('[data-slot="tooltip-content"]')!
-              .querySelectorAll(':scope > dl > div > dd'),
-          ).map((node) => node.textContent),
-        ).toEqual(['0', '0 (0.0%)', '0', '0']);
+          source.querySelector<HTMLElement>('[aria-hidden="true"] > span')
+            ?.style.width,
+        ).toBe('100%');
       }
     },
   );
 
-  it('uses the full session total for subagent shares', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(statsFixture()));
-    await act(async () => {});
-    const first = container.querySelector('[data-source-id="agent-1"]');
-    const second = container.querySelector('[data-source-id="agent-2"]');
-    expect(first?.lastElementChild?.lastElementChild?.textContent).toBe(
-      '22.2%',
-    );
-    expect(second?.lastElementChild?.lastElementChild?.textContent).toBe(
-      '11.1%',
-    );
-    expect(first?.textContent).not.toContain(' Token');
-  });
-
-  it('shows matching subagent name and type once with compact metrics', async () => {
+  it('shows matching subagent name and type once', async () => {
     const stats = statsFixture();
     stats.sources = [
       'managed-auto-memory-extractor',
@@ -584,31 +793,22 @@ describe('TokenUsagePanel', () => {
       name: type,
       id: `memory-${index}`,
     }));
-    const container = renderPanel(vi.fn().mockResolvedValue(stats), 'zh-CN');
-    await act(async () => {});
+    const container = await renderLoaded(stats, 'zh-CN');
+    await showAgents(container);
     for (const [index, type] of [
       'managed-auto-memory-extractor',
       'managed-auto-memory-dreamer',
     ].entries()) {
-      const card = container.querySelector(
+      const row = container.querySelector(
         `[data-source-id="memory-${index}"]`,
-      );
-      const header = card?.firstElementChild;
-      expect(header?.children).toHaveLength(1);
-      expect(header?.children[0]?.textContent).toBe(type);
-      expect(card?.textContent).toBe(
-        `${type}输入200K（缓存率：40.0%）总输出100K22.2%`,
-      );
-      expect(card?.querySelectorAll('dt')).toHaveLength(2);
-      expect(card?.textContent).not.toContain('思考');
-      expect(card?.textContent).toContain('输入200K');
-      expect(card?.textContent).toContain('总输出100K');
-      expect(card?.textContent).toContain('输入200K（缓存率：40.0%）');
-      expect(card?.querySelectorAll('dt')[0]?.textContent).toBe('输入');
-      expect(card?.querySelectorAll('dt')[1]?.textContent).toBe('总输出');
-      expect(card?.querySelectorAll('dd')[0]?.textContent).toBe(
-        '200K（缓存率：40.0%）',
-      );
+      )!;
+      expect(rowCells(row)).toEqual([type, null, '300K', '22.2%']);
+      expect(rowDetails(row)).toEqual([
+        ['输入', '200K（缓存率：40.0%）'],
+        ['缓存', '80K'],
+        ['总输出', '100K'],
+        ['思考', '15K'],
+      ]);
     }
   });
 
@@ -623,16 +823,14 @@ describe('TokenUsagePanel', () => {
           type: 'general-purpose',
         },
       ];
-      const container = renderPanel(vi.fn().mockResolvedValue(stats), language);
-      await act(async () => {});
-      const header =
-        container.querySelector('[data-source-id]')!.firstElementChild!;
+      const container = await renderLoaded(stats, language);
+      await showAgents(container);
       expect(
-        Array.from(header.children).map((node) => node.textContent),
+        rowCells(container.querySelector('[data-source-id]')!).slice(0, 2),
       ).toEqual(
         language === 'zh-CN'
           ? ['general-purpose', '通用']
-          : ['general-purpose'],
+          : ['general-purpose', null],
       );
     },
   );
@@ -652,258 +850,18 @@ describe('TokenUsagePanel', () => {
       ...source,
       tokens: { prompt: 0, cached: 0, candidates: 0, thoughts: 0, total: 0 },
     }));
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-    const summary = container
-      .querySelector('[data-color] [title="qwen-plus::hybrid"]')
-      ?.closest('[data-color]');
-    expect(summary?.textContent).toContain('0.0%');
-    expect(summary?.textContent).not.toContain(' Token');
-    expect(summary?.textContent).toContain('Input0 (cache rate: 0.0%)');
-    expect(container.innerHTML).not.toMatch(/NaN|Infinity/);
-    const source = container.querySelector('[data-source-id]');
-    expect(source?.querySelectorAll('dt')).toHaveLength(2);
-    expect(source?.textContent).not.toContain('Reasoning');
-    expect(source?.textContent).toContain('Input0 (cache rate: 0.0%)');
-    expect(source?.lastElementChild?.lastElementChild?.textContent).toBe(
-      '0.0%',
-    );
-  });
-
-  it('splits timed model latency into first token and generation', async () => {
-    const stats = statsFixture();
-    stats.models['qwen-plus::hybrid'].generation = {
-      timedRequests: 4,
-      totalTtftMs: 4_800,
-      totalGenerationDurationMs: 2_000,
-      totalThroughputOutputTokens: 170,
-      totalTimedGenerationDurationMs: 2_000,
-      totalOutputSpeedTokens: 170,
-      totalOutputSpeedDurationMs: 6_800,
-    };
-    stats.models['qwen-max::auto'].generation = {
-      timedRequests: 1,
-      totalTtftMs: 900,
-      totalGenerationDurationMs: 0,
-      totalThroughputOutputTokens: 0,
-      totalTimedGenerationDurationMs: 0,
-      totalOutputSpeedTokens: 0,
-      totalOutputSpeedDurationMs: 0,
-    };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    const models = container.querySelectorAll('[data-color]');
-    expect(modelStats(models[0]!)).toEqual([
-      ['First token', '1.2s'],
-      ['Output speed', '25.0 tok/s'],
-      ['Generation', '500ms'],
-      ['Requests', '4'],
-      ['Success rate', '75.0%'],
-      ['Avg latency', '800ms'],
-    ]);
-    expect(modelStats(models[1]!)).toEqual([
-      ['First token', '900ms'],
-      ['Requests', '1'],
-      ['Success rate', '100%'],
-      ['Avg latency', '1.2s'],
-    ]);
-    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
-  });
-
-  it('keeps the generation-window rate for daemons without request time', async () => {
-    const stats = statsFixture();
-    stats.models['qwen-plus::hybrid'].generation = {
-      timedRequests: 4,
-      totalTtftMs: 4_800,
-      totalGenerationDurationMs: 2_000,
-      totalThroughputOutputTokens: 170,
-    };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    // An older daemon's sums cover different requests; its own rate is the
-    // only one they support.
-    expect(modelStats(container.querySelector('[data-color]')!)).toContainEqual(
-      ['Output speed', '85.0 tok/s'],
-    );
-  });
-
-  it('shows generation time for timed requests without reported tokens', async () => {
-    const stats = statsFixture();
-    stats.models['qwen-plus::hybrid'].generation = {
-      timedRequests: 3,
-      totalTtftMs: 3_000,
-      totalGenerationDurationMs: 4_500,
-      totalThroughputOutputTokens: 0,
-      totalTimedGenerationDurationMs: 4_500,
-      totalOutputSpeedTokens: 0,
-      totalOutputSpeedDurationMs: 0,
-    };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    // No usage means no rate, but the time still adds up with First token.
-    expect(modelStats(container.querySelector('[data-color]')!)).toEqual([
-      ['First token', '1.0s'],
-      ['Generation', '1.5s'],
-      ['Requests', '4'],
-      ['Success rate', '75.0%'],
-      ['Avg latency', '800ms'],
-    ]);
-  });
-
-  it.each(['en', 'zh-CN'] as const)(
-    'keeps full model timing labels and values in titles in %s',
-    async (language) => {
-      const stats = statsFixture();
-      stats.models['qwen-plus::hybrid'].generation = {
-        timedRequests: 4,
-        totalTtftMs: 4_800,
-        totalGenerationDurationMs: 2_000,
-        totalThroughputOutputTokens: 898,
-        totalTimedGenerationDurationMs: 2_000,
-        totalOutputSpeedTokens: 898,
-        totalOutputSpeedDurationMs: 6_800,
-      };
-      const container = renderPanel(vi.fn().mockResolvedValue(stats), language);
-      await act(async () => {});
-
-      const timing = container.querySelector('[data-color] > dl')!;
-      expect(timing.textContent).toContain('132.1 tok/s');
-      for (const text of timing.querySelectorAll('dt, dd')) {
-        expect(text.getAttribute('title')).toBe(text.textContent);
-      }
-    },
-  );
-
-  it('localizes the model timing grid', async () => {
-    const stats = statsFixture();
-    stats.models['qwen-plus::hybrid'].generation = {
-      timedRequests: 2,
-      totalTtftMs: 1_000,
-      totalGenerationDurationMs: 4_000,
-      totalThroughputOutputTokens: 300,
-      totalTimedGenerationDurationMs: 4_000,
-      totalOutputSpeedTokens: 300,
-      totalOutputSpeedDurationMs: 5_000,
-    };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats), 'zh-CN');
-    await act(async () => {});
-
-    expect(modelStats(container.querySelector('[data-color]')!)).toEqual([
-      ['首 token', '500ms'],
-      ['输出速度', '60.0 tok/s'],
-      ['生成', '2.0s'],
-      ['请求', '4'],
-      ['成功率', '75.0%'],
-      ['平均延迟', '800ms'],
-    ]);
-  });
-
-  it('omits timing metrics for models without streamed timing', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(statsFixture()));
-    await act(async () => {});
-
-    expect(modelStats(container.querySelector('[data-color]')!)).toEqual([
-      ['Requests', '4'],
-      ['Success rate', '75.0%'],
-      ['Avg latency', '800ms'],
-    ]);
-    expect(container.textContent).not.toContain('First token');
-  });
-
-  it('promotes compact values that round into the next unit', async () => {
-    const stats = statsFixture();
-    stats.models = {
-      qwen: {
-        api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 1 },
-        tokens: {
-          prompt: 1,
-          candidates: 999_999_998,
-          total: 999_999_999,
-          cached: 0,
-          thoughts: 0,
-        },
-      },
-    };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-
-    await act(async () => {});
-
-    expect(container.textContent).toContain('1B');
-    expect(container.textContent).not.toContain('1000M');
-  });
-
-  it('shows models, subagents, and tools together', async () => {
-    const getStats = vi.fn().mockResolvedValue(statsFixture());
-    const container = renderPanel(getStats);
-    await act(async () => {});
-
-    expect(container.textContent).toContain('1.35M');
-    expect(container.textContent).toContain('qwen-plus::hybrid');
-    expect(container.textContent).toContain('echoer');
-    expect(container.textContent).toContain('General-purpose');
-    expect(container.textContent).toContain('review the diff');
-    expect(container.textContent).toContain('Input200K');
-    expect(container.textContent).toContain('Total output100K');
-    expect(container.textContent).toContain('edit');
-    expect(container.textContent).toContain('7 calls · 100% ok');
-    expect(container.querySelector('[role="tablist"]')).toBeNull();
-  });
-
-  it('shows localized tool names with their wire names', async () => {
-    const stats = statsFixture();
-    stats.tools.byName = {
-      grep_search: {
-        count: 1,
-        success: 1,
-        fail: 0,
-        durationMs: 10,
-        decisions: { accept: 0, reject: 0, modify: 0, auto_accept: 1 },
-      },
-      glob: {
-        count: 1,
-        success: 1,
-        fail: 0,
-        durationMs: 10,
-        decisions: { accept: 0, reject: 0, modify: 0, auto_accept: 1 },
-      },
-      agent: {
-        count: 1,
-        success: 1,
-        fail: 0,
-        durationMs: 10,
-        decisions: { accept: 0, reject: 0, modify: 0, auto_accept: 1 },
-      },
-    };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats), 'zh-CN');
-    await act(async () => {});
-
-    expect(container.textContent).toContain('搜索内容(grep_search)');
-    expect(container.textContent).toContain('查找文件(glob)');
-    expect(container.textContent).toContain('智能体(agent)');
-    expect(container.textContent).toContain('通用');
-  });
-
-  it('collapses subagents and tools by default', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(statsFixture()));
-    await act(async () => {});
-
-    const sections = Array.from(container.querySelectorAll('details')).filter(
-      (section) =>
-        section.querySelector(':scope > summary')?.textContent === 'By agent' ||
-        section.querySelector(':scope > summary')?.textContent === 'Tools',
-    );
-    expect(sections).toHaveLength(2);
+    const container = await renderLoaded(stats);
+    const model = rows(section(container, 'tokens'))[0]!;
+    expect(rowCells(model).slice(1)).toEqual(['cache 0.0%', '0', '0.0%']);
+    expect(legend(section(container, 'tokens'))[0]).toBe('Cache: 0 (0.0%)');
     expect(
-      Array.from(container.querySelectorAll('details')).every(
-        (section) => !section.open,
-      ),
-    ).toBe(true);
-
-    act(() => sections[0]!.querySelector('summary')!.click());
-    expect(sections[0]!.open).toBe(true);
+      section(container, 'tokens').querySelector('[role="img"]')?.children,
+    ).toHaveLength(0);
+    await showAgents(container);
+    const source = container.querySelector('[data-source-id]')!;
+    expect(rowCells(source)[3]).toBe('0.0%');
+    expect(rowDetails(source)[0]).toEqual(['Input', '0 (cache rate: 0.0%)']);
+    expect(container.innerHTML).not.toMatch(/NaN|Infinity/);
   });
 
   it.each([
@@ -925,16 +883,13 @@ describe('TokenUsagePanel', () => {
           },
         },
       };
-      const container = renderPanel(vi.fn().mockResolvedValue(stats));
-      await act(async () => {});
-
-      const modelCard = container
-        .querySelector('[title="model"]')
-        ?.closest('[data-color]');
-      expect(modelCard?.textContent).toContain('Input100');
-      expect(modelCard?.textContent).toContain('Input100 (cache rate: 80.0%)');
-      expect(modelCard?.textContent).toContain(`Total output${expectedOutput}`);
-      expect(modelCard?.textContent).not.toContain('Reasoning');
+      const container = await renderLoaded(stats);
+      expect(rowDetails(rows(section(container, 'tokens'))[0]!)).toEqual([
+        ['Input', '100 (cache rate: 80.0%)'],
+        ['Cache', '80'],
+        ['Total output', expectedOutput],
+        ['Reasoning', '10'],
+      ]);
     },
   );
 
@@ -961,20 +916,20 @@ describe('TokenUsagePanel', () => {
         tokens,
       },
     ];
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    const modelCard = container
-      .querySelector('[title="model"]')
-      ?.closest('[data-color]');
-    const subagentCard = container.querySelector('[title="cached-only-agent"]')
-      ?.parentElement?.parentElement;
-    expect(modelCard?.textContent).toContain('Input40');
-    expect(modelCard?.textContent).toContain('Input40 (cache rate: 100.0%)');
-    expect(modelCard?.textContent).toContain('Total output12');
-    expect(subagentCard?.textContent).toContain('Input40');
-    expect(subagentCard?.textContent).toContain('Input40 (cache rate: 100.0%)');
-    expect(subagentCard?.textContent).toContain('Total output12');
+    const container = await renderLoaded(stats);
+    const expected = [
+      ['Input', '40 (cache rate: 100.0%)'],
+      ['Cache', '40'],
+      ['Total output', '12'],
+      ['Reasoning', '2'],
+    ];
+    expect(rowDetails(rows(section(container, 'tokens'))[0]!)).toEqual(
+      expected,
+    );
+    await showAgents(container);
+    expect(rowDetails(container.querySelector('[data-source-id]')!)).toEqual(
+      expected,
+    );
   });
 
   it.each([
@@ -996,15 +951,14 @@ describe('TokenUsagePanel', () => {
           },
         },
       };
-      const container = renderPanel(vi.fn().mockResolvedValue(stats));
-      await act(async () => {});
-
-      const modelCard = container
-        .querySelector('[title="model"]')
-        ?.closest('[data-color]');
-      const hero = container.firstElementChild?.firstElementChild;
-      expect(hero?.textContent?.startsWith(expected)).toBe(true);
-      expect(modelCard?.textContent).toContain(`Total output${expectedOutput}`);
+      const container = await renderLoaded(stats);
+      expect(section(container, 'hero').querySelector('dd')?.textContent).toBe(
+        expected,
+      );
+      expect(rowDetails(rows(section(container, 'tokens'))[0]!)[2]).toEqual([
+        'Total output',
+        expectedOutput,
+      ]);
     },
   );
 
@@ -1022,23 +976,564 @@ describe('TokenUsagePanel', () => {
         },
       },
     };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
+    const container = await renderLoaded(stats);
+    expect(section(container, 'hero').querySelector('dd')?.textContent).toBe(
+      '110',
+    );
+    expect(rowDetails(rows(section(container, 'tokens'))[0]!)[2]).toEqual([
+      'Total output',
+      '10',
+    ]);
+  });
+
+  it('promotes compact values that round into the next unit', async () => {
+    const stats = statsFixture();
+    stats.models = {
+      qwen: {
+        api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 1 },
+        tokens: {
+          prompt: 1,
+          candidates: 999_999_998,
+          total: 999_999_999,
+          cached: 0,
+          thoughts: 0,
+        },
+      },
+    };
+    const container = await renderLoaded(stats);
+
+    expect(container.textContent).toContain('1B');
+    expect(container.textContent).not.toContain('1000M');
+  });
+
+  it.each(['en', 'zh-CN'] as const)(
+    'ranks model requests and tools together by time in %s',
+    async (language) => {
+      const time = section(
+        await renderLoaded(statsFixture(), language),
+        'time',
+      );
+      const zh = language === 'zh-CN';
+      expect(time.querySelector('h3')?.textContent).toBe(zh ? '耗时' : 'Time');
+      expect(time.querySelector(':scope > div > div > span')?.textContent).toBe(
+        zh ? '累计 8.1s' : '8.1s total',
+      );
+      expect(legend(time)).toEqual(
+        zh
+          ? ['API 4.4s · 54.3%', '工具 3.7s · 45.7%']
+          : ['API 4.4s · 54.3%', 'Tools 3.7s · 45.7%'],
+      );
+      expect(
+        time.querySelector('[role="img"]')?.getAttribute('aria-label'),
+      ).toBe(zh ? 'API 54.3% · 工具 45.7%' : 'API 54.3% · Tools 45.7%');
+      expect(time.querySelector('p')?.textContent).toBe(
+        zh
+          ? '工具耗时包含等待审批的时间。'
+          : 'Tool durations include time spent waiting for approval.',
+      );
+      const ranked = rows(time);
+      expect(ranked.map((row) => row.getAttribute('title'))).toEqual([
+        'qwen-plus::hybrid',
+        'edit',
+        'qwen-max::auto',
+        'read',
+      ]);
+      expect(ranked.map((row) => rowCells(row).slice(1))).toEqual(
+        zh
+          ? [
+              ['API · 4 次', '3.2s', '39.5%'],
+              ['7 次', '2.8s', '34.6%'],
+              ['API · 1 次', '1.2s', '14.8%'],
+              ['3 次 · 1 次未成功', '900ms', '11.1%'],
+            ]
+          : [
+              ['API · 4 requests', '3.2s', '39.5%'],
+              ['7 calls', '2.8s', '34.6%'],
+              ['API · 1 request', '1.2s', '14.8%'],
+              ['3 calls · 1 unsuccessful', '900ms', '11.1%'],
+            ],
+      );
+      // Models keep their color; tools share the neutral swatch.
+      expect(
+        ranked.map((row) =>
+          row.hasAttribute('data-tool')
+            ? 'tool'
+            : row.getAttribute('data-share-color'),
+        ),
+      ).toEqual(['0', 'tool', '1', 'tool']);
+      expect(ranked[0]!.tagName).toBe('DIV');
+      expect(ranked[3]!.querySelector('summary + div')?.textContent).toBe(
+        zh
+          ? 'read · 平均 300ms · 成功 2/3'
+          : 'read · avg 300ms · 2/3 succeeded',
+      );
+    },
+  );
+
+  it('shows localized tool names and keeps the wire name in the details', async () => {
+    const stats = statsFixture();
+    stats.tools.byName = {
+      grep_search: toolStats(1, 20),
+      glob: toolStats(1, 10),
+    };
+    const time = section(await renderLoaded(stats, 'zh-CN'), 'time');
+    const tools = rows(time).filter((row) => row.hasAttribute('data-tool'));
+    expect(tools.map((row) => rowCells(row)[0])).toEqual([
+      '搜索内容',
+      '查找文件',
+    ]);
+    expect(tools.map((row) => row.getAttribute('title'))).toEqual([
+      'grep_search',
+      'glob',
+    ]);
+    expect(tools[0]!.querySelector('summary + div')?.textContent).toBe(
+      'grep_search · 平均 20ms · 成功 1/1',
+    );
+  });
+
+  it('subtracts prompt-hook API time while keeping ordinary calls without timing', async () => {
+    const stats = statsFixture();
+    stats.tools.byName = {
+      read: {
+        ...toolStats(2, 3_000),
+        timing: { attributedMs: 500, overlapMs: 1_000 },
+      },
+    };
+    const time = section(await renderLoaded(stats), 'time');
+    const read = rows(time).find(
+      (row) => row.getAttribute('title') === 'read',
+    )!;
+    expect(rowCells(read).slice(1)).toEqual(['2 calls', '2.0s', '31.3%']);
+    const excluded = time.querySelector(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.textContent).toContain('Overlap: 1.0s');
+    expect(excluded.textContent).not.toContain('Unallocated:');
+  });
+
+  it('keeps unclassified wrapper time and per-tool diagnostics outside the ranked time', async () => {
+    const stats = statsFixture();
+    stats.tools.byName.agent = toolStats(2, 200_000, 1);
+    stats.tools.byName.workflow = toolStats(1, 60_000);
+    stats.tools.byName.advisor = toolStats(1, 10_000);
+    stats.tools.byName.exec = toolStats(1, 4_000);
+    stats.tools.byName.task = toolStats(1, 9_000);
+    const container = await renderLoaded(stats);
+    const time = section(container, 'time');
+    expect(legend(time)).toEqual(['API 4.4s · 54.3%', 'Tools 3.7s · 45.7%']);
+    expect(section(container, 'hero').textContent).toContain(
+      'Attributed time8.1s',
+    );
+    expect(time.querySelector(':scope > div > div > span')?.textContent).toBe(
+      '8.1s attributed',
+    );
+    expect(rows(time).map((row) => row.getAttribute('title'))).toEqual([
+      'qwen-plus::hybrid',
+      'edit',
+      'qwen-max::auto',
+      'read',
+    ]);
+    const excluded = time.querySelector<HTMLDetailsElement>(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.open).toBe(false);
+    expect(excluded.querySelector('summary')?.textContent).toBe(
+      'Excluded tool time',
+    );
+    excluded.querySelector('summary')!.click();
+    expect(excluded.open).toBe(true);
+    expect(excluded.querySelector('p')?.textContent).toBe(
+      'Unallocated time may include work already counted elsewhere or work missing from the total.',
+    );
+    const diagnostics = Array.from(
+      excluded.querySelectorAll('li'),
+      (row) => row.textContent,
+    );
+    expect(diagnostics).toHaveLength(5);
+    expect(diagnostics[0]).toContain('2 calls · 1 unsuccessful');
+    expect(diagnostics[0]).toContain(
+      'agent · 1m 40s average per full call · 1/2 succeeded',
+    );
+    expect(diagnostics[0]).toContain('Unallocated: 3m 20s');
+    expect(diagnostics[1]).toContain(
+      'workflow · 1m average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[2]).toContain(
+      'advisor · 10.0s average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[3]).toContain(
+      'exec · 4.0s average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[4]).toContain(
+      'task · 9.0s average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[4]).toContain('Unallocated: 9.0s');
+  });
+
+  it('ranks the attributed portion of wrapper timing and discloses overlap and unallocated time', async () => {
+    const stats = statsFixture();
+    stats.tools.byName.exec = {
+      ...toolStats(2, 4_000, 1),
+      timing: { attributedMs: 2_000, overlapMs: 1_500 },
+    };
+    stats.tools.byName.agent = {
+      ...toolStats(1, 2_000),
+      timing: { attributedMs: 0, overlapMs: 2_000 },
+    };
+    stats.tools.byName.advisor = {
+      ...toolStats(1, 1_000),
+      timing: { attributedMs: 1_000, overlapMs: 0 },
+    };
+    const time = section(await renderLoaded(stats), 'time');
+    expect(legend(time)).toEqual(['API 4.4s · 39.6%', 'Tools 6.7s · 60.4%']);
+    expect(rows(time).map((row) => row.getAttribute('title'))).toEqual([
+      'qwen-plus::hybrid',
+      'edit',
+      'exec',
+      'qwen-max::auto',
+      'advisor',
+    ]);
+    const exec = rows(time)[2]!;
+    expect(rowCells(exec).slice(1)).toEqual([
+      '2 calls · 1 unsuccessful',
+      '2.0s',
+      '18.0%',
+    ]);
+    expect(exec.querySelector('summary + div')?.textContent).toBe(
+      'exec · 2.0s average per full call · 1/2 succeeded',
+    );
+    const excluded = time.querySelector(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.querySelector('summary')?.textContent).toBe(
+      'Excluded tool time',
+    );
+    expect(excluded.textContent).toContain(
+      'Overlapping time also appears in nested tool or API calls.',
+    );
+    expect(excluded.textContent).toContain('Overlap: 1.5s');
+    expect(excluded.textContent).toContain('Unallocated: 500ms');
+    expect(excluded.textContent).toContain(
+      'agent · 2.0s average per full call · 1/1 succeeded',
+    );
+    expect(excluded.textContent).not.toContain('advisor');
+  });
+
+  it('shows the legacy tool total as unallocated when per-tool details are absent', async () => {
+    const stats = statsFixture();
+    Reflect.deleteProperty(stats.tools, 'byName');
+    const time = section(await renderLoaded(stats), 'time');
+    expect(legend(time)).toEqual(['API 4.4s · 100.0%', 'Tools 0s · 0.0%']);
+    expect(rows(time).map((row) => row.getAttribute('title'))).toEqual([
+      'qwen-plus::hybrid',
+      'qwen-max::auto',
+    ]);
+    expect(time.querySelector(':scope > div > div > span')?.textContent).toBe(
+      '4.4s attributed',
+    );
+    const excluded = time.querySelector(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.querySelector('summary')?.textContent).toBe(
+      'Excluded tool time',
+    );
+    expect(excluded.textContent).toContain('Unallocated: 5.0s');
+  });
+
+  it('shows zero time without dividing by it', async () => {
+    const stats = statsFixture();
+    for (const model of Object.values(stats.models)) {
+      model.api.totalLatencyMs = 0;
+    }
+    stats.tools.byName = {};
+    const container = await renderLoaded(stats);
+    const time = section(container, 'time');
+    expect(legend(time)).toEqual(['API 0s · 0.0%', 'Tools 0s · 0.0%']);
+    expect(time.querySelector('[role="img"]')?.children).toHaveLength(0);
+    expect(section(container, 'hero').textContent).toContain('Total time0s');
+    expect(container.innerHTML).not.toMatch(/NaN|Infinity/);
+  });
+
+  it('rounds the two legend shares to a combined 100 percent', async () => {
+    const stats = statsFixture();
+    stats.models['qwen-plus::hybrid']!.api.totalLatencyMs = 1_000;
+    stats.models['qwen-max::auto']!.api.totalLatencyMs = 0;
+    stats.tools.byName = { edit: toolStats(1, 15_000) };
+    const time = section(await renderLoaded(stats), 'time');
+
+    expect(legend(time)).toEqual(['API 1.0s · 6.3%', 'Tools 15.0s · 93.7%']);
+    expect(time.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(
+      'API 6.3% · Tools 93.7%',
+    );
+  });
+
+  it('shows the five longest time rows until asked for the rest', async () => {
+    const stats = statsFixture();
+    stats.tools.byName = Object.fromEntries(
+      Array.from({ length: 6 }, (_, index) => [
+        `tool_${index}`,
+        toolStats(1, 1_000 * (index + 1)),
+      ]),
+    );
+    const time = section(await renderLoaded(stats), 'time');
+    expect(rows(time)).toHaveLength(5);
+    const more = time.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )!;
+    // Hidden: tool_1 (2 s), tool_0 (1 s) and qwen-max (1.2 s).
+    expect(more.textContent).toBe('Show 3 more · 4.2s');
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => more.click());
+    expect(rows(time)).toHaveLength(8);
+    expect(more.textContent).toBe('Show fewer');
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('splits timed model latency into first token and generation', async () => {
+    const stats = statsFixture();
+    stats.models['qwen-plus::hybrid'].generation = {
+      timedRequests: 4,
+      totalTtftMs: 4_800,
+      totalGenerationDurationMs: 2_000,
+      totalThroughputOutputTokens: 170,
+      totalTimedGenerationDurationMs: 2_000,
+      totalOutputSpeedTokens: 170,
+      totalOutputSpeedDurationMs: 6_800,
+    };
+    stats.models['qwen-max::auto'].generation = {
+      timedRequests: 1,
+      totalTtftMs: 900,
+      totalGenerationDurationMs: 0,
+      totalThroughputOutputTokens: 0,
+      totalTimedGenerationDurationMs: 0,
+      totalOutputSpeedTokens: 0,
+      totalOutputSpeedDurationMs: 0,
+    };
+    const container = await renderLoaded(stats);
+
+    const models = container.querySelectorAll('[data-color]');
+    expect(modelStats(models[0]!)).toEqual([
+      ['Output speed', '25.0 tok/s'],
+      ['First token', '1.2s'],
+      ['Generation', '500ms'],
+      ['Avg latency', '800ms'],
+    ]);
+    expect(modelStats(models[1]!)).toEqual([
+      ['First token', '900ms'],
+      ['Avg latency', '1.2s'],
+    ]);
+  });
+
+  it('keeps the generation-window rate for daemons without request time', async () => {
+    const stats = statsFixture();
+    stats.models['qwen-plus::hybrid'].generation = {
+      timedRequests: 4,
+      totalTtftMs: 4_800,
+      totalGenerationDurationMs: 2_000,
+      totalThroughputOutputTokens: 170,
+    };
+    const container = await renderLoaded(stats);
+
+    // An older daemon's sums cover different requests; its own rate is the
+    // only one they support.
+    expect(modelStats(container.querySelector('[data-color]')!)).toContainEqual(
+      ['Output speed', '85.0 tok/s'],
+    );
+  });
+
+  it('shows generation time for timed requests without reported tokens', async () => {
+    const stats = statsFixture();
+    stats.models['qwen-plus::hybrid'].generation = {
+      timedRequests: 3,
+      totalTtftMs: 3_000,
+      totalGenerationDurationMs: 4_500,
+      totalThroughputOutputTokens: 0,
+      totalTimedGenerationDurationMs: 4_500,
+      totalOutputSpeedTokens: 0,
+      totalOutputSpeedDurationMs: 0,
+    };
+    const container = await renderLoaded(stats);
+
+    // No usage means no rate, but the time still adds up with First token.
+    expect(modelStats(container.querySelector('[data-color]')!)).toEqual([
+      ['First token', '1.0s'],
+      ['Generation', '1.5s'],
+      ['Avg latency', '800ms'],
+    ]);
+  });
+
+  it.each(['en', 'zh-CN'] as const)(
+    'keeps full model timing labels and values in titles in %s',
+    async (language) => {
+      const stats = statsFixture();
+      stats.models['qwen-plus::hybrid'].generation = {
+        timedRequests: 4,
+        totalTtftMs: 4_800,
+        totalGenerationDurationMs: 2_000,
+        totalThroughputOutputTokens: 898,
+        totalTimedGenerationDurationMs: 2_000,
+        totalOutputSpeedTokens: 898,
+        totalOutputSpeedDurationMs: 6_800,
+      };
+      const container = await renderLoaded(stats, language);
+
+      const timing = container.querySelector('[data-color] > dl')!;
+      expect(timing.textContent).toContain('132.1 tok/s');
+      for (const text of timing.querySelectorAll('dt, dd')) {
+        expect(text.getAttribute('title')).toBe(text.textContent);
+      }
+    },
+  );
+
+  it('localizes the model timing grid', async () => {
+    const stats = statsFixture();
+    stats.models['qwen-plus::hybrid'].generation = {
+      timedRequests: 2,
+      totalTtftMs: 1_000,
+      totalGenerationDurationMs: 4_000,
+      totalThroughputOutputTokens: 300,
+      totalTimedGenerationDurationMs: 4_000,
+      totalOutputSpeedTokens: 300,
+      totalOutputSpeedDurationMs: 5_000,
+    };
+    const container = await renderLoaded(stats, 'zh-CN');
+
+    expect(
+      section(container, 'performance').querySelector('h3')?.textContent,
+    ).toBe('模型');
+    expect(modelStats(container.querySelector('[data-color]')!)).toEqual([
+      ['输出速度', '60.0 tok/s'],
+      ['首 token', '500ms'],
+      ['生成', '2.0s'],
+      ['平均延迟', '800ms'],
+    ]);
+  });
+
+  it('omits timing metrics for models without streamed timing', async () => {
+    const container = await renderLoaded(statsFixture());
+
+    expect(modelStats(container.querySelector('[data-color]')!)).toEqual([
+      ['Avg latency', '800ms'],
+    ]);
+    expect(container.textContent).not.toContain('First token');
+  });
+
+  it.each([
+    { requests: 2_000, errors: 1, rate: '99.9%', level: 'warning' },
+    { requests: 10, errors: 1, rate: '90.0%', level: 'warning' },
+    { requests: 10, errors: 2, rate: '80.0%', level: 'error' },
+    { requests: 3, errors: 3, rate: '0.0%', level: 'error' },
+    { requests: 3, errors: 0, rate: '100%', level: 'ok' },
+  ])(
+    'marks a model with $rate success as $level for $errors of $requests failed',
+    async ({ requests, errors, level }) => {
+      const stats = statsFixture();
+      stats.models = {
+        qwen: {
+          api: {
+            totalRequests: requests,
+            totalErrors: errors,
+            totalLatencyMs: 100,
+          },
+          tokens: {
+            prompt: 10,
+            candidates: 5,
+            total: 15,
+            cached: 0,
+            thoughts: 0,
+          },
+        },
+      };
+      const container = await renderLoaded(stats);
+      const detail =
+        errors === 0
+          ? `All ${requests.toLocaleString('en-US')} requests succeeded`
+          : `${errors} of ${requests.toLocaleString('en-US')} requests failed`;
+
+      const model = container.querySelector('[data-color]')!;
+      const outcome = model.querySelector('[data-level]')!;
+      expect(outcome.getAttribute('data-level')).toBe(level);
+      expect(outcome.textContent).toBe(
+        `${(requests - errors).toLocaleString('en-US')}/${requests.toLocaleString('en-US')}`,
+      );
+      expect(outcome.getAttribute('title')).toBe(detail);
+    },
+  );
+
+  it('keeps each model color when the token ranking changes', async () => {
+    vi.useFakeTimers();
+    const first = statsFixture();
+    const second = statsFixture();
+    second.models['qwen-max::auto'].tokens = {
+      prompt: 5_000_000,
+      candidates: 100_000,
+      total: 5_100_000,
+      cached: 0,
+      thoughts: 0,
+    };
+    const getStats = vi
+      .fn()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValue(second);
+    const container = renderPanel(getStats);
+    await act(async () => {});
+    const colors = () =>
+      Array.from(container.querySelectorAll('[data-color]')).map((card) => [
+        card.querySelector('[title]')?.getAttribute('title'),
+        card.getAttribute('data-color'),
+      ]);
+    expect(colors()).toEqual([
+      ['qwen-plus::hybrid', '0'],
+      ['qwen-max::auto', '1'],
+    ]);
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+    });
     await act(async () => {});
 
-    const modelCard = container
-      .querySelector('[title="model"]')
-      ?.closest('[data-color]');
-    const hero = container.firstElementChild?.firstElementChild;
-    expect(hero?.textContent?.startsWith('110')).toBe(true);
-    expect(modelCard?.textContent).toContain('Total output10');
+    expect(colors()).toEqual([
+      ['qwen-max::auto', '1'],
+      ['qwen-plus::hybrid', '0'],
+    ]);
+  });
+
+  it('gives models past the sixth a shared neutral color', async () => {
+    const stats = statsFixture();
+    stats.models = Object.fromEntries(
+      Array.from({ length: 8 }, (_, index) => [
+        `model-${index}`,
+        {
+          api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 100 },
+          tokens: {
+            prompt: 100 * (index + 1),
+            candidates: 10,
+            total: 100 * (index + 1) + 10,
+            cached: 0,
+            thoughts: 0,
+          },
+        },
+      ]),
+    );
+    const container = await renderLoaded(stats);
+
+    expect(
+      Array.from(container.querySelectorAll('[data-color]')).map((card) =>
+        card.getAttribute('data-color'),
+      ),
+    ).toEqual(['other', 'other', '5', '4', '3', '2', '1', '0']);
+    expect(
+      rows(section(container, 'tokens')).map((row) =>
+        row.getAttribute('data-share-color'),
+      ),
+    ).toEqual(['other', 'other', '5', '4', '3', '2', '1', '0']);
   });
 
   it('shows an empty state when no model has API calls', async () => {
     const stats = statsFixture();
     stats.models = {};
-    const getStats = vi.fn().mockResolvedValue(stats);
-    const container = renderPanel(getStats);
-    await act(async () => {});
+    const container = await renderLoaded(stats);
     expect(container.textContent).toContain(
       'No API calls in this session yet.',
     );
@@ -1061,7 +1556,7 @@ describe('TokenUsagePanel', () => {
     await act(async () => {});
 
     expect(container.textContent).toContain(
-      'Token usage is unavailable for this session.',
+      'Usage is unavailable for this session.',
     );
     expect(container.textContent).not.toContain('qwen-plus::hybrid');
   });
@@ -1078,7 +1573,7 @@ describe('TokenUsagePanel', () => {
     await act(async () => {});
 
     expect(container.textContent).toContain(
-      'Token usage is unavailable for this session.',
+      'Usage is unavailable for this session.',
     );
     expect(container.textContent).not.toContain('Load stats timed out');
   });
@@ -1110,7 +1605,7 @@ describe('TokenUsagePanel', () => {
     const container = renderPanel();
 
     expect(container.textContent).toContain(
-      'Token usage is unavailable for this session.',
+      'Usage is unavailable for this session.',
     );
     expect(container.textContent).not.toContain('Loading...');
   });
@@ -1304,10 +1799,10 @@ describe('TokenUsagePanel', () => {
     const consoleError = vi
       .spyOn(console, 'error')
       .mockImplementation(() => {});
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
+    const container = await renderLoaded(stats);
+    await showAgents(container);
 
-    expect(container.querySelectorAll('[title="echoer"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-source-id]')).toHaveLength(2);
     expect(
       consoleError.mock.calls.some(([message]) =>
         String(message).includes('same key'),
@@ -1316,211 +1811,27 @@ describe('TokenUsagePanel', () => {
     consoleError.mockRestore();
   });
 
-  it('does not present missing legacy source details as an empty result', async () => {
+  it('does not offer an agent view without per-agent details', async () => {
     const stats = statsFixture();
     delete stats.sources;
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
+    const container = await renderLoaded(stats);
 
+    expect(section(container, 'tokens').querySelector('[role="group"]')).toBe(
+      null,
+    );
     expect(container.textContent).not.toContain('By agent');
     expect(container.querySelector('[data-main-agent]')).toBeNull();
   });
 
-  it('shows an empty state for a session without tool calls', async () => {
-    const stats = statsFixture();
-    stats.tools.byName = {};
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    expect(container.textContent).toContain(
-      'No tool calls in this session yet.',
-    );
-  });
-
-  it('does not present missing legacy tool details as an empty result', async () => {
-    const stats = statsFixture();
-    Reflect.deleteProperty(stats.tools, 'byName');
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    expect(container.textContent).not.toContain('Tools');
-    expect(container.textContent).not.toContain(
-      'No tool calls in this session yet.',
-    );
-  });
-
-  it('places refresh and updated time beside the total', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(statsFixture()));
-    await act(async () => {});
+  it('places refresh and updated time above the totals', async () => {
+    const container = await renderLoaded(statsFixture());
     const refresh = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Refresh"]',
     );
-    expect(refresh?.parentElement?.parentElement?.textContent).toContain(
-      '1.35M',
-    );
     expect(refresh?.parentElement?.textContent).toContain('Updated');
-  });
-
-  it.each([
-    { requests: 2_000, errors: 1, rate: '99.9%', level: 'warning' },
-    { requests: 10, errors: 1, rate: '90.0%', level: 'warning' },
-    { requests: 10, errors: 2, rate: '80.0%', level: 'error' },
-    { requests: 3, errors: 3, rate: '0.0%', level: 'error' },
-    { requests: 3, errors: 0, rate: '100%', level: 'ok' },
-  ])(
-    'shows $rate success as $level for $errors of $requests failed',
-    async ({ requests, errors, rate, level }) => {
-      const stats = statsFixture();
-      stats.models = {
-        qwen: {
-          api: {
-            totalRequests: requests,
-            totalErrors: errors,
-            totalLatencyMs: 100,
-          },
-          tokens: {
-            prompt: 10,
-            candidates: 5,
-            total: 15,
-            cached: 0,
-            thoughts: 0,
-          },
-        },
-      };
-      const container = renderPanel(vi.fn().mockResolvedValue(stats));
-      await act(async () => {});
-
-      const overview = container.querySelector('dl')!;
-      const outcome = overview.querySelector('[data-level]')!;
-      expect(outcome.getAttribute('data-level')).toBe(level);
-      expect(outcome.querySelector('svg')).not.toBeNull();
-      expect(overview.textContent).toContain(`Success rate${rate}`);
-      const model = container.querySelector('[data-color]')!;
-      expect(modelStats(model)).toContainEqual(['Success rate', rate]);
-      expect(
-        model.querySelector('[data-level]')?.getAttribute('data-level'),
-      ).toBe(level);
-      expect(model.querySelector('[data-level]')?.getAttribute('title')).toBe(
-        errors === 0
-          ? `All ${requests.toLocaleString('en-US')} requests succeeded`
-          : `${errors} of ${requests.toLocaleString('en-US')} requests failed`,
-      );
-    },
-  );
-
-  it('shows session output speed across timed models', async () => {
-    const stats = statsFixture();
-    stats.models['qwen-plus::hybrid'].generation = {
-      timedRequests: 3,
-      totalTtftMs: 3_000,
-      totalGenerationDurationMs: 2_000,
-      totalThroughputOutputTokens: 200,
-      totalTimedGenerationDurationMs: 2_000,
-      totalOutputSpeedTokens: 200,
-      totalOutputSpeedDurationMs: 5_000,
-    };
-    stats.models['qwen-max::auto'].generation = {
-      timedRequests: 1,
-      totalTtftMs: 1_000,
-      totalGenerationDurationMs: 2_000,
-      totalThroughputOutputTokens: 400,
-      totalTimedGenerationDurationMs: 2_000,
-      totalOutputSpeedTokens: 400,
-      totalOutputSpeedDurationMs: 3_000,
-    };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats), 'zh-CN');
-    await act(async () => {});
-
-    const overview = container.querySelector('dl')!;
-    expect(
-      Array.from(overview.querySelectorAll(':scope > div > dt')).map(
-        (label) => label.textContent,
-      ),
-    ).toEqual(['输入', '总输出', '成功率', '输出速度']);
-    // 600 tokens over 4 s of TTFT plus 4 s of generation; TTFT averaged
-    // over 4 requests.
-    expect(overview.lastElementChild?.textContent).toBe(
-      '输出速度75.0 tok/s首 token 平均 1.0s',
+    expect(refresh?.parentElement?.nextElementSibling).toBe(
+      section(container, 'hero'),
     );
-  });
-
-  it('keeps each model color when the token ranking changes', async () => {
-    vi.useFakeTimers();
-    const first = statsFixture();
-    const second = statsFixture();
-    second.models['qwen-max::auto'].tokens = {
-      prompt: 5_000_000,
-      candidates: 100_000,
-      total: 5_100_000,
-      cached: 0,
-      thoughts: 0,
-    };
-    const getStats = vi
-      .fn()
-      .mockResolvedValueOnce(first)
-      .mockResolvedValue(second);
-    const container = renderPanel(getStats);
-    await act(async () => {});
-    const colors = () =>
-      Array.from(container.querySelectorAll('[data-color]')).map((card) => [
-        card.querySelector('[title]')?.getAttribute('title'),
-        card.getAttribute('data-color'),
-      ]);
-    expect(colors()).toEqual([
-      ['qwen-plus::hybrid', '0'],
-      ['qwen-max::auto', '1'],
-    ]);
-
-    await act(async () => {
-      vi.advanceTimersByTime(2_000);
-    });
-    await act(async () => {});
-
-    expect(colors()).toEqual([
-      ['qwen-max::auto', '1'],
-      ['qwen-plus::hybrid', '0'],
-    ]);
-  });
-
-  it('gives models past the sixth a shared neutral color', async () => {
-    const stats = statsFixture();
-    stats.models = Object.fromEntries(
-      Array.from({ length: 8 }, (_, index) => [
-        `model-${index}`,
-        {
-          api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 100 },
-          tokens: {
-            prompt: 100 * (index + 1),
-            candidates: 10,
-            total: 100 * (index + 1) + 10,
-            cached: 0,
-            thoughts: 0,
-          },
-        },
-      ]),
-    );
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    expect(
-      Array.from(
-        container.querySelectorAll(
-          '[data-testid="token-usage-model-shares"] li',
-        ),
-      ).map((item) => item.getAttribute('data-share-color')),
-    ).toEqual(['other', 'other', '5', '4', '3', '2', '1', '0']);
-  });
-
-  it('omits the model share bar for a single model', async () => {
-    const stats = statsFixture();
-    delete (stats.models as Record<string, unknown>)['qwen-max::auto'];
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-
-    expect(container.querySelectorAll('[data-color]')).toHaveLength(1);
-    expect(
-      container.querySelector('[data-testid="token-usage-model-shares"]'),
-    ).toBeNull();
   });
 
   function timedStats(): DaemonSessionStatsStatus {
@@ -1561,9 +1872,54 @@ describe('TokenUsagePanel', () => {
     );
   }
 
+  it('counts timed requests outside the retained trend samples', async () => {
+    const stats = timedStats();
+    const model = stats.models['qwen-plus::hybrid'];
+    model.api.totalRequests = 201;
+    model.generation = {
+      timedRequests: 201,
+      totalTtftMs: 201_000,
+      totalGenerationDurationMs: 402_000,
+      totalThroughputOutputTokens: 20_100,
+    };
+    model.timingSamples = Array.from({ length: 200 }, (_, index) => ({
+      at: index * 3_000,
+      ttftMs: 1_000,
+      generationMs: 2_000,
+      outputTokens: 100,
+    }));
+
+    const board = section(await renderLoaded(stats), 'speed');
+    expect(board.querySelector('summary')?.textContent).toContain(
+      '203 timed requests',
+    );
+  });
+
+  it('keeps the speed board unrendered until it is opened', async () => {
+    const container = await renderLoaded(timedStats());
+    const board = section(container, 'speed') as HTMLDetailsElement;
+    expect(board.querySelector('h3')?.textContent).toBe('Speed trend');
+    expect(board.open).toBe(false);
+    expect(
+      container.querySelector('[data-testid="token-usage-trend"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="token-usage-speed-spread"]'),
+    ).toBeNull();
+    // Failures are not hidden behind the board.
+    expect(container.querySelector('[data-color]')?.textContent).toContain(
+      'Failed: 429 ×2 · timeout ×1',
+    );
+
+    await openSpeedDetails(container);
+    expect(
+      container.querySelector('[data-testid="token-usage-trend"]'),
+    ).not.toBeNull();
+  });
+
   it('plots each timed request per model and marks failures', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(timedStats()));
-    await act(async () => {});
+    const container = await renderLoaded(timedStats());
+    await openSpeedDetails(container);
     const trend = container.querySelector('[data-testid="token-usage-trend"]')!;
 
     expect(trend.querySelector('h3')?.textContent).toBe('Speed over time');
@@ -1590,27 +1946,27 @@ describe('TokenUsagePanel', () => {
     expect(seriesDots(container)).toEqual(['0', '0', '0', '0', '1', '1']);
     expect(trend.textContent).toContain('seconds');
 
-    const legend = Array.from(
+    const legendButtons = Array.from(
       trend.querySelectorAll<HTMLButtonElement>('ul button'),
     );
-    expect(legend.map((button) => button.textContent)).toEqual([
+    expect(legendButtons.map((button) => button.textContent)).toEqual([
       'qwen-plus::hybrid',
       'qwen-max::auto',
     ]);
-    await act(async () => legend[0]!.click());
-    expect(legend[0]?.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => legendButtons[0]!.click());
+    expect(legendButtons[0]?.getAttribute('aria-pressed')).toBe('false');
     expect(seriesDots(container)).toEqual(['1', '1']);
     // Hiding the last visible series shows every series again.
-    await act(async () => legend[1]!.click());
-    expect(legend.map((b) => b.getAttribute('aria-pressed'))).toEqual([
+    await act(async () => legendButtons[1]!.click());
+    expect(legendButtons.map((b) => b.getAttribute('aria-pressed'))).toEqual([
       'true',
       'true',
     ]);
   });
 
   it('shows the nearest request in a tooltip on pointer move', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(timedStats()));
-    await act(async () => {});
+    const container = await renderLoaded(timedStats());
+    await openSpeedDetails(container);
     const trend = container.querySelector('[data-testid="token-usage-trend"]')!;
     const svg = trend.querySelector('svg')!;
     const move = async (x: number, y: number) =>
@@ -1652,23 +2008,14 @@ describe('TokenUsagePanel', () => {
   });
 
   it('shows per-model speed spread and failure kinds on cards', async () => {
-    const container = renderPanel(
-      vi.fn().mockResolvedValue(timedStats()),
-      'zh-CN',
-    );
-    await act(async () => {});
+    const container = await renderLoaded(timedStats(), 'zh-CN');
+    await openSpeedDetails(container);
     const [plus, max] = Array.from(container.querySelectorAll('[data-color]'));
 
     // Speeds over TTFT plus generation: 33.3, 36.4, 10.5 and 21.8 tok/s.
-    expect(
-      plus?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 28 · p10–p90 14–35 tok/s');
+    expect(speedSpread(container, '0')).toBe('p50 28 · p10–p90 14–35 tok/s');
     expect(plus?.textContent).toContain('失败：429 ×2 · timeout ×1');
-    expect(
-      max?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 97 · p10–p90 89–105 tok/s');
+    expect(speedSpread(container, '1')).toBe('p50 97 · p10–p90 89–105 tok/s');
     expect(max?.textContent).not.toContain('失败：');
     expect(
       container.querySelector('[data-testid="token-usage-trend"] h3')
@@ -1684,33 +2031,26 @@ describe('TokenUsagePanel', () => {
       totalGenerationDurationMs: 7_000,
       totalThroughputOutputTokens: 300,
     };
-    const container = renderPanel(vi.fn().mockResolvedValue(stats));
-    await act(async () => {});
-    const [plus, max] = Array.from(container.querySelectorAll('[data-color]'));
+    const container = await renderLoaded(stats);
+    await openSpeedDetails(container);
+    const [plus] = Array.from(container.querySelectorAll('[data-color]'));
 
     // The card and its samples share the older daemon's rule: tokens over the
     // generation window, without the 50 ms one: 50, 80 and 30 tok/s.
     expect(modelStats(plus!)).toContainEqual(['Output speed', '42.9 tok/s']);
-    expect(
-      plus?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 50 · p10–p90 34–74 tok/s');
-    expect(
-      max?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 140 · p10–p90 132–148 tok/s');
+    expect(speedSpread(container, '0')).toBe('p50 50 · p10–p90 34–74 tok/s');
+    expect(speedSpread(container, '1')).toBe('p50 140 · p10–p90 132–148 tok/s');
     expect(seriesDots(container)).toEqual(['0', '0', '0', '1', '1']);
   });
 
-  it('omits the trend for daemons without timing samples', async () => {
-    const container = renderPanel(vi.fn().mockResolvedValue(statsFixture()));
-    await act(async () => {});
+  it('omits the speed details for daemons without timing samples', async () => {
+    const container = await renderLoaded(statsFixture());
 
     expect(
-      container.querySelector('[data-testid="token-usage-trend"]'),
+      section(container, 'performance').querySelector('[aria-expanded]'),
     ).toBeNull();
     expect(
-      container.querySelector('[data-testid="token-usage-speed-spread"]'),
+      container.querySelector('[data-testid="token-usage-trend"]'),
     ).toBeNull();
   });
 });

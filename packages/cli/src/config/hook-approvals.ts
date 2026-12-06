@@ -9,8 +9,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
-import { hasUnsupportedCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
-import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  formatCommandHook,
+  HookEventName,
+  isCommandHookArgs,
+  isNonBlankHookCommand,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import stripJsonComments from 'strip-json-comments';
@@ -122,7 +127,9 @@ export function getProjectHooksForApprovalFromRawWorkspace(settings: {
 }): ProjectHooksApproval | undefined {
   const hooks = settings.workspace.originalSettings.hooks;
   if (!isRecord(hooks)) return undefined;
-  const resolved = resolveEnvVarsInObject(hooks);
+  const resolved = resolveEnvVarsInObject(hooks, undefined, {
+    resolveCommandHooks: true,
+  });
   if (summarizeProjectHooks(resolved, hooks).length === 0) return undefined;
   const root = getProjectHooksRoot(settings);
   return {
@@ -173,8 +180,22 @@ export function getSeparatedHookSettings(
 export function hashProjectHooks(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
 ): string {
+  return hashHookBlock(approval, hasExecFormHook(approval.hooks));
+}
+
+function hashHookBlock(
+  approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
+  execForm: boolean,
+): string {
   const stable = JSON.stringify(
-    { hooks: approval.hooks, env: approval.env },
+    {
+      hooks: approval.hooks,
+      env: approval.env,
+      // Before exec form, a command hook with `args` was skipped and left out
+      // of the approval prompt, or run through the shell. Binding exec form
+      // into the hash asks again for a block approved under either reading.
+      ...(execForm && { execForm: true }),
+    },
     (_key, value) => {
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         const obj = value as Record<string, unknown>;
@@ -188,6 +209,30 @@ export function hashProjectHooks(
     },
   );
   return crypto.createHash('sha256').update(stable).digest('hex');
+}
+
+function hasExecFormHook(hooks: Record<string, unknown>): boolean {
+  return Object.entries(hooks).some(
+    ([event, definitions]) =>
+      HOOK_EVENTS.has(event) &&
+      Array.isArray(definitions) &&
+      definitions.some(
+        (definition) =>
+          isRecord(definition) &&
+          Array.isArray(definition['hooks']) &&
+          definition['hooks'].some(
+            (hook) =>
+              isRecord(hook) &&
+              isNonBlankHookCommand(hook['command']) &&
+              isCommandHookArgs(hook['args']) &&
+              typeof hook['type'] === 'string' &&
+              // Hash the raw block so startup and reload agree even when they
+              // have different environments for resolving the hook type.
+              (hook['type'] === 'command' ||
+                /\$(?:\w+|\{[^}]+\})/.test(hook['type'])),
+          ),
+      ),
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -241,22 +286,28 @@ function describeHook(
   };
   let head: string;
   switch (hook['type']) {
-    case 'command':
-      head = displayText(raw['command']);
+    case 'command': {
+      const args = isCommandHookArgs(raw['args']) ? raw['args'] : undefined;
+      const invocation = formatCommandHook({
+        command: String(raw['command'] ?? ''),
+        args,
+      });
+      head = displayText(invocation);
       // The approval hash binds the project env, but the row shows the
       // unresolved text; say so when a variable decides what actually runs.
-      if (
-        typeof raw['command'] === 'string' &&
-        /\$\{?\w/.test(raw['command'])
-      ) {
+      const envText = args
+        ? invocation.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, '')
+        : invocation;
+      if (/\$\{?\w/.test(envText)) {
         details.push(
           'resolves ${VAR} from the environment (project .env/settings.env or shell)',
         );
       }
       add('env', envList(raw['env']));
-      if (raw['shell']) add('shell', displayText(raw['shell']));
+      if (!args && raw['shell']) add('shell', displayText(raw['shell']));
       if (hook['async'] === true) details.push('async');
       break;
+    }
     case 'http':
       head = `http ${displayText(raw['url'])}`;
       add('headers', keyList(raw['headers']));
@@ -283,12 +334,13 @@ const REQUIRED_FIELD: Record<string, string> = {
 /** Mirrors the registry's checks: anything it would skip never runs. */
 function isRunnableHook(hook: unknown): hook is Record<string, unknown> {
   if (!isRecord(hook) || typeof hook['type'] !== 'string') return false;
+  if (hook['type'] === 'command' && hook['args'] !== undefined) {
+    return (
+      isNonBlankHookCommand(hook['command']) && isCommandHookArgs(hook['args'])
+    );
+  }
   const field = REQUIRED_FIELD[hook['type']];
-  return (
-    field !== undefined &&
-    Boolean(hook[field]) &&
-    !hasUnsupportedCommandHookArgs(hook)
-  );
+  return field !== undefined && Boolean(hook[field]);
 }
 
 function entry(value: unknown, key: string | number): unknown {
@@ -363,11 +415,18 @@ export class LoadedHookApprovals {
   getState(approval: ProjectHooksApproval): HookApprovalState {
     const record: unknown =
       this.file.config[normalizeProjectRoot(approval.root)];
-    if (!isRecord(record) || record['hash'] !== hashProjectHooks(approval)) {
-      return 'pending';
-    }
+    if (!isRecord(record)) return 'pending';
     const status = record['status'];
-    return status === 'approved' || status === 'rejected' ? status : 'pending';
+    if (status !== 'approved' && status !== 'rejected') return 'pending';
+    if (record['hash'] === hashProjectHooks(approval)) return status;
+    // Migration widens execution, so an unchanged veto must survive it.
+    if (
+      status === 'rejected' &&
+      record['hash'] === hashHookBlock(approval, false)
+    ) {
+      return 'rejected';
+    }
+    return 'pending';
   }
 
   /**

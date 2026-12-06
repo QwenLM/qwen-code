@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
+  existsSync,
+  fstatSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -22,6 +25,7 @@ import {
   isUnverifiableIdentityError,
   openNoFollow,
   openSyncNoFollow,
+  openSyncNoFollowWrite,
   UNVERIFIABLE_IDENTITY_CODE,
 } from './no-follow-open.js';
 
@@ -477,5 +481,125 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
       () => openSyncFallback(join(dir, 'missing.txt')),
       'ENOENT',
     );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'opens a POSIX FIFO non-blockingly when nonBlocking is true so callers can inspect fstatSync',
+    () => {
+      const dir = makeTempDir();
+      const fifoPath = join(dir, 'planted.fifo');
+      execFileSync('mkfifo', [fifoPath]);
+      const fd = openSyncNoFollow(fifoPath, { nonBlocking: true });
+      try {
+        expect(fstatSync(fd).isFIFO()).toBe(true);
+      } finally {
+        closeSync(fd);
+      }
+    },
+  );
+});
+
+describe('openSyncNoFollowWrite', () => {
+  it.skipIf(process.platform === 'win32')(
+    'creates a new file exclusively with 0600 permissions',
+    () => {
+      // Pin the umask the exposure was reproduced under so a stricter ambient
+      // umask still discriminates explicit 0600 from the default 0666 masked
+      // down to 0600.
+      const originalUmask = process.umask(0o022);
+      try {
+        const filePath = join(makeTempDir(), 'created.jsonl');
+        const fd = openSyncNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: true,
+          mode: 0o600,
+          nonBlocking: true,
+        });
+        try {
+          expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+        } finally {
+          closeSync(fd);
+        }
+      } finally {
+        process.umask(originalUmask);
+      }
+    },
+  );
+
+  itNoSymlink('refuses to open a symlinked path for append', () => {
+    const linkPath = plantSymlink();
+    expectThrowsCode(
+      () =>
+        openSyncNoFollowWrite(linkPath, {
+          access: 'append',
+          createExclusive: false,
+          nonBlocking: true,
+        }),
+      'ELOOP',
+    );
+  });
+
+  it('removes the entry its exclusive-create fallback made when the post-create check refuses', async () => {
+    // The fallback creates the entry with O_CREAT|O_EXCL and can then refuse
+    // it in the post-create identity check, before any fd reaches the caller
+    // — so the helper itself is the only place that knows this call created
+    // the entry, and the cleanup must live there. Here the at-path lstat
+    // fails transiently; the created zero-byte entry must not survive.
+    const dir = makeTempDir();
+    const filePath = join(dir, 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+          lstatCalls += 1;
+          if (lstatCalls === 1) {
+            throw Object.assign(new Error('transient stat failure'), {
+              code: 'EIO',
+            });
+          }
+          return actual.lstatSync(...args);
+        }) as typeof actual.lstatSync,
+      };
+    });
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, { access: 'write', createExclusive: true }),
+        'EIO',
+      );
+      expect(existsSync(filePath)).toBe(false);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('refuses symlink and identity-changed paths on the fallback without O_NOFOLLOW', async () => {
+    const filePath = writeTempFile('seed');
+    mockNoFollowFs((actual) => ({
+      fstatSync: ((fd: number) => {
+        const stats = actual.fstatSync(fd, { bigint: true });
+        return perturbedStats(stats, { ino: differentIdentity(stats.ino) });
+      }) as typeof actual.fstatSync,
+    }));
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, {
+            access: 'append',
+            createExclusive: false,
+          }),
+        'ELOOP',
+      );
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
   });
 });

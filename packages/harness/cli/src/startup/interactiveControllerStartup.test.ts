@@ -32,6 +32,7 @@ function start(framework: unknown, binding?: SessionUiBinding) {
       framework: {
         mode: 'tui',
         getAppContainer: () => TestAppContainer,
+        getI18nService: () => ({}),
         whenConfigReady: async () => {},
         ...(framework as object),
       },
@@ -60,14 +61,14 @@ describe('interactive session handoff', () => {
     expect(framework.awaitInitAppPlugins).not.toHaveBeenCalled();
     expect(framework.prepareSession).not.toHaveBeenCalled();
     expect(mocks.start).toHaveBeenCalledOnce();
-    expect(mocks.start.mock.calls[0][6]).toBeNull();
-    expect(mocks.start.mock.calls[0][13]).toBe(binding);
+    expect(mocks.start.mock.calls[0][7]).toBeNull();
+    expect(mocks.start.mock.calls[0][14]).toBe(binding);
   });
   it('keeps ordinary local UI on the existing path without a session', async () => {
     const framework = { awaitInitTUI: vi.fn(async () => {}) };
     await start(framework);
     expect(mocks.start).toHaveBeenCalledOnce();
-    expect(mocks.start.mock.calls[0][13]).toBeUndefined();
+    expect(mocks.start.mock.calls[0][14]).toBeUndefined();
   });
   it('passes native handle borrowing through the existing application view', async () => {
     const cleanup = vi.fn();
@@ -78,7 +79,7 @@ describe('interactive session handoff', () => {
       getAppContainer: vi.fn(() => TestAppContainer),
     };
     await start(framework);
-    const application = mocks.start.mock.calls[0][12] as {
+    const application = mocks.start.mock.calls[0][13] as {
       bindLocalSession(handle: unknown): () => void;
     };
     const session = {};
