@@ -205,19 +205,19 @@ def main():
     os.set_inheritable(w_fd, False)
     pid = os.fork()
     if pid == 0:
-        os.close(r_fd)
-        # Python sets SIGPIPE and SIGXFSZ to SIG_IGN at startup, and execve(2)
-        # preserves SIG_IGN across exec, which alters pipe producer exit codes
-        # (e.g. `yes | head -n 1` exits 1 instead of signal 13) and prlimit
-        # file-size signals. Restore default dispositions before execve.
-        for sig_name in ("SIGPIPE", "SIGXFSZ", "SIGXFZ"):
-            sig_val = getattr(signal, sig_name, None)
-            if sig_val is not None:
-                try:
-                    signal.signal(sig_val, signal.SIG_DFL)
-                except (OSError, ValueError):
-                    pass
         try:
+            os.close(r_fd)
+            # Python sets SIGPIPE and SIGXFSZ to SIG_IGN at startup, and
+            # execve(2) preserves SIG_IGN across exec, which alters pipe
+            # producer exit codes (e.g. `yes | head -n 1` exits 1 instead of
+            # signal 13) and prlimit file-size signals. Restore defaults first.
+            for sig_name in ("SIGPIPE", "SIGXFSZ", "SIGXFZ"):
+                sig_val = getattr(signal, sig_name, None)
+                if sig_val is not None:
+                    try:
+                        signal.signal(sig_val, signal.SIG_DFL)
+                    except (OSError, ValueError):
+                        pass
             os.execve(prog, final_argv, final_env)
         except OSError as exc:
             try:
@@ -231,6 +231,19 @@ def main():
                 else 127
             )
             os._exit(code)
+        except BaseException as exc:
+            # Any non-OSError exception before entering kernel execve (e.g.
+            # CPython ValueError on embedded NUL in argv/env conversion) must
+            # write non-empty bytes to w_fd rather than closing w_fd with EOF,
+            # or the parent would misread it as a successful execve.
+            try:
+                os.write(
+                    w_fd,
+                    f"ERR:{type(exc).__name__}".encode("ascii", "replace"),
+                )
+            except OSError:
+                pass
+            os._exit(126)
 
     os.close(w_fd)
 

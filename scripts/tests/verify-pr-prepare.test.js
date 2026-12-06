@@ -6176,10 +6176,14 @@ describe('trust classification and mandatory escalation (§4)', () => {
         headRefOid: head,
       });
       expect(written.executionApproval).toBeUndefined();
-      // Companion review-threads snapshot is written to a per-context filename
-      // beside --context-out and digest-bound inside the context JSON so two
-      // PRs prepared into the same directory never cross-contaminate each other.
-      const hostReviewFile = join(outDir, 'trusted-pr42.review-threads.json');
+      // Companion review-threads snapshot is written to an injective full-name
+      // `<outBase>.review-threads.json` beside --context-out and digest-bound
+      // inside the context JSON so distinct output names (including `batch` vs
+      // `batch.json`) never collide or cross-contaminate each other.
+      const hostReviewFile = join(
+        outDir,
+        'trusted-pr42.json.review-threads.json',
+      );
       const cloneReviewFile = join(
         dir,
         'tmp',
@@ -6192,7 +6196,7 @@ describe('trust classification and mandatory escalation (§4)', () => {
       expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
       expect(expectedReview).toContain('BLOCKER-PR-42');
       expect(written.reviewThreads).toEqual({
-        file: 'trusted-pr42.review-threads.json',
+        file: 'trusted-pr42.json.review-threads.json',
         sha256: createHash('sha256')
           .update(expectedReview, 'utf8')
           .digest('hex'),
@@ -6224,11 +6228,63 @@ describe('trust classification and mandatory escalation (§4)', () => {
         { ...gitEnv, ...secondGhEnv },
       );
       expect(secondRes.status, secondRes.stderr).toBe(0);
-      const secondHostReview = join(outDir, 'trusted-pr43.review-threads.json');
+      const secondHostReview = join(
+        outDir,
+        'trusted-pr43.json.review-threads.json',
+      );
       expect(existsSync(secondHostReview)).toBe(true);
       expect(readFileSync(secondHostReview, 'utf8')).toContain('BLOCKER-PR-43');
       expect(readFileSync(hostReviewFile, 'utf8')).toBe(expectedReview);
       expect(existsSync(join(outDir, 'review-threads.json'))).toBe(false);
+
+      // 7453452807 #3: distinct valid output names `batch` and `batch.json` in
+      // the same directory must NOT collide on `batch.review-threads.json`.
+      const batchPlainOut = join(outDir, 'batch');
+      const batchJsonOut = join(outDir, 'batch.json');
+      const batchPlainRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          batchPlainOut,
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      const batchJsonRes = runPrepare(
+        dir,
+        [
+          '43',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          batchJsonOut,
+        ],
+        { ...gitEnv, ...secondGhEnv },
+      );
+      expect(batchPlainRes.status, batchPlainRes.stderr).toBe(0);
+      expect(batchJsonRes.status, batchJsonRes.stderr).toBe(0);
+      const batchPlainMeta = JSON.parse(
+        readFileSync(batchPlainOut, 'utf8'),
+      ).reviewThreads;
+      const batchJsonMeta = JSON.parse(
+        readFileSync(batchJsonOut, 'utf8'),
+      ).reviewThreads;
+      expect(batchPlainMeta.file).toBe('batch.review-threads.json');
+      expect(batchJsonMeta.file).toBe('batch.json.review-threads.json');
+      expect(
+        readFileSync(join(outDir, 'batch.review-threads.json'), 'utf8'),
+      ).toContain('BLOCKER-PR-42');
+      expect(
+        readFileSync(join(outDir, 'batch.json.review-threads.json'), 'utf8'),
+      ).toContain('BLOCKER-PR-43');
 
       const thirdOut = join(outDir, 'trusted-pr44.json');
       const thirdGhEnv = installFakeGh({

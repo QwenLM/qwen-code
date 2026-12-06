@@ -929,20 +929,27 @@ function resolveCompanionReviewThreads(realContext, contextSnapshot) {
     }
     return { text: rtRead.text, error: null };
   }
-  // Backwards-compatible fallback for hand-crafted context JSON without a
-  // `reviewThreads` binding: prefer per-context / per-PR names before a bare
-  // `review-threads.json`.
+  // Backwards-compatible fallback for legacy contexts without a `reviewThreads`
+  // binding: match only ownership-unambiguous filenames (full-basename
+  // `<context>.review-threads.json` or PR-numbered `pr<N>-review-threads.json`,
+  // reading both `pr` and legacy `number`). Never silently mount an unowned
+  // bare `review-threads.json` from a shared directory — refuse fail-closed and
+  // require re-running `prepare --execution bwrap` instead.
   const ctxBase = basename(realContext);
-  const ctxStem = ctxBase.endsWith('.json') ? ctxBase.slice(0, -5) : ctxBase;
+  const prNumber =
+    Number.isInteger(contextSnapshot?.pr) && contextSnapshot.pr > 0
+      ? contextSnapshot.pr
+      : Number.isInteger(contextSnapshot?.number) && contextSnapshot.number > 0
+        ? contextSnapshot.number
+        : null;
   const candidates = [
-    join(dirname(realContext), `${ctxStem}.review-threads.json`),
+    join(dirname(realContext), `${ctxBase}.review-threads.json`),
   ];
-  if (Number.isInteger(contextSnapshot?.pr) && contextSnapshot.pr > 0) {
+  if (prNumber !== null) {
     candidates.push(
-      join(dirname(realContext), `pr${contextSnapshot.pr}-review-threads.json`),
+      join(dirname(realContext), `pr${prNumber}-review-threads.json`),
     );
   }
-  candidates.push(join(dirname(realContext), 'review-threads.json'));
   for (const candidate of candidates) {
     let st = null;
     try {
@@ -964,6 +971,23 @@ function resolveCompanionReviewThreads(realContext, contextSnapshot) {
         return { text: null, error: rtRead.error };
       }
       return { text: rtRead.text, error: null };
+    }
+  }
+  const barePath = join(dirname(realContext), 'review-threads.json');
+  if (barePath !== realContext) {
+    try {
+      lstatSync(barePath);
+      return {
+        text: null,
+        error: `ambiguous bare review-threads.json beside legacy context without reviewThreads binding (${barePath}) — re-run prepare --execution bwrap so review threads are bound by PR and digest`,
+      };
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        return {
+          text: null,
+          error: `review-threads.json unreadable (${error.code ?? 'ERR'}): ${barePath}`,
+        };
+      }
     }
   }
   return { text: null, error: null };
@@ -2544,20 +2568,29 @@ export async function runBwrapRound({
     return result;
   }
 
-  // Persist the digest-verified context bytes into this round's private
-  // launcherDir so `--run-checker` validates against the exact snapshot the
-  // sandbox ran with even if another round refreshes `--context-out` mid-run.
-  const frozenContextPath = join(realLauncher, 'context.json');
-  try {
-    writeAtomicPrivate(frozenContextPath, ctxRead.text);
-  } catch (error) {
-    errors.push(`frozen-context-write-failed:${error.code ?? error.message}`);
-    return result;
-  }
   if (realArtifact === realPrClone || withinPrefix(realArtifact, realPrClone)) {
     errors.push(
       'artifactDir must not equal or contain prCloneDir (must be disjoint or a strict subdirectory of prCloneDir)',
     );
+    return result;
+  }
+
+  // Persist the digest-verified context bytes into a per-round unique file
+  // inside this round's private launcherDir so `--run-checker` validates
+  // against the exact snapshot the sandbox ran with even if the caller placed
+  // `--context-out` at `<launcherDir>/context.json` and another round refreshes
+  // it mid-run.
+  const frozenContextPath = join(realLauncher, `context-${runId}.json`);
+  if (resolve(frozenContextPath) === resolve(realContext)) {
+    errors.push(
+      `frozen context path collides with input contextPath: ${frozenContextPath}`,
+    );
+    return result;
+  }
+  try {
+    writeAtomicPrivate(frozenContextPath, ctxRead.text);
+  } catch (error) {
+    errors.push(`frozen-context-write-failed:${error.code ?? error.message}`);
     return result;
   }
 

@@ -2460,10 +2460,11 @@ function main(argv) {
   if (options.execution === 'bwrap' && options.contextOut) {
     const resolvedOut = resolve(options.contextOut);
     const outBase = basename(resolvedOut);
-    const outStem = outBase.endsWith('.json') ? outBase.slice(0, -5) : outBase;
+    // Append `.review-threads.json` to the full output basename (injective) so
+    // distinct names such as `batch` and `batch.json` never collide on disk.
     bwrapHostReviewPath = join(
       dirname(resolvedOut),
-      `${outStem}.review-threads.json`,
+      `${outBase}.review-threads.json`,
     );
     bwrapReviewMeta = reviewBytes
       ? {

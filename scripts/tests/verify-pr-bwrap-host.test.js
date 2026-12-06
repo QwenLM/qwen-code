@@ -2789,14 +2789,14 @@ esac
         /git filter configuration could not be neutralized at launch/,
       );
 
-      // 11. Plan delivery of verified context + companion review-threads.json
+      // 11. Plan delivery of verified context + companion review-threads snapshot
       // uses immutable --ro-bind-data (never mutable --ro-bind of contextPath),
-      // and refuses symlinked review-threads.json.
+      // and refuses symlinked companion files.
       const rtCtxDir = join(root, 'rt-ctx');
       mkdirSync(rtCtxDir, { recursive: true });
       const rtCtx = writeHostContext(rtCtxDir, { headRefOid: headIdx });
       writeFileSync(
-        join(rtCtxDir, 'review-threads.json'),
+        `${rtCtx.path}.review-threads.json`,
         JSON.stringify({
           threads: [{ id: 'PRRT_test', body: 'known blocker' }],
         }),
@@ -2824,7 +2824,7 @@ esac
       const symRtCtx = writeHostContext(symRtDir, { headRefOid: headIdx });
       const rtTarget = join(root, 'rt-target.json');
       writeFileSync(rtTarget, '[]');
-      symlinkSync(rtTarget, join(symRtDir, 'review-threads.json'));
+      symlinkSync(rtTarget, `${symRtCtx.path}.review-threads.json`);
       expect(() =>
         buildBwrapLaunchPlan({
           runId: 'bw-ctx-sym-01',
@@ -2923,6 +2923,59 @@ esac
           command: ['/usr/bin/true'],
         }),
       ).toThrow(/review-threads\.json sha256 mismatch/);
+
+      // 7453452807 #2: legacy context using `number` (not `pr`) must locate
+      // `pr42-review-threads.json` instead of falling through to a shared bare
+      // `review-threads.json`, and when only an unowned bare `review-threads.json`
+      // exists beside a legacy context, fail closed and demand re-prepare.
+      const legacyDir = join(root, 'legacy-number-ctx');
+      mkdirSync(legacyDir, { recursive: true });
+      const legacyCtxPath = join(legacyDir, 'legacy.json');
+      writeFileSync(
+        legacyCtxPath,
+        JSON.stringify({
+          repo: 'QwenLM/qwen-code',
+          number: 42,
+          baseRefName: 'main',
+          baseRefOid: 'b'.repeat(40),
+          headRefOid: headIdx,
+          trustClassification: {
+            prTrust: 'collaborator',
+            executionClass: 'trusted-shared-kernel',
+            escalationReasons: [],
+          },
+        }),
+      );
+      writeFileSync(join(legacyDir, 'pr42-review-threads.json'), rt42Text);
+      writeFileSync(join(legacyDir, 'review-threads.json'), rt43Text);
+      const legacyOkPlan = buildBwrapLaunchPlan({
+        runId: 'bw-legacy-42',
+        prCloneDir: cloneIdx,
+        artifactDir: artIdx,
+        contextFile: legacyCtxPath,
+        prlimitPath: '/usr/bin/prlimit',
+        command: ['/usr/bin/true'],
+      });
+      const legacyRtDesc = legacyOkPlan.fdDescriptors.find(
+        (d) => d.filename === 'review-threads.json',
+      );
+      expect(legacyRtDesc?.content.toString('utf8')).toContain('from-pr-42');
+      expect(legacyRtDesc?.content.toString('utf8')).not.toContain(
+        'from-pr-43',
+      );
+      // Without `pr42-review-threads.json`, the unowned bare `review-threads.json`
+      // must be refused fail-closed rather than silently mounting PR 43's threads.
+      rmSync(join(legacyDir, 'pr42-review-threads.json'), { force: true });
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-legacy-bare-refused',
+          prCloneDir: cloneIdx,
+          artifactDir: artIdx,
+          contextFile: legacyCtxPath,
+          prlimitPath: '/usr/bin/prlimit',
+          command: ['/usr/bin/true'],
+        }),
+      ).toThrow(/ambiguous bare review-threads\.json/);
 
       // 13. 7451106772 #5: preflight fails closed when required /usr/bin/python3
       // is reported missing inside the minimal root.
@@ -3092,6 +3145,80 @@ esac
       expect(noPyProbe.reasons).toContain(
         `exec-helper-python3-missing:${join(root, 'missing-python3')}`,
       );
+
+      // 7453452807 #4 + Verify-41 Obs #2 (non-live Linux coverage without bwrap):
+      // when caller places `--context` directly at `<launcherDir>/context.json`,
+      // runBwrapRound freezes a per-runId copy (`context-<runId>.json`) so
+      // overwriting `<launcherDir>/context.json` mid-round never breaks
+      // `--run-checker`.
+      const collideLauncher = join(root, 'launcher-ctx-collide');
+      mkdirSync(collideLauncher, { recursive: true });
+      const collideArt = join(root, 'art-ctx-collide');
+      mkdirSync(collideArt, { recursive: true });
+      seedPassingArtifacts(collideArt, headOid);
+      const collideCtx = writeHostContext(collideLauncher, {
+        headRefOid: headOid,
+      });
+      const collideCtxPath = join(collideLauncher, 'context.json');
+      const collideOrigBytes = readFileSync(collideCtx.path, 'utf8');
+      rmSync(collideCtx.path, { force: true });
+      writeFileSync(collideCtxPath, collideOrigBytes);
+      const slowStubBwrap = join(stubDir, 'slow-bwrap');
+      writeFileSync(
+        slowStubBwrap,
+        `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "bubblewrap 0.11.0"; exit 0; fi
+case "$*" in
+  *"/proc/self/status"*)
+    for n in user mnt pid net ipc uts; do printf 'NS:%s=%s:[999999999]\\n' "$n" "$n"; done
+    echo "---MOUNTINFO---"
+    echo "1 0 0:1 / / rw - tmpfs tmpfs rw"
+    echo "---STATUS---"
+    printf 'Seccomp:\\t2\\nNoNewPrivs:\\t1\\nCapEff:\\t0000000000000000\\n'
+    echo "---NESTED---"
+    printf 'RC=1\\nbwrap: Creating new namespace failed: Operation not permitted\\n'
+    echo "---PYTHON3---"
+    echo "PY3:ok"
+    exit 0
+    ;;
+  *)
+    sleep 0.25
+    if [ -n "$STUB_MARKER" ]; then : > "$STUB_MARKER"; fi
+    exit 0
+    ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      chmodSync(slowStubBwrap, 0o755);
+      const collidePromise = runBwrapRound({
+        contextPath: collideCtxPath,
+        contextSha256: collideCtx.sha256,
+        artifactDir: collideArt,
+        prCloneDir: clone,
+        launcherDir: collideLauncher,
+        bwrapBin: slowStubBwrap,
+        prlimitBin: stubPrlimit,
+        runChecker: true,
+        envVars: { STUB_MARKER: join(collideArt, ROUND_START_MARKER) },
+        command: ['/usr/bin/true'],
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      const collideRefreshed = JSON.stringify({
+        ...JSON.parse(collideOrigBytes),
+        title: 'OVERWRITTEN-AT-LAUNCHER-CONTEXT-JSON',
+      });
+      writeFileSync(collideCtxPath, collideRefreshed);
+      const collideOut = await collidePromise;
+      expect(collideOut.errors).toEqual([]);
+      expect(collideOut.ok).toBe(true);
+      expect(collideOut.checkerExitCode).toBe(0);
+      expect(
+        readFileSync(
+          join(collideLauncher, `context-${collideOut.runId}.json`),
+          'utf8',
+        ),
+      ).toBe(collideOrigBytes);
     },
   );
 
@@ -3525,6 +3652,29 @@ assert mod.is_os_env(sys.argv[3]) is False, "multicall sibling true must NOT mat
           [script('s17u', '#!/usr/bin/env -S sh -e\nexit 0\n')],
           true,
           0,
+        ],
+        // 7453452807 #1: embedded NUL in env -S assignment makes CPython raise
+        // ValueError before entering kernel execve; child must report failure on
+        // the error pipe rather than closing w_fd with empty EOF.
+        [
+          'nul-byte-env-value-error',
+          [
+            (() => {
+              const p = join(fx, 'nul-env-valerr');
+              writeFileSync(
+                p,
+                Buffer.concat([
+                  Buffer.from('#!/usr/bin/env -S FOO=a'),
+                  Buffer.from([0x00]),
+                  Buffer.from('b sh\necho RAN\n'),
+                ]),
+              );
+              chmodSync(p, 0o755);
+              return p;
+            })(),
+          ],
+          false,
+          null,
         ],
         // R11-1 Entrance (a): any quote, backslash, or `$` in an env -S line
         // is refused instead of approximating env -S's own grammar.
@@ -4939,9 +5089,9 @@ describe.skipIf(!liveProbe.ok)(
 
       // R5 + 7449917662 #2 & #3: the sandboxed command reads the immutable
       // verified context at the fixed guest path AND the companion
-      // review-threads.json right beside it, both delivered via --ro-bind-data.
+      // review-threads snapshot right beside it, both delivered via --ro-bind-data.
       writeFileSync(
-        join(ctxDir, 'review-threads.json'),
+        `${trackedCtx.path}.review-threads.json`,
         JSON.stringify({
           threads: [
             { id: 'PRRT_known_blocker', body: 'live-bwrap-thread-witness' },
@@ -4970,7 +5120,7 @@ describe.skipIf(!liveProbe.ok)(
       expect(okOut.stdout.trim().endsWith('RT_READONLY')).toBe(true);
       expect(GUEST_REVIEW_THREADS_PATH).toBe('/review-threads.json');
       expect(cleanCtx.sha256).toMatch(/^[0-9a-f]{64}$/);
-      rmSync(join(ctxDir, 'review-threads.json'), { force: true });
+      rmSync(`${trackedCtx.path}.review-threads.json`, { force: true });
 
       // R11-1 + 7449917662 #1 live bwrap witnesses: a committed UTF-8 BOM
       // shebang and an ELF binary with a missing dynamic loader must NOT be
@@ -5110,18 +5260,22 @@ describe.skipIf(!liveProbe.ok)(
       expect(helpParsed.ok).toBe(true);
       expect(helpParsed.stdout.trim()).toBe('arg=--help');
 
-      // 7451106772 #3: overwriting the shared host contextPath mid-round must
-      // not cause `--run-checker` to fail with a sha256 mismatch, because
-      // runBwrapRound freezes the verified bytes into launcherDir/context.json.
+      // 7451106772 #3 + 7453452807 #4: even when the caller puts `--context`
+      // directly at `<launcherDir>/context.json` and overwrites it mid-round,
+      // `--run-checker` succeeds because runBwrapRound freezes a per-runId copy
+      // (`context-<runId>.json`).
       const freezeLauncher = join(root, 'launcher-frozen-ctx');
+      mkdirSync(freezeLauncher, { recursive: true });
       const originalCtxBytes = readFileSync(ctx.path, 'utf8');
+      const liveCollideCtxPath = join(freezeLauncher, 'context.json');
+      writeFileSync(liveCollideCtxPath, originalCtxBytes);
       const refreshedCtxBytes = JSON.stringify({
         ...JSON.parse(originalCtxBytes),
         title: 'REFRESHED-MID-ROUND',
       });
       expect(refreshedCtxBytes).not.toBe(originalCtxBytes);
       const freezePromise = runBwrapRound({
-        contextPath: ctx.path,
+        contextPath: liveCollideCtxPath,
         contextSha256: ctx.sha256,
         artifactDir,
         prCloneDir: prClone,
@@ -5134,16 +5288,18 @@ describe.skipIf(!liveProbe.ok)(
         ],
       });
       await new Promise((r) => setTimeout(r, 80));
-      writeFileSync(ctx.path, refreshedCtxBytes);
+      writeFileSync(liveCollideCtxPath, refreshedCtxBytes);
       const freezeOut = await freezePromise;
-      writeFileSync(ctx.path, originalCtxBytes);
       expect(freezeOut.errors).toEqual([]);
       expect(freezeOut.ok).toBe(true);
       expect(freezeOut.checkerExitCode).toBe(0);
       expect(freezeOut.stdout).not.toContain('REFRESHED-MID-ROUND');
-      expect(readFileSync(join(freezeLauncher, 'context.json'), 'utf8')).toBe(
-        originalCtxBytes,
-      );
+      expect(
+        readFileSync(
+          join(freezeLauncher, `context-${freezeOut.runId}.json`),
+          'utf8',
+        ),
+      ).toBe(originalCtxBytes);
     });
 
     it('fails closed on hardware-isolated/external PRs, tampered context digest, timeouts, and forged mode:bwrap without host execution-record', async () => {
