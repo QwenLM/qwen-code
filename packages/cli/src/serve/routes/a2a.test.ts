@@ -531,6 +531,8 @@ describe('the default session port factory', () => {
         ]);
       }
 
+      // Match the path as it appears inside the JSON-encoded error.
+      const escapedTranscript = JSON.stringify(transcript).slice(1, -1);
       let readError: NodeJS.ErrnoException = Object.assign(
         new Error(`EIO reading ${transcript}`),
         { code: 'EIO', syscall: 'read' },
@@ -569,7 +571,9 @@ describe('the default session port factory', () => {
             message: 'Agents are not available in this workspace right now.',
           });
           expect(response.body.result).toBeUndefined();
-          expect(JSON.stringify(response.body.error)).not.toContain(transcript);
+          expect(JSON.stringify(response.body.error)).not.toContain(
+            escapedTranscript,
+          );
           expect(await keptResult()).toBeUndefined();
         }
 
@@ -608,7 +612,7 @@ describe('the default session port factory', () => {
             const response = await getTask();
             expect(response.body.error).toMatchObject({ code: -32012 });
             expect(JSON.stringify(response.body.error)).not.toContain(
-              transcript,
+              escapedTranscript,
             );
             expect(await keptResult()).toBeUndefined();
           } finally {
