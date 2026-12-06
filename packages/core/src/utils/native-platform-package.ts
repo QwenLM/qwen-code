@@ -30,6 +30,57 @@ export function nativePlatformPackageName(
   return `@qwen-code/native-${platform}-${arch}`;
 }
 
+function collectOwnedNodeModulesRoots(startRoot: string): string[] {
+  const owned: string[] = [path.join(startRoot, 'node_modules')];
+  const visited = new Set<string>();
+
+  // Walk upward through enclosing `node_modules` directories ONLY while every
+  // intervening step is a package installed inside another `node_modules`
+  // (e.g. `app/node_modules/<tool>/node_modules/@qwen-code/qwen-code` ->
+  // `app/node_modules`). Stop at the first non-`node_modules` ancestor so
+  // unrelated outer `node_modules` directories remain rejected.
+  let currentPackage = startRoot;
+  while (!visited.has(currentPackage)) {
+    visited.add(currentPackage);
+    const parentDir = path.dirname(currentPackage);
+    const grandParentDir = path.dirname(parentDir);
+    const parentName = path.basename(parentDir);
+    const pkgName = path.basename(currentPackage);
+
+    let enclosingNodeModules: string | null = null;
+    if (currentPackage === startRoot) {
+      if (
+        parentName === '@qwen-code' &&
+        path.basename(grandParentDir) === 'node_modules'
+      ) {
+        enclosingNodeModules = grandParentDir;
+      }
+    } else if (pkgName !== 'node_modules' && !pkgName.startsWith('.')) {
+      if (parentName === 'node_modules') {
+        enclosingNodeModules = parentDir;
+      } else if (
+        parentName.length > 1 &&
+        parentName.startsWith('@') &&
+        path.basename(grandParentDir) === 'node_modules'
+      ) {
+        enclosingNodeModules = grandParentDir;
+      }
+    }
+
+    if (!enclosingNodeModules) {
+      break;
+    }
+    owned.push(enclosingNodeModules);
+    const nextParent = path.dirname(enclosingNodeModules);
+    if (nextParent === enclosingNodeModules) {
+      break;
+    }
+    currentPackage = nextParent;
+  }
+
+  return owned;
+}
+
 function isOwnedDependencyRoot(
   bundleDir: string,
   packageName: string,
@@ -43,16 +94,8 @@ function isOwnedDependencyRoot(
   }
 
   for (const root of roots) {
-    const candidates = [path.join(root, 'node_modules', packageName)];
-    const scopeDir = path.dirname(root);
-    const nodeModulesDir = path.dirname(scopeDir);
-    if (
-      path.basename(scopeDir) === '@qwen-code' &&
-      path.basename(nodeModulesDir) === 'node_modules'
-    ) {
-      candidates.push(path.join(nodeModulesDir, packageName));
-    }
-    for (const candidate of candidates) {
+    for (const nodeModulesDir of collectOwnedNodeModulesRoots(root)) {
+      const candidate = path.join(nodeModulesDir, packageName);
       try {
         if (realpathSync(candidate) === dependencyRoot) {
           return true;
@@ -105,11 +148,22 @@ export function resolveNativePlatformPackageRoot(
   let dependencyRoot: string;
   try {
     // Follow symlinks on manifestPath first so pnpm virtual store layouts
-    // resolve sibling optionalDependencies inside `.pnpm/<pkg>/node_modules`.
+    // resolve sibling optionalDependencies inside `.pnpm/<pkg>/node_modules`,
+    // falling back to logical manifestPath for symlinked workspace packages.
     const anchorManifestPath = realpathSync(manifestPath);
-    const dependencyManifestPath = createRequire(anchorManifestPath).resolve(
-      `${packageName}/package.json`,
-    );
+    let dependencyManifestPath: string;
+    try {
+      dependencyManifestPath = createRequire(anchorManifestPath).resolve(
+        `${packageName}/package.json`,
+      );
+    } catch {
+      if (anchorManifestPath === manifestPath) {
+        return null;
+      }
+      dependencyManifestPath = createRequire(manifestPath).resolve(
+        `${packageName}/package.json`,
+      );
+    }
     dependencyManifestRealPath = realpathSync(dependencyManifestPath);
     dependencyRoot = path.dirname(dependencyManifestRealPath);
     const installed = JSON.parse(

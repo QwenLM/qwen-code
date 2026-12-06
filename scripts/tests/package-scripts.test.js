@@ -3358,6 +3358,13 @@ describe('package scripts', () => {
         expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
           /darwin-arm64: main optionalDependencies\[@qwen-code\/native-darwin-arm64\] \(0\.0\.1\) !== 1\.2\.3/,
         );
+        const extraNativePkg = JSON.parse(originalDistPkg);
+        extraNativePkg.optionalDependencies['@qwen-code/native-freebsd-x64'] =
+          '1.2.3';
+        writeFileSync(distPkgPath, JSON.stringify(extraNativePkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /unexpected native optionalDependency in main package\.json: @qwen-code\/native-freebsd-x64/,
+        );
         writeFileSync(distPkgPath, originalDistPkg);
 
         // Leaking vendored binary back into dist/ must fail.

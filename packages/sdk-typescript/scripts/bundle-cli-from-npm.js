@@ -14,9 +14,21 @@
  * and copies the necessary files into the SDK dist/cli/ directory.
  */
 
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../../../scripts/release-packages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -91,7 +103,121 @@ function main() {
     'locales',
   );
 
+  bundleSplitNativePackages(cliDistDir, sdkCliDistDir);
+
   console.log('[sdk bundle] CLI bundled successfully from npm package');
+}
+
+function findNativePackageDir(cliDistDir, spec, expectedVersion) {
+  const cliParent = dirname(cliDistDir);
+  const candidates = [
+    join(cliParent, 'native', spec.id, 'package'),
+    join(cliParent, 'native', spec.id),
+    join(cliParent, 'dist-native', spec.id),
+    join(cliDistDir, 'node_modules', spec.packageName),
+    join(cliParent, `native-${spec.id}`),
+  ];
+
+  for (const candidate of candidates) {
+    const manifestPath = join(candidate, 'package.json');
+    if (!existsSync(manifestPath)) continue;
+    try {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      if (
+        manifest.name === spec.packageName &&
+        manifest.version === expectedVersion
+      ) {
+        return candidate;
+      }
+    } catch {
+      // Ignore malformed candidate and keep searching.
+    }
+  }
+  return null;
+}
+
+function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
+  const manifestPath = join(cliDistDir, 'package.json');
+  if (!existsSync(manifestPath)) {
+    throw new Error(
+      `[sdk bundle] package.json not found in CLI package at: ${manifestPath}`,
+    );
+  }
+
+  const cliManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const optionalDeps = cliManifest?.optionalDependencies ?? {};
+  const declaredSpecs = NATIVE_PLATFORM_SPECS.filter((spec) =>
+    Object.hasOwn(optionalDeps, spec.packageName),
+  );
+  const sdkVendorDir = join(sdkCliDistDir, 'vendor');
+  if (declaredSpecs.length === 0) {
+    // Legacy pre-split CLI tarball: verify ripgrep binaries were actually
+    // copied from vendor/ rather than silently shipping a stripped tree.
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      const rgLeaf = spec.os === 'win32' ? 'rg.exe' : 'rg';
+      const rgPath = join(sdkVendorDir, 'ripgrep', spec.vendorDir, rgLeaf);
+      if (!existsSync(rgPath)) {
+        throw new Error(
+          `[sdk bundle] Missing bundled ripgrep binary for ${spec.id}: vendor/ripgrep/${spec.vendorDir}/${rgLeaf}`,
+        );
+      }
+    }
+    return;
+  }
+
+  for (const spec of NATIVE_PLATFORM_SPECS) {
+    const expectedVersion = optionalDeps[spec.packageName];
+    if (typeof expectedVersion !== 'string' || !expectedVersion) {
+      throw new Error(
+        `[sdk bundle] CLI package.json omits optionalDependency ${spec.packageName}`,
+      );
+    }
+    const nativePkgDir = findNativePackageDir(
+      cliDistDir,
+      spec,
+      expectedVersion,
+    );
+    if (!nativePkgDir) {
+      throw new Error(
+        `[sdk bundle] Missing extracted native platform package ${spec.packageName}@${expectedVersion} for ${cliDistDir}`,
+      );
+    }
+
+    for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+      const leaf = binaryName(spec.os);
+      const srcBinary = join(
+        nativePkgDir,
+        'vendor',
+        tool,
+        spec.vendorDir,
+        leaf,
+      );
+      if (!existsSync(srcBinary)) {
+        if (spec.requiredTools.includes(tool)) {
+          throw new Error(
+            `[sdk bundle] Missing required native binary in ${spec.packageName}@${expectedVersion}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
+          );
+        }
+        continue;
+      }
+
+      const destBinary = join(sdkVendorDir, tool, spec.vendorDir, leaf);
+      mkdirSync(dirname(destBinary), { recursive: true });
+      copyFileSync(srcBinary, destBinary);
+      if (spec.os !== 'win32' && process.platform !== 'win32') {
+        chmodSync(destBinary, 0o755);
+      }
+      for (const extra of extraFiles) {
+        const srcExtra = join(nativePkgDir, 'vendor', tool, extra);
+        if (existsSync(srcExtra)) {
+          copyFileSync(srcExtra, join(sdkVendorDir, tool, extra));
+        }
+      }
+    }
+    console.log(
+      `[sdk bundle] ✓ merged ${spec.packageName}@${expectedVersion} native binaries`,
+    );
+  }
 }
 
 main();

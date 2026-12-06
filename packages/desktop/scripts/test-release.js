@@ -2070,6 +2070,86 @@ globalThis.fetch = async (url) => {
     /@lydell\/node-pty-darwin-x64 is not pinned/,
   );
 
+  // QWEN_DESKTOP_SKIP_BUILD=1 reusing an npm-prepared dist/ (where split tools
+  // moved out of dist/vendor/ into dist-native/<target>/vendor/) must restore
+  // the selected target's binaries, hash them into checksums.json, drop foreign
+  // targets, and fail loudly if the target binary is missing altogether.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const nativeDarwinRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  const nativeLinuxRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'linux-x64',
+    'vendor',
+    'ripgrep',
+    'x64-linux',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeLinuxRg), { recursive: true });
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+  fs.writeFileSync(nativeLinuxRg, 'foreign-linux-rg');
+
+  const reusedNpmDist = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(reusedNpmDist.status, 0, reusedNpmDist.stderr);
+  assert.equal(
+    fs.readFileSync(stagedRipgrep, 'utf8'),
+    'npm-staged-darwin-x64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-linux',
+      ),
+    ),
+    false,
+    'foreign target vendor binaries must not be bundled into the runtime',
+  );
+  const reusedChecksums = JSON.parse(
+    fs.readFileSync(
+      path.join(runtimeDir, 'qwen-code', 'checksums.json'),
+      'utf8',
+    ),
+  );
+  assert.equal(
+    reusedChecksums['lib/vendor/ripgrep/x64-darwin/rg'],
+    crypto
+      .createHash('sha256')
+      .update('npm-staged-darwin-x64-rg')
+      .digest('hex'),
+  );
+
+  fs.rmSync(nativeDarwinRg);
+  const missingNative = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(missingNative.status, 0);
+  assert.match(
+    missingNative.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
+  );
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+
   const marker = path.join(runtimeDir, 'qwen-code', 'complete-marker');
   fs.writeFileSync(marker, 'preserve me');
   const strandedRoot = path.join(runtimeDir, '.prepare-stranded');

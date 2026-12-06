@@ -58,6 +58,62 @@ const NODE_PTY_PREBUILD_PACKAGE = new Map([
   ['win32-x64', '@lydell/node-pty-win32-x64'],
 ]);
 
+// Self-contained target table matching scripts/release-packages.mjs so this
+// script remains runnable when copied into isolated test fixtures.
+const VENDOR_TARGET_SPECS = new Map([
+  [
+    'darwin-arm64',
+    {
+      os: 'darwin',
+      vendorDir: 'arm64-darwin',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
+  ],
+  [
+    'darwin-x64',
+    { os: 'darwin', vendorDir: 'x64-darwin', requiredTools: ['ripgrep'] },
+  ],
+  [
+    'linux-arm64',
+    {
+      os: 'linux',
+      vendorDir: 'arm64-linux',
+      requiredTools: ['ripgrep', 'session-scan', 'landlock-run'],
+    },
+  ],
+  [
+    'linux-x64',
+    {
+      os: 'linux',
+      vendorDir: 'x64-linux',
+      requiredTools: ['ripgrep', 'session-scan', 'landlock-run'],
+    },
+  ],
+  [
+    'win32-x64',
+    { os: 'win32', vendorDir: 'x64-win32', requiredTools: ['ripgrep'] },
+  ],
+]);
+
+const VENDOR_TOOLS = [
+  {
+    tool: 'ripgrep',
+    binaryName: (osName) => (osName === 'win32' ? 'rg.exe' : 'rg'),
+    extraFiles: ['COPYING'],
+  },
+  {
+    tool: 'session-scan',
+    binaryName: (osName) =>
+      osName === 'win32' ? 'qwen-session-scan.exe' : 'qwen-session-scan',
+    extraFiles: [],
+  },
+  {
+    tool: 'landlock-run',
+    binaryName: () => 'qwen-landlock-run',
+    extraFiles: [],
+  },
+];
+
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error('npm_execpath is unavailable. Run through npm.');
 
@@ -117,6 +173,7 @@ try {
     }
   }
   stageNodePty(target);
+  stageTargetVendorBinaries(sourceRoot, libDir, target);
   await installNodeRuntime(nodeDir, target);
   writeLaunchers(target);
   copyRequiredFile(
@@ -472,6 +529,70 @@ function runtimeFiles(directory) {
       return entry.isDirectory() ? runtimeFiles(absolute) : [absolute];
     })
     .sort();
+}
+
+function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
+  const spec = VENDOR_TARGET_SPECS.get(runtimeTarget);
+  if (!spec) {
+    throw new Error(`Unsupported desktop vendor target: ${runtimeTarget}`);
+  }
+
+  // --skip-build can reuse an npm-prepared dist/ where split native tools were
+  // moved into dist-native/<target>/vendor/. Restore the selected target's
+  // binaries from dist-native (or packages/core/vendor) and prune foreign
+  // platform directories so Desktop carries only this target's tools.
+  const vendorRoots = [
+    path.join(root, 'dist-native', runtimeTarget, 'vendor'),
+    path.join(root, 'packages', 'core', 'vendor'),
+  ];
+  const libVendorDir = path.join(runtimeLibDir, 'vendor');
+
+  for (const { tool, binaryName, extraFiles } of VENDOR_TOOLS) {
+    const leaf = binaryName(spec.os);
+    const destToolDir = path.join(libVendorDir, tool);
+    const destBinary = path.join(destToolDir, spec.vendorDir, leaf);
+
+    if (!fs.existsSync(destBinary)) {
+      const sourceRootDir = vendorRoots.find((candidate) =>
+        fs.existsSync(path.join(candidate, tool, spec.vendorDir, leaf)),
+      );
+      if (sourceRootDir) {
+        const srcBinary = path.join(sourceRootDir, tool, spec.vendorDir, leaf);
+        fs.mkdirSync(path.dirname(destBinary), { recursive: true });
+        fs.copyFileSync(srcBinary, destBinary);
+        for (const extra of extraFiles) {
+          const srcExtra = path.join(sourceRootDir, tool, extra);
+          if (fs.existsSync(srcExtra)) {
+            fs.copyFileSync(srcExtra, path.join(destToolDir, extra));
+          }
+        }
+      } else if (spec.requiredTools.includes(tool)) {
+        throw new Error(
+          `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
+        );
+      }
+    }
+
+    if (
+      fs.existsSync(destBinary) &&
+      spec.os !== 'win32' &&
+      process.platform !== 'win32'
+    ) {
+      fs.chmodSync(destBinary, 0o755);
+    }
+
+    if (fs.existsSync(destToolDir)) {
+      const keep = new Set([spec.vendorDir, ...extraFiles]);
+      for (const entry of fs.readdirSync(destToolDir)) {
+        if (!keep.has(entry)) {
+          fs.rmSync(path.join(destToolDir, entry), {
+            recursive: true,
+            force: true,
+          });
+        }
+      }
+    }
+  }
 }
 
 function copyDirectory(source, destination) {

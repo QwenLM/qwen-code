@@ -61,16 +61,23 @@
     - 保留 `dist/vendor/` 原样，且不在 `optionalDependencies` 中声明 `@qwen-code/native-*`。
 - `scripts/create-standalone-package.js`：
   - 仅拷贝目标平台对应的 `vendor/{ripgrep,session-scan,landlock-run}` 到 `lib/vendor/`（优先取 `dist-native/<platform>/vendor/`，缺失时回退取 `packages/core/vendor/`），并裁剪 `lib/vendor/` 中任何异平台目录，使 standalone 归档在 `prepare:package` 之后构建仍完全自包含且每个归档减重约 20 MiB。
+- `packages/desktop/scripts/prepare-runtime.js` 与 `packages/vscode-ide-companion/scripts/copy-bundled-cli.js`：
+  - 当 `QWEN_DESKTOP_SKIP_BUILD=1` 复用 npm 准备好的 `dist/` 时，Desktop 从 `dist-native/<target>/vendor/`（缺失时回退至 `packages/core/vendor/`）补回所选目标平台的原生工具、裁剪异平台目录、写入 `checksums.json`，并在缺少必需工具时直接报错。
+  - `copy-bundled-cli.js` 在复用的 `dist/` 已被 `prepare:package` 裁剪时同样从 `packages/core/vendor/`（跳过 `*/src`）补回拆出的原生工具。
+- `packages/sdk-typescript/scripts/bundle-cli.js`、`packages/sdk-typescript/scripts/bundle-cli-from-npm.js`、`.github/workflows/release-sdk.yml` 与 `.github/scripts/sdk-release-package.mjs`：
+  - `bundle-cli.js`（`build_from_source`）即使在 `build:sandbox`/`prepare:package` 裁剪 `dist/vendor/` 后，也从 `dist-native/<id>/vendor/` 或 `packages/core/vendor/` 补齐全部五个平台的必需原生工具。
+  - `release-sdk.yml`（`npm_latest`）按 CLI tarball 声明的 `@qwen-code/native-*` 可选依赖下载并解压至 `${CLI_TMP_DIR}/native/<id>/package`，`bundle-cli-from-npm.js` 将其（或同级 `dist-native/<id>/`）按精确版本校验合并进 `packages/sdk-typescript/dist/cli/vendor/`，缺失时 fail-closed。
+  - `validateSdkTarball` 校验最终 `sdk.tgz` 包含全部必需的多平台原生二进制并保留 POSIX 可执行位。
 
 ### 3. 运行时安全解析
 
 新增 `packages/core/src/utils/native-platform-package.ts`：
 
-- 解析 `@qwen-code/native-<platform>-<arch>` 时**严格锚定在当前运行的 CLI 安装目录**（`createRequire(join(bundleDir, 'package.json'))`），绝不从 `process.cwd()` 解析。
+- 解析 `@qwen-code/native-<platform>-<arch>` 时**严格锚定在当前运行的 CLI 安装目录**（`createRequire(realpathSync(join(bundleDir, 'package.json')))`），绝不从 `process.cwd()` 解析。
 - 复用 `packages/cli/src/utils/npm-runtime.ts` 的归属与版本锁校验逻辑：
   1. 读取 `<bundleDir>/package.json`，要求 `optionalDependencies[packageName]` 存在精确版本号锁定。
   2. 通过 `createRequire` 解析 `${packageName}/package.json`，校验 `installed.name === packageName` 且 `installed.version === expectedVersion`。
-  3. 校验安装归属：解析出的包真实路径（`realpathSync`）必须匹配 `<bundleDir>/node_modules/<packageName>`，或（当 `bundleDir` 位于 `node_modules/@qwen-code/...` 下时）匹配同级 `<dirname(dirname(bundleDir))>/<packageName>`（兼容 npm 提升布局与 pnpm 虚拟存储）。
+  3. 校验安装归属：允许 `<bundleDir>/node_modules/<packageName>` 以及同一 npm 安装树内合法提升的外层 `node_modules/<packageName>`（仅沿外层 `node_modules` 中的真实包层级向上回溯，例如 `app/node_modules/<tool>/node_modules/@qwen-code/qwen-code` -> `app/node_modules`，遇首个非 `node_modules` 祖先即停止，保持对无关外层 `node_modules` 与跨安装树目录的拒绝）。
   4. 校验目标二进制存在、为普通文件，且 `realpathSync` 落在包根目录以内（阻止符号链接越界）。
 - 三个运行时消费方在打包模式下优先调用 `resolveNativePlatformBinary(...)`，未命中时无缝回退至既有的本地 `vendor/` 路径：
   - `packages/core/src/utils/ripgrepUtils.ts`（`getBuiltinRipgrep`）
@@ -85,7 +92,7 @@
   - `publish-packages`：在 `publish_package 'dist'` **之前**，依次通过 `publish_package`（执行 `npm publish --provenance`，规避 `pnpm publish` 将非 `bin` 文件改成 `0644` 的 #12668 缺陷，且重试时自动跳过已发布版本）发布全部五个 `dist-native/<id>` 包。
 - **`scripts/assert-release-version.mjs`**：将 `NATIVE_PLATFORM_PACKAGES` 纳入 `PUBLISHED_PACKAGES`，让 `--assert-unreleased` 与 `--assert-channel-resumable` 同时保护五个平台包。
 - **`scripts/check-release-tarball-exec-bits.mjs`**：校验 `dist-native/` 下所有 Unix 平台包在 `npm pack` 后每个预期可执行文件均保留 `0111` 权限位，拒绝空转通过，并在 `dist` 声明了 `@qwen-code/native-*` 可选依赖时拒绝主包内残留 `vendor/{ripgrep,landlock-run,session-scan}`。
-- **`Dockerfile`**：在 builder 阶段同时打包 `dist` 与当前 Linux 架构对应的 `dist-native/linux-${arch}` tarball 到 `/home/node/app/dist/*.tgz`，使 runtime 阶段的 `npm install -g /tmp/*.tgz` 直接从本地安装两者，避免向 npm registry 请求尚未发布的版本。
+- **`Dockerfile` 与 Kubernetes harness `Dockerfile`**：在 builder 阶段同时打包 `dist` 与当前 Linux 架构对应的 `dist-native/linux-${arch}` tarball 到 `dist/*.tgz`，使 runtime 阶段的 `npm install -g /tmp/*.tgz` 直接从本地安装两者，避免向 npm registry 请求尚未发布的版本。
 
 ## 约束与运维前置条件
 

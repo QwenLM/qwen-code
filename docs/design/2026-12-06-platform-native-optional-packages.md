@@ -61,16 +61,23 @@ Each generated package:
     - Leaves `dist/vendor/` untouched and omits `@qwen-code/native-*` from `optionalDependencies`.
 - `scripts/create-standalone-package.js`:
   - Populates `lib/vendor/{ripgrep,session-scan,landlock-run}` for the target archive platform only (preferring `dist-native/<platform>/vendor/`, falling back to `packages/core/vendor/`), pruning any foreign-platform directories from `lib/vendor/` so standalone archives stay self-contained and ~20 MiB leaner even when built after `prepare:package`.
+- `packages/desktop/scripts/prepare-runtime.js` & `packages/vscode-ide-companion/scripts/copy-bundled-cli.js`:
+  - When `QWEN_DESKTOP_SKIP_BUILD=1` reuses an npm-prepared `dist/`, Desktop restores the selected target's vendored native binaries from `dist-native/<target>/vendor/` (falling back to `packages/core/vendor/`), prunes foreign-platform binaries, hashes the target binaries into `checksums.json`, and fails loudly if a required binary is missing.
+  - `copy-bundled-cli.js` similarly restores split native tools from `packages/core/vendor/` (skipping `*/src`) if the reused `dist/` was stripped by `prepare:package`.
+- `packages/sdk-typescript/scripts/bundle-cli.js`, `packages/sdk-typescript/scripts/bundle-cli-from-npm.js`, `.github/workflows/release-sdk.yml`, and `.github/scripts/sdk-release-package.mjs`:
+  - `bundle-cli.js` (`build_from_source`) restores all five platforms' required native tools from `dist-native/<id>/vendor/` or `packages/core/vendor/` even after `build:sandbox`/`prepare:package` strips `dist/vendor/`.
+  - `release-sdk.yml` (`npm_latest`) downloads and extracts every `@qwen-code/native-*` optionalDependency declared by the CLI tarball into `${CLI_TMP_DIR}/native/<id>/package`, and `bundle-cli-from-npm.js` merges them (or sibling `dist-native/<id>/`) into `packages/sdk-typescript/dist/cli/vendor/` with exact version verification and fail-closed checks.
+  - `validateSdkTarball` verifies all required multi-platform native binaries are present in `sdk.tgz` and retain POSIX exec bits.
 
 ### 3. Secure Runtime Resolution
 
 Add `packages/core/src/utils/native-platform-package.ts`:
 
-- Resolves `@qwen-code/native-<platform>-<arch>` **anchored strictly to the running CLI installation directory** (`createRequire(join(bundleDir, 'package.json'))`), never to `process.cwd()`.
+- Resolves `@qwen-code/native-<platform>-<arch>` **anchored strictly to the running CLI installation directory** (`createRequire(realpathSync(join(bundleDir, 'package.json')))`), never to `process.cwd()`.
 - Mirrors `packages/cli/src/utils/npm-runtime.ts`'s ownership and pin checks:
   1. Reads `<bundleDir>/package.json` and requires an exact version pin under `optionalDependencies[packageName]`.
   2. Resolves `${packageName}/package.json` via `createRequire` and requires `installed.name === packageName` and `installed.version === expectedVersion`.
-  3. Verifies ownership: the resolved package realpath must match either `<bundleDir>/node_modules/<packageName>` or (when `bundleDir` lives under `node_modules/@qwen-code/...`) sibling `<dirname(dirname(bundleDir))>/<packageName>` (covering hoisted npm installs and pnpm virtual stores).
+  3. Verifies ownership: accepts `<bundleDir>/node_modules/<packageName>` plus enclosing `node_modules/<packageName>` directories within the same npm install tree (climbing only across genuine package hops inside enclosing `node_modules`, e.g. `app/node_modules/<tool>/node_modules/@qwen-code/qwen-code` -> `app/node_modules`, while stopping at the first non-`node_modules` ancestor so unrelated outer `node_modules` and pnpm virtual stores outside the install tree stay rejected).
   4. Verifies the target binary exists, is a regular file, and its `realpathSync` stays inside the package root (blocking symlink escapes).
 - Wire the three consumers to check `resolveNativePlatformBinary(...)` first in bundled mode and fall back cleanly to the existing local `vendor/` path:
   - `packages/core/src/utils/ripgrepUtils.ts` (`getBuiltinRipgrep`)
@@ -85,7 +92,7 @@ Add `packages/core/src/utils/native-platform-package.ts`:
   - `publish-packages`: publishes all five `dist-native/<id>` packages via `publish_package` (`npm publish --provenance`, preserving `0755` exec bits instead of `pnpm publish`'s `0644` #12668 bug, with idempotent already-published version skips) **before** `publish_package 'dist'`.
 - **`scripts/assert-release-version.mjs`**: adds `NATIVE_PLATFORM_PACKAGES` to `PUBLISHED_PACKAGES` so `--assert-unreleased` and `--assert-channel-resumable` protect all five platform packages.
 - **`scripts/check-release-tarball-exec-bits.mjs`**: verifies all expected Unix binaries inside every generated Unix package in `dist-native/` keep `0111` after `npm pack`, refuses to pass vacuously, and rejects any leftover `vendor/{ripgrep,landlock-run,session-scan}` inside the main `dist` tarball when `dist` declares `@qwen-code/native-*` optional dependencies.
-- **`Dockerfile`**: in the builder stage, packs both `dist` and the matching `dist-native/linux-${arch}` tarball into `/home/node/app/dist/*.tgz` so `npm install -g /tmp/*.tgz` installs both locally inside the sandbox image without hitting npm for an unpublished version.
+- **`Dockerfile` & Kubernetes harness `Dockerfile`**: in the builder stage, pack both `dist` and the matching `dist-native/linux-${arch}` tarball into `dist/*.tgz` so `npm install -g /tmp/*.tgz` installs both locally inside the container image without hitting npm for an unpublished version.
 
 ## Constraints & Operational Prerequisites
 

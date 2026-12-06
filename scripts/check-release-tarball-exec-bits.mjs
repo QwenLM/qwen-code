@@ -163,6 +163,19 @@ function checkSplitNativePackagesExecBits(packageDir, nativeDir) {
 
     const problems = [];
     const entries = [];
+    const knownNativePackages = new Set(NATIVE_PLATFORM_PACKAGES);
+    for (const depName of Object.keys(
+      mainManifest.optionalDependencies ?? {},
+    )) {
+      if (
+        depName.startsWith('@qwen-code/native-') &&
+        !knownNativePackages.has(depName)
+      ) {
+        problems.push(
+          `unexpected native optionalDependency in main package.json: ${depName}`,
+        );
+      }
+    }
     for (const spec of NATIVE_PLATFORM_SPECS) {
       const pinnedVersion =
         mainManifest.optionalDependencies?.[spec.packageName];
