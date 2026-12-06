@@ -39,9 +39,7 @@ import {
   SessionTranscriptChangedError,
   SessionTranscriptIdentityUnavailableError,
   SESSION_TRANSCRIPT_MAX_LIMIT,
-  SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
-  SessionTranscriptPageTooLargeError,
   SessionTranscriptCursorCodec,
   SessionTranscriptReader,
   SessionTranscriptSnapshotUnavailableError,
@@ -150,6 +148,11 @@ import {
   streamBtwSnapshots,
 } from '../btw-stream.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import {
+  registerAgentTranscriptRoute,
+  serializeWorkspaceTranscriptResponse,
+} from './agent-transcript.js';
+import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
 import {
   WorktreeResetActiveError,
   WorktreeResetInvalidStateError,
@@ -444,15 +447,6 @@ interface RegisterSessionRoutesDeps {
   >;
 }
 
-// Chosen cap for one serialized transcript response, kept proportional to
-// the core expanded-page ceiling so the two cannot drift arbitrarily. This
-// is not a derived guarantee: a single aggregated record can exceed any
-// page budget (the reader always takes at least one record so pagination
-// cannot dead-end), and replayed SessionUpdate objects are not a fixed
-// multiple of their source records. A page this route cannot serialize
-// returns transcript_page_too_large for that anchor.
-const WORKSPACE_TRANSCRIPT_RESPONSE_MAX_BYTES =
-  2 * SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES;
 const WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES = 64 * 1024;
 const TRANSCRIPT_CURSOR_TOO_LARGE_REPLAY_ERROR =
   'Transcript pagination state exceeds the safe limit';
@@ -822,23 +816,6 @@ function workspaceTranscriptCursorExceedsLimit(
 
 export const workspaceTranscriptCursorExceedsLimitForTesting =
   workspaceTranscriptCursorExceedsLimit;
-
-function serializeWorkspaceTranscriptResponse(
-  result: unknown,
-  sessionId: string,
-  maxBytes = WORKSPACE_TRANSCRIPT_RESPONSE_MAX_BYTES,
-): string {
-  const serialized = JSON.stringify(result);
-  const responseBytes = Buffer.byteLength(serialized);
-  if (responseBytes > maxBytes) {
-    throw new SessionTranscriptPageTooLargeError(
-      sessionId,
-      responseBytes,
-      maxBytes,
-    );
-  }
-  return serialized;
-}
 
 export const serializeWorkspaceTranscriptResponseForTesting =
   serializeWorkspaceTranscriptResponse;
@@ -3235,6 +3212,7 @@ export function registerSessionRoutes(
     res: Response,
     route: string,
     sessionIds: string[],
+    requireIdle = false,
   ) => {
     const run = async (
       runtime: WorkspaceRuntime,
@@ -3256,6 +3234,7 @@ export function registerSessionRoutes(
               bridge: runtime.bridge,
               coordinator: archiveCoordinator,
               coordinatorLockHeld,
+              requireIdle,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
               onError: ({ phase, sessionId, error }) => {
@@ -8084,16 +8063,12 @@ export function registerSessionRoutes(
         // so hydrate the persisted binding history before reading the summary;
         // seedSessionPrs no-ops when bindings already exist, so live state is
         // never clobbered. Best-effort: an unreadable sidecar omits bindings.
-        try {
-          const hydratedPrs = await readSessionPrs(
-            service.getPrSessionPathForArchiveState(sessionId, 'active'),
-          );
-          if (hydratedPrs && hydratedPrs.length > 0) {
-            runtime.bridge.seedSessionPrs?.(sessionId, hydratedPrs);
-          }
-        } catch {
-          // An unreadable sidecar omits the bindings, not the summary.
-        }
+        const prsUnreadable = await hydrateSessionPrsForStatus(
+          service.getPrSessionPathForArchiveState(sessionId, 'active'),
+          sessionId,
+          runtime.bridge,
+          daemonLog,
+        );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
         try {
           summary.lastUserPromptAt =
@@ -8107,8 +8082,10 @@ export function registerSessionRoutes(
           summary.lastUserPromptAt = undefined;
         }
         runtime.generationGuard?.assertOpen();
+        const hasLivePrs = Boolean(summary.prs && summary.prs.length > 0);
         res.status(200).json({
           ...summary,
+          ...(prsUnreadable && !hasLivePrs ? { prsUnreadable: true } : {}),
           ...(runtime.bridge.retireSessionIfIdle
             ? {
                 sessionId,
@@ -8290,6 +8267,24 @@ export function registerSessionRoutes(
         sessionId,
       });
     }
+  });
+
+  registerAgentTranscriptRoute(app, {
+    archiveCoordinator,
+    resolveQualifiedSessionTarget,
+    withRequestAbortSignal,
+    readTranscript: (runtime, sessionId, signal, assertOpen) => {
+      const codec = getTranscriptCursorCodec(runtime);
+      return readDaemonLocalTranscriptPage(
+        runtime,
+        sessionId,
+        { limit: 100, direction: 'backward', signal },
+        codec,
+        (state) => codec.encode(state),
+        assertOpen,
+      );
+    },
+    sendBridgeError,
   });
 
   app.get('/workspaces/:workspace/session/:id/transcript', async (req, res) => {
@@ -9085,8 +9080,8 @@ export function registerSessionRoutes(
           res.status(200).json(status);
           return;
         }
-        // The daemon, not the child, reports these launches back, so it
-        // lists them here beside the child's own tasks.
+        // The daemon, not the child, follows these launches, so it lists
+        // them here beside the child's own tasks.
         const launcher = (
           req.app.locals as {
             subSessionLauncherFor?: (
@@ -11218,6 +11213,8 @@ export function registerSessionRoutes(
     if (clientId === null) return;
     const uniqueIds = parseSessionIdsBody(req, res);
     if (uniqueIds === undefined) return;
+    const requireIdle = parseRequireIdle(req, res);
+    if (requireIdle === undefined) return;
     if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
     try {
       const operation = await deleteSessions(
@@ -11225,6 +11222,7 @@ export function registerSessionRoutes(
         res,
         'POST /sessions/delete',
         uniqueIds,
+        requireIdle,
       );
       if (!operation) return;
       const result = operation.internal
@@ -11311,9 +11309,17 @@ export function registerSessionRoutes(
       if (clientId === null) return;
       const uniqueIds = parseSessionIdsBody(req, res);
       if (uniqueIds === undefined) return;
+      const requireIdle = parseRequireIdle(req, res);
+      if (requireIdle === undefined) return;
       if (rejectActiveLiveSessionMutation(res, uniqueIds)) return;
       try {
-        const operation = await deleteSessions(req, res, route, uniqueIds);
+        const operation = await deleteSessions(
+          req,
+          res,
+          route,
+          uniqueIds,
+          requireIdle,
+        );
         if (!operation) return;
         const result = operation.internal
           ? {

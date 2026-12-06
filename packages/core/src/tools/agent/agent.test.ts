@@ -75,7 +75,9 @@ import {
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
   runWithAgentDisallowedTools,
+  runWithAgentLaunchPromptId,
 } from '../../agents/runtime/agent-context.js';
+import { runWithToolApiTiming } from '../../telemetry/tool-duration.js';
 import {
   isTeammate,
   runWithTeammateIdentity,
@@ -222,6 +224,7 @@ const baseRegistry = () => ({
   queueExternalInput: vi.fn(),
   wakeExternalInputWaiters: vi.fn(),
   appendActivity: vi.fn(),
+  clearPendingToolActivity: vi.fn(),
   registerResidentAgent: vi.fn(),
   // Boolean; the GOAL completion path calls it right before complete().
   unregisterResidentAgent: vi.fn().mockReturnValue(true),
@@ -677,10 +680,8 @@ describe('AgentTool', () => {
 
     it('rejects code mode before starting a container, including when validation is bypassed', async () => {
       config.getCodeModeOnly = () => true;
-      expect(agentTool.validateToolParams(params)).toContain(
-        'tools.codeModeOnly',
-      );
-      await expectRefused('tools.codeModeOnly', true);
+      expect(agentTool.validateToolParams(params)).toContain('tools.mode');
+      await expectRefused('tools.mode', true);
     });
 
     it('rejects nested launch rather than defaulting to host tools', async () => {
@@ -707,6 +708,15 @@ describe('AgentTool', () => {
       expect(config.getExecutionEnvironmentFactory()).not.toHaveBeenCalled();
       expect(childConfig().getExecutionEnvironment?.()).toBeUndefined();
     });
+
+    it.each([false, true])(
+      'inherits tool settlement=%s when rebasing an ordinary workspace',
+      async (required) => {
+        config.requiresAgentToolSettlement = () => required;
+        expect((await run()).error).toBeUndefined();
+        expect(childConfig().requiresAgentToolSettlement()).toBe(required);
+      },
+    );
 
     it('bounds the composition when a cleanup failure reports a long message', async () => {
       // `formatExecutionCleanupFailure` interpolates the child-process message
@@ -1039,6 +1049,7 @@ describe('AgentTool', () => {
               expect(text).toContain(`[worktree preserved: ${childPath}`);
             }
             if (mode === 'normal') {
+              expect(childConfig().requiresAgentToolSettlement()).toBe(true);
               expect(
                 fs.readFileSync(path.join(childPath, 'result.txt'), 'utf8'),
               ).toBe('last container write');
@@ -4707,7 +4718,7 @@ describe('AgentTool', () => {
     });
   });
 
-  describe('IDE diff-tab confirmation clears pendingConfirmation', () => {
+  describe('foreground subagent tool events', () => {
     let mockAgent: AgentHeadless;
 
     // Captured so execute() can emit on the invocation's eventEmitter.
@@ -4736,6 +4747,35 @@ describe('AgentTool', () => {
 
       return capturedInvocation;
     }
+
+    it('clears task timeout activity when its tool settles', async () => {
+      const message = 'Tool write_file timed out. Waiting for it to stop.';
+      const invocation = createInvocationWithEventDrivenAgent((emitter) => {
+        emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+          subagentId: 'sub-1',
+          round: 1,
+          callId: 'pending-write',
+          outputChunk: message,
+          pendingTimeout: { toolName: 'write_file', message },
+          timestamp: 42,
+        });
+        emitResult(emitter, 'pending-write', 'write_file', { success: false });
+      });
+
+      await invocation.execute(new AbortController().signal);
+
+      expect(
+        config.getBackgroundTaskRegistry().appendActivity,
+      ).toHaveBeenCalledWith(expect.any(String), {
+        name: 'write_file',
+        description: message,
+        at: 42,
+        pendingToolCallId: 'pending-write',
+      });
+      expect(
+        config.getBackgroundTaskRegistry().clearPendingToolActivity,
+      ).toHaveBeenCalledWith(expect.any(String), 'pending-write');
+    });
 
     // Emitters for one tool lifecycle of subagent 'sub-1', round 1.
     const emitCall = (
@@ -5247,6 +5287,47 @@ describe('AgentTool', () => {
       },
     );
 
+    it('attributes foreground external execution and continuation without including hook latency', async () => {
+      loadAs({ executor: { kind: 'acp', command: 'external-agent' } });
+      const hooks = installHookSystem();
+      const elapse = (ms: number) => vi.setSystemTime(Date.now() + ms);
+      vi.mocked(hooks.fireSubagentStartEvent).mockImplementation(async () => {
+        elapse(10);
+        return undefined;
+      });
+      vi.mocked(hooks.fireSubagentStopEvent)
+        .mockImplementationOnce(async () => {
+          elapse(80);
+          return new StopHookOutput({
+            decision: 'block',
+            reason: 'Continue working',
+          });
+        })
+        .mockImplementationOnce(async () => {
+          elapse(80);
+          return undefined;
+        });
+      vi.mocked(mockAgent.execute).mockImplementation(async () => {
+        elapse(40);
+      });
+      const invocation = invoke(
+        monitor({
+          description: 'External task',
+          prompt: 'Inspect',
+          run_in_background: false,
+        }),
+      );
+      const startedAt = Date.now();
+
+      expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
+      await invocation.execute();
+
+      expect(mockAgent.execute).toHaveBeenCalledTimes(2);
+      expect(hooks.fireSubagentStopEvent).toHaveBeenCalledTimes(2);
+      expect(Date.now() - startedAt).toBe(250);
+      expect(invocation.getAttributedDurationMs?.()).toBe(80);
+    });
+
     it.each([
       ['codex', DEFAULT, undefined, DEFAULT],
       ['codex', AUTO, undefined, AUTO],
@@ -5337,11 +5418,18 @@ describe('AgentTool', () => {
           background: false,
           executor: { kind: 'codex', command: 'codex' },
         });
-        const result = await launch({
-          description: 'Codex task',
-          prompt: 'Inspect',
-          run_in_background: background,
-        });
+        const invocation = invoke(
+          monitor({
+            description: 'Codex task',
+            prompt: 'Inspect',
+            run_in_background: background,
+          }),
+        );
+        expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
+        const result = await invocation.execute();
+        expect(invocation.getAttributedDurationMs?.()).toBe(
+          background ? undefined : 0,
+        );
         await vi.waitFor(() => expect(mockSubagentDispose).toHaveBeenCalled());
         expect(mockRegistry.register.mock.calls[0]?.[0]).toMatchObject({
           resumeBlockedReason: 'Codex agents are one-shot.',
@@ -5363,6 +5451,7 @@ describe('AgentTool', () => {
             [`Use ${ToolNames.SEND_MESSAGE} to continue`],
           );
           await untilCompleted();
+          expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
           expectText(
             mockRegistry.complete.mock.calls[0]?.[1],
             ['Monitor done', 'token usage and cost are unavailable'],
@@ -6870,6 +6959,27 @@ describe('AgentTool', () => {
         expect(meta.parentSessionId).toBe('test-session-id');
         expect(meta.toolUseId).toBe('nested-1');
       });
+
+      it.each([undefined, 'original-user-prompt'])(
+        'keeps the parent launch prompt %s when the nested tool has its own round ID',
+        async (rootPromptId) => {
+          const sessionId = config.getSessionId();
+          const invocation = invokeWithCallId('nested-owner');
+          await runWithAgentLaunchPromptId(sessionId, rootPromptId, () =>
+            runWithAgentContext('parent', () =>
+              runWithToolApiTiming(
+                sessionId,
+                [],
+                { prompt_id: 'parent-internal-round', call_id: 'nested-owner' },
+                () => invocation.execute(),
+              ),
+            ),
+          );
+          const meta = readSidecar('monitor-nested-owner');
+          expect(meta.parentAgentId).toBe('parent');
+          expect(meta.rootPromptId).toBe(rootPromptId);
+        },
+      );
     });
 
     // The sidecar stores exactly the caller's fork_tools (none when derived).

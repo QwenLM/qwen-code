@@ -16,10 +16,11 @@ import { getInvocationContext } from '../utils/invocation-context.js';
 
 import { resolveProviderProtocol } from '../models/modelRegistry.js';
 import {
-  SUBSCRIPTION_MODELS_CACHED,
   subscriptionModelUnavailable,
+  type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
   getModelPreferenceKey,
@@ -160,7 +161,9 @@ import { forgetAutofixPrSession } from '../tools/autofix-pr-grants.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
+  type ToolExecutionMode,
 } from '../tools/code-mode.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import type {
   ArtifactHostConfig,
   ArtifactOssConfig,
@@ -324,6 +327,7 @@ import {
 // Local config modules
 import {
   BUNDLED_GENERATED_UI_SERVER,
+  BUNDLED_GENERATED_UI_SKILL,
   BUNDLED_GENERATED_UI_TOOL,
   type BundledGeneratedUiConfig,
   type BundledGeneratedUiStatus,
@@ -617,6 +621,8 @@ export type ModelInvocableCommandExecutorResult = string | { error: string };
 export {
   ApprovalMode,
   APPROVAL_MODES,
+  APPROVAL_MODE_INFO,
+  type ApprovalModeInfo,
   type ApprovalModeValue,
 } from './approval-mode.js';
 
@@ -645,15 +651,6 @@ export class TrustGateError extends Error {
 const SESSION_AGENT_APPROVAL_MODE_ERROR =
   'A session agent always asks before writing or running commands; its approval mode stays "default".';
 
-/**
- * Information about an approval mode including display name and description.
- */
-export interface ApprovalModeInfo {
-  id: ApprovalMode;
-  name: string;
-  description: string;
-}
-
 type ManualPlanExitNoticeEventKind = 'clear' | 'manual-exit';
 
 interface ManualPlanExitNoticeEventState {
@@ -669,38 +666,6 @@ export interface ManualPlanExitNotice {
   version: number;
   currentMode: ApprovalMode;
 }
-
-/**
- * Detailed information about each approval mode.
- * Used for UI display and protocol responses.
- */
-export const APPROVAL_MODE_INFO: Record<ApprovalMode, ApprovalModeInfo> = {
-  [ApprovalMode.PLAN]: {
-    id: ApprovalMode.PLAN,
-    name: 'Plan',
-    description: 'Analyze only, do not modify files or execute commands',
-  },
-  [ApprovalMode.DEFAULT]: {
-    id: ApprovalMode.DEFAULT,
-    name: 'Default',
-    description: 'Require approval for file edits or shell commands',
-  },
-  [ApprovalMode.AUTO_EDIT]: {
-    id: ApprovalMode.AUTO_EDIT,
-    name: 'Auto Edit',
-    description: 'Automatically approve file edits',
-  },
-  [ApprovalMode.AUTO]: {
-    id: ApprovalMode.AUTO,
-    name: 'Auto',
-    description: 'LLM classifier auto-approves safe actions, blocks risky ones',
-  },
-  [ApprovalMode.YOLO]: {
-    id: ApprovalMode.YOLO,
-    name: 'YOLO',
-    description: 'Automatically approve all tools',
-  },
-};
 
 /**
  * Settings for the AUTO approval mode classifier.
@@ -1188,6 +1153,7 @@ export type WorkflowAncestorTrustProvider = (
 ) => Promise<readonly boolean[]>;
 
 export interface ConfigParameters {
+  userSettingsPath?: string;
   agentExecutionBackend?: 'container';
   executionEnvironmentFactory?: ExecutionEnvironmentFactory;
   executionEnvironment?: ExecutionEnvironment;
@@ -1312,7 +1278,8 @@ export interface ConfigParameters {
    * auto-approval and never affects registration (#10075).
    */
   eagerTools?: string[];
-  /** Replace ordinary model-facing tools with the isolated exec bridge. */
+  toolMode?: ToolExecutionMode;
+  /** @deprecated Use toolMode. */
   codeModeOnly?: boolean;
   /** Use Responses Custom Tool text input for exec in Code Mode Only. */
   freeform?: boolean;
@@ -1352,7 +1319,9 @@ export interface ConfigParameters {
    * same way boot did. See `assembleMcpServers`.
    */
   topTierMcpServers?: Record<string, MCPServerConfig>;
-  bundledGeneratedUi?: BundledGeneratedUiConfig;
+  bundledGeneratedUi?:
+    | BundledGeneratedUiConfig
+    | ((workspaceTrusted: boolean) => BundledGeneratedUiConfig);
   lsp?: {
     enabled?: boolean;
   };
@@ -1901,7 +1870,8 @@ export type TerminalImageRenderSupport =
 export interface ImageGenerationConfig {
   model: string;
   baseUrl: string;
-  apiKeyEnv: string;
+  apiKeyEnv?: string;
+  authType?: AuthType.QWEN_SUBSCRIPTION;
 }
 
 function normalizeConfigOutputFormat(
@@ -2642,6 +2612,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getCwd'
     | 'getWorkingDir'
     | 'getProjectRoot'
+    | 'requiresAgentToolSettlement'
     | 'getProjectMemoryOwner'
     | 'getPlanFilePath'
     | 'getWorkspaceContext'
@@ -2701,6 +2672,7 @@ export interface DerivedAgentConfigHandle {
 
 export interface DerivedWorktreeConfigOptions {
   customIgnoreFiles?: string[];
+  inheritAgentToolSettlement?: boolean;
 }
 
 /**
@@ -2830,6 +2802,8 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    // The in-process agent can dequeue another message as soon as a round ends.
+    requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -2869,7 +2843,7 @@ function getTrustedDerivedApprovalMode(
 }
 
 /**
- * Derives a Config whose workspace-bound state resolves to one worktree.
+ * Derives a Config whose workspace-bound state resolves to one directory.
  * Public getter overrides and Config's private field reads are rebound as a
  * single operation so callers cannot accidentally mix parent and child paths.
  */
@@ -2889,6 +2863,9 @@ export function deriveWorktreeConfig(
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    ...(!options.inheritAgentToolSettlement && {
+      requiresAgentToolSettlement: () => true,
+    }),
     getProjectMemoryOwner: () => memoryOwner,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
@@ -3046,16 +3023,17 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
-  private readonly bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
+  private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
+  private prepareBundledGeneratedUi?: (
+    workspaceTrusted: boolean,
+  ) => BundledGeneratedUiConfig;
   private bundledGeneratedUiActive = false;
+  // The live `experimental.generatedUi` value; a settings reload can change it.
+  private bundledGeneratedUiSetting: boolean;
   // Set by the owning client before initialize(); only a client that renders
   // MCP Apps can show Generated UI, so the provider stays off elsewhere.
   private mcpAppHostSupported = false;
-  private bundledGeneratedUiStatus: BundledGeneratedUiStatus = {
-    version: 1,
-    enabled: false,
-    reason: 'setting-disabled',
-  };
+  private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
   private readonly workflowAncestorTrustProvider:
@@ -3079,7 +3057,6 @@ export class Config {
   private contentGeneratorConfigSources: ContentGeneratorConfigSources = {};
   private contentGenerator?: ContentGenerator;
   private subscriptionPlan?: 'plus' | 'pro';
-  private subscriptionModelIdentity?: string;
   private readonly initialAuthType?: AuthType;
   private initialResolvedAuthType?: AuthType;
   private readonly embeddingModel: string;
@@ -3146,6 +3123,7 @@ export class Config {
   private readonly toolSearchThreshold: number;
   private readonly toolMode: ToolModeValue;
   private readonly freeform: boolean;
+  private codeModeSession?: CodeModeSession;
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
@@ -3547,8 +3525,11 @@ export class Config {
   // other instance updates it. Per-session publishing is not gated on it.
   private readonly ownsModelEnvSlot: boolean = false;
   private readonly settingsWatcher?: { stopWatching(): void };
+  private readonly userSettingsPath: string;
 
   constructor(params: ConfigParameters) {
+    this.userSettingsPath =
+      params.userSettingsPath ?? Storage.getGlobalSettingsPath();
     this.executionEnvironment = params.executionEnvironment;
     if (params.executionEnvironment) {
       this.executionEnvironments = new Set([
@@ -3668,10 +3649,17 @@ export class Config {
     this.mcpServerCommand = params.mcpServerCommand;
     this.mcpServers = params.mcpServers;
     this.topTierMcpServers = params.topTierMcpServers;
-    this.bundledGeneratedUi = Object.freeze({
-      ...params.bundledGeneratedUi,
-      enabled: params.bundledGeneratedUi?.enabled === true,
-    });
+    const bundledGeneratedUi = params.bundledGeneratedUi;
+    if (typeof bundledGeneratedUi === 'function') {
+      this.prepareBundledGeneratedUi = bundledGeneratedUi;
+      this.bundledGeneratedUi = Object.freeze({ enabled: false });
+    } else {
+      this.bundledGeneratedUi = Object.freeze({
+        ...bundledGeneratedUi,
+        enabled: bundledGeneratedUi?.enabled === true,
+      });
+    }
+    this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
     this.lspEnabled = params.lsp?.enabled ?? false;
     this.lspClient = params.lspClient;
     this.allowedMcpServers = params.allowedMcpServers;
@@ -3903,10 +3891,17 @@ export class Config {
     this.skipStartupContext = params.skipStartupContext ?? false;
     this.bareMode = params.bareMode ?? false;
     this.safeMode = params.safeMode ?? isSafeModeEnv();
+    const mode =
+      this.bareMode || this.safeMode
+        ? 'direct'
+        : (params.toolMode ?? (params.codeModeOnly ? 'code_mode' : 'direct'));
     this.toolMode =
-      params.codeModeOnly && !this.bareMode && !this.safeMode
+      mode === 'code_mode' || mode === 'repl'
         ? ToolMode.CodeModeOnly
         : ToolMode.Direct;
+    if (mode === 'repl') {
+      this.codeModeSession = new CodeModeSession();
+    }
     this.freeform =
       this.toolMode === ToolMode.CodeModeOnly && params.freeform === true;
     if (this.safeMode) {
@@ -4471,6 +4466,7 @@ export class Config {
       : (this.overrideExtensions ?? []).filter(
           (n) => n.trim() !== '' && n.toLowerCase() !== 'none',
         );
+    // Load before any startup consumer so they share the same extension cache.
     recordStartupEvent('config_initialize_extensions_initial_start');
     if (
       !this.executionEnvironment &&
@@ -4633,6 +4629,7 @@ export class Config {
                       PermissionMode.Default,
                     signal,
                     (input['tool_call_id'] as string) || undefined,
+                    request.registerTimeoutOutput,
                   );
                   break;
                 }
@@ -4691,6 +4688,7 @@ export class Config {
                       | PermissionSuggestion[]
                       | undefined) || undefined,
                     signal,
+                    request.registerTimeoutOutput,
                   );
                   break;
                 case 'PermissionDenied':
@@ -4953,16 +4951,6 @@ export class Config {
       this.subagentManager.loadSessionSubagents(this.sessionSubagents);
     }
 
-    recordStartupEvent('config_initialize_extensions_final_start');
-    if (
-      !this.executionEnvironment &&
-      !this.shellExecutionSandbox &&
-      !this.getBareMode() &&
-      !this.isSafeMode()
-    ) {
-      await this.extensionManager.refreshCache();
-    }
-    recordStartupEvent('config_initialize_extensions_final_end');
     options?.signal?.throwIfAborted();
 
     if (!this.provisionalWorkspace) {
@@ -6105,7 +6093,6 @@ export class Config {
     this.contentGeneratorConfigSources = {};
     this.initialResolvedAuthType = undefined;
     this.subscriptionPlan = undefined;
-    this.subscriptionModelIdentity = undefined;
     this.modelsConfig.clearAuth();
     this.toolRegistry?.unregisterTool(ToolNames.WEB_SEARCH);
     this.notifyModelChangeListeners();
@@ -6274,21 +6261,82 @@ export class Config {
     this.initialResolvedAuthType = undefined;
   }
 
+  private refreshSubscriptionReasoningSnapshot(): boolean {
+    const current = this.getReasoningSnapshot();
+    const pending = this.latestReasoningSnapshot;
+    const subscription = captureReasoningSnapshot(
+      this.getAllConfiguredModels().filter(
+        (model) => model.authType === AuthType.QWEN_SUBSCRIPTION,
+      ),
+    );
+    const merge = (snapshot: ReasoningSnapshot): ReasoningSnapshot =>
+      Object.freeze([
+        ...snapshot.filter(
+          (row) => row.authType !== AuthType.QWEN_SUBSCRIPTION,
+        ),
+        ...subscription,
+      ]);
+    this.latestReasoningSnapshot = merge(current);
+    const changed = this.applyReasoningOverrides();
+    this.latestReasoningSnapshot = pending
+      ? merge(pending)
+      : this.reasoningSnapshot;
+    return changed;
+  }
+
+  invalidateSubscriptionModels(): void {
+    this.modelsConfig.invalidateSubscriptionModels();
+    this.notifyModelChangeListeners();
+  }
+
+  copySubscriptionModelsFrom(source: Config): void {
+    const models = source.getSubscriptionModelIds();
+    const metadata = source
+      .getAllConfiguredModels()
+      .filter(
+        (model) =>
+          !model.isRuntimeModel &&
+          model.authType === AuthType.QWEN_SUBSCRIPTION &&
+          models.includes(model.id),
+      )
+      .map((model) => ({
+        id: model.id,
+        name: model.label,
+        description: model.description,
+        modalities: model.modalities,
+        contextWindowSize: model.contextWindowSize,
+        thinkingStrength: model.thinkingStrength,
+      }));
+    this.modelsConfig.setSubscriptionModels(models, metadata);
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
+  }
+
+  getSubscriptionModelIds(scene?: SubscriptionScene): string[] {
+    return this.modelsConfig.getSubscriptionModelIds(scene);
+  }
+
+  hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
+    return this.modelsConfig.hasSubscriptionCatalog(scene);
+  }
+
   async refreshSubscriptionModels(signal?: AbortSignal) {
-    const session = new QwenSubscriptionSession();
-    const identity = session.getIdentity();
-    this.subscriptionModelIdentity = undefined;
     const result = await this.modelsConfig.refreshSubscriptionModels(
       signal,
       this.getCliVersion(),
     );
-    if (identity && session.getIdentity() === identity) {
-      this.subscriptionModelIdentity = identity;
-    }
-    const previous = this.warnings.indexOf(SUBSCRIPTION_MODELS_CACHED);
-    if (previous !== -1) this.warnings.splice(previous, 1);
-    if (result.cached) this.warnings.push(SUBSCRIPTION_MODELS_CACHED);
-    this.notifyModelChangeListeners();
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
+    return result;
+  }
+
+  async refreshSubscriptionScenes(signal?: AbortSignal) {
+    const result = await this.modelsConfig.refreshSubscriptionScenes(
+      signal,
+      this.getCliVersion(),
+    );
+    if (!this.refreshSubscriptionReasoningSnapshot())
+      this.notifyModelChangeListeners();
     return result;
   }
 
@@ -6304,7 +6352,6 @@ export class Config {
     return this.rebuildContentGenerator(
       authMethod,
       isInitialAuth,
-      true,
       subscriptionFallbackModel,
       allowUnlistedSubscriptionModel,
     );
@@ -6313,7 +6360,6 @@ export class Config {
   private async rebuildContentGenerator(
     authMethod: AuthType,
     isInitialAuth: boolean | undefined,
-    refreshSubscriptionModels: boolean,
     subscriptionFallbackModel?: string,
     allowUnlistedSubscriptionModel?: boolean,
   ) {
@@ -6344,13 +6390,10 @@ export class Config {
 
     let fallbackModel: string | undefined;
     if (authMethod === AuthType.QWEN_SUBSCRIPTION) {
-      const { models } = refreshSubscriptionModels
-        ? await this.refreshSubscriptionModels()
-        : {
-            models: this.modelsConfig
-              .getAvailableModelsForAuthType(authMethod)
-              .map((model) => model.id),
-          };
+      const models = this.modelsConfig
+        .getAvailableModelsForAuthType(authMethod)
+        .filter((model) => model.subscriptionChatModel !== false)
+        .map((model) => model.id);
       const selected = this.modelsConfig.getModel();
       if (selected && !models.includes(selected)) {
         if (
@@ -6360,9 +6403,9 @@ export class Config {
         ) {
           fallbackModel = subscriptionFallbackModel;
         } else if (
-          !isInitialAuth ||
-          !allowUnlistedSubscriptionModel ||
-          priorGeneration.authType !== authMethod
+          !isInitialAuth &&
+          (!allowUnlistedSubscriptionModel ||
+            priorGeneration.authType !== authMethod)
         ) {
           throw new Error(subscriptionModelUnavailable(selected));
         }
@@ -6854,6 +6897,10 @@ export class Config {
     // not a lifecycle transition: ending it here would record session.end for
     // a live session and pair it with a duplicate session.start.
     const isSessionTransition = nextSessionId !== previousSessionId;
+    if (this.codeModeSession) {
+      this.codeModeSession.dispose();
+      this.codeModeSession = new CodeModeSession();
+    }
     if (isSessionTransition) {
       logSessionEnd(this);
     }
@@ -6889,6 +6936,7 @@ export class Config {
       // without asking; a resumed watch asks again.
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
+      this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
       // The web search budget belongs to the session, like the grants above.
       this.webSearchSessionUsage.calls = 0;
       // So does the Advisor budget, reset in place for the same reason the
@@ -8360,17 +8408,7 @@ export class Config {
     // we captured off the still-intact live contentGeneratorConfig above. This is
     // a no-op when the new model disables thinking (`reasoning: false`), since
     // setReasoningEffort() skips that case and never silently re-enables it.
-    const reuseSubscriptionModels =
-      authType === AuthType.QWEN_SUBSCRIPTION &&
-      this.contentGeneratorConfig.authType === authType &&
-      this.subscriptionModelIdentity !== undefined &&
-      new QwenSubscriptionSession().getIdentity() ===
-        this.subscriptionModelIdentity;
-    if (reuseSubscriptionModels) {
-      await this.rebuildContentGenerator(authType, undefined, false);
-    } else {
-      await this.refreshAuth(authType);
-    }
+    await this.refreshAuth(authType);
     if (priorReasoningEffort && !this.hasWorkspaceModelReasoningPreference()) {
       this.setReasoningEffort(priorReasoningEffort);
     }
@@ -8792,6 +8830,10 @@ export class Config {
     return this.targetDir;
   }
 
+  getUserSettingsPath(): string {
+    return this.userSettingsPath;
+  }
+
   bindProjectMemoryToWorkspace(
     memoryBaseDir = this.projectMemoryBaseDir,
   ): void {
@@ -8962,6 +9004,7 @@ export class Config {
   }
 
   private async shutdownResourcesOnce(): Promise<void> {
+    this.getCodeModeSession()?.dispose();
     let resourceError: unknown;
     try {
       if (Object.hasOwn(this, 'hookSystem')) {
@@ -9229,7 +9272,7 @@ export class Config {
     // `authoredName` is absent whenever the two spellings are the same.
     if (
       skill.level === 'bundled' &&
-      skill.name === 'generated-ui' &&
+      skill.name === BUNDLED_GENERATED_UI_SKILL &&
       !this.getBundledGeneratedUiStatus().enabled
     ) {
       return false;
@@ -9335,6 +9378,12 @@ export class Config {
 
   getCodeModeOnly(): boolean {
     return this.toolMode === ToolMode.CodeModeOnly;
+  }
+
+  getCodeModeSession(): CodeModeSession | undefined {
+    return Object.hasOwn(this, 'codeModeSession')
+      ? this.codeModeSession
+      : undefined;
   }
 
   getFreeform(): boolean {
@@ -9468,8 +9517,14 @@ export class Config {
     return this.mcpAppHostSupported && this.sessionSourceType !== 'channel';
   }
 
-  private generatedUiUnavailableReason(): BundledGeneratedUiStatus['reason'] {
-    if (!this.bundledGeneratedUi.enabled) return 'setting-disabled';
+  private generatedUiUnavailableReason({
+    enabled = this.bundledGeneratedUiSetting,
+    requireAssets = true,
+  }: {
+    enabled?: boolean;
+    requireAssets?: boolean;
+  } = {}): BundledGeneratedUiStatus['reason'] {
+    if (!enabled) return 'setting-disabled';
     if (!this.rendersMcpApps()) return 'unsupported-client';
     if (
       this.getBareMode() ||
@@ -9487,7 +9542,10 @@ export class Config {
     if (this.bundledGeneratedUi.unavailableReason) {
       return this.bundledGeneratedUi.unavailableReason;
     }
-    if (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir) {
+    if (
+      requireAssets &&
+      (!this.bundledGeneratedUi.server || !this.bundledGeneratedUi.skillsDir)
+    ) {
       return 'assets-missing';
     }
     if (
@@ -9520,6 +9578,13 @@ export class Config {
   private initializeBundledGeneratedUi(
     options?: ConfigInitializeOptions,
   ): void {
+    if (this.prepareBundledGeneratedUi) {
+      this.bundledGeneratedUi = Object.freeze(
+        this.prepareBundledGeneratedUi(this.isTrustedFolder()),
+      );
+      this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
+      this.prepareBundledGeneratedUi = undefined;
+    }
     const reason =
       this.bundledGeneratedUi.enabled &&
       this.rendersMcpApps() &&
@@ -9548,7 +9613,9 @@ export class Config {
 
   getBundledGeneratedUiStatus(): BundledGeneratedUiStatus {
     if (!this.bundledGeneratedUiActive) {
-      return { ...this.bundledGeneratedUiStatus };
+      return this.bundledGeneratedUiStatus
+        ? { ...this.bundledGeneratedUiStatus }
+        : { version: 1, enabled: false, reason: 'setting-disabled' };
     }
     const reason = this.generatedUiUnavailableReason();
     return reason
@@ -9556,8 +9623,64 @@ export class Config {
       : { version: 1, enabled: true };
   }
 
+  needsGeneratedUiRestart(): boolean {
+    const reason = this.bundledGeneratedUiStatus?.reason;
+    return (
+      !this.bundledGeneratedUiActive &&
+      !this.shutdownRequested &&
+      (reason === 'setting-disabled' ||
+        reason === 'policy-disabled' ||
+        reason === 'provider-conflict') &&
+      this.generatedUiUnavailableReason({
+        enabled: true,
+        requireAssets: false,
+      }) === undefined
+    );
+  }
+
+  /**
+   * Applies a reloaded `experimental.generatedUi`. Only a session that started
+   * with the feature active can change its status, which adds the bundled
+   * server to its MCP servers or drops it. A now-eligible session that did
+   * not activate the feature at startup needs to be recreated.
+   */
+  async applyGeneratedUiSetting(
+    enabled: boolean,
+    { deferMcpReconcile = false }: { deferMcpReconcile?: boolean } = {},
+  ): Promise<{ changed: boolean; restartRequired: boolean }> {
+    if (!this.bundledGeneratedUiActive) {
+      return {
+        changed: false,
+        restartRequired: enabled && this.needsGeneratedUiRestart(),
+      };
+    }
+    const wasEnabled = this.getBundledGeneratedUiStatus().enabled;
+    this.bundledGeneratedUiSetting = enabled;
+    const changed = this.getBundledGeneratedUiStatus().enabled !== wasEnabled;
+    if (changed) {
+      const reconciliation = (async () => {
+        try {
+          // Startup discovery may already have read the previous server list.
+          await this.waitForMcpReady();
+          if (this.shutdownRequested) return;
+          await this.refreshMcpServers();
+          if (deferMcpReconcile && !this.shutdownRequested) {
+            await this.llmClient?.setTools();
+          }
+        } catch (error) {
+          this.debugLogger.warn(
+            `Generated UI MCP reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      })();
+      if (!deferMcpReconcile) await reconciliation;
+    }
+    return { changed, restartRequired: false };
+  }
+
   getBundledGeneratedUiSkillsDir(): string | undefined {
-    return this.getBundledGeneratedUiStatus().enabled
+    // Discovery keeps the prepared skill cached. isSkillEnabled controls use.
+    return this.bundledGeneratedUiActive
       ? this.bundledGeneratedUi.skillsDir
       : undefined;
   }
@@ -11316,6 +11439,11 @@ export class Config {
     });
   }
 
+  /** Whether the caller needs tool settlement before it reuses the agent or workspace. */
+  requiresAgentToolSettlement(): boolean {
+    return false;
+  }
+
   /**
    * The loop path a surface runs: unified off -> legacy; otherwise the kernel
    * only when the event-bus switch is on AND the surface's execution branch
@@ -11548,6 +11676,19 @@ export class Config {
     }
     if (!selector) return undefined;
 
+    if (
+      selector.authType === AuthType.QWEN_SUBSCRIPTION &&
+      (!parsedSetting.baseUrl ||
+        parsedSetting.baseUrl === QWEN_SUBSCRIPTION_BASE_URL) &&
+      !new QwenSubscriptionSession().isSignedIn()
+    ) {
+      return {
+        model: selector.modelId,
+        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+      };
+    }
+
     const routeMatches = this.getAllConfiguredModels().filter(
       (model) =>
         isImageGenerationCapable(model) &&
@@ -11560,6 +11701,14 @@ export class Config {
     if (routeMatches.length !== 1) return undefined;
 
     const match = routeMatches[0]!;
+    if (match.authType === AuthType.QWEN_SUBSCRIPTION) {
+      if (!match.subscriptionScenes?.includes('image')) return undefined;
+      return {
+        model: match.id,
+        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+      };
+    }
     const apiKeyEnv = match.envKey?.trim();
     const configuredBaseUrl = match.registryBaseUrl?.trim();
     if (!apiKeyEnv || !configuredBaseUrl) return undefined;
@@ -11841,6 +11990,29 @@ export class Config {
       this.workflowsEnabledByReviewSkill ||= this.workflowsEnabled !== true;
       this.setWorkflowsEnabled(true);
       await this.getLlmClient().setTools();
+    }
+  }
+
+  /**
+   * Registers the `autofix_pr` tool on demand when the bundled `/autofix-pr`
+   * skill activates, so ordinary sessions do not carry it in their tool list.
+   */
+  async enableAutofixPrTool(): Promise<void> {
+    if (
+      this.sessionExecutionEngine === 'managed' ||
+      this.getExecutionEnvironment() ||
+      this.shellExecutionSandbox ||
+      this.getBareMode() ||
+      this.provisionalWorkspace ||
+      this.isWorkspaceAgentSession() ||
+      !isTopLevelSession()
+    ) {
+      return;
+    }
+    const registry = this.getToolRegistry();
+    if (!registry) return;
+    if (await this.registerAutofixPrTool(registry)) {
+      await this.getLlmClient()?.setTools();
     }
   }
 
@@ -13971,6 +14143,17 @@ export class Config {
     return registry.getAllToolNames().includes(ToolNames.WORKFLOW);
   }
 
+  private async registerAutofixPrTool(
+    registry: ToolRegistry,
+  ): Promise<boolean> {
+    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR)) return true;
+    await this.registerLazyTool(registry, ToolNames.AUTOFIX_PR, async () => {
+      const { AutofixPrTool } = await import('../tools/autofix-pr.js');
+      return new AutofixPrTool(this);
+    });
+    return registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR);
+  }
+
   private async registerImageGenerationTool(
     registry: ToolRegistry,
   ): Promise<void> {
@@ -14211,7 +14394,7 @@ export class Config {
     if (environment) {
       if (this.getCodeModeOnly()) {
         throw new Error(
-          'Container execution cannot be combined with tools.codeModeOnly.',
+          'Container execution requires tools.mode to be "direct".',
         );
       }
       const [{ createExecutionTools }, { wrapExecutionTool }] =
@@ -14327,10 +14510,12 @@ export class Config {
       const { ToolCallTool } = await import('../tools/tool-call.js');
       return new ToolCallTool(registry);
     });
-    await registerLazy(ToolNames.TOOL_SEARCH, async () => {
-      const { ToolSearchTool } = await import('../tools/tool-search.js');
-      return new ToolSearchTool(this);
-    });
+    if (this.getToolMode() === ToolMode.Direct) {
+      await registerLazy(ToolNames.TOOL_SEARCH, async () => {
+        const { ToolSearchTool } = await import('../tools/tool-search.js');
+        return new ToolSearchTool(this);
+      });
+    }
     await registerLazy(ToolNames.READ_MCP_RESOURCE, async () => {
       const { ReadMcpResourceTool } = await import(
         '../tools/read-mcp-resource.js'
@@ -14551,11 +14736,6 @@ export class Config {
         return new LoopWakeupTool(this);
       });
     }
-
-    await registerLazy(ToolNames.AUTOFIX_PR, async () => {
-      const { AutofixPrTool } = await import('../tools/autofix-pr.js');
-      return new AutofixPrTool(this);
-    });
 
     // create_sub_session is daemon-only: it needs the bridge, wired onto the
     // Config as a sub-session spawner by the ACP session. Registering it

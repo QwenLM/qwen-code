@@ -30,10 +30,6 @@ export class NoopHookCoordinator implements HookCoordinatorAdapter {
     return null;
   }
 
-  drainPendingAsyncContext(): string | undefined {
-    return undefined;
-  }
-
   async fireStopFailure(): Promise<void> {}
 
   dispose(): void {}
@@ -294,10 +290,6 @@ export class DefaultHookCoordinator implements HookCoordinatorAdapter {
     })();
   }
 
-  drainPendingAsyncContext(): string | undefined {
-    return this.hookSystem.drainPendingAsyncContext();
-  }
-
   async fireStopFailure(
     error: StopFailureErrorType,
     options?: StopFailureOptions,
@@ -357,10 +349,6 @@ export class SubagentHookCoordinator implements HookCoordinatorAdapter {
       }
       return processAfterHookOutput(hookOutput, pendingAtts);
     })();
-  }
-
-  drainPendingAsyncContext(): string | undefined {
-    return this.hookSystem.drainPendingAsyncContext();
   }
 
   async fireStopFailure(

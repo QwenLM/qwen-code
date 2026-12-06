@@ -2,8 +2,36 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createScheduledTaskCancellation,
+  createScheduledTaskDrop,
+  isScheduledTaskCancellation,
+  isScheduledTaskDrop,
   runScheduledTaskManually,
 } from './scheduledTaskManualRun';
+
+describe('deliberate drop vs refusal taxonomy', () => {
+  it('keeps a drop OUTSIDE the cancellation family so family-silencing consumers still report it', () => {
+    const drop = createScheduledTaskDrop('superseded by another run');
+    const refusal = createScheduledTaskCancellation(
+      'Another scheduled run is already dispatching',
+    );
+
+    // A drop is deliberately OUTSIDE the family: consumers that silence the
+    // family (Run now, stop paths) must keep reporting a run that never started.
+    expect(isScheduledTaskCancellation(drop)).toBe(false);
+    expect(isScheduledTaskCancellation(refusal)).toBe(true);
+
+    // The in-session start silences only its own drop: a refusal of the click
+    // just made starts nothing and must still be reported.
+    expect(isScheduledTaskDrop(drop)).toBe(true);
+    expect(isScheduledTaskDrop(refusal)).toBe(false);
+    expect(isScheduledTaskDrop(new Error('superseded by another run'))).toBe(
+      false,
+    );
+    expect(isScheduledTaskDrop(new DOMException('cleared', 'AbortError'))).toBe(
+      false,
+    );
+  });
+});
 
 function makeTask(
   overrides: Partial<DaemonScheduledTask> = {},
@@ -58,6 +86,28 @@ describe('runScheduledTaskManually owner matching', () => {
     expect(onRunPrompt).not.toHaveBeenCalled();
     expect(actions.runScheduledTask).not.toHaveBeenCalled();
     expect(reload).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('reports a Run now that was dropped before it started, instead of silencing it', async () => {
+    const task = makeTask();
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn(),
+      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    };
+    // The user asked for this run and it never reached the daemon. The drop tag
+    // sits outside the cancellation family precisely so this consumer reports.
+    const onRunPrompt = vi
+      .fn()
+      .mockRejectedValue(createScheduledTaskDrop('superseded by another run'));
+    const onError = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload: vi.fn(),
+      onError,
+    });
+
     expect(onError).toHaveBeenCalledOnce();
   });
 

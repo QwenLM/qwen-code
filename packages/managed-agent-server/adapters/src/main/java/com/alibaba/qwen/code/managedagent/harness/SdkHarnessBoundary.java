@@ -7,8 +7,10 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.InputStream;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Converts SDK failures at the adapter boundary, including deferred stream reads. */
@@ -42,11 +44,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public void runLifecycleChildOperation(OperationRecord operation, Map<String, Object> body) {
         run(() -> delegate.runLifecycleChildOperation(operation, body));
-    }
-
-    @Override
-    public Map<String, Object> drainInstance(String instanceId, String operationId) {
-        return call(() -> delegate.drainInstance(instanceId, operationId));
     }
 
     @Override
@@ -106,6 +103,38 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSideQueries() {
+        return call(delegate::supportsSideQueries);
+    }
+
+    @Override
+    public SideQueryTarget prepareSideQuery(String tenantId, String sessionId) {
+        return call(() -> {
+            var prepared = delegate.prepareSideQuery(tenantId, sessionId);
+            return new SideQueryTarget() {
+                @Override public String instanceId() { return prepared.instanceId(); }
+                @Override public String bootId() { return prepared.bootId(); }
+                @Override public Map<String, Object> submit(Map<String, Object> body) {
+                    return call(() -> prepared.submit(body));
+                }
+                @Override public Map<String, Object> status(String queryId, Map<String, Object> claim) {
+                    return call(() -> prepared.status(queryId, claim));
+                }
+                @Override public void cancel(String queryId, Map<String, Object> claim) {
+                    run(() -> prepared.cancel(queryId, claim));
+                }
+                @Override public void close() { run(prepared::close); }
+            };
+        });
+    }
+
+    @Override
+    public void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        run(() -> delegate.cancelSideQuery(tenantId, sessionId, queryId, instanceId, bootId, claim));
+    }
+
+    @Override
     public boolean supportsEventIngest() {
         return call(delegate::supportsEventIngest);
     }
@@ -116,13 +145,34 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
-        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities, placesNew));
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities));
+    }
+
+    @Override
+    public boolean awaitsContract() {
+        return call(delegate::awaitsContract);
+    }
+
+    @Override
+    public Long unclaimedDemandAgeMillis(String tenantId, String sessionId) {
+        return call(() -> delegate.unclaimedDemandAgeMillis(tenantId, sessionId));
     }
 
     @Override
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
         return call(() -> delegate.acceptsWorkPullReoffers(instanceId, bootId));
+    }
+
+    @Override
+    public boolean servesClaim(HarnessPlacementStore.Placement placement,
+            HarnessPlacementStore.LifecycleClaim lifecycle) {
+        return call(() -> delegate.servesClaim(placement, lifecycle));
+    }
+
+    @Override
+    public boolean acceptsPackagePreparation(String instanceId, String bootId) {
+        return call(() -> delegate.acceptsPackagePreparation(instanceId, bootId));
     }
 
     @Override
@@ -142,14 +192,20 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        delegate.observeTerminal(tenantId, sessionId, bootId, promptId);
+    }
+
+    @Override
     public String pullHolderBoot(String tenantId, String sessionId) {
         return call(() -> delegate.pullHolderBoot(tenantId, sessionId));
     }
 
     @Override
-    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
-        run(() -> delegate.pushEvents(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence));
+    public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
+        run(() -> delegate.pushEvents(tenantId, sessionId, holderBootId, turnId, promptId, eventEpoch, afterSequence,
+                deadlineNanos));
     }
 
     @Override
@@ -230,11 +286,31 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSkillAllowedTools() {
+        return call(delegate::supportsSkillAllowedTools);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return call(delegate::supportsMcpTrust);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return call(delegate::supportsSubagentApprovalMode);
+    }
+
+    @Override
     public boolean supportsPackagePreparation() { return call(delegate::supportsPackagePreparation); }
 
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
         return call(() -> delegate.preparePackage(metadata, source));
+    }
+
+    @Override
+    public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source, Instant deadline) {
+        return call(() -> delegate.preparePackage(metadata, source, deadline));
     }
 
     @Override
@@ -401,8 +477,10 @@ public final class SdkHarnessBoundary implements HarnessConnector {
 
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
-        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId));
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
+        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId,
+                dispatchLeased));
     }
 
     @Override

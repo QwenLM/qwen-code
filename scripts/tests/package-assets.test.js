@@ -1003,6 +1003,39 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
+  it('copies session-scan binaries without their Rust sources', () => {
+    const rootDir = createFixtureRoot();
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/src/qwen-session-scan.rs',
+      'fn main() {}\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
+      'binary\n',
+    );
+    stubConsole();
+
+    copyBundleAssets({ root: rootDir });
+
+    expect(
+      existsSync(
+        path.join(
+          rootDir,
+          'dist',
+          'vendor',
+          'session-scan',
+          'x64-linux',
+          'qwen-session-scan',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan', 'src')),
+    ).toBe(false);
+  });
+
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {
     const rootDir = createFixtureRoot();
     writeFile(

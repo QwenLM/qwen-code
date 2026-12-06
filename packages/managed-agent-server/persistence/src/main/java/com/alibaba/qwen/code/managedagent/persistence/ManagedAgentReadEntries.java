@@ -67,6 +67,14 @@ class ManagedAgentReadEntries {
         return sessionQueries.findSessionById(sessionId);
     }
 
+    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
+        return sessionQueries.findSessionWorktree(tenantId, sessionId);
+    }
+
+    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
+        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
+    }
+
     public SessionPage listSessions(String tenantId, String actorId,
             Long beforeCreatedAt, String beforeSessionId, int limit) {
         return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId, limit, "all", "");
@@ -203,15 +211,23 @@ class ManagedAgentReadEntries {
         return messageProjection.findMaterializationTargets(limit);
     }
 
-    public List<DispatchTarget> findDispatchable(long now, int limit) {
-        return turnExecution.findDispatchable(now, limit);
+    public List<DispatchTarget> findDispatchable(int limit) {
+        return turnExecution.findDispatchable(limit);
     }
 
-    public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
-        return turnExecution.findRuntimeRecoveryParked(now, limit);
+    public List<DispatchTarget> findRuntimeRecoveryParked(int limit) {
+        return turnExecution.findRuntimeRecoveryParked(limit);
     }
 
-    public List<DispatchTarget> findPullHeldCancels(long now, int limit) {
-        return turnHandOff.findPullHeldCancels(now, limit);
+    public List<DispatchTarget> findPullHeldCancels(int limit) {
+        return turnHandOff.findPullHeldCancels(limit);
+    }
+
+    public long databaseNow() {
+        return turnExecution.databaseNow();
+    }
+
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
     }
 }

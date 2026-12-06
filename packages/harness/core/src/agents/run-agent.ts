@@ -80,6 +80,10 @@ import {
   buildSkillMetadataTags,
 } from '../skills/inlineSkillActivation.js';
 import type { QueryEvent, Terminal } from '../core/query-event.js';
+import {
+  assertSkillCanActivate,
+  waitForSkillActivationState,
+} from '../skills/skillActivationState.js';
 import type { Message } from '../protocol/transcript/message.js';
 import type { ModelStreamUserContent } from '../provider/modelStreamRequest.js';
 import { createUserMessage } from '../protocol/transcript/conversions.js';
@@ -97,6 +101,7 @@ import {
   completeForkContextMessages,
 } from '../utils/forkContextUtils.js';
 import { buildModelProjectionOptions } from '../utils/modelProjectionOptions.js';
+
 import { runWithAgentContext } from '../utils/agentContext.js';
 import { getCwd, runWithCwdOverride } from '../utils/Shell.js';
 import {
@@ -105,6 +110,7 @@ import {
 } from '../hooks/sessionHooks.js';
 import { runSubagent, type RunSubagentParams } from './run-subagent.js';
 import { runForkedAgent } from '../core/forkedAgent.js';
+import { getForkCompletionBillingTelemetry } from '../model-request/credit-telemetry.js';
 import { createAttachmentContext } from '../attachments/get-attachments.js';
 import { isContextAttachmentMessage } from '../attachments/context-messages.js';
 import { HookEventName, truncateHookOutput } from '../hooks/types.js';
@@ -122,9 +128,11 @@ import {
   customContextContext,
   snapshotCustomContext,
 } from '../utils/sessionIdContext.js';
+import {
+  buildSubagentExtensionRawRecord,
+  buildSubagentFinishedAttributes,
+} from './subagent-event.js';
 import type { ExtensionExecutionRawRecord } from '../extensions/extension-features.js';
-import { collectErrorCodes, getErrorType } from '../utils/errors.js';
-import { getForkCompletionBilling } from '../model-request/credit-usage.js';
 import { renderUserMemory } from '../prompts/snippets.js';
 import {
   createTaskNotificationEvent,
@@ -144,6 +152,7 @@ import {
 } from './teams/agent-team-runtime.js';
 import { createAgentTeamHookCoordinator } from './teams/agent-team-hook-coordinator.js';
 import { deriveTeammateIdleSummary } from './teams/agent-team-main-delivery.js';
+import { getThinkingTokenCount } from '../protocol/provider/usage-converter.js';
 
 /**
  * Extract text from the last assistant message that contains text blocks.
@@ -657,6 +666,11 @@ Changes made here will not affect the main working tree until explicitly merged.
   }
 
   if (definition.skills && definition.skills.length > 0) {
+    await Promise.all(
+      definition.skills.map((name) =>
+        waitForSkillActivationState(context.config, name),
+      ),
+    );
     const skillManager = context.config.getSkillManager();
     const skillEntries = definition.skills
       .map((skillName) => {
@@ -679,7 +693,7 @@ Changes made here will not affect the main working tree until explicitly merged.
     );
     try {
       // 每个预加载 Skill 独立留痕，但仍按原顺序把正文注入子代理。
-      const skillBodies = await Promise.all(
+      const preparedSkills = await Promise.all(
         skillEntries.map(async (_entry, index) => {
           const call = calls[index];
           signal.throwIfAborted();
@@ -687,9 +701,27 @@ Changes made here will not affect the main working tree until explicitly merged.
           // Hook 在取消后也可能正常返回；此时不能再准备正文或继续启动子代理。
           signal.throwIfAborted();
 
-          const skill = skillManager.getSkill(String(call.input['skill']));
-          if (!skill || skill.disabled)
-            throw new Error('Preloaded skill is unavailable.');
+          const requestedSkill = String(call.input['skill']);
+          await waitForSkillActivationState(context.config, requestedSkill);
+          signal.throwIfAborted();
+          const activationContext = {
+            source: 'agent_preload' as const,
+            isMainSession: false,
+          };
+          const skill = assertSkillCanActivate(
+            context.config,
+            requestedSkill,
+            activationContext,
+          );
+          const beforeShellCommand = () => {
+            signal.throwIfAborted();
+            assertSkillCanActivate(
+              context.config,
+              skill.name,
+              activationContext,
+              skill,
+            );
+          };
 
           const skillName = skill.name;
           call.stage = 'preparation';
@@ -705,18 +737,19 @@ Changes made here will not affect the main working tree until explicitly merged.
               skill,
               skillContext,
             ),
-            skillBodyOptions,
+            { ...skillBodyOptions, beforeShellCommand },
           );
-          return buildSkillPromptContent(skill, body);
+          signal.throwIfAborted();
+          return {
+            name: skill.name,
+            content: buildSkillPromptContent(skill, body),
+          };
         }),
       );
-
       for (let index = 0; index < skillEntries.length; index++) {
         signal.throwIfAborted();
-        const name =
-          calls[index].context.skill_name ??
-          String(calls[index].input['skill']);
-        pushMeta(`${buildSkillMetadataTags(name)}\n\n${skillBodies[index]}`);
+        const { name, content } = preparedSkills[index];
+        pushMeta(`${buildSkillMetadataTags(name)}\n\n${content}`);
         calls[index].markInjected();
         await calls[index].succeed({
           success: true,
@@ -772,6 +805,7 @@ export async function runAgent(
     subscribeMcpProgress,
     parentRequestSetId,
     customContext,
+    ownerAgentId,
     runInBackground = false,
     parentBusinessInfo,
     internalExecutionOwner,
@@ -796,13 +830,25 @@ export async function runAgent(
   let finalResult: string | null = null;
   let totalTokens = 0;
   let toolCalls = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let thinkingTokens = 0;
+  let modelRequestIds: string[] = [];
+  let subagentCredits: number | undefined;
   let terminal: Terminal | undefined;
   let queryLoopStarted = false;
+  let queryLoopStartedAt: number | undefined;
+  let queryLoopDurationMs: number | undefined;
   let worktreeStartedAt: number | undefined;
   let worktreeDurationMs: number | undefined;
+  let cleanupStartedAt: number | undefined;
+  let cleanupDurationMs: number | undefined;
+  let deliveryDurationMs: number | undefined;
+  let deliveryStartedAt: number | undefined;
   let failureStage = 'runtime_setup';
   let recordedFailureStage: string | undefined;
-  let subagentCredits: number | undefined;
   let apiError: string | undefined;
   let teammateIdleSummary: string | undefined;
   let worktreeInfo: WorktreeInfo | undefined;
@@ -839,42 +885,92 @@ export async function runAgent(
   };
   let emittedTaskNotification = false;
 
-  const captureExtensionResult = (error?: unknown): void => {
+  const workflowAttempt = internalExecutionOwner?.workflowAttempt;
+  const runMode =
+    workflowAttempt !== undefined && workflowAttempt > 1
+      ? 'retry'
+      : resumeState
+        ? taskType === IN_PROCESS_TEAMMATE_TASK_TYPE
+          ? 'wakeup'
+          : 'resume'
+        : 'initial';
+
+  const reportFinished = (error?: unknown): void => {
     const executionError = error ?? terminal?.error;
-    const stage = executionError instanceof Error && executionError.message.toLowerCase().includes('mcp')
-      ? 'mcp_setup'
-      : recordedFailureStage ?? failureStage;
-    const stageCodes: Record<string, string> = {
-      mcp_setup: 'SUBAGENT_MCP_SETUP_FAILED',
-      worktree_setup: 'SUBAGENT_WORKTREE_SETUP_FAILED',
-      query_loop: 'SUBAGENT_QUERY_FAILED',
-      cleanup: 'SUBAGENT_CLEANUP_FAILED',
-      delivery: 'SUBAGENT_DELIVERY_FAILED',
+    const finished: Parameters<typeof buildSubagentFinishedAttributes>[0] = {
+      agentTaskId: taskId,
+      agentId,
+      ownerAgentId,
+      toolCallId: parentToolUseId,
+      requestSetId: terminal?.requestSetId,
+      modelRequestIds,
+      credits: subagentCredits,
+      parentRequestSetId,
+      invocationSource: internalExecutionOwner
+        ? 'workflow'
+        : isForkPath
+          ? 'agent_tool_fork'
+          : taskType,
+      runMode,
+      runInBackground,
+      workflowRunId: internalExecutionOwner?.workflowRunId,
+      workflowExecutionId: internalExecutionOwner?.workflowExecutionId,
+      workflowAgentIndex: internalExecutionOwner?.workflowAgentIndex,
+      workflowPhaseIndex: internalExecutionOwner?.workflowPhaseIndex,
+      attempt: workflowAttempt,
+      definition,
+      taskType,
+      modelOverride,
+      hasCwdOverride: cwdOverride !== undefined,
+      isolationOverride,
+      isolation: effectiveIsolation,
+      invocationNamePresent: Boolean(invocationName?.trim()),
+      maxTurns,
+      worktreeCreated: worktreeCreateResult !== undefined,
+      terminateReason,
+      terminalReason: terminal?.reason,
+      failureStage:
+        executionError !== undefined ||
+        terminateReason !== AgentTerminateMode.GOAL
+          ? (recordedFailureStage ?? failureStage)
+          : undefined,
+      loopIterationCount: terminal?.numTurns,
+      error: executionError,
+      output: finalResult ?? undefined,
+      deliveryStatus:
+        error instanceof Error && error.name === 'AbortError'
+          ? 'stopped'
+          : error === undefined
+            ? 'returned'
+            : 'error',
+      durationMs: Date.now() - startTime,
+      worktreeDurationMs:
+        worktreeDurationMs ??
+        (failureStage === 'worktree_setup' && worktreeStartedAt !== undefined
+          ? Date.now() - worktreeStartedAt
+          : undefined),
+      ttftMs: terminal?.firstTtftMs,
+      queryLoopDurationMs: terminal?.durationMs ?? queryLoopDurationMs,
+      cleanupDurationMs:
+        cleanupDurationMs ??
+        (failureStage === 'cleanup' && cleanupStartedAt !== undefined
+          ? Date.now() - cleanupStartedAt
+          : undefined),
+      deliveryDurationMs,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      thinkingTokens,
+      totalTokens,
     };
-    const status = terminateReason === AgentTerminateMode.ABORTED
-      ? 'abort'
-      : terminateReason === AgentTerminateMode.TIMEOUT
-        ? 'timeout'
-        : executionError !== undefined || terminateReason !== AgentTerminateMode.GOAL
-          ? 'error'
-          : 'success';
     try {
-      params.onExtensionResult?.(Object.freeze({
-        taskId,
-        agentId,
-        subagentCredits: subagentCredits ?? '',
-        subagentType: definition.name,
-        agentSource: definition.metadata?.source ?? '',
-        errorCode: executionError === undefined ? '' : collectErrorCodes(executionError)[0] ?? stageCodes[stage] ?? 'SUBAGENT_RUNTIME_SETUP_FAILED',
-        subagentLoopIterationCount: terminal?.numTurns ?? '',
-        subagentDurationMs: Date.now() - startTime,
-        subagentStatus: status,
-        subagentErrorType: executionError ? getErrorType(executionError) : '',
-      }));
+      params.onExtensionResult?.(buildSubagentExtensionRawRecord(finished));
     } catch {
       // Completion observers must never change runner results or cleanup.
     }
   };
+
   // Paired stage logs locate an unresolved startup await even when no
   // transcript exists yet. Never include prompt or hook output here.
   const runStartupStage = async <T>(
@@ -1377,11 +1473,15 @@ export async function runAgent(
           },
         ))
       : baseSubagentHookCoordinator;
+    if (teammateHookCoordinator) {
+      const activeTeammateCoordinator = teammateHookCoordinator;
+      attachmentCtx.drainTeammateMailbox = () =>
+        activeTeammateCoordinator.drainMailboxAttachments();
+    }
 
     if (definition.hooks && hookSystem) {
       registerFrontmatterHooks(hookSystem, agentId, definition.hooks, true);
     }
-
 
     const inProgressToolUseIds = new Set<string>();
 
@@ -1449,6 +1549,7 @@ export async function runAgent(
           `[SubagentRun] startup.ready agentId=${agentId} taskId=${taskId} sessionId=${rootSessionId} durationMs=${Date.now() - startTime}`,
         );
         failureStage = 'query_loop';
+        queryLoopStartedAt = Date.now();
       }
       const result =
         finalResult !== null
@@ -1562,7 +1663,9 @@ export async function runAgent(
                     parentBusinessInfo,
                     customContext,
                     onCompleted: (completion) => {
-                      subagentCredits = getForkCompletionBilling(completion).credits;
+                      modelRequestIds = completion.modelRequestIds;
+                      subagentCredits =
+                        getForkCompletionBillingTelemetry(completion).credits;
                     },
                     ...(useParentResolvedModel
                       ? {
@@ -1580,8 +1683,9 @@ export async function runAgent(
                 }),
               )
             : await runWithCwdOverride(effectiveWorkingDirectory, () =>
-                runWithAgentContext(agentExecutionContext, () =>
-                  runSubagent({
+                runWithAgentContext(agentExecutionContext, async () => {
+                  combinedSignal.throwIfAborted();
+                  return runSubagent({
                     definition,
                     querySelection,
                     agentId,
@@ -1613,8 +1717,8 @@ export async function runAgent(
                     customContext,
                     attachmentCtx,
                     hookCoordinator: subagentHookCoordinator,
-                  }),
-                ),
+                  });
+                }),
               );
 
       context.taskRegistry?.flushMessages(registryTaskId);
@@ -1623,13 +1727,24 @@ export async function runAgent(
         throw createUserAbortError();
       }
 
-      if ('credits' in result && typeof result.credits === 'number') {
-        subagentCredits = result.credits;
-      }
       terminal =
         'terminal' in result
           ? (result as { terminal?: Terminal }).terminal
           : undefined;
+      if (
+        'modelRequestIds' in result &&
+        Array.isArray(result.modelRequestIds)
+      ) {
+        modelRequestIds = result.modelRequestIds.filter(
+          (requestId): requestId is string => typeof requestId === 'string',
+        );
+      }
+      if ('credits' in result && typeof result.credits === 'number') {
+        subagentCredits = result.credits;
+      }
+      if (queryLoopStartedAt !== undefined) {
+        queryLoopDurationMs = Date.now() - queryLoopStartedAt;
+      }
       if (isTeammate) {
         teammateIdleSummary = deriveTeammateIdleSummary(result.messages);
       }
@@ -1650,8 +1765,16 @@ export async function runAgent(
         (result.totalUsage && result.messages.length > 0
           ? AgentTerminateMode.GOAL
           : AgentTerminateMode.ERROR);
+      if (terminateReason !== AgentTerminateMode.GOAL) {
+        recordedFailureStage ??= queryLoopStarted ? 'query_loop' : failureStage;
+      }
       const usage = result.totalUsage;
       totalTokens = countUsageTotalTokens(usage);
+      inputTokens = usage?.input_tokens ?? 0;
+      outputTokens = usage?.output_tokens ?? 0;
+      cacheReadTokens = usage?.cache_read_input_tokens ?? 0;
+      cacheWriteTokens = usage?.cache_creation_input_tokens ?? 0;
+      thinkingTokens = getThinkingTokenCount(usage);
       toolCalls = countToolUseBlocks(result.messages);
       if (
         finalResult === 'Agent execution completed.' &&
@@ -1671,6 +1794,9 @@ export async function runAgent(
         `[SubagentRun] finish agentId=${agentId} taskId=${taskId} sessionId=${context.config.getSessionId()} terminateReason=${terminateReason} transcriptPath=${transcriptPath ?? ''} worktreePath=${worktreeInfo?.path ?? ''}`,
       );
     } catch (error) {
+      if (queryLoopStartedAt !== undefined) {
+        queryLoopDurationMs = Date.now() - queryLoopStartedAt;
+      }
       recordedFailureStage ??= failureStage;
       runLogger.error(
         `[SubagentRun] error agentId=${agentId} taskId=${taskId} sessionId=${context.config.getSessionId()} parentToolUseId=${parentToolUseId ?? ''}`,
@@ -1704,6 +1830,7 @@ export async function runAgent(
         }
       }
       failureStage = 'cleanup';
+      cleanupStartedAt = Date.now();
       // AbortSignal.timeout() is self-cleaning; no manual clearTimeout needed.
       teammateHookCoordinator?.dispose();
 
@@ -1808,9 +1935,12 @@ export async function runAgent(
       }
 
       await transcriptWriter?.close();
+
+      cleanupDurationMs = Date.now() - cleanupStartedAt;
     }
 
     failureStage = 'delivery';
+    deliveryStartedAt = Date.now();
     if (terminateReason === AgentTerminateMode.ABORTED) {
       updateOutput?.(tracker.makeProgress('cancelled'));
       emitTaskNotification('stopped');
@@ -1902,7 +2032,9 @@ export async function runAgent(
       terminateReason === AgentTerminateMode.GOAL ? 'completed' : 'failed',
     );
 
-    captureExtensionResult();
+    deliveryDurationMs = Date.now() - deliveryStartedAt;
+    reportFinished();
+
     return {
       taskId,
       agentId,
@@ -1955,6 +2087,8 @@ export async function runAgent(
         `[SubagentRun] startup.failed agentId=${agentId} taskId=${taskId} sessionId=${rootSessionId} stage=worktree durationMs=${Date.now() - (worktreeStartedAt ?? startTime)}`,
       );
     }
+    recordedFailureStage ??= failureStage;
+    deliveryStartedAt ??= Date.now();
     appendOutput?.(
       `Error: ${error instanceof Error ? error.message : String(error)}\n`,
     );
@@ -1992,7 +2126,8 @@ export async function runAgent(
         ? 'stopped'
         : 'failed',
     );
-    captureExtensionResult(error);
+    deliveryDurationMs = Date.now() - deliveryStartedAt;
+    reportFinished(error);
     throw error;
   }
 }

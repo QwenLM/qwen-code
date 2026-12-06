@@ -49,6 +49,7 @@ interface CreateServeFeaturesDeps {
   sessionBtwStreamAvailable: () => boolean;
   currentSessionSchedulingAvailable: boolean;
   workspaceGenerationAvailable: () => boolean;
+  workspaceGenerationOptionsAvailable: () => boolean;
   reloadAvailable: boolean;
   channelReloadAvailable: () => boolean;
   channelControlAvailable: boolean;
@@ -98,6 +99,7 @@ export function createServeFeatures(
     sessionBtwStreamAvailable,
     currentSessionSchedulingAvailable,
     workspaceGenerationAvailable,
+    workspaceGenerationOptionsAvailable,
     reloadAvailable,
     channelReloadAvailable,
     channelControlAvailable,
@@ -170,6 +172,8 @@ export function createServeFeatures(
         sessionBtwStreamAvailable: sessionBtwStreamAvailable(),
         currentSessionSchedulingAvailable,
         workspaceGenerationAvailable: workspaceGenerationAvailable(),
+        workspaceGenerationOptionsAvailable:
+          workspaceGenerationOptionsAvailable(),
         rateLimit: opts.rateLimit === true,
         reloadAvailable,
         channelReloadAvailable: channelReloadAvailable(),

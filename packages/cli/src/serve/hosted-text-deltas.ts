@@ -8,8 +8,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { managedCommandId } from '@qwen-code/qwen-code-core/managed-runtime/managed-command-id.js';
 
-// A published chunk must survive its writer immediately, so every model delta
-// commits; only the journal's payload text limit forces a split.
+// Commit each chunk immediately. The 3 KiB cap leaves headroom below the
+// journal's 4 KiB text limit.
 const DELTA_MAX_BYTES = 3072;
 
 /**

@@ -22,8 +22,14 @@ import {
   GOAL_PAUSE_REASON_COMMAND,
 } from '@qwen-code/sdk/daemon';
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
+import { useDaemonFollowupSuggestion as useRealFollowup } from '../daemon/useDaemonFollowupSuggestion.js';
+import type { DaemonPromptSettledEvent } from '../daemon/session/types.js';
+import {
+  clearSidechannelFollowupSuggestion,
+  publishSidechannelFollowupSuggestion,
+} from '../daemon/followupSidechannel.js';
 import {
   WebShellCustomizationProvider,
   type WebShellComposerToolbarRenderInfo,
@@ -71,6 +77,12 @@ let renderRealChatEditor: boolean;
 let renderRealAskUserQuestion: boolean;
 const transcriptScrollToBottom = vi.fn();
 let latestFollowupAccept: ((suggestion: string) => void) | undefined;
+let renderRealFollowup: boolean;
+let settleFollowup: ((event: DaemonPromptSettledEvent) => void) | undefined;
+const followupStore = {
+  subscribe: () => () => {},
+  getSnapshot: () => ({}),
+};
 let latestMonitorDetailsOnOpen:
   | ((tool: {
       callId: string;
@@ -81,6 +93,7 @@ let latestMonitorDetailsOnOpen:
 let sendPromptAdmit: (() => void) | undefined;
 const clearFollowup = vi.fn();
 const insertText = vi.fn();
+const editorFocus = vi.fn();
 const transcriptDispatch = vi.fn();
 const appendLocalUserMessage = vi.fn();
 const sendPrompt = vi.fn(async () => ({}) as any);
@@ -99,6 +112,7 @@ const getGoal = vi.fn();
 const controlGoal = vi.fn();
 const readAttachment = vi.fn();
 const getContextUsage = vi.fn();
+const bindSessionPr = vi.fn(async () => ({ sessionId: 'sess-1', prs: [] }));
 const loadSession = vi.fn(async () => {});
 const daemonActions = {
   getContext: vi.fn(),
@@ -120,6 +134,7 @@ const daemonActions = {
   controlGoal,
   readAttachment,
   getContextUsage,
+  bindSessionPr,
 };
 const enqueuePrompt = vi.fn(() => true);
 const removeQueuedPrompt = vi.fn();
@@ -136,7 +151,21 @@ const latestComposerCoreOptions = vi.hoisted(() => ({
 }));
 
 const paneSettings = vi.fn(async () => ({ v: 1, settings: [] }));
-const workspaceByCwd = vi.fn(() => ({ workspaceSettings: paneSettings }));
+const paneResolvePr = vi.fn(async () => ({
+  v: 1,
+  workspaceCwd: '/w',
+  status: 'error',
+  reason: 'failed',
+}));
+const paneUpdateSessionMetadata = vi.fn(async () => ({
+  sessionId: 'sess-1',
+  prs: [],
+}));
+const workspaceByCwd = vi.fn(() => ({
+  workspaceSettings: paneSettings,
+  workspaceGitHubResolvePullRequest: paneResolvePr,
+  updateSessionMetadata: paneUpdateSessionMetadata,
+}));
 const paneWorkspaceClient = { workspaceByCwd, sessionStatus: vi.fn() };
 const subscriptionActions = {
   getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
@@ -155,6 +184,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => daemonActions,
   useConnection: () => connectionState,
   useDaemonFollowupSuggestion: (options: any) => {
+    // `renderRealFollowup` is set before render() and reset in beforeEach, so a
+    // mounted tree never switches between the real hook and the stub.
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    if (renderRealFollowup) return useRealFollowup(options);
     latestFollowupAccept = options?.onAccept;
     return {
       followupState: { suggestion: 'next idea', isVisible: true },
@@ -191,6 +224,20 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspaceEventSignals: () => ({ artifactsVersion: 0 }),
   useDaemonSessionOwnerGuard: () => ownerGuard,
 }));
+
+vi.mock(
+  '../daemon/session/DaemonSessionProvider.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../daemon/session/DaemonSessionProvider.js')
+    >()),
+    useDaemonConnection: () => connectionState,
+    useDaemonTranscriptStore: () => followupStore,
+    useDaemonPromptSettled: (listener: typeof settleFollowup) => {
+      settleFollowup = listener;
+    },
+  }),
+);
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
@@ -339,15 +386,28 @@ vi.mock('./TranscriptViewport', () => ({
   }),
 }));
 vi.mock('./StreamingStatus', () => ({
-  StreamingStatus: (props: any) => (
-    <div
-      data-testid="pane-streaming"
-      data-started-at={
-        props.startedAt === undefined ? 'none' : String(props.startedAt)
-      }
-      data-has-active-prompt={String(props.hasActivePrompt === true)}
-    />
-  ),
+  StreamingStatus: (props: any) => {
+    if (streamingStateValue === 'idle' && !sessionHasActivePromptValue) {
+      return null;
+    }
+    return (
+      <div
+        data-testid="pane-streaming"
+        data-started-at={
+          props.startedAt === undefined ? 'none' : String(props.startedAt)
+        }
+        data-has-active-prompt={String(props.hasActivePrompt === true)}
+        data-has-cancel={String(typeof props.onCancel === 'function')}
+      >
+        <button
+          type="button"
+          data-testid="pane-streaming-cancel"
+          onClick={props.onCancel}
+          disabled={!props.onCancel}
+        />
+      </div>
+    );
+  },
 }));
 vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   const actual =
@@ -368,6 +428,9 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         {
           containerRef: { current: null },
           viewRef: { current: null },
+          selectFollowupChip: (text: string, commitAccepted: () => void) =>
+            args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
+            false,
           handle: new Proxy({ hasAttachments: () => false }, fallback),
           searchState: new Proxy(
             {
@@ -390,6 +453,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           currentMode: 'default',
           showShortcutHints: false,
           disabled: false,
+          submitBlocked: false,
           followupState: { isVisible: false, suggestion: '' },
           slashMenu: null,
           atMenu: null,
@@ -406,12 +470,22 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      focus: () => {
+        editorFocus();
+        // Mirror EditorHandle.focus on the mock editor's focusable surface.
+        (
+          document.querySelector(
+            '[data-testid="pane-editor-focus-target"]',
+          ) as HTMLElement | null
+        )?.focus();
+      },
     }));
     if (renderRealChatEditor) {
       return <RealChatEditor {...props} visibleToolbarActions={[]} />;
     }
     return (
       <div data-web-shell-composer>
+        <div data-testid="pane-editor-focus-target" tabIndex={0} />
         <button
           data-testid="pane-submit"
           onClick={() => props.onSubmit('hello there')}
@@ -536,6 +610,20 @@ beforeEach(() => {
   subscriptionActions.signOutSubscription.mockResolvedValue(undefined);
   paneSettings.mockReset();
   paneSettings.mockResolvedValue({ v: 1, settings: [] });
+  paneResolvePr.mockReset();
+  paneResolvePr.mockResolvedValue({
+    v: 1,
+    workspaceCwd: '/w',
+    status: 'error',
+    reason: 'failed',
+  });
+  paneUpdateSessionMetadata.mockReset();
+  paneUpdateSessionMetadata.mockResolvedValue({
+    sessionId: 'sess-1',
+    prs: [],
+  });
+  bindSessionPr.mockReset();
+  bindSessionPr.mockResolvedValue({ sessionId: 'sess-1', prs: [] });
   workspaceByCwd.mockClear();
   paneWorkspaceClient.sessionStatus.mockReset().mockResolvedValue({});
   connectionState = {
@@ -560,6 +648,8 @@ beforeEach(() => {
   latestToolApprovalProps = undefined;
   latestAskUserQuestionProps = undefined;
   renderRealChatEditor = false;
+  renderRealFollowup = false;
+  settleFollowup = undefined;
   renderRealAskUserQuestion = false;
   transcriptScrollToBottom.mockClear();
   sessionHasActivePromptValue = false;
@@ -597,6 +687,7 @@ beforeEach(() => {
   });
   clearFollowup.mockClear();
   insertText.mockClear();
+  editorFocus.mockClear();
   submitPermission.mockClear();
   respondToPermission.mockClear();
   cancel.mockClear();
@@ -620,6 +711,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearSidechannelFollowupSuggestion();
   container?.remove();
   root = null;
   container = null;
@@ -628,6 +720,7 @@ afterEach(() => {
 function render(
   props: Record<string, unknown> = {},
   customization: WebShellCustomization = EMPTY_CUSTOMIZATION,
+  language: WebShellLanguage = 'en',
 ): void {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -635,7 +728,7 @@ function render(
   act(() =>
     root!.render(
       <WebShellCustomizationProvider value={customization}>
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <ChatPane {...props} />
         </I18nProvider>
       </WebShellCustomizationProvider>,
@@ -1930,6 +2023,7 @@ describe('ChatPane', () => {
 
   it('hides the pane composer while an approval is pending', () => {
     pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    sessionHasActivePromptValue = true;
     render();
     expect(testid('pane-approval')).not.toBeNull();
     expect(latestToolApprovalProps?.showBrowserNotifications).toBe(true);
@@ -2364,6 +2458,20 @@ describe('ChatPane', () => {
       workspaceCwd: '/w',
       sourceSessionId: 'sess-1',
     });
+  });
+
+  it('passes the localized attachment preview fallback in Chinese when reading fails', async () => {
+    const onError = vi.fn();
+    readAttachment.mockRejectedValueOnce('opaque failure');
+    render({ onError }, EMPTY_CUSTOMIZATION, 'zh-CN');
+
+    await act(async () => {
+      testid('pane-open-attachment')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onError).toHaveBeenCalledWith('opaque failure', '预览附件失败');
   });
 
   it('sends an idle prompt directly so the pane enters loading immediately', () => {
@@ -3493,6 +3601,78 @@ describe('ChatPane', () => {
     expect(insertText).toHaveBeenCalledWith('test suggestion');
   });
 
+  it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
+    renderRealFollowup = true;
+    renderRealChatEditor = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'admitted-turn';
+    messagesState = [
+      {
+        id: 'answer',
+        role: 'assistant',
+        content: 'Ready',
+        promptId,
+      },
+    ];
+    const chips = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      );
+    const settlement: DaemonPromptSettledEvent = {
+      sessionId,
+      promptId,
+      outcome: 'completed',
+      stopReason: 'end_turn',
+    };
+    render();
+    act(() => settleFollowup?.({ ...settlement, replay: true }));
+    expect(chips()).toHaveLength(0);
+    act(() => settleFollowup?.(settlement));
+    expect(chips()).toHaveLength(0);
+
+    const pushRanked = () =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        promptId: 'history-turn',
+        daemonPromptId: promptId,
+        suggestion: 'Ghost text',
+        suggestions: [
+          'Show totals',
+          'Cafe\u0301   details',
+          'Café details',
+          'Compare costs',
+          'Extra ignored',
+        ],
+      });
+    act(pushRanked);
+    expect(chips().map((chip) => chip.textContent)).toEqual([
+      'Show totals',
+      'Cafe\u0301   details',
+      'Compare costs',
+    ]);
+    sendPrompt.mockImplementationOnce(async (_text, options) => {
+      options?.onAdmitted?.();
+      return {};
+    });
+    await act(async () => {
+      const chosen = chips()[2];
+      chosen.click();
+      chosen.click();
+    });
+    expect(sendPrompt).toHaveBeenCalledOnce();
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'Compare costs',
+      expect.objectContaining({ submittedPrompt: 'Compare costs' }),
+    );
+    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('images');
+    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('files');
+    expect(insertText).not.toHaveBeenCalled();
+    act(pushRanked);
+    expect(chips()).toHaveLength(0);
+  });
+
   it('surfaces a connection-loss banner when the pane connection drops', () => {
     connectionState.error = 'socket closed';
     render();
@@ -3519,12 +3699,10 @@ describe('ChatPane', () => {
     );
   });
 
-  it('passes no explicit start time while idle', () => {
+  it('does not render the status line while idle', () => {
     streamingStateValue = 'idle';
     render();
-    expect(testid('pane-streaming')?.getAttribute('data-started-at')).toBe(
-      'none',
-    );
+    expect(testid('pane-streaming')).toBeNull();
   });
 
   it('uses this local send clock while the server user echo has not arrived', () => {
@@ -4278,6 +4456,7 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     // The stop/cancel affordance stays available during the silent gap:
     // the daemon still has an active prompt, so cancel genuinely works.
     expect(testid('pane-running')!.textContent).toBe('true');
+    expect(status!.getAttribute('data-has-cancel')).toBe('true');
   });
 
   it('keeps the pane idle without a daemon active prompt', () => {
@@ -4285,8 +4464,7 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     sessionHasActivePromptValue = false;
     render({ onError: vi.fn() });
 
-    const status = testid('pane-streaming');
-    expect(status!.getAttribute('data-has-active-prompt')).toBe('false');
+    expect(testid('pane-streaming')).toBeNull();
     expect(testid('pane-running')!.textContent).toBe('false');
   });
 });
@@ -4811,6 +4989,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
 
   it('keeps composer status chrome mounted and approval-hidden while hiding the editor in readOnly mode', () => {
     connectionState.runtimeStopped = true;
+    sessionHasActivePromptValue = true;
     render({ readOnly: true });
     expect(testid('chat-surface')).not.toBeNull();
     expect(container!.querySelector('[data-web-shell-composer]')).toBeNull();
@@ -5028,6 +5207,176 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('routes the status-line stop through the controller and preserves the cancel cause', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    const cancelErr = new Error('status-line cancel boom');
+    cancel.mockRejectedValueOnce(cancelErr);
+    render({ onError });
+
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(cancelErr, 'Failed to cancel request');
+  });
+
+  it('does not report a late status-line cancel rejection after unmount', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    let rejectLateCancel!: (reason: unknown) => void;
+    cancel.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => {
+        rejectLateCancel = reject;
+      }),
+    );
+    render({ onError });
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    act(() => root!.unmount());
+    root = null;
+    await act(async () => {
+      rejectLateCancel(new Error('late status-line boom'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('does not report a late status-line cancel rejection after the session owner changes', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    let rejectLateCancel!: (reason: unknown) => void;
+    cancel.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => {
+        rejectLateCancel = reject;
+      }),
+    );
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T1' } as any);
+    render({ onError });
+    await act(async () => {
+      latestOnSubmit?.('start T1');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    const errA = new Error('late status-line boom A');
+    await act(async () => {
+      // Reject while the old owner is current so the cause enters the queue,
+      // then advance the owner before settlement suppresses its report.
+      rejectLateCancel(errA);
+      ownerVersion += 1;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // The owner guard suppresses the late failure without draining this
+    // attempt's queued cause: the next stop must not inherit errA.
+    expect(onError).not.toHaveBeenCalled();
+    const errB = new Error('late status-line boom B');
+    cancel.mockRejectedValueOnce(errB);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errB, 'Failed to cancel request');
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports each failed status-line stop with its own cause (FIFO pairing)', async () => {
+    // Two sequential failing status-line stops must each surface their own
+    // transport cause through the shared cancel FIFO, never the previous
+    // attempt's. Suppression only occurs on unmount / session-owner change,
+    // which reset the queue, so no cause is left stranded for a later stop.
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T1' } as any);
+    render({ onError });
+    await act(async () => {
+      latestOnSubmit?.('first turn');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errA = new Error('cancel A boom');
+    cancel.mockRejectedValueOnce(errA);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errA, 'Failed to cancel request');
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T2' } as any);
+    await act(async () => {
+      latestOnSubmit?.('second turn');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errB = new Error('cancel B boom');
+    cancel.mockRejectedValueOnce(errB);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errB, 'Failed to cancel request');
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns focus to the pane editor when the status-line stop is activated', async () => {
+    streamingStateValue = 'responding';
+    render({ onError: vi.fn() });
+    const editor = testid('pane-editor-focus-target');
+    expect(editor).not.toBeNull();
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(editorFocus).toHaveBeenCalled();
+    expect(document.activeElement).toBe(editor);
+    // The turn settles: the mock follows the real visibility guard and
+    // unmounts, so focus must have landed in the editor before that happens.
+    streamingStateValue = 'idle';
+    sessionHasActivePromptValue = false;
+    rerender({ onError: vi.fn() });
+    expect(testid('pane-streaming')).toBeNull();
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it('does not offer the status-line stop in a read-only pane', () => {
+    streamingStateValue = 'idle';
+    sessionHasActivePromptValue = true;
+    render({ onError: vi.fn(), readOnly: true });
+
+    const status = testid('pane-streaming');
+    expect(status).not.toBeNull();
+    expect(status!.getAttribute('data-has-active-prompt')).toBe('true');
+    expect(status!.getAttribute('data-has-cancel')).toBe('false');
+    expect(testid('pane-streaming-cancel')!.hasAttribute('disabled')).toBe(
+      true,
+    );
+  });
+
   it('preserves FIFO error causes when two concurrent Stop attempts reject in the same tick', async () => {
     const onError = vi.fn();
     streamingStateValue = 'responding';
@@ -5090,5 +5439,370 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       DaemonTranscriptViewport,
     );
     expect(latestDaemonStatusCards).toBe(DAEMON_STATUS_CARD_RENDERERS);
+  });
+
+  describe('direct /pr execution while streaming', () => {
+    beforeEach(() => {
+      connectionState.commands = [
+        {
+          name: 'pr',
+          description: 'Show or bind PRs',
+          source: 'builtin-command',
+        },
+      ];
+    });
+
+    it('executes /pr <number> immediately during streaming without queueing or echoing a user row', async () => {
+      streamingStateValue = 'responding';
+      connectionState.capabilities = {
+        v: 1,
+        version: '0.29.1',
+        protocolVersion: '1',
+        features: [
+          'workspace_qualified_rest_core',
+          'workspace_github_pr_resolve',
+        ],
+      };
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [],
+        worktree: { path: '/w/.qwen/worktrees/wt-2' },
+      });
+      paneResolvePr.mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/w',
+        status: 'pr',
+        number: 16865,
+        url: 'https://github.com/o/r/pull/16865',
+        state: 'merged',
+      });
+      paneUpdateSessionMetadata.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [
+          {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        ],
+      });
+
+      const begin = vi.spyOn(messageDeletion, 'beginLocalCommand');
+      render();
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = latestOnSubmit?.('/pr 16865');
+        await vi.waitFor(() => {
+          expect(paneUpdateSessionMetadata).toHaveBeenCalled();
+        });
+      });
+
+      expect(accepted).toBe(true);
+      expect(begin).toHaveBeenCalledTimes(1);
+      const [localStore] = begin.mock.calls[0]!;
+      expect(messageDeletion.hasPendingLocalCommands(localStore)).toBe(false);
+      begin.mockRestore();
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+      expect(workspaceByCwd).toHaveBeenCalledWith('/w');
+      expect(paneResolvePr).toHaveBeenCalledWith(
+        '16865',
+        '/w/.qwen/worktrees/wt-2',
+        'sess-1',
+      );
+      expect(paneUpdateSessionMetadata).toHaveBeenCalledWith(
+        'sess-1',
+        {
+          pr: {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        },
+        undefined,
+      );
+      expect(transcriptDispatch).toHaveBeenCalledWith([
+        expect.objectContaining({
+          type: 'status',
+          promptId: expect.stringMatching(/^local-command:echo:/),
+          clearActiveText: false,
+          text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
+        }),
+      ]);
+      expect(catalogController.invalidateWorkspace).toHaveBeenCalledWith('/w');
+    });
+
+    it('echoes the user row when idle and skips it during a silent active-prompt gap', async () => {
+      streamingStateValue = 'idle';
+      sessionHasActivePromptValue = false;
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [],
+      });
+
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/pr');
+        await vi.waitFor(() => {
+          expect(transcriptDispatch).toHaveBeenCalled();
+        });
+      });
+      expect(appendLocalUserMessage).toHaveBeenCalledWith(
+        '/pr',
+        undefined,
+        expect.objectContaining({
+          source: 'local_command',
+          localCommandId: expect.stringMatching(/^local-command:echo:/),
+        }),
+      );
+
+      appendLocalUserMessage.mockClear();
+      transcriptDispatch.mockClear();
+      streamingStateValue = 'idle';
+      sessionHasActivePromptValue = true;
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/pr');
+        await vi.waitFor(() => {
+          expect(transcriptDispatch).toHaveBeenCalled();
+        });
+      });
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+    });
+
+    it('binds to the original captured sessionId and suppresses UI dispatch if the pane switches sessions mid-resolve', async () => {
+      streamingStateValue = 'responding';
+      connectionState.capabilities = {
+        v: 1,
+        version: '0.29.1',
+        protocolVersion: '1',
+        features: [
+          'workspace_qualified_rest_core',
+          'workspace_github_pr_resolve',
+        ],
+      };
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [],
+      });
+      let resolvePending!: (value: unknown) => void;
+      paneResolvePr.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePending = resolve;
+          }),
+      );
+      paneUpdateSessionMetadata.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [
+          {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        ],
+      });
+
+      const begin = vi.spyOn(messageDeletion, 'beginLocalCommand');
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/pr 16865');
+        await vi.waitFor(() => {
+          expect(paneResolvePr).toHaveBeenCalled();
+        });
+      });
+
+      connectionState.sessionId = 'sess-2';
+      ownerVersion += 1;
+      transcriptDispatch.mockClear();
+
+      await act(async () => {
+        resolvePending({
+          v: 1,
+          workspaceCwd: '/w',
+          status: 'pr',
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        });
+        await vi.waitFor(() => {
+          expect(paneUpdateSessionMetadata).toHaveBeenCalled();
+        });
+      });
+
+      expect(paneUpdateSessionMetadata).toHaveBeenCalledWith(
+        'sess-1',
+        {
+          pr: {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        },
+        undefined,
+      );
+      expect(transcriptDispatch).not.toHaveBeenCalled();
+      expect(begin).toHaveBeenCalledTimes(1);
+      const [localStore] = begin.mock.calls[0]!;
+      expect(messageDeletion.hasPendingLocalCommands(localStore)).toBe(false);
+      begin.mockRestore();
+    });
+
+    it('lists bound PRs on bare /pr while streaming without queueing', async () => {
+      streamingStateValue = 'responding';
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [
+          {
+            number: 7,
+            url: 'https://github.com/o/r/pull/7',
+            state: 'open',
+          },
+        ],
+      });
+
+      render();
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = latestOnSubmit?.('/pr');
+        await vi.waitFor(() => {
+          expect(transcriptDispatch).toHaveBeenCalledWith([
+            expect.objectContaining({
+              type: 'status',
+              clearActiveText: false,
+              text: 'Bound PRs: #7 (open)\nUsage: /pr <number | url>',
+            }),
+          ]);
+        });
+      });
+
+      expect(accepted).toBe(true);
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+    });
+
+    it('refuses /pr when the pane connection is in error without starting a local command or mutating metadata', async () => {
+      const begin = vi.spyOn(messageDeletion, 'beginLocalCommand');
+      connectionState.status = 'error';
+      render();
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = latestOnSubmit?.('/pr 42');
+      });
+
+      expect(accepted).toBe(false);
+      expect(begin).not.toHaveBeenCalled();
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+      expect(paneResolvePr).not.toHaveBeenCalled();
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+      begin.mockRestore();
+    });
+
+    it('does not treat /plan /pr 42 as a direct /pr command', async () => {
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/plan /pr 42');
+      });
+
+      expect(paneResolvePr).not.toHaveBeenCalled();
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+    });
+
+    it('refuses /pr with images, files, or inputAnnotations and preserves the draft without writing metadata', async () => {
+      const onError = vi.fn();
+      render({ onError });
+      const cases: Array<Parameters<NonNullable<typeof latestOnSubmit>>> = [
+        ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]],
+        [
+          '/pr 16865',
+          undefined,
+          [{ name: 'note.txt', media_type: 'text/plain', text: 'abc' }],
+        ],
+        [
+          '/pr 16865',
+          undefined,
+          undefined,
+          undefined,
+          {
+            inputAnnotations: [
+              {
+                start: 0,
+                end: 6,
+                text: '@a.ts',
+                type: 'file',
+                data: { path: 'a.ts' },
+              },
+            ],
+          },
+        ],
+      ];
+      for (const args of cases) {
+        onError.mockClear();
+        let accepted: boolean | undefined;
+        await act(async () => {
+          accepted = latestOnSubmit?.(...args);
+        });
+        expect(accepted).toBe(false);
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'Remove attachments before /pr.',
+          }),
+          'Remove attachments before /pr.',
+        );
+        expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+        expect(enqueuePrompt).not.toHaveBeenCalled();
+      }
+    });
+
+    it('falls through when a custom command shadows /pr, when /pr is disabled, or in standalone/Live sessions', async () => {
+      streamingStateValue = 'responding';
+      for (const commands of [
+        [
+          {
+            name: 'pr',
+            description: 'Custom',
+            source: 'skill-dir-command' as const,
+          },
+        ],
+        [
+          {
+            name: 'help',
+            description: 'Help',
+            source: 'builtin-command' as const,
+          },
+        ],
+      ]) {
+        enqueuePrompt.mockClear();
+        connectionState.commands = commands;
+        render();
+        await act(async () => {
+          latestOnSubmit?.('/pr 42');
+        });
+        expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+        expect(enqueuePrompt).toHaveBeenCalled();
+      }
+
+      connectionState.commands = [
+        {
+          name: 'pr',
+          description: 'Show or bind PRs',
+          source: 'builtin-command',
+        },
+      ];
+      for (const kind of ['standalone', 'live'] as const) {
+        enqueuePrompt.mockClear();
+        connectionState.sessionContext = { kind };
+        render();
+        await act(async () => {
+          latestOnSubmit?.('/pr https://github.com/o/r/pull/42');
+        });
+        expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+        expect(enqueuePrompt).toHaveBeenCalled();
+      }
+    });
   });
 });

@@ -214,6 +214,7 @@ public class JdbcWorkspaceLifecycleStore
         var cleanup = new HashMap<String, String>();
         var settled = new HashSet<String>();
         var accepted = new HashSet<String>();
+        var queuedAutomations = new HashSet<String>();
         jdbc.query("SELECT journal_revision, record_bytes, record_digest, byte_length FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
                 + " ORDER BY journal_revision" + (locking ? " FOR UPDATE" : ""), row -> {
                 long revision = row.getLong("journal_revision");
@@ -238,6 +239,8 @@ public class JdbcWorkspaceLifecycleStore
                             String source = event.path("payload").path("source").asText();
                             if (!v2 || !List.of("monitor", "child_agent", "automation", "session_message", "channel", "loop").contains(source)) {
                                 pending.add(turn);
+                            } else if ("automation".equals(source)) {
+                                queuedAutomations.add(turn);
                             }
                         } else if (v2 && "activation.changed".equals(event.path("kind").asText())
                                 && "turn".equals(event.path("payload").path("subject").path("type").asText())) {
@@ -245,7 +248,21 @@ public class JdbcWorkspaceLifecycleStore
                             if (!settled.contains(active)) {
                                 pending.add(active);
                             }
+                        } else if (!queuedAutomations.isEmpty() && "model.attempt".equals(event.path("kind").asText())
+                                && "started".equals(event.path("payload").path("state").asText())
+                                && "managed-hosted-model-route".equals(event.path("payload").path("routeRef").path("kind").asText())) {
+                            // Resident automation turns share the Session activation. Their main
+                            // attempt is committed under the journal fence before calling the model.
+                            String attempt = event.path("payload").path("attemptId").asText();
+                            int suffix = attempt.lastIndexOf(":main:");
+                            if (suffix > 0) {
+                                String active = attempt.substring(0, suffix);
+                                if (queuedAutomations.remove(active)) {
+                                    pending.add(active);
+                                }
+                            }
                         } else if ("turn.settled".equals(event.path("kind").asText())) {
+                            queuedAutomations.remove(turn);
                             pending.remove(turn);
                             settled.add(turn);
                         }
@@ -498,13 +515,23 @@ public class JdbcWorkspaceLifecycleStore
                         Integer.class, operation.tenantId(), operation.sessionId()) == 0
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_execution").isEmpty()
                 && records.listRecords(operation.tenantId(), operation.sessionId(), "hook_registration").isEmpty()
-                && (operation.lifecycleProtocolVersion() != 2 || jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding"
-                        + " WHERE tenant_id = ? AND isolation_class = 'session' AND isolation_key = ?", Integer.class,
-                        operation.tenantId(), operation.sessionId()) == 0
+                && (operation.lifecycleProtocolVersion() != 2
+                        || !hasDedicatedRuntimeActivity(operation.tenantId(), operation.sessionId())
                         && !jdbc.execute((ConnectionCallback<Boolean>) connection -> RuntimeAdmissionFences
                                 .hasSharedRuntimeSessions(connection, operation.tenantId(), operation.sessionId()))
                         && jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?",
                                 Integer.class, operation.tenantId(), operation.sessionId()) == 0);
+    }
+
+    private boolean hasDedicatedRuntimeActivity(String tenantId, String sessionId) {
+        return !jdbc.queryForList(
+                        "SELECT 1 FROM ma_runtime_binding b JOIN ma_runtime_session s ON s.binding_id = b.binding_id"
+                                + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ? LIMIT 1",
+                        Integer.class, tenantId, sessionId).isEmpty()
+                || !jdbc.queryForList(
+                        "SELECT 1 FROM ma_runtime_binding b JOIN ma_tool_execution e ON e.binding_id = b.binding_id"
+                                + " WHERE b.tenant_id = ? AND b.isolation_class = 'session' AND b.isolation_key = ? LIMIT 1",
+                        Integer.class, tenantId, sessionId).isEmpty();
     }
 
     private String latestHookExecutionResource(OperationRecord operation, String occurrence) {

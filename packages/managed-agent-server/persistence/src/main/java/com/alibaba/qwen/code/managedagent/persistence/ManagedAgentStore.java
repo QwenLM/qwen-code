@@ -138,16 +138,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
-        return sessionQueries.findSessionWorktree(tenantId, sessionId);
-    }
-
-    @Override
-    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
-    }
-
-    @Override
     @Transactional
     public Admission insertSessionCommand(String tenantId, String actorId,
             String operation, String idempotencyKey, String requestDigest,
@@ -673,28 +663,28 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return messageProjection.advanceReplayFloor(tenantId, sessionId, floorSequence);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MaterializationResult materializeNextBatch(String tenantId, String sessionId, int limit) {
         return messageProjection.materializeNextBatch(tenantId, sessionId, limit);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deferMaterializationTarget(String tenantId, String sessionId) {
         messageProjection.deferMaterializationTarget(tenantId, sessionId);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
         turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
     }
@@ -721,10 +711,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public boolean parkTurnForRuntimeRecovery(String tenantId,
-            String sessionId, String turnId, String owner, String message,
-            long retryAfter) {
-        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message, retryAfter);
+    public boolean parkTurnForRuntimeRecovery(String tenantId, String sessionId, String turnId,
+            String owner, String message, long recheckDelayMillis) {
+        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
+                recheckDelayMillis);
     }
 
     @Override
@@ -736,15 +726,15 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryAfter) {
-        turnExecution.deferTurnRetry(tenantId, sessionId, turnId, owner, retryAfter);
+    public void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryDelayMillis) {
+        turnExecution.deferTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis);
     }
 
     @Transactional
     public void scheduleTurnRetry(String tenantId, String sessionId,
-            String turnId, String owner, long retryAfter,
+            String turnId, String owner, long retryDelayMillis,
             boolean budgetExempt) {
-        turnExecution.scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryAfter, budgetExempt);
+        turnExecution.scheduleTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis, budgetExempt);
     }
 
     @Transactional
@@ -788,6 +778,15 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String harnessOwner, Duration leaseDuration) {
         return turnHandOff.recordAdmissionHandOff(tenantId, sessionId, turnId, owner,
                 eventEpoch, lastEventId, harnessOwner, leaseDuration);
+    }
+
+    @Override
+    @Transactional
+    public boolean adoptIngestAdmission(String tenantId, String sessionId,
+            String turnId, String promptId, String writerId, String eventEpoch,
+            long lastEventId, Duration leaseDuration) {
+        return turnHandOff.adoptIngestAdmission(tenantId, sessionId, turnId, promptId, writerId,
+                eventEpoch, lastEventId, leaseDuration);
     }
 
     @Override
