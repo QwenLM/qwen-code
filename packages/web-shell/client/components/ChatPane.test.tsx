@@ -316,6 +316,10 @@ vi.mock('./TranscriptViewport', () => ({
       scrollToBottom: (behavior?: ScrollBehavior) => {
         transcriptScrollToBottom(behavior);
         paneScrollToBottom(behavior);
+        // Model the real chain's tail: returnToLive / MessageList
+        // resumeBottomFollow re-report canScrollToBottom=false after the
+        // jump, which is what hides the pane button.
+        props.onCanScrollToBottomChange?.(false);
       },
     }));
     return (
@@ -5829,9 +5833,9 @@ describe('ChatPane scroll-to-bottom button (#16569)', () => {
     });
     expect(paneScrollToBottom).toHaveBeenCalledTimes(1);
     expect(paneScrollToBottom).toHaveBeenCalledWith('smooth');
-    await act(async () => {
-      report(false);
-    });
+    // The mocked handle re-reports canScrollToBottom=false the way the real
+    // chain (returnToLive / MessageList resumeBottomFollow) does, so the
+    // hide below is caused by the click, not by the test body.
     expect(testid('pane-scroll-to-bottom')).toBeNull();
   });
 

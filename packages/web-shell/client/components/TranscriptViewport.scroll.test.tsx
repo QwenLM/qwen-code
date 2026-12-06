@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, forwardRef, useImperativeHandle } from 'react';
+import { act, createRef, forwardRef, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -535,5 +535,55 @@ describe('TranscriptViewport scroll restoration and fallback', () => {
       table.getSnapshot().pages.get(firstPage)!.blocks[0]!.id,
     );
     expect(list().scrollTop).toBe(0);
+  });
+});
+
+describe('scroll-to-bottom callback wiring (#16569)', () => {
+  it('suppresses the labeled return-to-latest control and returns to live from the handle', async () => {
+    const { click, settleFrames } = await setup();
+    const onCanScrollToBottomChange = vi.fn();
+    const ref = createRef<MessageListHandle>();
+    act(() =>
+      root!.render(
+        <TranscriptViewport
+          ref={ref}
+          sessionViewportComponent={DaemonTranscriptViewport}
+          messages={[
+            { id: 'live', role: 'user', content: 'live', timestamp: 1 },
+          ]}
+          pendingApproval={null}
+          isResponding={false}
+          hasOlderHistory
+          onCanScrollToBottomChange={onCanScrollToBottomChange}
+          onLoadOlderHistory={vi.fn()}
+        />,
+      ),
+    );
+    await click('history.openEarlier');
+    settleFrames();
+    expect(
+      container!
+        .querySelector('[data-history-viewport]')
+        ?.getAttribute('data-history-viewport'),
+    ).toBe('historical');
+    expect(onCanScrollToBottomChange).toHaveBeenCalledWith(true);
+    // Supplying the callback suppresses the labeled control
+    // (`{historical && !onCanScrollToBottomChange && ...}`); go red when the
+    // `!onCanScrollToBottomChange` term is dropped.
+    expect(
+      [...container!.querySelectorAll('button')].some(
+        (button) => button.textContent === 'history.returnLatest',
+      ),
+    ).toBe(false);
+    // The handle maps historical -> returnToLive; go red when the
+    // `if (historical || loading) returnToLive();` line is deleted (the view
+    // would stay historical and the live assertion below would fail).
+    act(() => ref.current!.scrollToBottom('smooth'));
+    settleFrames();
+    expect(
+      container!
+        .querySelector('[data-history-viewport]')
+        ?.getAttribute('data-history-viewport'),
+    ).toBe('live');
   });
 });
