@@ -43,6 +43,7 @@ import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-pr
 import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
+import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
 
 export const DEFAULT_OPENAI_LOG_RETENTION_DAYS = 7;
@@ -3200,26 +3201,7 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
-      codeModeOnly: {
-        type: 'boolean',
-        label: 'Code Mode Only (Experimental)',
-        category: 'Tools',
-        requiresRestart: true,
-        default: false,
-        description:
-          'Expose ordinary tools through the isolated exec JavaScript tool. Load deferred descriptions and schemas on demand with tool_search; if search is unavailable, include all allowed signatures in exec. Direct control tools remain available. Ignored in safe and bare modes.',
-        showInDialog: true,
-      },
-      freeform: {
-        type: 'boolean',
-        label: 'Freeform Tool Input (Experimental)',
-        category: 'Tools',
-        requiresRestart: true,
-        default: false,
-        description:
-          'Use raw text input for the Code Mode exec tool on OpenAI Responses models. Effective only when tools.codeModeOnly is true and the selected model uses wireApi "responses". Enable only for endpoints that support Responses Custom Tools.',
-        showInDialog: false,
-      },
+      ...TOOL_MODE_SETTINGS,
       sandbox: {
         type: 'object',
         label: 'Sandbox',
@@ -5850,4 +5832,9 @@ type InferSettings<T extends SettingsSchema> = {
         : T[K]['default'];
 };
 
-export type Settings = InferSettings<SettingsSchemaType>;
+export type Settings = InferSettings<SettingsSchemaType> & {
+  tools?: {
+    /** @deprecated Read from legacy settings files. Use mode instead. */
+    codeModeOnly?: boolean;
+  };
+};

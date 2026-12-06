@@ -79,7 +79,8 @@ class HarnessCoordinatorEventIngestTest {
         verify(harness).cancel("tenant", "session");
         verify(store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq("harness:boot-1"), eq(Duration.ofSeconds(60)));
-        verify(harness).pushEvents("tenant", "session", "turn", "prompt", "epoch-1", 4);
+        verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
+                eq(4L), anyLong());
         verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 

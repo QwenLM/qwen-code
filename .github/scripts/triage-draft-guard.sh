@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # NUMBER/VALIDATOR_DIR are injected by the 'Verify triage drafts' step env in qwen-triage.yml; GITHUB_REPOSITORY is runner-provided.
 # Triage draft guard body, staged at the container root before the agent runs
 # (see 'Stage triage validator') so it executes as trusted root-side code, not
 # from the agent-writable workspace. Env-driven: RUNNER_TEMP, VALIDATOR_DIR,

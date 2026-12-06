@@ -566,6 +566,11 @@ export interface DaemonAutofixPrWatchList {
   unreadable?: Array<{ pr: number; error: string }>;
 }
 
+/** Per-workspace outcome returned by `listAutofixPrWatchesBatch`. */
+export type DaemonAutofixPrWatchBatchEntry =
+  | { ok: true; list: DaemonAutofixPrWatchList }
+  | { ok: false; error: string };
+
 /** Input history kinds persisted per workspace on the daemon. */
 export type DaemonInputHistoryKind = 'prompt' | 'shell';
 
@@ -864,6 +869,12 @@ export interface DaemonWorkspaceActions
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
   listAutofixPrWatches(workspaceId?: string): Promise<DaemonAutofixPrWatchList>;
+
+  /** Batch `/autofix-pr` watches across multiple registered workspaces in one
+   * request (`POST /autofix-pr/watches`, advertised as `autofix_pr_watches_batch`). */
+  listAutofixPrWatchesBatch?(
+    workspaceIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, DaemonAutofixPrWatchBatchEntry>>;
 
   /** Workspace-scoped prompt/shell input history (`workspace_input_history`). */
   loadInputHistory(opts: {
