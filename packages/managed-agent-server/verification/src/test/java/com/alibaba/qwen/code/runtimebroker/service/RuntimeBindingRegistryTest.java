@@ -70,6 +70,15 @@ class RuntimeBindingRegistryTest {
         when(bindings.findByHarnessSession("tenant", "harness", null, 2))
                 .thenReturn(java.util.List.of(binding(1, RuntimeBindingRecord.State.PROVISIONING, LEASE)));
         assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        var blockedUnattested = binding(1, RuntimeBindingRecord.State.RECOVERY_BLOCKED, null);
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(blockedUnattested));
+        assertNull(registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
+        var blockedOnceLive = binding(1, RuntimeBindingRecord.State.RECOVERY_BLOCKED, LEASE);
+        when(bindings.findByHarnessSession("tenant", "harness", null, 2))
+                .thenReturn(java.util.List.of(blockedOnceLive));
+        assertSame(blockedOnceLive,
+                registry.findChildDispatchBinding("tenant", "harness", "original", true, true, true));
     }
 
     @Test

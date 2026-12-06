@@ -99,6 +99,8 @@ final class RuntimeBindingRegistry {
                     && (historical
                             ? binding.getState() != RuntimeBindingRecord.State.FAILED
                                     && binding.getState() != RuntimeBindingRecord.State.PROVISIONING
+                                    && (binding.getLease() != null
+                                            || binding.getAttestationGeneration() > 0)
                             : binding.getState() == RuntimeBindingRecord.State.READY)
                     ? binding : null;
         }
