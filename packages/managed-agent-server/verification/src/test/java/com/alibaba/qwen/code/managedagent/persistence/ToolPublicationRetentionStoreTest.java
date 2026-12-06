@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -488,6 +489,92 @@ public class ToolPublicationRetentionStoreTest {
         assertThatThrownBy(() -> sessions.readResource(tenant, "workspace-1", session, "resource-1", "b".repeat(32)))
                 .isInstanceOf(ManagedAgentException.class);
         assertThat(admissions).hasValue(0);
+    }
+
+    private void addMessage(JdbcManagedSessionStore sessions, String storageKind, byte[] inline, String objectKey) {
+        tx.executeWithoutResult(status -> sessions.acquireWriter(tenant, session, "a".repeat(32),
+                new ManagedSessionStoreModels.AcquireWriterRequest("workspace-1", "writer", 60000L)));
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version,"
+                + " byte_length, sha256, storage_kind, inline_bytes, object_key, state, gmt_create)"
+                + " VALUES (?, 'workspace-1', ?, 'message-1', 'managed-message', 1, 2, ?, ?, ?, ?, 'REFERENCED', 1)",
+                tenant, session, ToolPublicationContract.sha256(new byte[] {'{', '}'}), storageKind, inline, objectKey);
+    }
+
+    @Test
+    void ownerReadsOfInlineResourcesNeitherWriteNorWaitForSessionLocks() throws Exception {
+        var updates = new java.util.ArrayList<String>();
+        var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override public int update(String sql, Object... arguments) {
+                updates.add(sql);
+                return super.update(sql, arguments);
+            }
+        };
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(observed);
+        byte[] body = {'{', '}'};
+        addMessage(sessions, "MYSQL_INLINE", body, null);
+        updates.clear();
+        try (var hold = jdbc.getDataSource().getConnection()) {
+            hold.setAutoCommit(false);
+            for (String table : java.util.List.of("ma_session", "ma_session_head")) {
+                try (var lock = hold.prepareStatement("SELECT session_id FROM " + table
+                        + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE")) {
+                    lock.setString(1, tenant);
+                    lock.setString(2, session);
+                    assertThat(lock.executeQuery().next()).isTrue();
+                }
+            }
+            assertThat(sessions.readOwnerResource(tenant, "workspace-1", session, "message-1", "a".repeat(32)).bytes())
+                    .isEqualTo(body);
+            assertThat(sessions.readOwnerMessageBatch(tenant, "workspace-1", session, java.util.List.of("message-1"),
+                    "a".repeat(32))).singleElement().satisfies(read -> assertThat(read.bytes()).isEqualTo(body));
+            hold.rollback();
+        }
+        assertThat(updates).isEmpty();
+    }
+
+    @Test
+    void ownerReadsRefuseASessionRetiredDuringTheRead() {
+        var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override public <T> java.util.List<T> query(String sql, org.springframework.jdbc.core.RowMapper<T> mapper,
+                    Object... arguments) {
+                var rows = super.query(sql, mapper, arguments);
+                if (sql.contains(" FROM ma_resource ")) {
+                    super.update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", tenant);
+                }
+                return rows;
+            }
+        };
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(observed);
+        addMessage(sessions, "MYSQL_INLINE", new byte[] {'{', '}'}, null);
+        java.util.List<org.assertj.core.api.ThrowableAssert.ThrowingCallable> reads = java.util.List.of(
+                () -> sessions.readOwnerResource(tenant, "workspace-1", session, "message-1", "a".repeat(32)),
+                () -> sessions.readOwnerMessageBatch(tenant, "workspace-1", session, java.util.List.of("message-1"),
+                        "a".repeat(32)));
+        for (var read : reads) {
+            jdbc.update("UPDATE ma_session SET retired_at = NULL WHERE tenant_id = ?", tenant);
+            assertThatThrownBy(read).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
+        }
+    }
+
+    @Test
+    void ownerReadsOfExternalObjectsHoldALease() {
+        var leases = new java.util.concurrent.atomic.AtomicLong();
+        var objects = new MemoryObjects() {
+            @Override public InputStream open(String objectKey) {
+                leases.set(jdbc.queryForObject("SELECT COUNT(*) FROM ma_read_lease WHERE tenant_id = ?", Long.class, tenant));
+                return super.open(objectKey);
+            }
+        };
+        byte[] body = {'{', '}'};
+        objects.putIfAbsent("object-1", body);
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc,
+                new JdbcManagedExtensionRecordStore(jdbc), null, null, null, objects, null, null,
+                com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy.unbound());
+        addMessage(sessions, "OSS_OBJECT", null, "object-1");
+        assertThat(sessions.readOwnerResource(tenant, "workspace-1", session, "message-1", "a".repeat(32)).bytes())
+                .isEqualTo(body);
+        assertThat(leases).hasValue(1);
     }
 
     @Test
