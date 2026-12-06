@@ -149,8 +149,9 @@ describe('<InlineParallelAgentsDisplay />', () => {
     });
     const { lastFrame } = renderInline({ toolCalls: [clean, hostile] });
     const frame = lastFrame() ?? '';
-    // The injected text never owns a line of its own...
-    expect(frame.split('\n')).not.toContain('HIJACKED ROW');
+    // The injected text stays on its own agent's row...
+    const row = frame.split('\n').find((line) => line.includes('Agent 2:'));
+    expect(row).toContain('HIJACKED ROW');
     // ...and the row count matches the clean two-agent render.
     expect(frame.split('\n').length).toBe(
       lastFrameLines([
@@ -164,6 +165,21 @@ describe('<InlineParallelAgentsDisplay />', () => {
     );
     // The flattened name is still readable on the original row.
     expect(frame).toContain('line HIJACKED ROW');
+  });
+
+  it('flattens a model-supplied tab in the agent name (R5-1)', () => {
+    // Ink measures TAB as zero columns, so a surviving tab costs the layout
+    // nothing while the terminal expands it to the next tab stop — the name
+    // paints past the column it was truncated to and can wrap the row.
+    const hostile = agentToolCall({
+      callId: 'c1',
+      subagentName: 'general-purpose',
+      taskDescription: 'Agent 1: a\tb',
+    });
+    const { lastFrame } = renderInline({ toolCalls: [hostile] });
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Agent 1: a b');
+    expect(frame).not.toContain('\t');
   });
 
   it('renders nothing for an empty toolCalls list', () => {
