@@ -6,11 +6,17 @@
 
 import {
   ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
   type ManagedEventIngestReceipt,
   type ManagedEventIngestRequest,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import express from 'express';
+import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { startHostedEventIngest } from './event-ingest.js';
+import {
+  registerHostedEventPushRoute,
+  startHostedEventIngest,
+} from './event-ingest.js';
 import type { HostedSession } from './session-state.js';
 
 const PROMPT = '11111111-1111-4111-8111-111111111111';
@@ -56,7 +62,7 @@ function fixture(
           return events.length;
         },
         sessionHeader: { sessionKey: { sessionId: 'session-1' } },
-        readEvents: ({
+        readCommittedEvents: async ({
           afterSequence,
           limit,
         }: {
@@ -66,9 +72,15 @@ function fixture(
           events
             .filter((event) => event.sequence > afterSequence)
             .slice(0, limit),
-        eventsInSequenceRange: (from: number, to: number) =>
-          events.filter(
-            (event) => event.sequence >= from && event.sequence <= to,
+        streamedDeltaMessageIds: (throughSequence: number) =>
+          new Set(
+            events
+              .filter(
+                (event) =>
+                  event.sequence <= throughSequence &&
+                  event.kind === 'message.delta',
+              )
+              .map((event) => event.payload['messageId'] as string),
           ),
       },
     },
@@ -226,5 +238,292 @@ describe('startHostedEventIngest', () => {
       end: 'parked',
     });
     expect(session.streams.size).toBe(0);
+  });
+
+  it('backs off exponentially up to 5s on not_ready, 5xx, contention, and transport errors', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      const times: number[] = [];
+      const errors = [
+        () =>
+          new ManagedSessionStoreHttpError(
+            409,
+            'managed_event_ingest_not_ready',
+            'not ready',
+          ),
+        () =>
+          new ManagedSessionStoreHttpError(
+            503,
+            'service_unavailable',
+            'overloaded',
+          ),
+        () => new ManagedSessionStoreTransportError('network down'),
+        () =>
+          new ManagedSessionStoreHttpError(
+            409,
+            'tenant_guard_contended',
+            'contended',
+            true,
+          ),
+        () => new ManagedSessionStoreHttpError(500, 'internal_error', 'failed'),
+        () =>
+          new ManagedSessionStoreHttpError(
+            409,
+            'managed_event_ingest_not_ready',
+            'still not ready',
+          ),
+        () => new ManagedSessionStoreTransportError('reset by peer'),
+      ];
+      const { session } = fixture(1, [
+        ...errors.map((makeError) => async () => {
+          times.push(Date.now() - origin);
+          throw makeError();
+        }),
+        async (request) => {
+          times.push(Date.now() - origin);
+          return settled(request);
+        },
+      ]);
+
+      startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 0,
+      });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(times).toEqual([0, 250, 750, 1750, 3750, 7750, 12750, 17750]);
+      expect(session.streams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resets backoff after a successful push or cursor mismatch', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      const times: number[] = [];
+      const fail503 = async () => {
+        times.push(Date.now() - origin);
+        throw new ManagedSessionStoreHttpError(
+          503,
+          'service_unavailable',
+          'busy',
+        );
+      };
+      const { session, events } = fixture(2, [
+        fail503,
+        fail503,
+        async () => {
+          times.push(Date.now() - origin);
+          throw new ManagedSessionStoreHttpError(
+            409,
+            'managed_event_ingest_cursor_mismatch',
+            'behind',
+            undefined,
+            { cursor: 0 },
+          );
+        },
+        fail503,
+        fail503,
+        async (request) => {
+          times.push(Date.now() - origin);
+          events.push(delta(3));
+          return {
+            cursor: request.throughSequence,
+            leaseRenewAfterMillis: 60_000,
+            terminal: false,
+          };
+        },
+        async () => {
+          times.push(Date.now() - origin);
+          throw new ManagedSessionStoreTransportError('transient');
+        },
+        async (request) => {
+          times.push(Date.now() - origin);
+          return settled(request);
+        },
+      ]);
+
+      startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(times).toEqual([0, 250, 750, 1000, 1250, 1750, 2000, 2250]);
+      expect(session.streams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops retrying not_ready after 60s with bounded backed-off attempts', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      const times: number[] = [];
+      const { session, ingestEvents } = fixture(1, []);
+      ingestEvents.mockImplementation(async () => {
+        times.push(Date.now() - origin);
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_not_ready',
+          'not ready',
+        );
+      });
+
+      startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 0,
+      });
+
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(session.streams.size).toBe(0);
+      expect(times).toHaveLength(17);
+      expect(times.slice(0, 6)).toEqual([0, 250, 750, 1750, 3750, 7750]);
+      expect(times.at(-1)).toBe(62_750);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('POST /session/:id/events/push', () => {
+  function app(session: HostedSession) {
+    const server = express();
+    server.use(express.json());
+    registerHostedEventPushRoute(
+      server,
+      new Map([['session-1', session]]),
+      'epoch_1',
+    );
+    return server;
+  }
+
+  const push = (session: HostedSession, body: Record<string, unknown>) =>
+    request(app(session))
+      .post('/session/session-1/events/push')
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({
+        turnId: 'turn_1',
+        promptId: PROMPT,
+        eventEpoch: 'epoch_1',
+        afterSequence: 1,
+        ...body,
+      });
+
+  it("starts a pusher from the cursor and replaces the prompt's earlier one", async () => {
+    const { session, requests } = fixture(3, [settled]);
+    Object.assign(session, { clientId: 'client-1' });
+    const earlier = { stop: vi.fn() };
+    session.eventIngests = new Map([[PROMPT, earlier as never]]);
+
+    const response = await push(session, {});
+
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({ accepted: true, promptId: PROMPT });
+    expect(earlier.stop).toHaveBeenCalled();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({
+      eventEpoch: 'epoch_1',
+      turnId: 'turn_1',
+      promptId: PROMPT,
+      afterSequence: 1,
+      throughSequence: 3,
+    });
+  });
+
+  it('accepts an unattached push without X-Qwen-Client-Id while still rejecting empty or foreign ids', async () => {
+    const { session, requests } = fixture(3, [settled]);
+    Object.assign(session, { clientId: 'client-1' });
+    const earlier = { stop: vi.fn() };
+    session.eventIngests = new Map([[PROMPT, earlier as never]]);
+
+    const emptyClientId = await request(app(session))
+      .post('/session/session-1/events/push')
+      .set('X-Qwen-Client-Id', '')
+      .send({
+        turnId: 'turn_1',
+        promptId: PROMPT,
+        eventEpoch: 'epoch_1',
+        afterSequence: 1,
+      });
+    expect(emptyClientId.status).toBe(404);
+    expect(earlier.stop).not.toHaveBeenCalled();
+
+    const response = await request(app(session))
+      .post('/session/session-1/events/push')
+      .send({
+        turnId: 'turn_1',
+        promptId: PROMPT,
+        eventEpoch: 'epoch_1',
+        afterSequence: 1,
+      });
+
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({ accepted: true, promptId: PROMPT });
+    expect(earlier.stop).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({
+      eventEpoch: 'epoch_1',
+      turnId: 'turn_1',
+      promptId: PROMPT,
+      afterSequence: 1,
+      throughSequence: 3,
+    });
+  });
+
+  it('refuses another client, another epoch, a cursor past the journal and a bad body', async () => {
+    const { session, requests } = fixture(3, []);
+    Object.assign(session, { clientId: 'client-1' });
+
+    const foreign = await request(app(session))
+      .post('/session/session-1/events/push')
+      .set('X-Qwen-Client-Id', 'client-2')
+      .send({});
+    expect(foreign.status).toBe(404);
+    expect((await push(session, { eventEpoch: 'epoch_0' })).body.code).toBe(
+      'hosted_event_epoch_mismatch',
+    );
+    expect((await push(session, { afterSequence: 4 })).body.code).toBe(
+      'invalid_event_cursor',
+    );
+    for (const invalid of [
+      { turnId: '' },
+      { promptId: 'not-a-uuid' },
+      { afterSequence: -1 },
+      { afterSequence: 1.5 },
+    ])
+      expect((await push(session, invalid)).body.code).toBe(
+        'invalid_hosted_event_delivery',
+      );
+    expect(requests).toHaveLength(0);
+    expect(session.eventIngests).toBeUndefined();
+  });
+
+  it('refuses a Session without a Session Store', async () => {
+    const { session } = fixture(3, []);
+    Object.assign(session, { clientId: 'client-1', stores: undefined });
+
+    expect((await push(session, {})).body.code).toBe(
+      'hosted_event_ingest_unavailable',
+    );
   });
 });

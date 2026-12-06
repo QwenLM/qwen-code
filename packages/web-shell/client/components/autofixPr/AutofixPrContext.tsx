@@ -6,12 +6,22 @@
 
 import { createContext, useContext } from 'react';
 import type { DaemonAutofixPrWatchList } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { AutofixPrWatchesReloadOptions } from '../../hooks/useAutofixPrWatches';
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
 
 export interface AutofixPrStartSessionRequest {
   prompt: string;
   workspaceCwd?: string;
   sessionTitle?: string;
+}
+
+export interface AutofixPrInSessionRequest {
+  prompt: string;
+  /** The session that runs the command in its own checkout. */
+  sessionId: string;
+  workspaceCwd?: string;
+  /** Localized copy for a dispatch failure; defaults to the start copy. */
+  failureFallback?: string;
 }
 
 export interface AutofixPrContextValue {
@@ -21,7 +31,7 @@ export interface AutofixPrContextValue {
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   error: string | null;
   loaded: boolean;
-  reload: () => Promise<void>;
+  reload: (options?: AutofixPrWatchesReloadOptions) => Promise<void>;
   /**
    * Whether watch state for `workspaceCwd` has been fetched cleanly so absence
    * from `watchIndex` reliably means "not watched". When omitted, defaults to
@@ -32,6 +42,8 @@ export interface AutofixPrContextValue {
   canStartInWorkspace: (workspaceCwd?: string) => boolean;
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
   startInNewSession: (request: AutofixPrStartSessionRequest) => Promise<void>;
+  /** Run `/autofix-pr` in an existing session, whose own checkout it fixes. */
+  startInSession: (request: AutofixPrInSessionRequest) => Promise<void>;
   /** Open an active watch's owning Web Shell session, or the PR watches page. */
   openWatch: (entry: IndexedAutofixPrWatch) => Promise<void>;
 }

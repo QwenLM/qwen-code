@@ -71,30 +71,35 @@ export interface TranscriptMetadataView {
   readonly latestActiveLeaf?: ActiveLeafEntry;
 }
 
-export interface TranscriptIndex {
+export interface ResumeTranscriptIndex {
   readonly filePath: string;
   readonly snapshot: TranscriptFileSnapshot;
   readonly entriesInFileOrder: readonly IndexedTranscriptEntry[];
   readonly messagesByUuid: ReadonlyMap<string, TranscriptMessage>;
   readonly orderByUuid: ReadonlyMap<string, number>;
-  readonly childrenByParentUuid: ReadonlyMap<string, readonly string[]>;
-  readonly leafUuids: ReadonlySet<string>;
   readonly metadata: TranscriptMetadataView;
   readonly snapshots: readonly FileHistorySnapshotEntry[];
   readonly contentReplacements: readonly ContentReplacementEntry[];
-  readonly diagnostics: readonly TranscriptIndexDiagnostic[];
   readonly bytesRead: number;
 }
 
+export interface TranscriptIndex extends ResumeTranscriptIndex {
+  readonly childrenByParentUuid: ReadonlyMap<string, readonly string[]>;
+  readonly leafUuids: ReadonlySet<string>;
+  readonly diagnostics: readonly TranscriptIndexDiagnostic[];
+}
+
 /** Builds the immutable, file-order-preserving representation used by readers. */
-export function* buildTranscriptIndexSteps(
+export function* buildResumeIndexSteps(
   scan: TranscriptScanResult,
-): Generator<void, TranscriptIndex> {
+  detail?: {
+    diagnostics: TranscriptIndexDiagnostic[];
+    uuidOrders: Map<string, number[]>;
+  },
+): Generator<void, ResumeTranscriptIndex> {
   const entriesInFileOrder: IndexedTranscriptEntry[] = [];
   const messagesByUuid = new Map<string, TranscriptMessage>();
   const orderByUuid = new Map<string, number>();
-  const uuidOrders = new Map<string, number[]>();
-  const diagnostics: TranscriptIndexDiagnostic[] = [...scan.diagnostics];
   const snapshots: FileHistorySnapshotEntry[] = [];
   const contentReplacements: ContentReplacementEntry[] = [];
   const metadata = createMutableMetadata();
@@ -102,7 +107,7 @@ export function* buildTranscriptIndexSteps(
   for (const scanned of scan.lines) {
     yield;
     if (scanned.decoded.kind !== 'entry') {
-      diagnostics.push(toDecodeDiagnostic(scanned));
+      detail?.diagnostics.push(toDecodeDiagnostic(scanned));
       continue;
     }
     const indexed: IndexedTranscriptEntry = {
@@ -123,13 +128,35 @@ export function* buildTranscriptIndexSteps(
     if (!isTranscriptMessage(entry)) {
       continue;
     }
-    const orders = uuidOrders.get(entry.uuid) ?? [];
-    orders.push(indexed.order);
-    uuidOrders.set(entry.uuid, orders);
+    if (detail) {
+      const orders = detail.uuidOrders.get(entry.uuid) ?? [];
+      orders.push(indexed.order);
+      detail.uuidOrders.set(entry.uuid, orders);
+    }
     messagesByUuid.set(entry.uuid, entry);
     orderByUuid.set(entry.uuid, indexed.order);
   }
 
+  return {
+    filePath: scan.filePath,
+    snapshot: scan.snapshot,
+    entriesInFileOrder,
+    messagesByUuid,
+    orderByUuid,
+    metadata,
+    snapshots,
+    contentReplacements,
+    bytesRead: scan.bytesRead,
+  };
+}
+
+export function* buildTranscriptIndexSteps(
+  scan: TranscriptScanResult,
+): Generator<void, TranscriptIndex> {
+  const uuidOrders = new Map<string, number[]>();
+  const diagnostics: TranscriptIndexDiagnostic[] = [...scan.diagnostics];
+  const base = yield* buildResumeIndexSteps(scan, { uuidOrders, diagnostics });
+  const { messagesByUuid } = base;
   for (const [uuid, orders] of uuidOrders) {
     yield;
     if (orders.length > 1) {
@@ -166,20 +193,7 @@ export function* buildTranscriptIndexSteps(
     [...messagesByUuid.keys()].filter((uuid) => !referencedParents.has(uuid)),
   );
 
-  return {
-    filePath: scan.filePath,
-    snapshot: scan.snapshot,
-    entriesInFileOrder,
-    messagesByUuid,
-    orderByUuid,
-    childrenByParentUuid,
-    leafUuids,
-    metadata,
-    snapshots,
-    contentReplacements,
-    diagnostics,
-    bytesRead: scan.bytesRead,
-  };
+  return { ...base, childrenByParentUuid, leafUuids, diagnostics };
 }
 
 interface MutableMetadata {

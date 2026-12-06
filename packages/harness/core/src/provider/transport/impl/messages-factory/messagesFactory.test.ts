@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { RawMessageStreamEvent } from '@anthropic-ai/sdk/resources/messages/messages';
+import { projectModelStreamEventForSdk } from '../../../../engine/headless-projection.js';
 import type { Model, ModelConfig } from '../../../model/model.js';
 import type {
   ModelPrompt,
@@ -342,11 +343,84 @@ describe('buildMessagesStreamEvents', () => {
     ]);
     expect(message.stopReason).toBe('tool_use');
     expect(message.usage).toEqual({
-      inputTokens: 10,
+      inputTokens: 14,
       outputTokens: 7,
       cacheCreationInputTokens: 0,
       cacheReadInputTokens: 4,
     });
+  });
+
+  it('按完整输入为 SDK 计算上下文占比，重复累计帧不重复计入缓存', async () => {
+    const usage = {
+      input_tokens: 1_787,
+      cache_read_input_tokens: 371_712,
+      cache_creation_input_tokens: 0,
+      output_tokens: 3_641,
+    };
+    const events = await collect([
+      {
+        type: 'message_start',
+        message: { id: 'msg', model: 'claude', usage: { input_tokens: 1_787 } },
+      },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { cache_read_input_tokens: 371_712 },
+      },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage,
+      },
+      { type: 'message_stop' },
+    ]);
+    const sdkEvents = events
+      .filter((event) => event.type === 'message_delta')
+      .map((event) => projectModelStreamEventForSdk(event, 'request', 1_000_000));
+    expect(sdkEvents).toMatchObject([
+      { usage: { context_usage_ratio: 0.373499 } },
+      { usage: { context_usage_ratio: 0.373499 } },
+    ]);
+    expect(aggregate(events).usage).toEqual({
+      inputTokens: 373_499,
+      cacheReadInputTokens: 371_712,
+      cacheCreationInputTokens: 0,
+      outputTokens: 3_641,
+    });
+  });
+
+  it('保留显式零和缺失输入计数的区别', async () => {
+    const events = await collect([
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg',
+          model: 'claude',
+          usage: {
+            cache_read_input_tokens: 7,
+            cache_creation_input_tokens: 5,
+          },
+        },
+      },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { input_tokens: 0 },
+      },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { input_tokens: null, cache_creation_input_tokens: 0 },
+      },
+      { type: 'message_stop' },
+    ]);
+    const start = events.find((event) => event.type === 'message_start');
+    expect(start?.message.usage).not.toHaveProperty('inputTokens');
+    expect(
+      events
+        .filter((event) => event.type === 'message_delta')
+        .map((event) => event.usage?.inputTokens),
+    ).toEqual([12, 7]);
   });
 
   it('model_context_window_exceeded 映射为 max_tokens', async () => {

@@ -22,7 +22,6 @@ import {
 } from '@qwen-code/core';
 import { Client, SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode, ProtocolError } from '@modelcontextprotocol/client';
-import { McpServerEnablementManager } from '../../config/mcp/index.js';
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
@@ -42,15 +41,13 @@ vi.mock('../../config/createCliSettingsService.js', () => ({
 vi.mock('../../config/trustedFolders.js', () => ({
   isWorkspaceTrusted: () => ({ isTrusted: mockLoadedSettings().isTrusted }),
 }));
-vi.mock('../../config/mcp/projectMcpJson.js', () => ({
-  loadProjectMcpJson: vi.fn().mockReturnValue({}),
-}));
 vi.mock('@qwen-code/core', async (importOriginal) => {
   const original =
     await importOriginal<typeof import('@qwen-code/core')>();
   return {
     ...original,
     createTransport: vi.fn(),
+    loadProjectMcpJson: vi.fn().mockReturnValue({}),
 
     MCPServerStatus: {
       CONNECTED: 'CONNECTED',
@@ -102,7 +99,6 @@ describe('mcp list command', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    McpServerEnablementManager.resetInstance();
 
     mockTransport = { close: vi.fn() };
     mockClient = {
@@ -112,7 +108,7 @@ describe('mcp list command', () => {
       close: vi.fn(),
     };
 
-    MockedClient.mockImplementation(() => mockClient);
+    MockedClient.mockImplementation(function Mock () { return mockClient; });
     mockedCreateTransport.mockResolvedValue(mockTransport);
     mcpServerRequiresOAuth.clear();
     stdoutWriteSpy = vi

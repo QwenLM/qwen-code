@@ -549,11 +549,12 @@ export async function runPrWatchDrainTick(
   deps: PrWatchDrainDeps,
   state: PrWatchDrainState,
   coveragePartial = false,
+  onClaimed?: () => void,
 ): Promise<PrWatchDrainResult> {
   const liveness = livenessOf(state);
   liveness.activeTicks += 1;
   try {
-    return await drainTick(workspaces, deps, state, coveragePartial);
+    return await drainTick(workspaces, deps, state, coveragePartial, onClaimed);
   } finally {
     liveness.activeTicks -= 1;
     settleIfIdle(state);
@@ -565,6 +566,7 @@ async function drainTick(
   deps: PrWatchDrainDeps,
   state: PrWatchDrainState,
   coveragePartial: boolean,
+  onClaimed?: () => void,
 ): Promise<PrWatchDrainResult> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
@@ -572,6 +574,7 @@ async function drainTick(
   if (claim.kind === 'blocked') {
     return { claimed: false, delivered: 0, dropped: 0, deleted: 0 };
   }
+  onClaimed?.();
 
   // Drop Gone exclusions past the rejoin horizon so the map stays bounded and
   // a recipient that comes back is eligible again (master §4).

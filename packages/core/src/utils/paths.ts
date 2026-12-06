@@ -373,10 +373,40 @@ export function getProjectHash(projectRoot: string): string {
 }
 
 /**
+ * Cap on the readable sanitized prefix, so key + hash + suffix stays inside the
+ * common 255-byte filename limit.
+ */
+const MAX_PROJECT_KEY_PREFIX = 120;
+const PROJECT_KEY_HASH_LENGTH = 16;
+
+/**
+ * Derives an injective, filesystem-safe directory name from a project path.
+ *
+ * `sanitizeCwd` alone is lossy: every non-alphanumeric character becomes `-`,
+ * so sibling CJK basenames of equal length (e.g. `过山车`/`热气球`) collapse to
+ * the same key. This appends a hash of the full path so distinct projects never
+ * share a directory, while keeping a readable prefix for human inspection.
+ *
+ * @param projectRoot The absolute path to the project's root directory.
+ * @returns `<sanitized prefix>-<hash>`.
+ */
+export function getProjectKey(projectRoot: string): string {
+  const sanitized =
+    sanitizeCwd(path.resolve(projectRoot)).slice(0, MAX_PROJECT_KEY_PREFIX) ||
+    'root';
+  return `${sanitized}-${getProjectHash(path.resolve(projectRoot)).slice(
+    0,
+    PROJECT_KEY_HASH_LENGTH,
+  )}`;
+}
+
+/**
  * Sanitizes a directory path to create a safe project ID.
  *
  * - On Windows: normalizes to lowercase for case-insensitive matching
  * - Replaces all non-alphanumeric characters with hyphens
+ *
+ * This is lossy — prefer `getProjectKey` for anything that must be unique.
  *
  * This is used for:
  * - Creating project-specific directories

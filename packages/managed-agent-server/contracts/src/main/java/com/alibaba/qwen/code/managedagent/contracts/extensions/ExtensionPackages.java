@@ -16,6 +16,13 @@ public interface ExtensionPackages {
     /** Whether a default Skill import can succeed for this actor and Workspace. */
     default boolean defaultImportsSupported(String tenant, String actor, String workspace) { return false; }
     default List<Pin> defaultSkillPins(String tenant, String actor, String workspace, String requestId) { return List.of(); }
+    default boolean requiresSkillAllowedToolsCapability(String tenant, String workspace, List<Pin> pins) { return false; }
+    default boolean requiresMcpTrustCapability(String tenant, String workspace, List<Pin> pins) { return false; }
+    default boolean requiresSubagentApprovalModeCapability(String tenant, String workspace, List<Pin> pins) { return false; }
+    default String resolveSubagentMaxApprovalMode(
+            String tenant, String workspace, String sessionId, Pin pin, String agentName, String declaredMode) {
+        return "default";
+    }
     public Selection authorizeSelection(String tenant, String actor, String workspace, List<Pin> pins);
     public void requireSelection(String tenant, String actor, String workspace, List<Pin> pins);
     public void requireSelection(String tenant, String actor, String workspace, List<Pin> pins, Selection selection);
