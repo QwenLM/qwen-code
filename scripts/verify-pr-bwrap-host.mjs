@@ -77,6 +77,7 @@ import {
   BWRAP_REQUIRED_NAMESPACES,
   checkTrustClassification,
   isFilesystemRoot,
+  MAX_HOST_CONTEXT_BYTES,
 } from './verify-pr-check.mjs';
 import {
   createModelProxy,
@@ -1012,7 +1013,11 @@ function resolveCompanionReviewThreads(realContext, contextSnapshot) {
   return { text: null, error: null };
 }
 
-function readSingleLinkJsonFile(filePath, label) {
+function readSingleLinkJsonFile(
+  filePath,
+  label,
+  maxBytes = MAX_HOST_JSON_BYTES,
+) {
   let st;
   try {
     st = lstatSync(filePath);
@@ -1044,7 +1049,7 @@ function readSingleLinkJsonFile(filePath, label) {
       parsed: null,
     };
   }
-  if (st.size > MAX_HOST_JSON_BYTES) {
+  if (st.size > maxBytes) {
     return { error: `${label} exceeds maximum size`, text: null, parsed: null };
   }
   let text;
@@ -1533,16 +1538,27 @@ export function buildBwrapLaunchPlan({
     contextBytes = Buffer.isBuffer(contextContent)
       ? contextContent
       : Buffer.from(contextContent, 'utf8');
+    if (contextBytes.length > MAX_HOST_CONTEXT_BYTES) {
+      throw new Error(
+        `host context exceeds maximum size (${contextBytes.length} > ${MAX_HOST_CONTEXT_BYTES})`,
+      );
+    }
   }
   if (contextFile !== null) {
     if (typeof contextFile !== 'string' || !isAbsolute(contextFile)) {
       throw new Error('contextFile must be an absolute path');
     }
     realContextFile = realpathSync(contextFile);
-    if (!lstatSync(realContextFile).isFile()) {
+    const contextSt = lstatSync(realContextFile);
+    if (!contextSt.isFile()) {
       throw new Error(`contextFile is not a regular file: ${contextFile}`);
     }
     if (contextBytes === null) {
+      if (contextSt.size > MAX_HOST_CONTEXT_BYTES) {
+        throw new Error(
+          `host context exceeds maximum size (${contextSt.size} > ${MAX_HOST_CONTEXT_BYTES}): ${contextFile}`,
+        );
+      }
       contextBytes = readFileSync(realContextFile);
     }
   }
@@ -2420,7 +2436,11 @@ export async function runBwrapRound({
     }
   }
 
-  const ctxRead = readSingleLinkJsonFile(contextPath, 'host context');
+  const ctxRead = readSingleLinkJsonFile(
+    contextPath,
+    'host context',
+    MAX_HOST_CONTEXT_BYTES,
+  );
   if (ctxRead.error) {
     errors.push(ctxRead.error);
     return result;

@@ -70,7 +70,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
-import { checkBoundary } from './verify-pr-check.mjs';
+import { checkBoundary, MAX_HOST_CONTEXT_BYTES } from './verify-pr-check.mjs';
 import {
   inFlightRegistration,
   readState as readWatchState,
@@ -2014,7 +2014,15 @@ function singleLinkFileError(path, label) {
   return null;
 }
 
-function captureWriteRecord(path, label, next, expectedParent = null) {
+const MAX_SNAPSHOT_WRITE_BYTES = 16 * 1024 * 1024;
+
+function captureWriteRecord(
+  path,
+  label,
+  next,
+  expectedParent = null,
+  maxBytes = MAX_SNAPSHOT_WRITE_BYTES,
+) {
   const record = {
     path,
     label,
@@ -2023,6 +2031,11 @@ function captureWriteRecord(path, label, next, expectedParent = null) {
     previous: null,
     touched: false,
   };
+  if (next !== null && Buffer.byteLength(next, 'utf8') > maxBytes) {
+    return {
+      error: `${label} exceeds maximum size (${maxBytes} bytes): ${path}`,
+    };
+  }
   const leafError = singleLinkFileError(path, label);
   if (leafError) return { error: leafError };
   try {
@@ -2041,9 +2054,9 @@ function captureWriteRecord(path, label, next, expectedParent = null) {
   }
   try {
     const existing = lstatSync(path);
-    if (existing.size > 16 * 1024 * 1024) {
+    if (existing.size > maxBytes) {
       return {
-        error: `could not preserve the ${label} at ${path}: file exceeds 16 MiB`,
+        error: `could not preserve the ${label} at ${path}: file exceeds ${maxBytes} bytes`,
       };
     }
     record.previous = readFileSync(path);
@@ -2660,6 +2673,7 @@ function main(argv) {
         label: 'host snapshot',
         expectedParent: contextDirCanonical,
         next: contextBytes,
+        maxBytes: MAX_HOST_CONTEXT_BYTES,
       },
       {
         path: artifactContextPath,
@@ -2699,6 +2713,7 @@ function main(argv) {
         label: 'host snapshot',
         expectedParent: outParentCanonical,
         next: contextBytes,
+        maxBytes: MAX_HOST_CONTEXT_BYTES,
       });
     }
     const records = [];
@@ -2708,6 +2723,7 @@ function main(argv) {
         item.label,
         item.next,
         item.expectedParent,
+        item.maxBytes,
       );
       if (error) return fail(3, error);
       records.push(record);

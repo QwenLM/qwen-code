@@ -200,7 +200,11 @@ const UNREADABLE = '\u0000unreadable';
 // Artifacts are reports and JSON, never bulk data; a PR-planted sparse file
 // of arbitrary size must not be read whole into memory (R12 deferred).
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
-function readIfExists(path) {
+// Combined bwrap host snapshots embed both PR metadata and reviewState in one
+// file (previously two separate 16 MiB files), so host context reads share one
+// 32 MiB ceiling across prepare, bwrap-host, and check.
+export const MAX_HOST_CONTEXT_BYTES = 32 * 1024 * 1024;
+function readIfExists(path, maxBytes = MAX_ARTIFACT_BYTES) {
   // lstat, not existsSync + readFileSync: a FIFO blocks open(2) forever with
   // no writer, and a symlink to /dev/zero reads without end — neither raises
   // the synchronous error the catch below relies on. A non-regular file in
@@ -212,7 +216,7 @@ function readIfExists(path) {
   } catch {
     return null;
   }
-  if (!st.isFile() || st.size > MAX_ARTIFACT_BYTES) return UNREADABLE;
+  if (!st.isFile() || st.size > maxBytes) return UNREADABLE;
   try {
     return readFileSync(path, 'utf8');
   } catch {
@@ -2766,7 +2770,7 @@ function main(argv) {
       process.stderr.write(`verify-pr check: ${reason}\n`);
       return 1;
     }
-    const snapshotText = readIfExists(contextPath);
+    const snapshotText = readIfExists(contextPath, MAX_HOST_CONTEXT_BYTES);
     // Content binding (R2-1): the digest prepare computed host-side is the
     // provenance proof. A path outside the root and a single link can both be
     // arranged by the round, but the bytes prepare wrote cannot be forged
@@ -2842,7 +2846,7 @@ function main(argv) {
         'verify-context',
         `pr${dirPrNumber}.json`,
       );
-      snapshotText = readIfExists(snapshotPath);
+      snapshotText = readIfExists(snapshotPath, MAX_HOST_CONTEXT_BYTES);
     }
     if (snapshotText === UNREADABLE) {
       snapshotWarning = `snapshot ${snapshotPath} is unreadable; the head-OID check fell back to presence-only`;

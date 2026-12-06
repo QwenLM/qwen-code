@@ -3303,6 +3303,86 @@ esac
           'utf8',
         ),
       ).toBe(collideOrigBytes);
+
+      // 7453914632: combined bwrap host snapshots embedding large reviewState
+      // between 16 MiB and 32 MiB must pass both runBwrapRound and --run-checker,
+      // while >32 MiB snapshots still fail closed.
+      const bigCtxDir = join(root, 'big-ctx');
+      mkdirSync(bigCtxDir, { recursive: true });
+      const bigArt = join(root, 'art-big-ctx');
+      mkdirSync(bigArt, { recursive: true });
+      seedPassingArtifacts(bigArt, headOid);
+      const bigCtxObj = {
+        repo: 'QwenLM/qwen-code',
+        pr: 18900,
+        baseRefName: 'main',
+        baseRefOid: 'b'.repeat(40),
+        headRefOid: headOid,
+        title: 'large combined bwrap context',
+        trustClassification: {
+          prTrust: 'collaborator',
+          executionClass: 'trusted-shared-kernel',
+          escalationReasons: [],
+        },
+        reviewState: {
+          threads: [{ id: 'PRRT_big', body: 'R'.repeat(16_900_000) }],
+        },
+      };
+      const bigCtxText = JSON.stringify(bigCtxObj);
+      expect(Buffer.byteLength(bigCtxText, 'utf8')).toBeGreaterThan(
+        16 * 1024 * 1024,
+      );
+      const bigCtxPath = join(bigCtxDir, 'big-context.json');
+      writeFileSync(bigCtxPath, bigCtxText);
+      const bigCtxSha = createHash('sha256')
+        .update(bigCtxText, 'utf8')
+        .digest('hex');
+      const bigOut = await runBwrapRound({
+        contextPath: bigCtxPath,
+        contextSha256: bigCtxSha,
+        artifactDir: bigArt,
+        prCloneDir: clone,
+        launcherDir: join(root, 'l-big-ctx'),
+        bwrapBin: stubBwrap,
+        prlimitBin: stubPrlimit,
+        runChecker: true,
+        envVars: { STUB_MARKER: join(bigArt, ROUND_START_MARKER) },
+        command: ['/usr/bin/true'],
+      });
+      expect(bigOut.errors).toEqual([]);
+      expect(bigOut.ok).toBe(true);
+      expect(bigOut.checkerExitCode).toBe(0);
+
+      const overCtxPath = join(bigCtxDir, 'over-32m.json');
+      const overText = `{"pad":"${'X'.repeat(32 * 1024 * 1024 + 1024)}"}`;
+      writeFileSync(overCtxPath, overText);
+      const overSha = createHash('sha256')
+        .update(overText, 'utf8')
+        .digest('hex');
+      const overOut = await runBwrapRound({
+        contextPath: overCtxPath,
+        contextSha256: overSha,
+        artifactDir: bigArt,
+        prCloneDir: clone,
+        launcherDir: join(root, 'l-over-ctx'),
+        bwrapBin: stubBwrap,
+        prlimitBin: stubPrlimit,
+        command: ['/usr/bin/true'],
+      });
+      expect(overOut.ok).toBe(false);
+      expect(overOut.errors.join('\n')).toMatch(
+        /host context exceeds maximum size/,
+      );
+      expect(() =>
+        buildBwrapLaunchPlan({
+          runId: 'bw-over-32m',
+          prCloneDir: clone,
+          artifactDir: bigArt,
+          contextFile: overCtxPath,
+          prlimitPath: '/usr/bin/prlimit',
+          command: ['/usr/bin/true'],
+        }),
+      ).toThrow(/host context exceeds maximum size/);
     },
   );
 

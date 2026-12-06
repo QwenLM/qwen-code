@@ -7144,4 +7144,125 @@ describe('bwrap lightweight backend contract', () => {
       /contradicts boundary\.json mode bwrap/,
     );
   });
+
+  it('7453914632: CLI accepts >16 MiB combined host context snapshots (up to 32 MiB) and refuses >32 MiB', () => {
+    const root = mkdtempSync(join(tmpdir(), 'vpc-bigctx-'));
+    try {
+      const hostDir = join(root, 'host');
+      const roundDir = join(
+        root,
+        'repo',
+        'tmp',
+        `pr${ANCHOR.coordinates.number}-verify-20261206-120000`,
+      );
+      mkdirSync(hostDir, { recursive: true });
+      mkdirSync(join(roundDir, 'evidence'), { recursive: true });
+      writeFileSync(join(roundDir, 'evidence', '01-ab.png'), 'png');
+      writeFileSync(join(roundDir, 'verdict.txt'), 'merge-ready\n');
+      writeFileSync(
+        join(roundDir, 'assertions.json'),
+        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+      );
+      writeFileSync(
+        join(roundDir, 'report.md'),
+        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** bwrap sandbox; backend=bwrap.\n`,
+      );
+      writeFileSync(
+        join(roundDir, 'context.json'),
+        JSON.stringify({
+          repo: 'QwenLM/qwen-code',
+          pr: 18900,
+          baseRefOid: BASE,
+          headRefOid: HEAD,
+        }),
+      );
+
+      const bigCtxText = JSON.stringify({
+        repo: `${ANCHOR.coordinates.owner}/${ANCHOR.coordinates.repo}`,
+        pr: ANCHOR.coordinates.number,
+        baseRefOid: BASE,
+        headRefOid: HEAD,
+        trustClassification: {
+          prTrust: 'collaborator',
+          executionClass: 'trusted-shared-kernel',
+          escalationReasons: [],
+        },
+        reviewState: {
+          threads: [{ id: 'PRRT_big', body: 'R'.repeat(16_900_000) }],
+        },
+      });
+      expect(Buffer.byteLength(bigCtxText, 'utf8')).toBeGreaterThan(
+        16 * 1024 * 1024,
+      );
+      const bigCtxPath = join(hostDir, 'big-context.json');
+      writeFileSync(bigCtxPath, bigCtxText);
+      const bigCtxSha = sha256(bigCtxText);
+
+      const rec = makeBwrapExecRecord({ contextDigest: bigCtxSha });
+      const recText = JSON.stringify(rec);
+      const recPath = join(hostDir, 'execution-record.json');
+      writeFileSync(recPath, recText);
+      const recSha = sha256(recText);
+      writeFileSync(
+        join(roundDir, 'context.json'),
+        JSON.stringify({
+          repo: `${ANCHOR.coordinates.owner}/${ANCHOR.coordinates.repo}`,
+          pr: ANCHOR.coordinates.number,
+          baseRefOid: BASE,
+          headRefOid: HEAD,
+        }),
+      );
+      writeFileSync(
+        join(roundDir, 'boundary.json'),
+        JSON.stringify(makeBwrapBoundary(rec, recText)),
+      );
+
+      const okCli = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          bigCtxPath,
+          '--context-sha256',
+          bigCtxSha,
+          '--context-root',
+          join(root, 'repo'),
+          '--execution-record',
+          recPath,
+          '--execution-record-sha256',
+          recSha,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(okCli.status, okCli.stdout + okCli.stderr).toBe(0);
+
+      const overPath = join(hostDir, 'over-32m.json');
+      const overText = `{"pad":"${'X'.repeat(32 * 1024 * 1024 + 1024)}"}`;
+      writeFileSync(overPath, overText);
+      const overSha = sha256(overText);
+      const failCli = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          overPath,
+          '--context-sha256',
+          overSha,
+          '--context-root',
+          join(root, 'repo'),
+          '--execution-record',
+          recPath,
+          '--execution-record-sha256',
+          recSha,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(failCli.status).toBe(1);
+      expect(failCli.stderr).toMatch(/missing or unreadable/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

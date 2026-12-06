@@ -6336,6 +6336,123 @@ describe('trust classification and mandatory escalation (§4)', () => {
       expect(existsSync(forkOut)).toBe(false);
     });
 
+    it('7453914632: accepts >16 MiB combined bwrap snapshots across prepare and same-path retry, and refuses oversized writes before touching the previous snapshot', () => {
+      const { dir, base, head } = makeRepo();
+      const makeLargeReviewPage = (padLen) => [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                comments: { totalCount: 0, nodes: [] },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      isResolved: false,
+                      isOutdated: false,
+                      path: 'packages/core/src/a.ts',
+                      line: 1,
+                      originalLine: 1,
+                      comments: {
+                        totalCount: 1,
+                        nodes: [
+                          {
+                            author: { login: 'reviewer' },
+                            authorAssociation: 'MEMBER',
+                            createdAt: '2026-12-06T00:00:00Z',
+                            url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r1',
+                            body: 'R'.repeat(padLen),
+                            originalCommit: { oid: head },
+                            pullRequestReview: null,
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      ];
+      // Mirror 7453914632's boundary: primary metadata (~80 KB) + reviewState
+      // (~16.74 MB, each < 16 MiB on its own) combine to ~16.82 MB (> 16 MiB
+      // and < 32 MiB MAX_HOST_CONTEXT_BYTES).
+      const largeSnap = {
+        ...snapshotFor({ base, head }),
+        body: 'B'.repeat(80_000),
+        isCrossRepository: false,
+      };
+      const fakeGhLarge = installFakeGh(
+        largeSnap,
+        makeLargeReviewPage(16_740_000),
+      );
+      const outDir = makeTmpDir();
+      const outPath = join(outDir, 'large-combined.json');
+      const first = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          outPath,
+        ],
+        { ...gitEnv, ...fakeGhLarge },
+      );
+      expect(first.status, first.stderr).toBe(0);
+      const firstBytes = readFileSync(outPath, 'utf8');
+      expect(Buffer.byteLength(firstBytes, 'utf8')).toBeGreaterThan(
+        16 * 1024 * 1024,
+      );
+
+      // Same-path retry must back up the existing >16 MiB snapshot cleanly.
+      const retry = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          outPath,
+        ],
+        { ...gitEnv, ...fakeGhLarge },
+      );
+      expect(retry.status, retry.stderr).toBe(0);
+      const validBytes = readFileSync(outPath, 'utf8');
+
+      // An over-limit write (>16 MiB review snapshot) must fail BEFORE touching
+      // the previous valid snapshot on disk.
+      const fakeGhTooBig = installFakeGh(
+        largeSnap,
+        makeLargeReviewPage(16_900_000),
+      );
+      const over = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          outPath,
+        ],
+        { ...gitEnv, ...fakeGhTooBig },
+      );
+      expect(over.status).toBe(3);
+      expect(over.stderr).toMatch(/exceeds maximum size/);
+      expect(readFileSync(outPath, 'utf8')).toBe(validBytes);
+    });
+
     it('hasHostileInfoAttributes flags active rules and throws on symlinks while accepting absent or comment-only files', () => {
       const { dir } = makeRepo();
       expect(hasHostileInfoAttributes(dir)).toBe(false);
