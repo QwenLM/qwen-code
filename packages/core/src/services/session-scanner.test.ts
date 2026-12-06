@@ -52,6 +52,9 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('linux', 'arm64')).toMatch(
       /vendor[/\\]session-scan[/\\]arm64-linux[/\\]qwen-session-scan$/,
     );
+    expect(sessionScannerPath('linux', 'riscv64')).toMatch(
+      /vendor[/\\]session-scan[/\\]riscv64-linux[/\\]qwen-session-scan$/,
+    );
     expect(sessionScannerPath('darwin', 'arm64')).toMatch(
       /vendor[/\\]session-scan[/\\]arm64-darwin[/\\]qwen-session-scan$/,
     );
@@ -61,18 +64,35 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('freebsd', 'x64')).toBeUndefined();
   });
 
-  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, and arm64-darwin', () => {
-    for (const [arch, machine] of [
-      ['x64', 62],
-      ['arm64', 183],
+  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, riscv64-linux, and arm64-darwin', () => {
+    const hasElf64PtInterp = (binary: Buffer): boolean => {
+      if (binary.length < 64) return false;
+      const phoff = Number(binary.readBigUInt64LE(32));
+      const phentsize = binary.readUInt16LE(54);
+      const phnum = binary.readUInt16LE(56);
+      for (let i = 0; i < phnum; i += 1) {
+        const offset = phoff + i * phentsize;
+        if (offset + 4 <= binary.length && binary.readUInt32LE(offset) === 3) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const [arch, machine, expectStatic] of [
+      ['x64', 62, false],
+      ['arm64', 183, false],
+      ['riscv64', 243, true],
     ] as const) {
       const linuxBinary = sessionScannerPath('linux', arch);
       expect(linuxBinary).toBeDefined();
-      const linuxHeader = fs.readFileSync(linuxBinary!).subarray(0, 20);
+      const binaryBytes = fs.readFileSync(linuxBinary!);
+      const linuxHeader = binaryBytes.subarray(0, 20);
       expect([...linuxHeader.subarray(0, 4)]).toEqual([0x7f, 0x45, 0x4c, 0x46]);
       expect(linuxHeader[4]).toBe(2);
       expect(linuxHeader[5]).toBe(1);
       expect(linuxHeader.readUInt16LE(18)).toBe(machine);
+      expect(hasElf64PtInterp(binaryBytes)).toBe(!expectStatic);
       if (process.platform !== 'win32') {
         expect(fs.statSync(linuxBinary!).mode & 0o111).not.toBe(0);
       }
@@ -118,17 +138,20 @@ describe('session-scanner helper resolution', () => {
     ).toBeUndefined();
   });
 
-  it('pins Linux x86_64 and aarch64 O_NOFOLLOW literals in session-scan source', () => {
+  it('pins Linux x86_64, aarch64, and riscv64 O_NOFOLLOW literals in session-scan source', () => {
     const rsPath = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       '../../vendor/session-scan/src/qwen-session-scan.rs',
     );
     const source = fs.readFileSync(rsPath, 'utf8');
     expect(source).toMatch(
-      /target_arch = "x86_64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
+      /target_arch = "x86_64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
     );
     expect(source).toMatch(
-      /target_arch = "aarch64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+      /target_arch = "aarch64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+    );
+    expect(source).toMatch(
+      /target_arch = "riscv64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
     );
   });
 
