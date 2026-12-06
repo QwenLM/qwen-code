@@ -1373,11 +1373,12 @@ export async function extractFile(
   if (file.endsWith('.tar.gz')) {
     await assertTarArchiveLinksAreSafe(file, signal, options);
     signal?.throwIfAborted();
-    // tar 8 exposes no `signal` option, and destroying the input stream while
-    // the gzip codec is draining makes tar enqueue on an already-closed
-    // ReadableStream controller (an uncaught ERR_INVALID_STATE that kills the
-    // process). Cancel through `onEntry` instead: tar awaits it before each
-    // entry, and throwing there rejects without destroying the gzip input.
+    // tar 8 exposes no `signal` option, and on this tar.x path destroying the
+    // input stream while the gzip codec is draining makes tar enqueue on an
+    // already-closed ReadableStream controller (an uncaught ERR_INVALID_STATE
+    // that kills the process). Cancel through `onEntry` instead: tar awaits it
+    // before each entry, and throwing there rejects without destroying the
+    // gzip input.
     await tar.x({
       file,
       cwd: dest,

@@ -2713,6 +2713,35 @@ describe('git extension helpers', () => {
       );
     });
 
+    it('aborts a single-entry tar.gz extraction after the entry is fully written', async () => {
+      const archivePath = inTemp('extract-cancel-single.tar.gz');
+      const extractionDest = await makeDest();
+      const sourceDir = await makeDest('single-source');
+      const content = randomBytes(32 * 1024 * 1024);
+      await fs.writeFile(path.join(sourceDir, 'large.bin'), content);
+      await tgz(archivePath, sourceDir, ['large.bin']);
+
+      const controller = new AbortController();
+      const abortReason = new Error('cancel tar extraction');
+      const extraction = extractFile(
+        archivePath,
+        extractionDest,
+        controller.signal,
+      );
+      await waitForFileData(path.join(extractionDest, 'large.bin'));
+      controller.abort(abortReason);
+
+      // Cancellation is entry-granular: `onEntry` fires only before the single
+      // entry, so once it starts writing the abort is not observed until tar.x
+      // resolves and the trailing `signal?.throwIfAborted()` rejects. The entry
+      // must still be written in full — that is the cost of the entry-granular
+      // contract.
+      await expect(extraction).rejects.toBe(abortReason);
+      expect(
+        await waitForStableFileSize(path.join(extractionDest, 'large.bin')),
+      ).toBe(content.length);
+    });
+
     it('aborts a compressible tar.gz extraction without crashing the process', async () => {
       const archivePath = inTemp('extract-cancel-compressible.tar.gz');
       const extractionDest = await makeDest();
