@@ -26,7 +26,12 @@ import { hooks as pnpmHooks, workspacePackageNames } from '../../.pnpmfile.mjs';
 import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.mjs';
 import { getPinnedPnpmPackage } from '../pnpm-package.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
-import { INDEPENDENT_PACKAGES } from '../release-packages.mjs';
+import {
+  INDEPENDENT_PACKAGES,
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
@@ -3260,6 +3265,124 @@ describe('package scripts', () => {
         }
       } finally {
         rmSync(fixture, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'release tarball gate verifies split dist-native platform packages and rejects leaked main binaries',
+    () => {
+      const workspace = mkdtempSync(path.join(tmpdir(), 'cli-split-gate-'));
+      const distDir = path.join(workspace, 'dist');
+      const nativeRoot = path.join(workspace, 'dist-native');
+      try {
+        mkdirSync(path.join(distDir, 'vendor', 'tree-sitter'), {
+          recursive: true,
+        });
+        writeFileSync(
+          path.join(distDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
+          'wasm',
+        );
+        writeFileSync(
+          path.join(distDir, 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            files: ['vendor'],
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          const pkgDir = path.join(nativeRoot, spec.id);
+          mkdirSync(pkgDir, { recursive: true });
+          writeFileSync(
+            path.join(pkgDir, 'package.json'),
+            JSON.stringify({
+              name: spec.packageName,
+              version: '1.2.3',
+              os: [spec.os],
+              cpu: [spec.cpu],
+              files: ['vendor'],
+            }),
+          );
+          for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+            if (!spec.requiredTools.includes(tool)) continue;
+            const binPath = path.join(
+              pkgDir,
+              'vendor',
+              tool,
+              spec.vendorDir,
+              binaryName(spec.os),
+            );
+            mkdirSync(path.dirname(binPath), { recursive: true });
+            writeFileSync(binPath, '#!/bin/sh\n');
+            chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
+          }
+        }
+
+        const { entries } = checkReleaseTarballExecBits(distDir);
+        expect(entries.map(([name]) => name)).toContain(
+          'linux-x64:package/vendor/ripgrep/x64-linux/rg',
+        );
+        expect(entries.map(([name]) => name)).toContain(
+          'darwin-arm64:package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+        );
+        for (const [name, mode] of entries) {
+          expect(mode & 0o111, name).toBe(0o111);
+        }
+
+        // Dropping exec bit in a native package must fail.
+        const linuxRg = path.join(
+          nativeRoot,
+          'linux-x64',
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        chmodSync(linuxRg, 0o644);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: package\/vendor\/ripgrep\/x64-linux\/rg: 0644 lacks an exec bit/,
+        );
+        chmodSync(linuxRg, 0o755);
+
+        // Missing or mismatched optionalDependencies pin in dist/package.json must fail.
+        const distPkgPath = path.join(distDir, 'package.json');
+        const originalDistPkg = readFileSync(distPkgPath, 'utf8');
+        const badDistPkg = JSON.parse(originalDistPkg);
+        badDistPkg.optionalDependencies['@qwen-code/native-darwin-arm64'] =
+          '0.0.1';
+        writeFileSync(distPkgPath, JSON.stringify(badDistPkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /darwin-arm64: main optionalDependencies\[@qwen-code\/native-darwin-arm64\] \(0\.0\.1\) !== 1\.2\.3/,
+        );
+        const extraNativePkg = JSON.parse(originalDistPkg);
+        extraNativePkg.optionalDependencies['@qwen-code/native-freebsd-x64'] =
+          '1.2.3';
+        writeFileSync(distPkgPath, JSON.stringify(extraNativePkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /unexpected native optionalDependency in main package\.json: @qwen-code\/native-freebsd-x64/,
+        );
+        writeFileSync(distPkgPath, originalDistPkg);
+
+        // Leaking vendored binary back into dist/ must fail.
+        const leakedRg = path.join(
+          distDir,
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        mkdirSync(path.dirname(leakedRg), { recursive: true });
+        writeFileSync(leakedRg, '#!/bin/sh\n');
+        chmodSync(leakedRg, 0o755);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /the CLI tarball still bundles split vendored binaries/,
+        );
+      } finally {
+        rmSync(workspace, { force: true, recursive: true });
       }
     },
   );
