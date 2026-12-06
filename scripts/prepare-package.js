@@ -100,7 +100,11 @@ const BINDER_SCRIPT = [
   'const s = net.createServer();',
   "s.once('error', (e) => { try { process.send({ ok: false, err: e.message }, () => process.exit(1)); } catch { process.exit(1); } });",
   's.listen(ep, () => {',
-  '  process.send({ ok: true }, s, { keepOpen: true }, () => process.exit(0));',
+  // Send the raw libuv Pipe handle instead of the net.Server wrapper. In
+  // Node 22, receiving a net.Server over IPC creates a second Pipe wrapper on
+  // the same OS fd and leaves the original Pipe orphaned, causing a later
+  // double-close (EBADF) on any fd the main thread reuses during worker exit.
+  '  process.send({ ok: true }, s._handle, { keepOpen: true }, () => process.exit(0));',
   '});',
 ].join('\\n');
 
@@ -119,6 +123,7 @@ let exiting = false;
 let replied = false;
 let bound = false;
 let server = null;
+let pipeHandle = null;
 let activeChild = null;
 
 function sendReply(payload) {
@@ -179,13 +184,18 @@ function cleanupAndExit(code) {
     if (bound) {
       unlinkDeadSocket(endpoint);
     }
+    try { port.close(); } catch {}
     Atomics.store(signal, 1, 1);
     Atomics.notify(signal, 1);
-    try { port.close(); } catch {}
-    process.exit(code);
+    if (code !== 0) {
+      process.exit(code);
+    }
   };
-  if (server) {
-    try { server.close(finish); } catch { finish(); }
+  if (pipeHandle) {
+    try { pipeHandle.close(finish); } catch { finish(); }
+    setTimeout(finish, 150).unref();
+  } else if (server) {
+    try { server.close(() => setImmediate(finish)); } catch { finish(); }
     setTimeout(finish, 150).unref();
   } else {
     finish();
@@ -400,11 +410,20 @@ if (!isWin && Buffer.byteLength(listenPath) > 96) {
   activeChild = binder;
   let bindErr = null;
   binder.on('message', (msg, handle) => {
-    if (msg && msg.ok && handle) {
-      server = handle;
+    if (msg && msg.ok && handle && typeof handle.close === 'function') {
+      pipeHandle = handle;
       bound = true;
-      server.on('connection', onConnection);
-      server.on('error', () => {});
+      pipeHandle.onconnection = (_err, clientHandle) => {
+        if (clientHandle) {
+          try { clientHandle.close(); } catch {}
+        }
+      };
+      if (typeof pipeHandle.listen === 'function') {
+        const listenRc = pipeHandle.listen(511);
+        if (typeof listenRc === 'number' && listenRc < 0) {
+          bindErr = 'Native staging lock pipe listen failed with code ' + listenRc;
+        }
+      }
     } else if (msg && msg.err) {
       bindErr = msg.err;
     }
@@ -417,7 +436,7 @@ if (!isWin && Buffer.byteLength(listenPath) > 96) {
   binder.once('close', (code) => {
     if (activeChild === binder) activeChild = null;
     if (exiting) return;
-    if (!bound) {
+    if (!bound || bindErr) {
       sendReply({
         ok: false,
         error: bindErr || 'Native staging lock socket binder exited with code ' + code,
