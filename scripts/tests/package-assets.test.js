@@ -1428,7 +1428,13 @@ describe('package asset scripts', () => {
     expect(existsSync(path.join(lockRoot, '000000000000600.done'))).toBe(true);
 
     // 7. Processes with different TMPDIR values still share the workspace lock
-    //    at <rootDir>/.dist-native-locks.
+    //    at <rootDir>/.dist-native-locks (pinned directly, not incidentally).
+    expect(nativeStageLockRoot(rootDir)).toBe(
+      path.join(path.resolve(rootDir), '.dist-native-locks'),
+    );
+    const lockCountBefore = readdirSync(lockRoot).filter((name) =>
+      name.endsWith('.lock'),
+    ).length;
     const tmpA = createFixtureRoot();
     const tmpB = createFixtureRoot();
     const runChildWithTmp = (tmpDir) =>
@@ -1460,6 +1466,16 @@ describe('package asset scripts', () => {
     for (const res of crossTmp) {
       expect(res.code, res.stderr).toBe(0);
     }
+    const lockCountAfter = readdirSync(lockRoot).filter((name) =>
+      name.endsWith('.lock'),
+    ).length;
+    expect(lockCountAfter).toBe(lockCountBefore + 2);
+    expect(readdirSync(tmpA).some((name) => name.includes('native-lock'))).toBe(
+      false,
+    );
+    expect(readdirSync(tmpB).some((name) => name.includes('native-lock'))).toBe(
+      false,
+    );
     expect(
       readdirSync(rootDir).filter(
         (name) =>
@@ -1575,6 +1591,155 @@ describe('package asset scripts', () => {
       expect(bCode, bErr).toBe(0);
       rmSync(aMidSwap, { force: true });
       rmSync(aRelease, { force: true });
+
+      // 9. F-9: if only the lock helper dies mid-swap while holder A is paused,
+      //    A must detect lock loss at swap-commit and abort cleanly instead of
+      //    racing waiter B on dist-native / dist/vendor.
+      const f9MidSwap = path.join(rootDir, '.f9-mid-swap');
+      const f9Release = path.join(rootDir, '.f9-release');
+      const f9ChildA = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import fs from 'node:fs';
+           const origRename = fs.renameSync;
+           let paused = false;
+           const buf = new Int32Array(new SharedArrayBuffer(4));
+           fs.renameSync = function(from, to) {
+             const r = origRename.call(this, from, to);
+             if (!paused && String(to).endsWith('.dist-native-backup')) {
+               paused = true;
+               fs.writeFileSync(${JSON.stringify(f9MidSwap)}, '1');
+               while (!fs.existsSync(${JSON.stringify(f9Release)})) {
+                 Atomics.wait(buf, 0, 0, 10);
+               }
+             }
+             return r;
+           };
+           const { preparePackage } = await import(${JSON.stringify(prepareUrl)});
+           preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let f9AErr = '';
+      f9ChildA.stderr.on('data', (chunk) => {
+        f9AErr += String(chunk);
+      });
+      const f9Deadline = Date.now() + 10_000;
+      while (!existsSync(f9MidSwap) && Date.now() < f9Deadline) {
+        Atomics.wait(waitBuf, 0, 0, 10);
+      }
+      expect(existsSync(f9MidSwap)).toBe(true);
+
+      const helperSock = readdirSync(lockRoot).find((name) =>
+        name.startsWith('.s-'),
+      );
+      expect(helperSock).toBeTruthy();
+      const helperPid = Number(/^\.s-(\d+)-/.exec(helperSock)[1]);
+      process.kill(helperPid, 'SIGKILL');
+
+      const f9B = await runChild();
+      expect(f9B.code, f9B.stderr).toBe(0);
+
+      writeFileSync(f9Release, '1');
+      const f9ACode = await new Promise((resolve) =>
+        f9ChildA.on('close', resolve),
+      );
+      expect(f9ACode).not.toBe(0);
+      expect(f9AErr).toMatch(
+        /Native package staging lock (lost|helper exited) before swap-commit/,
+      );
+      expect(f9AErr).not.toContain('ENOTEMPTY');
+      for (const spec of NATIVE_PLATFORM_SPECS) {
+        expect(
+          existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+          spec.id,
+        ).toBe(true);
+      }
+      rmSync(f9MidSwap, { force: true });
+      rmSync(f9Release, { force: true });
+
+      // 10. H4 & H5: probeEndpointDead must stay fail-closed on non-ENOENT /
+      //     non-ECONNREFUSED errors (ELOOP symlink loop) and malformed
+      //     endpoints (../outside-escape) without evicting or unlinking them.
+      const loopSock = path.join(lockRoot, '.s-eloop-probe');
+      fs.symlinkSync('.s-eloop-probe', loopSock);
+      const outsideTarget = path.join(rootDir, 'outside-escape');
+      writeFileSync(outsideTarget, 'keep');
+
+      for (const [seq, endpoint] of [
+        ['000000000000800', '.s-eloop-probe'],
+        ['000000000000900', '../outside-escape'],
+      ]) {
+        const lockFile = path.join(lockRoot, `${seq}.lock`);
+        const doneFile = path.join(lockRoot, `${seq}.done`);
+        writeFileSync(lockFile, JSON.stringify({ endpoint }) + '\n');
+        const waiter = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let wErr = '';
+        waiter.stderr.on('data', (chunk) => {
+          wErr += String(chunk);
+        });
+        Atomics.wait(waitBuf, 0, 0, 250);
+        expect(existsSync(doneFile), `must not evict ${endpoint}`).toBe(false);
+        expect(existsSync(outsideTarget)).toBe(true);
+        writeFileSync(doneFile, '');
+        const wCode = await new Promise((resolve) =>
+          waiter.on('close', resolve),
+        );
+        expect(wCode, wErr).toBe(0);
+      }
+      rmSync(loopSock, { force: true });
+      rmSync(outsideTarget, { force: true });
+
+      // 11. H6: inherited NODE_OPTIONS must be stripped from the lock helper.
+      const pidLog = path.join(rootDir, '.node-options-pids.log');
+      const loaderFile = path.join(rootDir, '.node-options-loader.cjs');
+      writeFileSync(
+        loaderFile,
+        `require('node:fs').appendFileSync(${JSON.stringify(pidLog)}, process.pid + '\\n');\n`,
+      );
+      const nodeOptChild = await new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: {
+              ...process.env,
+              NODE_OPTIONS: `--require=${loaderFile}`,
+            },
+          },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ pid: child.pid, code, stderr }));
+      });
+      expect(nodeOptChild.code, nodeOptChild.stderr).toBe(0);
+      const recordedPids = readFileSync(pidLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map(Number);
+      expect(recordedPids).toEqual([nodeOptChild.pid]);
+      rmSync(pidLog, { force: true });
+      rmSync(loaderFile, { force: true });
     }
   });
 

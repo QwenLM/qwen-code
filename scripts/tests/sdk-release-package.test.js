@@ -392,6 +392,23 @@ it.skipIf(process.platform === 'win32')(
         join(sdkCliDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
       ),
     ).toBe(true);
+
+    // S-1: dropping a required native binary from dist-native/ (with no
+    // packages/core/vendor fallback) must fail closed.
+    rmSync(
+      join(
+        fakeRepo,
+        'dist-native',
+        'darwin-arm64',
+        'vendor',
+        'session-scan',
+        'arm64-darwin',
+        'qwen-session-scan',
+      ),
+    );
+    expect(() => bundleCli({ repoRoot: fakeRepo, sdkRoot: fakeSdk })).toThrow(
+      /Missing required native binary for darwin-arm64: vendor\/session-scan\/arm64-darwin\/qwen-session-scan/,
+    );
   },
 );
 

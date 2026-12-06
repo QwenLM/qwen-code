@@ -193,7 +193,7 @@ async function waitTurn() {
     const { active } = listTickets();
     const head = active[0];
     if (head === mySeq) {
-      writeReady('OK\\n' + mySeq + '\\n');
+      writeReady('OK\\n' + mySeq + '\\n' + endpoint + '\\n');
       return;
     }
     if (head !== undefined && head < mySeq) {
@@ -229,6 +229,9 @@ server.once('error', (err) => {
 });
 
 server.listen(endpoint, () => {
+  // Ignore transient incoming probe socket errors once bound so the idle
+  // helper never exits unexpectedly while the parent holds the critical section.
+  server.on('error', () => {});
   try {
     mySeq = claimTicket();
   } catch (err) {
@@ -828,12 +831,41 @@ function withNativeStageLock(rootDir, fn) {
     if (reply.startsWith('ERR\n')) {
       throw new Error(reply.slice(4).trim());
     }
-    const match = /^OK\n(\d+)\n$/.exec(reply);
+    const match = /^OK\n(\d+)\n([^\n]+)\n$/.exec(reply);
     if (!match) {
       throw new Error(`Unexpected native staging lock reply: ${reply.trim()}`);
     }
     mySeq = Number(match[1]);
-    return fn();
+    const myEndpoint = match[2];
+    const myDonePath = path.join(lockRoot, `${formatTicketSeq(mySeq)}.done`);
+    const assertLockHeld = (stage) => {
+      if (fs.existsSync(myDonePath)) {
+        throw new Error(
+          `Native package staging lock lost before ${stage} (ticket ${mySeq} was retired)`,
+        );
+      }
+      if (
+        process.platform !== 'win32' &&
+        !fs.existsSync(path.join(lockRoot, myEndpoint))
+      ) {
+        throw new Error(
+          `Native package staging lock lost before ${stage} (socket ${myEndpoint} removed)`,
+        );
+      }
+      const stdinFd = child.stdin?._handle?.fd;
+      if (typeof stdinFd === 'number' && stdinFd >= 0) {
+        try {
+          fs.writeSync(stdinFd, '\n');
+        } catch (error) {
+          if (error?.code !== 'EAGAIN' && error?.code !== 'EWOULDBLOCK') {
+            throw new Error(
+              `Native package staging lock helper exited before ${stage} (${error?.code ?? error?.message})`,
+            );
+          }
+        }
+      }
+    };
+    return fn(assertLockHeld);
   } finally {
     if (mySeq !== null) {
       markTicketDone(lockRoot, mySeq);
@@ -857,8 +889,8 @@ function recoverInterruptedNativeSwap(rootDir, nativeOutDir) {
   } else if (fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
     fs.rmSync(backupDir, { recursive: true, force: true });
   }
-  // Holding .dist-native.lock guarantees any leftover staging directory belongs
-  // to an earlier terminated invocation.
+  // Holding the <rootDir>/.dist-native-locks monotonic ticket lock guarantees
+  // any leftover staging directory belongs to an earlier terminated invocation.
   for (const entry of fs.readdirSync(rootDir)) {
     if (entry.startsWith('.dist-native-staging-')) {
       fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true });
@@ -866,11 +898,16 @@ function recoverInterruptedNativeSwap(rootDir, nativeOutDir) {
   }
 }
 
-export function swapStagedNativeDir(stagingDir, nativeOutDir) {
+export function swapStagedNativeDir(
+  stagingDir,
+  nativeOutDir,
+  assertLockHeld = () => {},
+) {
   const backupDir = path.join(
     path.dirname(nativeOutDir),
     '.dist-native-backup',
   );
+  assertLockHeld('swap-backup');
   if (!fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
     fs.renameSync(backupDir, nativeOutDir);
   }
@@ -881,6 +918,7 @@ export function swapStagedNativeDir(stagingDir, nativeOutDir) {
       fs.renameSync(nativeOutDir, backupDir);
       backedUp = true;
     }
+    assertLockHeld('swap-commit');
     fs.renameSync(stagingDir, nativeOutDir);
   } catch (error) {
     if (backedUp && !fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
@@ -899,7 +937,8 @@ function stageNativePlatformPackages(rootDir, distDir) {
   );
   const nativeOutDir = path.join(rootDir, 'dist-native');
 
-  withNativeStageLock(rootDir, () => {
+  withNativeStageLock(rootDir, (assertLockHeld) => {
+    assertLockHeld('recovery');
     recoverInterruptedNativeSwap(rootDir, nativeOutDir);
 
     const stagingDir = fs.mkdtempSync(
@@ -992,12 +1031,13 @@ function stageNativePlatformPackages(rootDir, distDir) {
         );
       }
 
-      swapStagedNativeDir(stagingDir, nativeOutDir);
+      swapStagedNativeDir(stagingDir, nativeOutDir, assertLockHeld);
     } catch (error) {
       fs.rmSync(stagingDir, { recursive: true, force: true });
       throw error;
     }
 
+    assertLockHeld('vendor-cleanup');
     for (const { tool } of NATIVE_VENDOR_TOOLS) {
       fs.rmSync(path.join(distDir, 'vendor', tool), {
         recursive: true,
