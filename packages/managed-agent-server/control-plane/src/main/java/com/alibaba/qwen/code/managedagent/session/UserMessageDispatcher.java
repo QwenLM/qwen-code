@@ -27,7 +27,8 @@ public class UserMessageDispatcher {
         // An instance without a Harness (a Session Store replica) leaves queue
         // repair to one that can dispatch the recovered message. Availability,
         // not feature negotiation, is the gate, so failover repair starts as
-        // soon as a replica has a Harness.
+        // soon as a replica has a Harness. Per-replica ownership of a shared
+        // datasource stays a follow-up tracked by #19229.
         if (!harness.isAvailable()) {
             return;
         }
