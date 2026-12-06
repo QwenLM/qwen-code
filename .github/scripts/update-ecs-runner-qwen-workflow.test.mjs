@@ -128,11 +128,10 @@ function jobsFixture({
 }
 
 // Two failed pools, one timed out (a pool wedged on a slow npm fetch is the
-// shape that produced the v0.22.3 incident), the rest healthy. The stale
-// set spans BOTH regions so the reporter's pool naming replays on an hz
-// leg too, not only on the hk legs.
-const firstHz = pools.findIndex((pool) => pool.includes('hz'));
-const STALE_POOLS = [...pools.slice(0, 2), pools[firstHz === -1 ? 2 : firstHz]];
+// shape that produced the v0.22.3 incident), the rest healthy. Three
+// DISTINCT pools: with a single-region fleet the old "first hz leg" pick
+// duplicated pools[0] and the fixture listed one leg twice.
+const STALE_POOLS = pools.slice(0, 3);
 const HEALTHY_POOLS = pools.filter((pool) => !STALE_POOLS.includes(pool));
 const DEFAULT_JOBS = jobsFixture({
   failed: STALE_POOLS.slice(0, 2),
@@ -226,41 +225,43 @@ describe('ECS runner qwen update workflow', () => {
     for (const pool of pools) {
       assert.match(pool, /^ecs-update-(hk|hz)-\d+$/);
     }
-    // hz4 and hz5 have no persistent runner — every machine there is an
-    // ephemeral container runner whose image already carries the CLI, so
-    // there is nothing to update and no runner to hang the label on. The
-    // other four hz hosts each get a leg.
-    for (const host of [1, 2, 3, 6]) {
-      assert.ok(pools.includes(`ecs-update-hz-${host}`));
-    }
-    for (const host of [4, 5]) {
+    // The fleet is hz7-hz16 (hz7-hz13 general/review/release + hz14-hz16
+    // dedicated verify pool): every host gets exactly one leg. The former
+    // hk and hz1-hz6 hosts have no registered runners left, and a leg whose
+    // label matches no registered runner never runs and is never reported.
+    // The negative pins use EXACT labels: a substring `includes('hz-1')`
+    // would also match 'hz-13'.
+    for (const host of [7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) {
       assert.ok(
-        !pools.some((pool) => pool.includes(`hz-${host}`)),
-        `ecs-update-hz-${host} has no runner carrying that label`,
+        pools.includes(`ecs-update-hz-${host}`),
+        `ecs-update-hz-${host} lost its leg`,
       );
     }
-    // Name every hk leg too: the shape check above accepts any digit string,
-    // so renaming one of them (and its actionlint declaration together) used
-    // to survive the whole suite while the leg queued forever.
+    for (const host of [1, 2, 3, 4, 5, 6]) {
+      assert.ok(
+        !pools.includes(`ecs-update-hz-${host}`),
+        `ecs-update-hz-${host} has no registered runner left`,
+      );
+    }
     for (const host of [1, 2, 3, 4, 5]) {
       assert.ok(
-        pools.includes(`ecs-update-hk-${host}`),
-        `ecs-update-hk-${host} lost its leg`,
+        !pools.includes(`ecs-update-hk-${host}`),
+        `ecs-update-hk-${host} has no registered runner left`,
       );
     }
     // Counted last on purpose: a re-added leg should fail on the host that has
     // no runner, not on an opaque length mismatch.
-    assert.equal(
-      pools.length,
-      9,
-      'five hk legs plus the four hz hosts that have a persistent runner',
-    );
-    // Static runs-on: actionlint can only check labels it can see, and an
-    // expression-built label array hides typos from it.
+    assert.equal(pools.length, 10, 'one leg per host of the hz7-hz16 fleet');
+    // Static single-label runs-on: actionlint can still check every matrix
+    // label it sees, and the hz14-hz16 verify pool runners do not carry the
+    // default self-hosted/Linux/X64 labels — requiring `self-hosted` or
+    // `linux` here would leave those three legs queued forever.
+    assert.ok(workflow.includes("    runs-on: ['${{ matrix.runner }}']"));
     assert.ok(
-      workflow.includes(
+      !workflow.includes(
         "    runs-on: ['self-hosted', 'linux', '${{ matrix.runner }}']",
       ),
+      'hz14-hz16 runners do not carry self-hosted/linux default labels',
     );
     // Every matrix label must be declared for actionlint, and no declaration
     // may outlive its leg. Both directions read the file with comments gone:
@@ -432,17 +433,48 @@ describe('ECS runner qwen update workflow', () => {
 const replayable =
   process.platform !== 'win32' && spawnSync('jq', ['--version']).status === 0;
 
-// Runs the 'Resolve version' step body against a stubbed `npm` that 404s for
-// its first `failures` invocations and then reports `version`.
-function runResolve({ failures = 0, version = '0.22.3', env = {} } = {}) {
+// Runs the 'Resolve version' step body against stubbed `npm` and `curl`.
+// `npm` 404s its first `failures` `version` queries before resolving, and the
+// packument's `dist.tarball` becomes available together with the version; the
+// stubbed `curl` 404s its first `tarballFailures` tarball fetches.
+function runResolve({
+  failures = 0,
+  version = '0.22.3',
+  tarballFailures = 0,
+  env = {},
+  // The version the `latest` dist-tag names when the tarball is queried. It
+  // defaults to the resolved version; setting it differently models the tag
+  // moving between the version and tarball reads.
+  latestTarballVersion = version,
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ecs-update-'));
   try {
     const counter = join(dir, 'attempts');
+    const curlCalls = join(dir, 'curl-calls');
+    const curlUrls = join(dir, 'curl-urls');
     const npmStub = join(dir, 'npm');
     writeFileSync(
       npmStub,
       [
         '#!/usr/bin/env bash',
+        // Key the tarball on the requested specifier ($2), not a side-effect
+        // marker: real npm resolves an empty version as `latest`, and the
+        // dist-tag can move between the version and tarball reads, so both
+        // shapes have to be observable rather than assumed away.
+        'if [[ " $* " == *" dist.tarball "* ]]; then',
+        '  spec="$2"',
+        "  [[ \"$spec\" == '@qwen-code/qwen-code@' ]] && spec='@qwen-code/qwen-code@latest'",
+        `  if [[ "$spec" == "@qwen-code/qwen-code@${version}" ]]; then`,
+        `    echo 'https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-${version}.tgz'`,
+        '    exit 0',
+        '  fi',
+        `  if [[ "$spec" == '@qwen-code/qwen-code@latest' ]]; then`,
+        `    echo 'https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-${latestTarballVersion}.tgz'`,
+        '    exit 0',
+        '  fi',
+        '  echo "npm error code E404" >&2',
+        '  exit 1',
+        'fi',
         `attempt=$(( $(cat ${counter} 2>/dev/null || echo 0) + 1 ))`,
         `echo "$attempt" > ${counter}`,
         `if (( attempt <= ${failures} )); then`,
@@ -455,6 +487,39 @@ function runResolve({ failures = 0, version = '0.22.3', env = {} } = {}) {
       { mode: 0o755 },
     );
     chmodSync(npmStub, 0o755);
+
+    const curlStub = join(dir, 'curl');
+    writeFileSync(
+      curlStub,
+      [
+        '#!/usr/bin/env bash',
+        // The resolve gate is only correct when curl fails on HTTP errors
+        // (-f) and follows redirects (-L); a future edit that drops either
+        // must fail this replay instead of silently weakening the gate. Match
+        // across the whole argv so the equivalent `-f -sS -L` spelling is
+        // accepted too.
+        'flags=""',
+        'for arg in "$@"; do',
+        '  if [[ "$arg" == -* && "$arg" != --* ]]; then',
+        '    flags+="${arg#-}"',
+        '  fi',
+        'done',
+        '[[ "${flags}" == *f* && "${flags}" == *L* ]] || {',
+        '  echo "curl: -f and -L flags are required" >&2',
+        '  exit 1',
+        '}',
+        `n=$(( $(cat ${curlCalls} 2>/dev/null || echo 0) + 1 ))`,
+        `echo "$n" > ${curlCalls}`,
+        `echo "\${@: -1}" >> ${curlUrls}`,
+        `if (( n <= ${tarballFailures} )); then`,
+        '  echo "curl: (22) The requested URL returned error: 404" >&2',
+        '  exit 22',
+        'fi',
+        'exit 0',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    chmodSync(curlStub, 0o755);
 
     const script = join(dir, 'resolve.sh');
     writeFileSync(script, stepBody('Resolve version'));
@@ -479,6 +544,10 @@ function runResolve({ failures = 0, version = '0.22.3', env = {} } = {}) {
       stderr: result.stderr ?? '',
       output: readFileSync(ghOutput, 'utf8'),
       attempts: Number(readFileSync(counter, 'utf8').trim()),
+      curlAttempts: existsSync(curlCalls)
+        ? Number(readFileSync(curlCalls, 'utf8').trim())
+        : 0,
+      curlUrls: existsSync(curlUrls) ? readFileSync(curlUrls, 'utf8') : '',
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -840,7 +909,10 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
     const updated = runUpdate({ legacyCopy: false });
     assert.equal(updated.status, 0);
     assert.ok(updated.localQwenExists);
-    assert.ok(!updated.usrQwenExists, 'hk hosts must not grow a second tree');
+    assert.ok(
+      !updated.usrQwenExists,
+      'a host without a legacy copy must not grow a second tree',
+    );
     assert.ok(updated.ghEnv.includes('LEGACY_PRESENT=0'));
     assert.ok(!/--prefix \S*\/usr /.test(updated.npmCalls));
     assert.equal(updated.verifyStatus, 0);
@@ -864,9 +936,20 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
     assert.equal(resolved.status, 0);
     assert.equal(resolved.attempts, 4);
     assert.equal(resolved.output.trim(), 'version=0.22.3');
-    assert.ok(resolved.stdout.includes('is not on the registry yet'));
+    assert.ok(resolved.stdout.includes('is not downloadable yet'));
     // The per-attempt 404 noise stays out of the log on the happy path.
     assert.ok(!resolved.stderr.includes('E404'));
+  });
+
+  it('waits for the tarball, not just the version string', () => {
+    // The packument can list the version while the .tgz is still in flight;
+    // an install leg starting then 404s on the tarball. The resolve gate must
+    // hold until the tarball fetch succeeds.
+    const resolved = runResolve({ tarballFailures: 2 });
+    assert.equal(resolved.status, 0);
+    assert.equal(resolved.output.trim(), 'version=0.22.3');
+    assert.equal(resolved.curlAttempts, 3);
+    assert.ok(resolved.stdout.includes('is not downloadable yet'));
   });
 
   it('fails with the registry error once the wait budget is spent', () => {
@@ -876,12 +959,17 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
     });
     assert.equal(resolved.status, 1);
     assert.equal(resolved.output.trim(), '');
-    // The suppressed stderr is replayed, so the log still says *why*.
+    // The suppressed stderr is replayed, so the log still says *why*. The
+    // specific 404 is the npm reason: an unguarded tarball lookup would treat
+    // the empty version as `latest`, succeed, and truncate it away.
     assert.ok(resolved.stderr.includes('npm error code E404'));
+    assert.ok(
+      resolved.stderr.includes('npm error 404 No match found for version'),
+    );
     // The annotation stays on stdout, where Actions parses workflow commands.
     assert.ok(
       resolved.stdout.includes(
-        "::error::No published qwen version matches '0.22.3' after 0s.",
+        "::error::No downloadable qwen package matches '0.22.3' after 0s.",
       ),
     );
   });
@@ -890,6 +978,20 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
     const resolved = runResolve({ env: { INPUT_VERSION: '' } });
     assert.equal(resolved.status, 0);
     assert.equal(resolved.output.trim(), 'version=0.22.3');
+  });
+
+  it('certifies the tarball of the resolved version, not a moved latest tag', () => {
+    // `latest` names 0.22.4 by the time the tarball is queried (the tag moved
+    // between the two reads). The gate must fetch 0.22.3's tarball — the
+    // version it emits — not 0.22.4's.
+    const resolved = runResolve({
+      latestTarballVersion: '0.22.4',
+      env: { INPUT_VERSION: '' },
+    });
+    assert.equal(resolved.status, 0);
+    assert.equal(resolved.output.trim(), 'version=0.22.3');
+    assert.ok(resolved.curlUrls.includes('qwen-code-0.22.3.tgz'));
+    assert.ok(!resolved.curlUrls.includes('qwen-code-0.22.4.tgz'));
   });
 
   it('files an issue naming the pools left on the old CLI', () => {
@@ -903,6 +1005,11 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
       assert.ok(!reported.body.includes(healthy));
     }
     assert.ok(reported.body.includes('Target version: `0.22.3`'));
+    // Clarify host-CLI scope so an hz14-hz16 failure does not mislead an
+    // on-call operator into thinking containerized `/verify` reports are stale.
+    assert.ok(
+      reported.body.includes('Containerized `/verify` runs on `hz14`–`hz16`'),
+    );
     assert.ok(reported.calls.includes('gh issue create'));
     assert.ok(!reported.calls.includes('gh issue comment'));
     // The dedup label must be applied at creation: a follow-up `issue edit`

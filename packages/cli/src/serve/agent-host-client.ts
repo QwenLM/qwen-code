@@ -117,6 +117,7 @@ export interface AgentHostConnectionOptions {
   allowHttp?: boolean;
   name?: string;
   generationGuard?: WorkspaceGenerationGuard;
+  localWorkspaceId?: string;
 }
 
 export function normalizeServerUrl(value: string, allowHttp = false): string {
@@ -395,7 +396,8 @@ const MALFORMED_ENROLLMENT_SECRET = 'EMALFORMEDSECRET';
 function isEnrollmentRefusal(error: unknown): boolean {
   return (
     (error as { status?: number }).status === 401 &&
-    (error as Error).message === AGENT_HOST_ENROLLMENT_REFUSED
+    ((error as Error).message === AGENT_HOST_ENROLLMENT_REFUSED ||
+      (error as { enrollmentRefused?: unknown }).enrollmentRefused === true)
   );
 }
 
@@ -492,15 +494,21 @@ async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
   });
   const result = (await response.json().catch(() => ({}))) as {
     error?: string;
+    detail?: unknown;
     cancelled?: unknown;
   } & T;
   if (!response.ok) {
+    const enrollmentRefused =
+      response.status === 401 && result.error === AGENT_HOST_ENROLLMENT_REFUSED;
     throw Object.assign(
       new Error(
-        result.error ?? `Agent Host request failed (${response.status}).`,
+        enrollmentRefused && typeof result.detail === 'string'
+          ? result.detail
+          : (result.error ?? `Agent Host request failed (${response.status}).`),
       ),
       {
         status: response.status,
+        ...(enrollmentRefused ? { enrollmentRefused: true } : {}),
         ...(result.cancelled === true ? { cancelled: true } : {}),
       },
     );
@@ -1584,7 +1592,26 @@ async function connectAgentHost(
         cwd: options.workspaceCwd,
         ...(sessionSendServer ? { sessionSendServer } : {}),
         signal: turn.controller.signal,
-        onEvent: (event) => pushEvent(turn, event),
+        onEvent: (event) => {
+          if (
+            event.type === 'native_session' &&
+            assignment.program === 'qwen' &&
+            event.nativeSessionId === nativeSessionId &&
+            options.localWorkspaceId &&
+            options.generationGuard?.id &&
+            !options.generationGuard.closed
+          ) {
+            pushEvent(turn, {
+              ...event,
+              hostWorkspace: {
+                workspaceId: options.localWorkspaceId,
+                workspaceGeneration: options.generationGuard.id,
+              },
+            });
+          } else {
+            pushEvent(turn, event);
+          }
+        },
         awaitPermission: (prompt) => awaitPermission(turn, prompt),
       });
     } catch (error) {

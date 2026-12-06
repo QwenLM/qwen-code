@@ -261,6 +261,12 @@ export interface BridgeOptions {
   /** Captured owner runtime for saved webpage bytes and references. */
   artifactSnapshotRuntimeBaseDir?: string;
   /**
+   * Optional lazy resolver for the workspace's configured `worktree.root`
+   * setting, forwarded to `SessionArtifactStore` so custom dot-prefixed
+   * worktree roots do not trip the skipped-directory gate.
+   */
+  resolveWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  /**
    * Runtime-owned directory for persistent session attachment bytes. Daemon
    * callers provide a workspace-scoped directory under the Qwen runtime temp
    * root. Direct embedded callers may omit it for process-local storage.
@@ -774,6 +780,15 @@ export interface CreateSubSessionInfo {
    */
   workspace?: string;
   workspaceGeneration?: string;
+  /** Revalidate YOLO because the calling tool skipped one-time approval. */
+  requiresYolo?: true;
+  /** Revalidate AUTO because the authorization was automatic, not human. */
+  requiresAutoMode?: true;
+  /**
+   * An existing session in `workspace` to send the prompt to.
+   * Never set for scheduled-task runs.
+   */
+  sessionId?: string;
   /** Optional immutable creator attribution for the fresh session. */
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
@@ -799,6 +814,9 @@ export interface CreateSubSessionResult {
    * transcript. `false` = live-only (gone from the persisted list after a
    * daemon restart). Absent when the spawn carried no parent. */
   parentSessionPersisted?: boolean;
+  /** The task id a `sent` completion will carry, when it is not `sessionId`:
+   * one session can report several completions to the same caller. */
+  taskId?: string;
 }
 
 /** Daemon-host callback that spawns a sub-session and (for `'first-turn'`) waits
@@ -902,28 +920,48 @@ export const CHANNEL_DELIVERY_ERROR_CODES: ReadonlySet<string> = new Set([
   'channel_delivery_failed',
 ]);
 
-export interface ChannelDeliveryInfo {
+export interface ChannelDeliveryTarget {
+  channelName: string;
+  type: 'user' | 'chat';
+  id: string;
+}
+
+export type ChannelDeliveryInfo = {
   sessionId: string;
   deliveryId: string;
-  source: 'prompt' | 'scheduled';
-  target: {
-    channelName: string;
-    type: 'user' | 'chat';
-    id: string;
-  };
   text: string;
   promptId?: string;
   taskId?: string;
   firedAt?: number;
-}
+} & (
+  | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
+  | {
+      source: 'scheduled';
+      targets: ChannelDeliveryTarget[];
+      taskId: string;
+      firedAt: number;
+    }
+);
 
-export type ChannelDeliveryHostResult =
+export type ChannelDeliverySingleHostResult =
   | { status: 'delivered' }
   | { status: 'skipped' }
   | {
       status: 'failed';
       code: ChannelDeliveryErrorCode;
       error: string;
+    };
+
+export type ChannelDeliveryHostResult =
+  | ChannelDeliverySingleHostResult
+  | {
+      status: 'batch';
+      results: Array<
+        ChannelDeliverySingleHostResult & {
+          deliveryId: string;
+          channelName: string;
+        }
+      >;
     };
 
 export type ChannelDeliveryHandler = (
