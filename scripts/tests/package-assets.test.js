@@ -1615,9 +1615,12 @@ describe('package asset scripts', () => {
       rmSync(aMidSwap, { force: true });
       rmSync(aRelease, { force: true });
 
-      // 9. F-9: if only the lock helper dies mid-swap while holder A is paused,
-      //    A must detect lock loss at swap-commit and abort cleanly instead of
-      //    racing waiter B on dist-native / dist/vendor.
+      // 9. Same-process lock ownership + atomic SIGKILL takeover: the lock
+      //    socket belongs to the staging process itself (no separate helper
+      //    PID can be killed independently to cause split-brain). Killing the
+      //    holder mid-swap immediately releases the socket so waiter B takes
+      //    over, recovers .dist-native-backup, and cleans up A's retired
+      //    ticket-numbered staging directory.
       const f9MidSwap = path.join(rootDir, '.f9-mid-swap');
       const f9Release = path.join(rootDir, '.f9-release');
       const f9ChildA = spawn(
@@ -1645,10 +1648,7 @@ describe('package asset scripts', () => {
         ],
         { stdio: ['ignore', 'pipe', 'pipe'] },
       );
-      let f9AErr = '';
-      f9ChildA.stderr.on('data', (chunk) => {
-        f9AErr += String(chunk);
-      });
+      let aStagingDirName;
       try {
         const f9Deadline = Date.now() + 10_000;
         while (!existsSync(f9MidSwap) && Date.now() < f9Deadline) {
@@ -1656,26 +1656,39 @@ describe('package asset scripts', () => {
         }
         expect(existsSync(f9MidSwap)).toBe(true);
 
-        const helperSock = readdirSync(lockRoot).find((name) =>
-          name.startsWith('.s-'),
+        const f9Active = readdirSync(lockRoot).filter(
+          (name) =>
+            name.endsWith('.lock') &&
+            !existsSync(path.join(lockRoot, name.replace(/\.lock$/, '.done'))),
         );
-        expect(helperSock).toBeTruthy();
-        const helperPid = Number(/^\.s-(\d+)-/.exec(helperSock)[1]);
-        process.kill(helperPid, 'SIGKILL');
+        expect(f9Active).toHaveLength(1);
+        const f9Seq = f9Active[0].replace(/\.lock$/, '');
+        const f9Payload = JSON.parse(
+          readFileSync(path.join(lockRoot, f9Active[0]), 'utf8'),
+        );
+        expect(f9Payload.endpoint).toMatch(
+          new RegExp(`-${f9ChildA.pid}-[a-f0-9]+(?:\\.s)?$`),
+        );
+        aStagingDirName = readdirSync(rootDir).find((name) =>
+          name.startsWith(`.dist-native-staging-${f9Seq}-`),
+        );
+        expect(aStagingDirName).toBeTruthy();
+
+        process.kill(f9ChildA.pid, 'SIGKILL');
+        await new Promise((resolve) => f9ChildA.on('close', resolve));
 
         const f9B = await runChild();
         expect(f9B.code, f9B.stderr).toBe(0);
       } finally {
         writeFileSync(f9Release, '1');
+        try {
+          process.kill(f9ChildA.pid, 'SIGKILL');
+        } catch {
+          // Process already exited.
+        }
       }
-      const f9ACode = await new Promise((resolve) =>
-        f9ChildA.on('close', resolve),
-      );
-      expect(f9ACode).not.toBe(0);
-      expect(f9AErr).toMatch(
-        /Native package staging lock (lost|helper exited) before swap-commit/,
-      );
-      expect(f9AErr).not.toContain('ENOTEMPTY');
+      expect(existsSync(path.join(rootDir, aStagingDirName))).toBe(false);
+      expect(existsSync(path.join(rootDir, '.dist-native-backup'))).toBe(false);
       for (const spec of NATIVE_PLATFORM_SPECS) {
         expect(
           existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
@@ -1684,6 +1697,107 @@ describe('package asset scripts', () => {
       }
       rmSync(f9MidSwap, { force: true });
       rmSync(f9Release, { force: true });
+
+      // 9b. Ticket-scoped staging recovery: only remove numbered staging dirs
+      //     proven to belong to an earlier, retired ticket; preserve unretired
+      //     or higher-sequence staging directories.
+      const retiredSeq = '000000000000001';
+      const unretiredSeq = '000000000000002';
+      const futureSeq = '000000000999999';
+      writeFileSync(path.join(lockRoot, `${retiredSeq}.done`), '');
+      rmSync(path.join(lockRoot, `${unretiredSeq}.done`), { force: true });
+      rmSync(path.join(lockRoot, `${futureSeq}.done`), { force: true });
+      const retiredStaging = path.join(
+        rootDir,
+        `.dist-native-staging-${retiredSeq}-old`,
+      );
+      const unretiredStaging = path.join(
+        rootDir,
+        `.dist-native-staging-${unretiredSeq}-active`,
+      );
+      const futureStaging = path.join(
+        rootDir,
+        `.dist-native-staging-${futureSeq}-newer`,
+      );
+      mkdirSync(retiredStaging, { recursive: true });
+      mkdirSync(unretiredStaging, { recursive: true });
+      mkdirSync(futureStaging, { recursive: true });
+      try {
+        preparePackage({ rootDir, requireNativeAudioCapture: false });
+        expect(existsSync(retiredStaging)).toBe(false);
+        expect(existsSync(unretiredStaging)).toBe(true);
+        expect(existsSync(futureStaging)).toBe(true);
+      } finally {
+        rmSync(retiredStaging, { recursive: true, force: true });
+        rmSync(unretiredStaging, { recursive: true, force: true });
+        rmSync(futureStaging, { recursive: true, force: true });
+      }
+
+      // 9c. Deep workspace path (> 96 UTF-8 bytes) falls back to a short
+      //     /tmp/qnl-<hash>-<pid>-<rand>.s Unix socket so macOS's 104-byte
+      //     sun_path limit is never exceeded, and unlinks the socket on exit.
+      const deepRoot = path.join(
+        rootDir,
+        'nested-workspace-segment-alpha-0123456789',
+        'nested-workspace-segment-beta-0123456789',
+        'nested-workspace-segment-gamma-0123456789',
+      );
+      mkdirSync(path.join(deepRoot, 'dist'), { recursive: true });
+      fs.cpSync(
+        path.join(rootDir, 'package.json'),
+        path.join(deepRoot, 'package.json'),
+      );
+      fs.cpSync(
+        path.join(rootDir, 'README.md'),
+        path.join(deepRoot, 'README.md'),
+      );
+      fs.cpSync(path.join(rootDir, 'LICENSE'), path.join(deepRoot, 'LICENSE'));
+      fs.cpSync(
+        path.join(rootDir, 'packages'),
+        path.join(deepRoot, 'packages'),
+        { recursive: true },
+      );
+      fs.cpSync(path.join(rootDir, 'dist'), path.join(deepRoot, 'dist'), {
+        recursive: true,
+      });
+      fs.cpSync(
+        path.join(rootDir, 'dist-native'),
+        path.join(deepRoot, 'dist-native'),
+        { recursive: true },
+      );
+      fs.symlinkSync(
+        path.join(rootDir, 'node_modules'),
+        path.join(deepRoot, 'node_modules'),
+        'dir',
+      );
+      const deepLockRoot = nativeStageLockRoot(deepRoot);
+      mkdirSync(deepLockRoot, { recursive: true });
+      writeFileSync(
+        path.join(deepLockRoot, '000000000000001.lock'),
+        JSON.stringify({ endpoint: '.s-dead-deep-path' }) + '\n',
+      );
+      try {
+        preparePackage({ rootDir: deepRoot, requireNativeAudioCapture: false });
+        expect(
+          existsSync(path.join(deepLockRoot, '000000000000001.done')),
+        ).toBe(true);
+        const deepTicket2 = JSON.parse(
+          readFileSync(path.join(deepLockRoot, '000000000000002.lock'), 'utf8'),
+        );
+        expect(deepTicket2.endpoint).toMatch(
+          /^\/tmp\/qnl-[a-f0-9]{12}-\d+-[a-f0-9]+\.s$/,
+        );
+        expect(Buffer.byteLength(deepTicket2.endpoint)).toBeLessThanOrEqual(96);
+        expect(existsSync(deepTicket2.endpoint)).toBe(false);
+      } finally {
+        rmSync(
+          path.join(rootDir, 'nested-workspace-segment-alpha-0123456789'),
+          {
+            recursive: true,
+            force: true,
+          },
+        );
+      }
 
       // 10. H4 & H5: probeEndpointDead must stay fail-closed on non-ENOENT /
       //     non-ECONNREFUSED errors (ELOOP symlink loop) and malformed

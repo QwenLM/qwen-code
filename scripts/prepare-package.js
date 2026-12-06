@@ -10,11 +10,15 @@
  * All runtime assets (cli.js, vendor/, *.sb) are already in dist/ from the bundle step
  */
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  MessageChannel,
+  receiveMessageOnPort,
+  Worker,
+} from 'node:worker_threads';
 import semver from 'semver';
 import os from 'node:os';
 import {
@@ -57,33 +61,89 @@ const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
 const NATIVE_LOCK_TIMEOUT_MS = 30_000;
 const NATIVE_LOCK_TMP_PRUNE_AGE_MS = 5 * 60_000;
 const NATIVE_LOCK_POLL_MS = 25;
-// Child helper holding an OS-kernel-released socket (relative Unix domain
-// socket inside `<rootDir>/.dist-native-locks` on POSIX, named pipe on Windows)
-// coupled to its parent's stdin pipe. Kernel FD teardown on exit or SIGKILL
-// guarantees dead holders become ENOENT/ECONNREFUSED immediately without PID,
-// /proc, ps, TZ, or age heuristics; live/SIGSTOPped holders stay bound.
-const NATIVE_LOCK_HELPER_SCRIPT = `
+const NATIVE_STAGING_TICKET_RE = /^\.dist-native-staging-(\d+)-/;
+// Same-process worker thread holding an OS-kernel-released socket (Unix domain
+// socket on POSIX, named pipe on Windows). Because the socket fd lives in the
+// exact same OS process that mutates dist-native, there is no separate helper
+// process that can be killed independently to cause split-brain: SIGKILL tears
+// down both the mutator and the socket atomically, while live/SIGSTOPped
+// holders remain bound. Successor-only probing with bounded exponential backoff
+// avoids overflowing macOS's 128-entry AF_UNIX listen backlog during long pauses.
+const NATIVE_LOCK_WORKER_SCRIPT = `
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+const { workerData } = require('node:worker_threads');
 
-const [lockRoot, readyFile, timeoutStr] = process.argv.slice(1);
-const timeoutMs = Number(timeoutStr) || 30000;
-const deadline = Date.now() + timeoutMs;
+const { lockRoot, timeoutMs, port, signal } = workerData;
+const deadline = Date.now() + (Number(timeoutMs) || 30000);
 const isWin = process.platform === 'win32';
 const rand = crypto.randomBytes(6).toString('hex');
-const endpoint = isWin
-  ? '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' +
-    crypto.createHash('sha256').update(lockRoot).digest('hex').slice(0, 16) +
-    '-' + process.pid + '-' + rand
-  : '.s-' + process.pid + '-' + rand;
+const lockHash = crypto.createHash('sha256').update(lockRoot).digest('hex').slice(0, 16);
+const tmpPrefix = '/tmp/qnl-' + lockHash.slice(0, 12) + '-';
+const shortRel = '.s-' + process.pid + '-' + rand;
+const inLockRootPath = path.join(lockRoot, shortRel);
+
+let endpoint;
+let listenPath;
+if (isWin) {
+  endpoint = '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' + lockHash + '-' + process.pid + '-' + rand;
+  listenPath = endpoint;
+} else if (Buffer.byteLength(inLockRootPath) <= 96) {
+  endpoint = shortRel;
+  listenPath = inLockRootPath;
+} else {
+  endpoint = tmpPrefix + process.pid + '-' + rand + '.s';
+  listenPath = endpoint;
+}
 
 const pad = (n) => String(n).padStart(15, '0');
 let mySeq = null;
 let exiting = false;
+let replied = false;
+let bound = false;
+
+function sendReply(payload) {
+  if (replied) return;
+  replied = true;
+  port.postMessage(payload);
+  Atomics.store(signal, 0, 1);
+  Atomics.notify(signal, 0);
+}
+
+function resolveEndpointPath(targetEndpoint) {
+  if (typeof targetEndpoint !== 'string') return null;
+  if (isWin) {
+    return /^\\\\\\\\\\.\\\\pipe\\\\qwen-native-lock-[a-zA-Z0-9-]+$/.test(targetEndpoint)
+      ? targetEndpoint
+      : null;
+  }
+  if (/^\\.s-[a-zA-Z0-9-]+$/.test(targetEndpoint)) {
+    return path.join(lockRoot, targetEndpoint);
+  }
+  if (
+    targetEndpoint.startsWith(tmpPrefix) &&
+    /^[a-zA-Z0-9-]+\\.s$/.test(targetEndpoint.slice(tmpPrefix.length))
+  ) {
+    return targetEndpoint;
+  }
+  return null;
+}
+
+function unlinkDeadSocket(targetEndpoint) {
+  if (isWin) return;
+  const resolved = resolveEndpointPath(targetEndpoint);
+  if (!resolved) return;
+  try {
+    if (fs.lstatSync(resolved).isSocket()) {
+      fs.unlinkSync(resolved);
+    }
+  } catch {}
+}
 
 const server = net.createServer((sock) => {
+  sock.on('error', () => {});
   sock.end();
   sock.destroy();
 });
@@ -97,29 +157,33 @@ function cleanupAndExit(code) {
       fs.closeSync(fs.openSync(donePath, 'a'));
     } catch {}
   }
+  let finished = false;
   const finish = () => {
-    if (!isWin) {
-      try { fs.rmSync(path.join(lockRoot, endpoint), { force: true }); } catch {}
+    if (finished) return;
+    finished = true;
+    if (bound) {
+      unlinkDeadSocket(endpoint);
     }
+    Atomics.store(signal, 1, 1);
+    Atomics.notify(signal, 1);
+    try { port.close(); } catch {}
     process.exit(code);
   };
   try { server.close(finish); } catch { finish(); }
   setTimeout(finish, 150).unref();
 }
 
-process.stdin.resume();
-process.stdin.on('end', () => cleanupAndExit(0));
-process.stdin.on('close', () => cleanupAndExit(0));
+port.on('message', () => cleanupAndExit(0));
+port.on('close', () => cleanupAndExit(0));
 process.on('uncaughtException', (err) => {
-  try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+  try {
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
+  } catch {}
   cleanupAndExit(1);
 });
-
-function writeReady(content) {
-  const tmp = readyFile + '.tmp';
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, readyFile);
-}
 
 function listTickets() {
   const locks = [];
@@ -157,18 +221,25 @@ function claimTicket() {
   }
 }
 
-function isValidEndpoint(targetEndpoint) {
-  if (typeof targetEndpoint !== 'string') return false;
-  return isWin
-    ? /^\\\\\\\\\\.\\\\pipe\\\\qwen-native-lock-[a-zA-Z0-9-]+$/.test(targetEndpoint)
-    : /^\\.s-[a-zA-Z0-9-]+$/.test(targetEndpoint);
-}
-
 function probeEndpointDead(targetEndpoint) {
   return new Promise((resolve) => {
-    if (!isValidEndpoint(targetEndpoint)) {
+    const resolved = resolveEndpointPath(targetEndpoint);
+    if (!resolved) {
       resolve(false);
       return;
+    }
+    if (!isWin) {
+      let stat;
+      try {
+        stat = fs.lstatSync(resolved);
+      } catch (err) {
+        resolve(Boolean(err && err.code === 'ENOENT'));
+        return;
+      }
+      if (!stat.isSocket()) {
+        resolve(false);
+        return;
+      }
     }
     let settled = false;
     const done = (dead) => {
@@ -176,7 +247,7 @@ function probeEndpointDead(targetEndpoint) {
       settled = true;
       resolve(dead);
     };
-    const sock = net.connect(targetEndpoint);
+    const sock = net.connect(resolved);
     sock.setTimeout(500);
     sock.once('connect', () => { sock.destroy(); done(false); });
     sock.once('timeout', () => { sock.destroy(); done(false); });
@@ -189,33 +260,55 @@ function probeEndpointDead(targetEndpoint) {
 }
 
 async function waitTurn() {
+  let probedSeq = null;
+  let nextProbeAt = 0;
+  let probeIntervalMs = 250;
+
   while (!exiting) {
     const { active } = listTickets();
-    const head = active[0];
-    if (head === mySeq) {
-      writeReady('OK\\n' + mySeq + '\\n' + endpoint + '\\n');
+    const myIndex = active.indexOf(mySeq);
+    if (myIndex === 0) {
+      sendReply({ ok: true, seq: mySeq, endpoint, listenPath });
       return;
     }
-    if (head !== undefined && head < mySeq) {
-      let headEndpoint = null;
+    if (myIndex === -1) {
+      sendReply({
+        ok: false,
+        error: 'Native package staging lock ticket ' + mySeq + ' was retired before acquisition',
+      });
+      cleanupAndExit(1);
+      return;
+    }
+    const prevSeq = active[myIndex - 1];
+    if (prevSeq !== probedSeq) {
+      probedSeq = prevSeq;
+      nextProbeAt = 0;
+      probeIntervalMs = 250;
+    }
+    if (Date.now() >= nextProbeAt) {
+      let prevEndpoint = null;
       try {
         const parsed = JSON.parse(
-          fs.readFileSync(path.join(lockRoot, pad(head) + '.lock'), 'utf8'),
+          fs.readFileSync(path.join(lockRoot, pad(prevSeq) + '.lock'), 'utf8'),
         );
-        headEndpoint = parsed && parsed.endpoint;
+        prevEndpoint = parsed && parsed.endpoint;
       } catch {}
-      if (await probeEndpointDead(headEndpoint)) {
+      if (await probeEndpointDead(prevEndpoint)) {
         try {
-          fs.closeSync(fs.openSync(path.join(lockRoot, pad(head) + '.done'), 'a'));
+          fs.closeSync(fs.openSync(path.join(lockRoot, pad(prevSeq) + '.done'), 'a'));
         } catch {}
-        if (!isWin && isValidEndpoint(headEndpoint)) {
-          try { fs.rmSync(path.join(lockRoot, headEndpoint), { force: true }); } catch {}
-        }
+        unlinkDeadSocket(prevEndpoint);
+        probedSeq = null;
         continue;
       }
+      nextProbeAt = Date.now() + probeIntervalMs;
+      probeIntervalMs = Math.min(probeIntervalMs * 2, 2000);
     }
     if (Date.now() >= deadline) {
-      writeReady('ERR\\nTimed out waiting for native package staging lock in ' + lockRoot + '\\n');
+      sendReply({
+        ok: false,
+        error: 'Timed out waiting for native package staging lock in ' + lockRoot,
+      });
       cleanupAndExit(1);
       return;
     }
@@ -224,23 +317,31 @@ async function waitTurn() {
 }
 
 server.once('error', (err) => {
-  try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+  sendReply({
+    ok: false,
+    error: err && err.message ? err.message : String(err),
+  });
   cleanupAndExit(1);
 });
 
-server.listen(endpoint, () => {
-  // Ignore transient incoming probe socket errors once bound so the idle
-  // helper never exits unexpectedly while the parent holds the critical section.
+server.listen(listenPath, () => {
+  bound = true;
   server.on('error', () => {});
   try {
     mySeq = claimTicket();
   } catch (err) {
-    try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
     cleanupAndExit(1);
     return;
   }
   waitTurn().catch((err) => {
-    try { writeReady('ERR\\n' + (err && err.message ? err.message : String(err)) + '\\n'); } catch {}
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
     cleanupAndExit(1);
   });
 });
@@ -738,10 +839,6 @@ function resolveNativeExtraFileSource(
   return null;
 }
 
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 export function nativeStageLockRoot(rootDir) {
   // Keep the lock directory inside rootDir so every process writing to the
   // same dist-native shares one lock regardless of per-process TMPDIR.
@@ -760,11 +857,11 @@ function markTicketDone(lockRoot, seq) {
 function pruneStaleTicketTemps(lockRoot) {
   // Never prune numbered .lock/.done files so ticket numbers stay strictly
   // monotonic and no delayed process can ever reuse a retired sequence number.
-  // Only clean orphaned .tmp-*/.ready-* files left by killed processes.
+  // Only clean orphaned .tmp-* files left by killed processes.
   try {
     const cutoff = Date.now() - NATIVE_LOCK_TMP_PRUNE_AGE_MS;
     for (const name of fs.readdirSync(lockRoot)) {
-      if (!name.startsWith('.tmp-') && !name.startsWith('.ready-')) continue;
+      if (!name.startsWith('.tmp-')) continue;
       const tmpPath = path.join(lockRoot, name);
       try {
         if (fs.statSync(tmpPath).mtimeMs < cutoff) {
@@ -782,134 +879,135 @@ function pruneStaleTicketTemps(lockRoot) {
 function withNativeStageLock(rootDir, fn) {
   const lockRoot = nativeStageLockRoot(rootDir);
   fs.mkdirSync(lockRoot, { recursive: true });
-  const readyFile = path.join(
-    lockRoot,
-    `.ready-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  );
-  const helperEnv = { ...process.env };
-  delete helperEnv.NODE_OPTIONS;
-  const child = spawn(
-    process.execPath,
-    [
-      '-e',
-      NATIVE_LOCK_HELPER_SCRIPT,
-      lockRoot,
-      readyFile,
-      String(NATIVE_LOCK_TIMEOUT_MS),
-    ],
-    {
-      cwd: lockRoot,
-      env: helperEnv,
-      stdio: ['pipe', 'ignore', 'ignore'],
+  const canonicalLockRoot = fs.realpathSync(lockRoot);
+  const { port1, port2 } = new MessageChannel();
+  // signal[0]: 0 = pending, 1 = worker posted acquire reply on port2
+  // signal[1]: 0 = worker still active, 1 = worker released and exited
+  const signal = new Int32Array(new SharedArrayBuffer(8));
+  const workerEnv = { ...process.env };
+  delete workerEnv.NODE_OPTIONS;
+  const worker = new Worker(NATIVE_LOCK_WORKER_SCRIPT, {
+    eval: true,
+    execArgv: [],
+    env: workerEnv,
+    workerData: {
+      lockRoot: canonicalLockRoot,
+      timeoutMs: NATIVE_LOCK_TIMEOUT_MS,
+      port: port2,
+      signal,
     },
-  );
-  let spawnError = null;
-  child.on('error', (error) => {
-    spawnError = error;
+    transferList: [port2],
   });
-  child.stdin?.on('error', () => {});
+  worker.on('error', () => {});
+
   let mySeq = null;
+  let listenPath = null;
   const hardDeadline = Date.now() + NATIVE_LOCK_TIMEOUT_MS + 5_000;
 
   try {
-    while (!fs.existsSync(readyFile)) {
-      if (spawnError) {
-        throw new Error(
-          `Native package staging lock helper failed to spawn: ${spawnError.message}`,
-        );
+    while (Atomics.load(signal, 0) === 0) {
+      if (Atomics.load(signal, 1) !== 0) {
+        break;
       }
       if (Date.now() >= hardDeadline) {
         throw new Error(
-          `Timed out waiting for native package staging lock in ${lockRoot} (helper pid=${child.pid ?? 'none'}, exitCode=${child.exitCode ?? 'running'})`,
+          `Timed out waiting for native package staging lock in ${canonicalLockRoot}`,
         );
       }
-      // Synchronous writeSync probe on the helper's stdin pipe detects helper
-      // death immediately (EPIPE) even while the parent's event loop is blocked
-      // and the helper has not yet been reaped.
-      const stdinFd = child.stdin?._handle?.fd;
-      if (typeof stdinFd === 'number' && stdinFd >= 0) {
-        try {
-          fs.writeSync(stdinFd, '\n');
-        } catch (error) {
-          if (error?.code !== 'EAGAIN' && error?.code !== 'EWOULDBLOCK') {
-            if (fs.existsSync(readyFile)) break;
-            throw new Error(
-              `Native package staging lock helper exited unexpectedly in ${lockRoot} (${error?.code ?? error?.message})`,
-            );
-          }
-        }
-      }
-      sleepSync(NATIVE_LOCK_POLL_MS);
+      Atomics.wait(signal, 0, 0, NATIVE_LOCK_POLL_MS);
     }
 
-    const reply = fs.readFileSync(readyFile, 'utf-8');
-    if (reply.startsWith('ERR\n')) {
-      throw new Error(reply.slice(4).trim());
+    const received = receiveMessageOnPort(port1)?.message;
+    if (!received || !received.ok) {
+      throw new Error(
+        received?.error ??
+          `Native package staging lock worker exited unexpectedly in ${canonicalLockRoot}`,
+      );
     }
-    const match = /^OK\n(\d+)\n([^\n]+)\n$/.exec(reply);
-    if (!match) {
-      throw new Error(`Unexpected native staging lock reply: ${reply.trim()}`);
-    }
-    mySeq = Number(match[1]);
-    const myEndpoint = match[2];
-    const myDonePath = path.join(lockRoot, `${formatTicketSeq(mySeq)}.done`);
+
+    mySeq = received.seq;
+    listenPath = received.listenPath;
+    const myDonePath = path.join(
+      canonicalLockRoot,
+      `${formatTicketSeq(mySeq)}.done`,
+    );
     const assertLockHeld = (stage) => {
+      if (Atomics.load(signal, 1) !== 0) {
+        throw new Error(
+          `Native package staging lock worker exited before ${stage}`,
+        );
+      }
       if (fs.existsSync(myDonePath)) {
         throw new Error(
           `Native package staging lock lost before ${stage} (ticket ${mySeq} was retired)`,
         );
       }
-      if (
-        process.platform !== 'win32' &&
-        !fs.existsSync(path.join(lockRoot, myEndpoint))
-      ) {
+      if (process.platform !== 'win32' && !fs.existsSync(listenPath)) {
         throw new Error(
-          `Native package staging lock lost before ${stage} (socket ${myEndpoint} removed)`,
+          `Native package staging lock lost before ${stage} (socket ${listenPath} removed)`,
         );
       }
-      const stdinFd = child.stdin?._handle?.fd;
-      if (typeof stdinFd === 'number' && stdinFd >= 0) {
-        try {
-          fs.writeSync(stdinFd, '\n');
-        } catch (error) {
-          if (error?.code !== 'EAGAIN' && error?.code !== 'EWOULDBLOCK') {
-            throw new Error(
-              `Native package staging lock helper exited before ${stage} (${error?.code ?? error?.message})`,
-            );
-          }
-        }
-      }
     };
-    return fn(assertLockHeld);
+
+    return fn({ mySeq, lockRoot: canonicalLockRoot, assertLockHeld });
   } finally {
     if (mySeq !== null) {
-      markTicketDone(lockRoot, mySeq);
+      markTicketDone(canonicalLockRoot, mySeq);
     }
     try {
-      child.stdin?.end();
-      child.stdin?.unref();
+      port1.postMessage('release');
     } catch {
-      // Pipe already closed.
+      // Port already closed.
     }
-    child.unref();
-    fs.rmSync(readyFile, { force: true });
-    pruneStaleTicketTemps(lockRoot);
+    const releaseDeadline = Date.now() + 1_000;
+    while (Atomics.load(signal, 1) === 0 && Date.now() < releaseDeadline) {
+      Atomics.wait(signal, 1, 0, 10);
+    }
+    try {
+      port1.close();
+    } catch {
+      // Already closed.
+    }
+    if (Atomics.load(signal, 1) === 0) {
+      void worker.terminate();
+      if (process.platform !== 'win32' && listenPath) {
+        try {
+          if (fs.lstatSync(listenPath).isSocket()) {
+            fs.unlinkSync(listenPath);
+          }
+        } catch {
+          // Best-effort cleanup only.
+        }
+      }
+    }
+    worker.unref();
+    pruneStaleTicketTemps(canonicalLockRoot);
   }
 }
 
-function recoverInterruptedNativeSwap(rootDir, nativeOutDir) {
+function recoverInterruptedNativeSwap(rootDir, nativeOutDir, lockRoot, mySeq) {
   const backupDir = path.join(rootDir, '.dist-native-backup');
   if (!fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
     fs.renameSync(backupDir, nativeOutDir);
   } else if (fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
     fs.rmSync(backupDir, { recursive: true, force: true });
   }
-  // Holding the <rootDir>/.dist-native-locks monotonic ticket lock guarantees
-  // any leftover staging directory belongs to an earlier terminated invocation.
+  // Only remove staging directories proven to belong to an earlier, retired
+  // ticket (or legacy unnumbered crash leftovers). Never delete a staging
+  // directory whose ticket sequence is >= mySeq or not yet marked .done.
   for (const entry of fs.readdirSync(rootDir)) {
-    if (entry.startsWith('.dist-native-staging-')) {
-      fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true });
+    if (!entry.startsWith('.dist-native-staging-')) continue;
+    const match = NATIVE_STAGING_TICKET_RE.exec(entry);
+    if (match) {
+      const entrySeq = Number(match[1]);
+      if (
+        entrySeq >= mySeq ||
+        !fs.existsSync(path.join(lockRoot, `${formatTicketSeq(entrySeq)}.done`))
+      ) {
+        continue;
+      }
     }
+    fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true });
   }
 }
 
@@ -952,12 +1050,12 @@ function stageNativePlatformPackages(rootDir, distDir) {
   );
   const nativeOutDir = path.join(rootDir, 'dist-native');
 
-  withNativeStageLock(rootDir, (assertLockHeld) => {
+  withNativeStageLock(rootDir, ({ mySeq, lockRoot, assertLockHeld }) => {
     assertLockHeld('recovery');
-    recoverInterruptedNativeSwap(rootDir, nativeOutDir);
+    recoverInterruptedNativeSwap(rootDir, nativeOutDir, lockRoot, mySeq);
 
     const stagingDir = fs.mkdtempSync(
-      path.join(rootDir, '.dist-native-staging-'),
+      path.join(rootDir, `.dist-native-staging-${formatTicketSeq(mySeq)}-`),
     );
 
     try {
