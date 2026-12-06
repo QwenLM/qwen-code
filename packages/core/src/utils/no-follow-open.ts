@@ -45,6 +45,7 @@
  */
 
 import fs from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 
 import { hasVerifiableInode } from './file-identity.js';
@@ -116,6 +117,36 @@ function assertSameIdentity(
       'the file identity changed between the pre-open check and the open ' +
         '(possible symlink race)',
     );
+  }
+}
+
+/**
+ * Best-effort removal of the entry an exclusive-create fallback just created
+ * when the post-create verification refused it. This branch is the only place
+ * that knows THIS call created the entry (`O_EXCL`), so the cleanup lives
+ * here rather than with callers that never see the fd.
+ *
+ * The unlink proceeds only while the path still PROVABLY names the created
+ * handle: a regular, single-link entry whose dev/ino identity is verifiable
+ * (non-zero) and matches `created`. A path swapped in the create→verify
+ * window, a symlink, or an entry on an inode-0 volume fails that proof and is
+ * left alone — a zero-byte leftover is recoverable, deleting an entry whose
+ * identity could not be verified is not.
+ */
+function unlinkVerifiedCreatedEntry(
+  filePath: string,
+  created: BigIntStats,
+): void {
+  try {
+    if (!hasVerifiableInode(created.ino)) return;
+    const atPath = fs.lstatSync(filePath, { bigint: true });
+    if (!atPath.isFile() || atPath.nlink !== 1n) return;
+    if (!hasVerifiableInode(atPath.ino)) return;
+    if (atPath.dev !== created.dev || atPath.ino !== created.ino) return;
+    fs.unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup; the refusal the caller is about to rethrow is the
+    // primary error.
   }
 }
 
@@ -225,8 +256,9 @@ export function openSyncNoFollowWrite(
 
   if (createExclusive) {
     const fd = fs.openSync(filePath, accessFlags, mode);
+    let created: BigIntStats | undefined;
     try {
-      const created = fs.fstatSync(fd, { bigint: true });
+      created = fs.fstatSync(fd, { bigint: true });
       const atPath = fs.lstatSync(filePath, { bigint: true });
       if (atPath.isSymbolicLink()) {
         throw noFollowRejection(filePath, 'the path is a symlink');
@@ -237,6 +269,12 @@ export function openSyncNoFollowWrite(
         fs.closeSync(fd);
       } catch {
         // The rejection below is the primary error; closing is best-effort.
+      }
+      // This call created the entry (O_EXCL); if the refusal above means it
+      // cannot be used, remove it here — but only while the path still
+      // verifiably names the created handle.
+      if (created !== undefined) {
+        unlinkVerifiedCreatedEntry(filePath, created);
       }
       throw error;
     }

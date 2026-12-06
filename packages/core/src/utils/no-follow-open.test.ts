@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   closeSync,
+  existsSync,
   fstatSync,
   mkdtempSync,
   readFileSync,
@@ -536,6 +537,44 @@ describe('openSyncNoFollowWrite', () => {
         }),
       'ELOOP',
     );
+  });
+
+  it('removes the entry its exclusive-create fallback made when the post-create check refuses', async () => {
+    // The fallback creates the entry with O_CREAT|O_EXCL and can then refuse
+    // it in the post-create identity check, before any fd reaches the caller
+    // — so the helper itself is the only place that knows this call created
+    // the entry, and the cleanup must live there. Here the at-path lstat
+    // fails transiently; the created zero-byte entry must not survive.
+    const dir = makeTempDir();
+    const filePath = join(dir, 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+          lstatCalls += 1;
+          if (lstatCalls === 1) {
+            throw Object.assign(new Error('transient stat failure'), {
+              code: 'EIO',
+            });
+          }
+          return actual.lstatSync(...args);
+        }) as typeof actual.lstatSync,
+      };
+    });
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, { access: 'write', createExclusive: true }),
+        'EIO',
+      );
+      expect(existsSync(filePath)).toBe(false);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
   });
 
   it('refuses symlink and identity-changed paths on the fallback without O_NOFOLLOW', async () => {

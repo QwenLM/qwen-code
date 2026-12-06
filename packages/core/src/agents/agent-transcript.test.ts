@@ -1355,10 +1355,73 @@ describe('agent-transcript', () => {
 
       it('removes the entry it created when post-create verification refuses it', () => {
         fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        // The refusal (here: the created handle looks hard-linked) leaves the
+        // path identity verifiable, so the cleanup can prove the entry at the
+        // path is the one this call created and must remove it.
+        const realFstatSync = fs.fstatSync.bind(fs);
+        vi.spyOn(fs, 'fstatSync').mockImplementation((fd, opts) => {
+          const stats = realFstatSync(
+            fd,
+            opts as { bigint?: boolean } | undefined,
+          );
+          if (opts && (opts as { bigint?: boolean }).bigint) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { nlink: 2n },
+            );
+          }
+          return stats;
+        });
+
+        const emitter = new AgentEventEmitter();
+        const { cleanup } = attachJsonlTranscriptWriter(
+          emitter,
+          jsonlPath,
+          makeOptions({ initialUserPrompt: 'hardlinked-create' }),
+        );
+        cleanup();
+
+        expect(fs.existsSync(jsonlPath)).toBe(false);
+      });
+
+      it('leaves a swapped-in own file in place when the created entry inode is unverifiable', () => {
+        fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+        const victimPath = path.join(tempDir, 'victim.jsonl');
+        fs.writeFileSync(victimPath, 'victim-bytes', { mode: 0o600 });
+
+        // Inode-0 volume: neither the created handle nor the entry at the
+        // path can prove identity. The first post-create fstat also swaps an
+        // own regular file onto the path — the open→verify window swap.
+        const realFstatSync = fs.fstatSync.bind(fs);
+        let swapped = false;
+        vi.spyOn(fs, 'fstatSync').mockImplementation((fd, opts) => {
+          const stats = realFstatSync(
+            fd,
+            opts as { bigint?: boolean } | undefined,
+          );
+          if (opts && (opts as { bigint?: boolean }).bigint) {
+            if (!swapped) {
+              swapped = true;
+              fs.renameSync(victimPath, jsonlPath);
+            }
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: 0n },
+            );
+          }
+          return stats;
+        });
+
+        // The cleanup lstat observes the swapped-in victim, also with
+        // inode 0. An unlink proceeding on type/dev/nlink/uid alone
+        // (identity unverifiable) deletes the victim; the guarded one
+        // leaves it.
         const realLstatSync = fs.lstatSync.bind(fs);
         vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
           const stats = realLstatSync(target, opts as { bigint: true });
-          if (String(target) === jsonlPath) {
+          if (String(target) === jsonlPath && swapped) {
             return Object.assign(
               Object.create(Object.getPrototypeOf(stats)),
               stats,
@@ -1372,11 +1435,12 @@ describe('agent-transcript', () => {
         const { cleanup } = attachJsonlTranscriptWriter(
           emitter,
           jsonlPath,
-          makeOptions({ initialUserPrompt: 'inode-zero-create' }),
+          makeOptions({ initialUserPrompt: 'inode-zero-swap' }),
         );
         cleanup();
 
-        expect(fs.existsSync(jsonlPath)).toBe(false);
+        expect(fs.existsSync(jsonlPath)).toBe(true);
+        expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('victim-bytes');
       });
 
       it('retries a transient stream open failure instead of disabling streaming', () => {
@@ -1422,6 +1486,102 @@ describe('agent-transcript', () => {
         }
       });
 
+      it('streams anyway when the stale sidecar removal fails with a transient error', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          fs.writeFileSync(streamPath, 'stale-bytes', { mode: 0o600 });
+          // The attach-time removal fails with a benign errno (directory not
+          // writable, scanner lock, …). That must NOT disable streaming: the
+          // first flush opens and truncates the existing sidecar instead.
+          const unlinkSpy = vi
+            .spyOn(fs, 'unlinkSync')
+            .mockImplementation((target) => {
+              if (String(target) === streamPath) {
+                throw Object.assign(new Error('operation not permitted'), {
+                  code: 'EPERM',
+                });
+              }
+              throw new Error(`unexpected unlinkSync(${String(target)})`);
+            });
+
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({}),
+          );
+
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'live chunk',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+
+          const raw = fs.readFileSync(streamPath, 'utf8');
+          expect(raw).toContain('live chunk');
+          expect(raw).not.toContain('stale-bytes');
+
+          unlinkSpy.mockRestore();
+          cleanup();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('latches a permanent stream refusal instead of retrying every flush', () => {
+        vi.useFakeTimers();
+        try {
+          fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+          const targetPath = path.join(tempDir, 'stream-target.txt');
+          fs.writeFileSync(targetPath, 'target-bytes');
+          const emitter = new AgentEventEmitter();
+          const { cleanup } = attachJsonlTranscriptWriter(
+            emitter,
+            jsonlPath,
+            makeOptions({}),
+          );
+
+          // Symlink planted AFTER the attach-time removal, before the first
+          // flush: the refusal is permanent, so only the first flush may
+          // attempt the open; retrying every ~100 ms just re-warns.
+          fs.symlinkSync(targetPath, streamPath);
+
+          let streamLstatCalls = 0;
+          const realLstatSync = fs.lstatSync.bind(fs);
+          vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+            if (String(target) === streamPath) streamLstatCalls += 1;
+            return realLstatSync(target, opts as { bigint: true });
+          });
+
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'first chunk',
+            round: 1,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+          emitter.emit(AgentEventType.STREAM_TEXT, {
+            subagentId: 'agent-sec',
+            text: 'second chunk',
+            round: 2,
+            timestamp: Date.now(),
+          });
+          vi.advanceTimersByTime(150);
+
+          expect(streamLstatCalls).toBe(1);
+          expect(fs.lstatSync(streamPath).isSymbolicLink()).toBe(true);
+
+          cleanup();
+          expect(fs.lstatSync(streamPath).isSymbolicLink()).toBe(true);
+          expect(fs.readFileSync(targetPath, 'utf8')).toBe('target-bytes');
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
       it('refuses a transcript whose identity changes between pre-open lstat and open', () => {
         fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
         fs.writeFileSync(jsonlPath, 'original\n', { mode: 0o644 });
@@ -1433,6 +1593,28 @@ describe('agent-transcript', () => {
             opts as { bigint?: boolean } | undefined,
           );
           if (opts && (opts as { bigint?: boolean }).bigint) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: (stats.ino as bigint) + 1n },
+            );
+          }
+          return stats;
+        });
+
+        // Perturb lstatSync from the second call onward as well, so the path
+        // view agrees with the perturbed handle and ONLY the
+        // before-vs-opened comparison can refuse: with fstatSync alone
+        // perturbed, deleting `if (!isSameFile(before, opened))` stays green
+        // because assertPathStillNamesHandle re-lstats the REAL inode and
+        // produces the same refusal. With both perturbed, that deletion lets
+        // the writer append and this test goes red.
+        let jsonlLstatCalls = 0;
+        const realLstatSync = fs.lstatSync.bind(fs);
+        vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+          if (String(target) === jsonlPath) jsonlLstatCalls += 1;
+          const stats = realLstatSync(target, opts as { bigint: true });
+          if (String(target) === jsonlPath && jsonlLstatCalls >= 2) {
             return Object.assign(
               Object.create(Object.getPrototypeOf(stats)),
               stats,

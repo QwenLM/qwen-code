@@ -52,6 +52,7 @@ import { _recoverObjectsFromLine } from '../utils/jsonl-utils.js';
 import {
   openSyncNoFollow,
   openSyncNoFollowWrite,
+  UNVERIFIABLE_IDENTITY_CODE,
 } from '../utils/no-follow-open.js';
 import type { Content } from '@google/genai';
 import type { SubagentExecutorSpec } from '../subagents/types.js';
@@ -421,6 +422,32 @@ export function normalizeResumedAgentDepth(
 const OWNER_ONLY_FILE_MODE = 0o600;
 const OPEN_CREATE_ATTEMPTS = 8;
 
+/**
+ * Refusal raised by the hardening checks below. Carries a `code` so callers
+ * that retry I/O can tell a permanent refusal apart from a transient errno:
+ * `ELOOP` for an unsafe or swapped target (the same code a no-follow open
+ * produces), {@link UNVERIFIABLE_IDENTITY_CODE} when identity was never
+ * provable (inode 0).
+ */
+function transcriptRefusal(
+  message: string,
+  code: string = 'ELOOP',
+): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException;
+  error.code = code;
+  return error;
+}
+
+/**
+ * True iff `error` is a permanent refusal (coded `ELOOP` /
+ * {@link UNVERIFIABLE_IDENTITY_CODE}) rather than a transient errno
+ * (EMFILE/ENOSPC/EBUSY/…) that a later attempt may succeed past.
+ */
+function isPermanentRefusal(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ELOOP' || code === UNVERIFIABLE_IDENTITY_CODE;
+}
+
 function getCurrentProcessUid(): bigint | undefined {
   if (typeof process.geteuid === 'function') {
     return BigInt(process.geteuid());
@@ -441,23 +468,24 @@ function isSameFile(left: BigIntStats, right: BigIntStats): boolean {
 
 function assertSafeTranscriptStats(filePath: string, stats: BigIntStats): void {
   if (!stats.isFile()) {
-    throw new Error(
+    throw transcriptRefusal(
       `Refusing to access non-regular transcript path '${filePath}'`,
     );
   }
   if (stats.nlink !== 1n) {
-    throw new Error(
+    throw transcriptRefusal(
       `Refusing to access hard-linked transcript path '${filePath}'`,
     );
   }
   if (!hasVerifiableInode(stats.ino)) {
-    throw new Error(
+    throw transcriptRefusal(
       `Refusing to access transcript path '${filePath}' with unverifiable inode identity`,
+      UNVERIFIABLE_IDENTITY_CODE,
     );
   }
   const expectedUid = getCurrentProcessUid();
   if (expectedUid !== undefined && stats.uid !== expectedUid) {
-    throw new Error(
+    throw transcriptRefusal(
       `Refusing to access transcript path '${filePath}' owned by uid ${stats.uid.toString()}`,
     );
   }
@@ -469,13 +497,13 @@ function assertPathStillNamesHandle(
 ): void {
   const pathStats = fs.lstatSync(filePath, { bigint: true });
   if (pathStats.isSymbolicLink()) {
-    throw new Error(
+    throw transcriptRefusal(
       `Refusing to access symlinked transcript path '${filePath}'`,
     );
   }
   assertSafeTranscriptStats(filePath, pathStats);
   if (!isSameFile(pathStats, handleStats)) {
-    throw new Error(
+    throw transcriptRefusal(
       `Transcript path '${filePath}' changed identity while opening`,
     );
   }
@@ -490,7 +518,7 @@ function assertSafeReplaceableTarget(filePath: string): void {
     throw error;
   }
   if (targetStats.isSymbolicLink()) {
-    throw new Error(`Refusing to replace symlink path '${filePath}'`);
+    throw transcriptRefusal(`Refusing to replace symlink path '${filePath}'`);
   }
   assertSafeTranscriptStats(filePath, targetStats);
 }
@@ -505,7 +533,7 @@ function tightenExistingFileMode(
   if ((fullMode & 0o077) === 0) return;
   const ownerPerm = fullMode & 0o700;
   if ((ownerPerm & 0o200) === 0) {
-    throw new Error(
+    throw transcriptRefusal(
       `Refusing to tighten read-only transcript '${filePath}' without owner write permission`,
     );
   }
@@ -522,24 +550,24 @@ function writeAllSync(fd: number, content: string): void {
 
 /**
  * Best-effort removal of an entry this call just created but could not verify
- * (e.g. the filesystem reports inode 0, so the post-create identity check
- * refuses it). Only unlinks when the path still names the regular,
- * owner-owned, single-link entry that was just created; a path swapped in the
- * open→verify window is left alone.
+ * (e.g. the post-create identity check refused it). Only unlinks while the
+ * path still PROVABLY names the created entry: a regular, owner-owned,
+ * single-link entry whose dev/ino identity is verifiable (non-zero) on both
+ * sides and matches. When either inode is unverifiable (an inode-0
+ * filesystem) the identity cannot be proven and the entry — possibly swapped
+ * in during the open→verify window — is left in place: a zero-byte leftover
+ * is recoverable, deleting an entry we cannot prove we created is not.
  */
 function unlinkOwnCreatedEntry(
   filePath: string,
   createdStats: BigIntStats,
 ): void {
   try {
+    if (!hasVerifiableInode(createdStats.ino)) return;
     const atPath = fs.lstatSync(filePath, { bigint: true });
     if (!atPath.isFile() || atPath.nlink !== 1n) return;
     if (atPath.dev !== createdStats.dev) return;
-    if (
-      hasVerifiableInode(atPath.ino) &&
-      hasVerifiableInode(createdStats.ino) &&
-      atPath.ino !== createdStats.ino
-    ) {
+    if (!hasVerifiableInode(atPath.ino) || atPath.ino !== createdStats.ino) {
       return;
     }
     const expectedUid = getCurrentProcessUid();
@@ -564,7 +592,7 @@ function openHardenedTranscriptSync(
 
     if (before !== undefined) {
       if (before.isSymbolicLink()) {
-        throw new Error(
+        throw transcriptRefusal(
           `Refusing to open symlinked transcript path '${filePath}'`,
         );
       }
@@ -584,7 +612,7 @@ function openHardenedTranscriptSync(
         const opened = fs.fstatSync(fd, { bigint: true });
         assertSafeTranscriptStats(filePath, opened);
         if (!isSameFile(before, opened)) {
-          throw new Error(
+          throw transcriptRefusal(
             `Transcript path '${filePath}' changed identity while opening`,
           );
         }
@@ -635,13 +663,20 @@ function openHardenedTranscriptSync(
     }
   }
 
-  throw new Error(
+  throw transcriptRefusal(
     `Transcript path '${filePath}' kept flapping between absent and present after ${OPEN_CREATE_ATTEMPTS} attempts`,
   );
 }
 
 /**
  * Best-effort removal of a stale `.stream` sidecar left by a previous run.
+ *
+ * Returns `null` when the path is absent or was removed; otherwise the error
+ * that prevented removal, so the caller can classify it: a permanent refusal
+ * (coded `ELOOP`/`EUNVERIFIABLE` — a planted symlink, a foreign or
+ * unverifiable entry) must latch streaming off, while a transient unlink
+ * errno (EPERM/EACCES/EBUSY/EMFILE/ENOSPC) only warns and the first flush
+ * falls back to opening — and truncating — the existing sidecar.
  *
  * The lstat → unlink window is safe here: `unlink` never dereferences the
  * final symlink component — it removes the directory entry itself — so a path
@@ -651,26 +686,28 @@ function openHardenedTranscriptSync(
  * inode-unverifiable entries before a removal whose failure only disables
  * streaming; the window's safety does not depend on directory permissions.
  */
-function removeSafeStaleStreamFile(streamPath: string): boolean {
+function removeSafeStaleStreamFile(
+  streamPath: string,
+): NodeJS.ErrnoException | null {
   try {
     const stats = fs.lstatSync(streamPath, { bigint: true });
     if (stats.isSymbolicLink()) {
-      throw new Error(
+      throw transcriptRefusal(
         `Refusing to remove symlinked streaming transcript '${streamPath}'`,
       );
     }
     assertSafeTranscriptStats(streamPath, stats);
     fs.unlinkSync(streamPath);
-    return true;
+    return null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return true;
+      return null;
     }
     debugLogger.warn(
       `Failed to remove streaming transcript ${streamPath}:`,
       error,
     );
-    return false;
+    return error as NodeJS.ErrnoException;
   }
 }
 
@@ -1092,8 +1129,13 @@ export function attachJsonlTranscriptWriter(
   let pendingStreamBytes = 0;
   let streamFlushTimer: NodeJS.Timeout | null = null;
   let openFailed = false;
-  const streamOpenFailed = !removeSafeStaleStreamFile(streamPath);
-  let openedStream = false;
+  // Latch streaming off only on a PERMANENT refusal (planted symlink, foreign
+  // or unverifiable entry — coded ELOOP/EUNVERIFIABLE). A transient removal
+  // failure (EPERM/EACCES/EBUSY/…) just warns; the first flush then opens
+  // and truncates the existing sidecar, the pre-hardening behavior.
+  let streamOpenFailed = isPermanentRefusal(
+    removeSafeStaleStreamFile(streamPath),
+  );
 
   const ensureOpen = (): boolean => {
     if (fd !== null) return true;
@@ -1145,17 +1187,28 @@ export function attachJsonlTranscriptWriter(
       if (streamFd === null) {
         fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
         streamFd = openHardenedTranscriptSync(streamPath, 'write').fd;
-        openedStream = true;
       }
       writeAllSync(streamFd, text);
     } catch (error) {
-      // Unlike the attach-time refusal, a failed open here may be transient
-      // (EMFILE/ENOSPC); keep retrying on the next flush instead of disabling
-      // streaming for the rest of the run.
+      // A transient failure (EMFILE/ENOSPC/EBUSY) warns and is retried on
+      // the next flush; a permanent refusal (a symlink swapped in after
+      // attach, a foreign owner, an unverifiable identity) would fail
+      // identically on every ~100 ms flush, so it latches streaming off.
       debugLogger.warn(
         `Failed to append streaming transcript ${streamPath}:`,
         error,
       );
+      if (isPermanentRefusal(error)) {
+        if (streamFd !== null) {
+          try {
+            fs.closeSync(streamFd);
+          } catch {
+            // Best-effort; the process releases the descriptor at exit.
+          }
+          streamFd = null;
+        }
+        streamOpenFailed = true;
+      }
     }
   };
 
@@ -1392,9 +1445,10 @@ export function attachJsonlTranscriptWriter(
       }
       streamFd = null;
     }
-    if (openedStream) {
-      removeSafeStaleStreamFile(streamPath);
-    }
+    // Unconditional: removeSafeStaleStreamFile is its own guard, so a stale
+    // sidecar left behind by a failed attach-time removal does not survive
+    // the run either.
+    removeSafeStaleStreamFile(streamPath);
   };
 
   return { cleanup };
