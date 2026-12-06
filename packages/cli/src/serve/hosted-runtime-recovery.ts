@@ -42,6 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { hostedToolOutputBudget } from './hosted-harness-model.js';
 import { RESIDENT_WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import {
@@ -136,9 +137,12 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerExecutionUnresolved,
   HostedWorkspaceBrokerRejection,
+  isExecutionOutcomeAccounted,
   isTerminalUnknownRejection,
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
+
+const debugLogger = createDebugLogger('HOSTED_RUNTIME_RECOVERY');
 
 /** The parked turn is not one this recovery can drive; the caller 409s. */
 export class RecoveryDeclined extends Error {}
@@ -299,8 +303,8 @@ function isUnprovableExecutionAnswer(cause: unknown): boolean {
 /** The Broker's refusal to adopt a terminally lost generation whose writers
  * are not proven stopped (#17542): it provisions no replacement under the
  * original identity, yet the generation's executions remain readable from the
- * durable ledger. A passive load may still settle a park whose every execution
- * is terminally abandoned; anything else keeps this refusal. */
+ * durable ledger. A passive load can account for pending executions with
+ * a settled result or an abandoned fence. */
 function isRuntimeLostRefusal(cause: unknown): boolean {
   return (
     cause instanceof HostedWorkspaceBrokerRejection &&
@@ -794,12 +798,7 @@ export async function stopParkedRuntimeExecutions(input: {
     const id = item.executionCallId;
     try {
       const before = await observe(id);
-      if (
-        before === undefined ||
-        before === 'settled' ||
-        before === 'abandoned'
-      )
-        continue;
+      if (before === undefined || isExecutionOutcomeAccounted(before)) continue;
       await broker.cancel(id).catch(() => undefined);
       pending.add(id);
     } catch (cause) {
@@ -817,12 +816,7 @@ export async function stopParkedRuntimeExecutions(input: {
           if (state === undefined) unobserved.add(id);
           if (state === 'unknown')
             throw new Error('Runtime execution outcome is unknown.');
-          if (
-            state === undefined ||
-            state === 'abandoned' ||
-            state === 'settled'
-          )
-            return;
+          if (state === undefined || isExecutionOutcomeAccounted(state)) return;
           if (Date.now() >= deadline) {
             unobserved.add(id);
             throw new Error(
@@ -3042,16 +3036,12 @@ export async function recoverHostedRuntimeTurn(input: {
       if (!isRuntimeLostRefusal(cause)) throw cause;
       // #17542: an out-of-band termination left the generation LOST with loss
       // evidence but no writer-stop proof, so the Broker provisions no
-      // replacement and refuses the adopt. Its executions may still be
-      // terminally abandoned, and the status route answers those from the
-      // durable ledger without a live Session. Defer to the per-execution read
-      // below: only an all-abandoned park may settle over this refusal.
+      // replacement and refuses the adopt. The per-execution reads below
+      // can still establish each outcome from this generation's ledger.
       runtimeLostRefusal = cause;
     }
   }
-  // The lost tolerance exists only to read an all-abandoned pending park. With
-  // no in-progress execution there is no abandoned fence to prove, so the
-  // refusal stands and the load parks exactly as it did before the tolerance.
+  // Without a pending execution there is no Broker record to check here.
   if (runtimeLostRefusal !== undefined && pending.length === 0) {
     throw runtimeLostRefusal;
   }
@@ -3059,16 +3049,27 @@ export async function recoverHostedRuntimeTurn(input: {
     if (passive) {
       for (const item of pending) {
         if (runtimeLostRefusal !== undefined) {
-          // No live Session may be adopted: read the durable record alone,
-          // without asking the dead Runtime. Only a terminal abandoned fence
-          // proves the execution stopped without a witness; any other state
-          // (or a read that cannot answer) keeps the lost refusal so the load
-          // parks rather than settling over a writer that may still be live.
+          // A result can reach the ledger before the Harness folds it into
+          // the checkpoint. Preserve that observed outcome alongside any
+          // abandoned siblings, without contacting the lost Worker.
           const status = await broker
             .status(item.executionCallId)
-            .catch(() => undefined);
-          if (status?.state !== 'abandoned') throw runtimeLostRefusal;
-          states.set(item.executionCallId, { state: 'abandoned' });
+            .catch((cause) => {
+              // A missing record already returns undefined from status(); a
+              // rejection here is a failed read, not a clean "not found".
+              debugLogger.warn(
+                'Reading a lost execution record failed.',
+                item.executionCallId,
+                cause,
+              );
+              return undefined;
+            });
+          if (
+            status === undefined ||
+            !isExecutionOutcomeAccounted(status.state)
+          )
+            throw runtimeLostRefusal;
+          states.set(item.executionCallId, { state: status.state });
           continue;
         }
         // The record may be UNKNOWN only because the dead owner never

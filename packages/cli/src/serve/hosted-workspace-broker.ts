@@ -137,6 +137,19 @@ export type HostedBrokerExecutionState =
   | 'abandoned'
   | 'unknown';
 
+/** Whether a reported execution state accounts for the outcome: a batch may
+ * settle without a live writer only once every record reached `settled` or
+ * `abandoned`. The live states (`prepared`, `executing`, `cancel_requested`)
+ * and the still-reconcilable `unknown` gap are never accounted; a read that
+ * returned nothing is the caller's own concern. Every site that answers "is
+ * this outcome established" must go through this predicate so the set stays
+ * in sync. */
+export function isExecutionOutcomeAccounted(
+  state: HostedBrokerExecutionState,
+): state is 'settled' | 'abandoned' {
+  return state === 'settled' || state === 'abandoned';
+}
+
 /** The Broker fences a record ABANDONED on loss evidence alone and marks the
  * terminal answer with details.terminal; the record proves no stop, it only
  * proves the outcome can never be observed again. */
