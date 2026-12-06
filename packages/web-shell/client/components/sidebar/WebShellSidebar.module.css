@@ -44,6 +44,39 @@
   text-align: start;
 }
 
+.selectionRowTrigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.selectionRowTrigger:disabled {
+  cursor: default;
+}
+
+.selectionRowTrigger:focus-visible {
+  outline: none;
+}
+
+.selectionRow:has(.selectionRowTrigger:focus-visible) {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
+}
+
+.selectionRowDisabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .selectionRow.selectionTreeChildRow {
   padding-inline-start: 44px;
 }
@@ -1216,8 +1249,7 @@ button.livePendingSession:hover {
   outline-offset: 1px;
 }
 
-.sessionTreeCountBadge,
-.sessionTreeCountBadgeStatic {
+.sessionTreeCountBadge {
   flex: 0 0 auto;
   min-width: 18px;
   height: 18px;
@@ -1234,9 +1266,6 @@ button.livePendingSession:hover {
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-}
-
-.sessionTreeCountBadge {
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -1628,7 +1657,10 @@ button.livePendingSession:hover {
     linear forwards;
 }
 
-.sessionRow:focus-visible .sessionTextInner {
+.sessionRow:focus-within:not(:has(.sessionTreeToggle:focus)):not(
+    :has(.sessionTreeCountBadge:focus)
+  )
+  .sessionTextInner {
   animation: sessionTitleScroll var(--session-title-scroll-duration, 0s) 0.3s
     linear forwards;
 }
@@ -2029,14 +2061,18 @@ button.livePendingSession:hover {
 
 @media (prefers-reduced-motion: no-preference) {
   :global([dir='rtl']) .sessionRow:hover .sessionTextInner,
-  :global([dir='rtl']) .sessionRow:focus-visible .sessionTextInner {
+  :global([dir='rtl'])
+    .sessionRow:focus-within:not(:has(.sessionTreeToggle:focus)):not(
+      :has(.sessionTreeCountBadge:focus)
+    )
+    .sessionTextInner {
     animation-name: sessionTitleScrollRtl;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sessionRow:hover .sessionTextInner,
-  .sessionRow:focus-visible .sessionTextInner {
+  .sessionRow:focus-within .sessionTextInner {
     animation: none;
   }
 }

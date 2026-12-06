@@ -2498,14 +2498,12 @@ describe('WebShellSidebar session tree', () => {
     expect(rowByTitle('Derived session')).toBeNull();
   });
 
-  it('preserves child indentation and count badge in selection mode', async () => {
+  it('preserves child indentation and lets the count badge expand/collapse collapsed parents in selection mode', async () => {
     primeDerived();
     renderSidebar();
     await flushSidebar();
 
-    act(() => click(toggleOf('Parent session')!));
-    await flushSidebar();
-
+    // Enter selection mode while the parent is still collapsed.
     const selectToggle = container.querySelector<HTMLElement>(
       'button[aria-label="Select sessions"]',
     );
@@ -2513,19 +2511,36 @@ describe('WebShellSidebar session tree', () => {
     act(() => click(selectToggle!));
     await flushSidebar();
 
-    const checkboxes = [
+    const findCheckboxes = () => [
       ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
     ];
-    const parentBox = checkboxes.find((el) =>
+    const parentBox = findCheckboxes().find((el) =>
       el.textContent?.includes('Parent session'),
-    );
-    const childBox = checkboxes.find((el) =>
+    )!;
+    expect(parentBox.getAttribute('data-session-tree-depth')).toBe('0');
+    expect(
+      findCheckboxes().find((el) =>
+        el.textContent?.includes('Derived session'),
+      ),
+    ).toBeUndefined();
+
+    // Clicking the selection-row count badge expands the parent without toggling
+    // the parent's checkbox state.
+    const parentRowContainer = parentBox.parentElement!;
+    const selectionBadge = parentRowContainer.querySelector<HTMLButtonElement>(
+      'button[data-session-tree-count]',
+    )!;
+    expect(selectionBadge.textContent).toBe('1');
+    expect(selectionBadge.getAttribute('aria-expanded')).toBe('false');
+    act(() => click(selectionBadge));
+    await flushSidebar();
+
+    expect(parentBox.getAttribute('aria-checked')).toBe('false');
+    expect(selectionBadge.getAttribute('aria-expanded')).toBe('true');
+
+    const childBox = findCheckboxes().find((el) =>
       el.textContent?.includes('Derived session'),
     );
-    expect(parentBox?.getAttribute('data-session-tree-depth')).toBe('0');
-    expect(
-      parentBox?.querySelector('[data-session-tree-count]')?.textContent,
-    ).toBe('1');
     expect(childBox?.getAttribute('data-session-tree-depth')).toBe('1');
     expect(childBox?.getAttribute('data-session-tree-last')).toBe('true');
   });

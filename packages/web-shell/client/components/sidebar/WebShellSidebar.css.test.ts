@@ -313,4 +313,13 @@ describe('WebShellSidebar session tree & selection stylesheet', () => {
       /\.sessionRow\.sessionTreeChildRow::after\s*\{[^}]*inset-inline-start:\s*29px;[^}]*border-inline-start:\s*1px solid/,
     );
   });
+
+  it('scopes marquee suppression to tree controls without dropping shared focus-within marquee', () => {
+    expect(sidebarCss).toMatch(
+      /\.sessionRow:focus-within:not\(:has\(\.sessionTreeToggle:focus\)\):not\(\s*:has\(\.sessionTreeCountBadge:focus\)\s*\)\s*\.sessionTextInner\s*\{/,
+    );
+    expect(sidebarCss).not.toMatch(
+      /\.sessionRow:focus-visible\s+\.sessionTextInner/,
+    );
+  });
 });

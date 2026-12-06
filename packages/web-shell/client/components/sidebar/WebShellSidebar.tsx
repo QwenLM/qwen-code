@@ -358,13 +358,34 @@ function SelectableSessionRow({
     onRefresh,
   ]);
   const label = getSessionLabel(session);
+  const toggleButton =
+    tree && tree.childCount > 0 ? (
+      <button
+        type="button"
+        className={cx(
+          styles.sessionTreeCountBadge,
+          tree.expanded && styles.sessionTreeCountBadgeExpanded,
+        )}
+        data-session-tree-count={tree.childCount}
+        aria-expanded={tree.expanded}
+        aria-label={t('sidebar.subSessions', { count: tree.childCount })}
+        title={t('sidebar.subSessions', { count: tree.childCount })}
+        onClick={(event) => {
+          event.stopPropagation();
+          tree.onToggle();
+        }}
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.stopPropagation();
+          }
+        }}
+      >
+        {tree.childCount}
+      </button>
+    ) : null;
   return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      aria-label={t('sessionsOverview.selectSession', { name: label })}
-      disabled={disabled}
+    <div
       data-session-tree-depth={tree ? tree.depth : undefined}
       data-session-tree-last={
         tree && tree.depth > 0 && tree.isLastChild ? 'true' : undefined
@@ -378,26 +399,32 @@ function SelectableSessionRow({
           tree.isLastChild &&
           styles.sessionTreeChildRowLast,
         checked && styles.selectionRowChecked,
+        disabled && styles.selectionRowDisabled,
       )}
-      onClick={onToggle}
     >
-      <span className={styles.selectionCircle} aria-hidden="true">
-        {checked && <CheckIcon size={12} strokeWidth={2.5} />}
-      </span>
-      <span className={styles.sessionText} data-web-shell-session-title>
-        <span className={styles.sessionTextInner}>{label}</span>
-      </span>
-      {tree && tree.childCount > 0 && (
-        <span
-          className={styles.sessionTreeCountBadgeStatic}
-          data-session-tree-count={tree.childCount}
-          aria-hidden="true"
-        >
-          {tree.childCount}
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        aria-label={t('sessionsOverview.selectSession', { name: label })}
+        disabled={disabled}
+        data-session-tree-depth={tree ? tree.depth : undefined}
+        data-session-tree-last={
+          tree && tree.depth > 0 && tree.isLastChild ? 'true' : undefined
+        }
+        className={styles.selectionRowTrigger}
+        onClick={onToggle}
+      >
+        <span className={styles.selectionCircle} aria-hidden="true">
+          {checked && <CheckIcon size={12} strokeWidth={2.5} />}
         </span>
-      )}
+        <span className={styles.sessionText} data-web-shell-session-title>
+          <span className={styles.sessionTextInner}>{label}</span>
+        </span>
+      </button>
+      {toggleButton}
       <span className={styles.sessionMetaSlot} aria-hidden="true" />
-    </button>
+    </div>
   );
 }
 
