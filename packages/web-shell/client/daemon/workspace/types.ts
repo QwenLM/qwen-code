@@ -853,8 +853,14 @@ export interface DaemonWorkspaceActions
   listScheduledTasks(workspaceId?: string): Promise<DaemonScheduledTask[]>;
   /** The pending loop wakeups (`/loop`) of the workspace's live sessions,
    * aggregated by the daemon into the same `GET /scheduled-tasks` payload.
-   * An older daemon without the `wakeups` field yields `[]`. */
-  fetchScheduledTaskWakeups(workspaceId?: string): Promise<DaemonLoopWakeup[]>;
+   * An older daemon without the `wakeups` field yields `[]`. `skipped`
+   * counts the sessions whose wakeup status the daemon could not read
+   * (`wakeupsSkipped`): > 0 means the list is partial, not that the skipped
+   * sessions have no wakeup. */
+  fetchScheduledTaskWakeups(workspaceId?: string): Promise<{
+    wakeups: DaemonLoopWakeup[];
+    skipped: number;
+  }>;
   createScheduledTask(
     req: DaemonCreateScheduledTaskRequest,
     workspaceId?: string,

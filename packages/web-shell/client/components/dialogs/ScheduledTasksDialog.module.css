@@ -727,6 +727,15 @@
   color: var(--muted-foreground);
 }
 
+/* A partial read: the sessions the daemons could not name stay missing, so
+   the section says the list is incomplete instead of reading as complete. */
+.loopWakeupsSkippedNote {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+
 .loopWakeupRow {
   display: flex;
   align-items: baseline;

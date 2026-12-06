@@ -906,7 +906,10 @@ const {
     suggestWorkspacePaths: vi.fn(),
     pickWorkspaceDirectory: vi.fn(),
     listScheduledTasks: vi.fn(),
-    fetchScheduledTaskWakeups: vi.fn().mockResolvedValue([]),
+    fetchScheduledTaskWakeups: vi.fn().mockResolvedValue({
+      wakeups: [],
+      skipped: 0,
+    }),
     listAutofixPrWatches: vi.fn().mockResolvedValue({
       available: true,
       watches: [],
@@ -4455,7 +4458,10 @@ beforeEach(() => {
   mockWorkspaceActions.listScheduledTasks.mockReset();
   mockWorkspaceActions.listScheduledTasks.mockResolvedValue([]);
   mockWorkspaceActions.fetchScheduledTaskWakeups.mockReset();
-  mockWorkspaceActions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+  mockWorkspaceActions.fetchScheduledTaskWakeups.mockResolvedValue({
+    wakeups: [],
+    skipped: 0,
+  });
   mockWorkspaceActions.updateScheduledTask.mockReset();
   mockWorkspaceActions.deleteScheduledTask.mockReset();
   mockWorkspaceActions.runScheduledTask.mockReset();

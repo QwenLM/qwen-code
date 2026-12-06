@@ -229,6 +229,29 @@ describe('web-shell i18n catalog', () => {
     );
   });
 
+  it('translates the loop-wakeup keys in every catalog that translates the surfaces', () => {
+    // The four loop-wakeup strings plus the partial-read note render inside
+    // surfaces that are otherwise translated in zh-CN, zh-TW, ru and ar; a
+    // missing entry would fall back to EN mid-surface. Compare against the EN
+    // string, not the raw key (the translator falls back to EN for a missing
+    // entry, so a raw-key comparison would pass if an entry were deleted).
+    const keys = [
+      'scheduledTasks.loopWakeups',
+      'scheduledTasks.loopWakeupNextTick',
+      'scheduledTasks.loopWakeupsSkipped',
+      'sidebar.loopWakeup',
+      'chatHeader.loopNextTick',
+    ] as const;
+    const args = { time: '12:00:00', count: 2 };
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const key of keys) {
+        expect(getTranslator(language)(key, args)).not.toBe(
+          getTranslator('en')(key, args),
+        );
+      }
+    }
+  });
+
   it('localizes the Goals workspace picker label in every catalog that translates the dialog', () => {
     // The ru catalog translates the whole Goals dialog; leaving the picker
     // label English would strand one untranslated string mid-surface.

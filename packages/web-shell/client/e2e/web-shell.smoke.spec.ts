@@ -1663,7 +1663,9 @@ test('selects and scrolls scheduled-task prompt references @smoke', async ({
     extensions: { extensions },
   });
   const daemon = await installScenario(page, scenario, testInfo);
-  await page.route('**/scheduled-tasks', async (route) => {
+  // `?*`: the client reads the list through `?view=tasks` (and the 30 s
+  // poll through `?view=wakeups`); a bare-URL glob no longer matches.
+  await page.route('**/scheduled-tasks?*', async (route) => {
     await route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({ tasks: [] }),

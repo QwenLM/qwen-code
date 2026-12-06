@@ -1006,6 +1006,13 @@ function noteLoopWakeupSkips(
   }
 }
 
+/** Route-level deadline for the wakeup aggregation. The chunks are awaited
+ * in sequence, so a permanently wedged ACP child would otherwise hold a
+ * legacy both-halves GET — whose tasks half is a millisecond cron-file read —
+ * for its full per-call timeout, multiplied by `ceil(N/8)`. Abandoned
+ * sessions are reported through `wakeupsSkipped` like any unreadable one. */
+const LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS = 8_000;
+
 async function collectLoopWakeups(
   bridge: AcpSessionBridge | undefined,
   workspaceCwd: string,
@@ -1014,27 +1021,55 @@ async function collectLoopWakeups(
   const summaries = bridge.listWorkspaceSessions(workspaceCwd);
   const wakeups: ScheduledTaskWakeupView[] = [];
   const skippedSessions: string[] = [];
-  for (let i = 0; i < summaries.length; i += 8) {
-    const chunk = summaries.slice(i, i + 8);
-    const settled = await Promise.allSettled(
-      chunk.map((summary) => bridge.getSessionWakeupStatus(summary.sessionId)),
-    );
-    settled.forEach((result, idx) => {
-      const pending =
-        result.status === 'fulfilled' ? result.value.pendingWakeup : null;
-      if (result.status === 'rejected')
-        skippedSessions.push(chunk[idx].sessionId);
-      if (pending === null) return;
-      wakeups.push({
-        sessionId: chunk[idx].sessionId,
-        fireAtMs: pending.fireAtMs,
-        createdAt: pending.createdAt,
-        prompt: pending.prompt,
-        ...(pending.todoWorkChainId
-          ? { todoWorkChainId: pending.todoWorkChainId }
-          : {}),
+  const aggregation = (async () => {
+    for (let i = 0; i < summaries.length; i += 8) {
+      const chunk = summaries.slice(i, i + 8);
+      const settled = await Promise.allSettled(
+        chunk.map((summary) =>
+          bridge.getSessionWakeupStatus(summary.sessionId),
+        ),
+      );
+      settled.forEach((result, idx) => {
+        const sessionId = chunk[idx].sessionId;
+        if (result.status === 'fulfilled') {
+          // A session that reads cleanly again gets a fresh first-occurrence
+          // line if it breaks again later.
+          loopWakeupSkipWarned.delete(skipWarningKey(workspaceCwd, sessionId));
+        }
+        const pending =
+          result.status === 'fulfilled' ? result.value.pendingWakeup : null;
+        if (result.status === 'rejected') skippedSessions.push(sessionId);
+        if (pending === null) return;
+        wakeups.push({
+          sessionId,
+          fireAtMs: pending.fireAtMs,
+          createdAt: pending.createdAt,
+          prompt: pending.prompt,
+          ...(pending.todoWorkChainId
+            ? { todoWorkChainId: pending.todoWorkChainId }
+            : {}),
+        });
       });
-    });
+    }
+  })();
+  const deadline = new Promise<null>((resolve) => {
+    const timer = setTimeout(
+      () => resolve(null),
+      LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS,
+    );
+    timer.unref?.();
+  });
+  if ((await Promise.race([aggregation, deadline])) === null) {
+    // The deadline cut the serial loop short: every session that was never
+    // read counts as skipped, so the client sees a partial read instead of
+    // an open-ended hang.
+    const read = new Set([
+      ...wakeups.map((entry) => entry.sessionId),
+      ...skippedSessions,
+    ]);
+    for (const summary of summaries) {
+      if (!read.has(summary.sessionId)) skippedSessions.push(summary.sessionId);
+    }
   }
   noteLoopWakeupSkips(workspaceCwd, skippedSessions);
   return { wakeups, skipped: skippedSessions.length };
@@ -1216,9 +1251,12 @@ function registerScheduledTaskCrudRoutes(
   // `?view=tasks` / `?view=wakeups` serve one half only, so each reader pays
   // for its own half: the ~30 s wakeup poll never touches the cron file, the
   // dialog open never round-trips the ACP child. No param keeps the legacy
-  // both-halves shape. The halves have independent error handling — a corrupt
-  // tasks file erases only the tasks half, and an aggregation fault degrades
-  // to wakeups: [] with a daemon line that names the aggregation.
+  // both-halves shape. With `?view=…` the halves fail independently — a
+  // corrupt tasks file erases only the tasks half, and an aggregation fault
+  // degrades to wakeups: [] with a daemon line that names the aggregation.
+  // The legacy request still answers 500 when the tasks file is corrupt
+  // (the tasks read returns before the aggregation runs); a wedged child
+  // bounds the legacy response through the aggregation deadline.
   app.get(
     base,
     withTarget(async (req, res, target) => {

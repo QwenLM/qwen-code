@@ -1706,6 +1706,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.sessionScopedSnapshot':
     'هذه مهمة مجدولة على نطاق الجلسة. تُعرض اللقطة من وقت إنشائها.',
   'scheduledTasks.empty': 'لا توجد مهام مجدولة بعد. أنشئ واحدة للبدء.',
+  'scheduledTasks.loopWakeups': 'استيقاظات الحلقة المعلّقة (الجلسات الحية فقط)',
+  'scheduledTasks.loopWakeupNextTick': (v) => `التالي ${v?.time ?? ''}`,
+  'scheduledTasks.loopWakeupsSkipped': (v) =>
+    `تعذّرت قراءة ${v?.count ?? 0} جلسة`,
   'scheduledTasks.create': 'إنشاء',
   'scheduledTasks.creating': 'جارٍ الإنشاء…',
   'scheduledTasks.cancel': 'إلغاء',
@@ -2324,6 +2328,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'update.failed': 'تعذر إتمام التحديث. تحقق من اتصال الخدمة وأعد المحاولة.',
   'sidebar.daemonStatus': 'حالة الخدمة الخلفية',
   'sidebar.scheduledTasks': 'المهام المجدولة',
+  'sidebar.loopWakeup': (v) => `حلقة: التالي ${v?.time ?? ''}`,
   'sidebar.workflows': 'تدفقات العمل',
   'sidebar.goals': 'الأهداف',
   'sidebar.prWatches': 'مراقبات طلبات السحب',
@@ -3759,6 +3764,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'chat.scrollToBottom': 'التمرير إلى الأسفل',
   'chatHeader.toggleEnvironment': 'تبديل معلومات البيئة',
   'chatHeader.toggleRightPanel': 'تبديل اللوحة الجانبية',
+  'chatHeader.loopNextTick': (v) => `حلقة · التالي ${v?.time ?? ''}`,
   'environment.title': 'البيئة',
   'environment.changes': 'التغييرات',
   'environment.changeCount': (v) => `${v?.['count'] ?? 0} متغيّر`,

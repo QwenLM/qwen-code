@@ -46,11 +46,11 @@ Qwen Code parses the interval, converts it to a cron expression, schedules the j
 
 Intervals are optional. You can lead with them, trail with them, or leave them out entirely.
 
-| Form                    | Example                               | Parsed interval              |
-| :---------------------- | :------------------------------------ | :--------------------------- |
-| Leading token           | `/loop 30m check the build`           | every 30 minutes             |
-| Trailing `every` clause | `/loop check the build every 2 hours` | every 2 hours                |
-| No interval             | `/loop check the build`               | defaults to every 10 minutes |
+| Form                    | Example                               | Parsed interval                             |
+| :---------------------- | :------------------------------------ | :------------------------------------------ |
+| Leading token           | `/loop 30m check the build`           | every 30 minutes                            |
+| Trailing `every` clause | `/loop check the build every 2 hours` | every 2 hours                               |
+| No interval             | `/loop check the build`               | self-paced: runs now, then re-arms a wakeup |
 
 Supported units are `s` for seconds, `m` for minutes, `h` for hours, and `d` for days. Seconds are rounded up to the nearest minute since cron has one-minute granularity. Intervals that don't divide evenly into their unit, such as `7m` or `90m`, are rounded to the nearest clean interval and Qwen Code tells you what it picked.
 
@@ -92,9 +92,9 @@ Cancels all scheduled jobs at once.
 
 ### Pending loop wakeups in Web Shell
 
-A self-paced loop (a bare `/loop` with no interval) arms one pending wakeup for its next tick instead of a recurring cron job. In `qwen serve`, the Web Shell surfaces pending wakeups of the live sessions in three places:
+A self-paced loop (`/loop <prompt>` with no interval, or a bare `/loop`) arms one pending wakeup for its next tick instead of a recurring cron job. In `qwen serve`, the Web Shell surfaces pending wakeups of the live sessions in three places:
 
-- The **Scheduled Tasks** page lists them in a **Pending loop wakeups (session-only)** section, with the owning session, the prompt that will run, and the next tick time.
+- The **Scheduled Tasks** page lists them in a **Pending loop wakeups (session-only)** section, with the owning session, the first 200 characters of the prompt that will run, and the next tick time.
 - The session sidebar shows a **Loop: next tick `HH:MM:SS`** marker next to a session with a pending wakeup.
 - The open session's header shows a **Loop · next tick `HH:MM:SS`** chip.
 

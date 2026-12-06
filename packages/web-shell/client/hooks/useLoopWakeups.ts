@@ -19,6 +19,32 @@ export const LOOP_WAKEUPS_POLL_MS = 30_000;
 
 const LOOP_WAKEUPS_REFRESH_DEBOUNCE_MS = 1_000;
 
+/** Per-workspace fetch budget, well under the poll interval: a workspace
+ * whose fetch hangs must not gate the whole map behind its one request —
+ * and must not stretch the effective cadence toward double the interval. A
+ * hung fetch degrades to the same per-workspace failure path as a
+ * rejection. */
+const LOOP_WAKEUPS_FETCH_BUDGET_MS = 10_000;
+
+function withFetchBudget<T>(promise: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(
+      () => reject(new Error('wakeup fetch budget exceeded')),
+      LOOP_WAKEUPS_FETCH_BUDGET_MS,
+    );
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * The workspace fan-out for the pending loop wakeups: the primary workspace
  * (`undefined` → the unqualified route, requested exactly once), each trusted
@@ -60,14 +86,24 @@ export function loopWakeupFanoutIds(
  * failed poll reports an empty map (the surfaces hide their rows for up to
  * one poll) and the next tick retries. Never rethrows.
  */
+export interface LoopWakeupsState {
+  wakeups: Map<string, DaemonLoopWakeup>;
+  /** Sessions whose wakeup status the daemons could not read on the last
+   * poll (the sum of the per-workspace `wakeupsSkipped` counts). > 0 means
+   * the map is partial: an unreadable session's row, marker and chip are
+   * missing while its loop is still armed. */
+  skipped: number;
+}
+
 export function useLoopWakeups(
   enabled: boolean,
   workspaceIds: ReadonlyArray<string | undefined>,
-): Map<string, DaemonLoopWakeup> {
+): LoopWakeupsState {
   const actions = useWorkspaceActions();
   const [wakeups, setWakeups] = useState<Map<string, DaemonLoopWakeup>>(
     () => new Map(),
   );
+  const [skipped, setSkipped] = useState(0);
   const seqRef = useRef(0);
   // Stable across renders that pass an equal list.
   const idsKey = JSON.stringify(workspaceIds.map((id) => id ?? ''));
@@ -79,31 +115,35 @@ export function useLoopWakeups(
     const ids = (JSON.parse(idsKey) as Array<string | undefined>).map((raw) =>
       raw === '' ? undefined : raw,
     );
+    let skippedTotal = 0;
     const settled = await Promise.all(
       ids.map(async (id) => {
         try {
-          return await actions.fetchScheduledTaskWakeups(id);
+          return await withFetchBudget(actions.fetchScheduledTaskWakeups(id));
         } catch {
-          // One workspace failing keeps the others.
-          return [] as DaemonLoopWakeup[];
+          // One workspace failing — or hanging past the fetch budget —
+          // keeps the others.
+          return { wakeups: [] as DaemonLoopWakeup[], skipped: 0 };
         }
       }),
     );
     if (seq !== seqRef.current) return;
     const merged = new Map<string, DaemonLoopWakeup>();
-    settled.forEach((list, i) => {
+    settled.forEach((entry, i) => {
       const id = ids[i];
-      for (const entry of list) {
+      skippedTotal += entry.skipped;
+      for (const wakeup of entry.wakeups) {
         // The daemon keys wakeups by session id only; the workspace provenance
         // is attached client-side (same convention as the aggregated
         // scheduled-task list) so a view locked to one workspace can filter.
-        merged.set(entry.sessionId, {
-          ...entry,
+        merged.set(wakeup.sessionId, {
+          ...wakeup,
           ...(id !== undefined ? { workspaceId: id } : {}),
         });
       }
     });
     setWakeups(merged);
+    setSkipped(skippedTotal);
   }, [actions, idsKey]);
 
   useEffect(() => {
@@ -111,6 +151,7 @@ export function useLoopWakeups(
       // Gate off: no requests, empty view.
       seqRef.current += 1;
       setWakeups(new Map());
+      setSkipped(0);
       return;
     }
     let cancelled = false;
@@ -126,7 +167,13 @@ export function useLoopWakeups(
       timer = 0;
       await reload();
       if (cancelled) return;
-      timer = window.setTimeout(() => void run(), LOOP_WAKEUPS_POLL_MS);
+      // A hidden document gets no re-arm: the visibilitychange handler
+      // restarts the chain within one second of the tab returning, and
+      // polling a full fan-out for a badge nobody is looking at is exactly
+      // what the sibling useAutofixPrWatches suppresses while hidden.
+      if (!document.hidden) {
+        timer = window.setTimeout(() => void run(), LOOP_WAKEUPS_POLL_MS);
+      }
     };
     const refresh = () => {
       if (cancelled) return;
@@ -153,5 +200,5 @@ export function useLoopWakeups(
     };
   }, [enabled, reload]);
 
-  return wakeups;
+  return { wakeups, skipped };
 }

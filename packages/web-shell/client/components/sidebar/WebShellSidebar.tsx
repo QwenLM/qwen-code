@@ -1569,15 +1569,16 @@ export function WebShellSidebar({
   onStandaloneNotice,
   onSelectCustomItem,
 }: WebShellSidebarProps) {
-  // The loop-wakeup markers share the sidebar's 1 Hz tick, active only while a
-  // future wakeup exists (R1-7): a fired marker retires within one second, on
-  // the same schedule as the dialog rows and the header chip.
-  const hasFutureLoopWakeup =
-    loopWakeups !== undefined &&
-    Array.from(loopWakeups.values()).some(
-      (wakeup) => wakeup.fireAtMs > Date.now(),
-    );
-  const loopWakeupNow = useSharedNow(hasFutureLoopWakeup);
+  // The loop-wakeup markers share the sidebar's 1 Hz tick, active while the
+  // page holds any wakeup (R1-7): a fired marker retires within one second,
+  // on the same schedule as the dialog rows and the header chip. The
+  // subscription is gated on the map's presence, not on a fresh Date.now():
+  // a wakeup firing between ticks must still receive the next tick to retire
+  // its marker — a Date.now()-based gate would unsubscribe the only clock at
+  // exactly that moment and leave the marker with a frozen countdown.
+  const loopWakeupNow = useSharedNow(
+    loopWakeups !== undefined && loopWakeups.size > 0,
+  );
   const [moreOpen, setMoreOpen] = useState(false);
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
   const homeTriggerRef = useRef<HTMLButtonElement>(null);

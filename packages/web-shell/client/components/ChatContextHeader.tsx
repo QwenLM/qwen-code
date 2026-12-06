@@ -114,10 +114,14 @@ export function ChatContextHeader({
     (scheduledTaskActiveCount ?? 0) > 0 &&
     scheduledTaskNextRunAt != null;
   // The loop chip shares the same 1 Hz tick so a fired wakeup retires on the
-  // same schedule as the scheduled-task countdown (R1-7).
-  const hasFutureLoopWakeup =
-    loopNextTickAt !== undefined && loopNextTickAt > Date.now();
-  const now = useSharedNow(hasActiveScheduledCountdown || hasFutureLoopWakeup);
+  // same schedule as the scheduled-task countdown (R1-7). The subscription is
+  // gated on the prop's presence, not on a fresh Date.now(): a wakeup firing
+  // between ticks must still receive the next tick to retire the chip — a
+  // Date.now()-based gate would unsubscribe the only clock at exactly that
+  // moment and leave the chip rendered with a frozen countdown.
+  const now = useSharedNow(
+    hasActiveScheduledCountdown || loopNextTickAt !== undefined,
+  );
   const scheduledCountdown =
     hasActiveScheduledCountdown && scheduledTaskNextRunAt != null
       ? formatCountdown(scheduledTaskNextRunAt - now, t)
@@ -190,7 +194,7 @@ export function ChatContextHeader({
           title={loopLabel}
         >
           <TimerIcon aria-hidden="true" />
-          {loopLabel}
+          <span className={styles.loopChipLabel}>{loopLabel}</span>
         </span>
       )}
       {location && (

@@ -174,11 +174,14 @@ button.workspaceIcon {
 
 /* The open session's pending loop wakeup: a compact "Loop · next tick" chip
    beside the title. Muted by default; it carries its own tooltip. */
+/* Shrinkable: beside the non-shrinkable .actions group a wide label (the
+   date-prefixed midnight-crossing time, or a long locale) must not push the
+   header actions past the pane edge — the label ellipsizes instead. */
 .loopChip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-right: 8px;
+  margin-inline-end: 8px;
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -186,9 +189,19 @@ button.workspaceIcon {
   line-height: 16px;
   color: var(--muted-foreground);
   white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
 }
 
 .loopChip svg {
   width: 12px;
   height: 12px;
+  flex: 0 0 auto;
+}
+
+.loopChipLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

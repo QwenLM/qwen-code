@@ -37,9 +37,12 @@ let wakeups: Map<
     workspaceId?: string;
   }
 > = new Map();
+let skipped = 0;
 
 function Harness() {
-  wakeups = useLoopWakeups(enabled, workspaceIds);
+  const state = useLoopWakeups(enabled, workspaceIds);
+  wakeups = state.wakeups;
+  skipped = state.skipped;
   return null;
 }
 
@@ -52,11 +55,24 @@ async function renderHarness() {
   });
 }
 
+function wakeupResponse(
+  entries: Array<{
+    sessionId: string;
+    fireAtMs: number;
+    createdAt: number;
+    prompt: string;
+  }>,
+  skippedCount = 0,
+) {
+  return { wakeups: entries, skipped: skippedCount };
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   enabled = true;
   workspaceIds = [undefined];
   wakeups = new Map();
+  skipped = 0;
   sdkMock.actions.fetchScheduledTaskWakeups.mockReset();
 });
 
@@ -69,14 +85,22 @@ afterEach(async () => {
   }
   container?.remove();
   container = null;
+  // The hidden-tab test redefines this getter; restore the jsdom default so
+  // a mid-test assertion cannot leak `hidden: true` into the next test.
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    get: () => false,
+  });
   vi.useRealTimers();
 });
 
 describe('useLoopWakeups', () => {
   it('fetches immediately, then on the 30 s poll', async () => {
-    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([
-      { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
-    ]);
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue(
+      wakeupResponse([
+        { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+      ]),
+    );
     await renderHarness();
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledWith(
@@ -96,7 +120,9 @@ describe('useLoopWakeups', () => {
 
   it('issues no requests while the gate is disabled', async () => {
     enabled = false;
-    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue(
+      wakeupResponse([]),
+    );
     await renderHarness();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(120_000);
@@ -109,15 +135,17 @@ describe('useLoopWakeups', () => {
     workspaceIds = [undefined, 'ws-b'];
     sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(async (id) =>
       id === undefined
-        ? [{ sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' }]
-        : [
+        ? wakeupResponse([
+            { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+          ])
+        : wakeupResponse([
             {
               sessionId: 'sess-2',
               fireAtMs: 3,
               createdAt: 1,
               prompt: 'q',
             },
-          ],
+          ]),
     );
     await renderHarness();
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(2);
@@ -134,15 +162,55 @@ describe('useLoopWakeups', () => {
     workspaceIds = [undefined, 'ws-b'];
     sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(async (id) => {
       if (id === 'ws-b') throw new Error('workspace unavailable');
-      return [{ sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' }];
+      return wakeupResponse([
+        { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+      ]);
     });
     await renderHarness();
     expect(wakeups.get('sess-1')?.prompt).toBe('p');
     expect(wakeups.size).toBe(1);
   });
 
+  it('sums the per-workspace skipped counts; a failed workspace adds none', async () => {
+    workspaceIds = [undefined, 'ws-b'];
+    sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(async (id) => {
+      if (id === 'ws-b') throw new Error('workspace unavailable');
+      return wakeupResponse(
+        [{ sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' }],
+        3,
+      );
+    });
+    await renderHarness();
+    expect(skipped).toBe(3);
+    expect(wakeups.get('sess-1')?.prompt).toBe('p');
+  });
+
+  it('degrades a hung fetch to a per-workspace failure at the fetch budget', async () => {
+    workspaceIds = [undefined, 'ws-b'];
+    sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(async (id) => {
+      if (id === 'ws-b') {
+        await new Promise(() => {}); // hangs forever
+        return wakeupResponse([]);
+      }
+      return wakeupResponse([
+        { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+      ]);
+    });
+    await renderHarness();
+    // The hung workspace holds the whole merge open…
+    expect(wakeups.size).toBe(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    // …until the budget rejects it; the healthy workspace's result lands.
+    expect(wakeups.get('sess-1')?.prompt).toBe('p');
+    expect(wakeups.size).toBe(1);
+  });
+
   it('debounces focus and visibility refreshes by 1 s', async () => {
-    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue(
+      wakeupResponse([]),
+    );
     await renderHarness();
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
 
@@ -176,8 +244,44 @@ describe('useLoopWakeups', () => {
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(4);
   });
 
+  it('suppresses the re-arm while hidden and resumes on the tab returning', async () => {
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue(
+      wakeupResponse([]),
+    );
+    await renderHarness();
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => true,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    // The tick that was armed while visible still runs (it is due)…
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(2);
+    // …but a hidden document does not re-arm the poll chain.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(2);
+    // The visibilitychange handler restarts the chain within the refresh
+    // debounce once the tab is visible again.
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => false,
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(3);
+  });
+
   it('leaves no stray poll after unmount following a refresh', async () => {
-    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue(
+      wakeupResponse([]),
+    );
     await renderHarness();
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
 
@@ -202,7 +306,9 @@ describe('useLoopWakeups', () => {
   });
 
   it('issues no fetches after the gate flips off following a refresh', async () => {
-    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue(
+      wakeupResponse([]),
+    );
     await renderHarness();
     expect(sdkMock.actions.fetchScheduledTaskWakeups).toHaveBeenCalledTimes(1);
 
@@ -224,14 +330,15 @@ describe('useLoopWakeups', () => {
   });
 
   it('discards a stale in-flight poll when the gate flips off', async () => {
-    let resolveFetch!: (
-      value: Array<{
+    let resolveFetch!: (value: {
+      wakeups: Array<{
         sessionId: string;
         fireAtMs: number;
         createdAt: number;
         prompt: string;
-      }>,
-    ) => void;
+      }>;
+      skipped: number;
+    }) => void;
     sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -247,26 +354,31 @@ describe('useLoopWakeups', () => {
     });
     // The pre-disable poll answers late: its result must not repopulate the
     // gate-off view.
-    resolveFetch([
-      { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
-    ]);
+    resolveFetch(
+      wakeupResponse([
+        { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+      ]),
+    );
     await act(async () => {});
     expect(wakeups.size).toBe(0);
+    expect(skipped).toBe(0);
   });
 
   it('tags each merged wakeup with its workspace provenance', async () => {
     workspaceIds = [undefined, 'ws-b'];
     sdkMock.actions.fetchScheduledTaskWakeups.mockImplementation(async (id) =>
       id === undefined
-        ? [{ sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' }]
-        : [
+        ? wakeupResponse([
+            { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+          ])
+        : wakeupResponse([
             {
               sessionId: 'sess-2',
               fireAtMs: 3,
               createdAt: 1,
               prompt: 'q',
             },
-          ],
+          ]),
     );
     await renderHarness();
     expect(wakeups.get('sess-1')?.workspaceId).toBeUndefined();
@@ -275,13 +387,17 @@ describe('useLoopWakeups', () => {
 
   it('reports an empty map when a poll fails and retries on the next tick', async () => {
     sdkMock.actions.fetchScheduledTaskWakeups
-      .mockResolvedValueOnce([
-        { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
-      ])
+      .mockResolvedValueOnce(
+        wakeupResponse([
+          { sessionId: 'sess-1', fireAtMs: 2, createdAt: 1, prompt: 'p' },
+        ]),
+      )
       .mockRejectedValueOnce(new Error('daemon gone'))
-      .mockResolvedValue([
-        { sessionId: 'sess-2', fireAtMs: 3, createdAt: 1, prompt: 'q' },
-      ]);
+      .mockResolvedValue(
+        wakeupResponse([
+          { sessionId: 'sess-2', fireAtMs: 3, createdAt: 1, prompt: 'q' },
+        ]),
+      );
     await renderHarness();
     expect(wakeups.get('sess-1')?.prompt).toBe('p');
 
@@ -291,6 +407,7 @@ describe('useLoopWakeups', () => {
     // The failed poll clears the map (a failed read contributes no wakeups),
     // and does not throw.
     expect(wakeups.size).toBe(0);
+    expect(skipped).toBe(0);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000);
@@ -299,11 +416,14 @@ describe('useLoopWakeups', () => {
     expect(wakeups.has('sess-1')).toBe(false);
   });
 
-  it('maps an empty (or field-less) response to an empty map', async () => {
-    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue([]);
+  it('maps an empty response to an empty map', async () => {
+    sdkMock.actions.fetchScheduledTaskWakeups.mockResolvedValue(
+      wakeupResponse([]),
+    );
     await renderHarness();
     expect(wakeups.size).toBe(0);
     expect(wakeups instanceof Map).toBe(true);
+    expect(skipped).toBe(0);
   });
 });
 

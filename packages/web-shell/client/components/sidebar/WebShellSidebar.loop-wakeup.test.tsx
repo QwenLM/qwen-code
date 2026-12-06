@@ -195,4 +195,44 @@ describe('sidebar loop-wakeup marker', () => {
     });
     expect(container.querySelector('[data-web-shell-loop-wakeup]')).toBeNull();
   });
+
+  it('retires the marker after a between-ticks re-render following the fire (R4-2)', async () => {
+    vi.useFakeTimers();
+    const fireAt = Date.now() + 1_500;
+    const wakeups = new Map([
+      [makeWakeup(fireAt).sessionId, makeWakeup(fireAt)],
+    ]);
+    renderSidebar(wakeups);
+    await flushSidebar();
+    const marker = () =>
+      container.querySelector('[data-web-shell-loop-wakeup]');
+    expect(marker()).not.toBeNull();
+
+    // First 1 Hz tick: the shared `now` (t0+1000) is still before the fire.
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(marker()).not.toBeNull();
+
+    // A turn starts at the fire: an unrelated re-render lands between ticks,
+    // with `now` frozen below the fire while `Date.now()` is past it. The
+    // ticker gate must not unsubscribe the only clock that retires the marker.
+    act(() => {
+      vi.advanceTimersByTime(550);
+    });
+    act(() => {
+      renderSidebar(wakeups);
+    });
+    expect(marker()).not.toBeNull();
+
+    // The next tick retires the marker, and it stays gone.
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(marker()).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(marker()).toBeNull();
+  });
 });

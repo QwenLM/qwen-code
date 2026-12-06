@@ -141,7 +141,7 @@ describe('workspace actions', () => {
     const fetch = vi
       .fn()
       .mockImplementation(async () =>
-        Response.json({ v: 1, wakeups: [wakeup] }),
+        Response.json({ v: 1, wakeups: [wakeup], wakeupsSkipped: 2 }),
       );
     vi.stubGlobal('fetch', fetch);
     const client = new DaemonClient({ baseUrl: 'http://daemon' });
@@ -150,8 +150,15 @@ describe('workspace actions', () => {
       getWorkspaceCwd: () => '/ws',
       baseUrl: 'http://daemon',
     });
-    expect(await actions.fetchScheduledTaskWakeups()).toEqual([wakeup]);
-    expect(await actions.fetchScheduledTaskWakeups('ws-b')).toEqual([wakeup]);
+    // The unreadable-session count passes through to the caller.
+    expect(await actions.fetchScheduledTaskWakeups()).toEqual({
+      wakeups: [wakeup],
+      skipped: 2,
+    });
+    expect(await actions.fetchScheduledTaskWakeups('ws-b')).toEqual({
+      wakeups: [wakeup],
+      skipped: 2,
+    });
     expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       '/scheduled-tasks',
       '/workspaces/ws-b/scheduled-tasks',
@@ -175,7 +182,11 @@ describe('workspace actions', () => {
       getWorkspaceCwd: () => '/ws',
       baseUrl: 'http://daemon',
     });
-    await expect(actions.fetchScheduledTaskWakeups()).resolves.toEqual([]);
+    // Absent `wakeupsSkipped` normalizes to 0 (same as a 0 count).
+    await expect(actions.fetchScheduledTaskWakeups()).resolves.toEqual({
+      wakeups: [],
+      skipped: 0,
+    });
     client.dispose();
   });
 

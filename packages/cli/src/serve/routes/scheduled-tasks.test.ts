@@ -4954,7 +4954,9 @@ describe('scheduled-tasks routes', () => {
     // The tasks half of the response is untouched by the aggregation fault.
     expect(res.body.tasks).toHaveLength(1);
     expect(res.body.wakeups).toEqual([]);
-    // The daemon log names the aggregation — not the tasks file.
+    // The daemon log names the aggregation — not the tasks file. Assert on
+    // the message the tasks-half catch actually writes to stderr (the
+    // "may be corrupt" wording lives only in the JSON body).
     expect(
       stderrLines.some(
         (line) =>
@@ -4964,7 +4966,7 @@ describe('scheduled-tasks routes', () => {
     ).toBe(true);
     expect(
       stderrLines.some((line) =>
-        line.includes('the tasks file may be corrupt'),
+        line.includes('failed to read the tasks file'),
       ),
     ).toBe(false);
   });

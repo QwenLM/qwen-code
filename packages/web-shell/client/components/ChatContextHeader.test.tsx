@@ -493,4 +493,61 @@ describe('ChatContextHeader', () => {
       view.querySelector('[data-testid="chat-header-loop-wakeup"]'),
     ).toBeNull();
   });
+
+  it('retires the chip after a between-ticks re-render following the fire (R4-1)', () => {
+    vi.useFakeTimers();
+    const fireAt = Date.now() + 1_500;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderHeader = () => {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <ChatContextHeader
+              content="Session title"
+              environmentOpen={false}
+              environmentAvailable
+              rightPanelOpen={false}
+              rightPanelAvailable={false}
+              onToggleEnvironment={vi.fn()}
+              onToggleRightPanel={vi.fn()}
+              loopNextTickAt={fireAt}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    renderHeader();
+    const chip = () =>
+      container!.querySelector('[data-testid="chat-header-loop-wakeup"]');
+    expect(chip()).not.toBeNull();
+
+    // First 1 Hz tick: the shared `now` (t0+1000) is still before the fire.
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(chip()).not.toBeNull();
+
+    // A turn starts at the fire: an unrelated re-render lands between ticks,
+    // with `now` frozen below the fire while `Date.now()` is past it. The
+    // ticker gate must not unsubscribe the only clock that retires the chip.
+    act(() => {
+      vi.advanceTimersByTime(550);
+    });
+    act(() => {
+      renderHeader();
+    });
+    expect(chip()).not.toBeNull();
+
+    // The next tick retires the chip, and it stays gone.
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(chip()).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(chip()).toBeNull();
+  });
 });

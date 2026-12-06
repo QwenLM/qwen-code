@@ -2027,6 +2027,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.sessionScopedSnapshot':
     '這是一個會話內定時任務，下面顯示的是建立時的快照。',
   'scheduledTasks.empty': '還沒有定時任務，建立一個開始吧。',
+  'scheduledTasks.loopWakeups': '待處理的循環喚醒（僅存活會話）',
+  'scheduledTasks.loopWakeupNextTick': (v) => `下次觸發 ${v?.time ?? ''}`,
+  'scheduledTasks.loopWakeupsSkipped': (v) => `${v?.count ?? 0} 個會話無法讀取`,
   'scheduledTasks.create': '建立',
   'scheduledTasks.creating': '建立中…',
   'scheduledTasks.cancel': '取消',
@@ -2718,6 +2721,7 @@ export const ZH_TW: Record<string, MessageValue> = {
 
   'sidebar.daemonStatus': 'Daemon 狀態',
   'sidebar.scheduledTasks': '定時任務',
+  'sidebar.loopWakeup': (v) => `循環：下次觸發 ${v?.time ?? ''}`,
   'sidebar.workflows': '工作流',
   'sidebar.goals': '目標',
   'sidebar.prWatches': 'PR 監視',
@@ -4430,6 +4434,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'chatHeader.openScheduledTasks': (v) => `定時任務（${v?.count ?? 0}）`,
   'chatHeader.scheduledTasksPaused': (v) =>
     `定時任務（${v?.count ?? 0}，已暫停）`,
+  'chatHeader.loopNextTick': (v) => `循環 · 下次觸發 ${v?.time ?? ''}`,
   'environment.scheduledTasks': '定時任務',
   'environment.scheduledTasks.scopeDurable': '持久化',
   'environment.scheduledTasks.scopeSession': '僅目前對話',

@@ -212,9 +212,20 @@ interface ScheduledTasksDialogProps {
    * aggregated by the App from the daemon's `GET /scheduled-tasks` `wakeups`
    * field; an older daemon without the field yields an empty map. */
   loopWakeups?: Map<string, DaemonLoopWakeup>;
+  /** Sessions whose wakeup status the daemons could not read on the last
+   * poll (sum of the per-workspace `wakeupsSkipped` counts). > 0 marks the
+   * section as a partial read: an unreadable session's row is missing while
+   * its loop is still armed (the sibling Goals surface models this with
+   * its `droppedCount`). */
+  loopWakeupSkipped?: number;
   /** Session names to join onto wakeup rows by session id; absent ids fall
    * back to the id's first characters. */
   loopWakeupSessionNames?: Map<string, string>;
+  /** Trusted Live ("Conversations") workspaces. The App's wakeup fan-out
+   * polls them like any other workspace, so a page must show their wakeups
+   * (and badge them in the aggregate view) or a loop armed in a Live
+   * conversation stays visible in the sidebar/header but absent here. */
+  liveWorkspaces?: DaemonWorkspaceCapability[];
   onError: (error: unknown, fallback: string) => void;
 }
 
@@ -711,7 +722,9 @@ export function ScheduledTasksDialog({
   onTaskDeleted,
   onTaskMutated,
   loopWakeups,
+  loopWakeupSkipped,
   loopWakeupSessionNames,
+  liveWorkspaces,
   onError,
 }: ScheduledTasksDialogProps) {
   const { t } = useI18n();
@@ -728,9 +741,15 @@ export function ScheduledTasksDialog({
   // derived arrays are stable identities — `reload` depends on them, and a fresh
   // array each render would re-fire its mount effect in a loop.
   const workspaceList = useMemo(() => workspaces ?? [], [workspaces]);
+  const liveWorkspaceList = useMemo(
+    () => liveWorkspaces ?? [],
+    [liveWorkspaces],
+  );
+  // Label candidates include the Live workspaces: the aggregate view badges
+  // every foreign row, and the fan-out polls Live workspaces like any other.
   const workspaceLabelCandidates = lockedWorkspace
     ? [lockedWorkspace, ...workspaceList]
-    : workspaceList;
+    : [...workspaceList, ...liveWorkspaceList];
   const isMultiWorkspace = !lockedWorkspace && workspaceList.length > 1;
   // The workspaces the page can actually read + write: every trusted one, PLUS
   // the primary even when it is untrusted. The primary is reached through the
@@ -757,14 +776,16 @@ export function ScheduledTasksDialog({
   // wakeups (a primary lock is `undefined` — the same id the hook tags the
   // primary's wakeups with); the unlocked multi-workspace aggregate shows all
   // of them (rows then carry a workspace badge); the single-workspace page
-  // shows only the primary's.
+  // shows the primary's plus the Live workspaces' — the App's fan-out polls
+  // exactly that set on such a page (no non-primary registered workspace
+  // exists, else `isMultiWorkspace` would hold), so every entry the hook can
+  // produce for the page is in scope.
   const wakeupInPageView = useCallback(
     (wakeup: DaemonLoopWakeup) => {
       if (lockedWorkspace) return wakeup.workspaceId === lockedWorkspaceId;
-      if (isMultiWorkspace) return true;
-      return wakeup.workspaceId === undefined;
+      return true;
     },
-    [lockedWorkspace, lockedWorkspaceId, isMultiWorkspace],
+    [lockedWorkspace, lockedWorkspaceId],
   );
 
   const [tasks, setTasks] = useState<DaemonScheduledTask[] | null>(null);
@@ -1079,6 +1100,18 @@ export function ScheduledTasksDialog({
         (w) => w.fireAtMs > now && wakeupInPageView(w),
       ),
     [loopWakeups, now, wakeupInPageView],
+  );
+  // In-scope wakeups regardless of future/fired. The rows are future-only, so
+  // between a tick firing and the next poll the section is empty while the
+  // loop is still armed; the empty state must follow this, not the rows, or
+  // the page claims "no scheduled tasks" on a session that is actively
+  // looping (a self-paced loop ticks about once a minute, so that window is
+  // a substantial share of the looks).
+  const hasScopedWakeup = useMemo(
+    () =>
+      loopWakeups !== undefined &&
+      Array.from(loopWakeups.values()).some((w) => wakeupInPageView(w)),
+    [loopWakeups, wakeupInPageView],
   );
   useEffect(() => {
     if (!hasCountdown && !hasFutureWakeup) return;
@@ -2344,11 +2377,13 @@ export function ScheduledTasksDialog({
 
       {tasks !== null &&
         tasks.length === 0 &&
-        wakeupRows.length === 0 &&
+        !hasScopedWakeup &&
         !loadError && (
-          // The wakeup section renders independently below: "no scheduled
+          // Gated on in-scope wakeups (not on the future-only rows): the
+          // wakeup section renders independently below, and "no scheduled
           // tasks" would be wrong on a page whose only pending work is a
-          // session-only wakeup.
+          // session-only wakeup — including the window right after its tick
+          // fired and before the next poll retires it.
           <div className={styles.empty}>{t('scheduledTasks.empty')}</div>
         )}
 
@@ -2619,6 +2654,15 @@ export function ScheduledTasksDialog({
           <div className={styles.loopWakeupsHeading}>
             {t('scheduledTasks.loopWakeups')}
           </div>
+          {(loopWakeupSkipped ?? 0) > 0 && (
+            // The list is a partial read: name the gap instead of letting an
+            // unreadable session's missing row read as "no wakeup".
+            <div className={styles.loopWakeupsSkippedNote}>
+              {t('scheduledTasks.loopWakeupsSkipped', {
+                count: loopWakeupSkipped ?? 0,
+              })}
+            </div>
+          )}
           {wakeupRows.map((wakeup) => {
             // The aggregate view mixes workspaces, so the row names its own;
             // a locked (or single-workspace) page needs no badge.

@@ -131,7 +131,9 @@ async function setup(
       },
     }),
   );
-  await page.route(`${origin}/scheduled-tasks`, (route) =>
+  // `?*`: the client reads the list through `?view=tasks` (and the 30 s
+  // poll through `?view=wakeups`); a bare-URL glob no longer matches.
+  await page.route(`${origin}/scheduled-tasks?*`, (route) =>
     route.fulfill({ json: { v: 1, tasks: [task(scenario.sessionId)] } }),
   );
   return { scenario, daemon };

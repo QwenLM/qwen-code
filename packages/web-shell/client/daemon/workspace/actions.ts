@@ -951,9 +951,19 @@ export function createDaemonWorkspaceActions({
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
       // An older daemon has no `wakeups` field: the wakeups feature is absent,
-      // not broken.
-      const data = (await res.json()) as { wakeups?: DaemonLoopWakeup[] };
-      return Array.isArray(data.wakeups) ? data.wakeups : [];
+      // not broken. An absent count normalizes to 0 (the goals action models
+      // this with `droppedCount`).
+      const data = (await res.json()) as {
+        wakeups?: DaemonLoopWakeup[];
+        wakeupsSkipped?: number;
+      };
+      return {
+        wakeups: Array.isArray(data.wakeups) ? data.wakeups : [],
+        skipped:
+          typeof data.wakeupsSkipped === 'number' && data.wakeupsSkipped > 0
+            ? data.wakeupsSkipped
+            : 0,
+      };
     },
 
     async createScheduledTask(req, workspaceId) {

@@ -159,6 +159,13 @@ async function mount(
       trusted: boolean;
       kind: 'ordinary';
     };
+    liveWorkspaces?: Array<{
+      id: string;
+      cwd: string;
+      primary: boolean;
+      trusted: boolean;
+      kind?: 'live';
+    }>;
     shouldRefuseManualRun?: (task: {
       recurring: boolean;
       sessionId: string | null;
@@ -212,6 +219,7 @@ async function mount(
               loopWakeupSessionNames={nextOpts.loopWakeupSessionNames}
               workspaces={nextOpts.workspaces}
               lockedWorkspace={nextOpts.lockedWorkspace}
+              liveWorkspaces={nextOpts.liveWorkspaces}
               shouldRefuseManualRun={nextOpts.shouldRefuseManualRun}
               overloadDetail={nextOpts.overloadDetail}
               onOverloadRefused={nextOpts.onOverloadRefused}
@@ -4858,15 +4866,23 @@ describe('ScheduledTasksDialog loop wakeups', () => {
       sessionId: 'aaaaaaaa-0000-4000-8000-000000000001',
       prompt: 'primary-only',
     });
+    // The prompt is disjoint from the badge label ('ws-b'): a text-only
+    // assertion on the row would otherwise pass with the badge block deleted.
     const otherWakeup = makeWakeup({
       sessionId: 'bbbbbbbb-0000-4000-8000-000000000002',
       workspaceId: 'ws-b',
-      prompt: 'belongs-to-ws-b',
+      prompt: 'belongs-to-other',
+    });
+    const liveWakeup = makeWakeup({
+      sessionId: 'cccccccc-0000-4000-8000-000000000004',
+      workspaceId: 'ws-live',
+      prompt: 'lives-in-live',
     });
     await mount([], {
       loopWakeups: new Map([
         [primaryWakeup.sessionId, primaryWakeup],
         [otherWakeup.sessionId, otherWakeup],
+        [liveWakeup.sessionId, liveWakeup],
       ]),
       workspaces: [
         {
@@ -4884,24 +4900,80 @@ describe('ScheduledTasksDialog loop wakeups', () => {
           kind: 'ordinary',
         },
       ],
+      liveWorkspaces: [
+        {
+          id: 'ws-live',
+          cwd: '/live/ws-live',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
     });
 
     const sectionEl = section()!;
     // Both workspaces are listed in the aggregate view…
     expect(sectionEl.textContent).toContain('primary-only');
-    expect(sectionEl.textContent).toContain('belongs-to-ws-b');
+    expect(sectionEl.textContent).toContain('belongs-to-other');
     // …and the foreign row names its workspace (basename of its cwd).
     expect(sectionEl.textContent).toContain('ws-b');
-    // The primary row carries no badge.
+    // The badge is asserted on the pill element itself (its tooltip carries
+    // the cwd), not on row text — the prompts are disjoint from the label.
     const rows = Array.from(sectionEl.querySelectorAll(':scope > div'));
     const primaryRow = rows.find((row) =>
       row.textContent?.includes('primary-only'),
     );
     const otherRow = rows.find((row) =>
-      row.textContent?.includes('belongs-to-ws-b'),
+      row.textContent?.includes('belongs-to-other'),
     );
-    expect(primaryRow?.textContent).not.toContain('ws-b');
-    expect(otherRow?.textContent).toContain('ws-b');
+    expect(primaryRow?.querySelector('[title="/work/ws-b"]')).toBeNull();
+    const badge = otherRow?.querySelector('[title="/work/ws-b"]');
+    expect(badge?.textContent).toContain('ws-b');
+    // A Live workspace is a label candidate too (the fan-out polls it), so
+    // its row is badged like any other foreign one.
+    expect(sectionEl.textContent).toContain('lives-in-live');
+    const liveRow = rows.find((row) =>
+      row.textContent?.includes('lives-in-live'),
+    );
+    const liveBadge = liveRow?.querySelector('[title="/live/ws-live"]');
+    expect(liveBadge?.textContent).toContain('ws-live');
+  });
+
+  it('shows a Live workspace wakeup on a single-workspace page with its badge (R1-2)', async () => {
+    const liveWakeup = makeWakeup({
+      sessionId: 'dddddddd-0000-4000-8000-000000000003',
+      workspaceId: 'ws-live',
+      prompt: 'lives-in-live',
+    });
+    await mount([], {
+      loopWakeups: new Map([[liveWakeup.sessionId, liveWakeup]]),
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+      liveWorkspaces: [
+        {
+          id: 'ws-live',
+          cwd: '/live/ws-live',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    });
+
+    const sectionEl = section()!;
+    expect(sectionEl).not.toBeNull();
+    expect(sectionEl.textContent).toContain('lives-in-live');
+    // Its presence keeps the durable empty state hidden.
+    expect(document.body.textContent).not.toContain(
+      'No scheduled tasks yet. Create one to get started.',
+    );
   });
 
   it("retires a fired wakeup on the dialog's 1 s clock", async () => {

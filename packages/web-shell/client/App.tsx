@@ -2136,6 +2136,7 @@ const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
   'environment',
   'rightPanel',
   'scheduledTasks',
+  'loopWakeup',
   'artifacts',
 ];
 const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
@@ -4265,6 +4266,7 @@ export function App({
   const rightPanelHeaderItemVisible = chatHeaderItems.includes('rightPanel');
   const scheduledTasksHeaderItemVisible =
     chatHeaderItems.includes('scheduledTasks');
+  const loopWakeupHeaderItemVisible = chatHeaderItems.includes('loopWakeup');
   const artifactsHeaderItemVisible = chatHeaderItems.includes('artifacts');
   const tokenUsageHeaderItemVisible = chatHeaderItems.includes('tokenUsage');
   const contextUsageHeaderItemVisible =
@@ -16791,10 +16793,21 @@ export function App({
     workspaceSettings.find((setting) => setting.key === 'experimental.cron')
       ?.values.effective !== false;
   const loopWakeupWorkspaceIds = useMemo(
-    () => loopWakeupFanoutIds(ordinaryWorkspaces, trustedLiveWorkspaces),
-    [ordinaryWorkspaces, trustedLiveWorkspaces],
+    () =>
+      lockedWorkspaceCapability
+        ? [
+            // A locked shell polls the locked workspace only (primary lock
+            // through the `undefined` convention, like the sibling
+            // autofixPrOperableWorkspaces memo): the lock confines the UI, so
+            // the fan-out must not read workspaces the lock hides.
+            lockedWorkspaceCapability.primary
+              ? undefined
+              : lockedWorkspaceCapability.id,
+          ]
+        : loopWakeupFanoutIds(ordinaryWorkspaces, trustedLiveWorkspaces),
+    [ordinaryWorkspaces, trustedLiveWorkspaces, lockedWorkspaceCapability],
   );
-  const loopWakeups = useLoopWakeups(
+  const { wakeups: loopWakeups, skipped: loopWakeupSkipped } = useLoopWakeups(
     loopWakeupsEnabled,
     loopWakeupWorkspaceIds,
   );
@@ -28462,6 +28475,10 @@ export function App({
                           connection.sessionId
                             ? openEnvironmentScheduledTasks
                             : undefined,
+                        loopNextTickAt:
+                          loopWakeupHeaderItemVisible && connection.sessionId
+                            ? loopWakeups.get(connection.sessionId)?.fireAtMs
+                            : undefined,
                         onOpenLocalControlSettings:
                           showMobileAccess && workspaceContextActive
                             ? handleOpenLocalControlSettings
@@ -28479,7 +28496,7 @@ export function App({
                         ) : undefined
                       }
                       loopNextTickAt={
-                        connection.sessionId
+                        loopWakeupHeaderItemVisible && connection.sessionId
                           ? loopWakeups.get(connection.sessionId)?.fireAtMs
                           : undefined
                       }
@@ -29283,7 +29300,12 @@ export function App({
                       )}
                       autofixPrWatchesAvailable={prWatchesAvailable}
                       loopWakeups={loopWakeups}
+                      loopWakeupSkipped={loopWakeupSkipped}
                       loopWakeupSessionNames={loopWakeupSessionNames}
+                      // The fan-out polls these like any other workspace; the
+                      // page must show (and, in the aggregate view, badge)
+                      // their wakeups or they surface only in the sidebar.
+                      liveWorkspaces={trustedLiveWorkspaces}
                       shouldRefuseManualRun={shouldRefuseScheduledManualRun}
                       overloadDetail={overloadDetail}
                       onOverloadRefused={() => {
