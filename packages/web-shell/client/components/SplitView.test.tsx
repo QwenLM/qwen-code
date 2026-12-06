@@ -2121,6 +2121,22 @@ describe('SplitView', () => {
       },
     );
 
+    it('prunes a terminal-closed pane whose session is still listed in the catalog', async () => {
+      // The released session — closed without delete, still listed — is the
+      // one shape only the per-pane park can prune: absence-from-list cannot
+      // infer it, so a later guard like `&& !knownSessionIds.has(id)` on the
+      // terminal filter would bring the dead pane back and this row would red.
+      primaryPageMeta = {};
+      const onPanesChange = vi.fn();
+      render({ sessionIds: ['s1', 's2'], onPanesChange });
+      await flushAsync();
+      await pushCatalog(sessionsState);
+      expect(onPanesChange).not.toHaveBeenCalled();
+      terminalClosed.add('s2');
+      rerender({ sessionIds: ['s1', 's2'], onPanesChange });
+      expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
+    });
+
     it.each([
       [
         'terminal answer',
