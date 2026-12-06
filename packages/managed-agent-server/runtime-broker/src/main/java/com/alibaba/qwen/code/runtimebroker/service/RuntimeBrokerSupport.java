@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeExecutionStatus;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
@@ -322,6 +323,33 @@ final class RuntimeBrokerSupport {
                 });
     }
 
+    static RuntimeProvisionRequest provisionRequest(RuntimeProvisioner provisioner,
+            RuntimeScope scope, String harnessSessionId) {
+        try {
+            return provisioner.createRequest(scope,
+                    "session".equals(scope.getIsolationClass())
+                            ? harnessSessionId : null,
+                    harnessSessionId);
+        } catch (IllegalArgumentException exception) {
+            // A managed-context provisioner refuses a scope it cannot place,
+            // such as one without a storage ID, rather than fall back.
+            throw new RuntimeBrokerException(400, "runtime_placement_invalid",
+                    "Runtime placement is invalid", false, exception);
+        }
+    }
+
+    static CompletionStage<RuntimeBindingRegistry.BindingContext> selectBinding(
+            RuntimeBindingProvisioning bindingProvisioning, RuntimeBindingRegistry bindingRegistry,
+            RuntimeProvisionRequest request, RuntimeBindingRecord pinned) {
+        if (pinned == null) {
+            return bindingProvisioning.ensureBinding(request);
+        }
+        RuntimeBindingRegistry.BindingContext live = bindingRegistry.matchingLiveBinding(pinned);
+        return live != null ? CompletableFuture.completedFuture(live)
+                : bindingProvisioning.recoverBinding(pinned.getBindingId(), pinned.getGeneration(), true)
+                        .thenApply(bindingRegistry::requireLiveBinding);
+    }
+
     static ScheduledExecutorService newScheduler() {
         return Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable,
@@ -343,6 +371,12 @@ final class RuntimeBrokerSupport {
         if (closed.get()) {
             throw new IllegalStateException("Runtime Broker is closed");
         }
+    }
+
+    static void requireAcquireIds(AtomicBoolean closed, String harnessSessionId, String runtimeSessionId) {
+        requireOpen(closed);
+        BrokerValues.requirePathSafe(BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"), "harnessSessionId");
+        BrokerValues.requirePathSafe(BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"), "runtimeSessionId");
     }
 
     static boolean sameReceipt(Map<String, Object> expected,

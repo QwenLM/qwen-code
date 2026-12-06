@@ -7,7 +7,10 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
@@ -120,6 +123,40 @@ final class RuntimeBindingRegistry {
             throw conflict("runtime_session_conflict", "Original child Turn Runtime identity differs");
         }
         return historical || binding.getState() == RuntimeBindingRecord.State.READY ? binding : null;
+    }
+
+    RuntimeBindingRecord recordedChildDispatchBinding(String tenant, String bindingId, long generation) {
+        var binding = bindingRepository.findById(bindingId);
+        if (binding == null || binding.getGeneration() != generation
+                || !tenant.equals(binding.getRequest().getScope().getTenantId())
+                || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
+            throw conflict("runtime_binding_changed", "Child dispatch Runtime is no longer identifiable");
+        }
+        return binding;
+    }
+
+    CompletionStage<RuntimeBindingRecord> selectedBinding(String harnessSessionId, String bindingId, long generation,
+            RuntimeLifecycleAuthority authority) {
+        return RuntimeBrokerSupport.resolveScope(sessionResolver, harnessSessionId, true, authority).thenApply(scope -> {
+            RuntimeBindingRecord binding = bindingRepository.findById(bindingId);
+            if (binding == null || !bindingId.equals(binding.getBindingId()) || binding.getGeneration() != generation
+                    || !provisionRequest(scope, harnessSessionId).equals(binding.getRequest())
+                    || binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()) {
+                throw conflict("runtime_binding_changed", "The selected Runtime binding no longer admits this Session");
+            }
+            return binding;
+        });
+    }
+
+    private RuntimeProvisionRequest provisionRequest(RuntimeScope scope, String harnessSessionId) {
+        try {
+            return provisioner.createRequest(scope,
+                    "session".equals(scope.getIsolationClass()) ? harnessSessionId : null,
+                    harnessSessionId);
+        } catch (IllegalArgumentException exception) {
+            throw new RuntimeBrokerException(400, "runtime_placement_invalid",
+                    "Runtime placement is invalid", false, exception);
+        }
     }
 
     String runtimeProvisionerKind(RuntimeSessionRecord record) {
