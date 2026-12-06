@@ -247,6 +247,10 @@ import {
   DAEMON_ACP_NDJSON_LIMITS,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
+import {
+  PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
+  PRIVATE_CONVERSATIONS_RUNTIME_ENV,
+} from '@qwen-code/qwen-code-core/conversationsRuntimeMarker';
 import { createPromptLedgerWitness } from './session/prompt-ledger-witness.js';
 import { createAcpOutput } from './acp-output.js';
 import {
@@ -18928,8 +18932,16 @@ class QwenAgent implements Agent {
       // on a closed tool pair — or a tail inherited from a forked source
       // session — is not reported as an interruption of this session. The
       // ledger is advisory evidence — any read failure maps to "no
-      // evidence" and the classification stays conservative.
-      createPromptLedgerWitness(config, sessionId),
+      // evidence" and the classification stays conservative. The sink is
+      // wired only by the serve layer (and not on its Conversations
+      // runtime), so off those runtimes an absent ledger proves nothing
+      // and the witness reports no evidence instead.
+      createPromptLedgerWitness(config, sessionId, {
+        ledgerWired:
+          process.env[QWEN_CODE_SERVE_ENV] === '1' &&
+          process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV] !==
+            PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
+      }),
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();

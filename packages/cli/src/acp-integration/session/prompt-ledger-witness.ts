@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { statSync } from 'node:fs';
 import {
   readPromptLedgerRecords,
   type PromptLedgerRecord,
@@ -29,12 +30,31 @@ export interface PromptLedgerWitnessConfig {
 }
 
 /**
+ * Options for {@link createPromptLedgerWitness}.
+ */
+export interface PromptLedgerWitnessOptions {
+  /**
+   * Whether the runtime hosting this session wires a ledger sink at prompt
+   * admission. `false` on non-serve runtimes (the sink is a serve-layer
+   * bridge option) and on the daemon's Conversations (live-conversation)
+   * runtime, whose children deliberately carry no sink. Without a sink the
+   * ledger file is never written, so its absence proves nothing — the
+   * witness reads `undefined` (no evidence) instead of `[]`.
+   */
+  ledgerWired?: boolean;
+}
+
+/**
  * Builds the recovery-classification witness for one session: a closure
  * returning the bounded tail of that session's prompt terminal ledger, or
- * `undefined` without usable ledger evidence (unwired session service, I/O
- * error). A missing or empty ledger file reads as `[]` — that is evidence
- * too: on a runtime where the ledger is wired, no prompt was ever admitted
- * in that session.
+ * `undefined` without usable ledger evidence (unwired session service,
+ * unwired sink, I/O error, a file that exists but yields no usable record).
+ * A MISSING ledger file reads as `[]` — that is evidence too: on a
+ * ledger-wired runtime, a session whose ledger file does not exist never
+ * admitted a prompt. A file that EXISTS but coerces to zero records is the
+ * opposite signal (swallowed append, lost sidecar, torn-only tail, garbage
+ * content) and reads as `undefined` so the classification stays
+ * conservative.
  *
  * The read side must degrade to "no evidence" on every failure: a failed
  * read leaves recovery classification conservative (the banner stays), and
@@ -47,15 +67,26 @@ export interface PromptLedgerWitnessConfig {
 export function createPromptLedgerWitness(
   config: PromptLedgerWitnessConfig,
   sessionId: string,
+  options: PromptLedgerWitnessOptions = {},
 ): () => readonly PromptLedgerRecord[] | undefined {
+  const ledgerWired = options.ledgerWired ?? true;
   return () => {
+    if (!ledgerWired) return undefined;
     try {
       const ledgerPath = config
         .getSessionService()
         .getPromptLedgerPath(sessionId);
-      return readPromptLedgerRecords(ledgerPath, {
+      let size: number;
+      try {
+        size = statSync(ledgerPath).size;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      }
+      const records = readPromptLedgerRecords(ledgerPath, {
         tailBytes: RECOVERY_LEDGER_TAIL_BYTES,
       });
+      return size > 0 && records.length === 0 ? undefined : records;
     } catch {
       return undefined;
     }

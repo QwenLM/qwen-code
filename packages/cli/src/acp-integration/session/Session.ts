@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isPromptLedgerTerminalRecord } from '@qwen-code/acp-bridge/promptLedger';
+import {
+  danglingInFlightPromptIds,
+  isPromptLedgerTerminalRecord,
+} from '@qwen-code/acp-bridge/promptLedger';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -6920,18 +6923,28 @@ export class Session implements SessionContext {
     // reject, so taking it wholesale would suppress recovery while a channel
     // task capture is queued for no admission-side reason.
     //
-    // `kind` is gated on the same signal. While a turn is in flight the tail
-    // classifier cannot tell "the model is still producing after a tool
-    // result" from "the prompt was interrupted": both present as a bare
-    // `user[functionResponse]` tail, and `completedToolCallIds` is empty
-    // outside Goal sessions, so it reports `interrupted_prompt`. The web
-    // shell renders the recovery banner from `kind`, not `canContinue`, so
-    // without the gate a healthy running turn shows the spurious "interrupted
-    // before the response completed" banner the moment a client fetches its
-    // context. An active turn has no settled turn to recover, so it reports
-    // `clean`.
+    // `kind` is gated on the same signal, for the interrupted kinds only.
+    // While a turn is in flight the tail classifier cannot tell "the model
+    // is still producing after a tool result" from "the prompt was
+    // interrupted": both present as a bare `user[functionResponse]` tail,
+    // and `completedToolCallIds` is empty outside Goal sessions, so it
+    // reports `interrupted_prompt`. The web shell's recovery banner hides
+    // itself on `kind === 'clean'` (and on `!canContinue` for every kind
+    // except `degraded_history`), so without the gate a healthy running
+    // turn shows the spurious "interrupted before the response completed"
+    // banner the moment a client fetches its context. An active turn has
+    // no settled turn to recover, so the interrupted kinds report `clean`.
+    // Kinds the banner renders while `canContinue` is false (notably
+    // `degraded_history`) keep their kind during an active turn — masking
+    // them would hide a real, non-transient condition.
+    const kind =
+      activeTurn &&
+      (recoveryPlan?.kind === 'interrupted_prompt' ||
+        recoveryPlan?.kind === 'interrupted_turn')
+        ? 'clean'
+        : (recoveryPlan?.kind ?? 'clean');
     return {
-      kind: activeTurn ? 'clean' : (recoveryPlan?.kind ?? 'clean'),
+      kind,
       canContinue:
         recoveryPlan?.canContinue === true &&
         !this.closing &&
@@ -6985,36 +6998,48 @@ export class Session implements SessionContext {
    * interrupted tail — i.e. the tail cannot belong to a turn that ran in
    * this session:
    *
-   * - **settled**: the newest record is a `completed`/`end_turn` terminal. A
-   *   turn may legitimately settle `end_turn` on a closed tool pair (a final
-   *   `todo_write` with no trailing model text); the tail classifier reads
-   *   that `user` `functionResponse` as an interrupted tool-result
-   *   submission, and the ledger is the only witness that the turn settled.
    * - **inherited**: the ledger has no record at all. Prompt admission is
    *   the only place an `in_flight` record is written, so on a ledger-wired
    *   runtime a session that never admitted a prompt never ran a turn: the
    *   dangling tail was copied from the forked source session (a side task
-   *   forked mid-turn), where it is still being answered.
+   *   forked mid-turn), where it is still being answered. Clears both
+   *   `interrupted_prompt` (any tail shape) and `interrupted_turn`.
+   * - **settled**: nothing is still `in_flight`, the newest record is a
+   *   `completed`/`end_turn` terminal, and the tail is a pure closed
+   *   tool-result submission. A turn may legitimately settle `end_turn` on
+   *   a closed tool pair (a final `todo_write` with no trailing model
+   *   text); the tail classifier reads that `user` `functionResponse` as
+   *   an interrupted tool-result submission, and the ledger is the only
+   *   witness that the turn settled. A tail carrying a real prompt text is
+   *   a genuine interrupted prompt and keeps the banner.
    *
-   * `interrupted_prompt` additionally requires the tail to be a pure closed
-   * tool-result submission — a tail carrying a real prompt text is a
-   * genuine interrupted prompt and keeps the banner. `interrupted_turn`
-   * (a dangling model `functionCall`) is cleared only in the inherited
-   * case: with any ledger record present, a settled terminal next to a
-   * dangling call is contradictory, not inherited, so it stays classified.
+   * A dangling `in_flight` record vetoes both cases: the tail may belong
+   * to that still-unanswered admission, and an earlier prompt's terminal
+   * cannot certify it.
    *
-   * Accepted residual (review round 1, R1-1): self-driven turns
-   * (notification / cron / goal) write no `in_flight` record — the ledger
-   * records control-plane prompt admissions only — so a self-driven turn
-   * that crashed on a closed tool pair is indistinguishable from the
-   * settled case (its newest record is an earlier prompt's terminal) and
-   * from the inherited case (an empty ledger) alike, and is cleared too.
-   * The live-conversation runtime deliberately wires no ledger sink, so the
-   * inherited case fires there as well. Both clear only the Continue
-   * affordance for a pure tool-result tail — a pending user prompt carries
-   * text and keeps the banner.
+   * `interrupted_turn` (a dangling model `functionCall`) is cleared ONLY in
+   * the inherited case — it has no tail-shape guard of its own, and with
+   * any ledger record present a settled terminal next to a dangling call
+   * is contradictory, not inherited, so it stays classified.
+   *
+   * Accepted residual: self-driven turns (notification / cron / goal)
+   * write no `in_flight` record — the ledger records control-plane prompt
+   * admissions only — so a self-driven turn that crashed on a closed tool
+   * pair is indistinguishable from the settled case (its newest record is
+   * an earlier prompt's terminal) and is cleared too. A clear reports
+   * `kind: 'clean'`, `canContinue: false`, which hides the whole recovery
+   * banner; a pending user prompt carries text (or a dangling call) and
+   * keeps its banner. Runtimes without a ledger sink (non-serve, the
+   * daemon's Conversations runtime) read no evidence at all, so the
+   * inherited case cannot fire there.
    */
   #isLedgerClearedInterruptedTail(plan: SessionRecoveryPlan): boolean {
+    if (
+      plan.kind !== 'interrupted_prompt' &&
+      plan.kind !== 'interrupted_turn'
+    ) {
+      return false;
+    }
     if (this.promptLedgerRecords === undefined) return false;
     let records: readonly PromptLedgerRecord[] | undefined;
     try {
@@ -7023,12 +7048,21 @@ export class Session implements SessionContext {
       return false;
     }
     if (records === undefined) return false;
-    if (plan.kind === 'interrupted_turn') {
-      return records.length === 0;
-    }
-    if (plan.kind !== 'interrupted_prompt') return false;
-    if (!this.#isClosedToolResultTail(plan)) return false;
+    // A prompt admitted in this session that never settled: the dangling
+    // tail may belong to ITS turn, and a terminal written by an EARLIER
+    // prompt cannot certify it — any dangling `in_flight` record vetoes.
+    // (`in_flight` is written at admission, before dispatch, so a
+    // later-admitted prompt legitimately has no terminal yet.)
+    if (danglingInFlightPromptIds(records).length > 0) return false;
+    // An empty ledger on a ledger-wired runtime means no prompt was ever
+    // admitted in this session: whatever shape the tail has (tool results
+    // or prompt text), it was inherited from a forked source session and
+    // is not an interruption of this one.
     if (records.length === 0) return true;
+    // With any record present, a dangling model `functionCall` is
+    // contradictory, not inherited — it stays classified.
+    if (plan.kind === 'interrupted_turn') return false;
+    if (!this.#isClosedToolResultTail(plan)) return false;
     const newest = records.at(-1);
     return (
       newest !== undefined &&

@@ -180,4 +180,34 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
     ]);
   });
+
+  it('reports no evidence (undefined) when the runtime wires no ledger sink', () => {
+    const { config } = makeConfig('session-unwired');
+    appendPromptLedgerRecord(ledgerPath('session-unwired'), {
+      v: 1,
+      promptId: 'p1',
+      terminal: 'completed',
+      stopReason: 'end_turn',
+      at: 1,
+    });
+
+    const witness = createPromptLedgerWitness(config, 'session-unwired', {
+      ledgerWired: false,
+    });
+    expect(witness()).toBeUndefined();
+  });
+
+  it('reports no evidence for a file that exists but yields no usable record', () => {
+    // A file that was created (or lost) but never coerced to a record —
+    // swallowed append, torn-only tail, garbage — is not evidence that no
+    // prompt was admitted: the classification must stay conservative.
+    const { config } = makeConfig('session-garbage');
+    writeFileSync(ledgerPath('session-garbage'), 'not a ledger line\n', {
+      encoding: 'utf8',
+    });
+
+    expect(
+      createPromptLedgerWitness(config, 'session-garbage')(),
+    ).toBeUndefined();
+  });
 });
