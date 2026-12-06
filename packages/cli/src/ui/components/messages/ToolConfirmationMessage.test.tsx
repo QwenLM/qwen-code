@@ -1491,6 +1491,82 @@ describe('ToolConfirmationMessage', () => {
       expect(frame).toContain('No, suggest changes (esc)');
     });
 
+    it('counts the hidden hosts when a host costs more than one row', () => {
+      // A host wider than the body column paints on two rows. Costing the
+      // block one row per entry lets it overrun the grant, and the body box
+      // then clips its own tail: the count disappears and a host is cut
+      // mid-path, so a truncated list reads as a complete one.
+      const availableTerminalHeight = 12;
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: Array.from(
+              { length: 30 },
+              (_, i) =>
+                `https://example.com/search?q=a-rather-long-query-parameter-value-here&page=${i}`,
+            ),
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={availableTerminalHeight}
+          contentWidth={50}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame.split(EOL).length).toBeLessThanOrEqual(
+        availableTerminalHeight,
+      );
+      expect(frame).toContain('URLs to fetch:');
+      expect(frame).toContain('... 29 more URLs hidden ...');
+      expect(frame).toContain('&page=0');
+      expect(frame).not.toContain('&page=1');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('No, suggest changes (esc)');
+    });
+
+    it('drops the counted footer when the footer itself needs two rows', () => {
+      // At a narrow width the count line wraps too, so it is costed as two rows
+      // and the block gives the count up rather than overrun the grant. The
+      // prose still gets its announcement.
+      const availableTerminalHeight = 12;
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: Array.from(
+              { length: 12 },
+              (_, i) => `https://ex.com/p?=1&page=${i}`,
+            ),
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={availableTerminalHeight}
+          contentWidth={30}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame.split(EOL).length).toBeLessThanOrEqual(
+        availableTerminalHeight,
+      );
+      expect(frame).toContain('URLs to fetch:');
+      expect(frame.match(/ex\.com/g)).toHaveLength(1);
+      expect(frame).not.toContain('more URLs hidden');
+      expect(frame).toContain('... prompt hidden ...');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('Yes, allow once');
+    });
+
     it('names one host when the budget holds the block and nothing else', () => {
       // One row of room for the entries: paying for the counted footer would
       // buy zero hosts, so the header and one host win and the count is the

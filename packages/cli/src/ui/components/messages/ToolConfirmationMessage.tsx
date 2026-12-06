@@ -633,24 +633,43 @@ export const ToolConfirmationMessage: React.FC<
     // counted — because MaxSizedBox's row walker skips non-<Text> rows.
     const grantedBodyHeight = compactClamp(availableBodyContentHeight());
     const urlEntries = displayUrls && infoProps.urls ? infoProps.urls : [];
-    const entryRows =
+    // A host wider than the body column paints on more than one row, so the
+    // block is costed by the rows its entries spend, not by their count.
+    const rowsOf = (text: string) =>
+      wrapAnsi(text, warningContentWidth, { trim: false, hard: true }).split(
+        '\n',
+      ).length;
+    const entryCosts = urlEntries.map((url) => rowsOf(` - ${url}`));
+    const hostRows = (count: number) =>
+      entryCosts.slice(0, count).reduce((sum, rows) => sum + rows, 0);
+    const hostsThatFit = (rows: number) => {
+      let count = 0;
+      while (count < entryCosts.length && hostRows(count + 1) <= rows) count++;
+      return count;
+    };
+    const hostBudget =
       grantedBodyHeight === undefined
         ? undefined
         : Math.max(grantedBodyHeight - URL_BLOCK_CHROME_ROWS, 0);
-    // The counted footer costs a row, and it is only worth paying for when a
-    // host is named beside it. The block never surrenders every host: one
-    // address on screen beats none on screen and a count of what is missing.
+    // The counted footer costs rows of its own, and is only worth paying for
+    // beside a named host, so a host yields to it before the block surrenders
+    // more hosts — and never surrenders every host.
+    const footerCost = rowsOf(`... ${urlEntries.length} more URLs hidden ...`);
     const shownUrlCount =
-      entryRows === undefined || entryRows >= urlEntries.length
+      hostBudget === undefined || hostRows(urlEntries.length) <= hostBudget
         ? urlEntries.length
-        : Math.max(entryRows - 1, 1);
+        : Math.max(hostsThatFit(hostBudget - footerCost), 1);
     const hiddenUrlCount = urlEntries.length - shownUrlCount;
     const countHiddenUrls =
-      hiddenUrlCount > 0 && entryRows !== undefined && entryRows >= 2;
+      hiddenUrlCount > 0 &&
+      hostBudget !== undefined &&
+      hostRows(shownUrlCount) + footerCost <= hostBudget;
     const urlRows =
       shownUrlCount === 0
         ? 0
-        : shownUrlCount + URL_BLOCK_CHROME_ROWS + (countHiddenUrls ? 1 : 0);
+        : hostRows(shownUrlCount) +
+          URL_BLOCK_CHROME_ROWS +
+          (countHiddenUrls ? footerCost : 0);
     const proseHeight =
       grantedBodyHeight === undefined
         ? undefined
