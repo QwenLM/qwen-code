@@ -2608,12 +2608,16 @@ describe('git extension helpers', () => {
         allowContainedSymlinks: true,
       });
 
-    // Aborts once extraction has written data; the file must stay partial.
+    // Aborts once extraction has written data. `expectPartial` asserts the
+    // destination stays half-written (zip cancels promptly); tar 8 has no
+    // `signal` option, so its extraction runs to completion and only surfaces
+    // the abort reason afterwards (expectPartial=false).
     async function expectCancelledMidway(
       archivePath: string,
       extractionDest: string,
       fullSize: number,
       reasonMessage: string,
+      expectPartial: boolean,
     ): Promise<void> {
       const extractedFilePath = path.join(extractionDest, 'large.bin');
       const controller = new AbortController();
@@ -2632,9 +2636,12 @@ describe('git extension helpers', () => {
       }
       controller.abort(abortReason);
       await expect(extraction).rejects.toBe(abortReason);
-      expect(await waitForStableFileSize(extractedFilePath)).toBeLessThan(
-        fullSize,
-      );
+      const finalSize = await waitForStableFileSize(extractedFilePath);
+      if (expectPartial) {
+        expect(finalSize).toBeLessThan(fullSize);
+      } else {
+        expect(finalSize).toBe(fullSize);
+      }
     }
 
     async function tarAgentsSymlink(
@@ -2675,7 +2682,7 @@ describe('git extension helpers', () => {
       await expect(scan).rejects.toBe(abortReason);
     });
 
-    it('should cancel while extracting a tar archive', async () => {
+    it('surfaces an abort raised during tar extraction after it completes', async () => {
       const archivePath = inTemp('extract-cancel.tar.gz');
       const content = randomBytes(32 * 1024 * 1024);
       const extractionDest = await makeDest();
@@ -2687,7 +2694,43 @@ describe('git extension helpers', () => {
         extractionDest,
         content.length,
         'cancel tar extraction',
+        false,
       );
+    });
+
+    it('aborts a compressible tar.gz extraction without crashing the process', async () => {
+      const archivePath = inTemp('extract-cancel-compressible.tar.gz');
+      const extractionDest = await makeDest();
+      const sourceDir = await makeDest('compressible-source');
+      // A highly compressible, many-entry archive keeps tar 8's gzip codec
+      // draining well after the first file lands. Destroying the input stream
+      // mid-drain (the pre-fix behavior) makes tar enqueue on a closed
+      // ReadableStream controller and raises an uncaught ERR_INVALID_STATE
+      // that kills the process; the fix must surface the abort reason cleanly.
+      const entryCount = 800;
+      const entrySize = 32 * 1024;
+      const payload = Buffer.alloc(entrySize, 0x41);
+      const entries: string[] = [];
+      await Promise.all(
+        Array.from({ length: entryCount }, async (_, index) => {
+          const name = `entry-${index}.bin`;
+          entries.push(name);
+          await fs.writeFile(path.join(sourceDir, name), payload);
+        }),
+      );
+      await tgz(archivePath, sourceDir, entries);
+
+      const controller = new AbortController();
+      const abortReason = new Error('cancel compressible tar extraction');
+      const extraction = extractFile(
+        archivePath,
+        extractionDest,
+        controller.signal,
+      );
+      await waitForFileData(path.join(extractionDest, 'entry-0.bin'));
+      controller.abort(abortReason);
+
+      await expect(extraction).rejects.toBe(abortReason);
     });
 
     it.skipIf(process.platform === 'win32')(
@@ -2738,6 +2781,7 @@ describe('git extension helpers', () => {
         extractionDest,
         content.length,
         'cancel zip extraction',
+        true,
       );
     });
 

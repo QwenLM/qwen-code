@@ -1374,8 +1374,12 @@ export async function extractFile(
     await assertTarArchiveLinksAreSafe(file, signal, options);
     signal?.throwIfAborted();
     const stream = fs.createReadStream(file);
-    const onAbort = () => stream.destroy();
-    signal?.addEventListener('abort', onAbort, { once: true });
+    // tar 8 exposes no `signal` option, and destroying the input stream while
+    // the gzip codec is still draining makes tar enqueue on an already-closed
+    // ReadableStream controller (an uncaught ERR_INVALID_STATE that kills the
+    // process). Leave the stream alive: the post-call signal?.throwIfAborted()
+    // below surfaces the abort reason once tar.x returns, and extractArchiveFile
+    // re-checks the signal afterwards.
     try {
       await tar.x({
         input: stream,
@@ -1388,7 +1392,6 @@ export async function extractFile(
       signal?.throwIfAborted();
       throw error;
     } finally {
-      signal?.removeEventListener('abort', onAbort);
       stream.destroy();
     }
   } else if (file.endsWith('.zip')) {
