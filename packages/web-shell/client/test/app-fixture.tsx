@@ -3806,6 +3806,32 @@ function emitPartialSkillMutation(
   emitSkillMutation(id, skills, 'partial');
 }
 
+function sessionRecapSetting(effective: boolean): DaemonSettingDescriptor {
+  return {
+    key: 'general.showSessionRecap',
+    type: 'boolean',
+    label: 'Show Session Recap',
+    category: 'General',
+    requiresRestart: false,
+    default: false,
+    values: { effective },
+  };
+}
+
+function recapAwayThresholdSetting(
+  effective: unknown,
+): DaemonSettingDescriptor {
+  return {
+    key: 'general.sessionRecapAwayThresholdMinutes',
+    type: 'number',
+    label: 'Session Recap Away Threshold (minutes)',
+    category: 'General',
+    requiresRestart: false,
+    default: 5,
+    values: { effective: effective as number },
+  };
+}
+
 // The recap is a single local annotation: the automatic trigger writes the same
 // message the manual one does, so it renders in the messages list rather than as
 // a store status block.
@@ -3825,6 +3851,7 @@ async function triggerAutoRecap(supported = true): Promise<{
   container: HTMLElement;
   rerender: (nextProps?: React.ComponentProps<typeof App>) => void;
 }> {
+  testState.settings = [sessionRecapSetting(true)];
   const recap = deferred<{ sessionId: string; recap: string | null }>();
   mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
   mockConnection.capabilities.features = supported ? ['session_recap'] : [];
@@ -3840,7 +3867,7 @@ async function triggerAutoRecap(supported = true): Promise<{
   const { container, rerender } = renderApp();
   await flush();
   act(() => document.dispatchEvent(new Event('visibilitychange')));
-  now += 3 * 60 * 1000;
+  now += 6 * 60 * 1000;
   hidden = false;
   act(() => document.dispatchEvent(new Event('visibilitychange')));
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
@@ -4676,6 +4703,8 @@ export {
   emitPartialSkillMutation,
   visibleRecapTexts,
   triggerAutoRecap,
+  sessionRecapSetting,
+  recapAwayThresholdSetting,
   makePendingPermissionBlock,
   makePlanPermissionBlock,
   mockRuntimeStopChoice,
