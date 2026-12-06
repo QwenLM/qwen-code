@@ -21,20 +21,25 @@ export type WatchSessionListDirectory = (
 
 export interface PersistedSessionListCacheOptions {
   /**
-   * Extended TTL used while a directory watcher is actively monitoring the
-   * slot's chats directory. Falls back to `ttlMs` whenever watching is
-   * disabled, unavailable, or reports an error.
+   * Extended TTL used while a directory watcher or stat-based directory
+   * fingerprint is actively monitoring the slot's chats directory. Falls back
+   * to `ttlMs` whenever monitoring is disabled, unavailable, or reports an
+   * error.
    */
   watchedTtlMs?: number;
   /** Returns true when a watch event filename should invalidate the cached catalog. */
   shouldInvalidateFilename?: (filename: string | null) => boolean;
-  /** Optional seam for deterministic testing; defaults to non-persistent `fs.watch`. */
+  /**
+   * Optional seam for deterministic testing; defaults to non-persistent
+   * `fs.watch` on non-macOS platforms and `undefined` (fingerprint-only) on
+   * macOS to avoid FSEvents `FSWatcher.close()` main-thread stalls.
+   */
   watchDirectory?: WatchSessionListDirectory;
   /**
-   * Enables stat-based directory revalidation alongside `fs.watch` to protect
-   * against silent OS directory watchers (e.g. macOS FSEvents or network FS).
-   * Defaults to `true` when using the built-in `fs.watch`, and `false` when a
-   * custom `watchDirectory` test harness is supplied.
+   * Enables stat-based directory revalidation alongside `fs.watch` (and as the
+   * sole revalidation mechanism on macOS) to protect against silent or stalled
+   * OS directory watchers. Defaults to `true` when no custom `watchDirectory`
+   * test harness is supplied, and `false` otherwise.
    */
   enableDirectoryFingerprint?: boolean;
 }
@@ -327,7 +332,7 @@ export class PersistedSessionListCache {
   private readonly shouldInvalidateFilename: (
     filename: string | null,
   ) => boolean;
-  private readonly watchDirectory: WatchSessionListDirectory;
+  private readonly watchDirectory: WatchSessionListDirectory | undefined;
   private readonly enableDirectoryFingerprint: boolean;
   private retainedSummaries = 0;
 
@@ -339,7 +344,14 @@ export class PersistedSessionListCache {
     this.watchedTtlMs = Math.max(ttlMs, options.watchedTtlMs ?? ttlMs);
     this.shouldInvalidateFilename =
       options.shouldInvalidateFilename ?? isSessionCatalogRelevantFilename;
-    this.watchDirectory = options.watchDirectory ?? defaultWatchDirectory;
+    // On macOS, libuv multiplexes all directory fs.watch handles onto one
+    // shared FSEvents CFRunLoop thread and synchronously blocks the JS main
+    // thread on uv_sem_wait() inside FSWatcher.close(). Rely on stat-based
+    // directory fingerprinting instead so slow or degraded fseventsd cannot
+    // stall the daemon event loop.
+    const defaultWatch =
+      process.platform === 'darwin' ? undefined : defaultWatchDirectory;
+    this.watchDirectory = options.watchDirectory ?? defaultWatch;
     this.enableDirectoryFingerprint =
       options.enableDirectoryFingerprint ??
       options.watchDirectory === undefined;
@@ -415,8 +427,13 @@ export class PersistedSessionListCache {
         controller.signal.throwIfAborted();
         if (this.slots.get(key) === slot && slot.generation === generation) {
           if (watchDir && this.watchedTtlMs > this.ttlMs) {
-            this.ensureWatcher(key, slot, watchDir);
-            if (this.enableDirectoryFingerprint && slot.watcher !== undefined) {
+            if (this.watchDirectory !== undefined) {
+              this.ensureWatcher(key, slot, watchDir);
+            }
+            if (
+              this.enableDirectoryFingerprint &&
+              (this.watchDirectory === undefined || slot.watcher !== undefined)
+            ) {
               preFingerprint = captureCatalogDirFingerprint(
                 watchDir,
                 this.shouldInvalidateFilename,
@@ -491,9 +508,16 @@ export class PersistedSessionListCache {
                 ) {
                   this.closeWatcher(current);
                 }
-                const effectiveTtlMs = watcherMatchesDir
-                  ? this.watchedTtlMs
-                  : this.ttlMs;
+                const fingerprintMatchesDir =
+                  this.watchDirectory === undefined &&
+                  watchDir !== undefined &&
+                  this.watchedTtlMs > this.ttlMs &&
+                  this.enableDirectoryFingerprint &&
+                  dirFingerprint !== undefined;
+                const effectiveTtlMs =
+                  watcherMatchesDir || fingerprintMatchesDir
+                    ? this.watchedTtlMs
+                    : this.ttlMs;
                 this.installValue(
                   key,
                   current,
@@ -643,6 +667,8 @@ export class PersistedSessionListCache {
   }
 
   private ensureWatcher(key: string, slot: CacheSlot, dir: string): void {
+    const watchDirectory = this.watchDirectory;
+    if (!watchDirectory) return;
     if (this.canReuseSlotWatcher(slot, dir)) {
       this.clearWatcherIdleTimer(slot.watcher);
       return;
@@ -664,7 +690,7 @@ export class PersistedSessionListCache {
     let watcherEntry: SlotWatcher | undefined;
     let revokedBeforeAttach = false;
     try {
-      const handle = this.watchDirectory(
+      const handle = watchDirectory(
         dir,
         (filename) => {
           if (

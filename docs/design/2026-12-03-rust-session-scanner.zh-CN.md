@@ -99,23 +99,23 @@
 
 - 未传 `watchDir` 或监听不可用时，保持现有 `ttlMs = 2_000 ms` 行为完全不变。
 - 新增可选构造参数 `watchedTtlMs`（`session-list.ts` 中设为 `30_000 ms`）与 `lookup(scope, loader, { signal, watchDir })` 的 `watchDir` 参数。
-- 在启动 `loader` **之前**挂载非持久化 `fs.watch(watchDir, { persistent: false })`，并搭配基于 `stat` 的目录指纹校验，防范 macOS FSEvents 或网络文件系统下 `fs.watch` 返回有效句柄却静默无回调的情形：
+- 在非 macOS 平台上，于启动 `loader` **之前**挂载非持久化 `fs.watch(watchDir, { persistent: false })` 并搭配基于 `stat` 的目录指纹校验；在 macOS（`darwin`）上跳过 `fs.watch`，直接由基于 `stat` 的目录指纹承载 30s 扩展缓存，因为 libuv 在 macOS 上将全部目录 `fs.watch` 复用到单一共享的 FSEvents CFRunLoop 线程，且在 `FSWatcher.close()` 时于 JS 主线程同步调用 `uv_sem_wait()`，一旦 `fseventsd` 变慢或退化就会将多工作区 daemon 事件循环冻结数分钟：
   - 仅在相关文件名（`*.jsonl` 但排除 `*.ledger.jsonl`、`*.title.json`、`path.basename(watchDir)` 或 `filename === null`）触发事件时失效；忽略 `.ledger.jsonl`、`.prompt-time.json` 等高频噪声写入，避免活跃回合抖动。
   - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 执行一次快速目录项新鲜度检查（`statSync(watchDir)` + `readdirSync(watchDir)` 相关文件名集合核对；当目录时钟推进或处于 50 ms 粗粒度时钟窗口内时，直接逐项核对相关文件的 `ino`/`size`/`mtimeMs`/`ctimeMs`，使 `.artifacts.json` 原子更新保持命中而 `.title.json` 原子替换即便伴随新建 `.ledger.jsonl` 也立即失效）。
   - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找执行相关文件全量 `stat` 指纹复验（先在内存中统计相关文件名数量，超过 `5,000` 直接零 `lstatSync` fail-closed 退回 `2_000 ms`；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
   - 扫描前后的目录指纹比对与 `slot.generation` 递增双重拦截 `inFlight` 期间的外部写入，避免将潜在陈旧快照装入缓存。
   - 行级 sidecar 元数据（`PersistedSidecarLoad`：`.artifacts.json`、`.pr.json`、`.goal.json`、`.worktree.json`、`.ledger.jsonl`）保留独立的 `PERSISTED_SIDECAR_TTL_MS = 2_000 ms` 短有效期，保证外部 sidecar 更新在 2 秒后即可刷新而无需重扫全部 transcript。
-  - 同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄，避免在刷新请求中同步调用 macOS FSEvents `FSWatcher.close()` 阻塞整个 daemon 事件循环；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或空闲超时（`watchedTtlMs`，仅在首次进入空闲态时启动且不被无后续 `lookup()` 的后台写入或重复 `invalidate()` 续期）时，可靠关闭并按需重新绑定或释放 watcher。
+  - 在启用原生 `fs.watch` 的平台上，同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄以减少频繁开关抖动；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或空闲超时（`watchedTtlMs`，仅在首次进入空闲态时启动且不被无后续 `lookup()` 的后台写入或重复 `invalidate()` 续期）时，可靠关闭并按需重新绑定或释放 watcher。
   - 若 `fs.watch` 抛错或触发 `error` 事件，立即关闭 watcher 并 fail-closed 退回 `2_000 ms` `ttlMs`；在条目过期、淘汰或 `cache.clear()` 时可靠关闭全部 watcher，杜绝 fd 泄漏。
 
 ## 设计决策与权衡
 
-| 决策项       | 选定方案                                                         | 理由                                                                                                                                                               |
-| ------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 分发形态     | `vendor/session-scan/` 单二进制 CLI                              | 复刻 `vendor/landlock-run/` 与 `vendor/ripgrep/`；零外部 crate；`copy_bundle_assets.js` 已自动搬运 `vendor/`；避免引入 `napi-rs` 工具链及跨 Node 版本的 ABI 耦合。 |
-| 业务规则归属 | 保留在 TypeScript；Rust 只吐原始提取字段                         | 避免项目哈希、worktree 根推导、代理对截断、managed 会话与 `}{` 损坏恢复等语义在双语言间漂移。                                                                      |
-| 小目录阈值   | `RUST_SCAN_MIN_FILES = 32`                                       | 子进程启动约 `3–5 ms`，修复 fallback 后 `< 32` 个文件进程内扫描仅需 `< 3 ms`。                                                                                     |
-| 缓存失效机制 | `chatsDir` 非持久化 `fs.watch` + `30 s` 上限 + `2 s` fail-closed | 零新依赖，每个活跃工作区仅占 1 个 fd，覆盖外部创建/改名/删除与原地追加，即使遇到丢失事件的网络文件系统也会在 `30 s` 内自愈。                                       |
+| 决策项       | 选定方案                                                                      | 理由                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 分发形态     | `vendor/session-scan/` 单二进制 CLI                                           | 复刻 `vendor/landlock-run/` 与 `vendor/ripgrep/`；零外部 crate；`copy_bundle_assets.js` 已自动搬运 `vendor/`；避免引入 `napi-rs` 工具链及跨 Node 版本的 ABI 耦合。             |
+| 业务规则归属 | 保留在 TypeScript；Rust 只吐原始提取字段                                      | 避免项目哈希、worktree 根推导、代理对截断、managed 会话与 `}{` 损坏恢复等语义在双语言间漂移。                                                                                  |
+| 小目录阈值   | `RUST_SCAN_MIN_FILES = 32`                                                    | 子进程启动约 `3–5 ms`，修复 fallback 后 `< 32` 个文件进程内扫描仅需 `< 3 ms`。                                                                                                 |
+| 缓存失效机制 | 非 macOS 非持久化 `fs.watch` + 全平台基于 `stat` 的目录指纹（macOS 仅用指纹） | 零新依赖，覆盖 Linux/macOS/Windows 外部创建/改名/删除与原地追加，维持 `30 s` 上限与 `2 s` fail-closed 回退，同时彻底避免 macOS libuv FSEvents `FSWatcher.close()` 主线程卡死。 |
 
 ## 约束与风险
 
