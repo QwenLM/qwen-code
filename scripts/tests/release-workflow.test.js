@@ -944,88 +944,91 @@ describe('release workflow', () => {
     },
   );
 
-  it('publishes staged dist-native platform packages via npm before dist and fails closed if missing', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'release-native-publish-'));
-    const bin = join(directory, 'bin');
-    const publishLog = join(directory, 'publish.log');
-    mkdirSync(bin);
-    mkdirSync(join(directory, 'dist'));
-    writeFileSync(
-      join(directory, 'dist', 'package.json'),
-      JSON.stringify({
-        name: '@qwen-code/qwen-code',
-        version: '1.2.3',
-        optionalDependencies: Object.fromEntries(
-          NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
-        ),
-      }),
-    );
-    writeFileSync(
-      join(bin, 'npm'),
-      '#!/bin/sh\nif [ "$1" = "view" ]; then exit 1; fi\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
-      { mode: 0o755 },
-    );
-    writeFileSync(
-      join(bin, 'corepack'),
-      '#!/bin/sh\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
-      { mode: 0o755 },
-    );
-    try {
-      const env = {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        IS_DRY_RUN: 'false',
-        NPM_TAG: 'latest',
-        PUBLISH_AUDIO_CAPTURE: 'false',
-        PUBLISH_EXTERNAL_CONTEXT_MEM0: 'false',
-        PUBLISH_LOG: publishLog,
-        RELEASE_VERSION: '1.2.3',
-      };
-      const missing = spawnSync(
-        'bash',
-        [releaseStepScriptAbsolutePath, 'publish-packages'],
-        { cwd: directory, encoding: 'utf8', env },
+  it.skipIf(process.platform === 'win32')(
+    'publishes staged dist-native platform packages via npm before dist and fails closed if missing',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'release-native-publish-'));
+      const bin = join(directory, 'bin');
+      const publishLog = join(directory, 'publish.log');
+      mkdirSync(bin);
+      mkdirSync(join(directory, 'dist'));
+      writeFileSync(
+        join(directory, 'dist', 'package.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version: '1.2.3',
+          optionalDependencies: Object.fromEntries(
+            NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+          ),
+        }),
       );
-      expect(missing.status).not.toBe(0);
-      expect(missing.stdout + missing.stderr).toContain(
-        'dist-native/ is missing',
+      writeFileSync(
+        join(bin, 'npm'),
+        '#!/bin/sh\nif [ "$1" = "view" ]; then exit 1; fi\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
+        { mode: 0o755 },
       );
-
-      writeFileSync(publishLog, '');
-      for (const spec of NATIVE_PLATFORM_SPECS) {
-        const nativePkgDir = join(directory, 'dist-native', spec.id);
-        mkdirSync(nativePkgDir, { recursive: true });
-        writeFileSync(
-          join(nativePkgDir, 'package.json'),
-          JSON.stringify({ name: spec.packageName, version: '1.2.3' }),
+      writeFileSync(
+        join(bin, 'corepack'),
+        '#!/bin/sh\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
+        { mode: 0o755 },
+      );
+      try {
+        const env = {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          IS_DRY_RUN: 'false',
+          NPM_TAG: 'latest',
+          PUBLISH_AUDIO_CAPTURE: 'false',
+          PUBLISH_EXTERNAL_CONTEXT_MEM0: 'false',
+          PUBLISH_LOG: publishLog,
+          RELEASE_VERSION: '1.2.3',
+        };
+        const missing = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
         );
+        expect(missing.status).not.toBe(0);
+        expect(missing.stdout + missing.stderr).toContain(
+          'dist-native/ is missing',
+        );
+
+        writeFileSync(publishLog, '');
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          const nativePkgDir = join(directory, 'dist-native', spec.id);
+          mkdirSync(nativePkgDir, { recursive: true });
+          writeFileSync(
+            join(nativePkgDir, 'package.json'),
+            JSON.stringify({ name: spec.packageName, version: '1.2.3' }),
+          );
+        }
+        const ok = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(ok.status, ok.stderr).toBe(0);
+        const canonicalDirectory = realpathSync(directory);
+        const calls = readFileSync(publishLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('\t'));
+        expect(calls.map(([cwd]) => cwd)).toEqual([
+          canonicalDirectory,
+          ...NATIVE_PLATFORM_SPECS.map((spec) =>
+            join(canonicalDirectory, 'dist-native', spec.id),
+          ),
+          join(canonicalDirectory, 'dist'),
+        ]);
+        for (const [, args] of calls.slice(1)) {
+          expect(args).toMatch(/^publish --provenance /);
+          expect(args).not.toContain('pnpm');
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
       }
-      const ok = spawnSync(
-        'bash',
-        [releaseStepScriptAbsolutePath, 'publish-packages'],
-        { cwd: directory, encoding: 'utf8', env },
-      );
-      expect(ok.status, ok.stderr).toBe(0);
-      const canonicalDirectory = realpathSync(directory);
-      const calls = readFileSync(publishLog, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => line.split('\t'));
-      expect(calls.map(([cwd]) => cwd)).toEqual([
-        canonicalDirectory,
-        ...NATIVE_PLATFORM_SPECS.map((spec) =>
-          join(canonicalDirectory, 'dist-native', spec.id),
-        ),
-        join(canonicalDirectory, 'dist'),
-      ]);
-      for (const [, args] of calls.slice(1)) {
-        expect(args).toMatch(/^publish --provenance /);
-        expect(args).not.toContain('pnpm');
-      }
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it('runs the step script only from the trusted checkout', () => {
     // The whole point of the extraction is that the decision comes from the

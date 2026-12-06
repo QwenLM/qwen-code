@@ -176,7 +176,10 @@ export function getBuiltinRipgrep(): string | null {
   // - Bundle (dist/index.js): prefer platform optionalDependency, else vendor copied into dist/, 0 levels
   // - Source (src/utils/*.ts): 2 levels up
   // - Transpiled (dist/src/utils/*.js): 3 levels up
-  const inSrcUtils = __filename.includes(path.join('src', 'utils'));
+  const inSrcUtils =
+    ['ripgrepUtils.ts', 'ripgrepUtils.js'].includes(
+      path.basename(__filename),
+    ) && __dirname.endsWith(`${path.sep}src${path.sep}utils`);
   if (!inSrcUtils) {
     const nativeBinary = resolveNativePlatformBinary(
       __dirname,

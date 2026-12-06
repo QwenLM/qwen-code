@@ -803,23 +803,38 @@ function withNativeStageLock(rootDir, fn) {
       stdio: ['pipe', 'ignore', 'ignore'],
     },
   );
+  let spawnError = null;
+  child.on('error', (error) => {
+    spawnError = error;
+  });
+  child.stdin?.on('error', () => {});
   let mySeq = null;
   const hardDeadline = Date.now() + NATIVE_LOCK_TIMEOUT_MS + 5_000;
 
   try {
     while (!fs.existsSync(readyFile)) {
-      if (Date.now() >= hardDeadline) {
+      if (spawnError) {
         throw new Error(
-          `Timed out waiting for native package staging lock in ${lockRoot}`,
+          `Native package staging lock helper failed to spawn: ${spawnError.message}`,
         );
       }
-      if (child.pid) {
+      if (Date.now() >= hardDeadline) {
+        throw new Error(
+          `Timed out waiting for native package staging lock in ${lockRoot} (helper pid=${child.pid ?? 'none'}, exitCode=${child.exitCode ?? 'running'})`,
+        );
+      }
+      // Synchronous writeSync probe on the helper's stdin pipe detects helper
+      // death immediately (EPIPE) even while the parent's event loop is blocked
+      // and the helper has not yet been reaped.
+      const stdinFd = child.stdin?._handle?.fd;
+      if (typeof stdinFd === 'number' && stdinFd >= 0) {
         try {
-          process.kill(child.pid, 0);
+          fs.writeSync(stdinFd, '\n');
         } catch (error) {
-          if (error?.code === 'ESRCH' && !fs.existsSync(readyFile)) {
+          if (error?.code !== 'EAGAIN' && error?.code !== 'EWOULDBLOCK') {
+            if (fs.existsSync(readyFile)) break;
             throw new Error(
-              `Native package staging lock helper exited unexpectedly in ${lockRoot}`,
+              `Native package staging lock helper exited unexpectedly in ${lockRoot} (${error?.code ?? error?.message})`,
             );
           }
         }

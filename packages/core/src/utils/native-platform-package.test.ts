@@ -20,7 +20,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const execFileAsync = promisify(execFile);
 import {
@@ -718,5 +718,132 @@ describe('resolveNativePlatformBinary', () => {
     expect(
       resolveNativePlatformBinary(cliDir, 'ripgrep', 'rg', 'linux', 'x64'),
     ).toBeNull();
+  });
+});
+
+describe('bundled consumer native-package preference', () => {
+  it('prefers the pinned @qwen-code/native-* binary and falls back to vendor/ in ripgrepUtils, session-scanner, and landlock-runner-path', async () => {
+    const prefix = createTempDir('qwen-native-consumers-');
+    const cliDir = path.join(prefix, 'node_modules', '@qwen-code', 'qwen-code');
+    const hostNativePkg = nativePlatformPackageName();
+    const linuxNativeDir = path.join(
+      prefix,
+      'node_modules',
+      '@qwen-code',
+      'native-linux-x64',
+    );
+    const linuxScanner = path.join(
+      linuxNativeDir,
+      'vendor',
+      'session-scan',
+      'x64-linux',
+      'qwen-session-scan',
+    );
+    const linuxLandlock = path.join(
+      linuxNativeDir,
+      'vendor',
+      'landlock-run',
+      'x64-linux',
+      'qwen-landlock-run',
+    );
+    writeJson(path.join(linuxNativeDir, 'package.json'), {
+      name: '@qwen-code/native-linux-x64',
+      version: '0.29.5',
+    });
+    writeFile(linuxScanner, 'scanner-bin');
+    writeFile(linuxLandlock, 'landlock-bin');
+
+    const optionalDependencies: Record<string, string> = {
+      '@qwen-code/native-linux-x64': '0.29.5',
+    };
+    let hostRg: string | null = null;
+    if (hostNativePkg) {
+      optionalDependencies[hostNativePkg] = '0.29.5';
+      const hostNativeDir = path.join(prefix, 'node_modules', hostNativePkg);
+      const rgLeaf = process.platform === 'win32' ? 'rg.exe' : 'rg';
+      hostRg = path.join(
+        hostNativeDir,
+        'vendor',
+        'ripgrep',
+        `${process.arch}-${process.platform}`,
+        rgLeaf,
+      );
+      writeJson(path.join(hostNativeDir, 'package.json'), {
+        name: hostNativePkg,
+        version: '0.29.5',
+      });
+      writeFile(hostRg, 'rg-bin');
+    }
+
+    writeJson(path.join(cliDir, 'package.json'), {
+      name: '@qwen-code/qwen-code',
+      version: '0.29.5',
+      optionalDependencies,
+    });
+
+    vi.resetModules();
+    vi.doMock('./bundlePaths.js', () => ({
+      resolveBundleDir: () => cliDir,
+    }));
+    try {
+      const [
+        { getBuiltinRipgrep },
+        { sessionScannerPath },
+        { landlockRunnerPath },
+      ] = await Promise.all([
+        import('./ripgrepUtils.js'),
+        import('../services/session-scanner.js'),
+        import('../sandbox/landlock-runner-path.js'),
+      ]);
+
+      if (hostRg) {
+        expect(getBuiltinRipgrep()).toBe(realpathSync(hostRg));
+      }
+      expect(sessionScannerPath('linux', 'x64')).toBe(
+        realpathSync(linuxScanner),
+      );
+      expect(landlockRunnerPath('linux', 'x64')).toBe(
+        realpathSync(linuxLandlock),
+      );
+
+      // Dropping the optionalDependencies pin falls back to `<cliDir>/vendor/...`.
+      writeJson(path.join(cliDir, 'package.json'), {
+        name: '@qwen-code/qwen-code',
+        version: '0.29.5',
+      });
+      if (hostRg) {
+        const rgLeaf = process.platform === 'win32' ? 'rg.exe' : 'rg';
+        expect(getBuiltinRipgrep()).toBe(
+          path.join(
+            cliDir,
+            'vendor',
+            'ripgrep',
+            `${process.arch}-${process.platform}`,
+            rgLeaf,
+          ),
+        );
+      }
+      expect(sessionScannerPath('linux', 'x64')).toBe(
+        path.join(
+          cliDir,
+          'vendor',
+          'session-scan',
+          'x64-linux',
+          'qwen-session-scan',
+        ),
+      );
+      expect(landlockRunnerPath('linux', 'x64')).toBe(
+        path.join(
+          cliDir,
+          'vendor',
+          'landlock-run',
+          'x64-linux',
+          'qwen-landlock-run',
+        ),
+      );
+    } finally {
+      vi.doUnmock('./bundlePaths.js');
+      vi.resetModules();
+    }
   });
 });

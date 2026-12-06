@@ -1240,6 +1240,10 @@ describe('package asset scripts', () => {
 
     // 2. Simulate crash mid-swap: dist-native moved to .dist-native-backup,
     //    leftover staging dir, and a dead-socket active ticket left behind.
+    const deadEndpoint = (slug) =>
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\qwen-native-lock-dead-${slug}`
+        : `.s-dead-${slug}`;
     const lockRoot = nativeStageLockRoot(rootDir);
     fs.renameSync(nativeOutDir, path.join(rootDir, '.dist-native-backup'));
     mkdirSync(path.join(rootDir, '.dist-native-staging-crashed'), {
@@ -1248,7 +1252,7 @@ describe('package asset scripts', () => {
     mkdirSync(lockRoot, { recursive: true });
     writeFileSync(
       path.join(lockRoot, '000000000000099.lock'),
-      JSON.stringify({ endpoint: '.s-dead-crashed-holder' }) + '\n',
+      JSON.stringify({ endpoint: deadEndpoint('crashed-holder') }) + '\n',
     );
 
     preparePackage({ rootDir, requireNativeAudioCapture: false });
@@ -1367,7 +1371,7 @@ describe('package asset scripts', () => {
     //    ever evicting a live contender's higher ticket.
     writeFileSync(
       path.join(lockRoot, '000000000000500.lock'),
-      JSON.stringify({ endpoint: '.s-dead-contended-500' }) + '\n',
+      JSON.stringify({ endpoint: deadEndpoint('contended-500') }) + '\n',
     );
     const prepareUrl = new URL('../prepare-package.js', import.meta.url).href;
     const runChild = () =>
@@ -1419,8 +1423,10 @@ describe('package asset scripts', () => {
     const agedTicket = path.join(lockRoot, '000000000000600.lock');
     writeFileSync(
       agedTicket,
-      JSON.stringify({ pid: process.pid, endpoint: '.s-dead-reused-pid' }) +
-        '\n',
+      JSON.stringify({
+        pid: process.pid,
+        endpoint: deadEndpoint('reused-pid'),
+      }) + '\n',
     );
     const oneDayAgo = new Date(Date.now() - 86_400_000);
     fs.utimesSync(agedTicket, oneDayAgo, oneDayAgo);
@@ -1524,22 +1530,26 @@ describe('package asset scripts', () => {
       });
 
       const waitBuf = new Int32Array(new SharedArrayBuffer(4));
-      const deadline = Date.now() + 10_000;
-      while (!existsSync(aMidSwap) && Date.now() < deadline) {
-        Atomics.wait(waitBuf, 0, 0, 10);
-      }
-      expect(existsSync(aMidSwap)).toBe(true);
-
-      // Pause A with SIGSTOP and backdate A's active ticket > 60 s.
-      process.kill(childA.pid, 'SIGSTOP');
       let childB;
       let bErr = '';
       try {
-        const activeTickets = readdirSync(lockRoot).filter(
-          (name) =>
-            name.endsWith('.lock') &&
-            !existsSync(path.join(lockRoot, name.replace(/\.lock$/, '.done'))),
-        );
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(aMidSwap) && Date.now() < deadline) {
+          Atomics.wait(waitBuf, 0, 0, 10);
+        }
+        expect(existsSync(aMidSwap)).toBe(true);
+
+        // Pause A with SIGSTOP and backdate A's active ticket > 60 s.
+        process.kill(childA.pid, 'SIGSTOP');
+        const listActive = () =>
+          readdirSync(lockRoot).filter(
+            (name) =>
+              name.endsWith('.lock') &&
+              !existsSync(
+                path.join(lockRoot, name.replace(/\.lock$/, '.done')),
+              ),
+          );
+        const activeTickets = listActive();
         expect(activeTickets).toHaveLength(1);
         const aTicketPath = path.join(lockRoot, activeTickets[0]);
         const aDonePath = path.join(
@@ -1566,8 +1576,19 @@ describe('package asset scripts', () => {
           bErr += String(chunk);
         });
 
-        // Give B time to observe A's >60 s-old ticket under a different TZ.
-        Atomics.wait(waitBuf, 0, 0, 250);
+        // Wait until B has actually booted, claimed its own ticket, and begun
+        // probing A's >60 s-old ticket before asserting A is not evicted.
+        const contendDeadline = Date.now() + 10_000;
+        while (
+          listActive().length < 2 &&
+          !existsSync(aDonePath) &&
+          Date.now() < contendDeadline
+        ) {
+          Atomics.wait(waitBuf, 0, 0, 10);
+        }
+        expect(existsSync(aDonePath)).toBe(false);
+        expect(listActive().length).toBeGreaterThanOrEqual(2);
+        Atomics.wait(waitBuf, 0, 0, 150);
         expect(existsSync(aDonePath)).toBe(false);
         expect(
           readdirSync(rootDir).some((name) =>
@@ -1585,7 +1606,9 @@ describe('package asset scripts', () => {
 
       const [aCode, bCode] = await Promise.all([
         new Promise((resolve) => childA.on('close', resolve)),
-        new Promise((resolve) => childB.on('close', resolve)),
+        childB
+          ? new Promise((resolve) => childB.on('close', resolve))
+          : Promise.resolve(0),
       ]);
       expect(aCode, aErr).toBe(0);
       expect(bCode, bErr).toBe(0);
@@ -1626,23 +1649,25 @@ describe('package asset scripts', () => {
       f9ChildA.stderr.on('data', (chunk) => {
         f9AErr += String(chunk);
       });
-      const f9Deadline = Date.now() + 10_000;
-      while (!existsSync(f9MidSwap) && Date.now() < f9Deadline) {
-        Atomics.wait(waitBuf, 0, 0, 10);
+      try {
+        const f9Deadline = Date.now() + 10_000;
+        while (!existsSync(f9MidSwap) && Date.now() < f9Deadline) {
+          Atomics.wait(waitBuf, 0, 0, 10);
+        }
+        expect(existsSync(f9MidSwap)).toBe(true);
+
+        const helperSock = readdirSync(lockRoot).find((name) =>
+          name.startsWith('.s-'),
+        );
+        expect(helperSock).toBeTruthy();
+        const helperPid = Number(/^\.s-(\d+)-/.exec(helperSock)[1]);
+        process.kill(helperPid, 'SIGKILL');
+
+        const f9B = await runChild();
+        expect(f9B.code, f9B.stderr).toBe(0);
+      } finally {
+        writeFileSync(f9Release, '1');
       }
-      expect(existsSync(f9MidSwap)).toBe(true);
-
-      const helperSock = readdirSync(lockRoot).find((name) =>
-        name.startsWith('.s-'),
-      );
-      expect(helperSock).toBeTruthy();
-      const helperPid = Number(/^\.s-(\d+)-/.exec(helperSock)[1]);
-      process.kill(helperPid, 'SIGKILL');
-
-      const f9B = await runChild();
-      expect(f9B.code, f9B.stderr).toBe(0);
-
-      writeFileSync(f9Release, '1');
       const f9ACode = await new Promise((resolve) =>
         f9ChildA.on('close', resolve),
       );
