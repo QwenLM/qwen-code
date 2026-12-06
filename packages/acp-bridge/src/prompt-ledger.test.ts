@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -13,6 +21,7 @@ import {
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
   readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
   type PromptLedgerRecord,
 } from './prompt-ledger.js';
@@ -354,5 +363,91 @@ describe('recentPromptTerminalRecords', () => {
     expect(terminals).toHaveLength(64);
     expect(terminals[0]?.promptId).toBe('p6');
     expect(terminals[63]?.promptId).toBe('p69');
+  });
+});
+
+describe('readPromptLedgerRecordsAsync', () => {
+  it('matches readPromptLedgerRecords for missing, full, torn, and tail-window reads', async () => {
+    expect(
+      await readPromptLedgerRecordsAsync(ledgerPath('async-missing')),
+    ).toEqual([]);
+
+    const filePath = ledgerPath('async-tail-window');
+    const lines: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      lines.push(
+        `${JSON.stringify({
+          v: 1,
+          promptId: `p${i}`,
+          state: 'in_flight',
+          at: i,
+        })}\n`,
+      );
+    }
+    writeFileSync(filePath, lines.join(''), 'utf8');
+    const lineLength = lines[0]!.length;
+
+    expect(await readPromptLedgerRecordsAsync(filePath)).toEqual(
+      readPromptLedgerRecords(filePath),
+    );
+    expect(
+      await readPromptLedgerRecordsAsync(filePath, {
+        tailBytes: lineLength * 2 + 10,
+      }),
+    ).toEqual(
+      readPromptLedgerRecords(filePath, { tailBytes: lineLength * 2 + 10 }),
+    );
+    expect(
+      await readPromptLedgerRecordsAsync(filePath, {
+        tailBytes: lineLength * 2,
+      }),
+    ).toEqual(readPromptLedgerRecords(filePath, { tailBytes: lineLength * 2 }));
+  });
+
+  it('rejects a directory path instead of returning records', async () => {
+    const dirPath = path.join(tmpRoot, 'async-dir.ledger.jsonl');
+    mkdirSync(dirPath, { recursive: true });
+    await expect(readPromptLedgerRecordsAsync(dirPath)).rejects.toMatchObject({
+      code: 'EISDIR',
+    });
+  });
+
+  it('refuses a symlink without reading its target', async () => {
+    if (process.platform === 'win32') return;
+    const target = ledgerPath('symlink-target');
+    appendPromptLedgerRecord(target, {
+      v: 1,
+      promptId: 'secret',
+      state: 'in_flight',
+      at: 1,
+    });
+    const link = ledgerPath('symlink-ledger');
+    symlinkSync(target, link);
+    await expect(readPromptLedgerRecordsAsync(link)).rejects.toThrow();
+  });
+
+  it('refuses a FIFO without blocking', async () => {
+    if (process.platform === 'win32') return;
+    const fifoPath = ledgerPath('fifo-ledger');
+    execFileSync('mkfifo', [fifoPath]);
+    await expect(readPromptLedgerRecordsAsync(fifoPath)).rejects.toMatchObject({
+      code: 'EINVAL',
+    });
+  });
+
+  it('aborts promptly when the caller signal is already aborted', async () => {
+    const filePath = ledgerPath('async-aborted');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1,
+    });
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    controller.abort(reason);
+    await expect(
+      readPromptLedgerRecordsAsync(filePath, { signal: controller.signal }),
+    ).rejects.toBe(reason);
   });
 });

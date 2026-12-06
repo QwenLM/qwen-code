@@ -1270,22 +1270,28 @@ describe('reconcileDanglingPromptTerminals', () => {
 });
 
 describe('readRecentPromptTerminals + withPromptTerminals', () => {
-  it('returns undefined without ledger evidence', () => {
+  it('returns undefined without ledger evidence', async () => {
     const fixture = makeFixture();
     expect(
-      readRecentPromptTerminals(fixture.sessionService, fixture.sessionId),
+      await readRecentPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+      ),
     ).toBeUndefined();
   });
 
-  it('returns undefined when the ledger holds only in_flight records', () => {
+  it('returns undefined when the ledger holds only in_flight records', async () => {
     const fixture = makeFixture();
     writeLedger(fixture, [{ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }]);
     expect(
-      readRecentPromptTerminals(fixture.sessionService, fixture.sessionId),
+      await readRecentPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+      ),
     ).toBeUndefined();
   });
 
-  it('returns the trailing terminal records', () => {
+  it('returns the trailing terminal records', async () => {
     const fixture = makeFixture();
     writeLedger(fixture, [
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
@@ -1300,7 +1306,10 @@ describe('readRecentPromptTerminals + withPromptTerminals', () => {
       },
     ]);
     expect(
-      readRecentPromptTerminals(fixture.sessionService, fixture.sessionId),
+      await readRecentPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+      ),
     ).toEqual([
       { v: 1, promptId: 'p1', terminal: 'completed', at: 2 },
       {
@@ -1313,7 +1322,7 @@ describe('readRecentPromptTerminals + withPromptTerminals', () => {
     ]);
   });
 
-  it('reads only the trailing window, not the whole ledger', () => {
+  it('reads only the trailing window, not the whole ledger', async () => {
     const fixture = makeFixture();
     // A distinctive sentinel terminal, then >256 KiB of in_flight filler,
     // then <64 trailing terminals. A full read would return the sentinel
@@ -1351,7 +1360,7 @@ describe('readRecentPromptTerminals + withPromptTerminals', () => {
     mkdirSync(path.dirname(fixture.ledgerPath), { recursive: true });
     writeFileSync(fixture.ledgerPath, lines.join(''), 'utf8');
 
-    const terminals = readRecentPromptTerminals(
+    const terminals = await readRecentPromptTerminals(
       fixture.sessionService,
       fixture.sessionId,
     );
