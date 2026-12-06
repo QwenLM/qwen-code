@@ -19,6 +19,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  realpathSync,
   rmSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -30,8 +31,8 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const sdkRoot = join(__dirname, '..');
-const repoRoot = join(sdkRoot, '..', '..');
+const defaultSdkRoot = join(__dirname, '..');
+const defaultRepoRoot = join(defaultSdkRoot, '..', '..');
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, {
@@ -47,7 +48,7 @@ function run(cmd, args, opts = {}) {
   }
 }
 
-function ensureRootBundle() {
+function ensureRootBundle(repoRoot) {
   const rootDistDir = join(repoRoot, 'dist');
   const rootCliJs = join(rootDistDir, 'cli.js');
   if (existsSync(rootCliJs)) return;
@@ -66,8 +67,11 @@ function copyOptionalDir(source, destination, label) {
   }
 }
 
-function main() {
-  ensureRootBundle();
+export function bundleCli({
+  repoRoot = defaultRepoRoot,
+  sdkRoot = defaultSdkRoot,
+} = {}) {
+  ensureRootBundle(repoRoot);
 
   const rootDistDir = join(repoRoot, 'dist');
   const rootCliJs = join(rootDistDir, 'cli.js');
@@ -101,12 +105,12 @@ function main() {
     'locales',
   );
 
-  ensureNativeVendorBinaries(cliDistDir);
+  ensureNativeVendorBinaries(repoRoot, cliDistDir);
 
   console.log('[sdk prepack] CLI bundle copied successfully');
 }
 
-function ensureNativeVendorBinaries(cliDistDir) {
+function ensureNativeVendorBinaries(repoRoot, cliDistDir) {
   // `npm run build:sandbox` and `npm run prepare:package` strip split native
   // tools out of root dist/vendor/ into dist-native/<id>/vendor/. Restore all
   // required platform binaries from dist-native or packages/core/vendor so the
@@ -157,4 +161,10 @@ function ensureNativeVendorBinaries(cliDistDir) {
   }
 }
 
-main();
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(__filename)
+) {
+  bundleCli();
+}

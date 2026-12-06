@@ -1088,6 +1088,42 @@ describe('package asset scripts', () => {
     );
   });
 
+  it('keeps preparePackage idempotent on the dist/vendor fallback source when packages/core/vendor is absent', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    rmSync(path.join(rootDir, 'packages', 'core', 'vendor'), {
+      recursive: true,
+      force: true,
+    });
+    stubConsole();
+
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+
+    expect(existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(rootDir, '.dist-native-staging'))).toBe(false);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        expect(
+          existsSync(
+            path.join(
+              rootDir,
+              'dist-native',
+              spec.id,
+              'vendor',
+              tool,
+              spec.vendorDir,
+              binaryName(spec.os),
+            ),
+          ),
+        ).toBe(true);
+      }
+    }
+  });
+
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {
     const rootDir = createFixtureRoot();
     writeFile(

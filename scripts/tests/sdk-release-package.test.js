@@ -23,6 +23,8 @@ import {
   packSdk,
   validateSdkTarball,
 } from '../../.github/scripts/sdk-release-package.mjs';
+import { bundleCli } from '../../packages/sdk-typescript/scripts/bundle-cli.js';
+import { bundleCliFromNpm } from '../../packages/sdk-typescript/scripts/bundle-cli-from-npm.js';
 import {
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
@@ -34,7 +36,10 @@ afterEach(() =>
     .splice(0)
     .forEach((dir) => rmSync(dir, { recursive: true, force: true })),
 );
-function fixture() {
+function fixture({
+  cliVersion = '0.29.5',
+  tools = ['ripgrep', 'session-scan', 'landlock-run'],
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'sdk-release-'));
   dirs.push(root);
   mkdirSync(join(root, 'dist/cli/vendor'), { recursive: true });
@@ -52,13 +57,15 @@ function fixture() {
   writeFileSync(join(root, 'dist/cli/cli.js'), 'selected CLI bytes');
   writeFileSync(join(root, 'dist/cli/vendor/tool'), '#!/bin/sh\nexit 0\n');
   chmodSync(join(root, 'dist/cli/vendor/tool'), 0o755);
+  const allowedTools = new Set(tools);
   for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
+    if (!allowedTools.has(entry.tool)) continue;
     const target = join(root, entry.path);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, '#!/bin/sh\nexit 0\n');
     chmodSync(target, entry.unix ? 0o755 : 0o644);
   }
-  writeFileSync(join(root, 'dist/BUNDLED_CLI_VERSION'), '0.26.3\n');
+  writeFileSync(join(root, 'dist/BUNDLED_CLI_VERSION'), `${cliVersion}\n`);
   return { root, out: join(root, 'handoff') };
 }
 
@@ -68,6 +75,7 @@ it('keeps REQUIRED_SDK_NATIVE_BINARIES aligned with scripts/release-packages.mjs
     for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
       if (!spec.requiredTools.includes(tool)) continue;
       expected.push({
+        tool,
         path: `dist/cli/vendor/${tool}/${spec.vendorDir}/${binaryName(spec.os)}`,
         unix: spec.os !== 'win32',
       });
@@ -78,7 +86,7 @@ it('keeps REQUIRED_SDK_NATIVE_BINARIES aligned with scripts/release-packages.mjs
 it.skipIf(process.platform === 'win32')(
   'packs existing bytes without hooks, preserving CLI metadata and executable modes',
   () => {
-    const { root, out } = fixture();
+    const { root, out } = fixture({ cliVersion: '0.26.3', tools: ['ripgrep'] });
     packSdk(root, out, '1.2.3', '0.26.3');
     const tarball = join(out, 'sdk.tgz');
     expect(validateSdkTarball(tarball, '1.2.3', '0.26.3').name).toBe(
@@ -101,42 +109,91 @@ it.skipIf(process.platform === 'win32')(
   },
 );
 it.skipIf(process.platform === 'win32')(
+  'allows older CLI releases like v0.29.3 without session-scan while enforcing all 10 binaries on split CLIs',
+  () => {
+    // v0.29.3 shipped 5 ripgrep + 2 landlock-run binaries and no session-scan.
+    const legacy = fixture({
+      cliVersion: '0.29.3',
+      tools: ['ripgrep', 'landlock-run'],
+    });
+    packSdk(legacy.root, legacy.out, '1.2.3', '0.29.3');
+    expect(
+      validateSdkTarball(join(legacy.out, 'sdk.tgz'), '1.2.3', '0.29.3').name,
+    ).toBe('@qwen-code/sdk');
+
+    // Missing landlock-run on v0.29.3 must still fail.
+    const legacyMissingLandlock = fixture({
+      cliVersion: '0.29.3',
+      tools: ['ripgrep'],
+    });
+    expect(() =>
+      packSdk(
+        legacyMissingLandlock.root,
+        legacyMissingLandlock.out,
+        '1.2.3',
+        '0.29.3',
+      ),
+    ).toThrow(
+      /missing dist\/cli\/vendor\/landlock-run\/x64-linux\/qwen-landlock-run/,
+    );
+
+    // Split/current CLI (0.29.5) without session-scan must fail.
+    const splitMissingSessionScan = fixture({
+      cliVersion: '0.29.5',
+      tools: ['ripgrep', 'landlock-run'],
+    });
+    expect(() =>
+      packSdk(
+        splitMissingSessionScan.root,
+        splitMissingSessionScan.out,
+        '1.2.3',
+        '0.29.5',
+      ),
+    ).toThrow(
+      /missing dist\/cli\/vendor\/session-scan\/x64-linux\/qwen-session-scan/,
+    );
+  },
+);
+it.skipIf(process.platform === 'win32')(
   'rejects an incomplete SDK instead of handing it to the publisher',
   () => {
     const { root, out } = fixture();
     rmSync(join(root, 'dist/index.mjs'));
-    expect(() => packSdk(root, out, '1.2.3', '0.26.3')).toThrow(/missing/);
+    expect(() => packSdk(root, out, '1.2.3', '0.29.5')).toThrow(/missing/);
   },
 );
 
 it.skipIf(process.platform === 'win32')(
   'rejects an SDK tarball missing vendored native tools or with non-executable Unix binaries',
   () => {
-    const missing = fixture();
+    const missing = fixture({ cliVersion: '0.29.5' });
     rmSync(
       join(
         missing.root,
         'dist/cli/vendor/session-scan/x64-linux/qwen-session-scan',
       ),
     );
-    expect(() => packSdk(missing.root, missing.out, '1.2.3', '0.26.3')).toThrow(
+    expect(() => packSdk(missing.root, missing.out, '1.2.3', '0.29.5')).toThrow(
       /missing dist\/cli\/vendor\/session-scan\/x64-linux\/qwen-session-scan/,
     );
 
-    const noExec = fixture();
+    const noExec = fixture({ cliVersion: '0.29.5' });
     chmodSync(join(noExec.root, 'dist/cli/vendor/ripgrep/x64-linux/rg'), 0o644);
-    expect(() => packSdk(noExec.root, noExec.out, '1.2.3', '0.26.3')).toThrow(
+    expect(() => packSdk(noExec.root, noExec.out, '1.2.3', '0.29.5')).toThrow(
       /lacks exec bits.*dist\/cli\/vendor\/ripgrep\/x64-linux\/rg/,
     );
   },
 );
 
 it.skipIf(process.platform === 'win32')(
-  'bundles split native platform packages in bundle-cli-from-npm.js and fails closed when missing',
+  'bundles split native platform packages in bundle-cli-from-npm.js inside an isolated fixture and fails closed when missing',
   () => {
     const work = mkdtempSync(join(tmpdir(), 'sdk-bundle-npm-'));
     dirs.push(work);
     const cliDir = join(work, 'package');
+    const sdkRoot = join(work, 'sdk');
+    const sdkCliDir = join(sdkRoot, 'dist', 'cli');
+    mkdirSync(join(sdkRoot, 'dist'), { recursive: true });
     mkdirSync(join(cliDir, 'vendor', 'tree-sitter'), { recursive: true });
     writeFileSync(join(cliDir, 'cli.js'), 'console.log("cli");\n');
     writeFileSync(
@@ -155,177 +212,94 @@ it.skipIf(process.platform === 'win32')(
       }),
     );
 
-    // Ensure packages/sdk-typescript/dist exists before invoking the script,
-    // saving and restoring any pre-existing dist/cli afterwards.
-    const sdkDistDir = join(
-      process.cwd(),
-      'packages',
-      'sdk-typescript',
-      'dist',
+    // Missing extracted native packages must fail closed without touching the repo tree.
+    expect(() => bundleCliFromNpm({ cliDistDir: cliDir, sdkRoot })).toThrow(
+      /Missing extracted native platform package/,
     );
-    const sdkCliDir = join(sdkDistDir, 'cli');
-    const createdSdkDist = !existsSync(sdkDistDir);
-    if (createdSdkDist) {
-      mkdirSync(sdkDistDir, { recursive: true });
-    }
-    const backupCliDir = join(work, 'sdk-cli-backup');
-    const hadSdkCli = existsSync(sdkCliDir);
-    if (hadSdkCli) {
-      execFileSync('cp', ['-a', sdkCliDir, backupCliDir]);
-    }
 
-    try {
-      // Missing extracted native packages must fail closed (never exit 0 with missing binaries).
-      const missingRes = spawnSync(
-        process.execPath,
-        [
-          join(
-            process.cwd(),
-            'packages',
-            'sdk-typescript',
-            'scripts',
-            'bundle-cli-from-npm.js',
-          ),
-        ],
-        {
-          encoding: 'utf8',
-          env: { ...process.env, CLI_PACKAGE_PATH: cliDir },
-        },
+    // Populate extracted native/<id>/package mirrors (exact release-sdk.yml layout).
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      const nativePkgDir = join(work, 'native', spec.id, 'package');
+      mkdirSync(nativePkgDir, { recursive: true });
+      writeFileSync(
+        join(nativePkgDir, 'package.json'),
+        JSON.stringify({ name: spec.packageName, version: '0.29.5' }),
       );
-      expect(missingRes.status).not.toBe(0);
-      expect(missingRes.stderr).toContain(
-        'Missing extracted native platform package',
-      );
-
-      // Populate extracted native/<id>/package mirrors (exact release-sdk.yml layout).
-      for (const spec of NATIVE_PLATFORM_SPECS) {
-        const nativePkgDir = join(work, 'native', spec.id, 'package');
-        mkdirSync(nativePkgDir, { recursive: true });
-        writeFileSync(
-          join(nativePkgDir, 'package.json'),
-          JSON.stringify({ name: spec.packageName, version: '0.29.5' }),
+      for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        const binPath = join(
+          nativePkgDir,
+          'vendor',
+          tool,
+          spec.vendorDir,
+          binaryName(spec.os),
         );
-        for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
-          if (!spec.requiredTools.includes(tool)) continue;
-          const binPath = join(
-            nativePkgDir,
-            'vendor',
-            tool,
-            spec.vendorDir,
-            binaryName(spec.os),
-          );
-          mkdirSync(dirname(binPath), { recursive: true });
-          writeFileSync(binPath, `${spec.id}:${tool}`);
-          chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
-        }
-      }
-
-      const okRes = spawnSync(
-        process.execPath,
-        [
-          join(
-            process.cwd(),
-            'packages',
-            'sdk-typescript',
-            'scripts',
-            'bundle-cli-from-npm.js',
-          ),
-        ],
-        {
-          encoding: 'utf8',
-          env: { ...process.env, CLI_PACKAGE_PATH: cliDir },
-        },
-      );
-      expect(okRes.status, okRes.stderr).toBe(0);
-      for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
-        const rel = entry.path.replace(/^dist\/cli\//, '');
-        expect(existsSync(join(sdkCliDir, rel)), entry.path).toBe(true);
-      }
-      expect(
-        existsSync(
-          join(sdkCliDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
-        ),
-      ).toBe(true);
-    } finally {
-      rmSync(sdkCliDir, { recursive: true, force: true });
-      if (hadSdkCli) {
-        execFileSync('cp', ['-a', backupCliDir, sdkCliDir]);
-      } else if (createdSdkDist) {
-        rmSync(sdkDistDir, { recursive: true, force: true });
+        mkdirSync(dirname(binPath), { recursive: true });
+        writeFileSync(binPath, `${spec.id}:${tool}`);
+        chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
       }
     }
+
+    bundleCliFromNpm({ cliDistDir: cliDir, sdkRoot });
+    for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
+      const rel = entry.path.replace(/^dist\/cli\//, '');
+      expect(existsSync(join(sdkCliDir, rel)), entry.path).toBe(true);
+    }
+    expect(
+      existsSync(
+        join(sdkCliDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
+      ),
+    ).toBe(true);
   },
 );
 
 it.skipIf(process.platform === 'win32')(
-  'restores native vendor binaries in bundle-cli.js even when root dist/ was stripped by prepare:package',
+  'restores native vendor binaries in bundle-cli.js inside an isolated fixture when dist/ was stripped by prepare:package',
   () => {
     const work = mkdtempSync(join(tmpdir(), 'sdk-bundle-source-'));
     dirs.push(work);
-    const rootDistDir = join(process.cwd(), 'dist');
-    const sdkDistDir = join(
-      process.cwd(),
-      'packages',
-      'sdk-typescript',
-      'dist',
+    const fakeRepo = join(work, 'repo');
+    const fakeSdk = join(fakeRepo, 'packages', 'sdk-typescript');
+    const sdkCliDir = join(fakeSdk, 'dist', 'cli');
+
+    // Stripped dist/ (only cli.js and vendor/tree-sitter/) + staged dist-native/<id>/vendor/
+    mkdirSync(join(fakeRepo, 'dist', 'vendor', 'tree-sitter'), {
+      recursive: true,
+    });
+    mkdirSync(join(fakeSdk, 'dist'), { recursive: true });
+    writeFileSync(join(fakeRepo, 'dist', 'cli.js'), 'console.log("cli");\n');
+    writeFileSync(
+      join(fakeRepo, 'dist', 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
+      'wasm',
     );
-    const sdkCliDir = join(sdkDistDir, 'cli');
-    if (!existsSync(join(rootDistDir, 'cli.js'))) {
-      // Skip only when root dist/ has not been bundled in this checkout.
-      return;
-    }
-
-    const createdSdkDist = !existsSync(sdkDistDir);
-    if (createdSdkDist) {
-      mkdirSync(sdkDistDir, { recursive: true });
-    }
-    const backupCliDir = join(work, 'sdk-cli-backup');
-    const hadSdkCli = existsSync(sdkCliDir);
-    if (hadSdkCli) {
-      execFileSync('cp', ['-a', sdkCliDir, backupCliDir]);
-    }
-    // Temporarily move dist/vendor/{ripgrep,session-scan,landlock-run} aside to
-    // simulate a post-prepare:package dist/.
-    const movedTools = [];
-    for (const { tool } of NATIVE_VENDOR_TOOLS) {
-      const src = join(rootDistDir, 'vendor', tool);
-      if (existsSync(src)) {
-        const bak = join(work, `root-vendor-${tool}`);
-        execFileSync('mv', [src, bak]);
-        movedTools.push([src, bak]);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        const binPath = join(
+          fakeRepo,
+          'dist-native',
+          spec.id,
+          'vendor',
+          tool,
+          spec.vendorDir,
+          binaryName(spec.os),
+        );
+        mkdirSync(dirname(binPath), { recursive: true });
+        writeFileSync(binPath, `${spec.id}:${tool}`);
+        chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
       }
     }
 
-    try {
-      const res = spawnSync(
-        process.execPath,
-        [
-          join(
-            process.cwd(),
-            'packages',
-            'sdk-typescript',
-            'scripts',
-            'bundle-cli.js',
-          ),
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(res.status, res.stderr).toBe(0);
-      for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
-        const rel = entry.path.replace(/^dist\/cli\//, '');
-        expect(existsSync(join(sdkCliDir, rel)), entry.path).toBe(true);
-      }
-    } finally {
-      for (const [src, bak] of movedTools) {
-        execFileSync('mv', [bak, src]);
-      }
-      rmSync(sdkCliDir, { recursive: true, force: true });
-      if (hadSdkCli) {
-        execFileSync('cp', ['-a', backupCliDir, sdkCliDir]);
-      } else if (createdSdkDist) {
-        rmSync(sdkDistDir, { recursive: true, force: true });
-      }
+    bundleCli({ repoRoot: fakeRepo, sdkRoot: fakeSdk });
+    for (const entry of REQUIRED_SDK_NATIVE_BINARIES) {
+      const rel = entry.path.replace(/^dist\/cli\//, '');
+      expect(existsSync(join(sdkCliDir, rel)), entry.path).toBe(true);
     }
+    expect(
+      existsSync(
+        join(sdkCliDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
+      ),
+    ).toBe(true);
   },
 );
 

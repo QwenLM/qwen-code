@@ -246,11 +246,28 @@ describe('resolveNativePlatformBinary', () => {
     });
     expect(resolveNativePlatformPackageRoot(cliDir, 'linux', 'x64')).toBeNull();
 
-    // Semver range instead of exact pin
+    // Semver range instead of exact pin (even when a forged installed manifest
+    // echoes the same range string, EXACT_VERSION_PATTERN must still reject it)
     writeJson(path.join(cliDir, 'package.json'), {
       name: '@qwen-code/qwen-code',
       version: '0.29.4',
       optionalDependencies: { '@qwen-code/native-linux-x64': '^0.29.4' },
+    });
+    writeJson(path.join(nativeDir, 'package.json'), {
+      name: '@qwen-code/native-linux-x64',
+      version: '^0.29.4',
+    });
+    expect(resolveNativePlatformPackageRoot(cliDir, 'linux', 'x64')).toBeNull();
+
+    // Package name mismatch even when version matches exactly
+    writeJson(path.join(cliDir, 'package.json'), {
+      name: '@qwen-code/qwen-code',
+      version: '0.29.5',
+      optionalDependencies: { '@qwen-code/native-linux-x64': '0.29.5' },
+    });
+    writeJson(path.join(nativeDir, 'package.json'), {
+      name: '@qwen-code/native-linux-x64-other',
+      version: '0.29.5',
     });
     expect(resolveNativePlatformPackageRoot(cliDir, 'linux', 'x64')).toBeNull();
   });
@@ -364,7 +381,38 @@ describe('resolveNativePlatformBinary', () => {
       const nativePkg = nativePlatformPackageName()!;
       const vendorDir = `${process.arch}-${process.platform}`;
       const rgLeaf = process.platform === 'win32' ? 'rg.exe' : 'rg';
-      const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      // Invoke npm through Node + npm-cli.js so Windows Node 22+ does not fail
+      // with EINVAL spawning npm.cmd directly without a shell.
+      const npmExecPath = process.env['npm_execpath'];
+      const bundledNpmCli =
+        process.platform === 'win32'
+          ? path.join(
+              path.dirname(process.execPath),
+              'node_modules',
+              'npm',
+              'bin',
+              'npm-cli.js',
+            )
+          : path.resolve(
+              path.dirname(process.execPath),
+              '..',
+              'lib',
+              'node_modules',
+              'npm',
+              'bin',
+              'npm-cli.js',
+            );
+      const npmCliJs =
+        npmExecPath &&
+        path.basename(npmExecPath) === 'npm-cli.js' &&
+        existsSync(npmExecPath)
+          ? npmExecPath
+          : existsSync(bundledNpmCli)
+            ? bundledNpmCli
+            : null;
+      const npmCommand = npmCliJs ? process.execPath : 'npm';
+      const npmArgs = (args: string[]) =>
+        npmCliJs ? [npmCliJs, ...args] : args;
 
       const packDir = path.join(work, 'tarballs');
       mkdirSync(packDir, { recursive: true });
@@ -379,8 +427,8 @@ describe('resolveNativePlatformBinary', () => {
           writeFile(path.join(dir, rel), content);
         }
         const raw = execFileSync(
-          npmCmd,
-          ['pack', '--json', '--pack-destination', packDir],
+          npmCommand,
+          npmArgs(['pack', '--json', '--pack-destination', packDir]),
           { cwd: dir, encoding: 'utf8' },
         );
         const [{ filename }] = JSON.parse(raw) as [{ filename: string }];
@@ -527,15 +575,15 @@ describe('resolveNativePlatformBinary', () => {
         });
 
         await execFileAsync(
-          npmCmd,
-          [
+          npmCommand,
+          npmArgs([
             'install',
             '--ignore-scripts',
             '--no-audit',
             '--no-fund',
             `--registry=http://127.0.0.1:${port}`,
             `--cache=${path.join(work, 'npm-cache')}`,
-          ],
+          ]),
           {
             cwd: appDir,
             encoding: 'utf8',

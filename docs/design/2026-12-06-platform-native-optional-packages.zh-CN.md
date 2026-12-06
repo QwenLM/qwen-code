@@ -115,10 +115,11 @@
 ## 验证计划与验收标准
 
 1. 单元测试全部通过：
-   - `packages/core/src/utils/native-platform-package.test.ts`（覆盖提升布局、嵌套布局、pnpm 符号链接归属、版本不匹配拒绝、非归属 `cwd` 拒绝、符号链接越界拒绝、缺失回退）
-   - `packages/core/src/utils/ripgrepUtils.test.ts`、`packages/core/src/services/session-scanner.test.ts`、`packages/core/src/sandbox/landlock-runner-path.test.ts`
+   - `packages/core/src/utils/native-platform-package.test.ts`（覆盖提升布局、嵌套布局、真实 `npm install` 嵌套 CLI 提升、pnpm 符号链接归属、版本/包名不匹配与范围拒绝、非归属外层/`cwd`/隐藏点目录拒绝、符号链接越界拒绝、缺失回退）
+   - `packages/core/src/utils/ripgrepUtils.test.ts`、`packages/core/src/services/session-scanner.test.ts`、`packages/core/src/sandbox/landlock-execution.test.ts`
    - `packages/cli/src/utils/managed-npm-update.test.ts`
-   - `scripts/tests/package-assets.test.js`、`scripts/tests/package-scripts.test.js`、`scripts/tests/release-workflow.test.js`、`scripts/tests/release-handoff.test.js`、`scripts/tests/get-release-version.test.js`、`scripts/tests/install-script.test.js`
+   - `packages/desktop/scripts/test-release.js`
+   - `scripts/tests/package-assets.test.js`、`scripts/tests/package-scripts.test.js`、`scripts/tests/release-workflow.test.js`、`scripts/tests/release-handoff.test.js`、`scripts/tests/get-release-version.test.js`、`scripts/tests/install-script.test.js`、`scripts/tests/sdk-release-package.test.js`、`scripts/tests/release-sdk-workflow.test.js`
 2. 本地全量运行 `npm run build && npm run bundle && npm run prepare:package` 通过，`dist/` 解包体积显著低于 `160 MiB`（预期 `< 145 MiB`，缩减约 `26 MiB`），且五个 `dist-native/<id>/` 平台包均正确产出。
 3. 在真实构建产物上运行 `node scripts/check-release-tarball-exec-bits.mjs dist` 通过，确认全部 Unix 平台包保留 `0111` 权限位且主包不含已拆出的原生可执行文件。
 4. 真实 `npm pack` + `npm install --prefix <tmp> --ignore-scripts <main.tgz> <native-linux-x64.tgz>` 端到端验证通过：安装后的 CLI 从 `node_modules/@qwen-code/native-linux-x64/vendor/...` 解析并真实执行 `rg`、`qwen-session-scan`、`qwen-landlock-run`。

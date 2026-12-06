@@ -21,6 +21,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -32,7 +33,7 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const sdkRoot = join(__dirname, '..');
+const defaultSdkRoot = join(__dirname, '..');
 
 function copyOptionalDir(source, destination, label) {
   if (existsSync(source)) {
@@ -41,17 +42,17 @@ function copyOptionalDir(source, destination, label) {
   }
 }
 
-function main() {
-  // Get CLI package path from environment variable
-  const cliPackagePath = process.env.CLI_PACKAGE_PATH;
-  if (!cliPackagePath) {
+export function bundleCliFromNpm({
+  cliDistDir = process.env.CLI_PACKAGE_PATH,
+  sdkRoot = defaultSdkRoot,
+} = {}) {
+  if (!cliDistDir) {
     throw new Error(
       '[sdk bundle] CLI_PACKAGE_PATH environment variable is required. ' +
         'Please set it to the path where the CLI npm package was extracted.',
     );
   }
 
-  const cliDistDir = cliPackagePath;
   const sdkCliDistDir = join(sdkRoot, 'dist', 'cli');
 
   // Verify CLI package exists
@@ -177,7 +178,21 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
       spec,
       expectedVersion,
     );
-    if (!nativePkgDir) {
+    const alreadyMerged = spec.requiredTools.every((tool) => {
+      const toolSpec = NATIVE_VENDOR_TOOLS.find((entry) => entry.tool === tool);
+      return (
+        toolSpec &&
+        existsSync(
+          join(
+            sdkVendorDir,
+            tool,
+            spec.vendorDir,
+            toolSpec.binaryName(spec.os),
+          ),
+        )
+      );
+    });
+    if (!nativePkgDir && !alreadyMerged) {
       throw new Error(
         `[sdk bundle] Missing extracted native platform package ${spec.packageName}@${expectedVersion} for ${cliDistDir}`,
       );
@@ -185,14 +200,27 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
 
     for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
       const leaf = binaryName(spec.os);
-      const srcBinary = join(
-        nativePkgDir,
-        'vendor',
-        tool,
-        spec.vendorDir,
-        leaf,
-      );
-      if (!existsSync(srcBinary)) {
+      const destBinary = join(sdkVendorDir, tool, spec.vendorDir, leaf);
+      if (nativePkgDir) {
+        const srcBinary = join(
+          nativePkgDir,
+          'vendor',
+          tool,
+          spec.vendorDir,
+          leaf,
+        );
+        if (existsSync(srcBinary)) {
+          mkdirSync(dirname(destBinary), { recursive: true });
+          copyFileSync(srcBinary, destBinary);
+          for (const extra of extraFiles) {
+            const srcExtra = join(nativePkgDir, 'vendor', tool, extra);
+            if (existsSync(srcExtra)) {
+              copyFileSync(srcExtra, join(sdkVendorDir, tool, extra));
+            }
+          }
+        }
+      }
+      if (!existsSync(destBinary)) {
         if (spec.requiredTools.includes(tool)) {
           throw new Error(
             `[sdk bundle] Missing required native binary in ${spec.packageName}@${expectedVersion}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
@@ -200,18 +228,8 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
         }
         continue;
       }
-
-      const destBinary = join(sdkVendorDir, tool, spec.vendorDir, leaf);
-      mkdirSync(dirname(destBinary), { recursive: true });
-      copyFileSync(srcBinary, destBinary);
       if (spec.os !== 'win32' && process.platform !== 'win32') {
         chmodSync(destBinary, 0o755);
-      }
-      for (const extra of extraFiles) {
-        const srcExtra = join(nativePkgDir, 'vendor', tool, extra);
-        if (existsSync(srcExtra)) {
-          copyFileSync(srcExtra, join(sdkVendorDir, tool, extra));
-        }
       }
     }
     console.log(
@@ -220,4 +238,10 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
   }
 }
 
-main();
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(__filename)
+) {
+  bundleCliFromNpm();
+}

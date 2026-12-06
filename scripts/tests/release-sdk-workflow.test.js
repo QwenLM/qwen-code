@@ -170,6 +170,11 @@ if (spec.startsWith('@qwen-code/qwen-code@')) {
   const [name, version] = spec.split('@').slice(1);
   const pkgName = '@' + name;
   fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: pkgName, version }));
+  const vendorDir = pkgName.endsWith('linux-x64') ? 'x64-linux' : 'arm64-darwin';
+  const rgPath = path.join(pkgDir, 'vendor', 'ripgrep', vendorDir, 'rg');
+  fs.mkdirSync(path.dirname(rgPath), { recursive: true });
+  fs.writeFileSync(rgPath, pkgName);
+  fs.chmodSync(rgPath, 0o755);
   const tgz = pkgName.replace(/^@/, '').replace('/', '-') + '-' + version + '.tgz';
   execFileSync('tar', ['-czf', path.join(dest, tgz), '-C', stage, 'package']);
   console.log(tgz);
@@ -236,6 +241,35 @@ fs.rmSync(stage, { recursive: true, force: true });
                 'utf8',
               ),
             ).name,
+          ).toBe('@qwen-code/native-darwin-arm64');
+          // Verify vendor binaries were merged directly into package/vendor/ so
+          // older checked-out SDK refs (whose bundle-cli-from-npm.js only copies
+          // package/vendor/) receive all native binaries too.
+          expect(
+            readFileSync(
+              join(
+                cliTmpDir,
+                'package',
+                'vendor',
+                'ripgrep',
+                'x64-linux',
+                'rg',
+              ),
+              'utf8',
+            ),
+          ).toBe('@qwen-code/native-linux-x64');
+          expect(
+            readFileSync(
+              join(
+                cliTmpDir,
+                'package',
+                'vendor',
+                'ripgrep',
+                'arm64-darwin',
+                'rg',
+              ),
+              'utf8',
+            ),
           ).toBe('@qwen-code/native-darwin-arm64');
         } finally {
           if (cliTmpDir) rmSync(cliTmpDir, { recursive: true, force: true });

@@ -115,10 +115,11 @@ Add `packages/core/src/utils/native-platform-package.ts`:
 ## Validation Plan & Acceptance Criteria
 
 1. Unit tests pass for:
-   - `packages/core/src/utils/native-platform-package.test.ts` (hoisted, nested, pnpm symlink ownership, version mismatch refusal, unowned `cwd` refusal, symlink escape refusal, missing package fallback)
-   - `packages/core/src/utils/ripgrepUtils.test.ts`, `packages/core/src/services/session-scanner.test.ts`, `packages/core/src/sandbox/landlock-runner-path.test.ts`
+   - `packages/core/src/utils/native-platform-package.test.ts` (hoisted, nested, nested-CLI hoisted via real `npm install`, pnpm symlink ownership, version/name mismatch and range refusal, unowned outer/`cwd`/dot-dir refusal, symlink escape refusal, missing package fallback)
+   - `packages/core/src/utils/ripgrepUtils.test.ts`, `packages/core/src/services/session-scanner.test.ts`, `packages/core/src/sandbox/landlock-execution.test.ts`
    - `packages/cli/src/utils/managed-npm-update.test.ts`
-   - `scripts/tests/package-assets.test.js`, `scripts/tests/package-scripts.test.js`, `scripts/tests/release-workflow.test.js`, `scripts/tests/release-handoff.test.js`, `scripts/tests/get-release-version.test.js`, `scripts/tests/install-script.test.js`
+   - `packages/desktop/scripts/test-release.js`
+   - `scripts/tests/package-assets.test.js`, `scripts/tests/package-scripts.test.js`, `scripts/tests/release-workflow.test.js`, `scripts/tests/release-handoff.test.js`, `scripts/tests/get-release-version.test.js`, `scripts/tests/install-script.test.js`, `scripts/tests/sdk-release-package.test.js`, `scripts/tests/release-sdk-workflow.test.js`
 2. Full local `npm run build && npm run bundle && npm run prepare:package` succeeds with `dist/` unpacked size well below `160 MiB` (target `< 145 MiB`, saving `~26 MiB`) and all five `dist-native/<id>/` packages staged.
 3. `node scripts/check-release-tarball-exec-bits.mjs dist` passes on the real built output, confirming all Unix platform tarballs keep `0111` exec bits and `dist` ships no vendored native executables.
 4. Real `npm pack` + `npm install --prefix <tmp> --ignore-scripts <main.tgz> <native-linux-x64.tgz>` end-to-end test confirms the installed CLI resolves `rg`, `qwen-session-scan`, and `qwen-landlock-run` from `node_modules/@qwen-code/native-linux-x64/vendor/...` and executes them cleanly.

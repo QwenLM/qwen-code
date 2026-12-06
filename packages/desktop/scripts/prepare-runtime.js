@@ -531,6 +531,24 @@ function runtimeFiles(directory) {
     .sort();
 }
 
+function isSplitNativeLayout(root, runtimeTarget) {
+  if (fs.existsSync(path.join(root, 'dist-native', runtimeTarget))) {
+    return true;
+  }
+  const distManifestPath = path.join(root, 'dist', 'package.json');
+  if (!fs.existsSync(distManifestPath)) {
+    return false;
+  }
+  try {
+    const manifest = JSON.parse(fs.readFileSync(distManifestPath, 'utf8'));
+    return Object.keys(manifest?.optionalDependencies ?? {}).some((name) =>
+      name.startsWith('@qwen-code/native-'),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   const spec = VENDOR_TARGET_SPECS.get(runtimeTarget);
   if (!spec) {
@@ -541,6 +559,9 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   // moved into dist-native/<target>/vendor/. Restore the selected target's
   // binaries from dist-native (or packages/core/vendor) and prune foreign
   // platform directories so Desktop carries only this target's tools.
+  // When QWEN_CODE_ROOT points at an older CLI checkout (e.g. v0.29.3 before
+  // session-scan existed), only require helper tools that checkout provides.
+  const splitLayout = isSplitNativeLayout(root, runtimeTarget);
   const vendorRoots = [
     path.join(root, 'dist-native', runtimeTarget, 'vendor'),
     path.join(root, 'packages', 'core', 'vendor'),
@@ -551,6 +572,11 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
     const leaf = binaryName(spec.os);
     const destToolDir = path.join(libVendorDir, tool);
     const destBinary = path.join(destToolDir, spec.vendorDir, leaf);
+    const toolExpectedInRoot =
+      tool === 'ripgrep' ||
+      splitLayout ||
+      fs.existsSync(path.join(root, 'packages', 'core', 'vendor', tool)) ||
+      fs.existsSync(destToolDir);
 
     if (!fs.existsSync(destBinary)) {
       const sourceRootDir = vendorRoots.find((candidate) =>
@@ -566,7 +592,7 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
             fs.copyFileSync(srcExtra, path.join(destToolDir, extra));
           }
         }
-      } else if (spec.requiredTools.includes(tool)) {
+      } else if (toolExpectedInRoot && spec.requiredTools.includes(tool)) {
         throw new Error(
           `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
         );
@@ -590,6 +616,9 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
             force: true,
           });
         }
+      }
+      if (fs.readdirSync(destToolDir).length === 0) {
+        fs.rmSync(destToolDir, { recursive: true, force: true });
       }
     }
   }
