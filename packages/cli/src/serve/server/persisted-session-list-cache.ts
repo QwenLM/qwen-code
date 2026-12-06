@@ -143,6 +143,14 @@ function isDirectorySameInode(dir: string, dev: number, ino: number): boolean {
   }
 }
 
+function isExistingDirectory(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Fast directory-entry freshness check that catches external file creates,
  * deletes, renames, atomic replaces, and directory self-renames even when
@@ -282,6 +290,10 @@ export interface SessionListLoad<T> {
 
 interface InFlightLoad extends SessionListLoad<PersistedSessionListSnapshot> {
   generation: number;
+  watchDir?: string;
+  dirFingerprint?: CatalogDirFingerprint;
+  lastVerifiedAt: number;
+  dirMissingAtStart?: boolean;
 }
 
 export function waitForSessionListLoad<T>(
@@ -404,10 +416,24 @@ export class PersistedSessionListCache {
       slot.inFlight.generation === slot.generation &&
       !slot.inFlight.controller.signal.aborted
     ) {
-      return {
-        status: 'single_flight',
-        promise: this.attachWaiter(key, slot, slot.inFlight, options.signal),
-      };
+      const inFlightFreshness = this.isInFlightDirectoryStillFresh(
+        slot.inFlight,
+        options.watchDir,
+        now,
+      );
+      if (inFlightFreshness === 'fresh') {
+        return {
+          status: 'single_flight',
+          promise: this.attachWaiter(key, slot, slot.inFlight, options.signal),
+        };
+      }
+      slot.generation += 1;
+      const keepWatcher =
+        inFlightFreshness !== 'dir_replaced' &&
+        this.canReuseSlotWatcher(slot, options.watchDir);
+      if (!keepWatcher) {
+        this.closeWatcher(slot);
+      }
     }
 
     const generation = slot.generation;
@@ -419,6 +445,7 @@ export class PersistedSessionListCache {
       promise: undefined as unknown as Promise<PersistedSessionListSnapshot>,
       waiterCount: 0,
       settled: false,
+      lastVerifiedAt: now,
     };
     this.clearWatcherIdleTimer(slot.watcher);
     let preFingerprint: CatalogDirFingerprint | undefined;
@@ -438,6 +465,11 @@ export class PersistedSessionListCache {
                 watchDir,
                 this.shouldInvalidateFilename,
               );
+              load.watchDir = watchDir;
+              load.dirFingerprint = preFingerprint;
+              load.lastVerifiedAt = Date.now();
+              load.dirMissingAtStart =
+                preFingerprint === undefined && !isExistingDirectory(watchDir);
             }
           } else if (slot.watcher !== undefined) {
             this.closeWatcher(slot);
@@ -460,6 +492,14 @@ export class PersistedSessionListCache {
               let mutatedDuringScan = false;
               let dirReplacedDuringScan = false;
               if (
+                watchDir &&
+                this.enableDirectoryFingerprint &&
+                load.dirMissingAtStart &&
+                isExistingDirectory(watchDir)
+              ) {
+                mutatedDuringScan = true;
+                dirReplacedDuringScan = true;
+              } else if (
                 watchDir &&
                 this.enableDirectoryFingerprint &&
                 preFingerprint !== undefined
@@ -794,53 +834,83 @@ export class PersistedSessionListCache {
     return expiryTimer;
   }
 
+  private isInFlightDirectoryStillFresh(
+    load: InFlightLoad,
+    requestedWatchDir: string | undefined,
+    now: number,
+  ): DirectoryFreshness {
+    if (!this.enableDirectoryFingerprint) return 'fresh';
+    if (
+      requestedWatchDir !== undefined &&
+      load.watchDir !== undefined &&
+      requestedWatchDir !== load.watchDir
+    ) {
+      return 'dir_replaced';
+    }
+    if (load.dirMissingAtStart && load.watchDir !== undefined) {
+      return isExistingDirectory(load.watchDir) ? 'dir_replaced' : 'fresh';
+    }
+    return this.checkTrackedDirectoryFreshness(load, now);
+  }
+
   private isCachedDirectoryStillFresh(
     value: CachedSnapshot,
     now: number,
   ): DirectoryFreshness {
-    if (!value.watchDir || !value.dirFingerprint) return 'fresh';
+    return this.checkTrackedDirectoryFreshness(value, now);
+  }
+
+  private checkTrackedDirectoryFreshness(
+    target: {
+      watchDir?: string;
+      dirFingerprint?: CatalogDirFingerprint;
+      lastVerifiedAt: number;
+    },
+    now: number,
+  ): DirectoryFreshness {
+    if (!target.watchDir || !target.dirFingerprint) return 'fresh';
     if (
-      now < value.lastVerifiedAt ||
-      now - value.lastVerifiedAt >= this.ttlMs
+      now < target.lastVerifiedAt ||
+      now - target.lastVerifiedAt >= this.ttlMs
     ) {
       if (
         !isDirectorySameInode(
-          value.watchDir,
-          value.dirFingerprint.dirDev,
-          value.dirFingerprint.dirIno,
+          target.watchDir,
+          target.dirFingerprint.dirDev,
+          target.dirFingerprint.dirIno,
         )
       ) {
         return 'dir_replaced';
       }
       const next = captureCatalogDirFingerprint(
-        value.watchDir,
+        target.watchDir,
         this.shouldInvalidateFilename,
       );
       if (!next) {
         return isDirectorySameInode(
-          value.watchDir,
-          value.dirFingerprint.dirDev,
-          value.dirFingerprint.dirIno,
+          target.watchDir,
+          target.dirFingerprint.dirDev,
+          target.dirFingerprint.dirIno,
         )
           ? 'content_changed'
           : 'dir_replaced';
       }
       if (
-        next.dirDev !== value.dirFingerprint.dirDev ||
-        next.dirIno !== value.dirFingerprint.dirIno
+        next.dirDev !== target.dirFingerprint.dirDev ||
+        next.dirIno !== target.dirFingerprint.dirIno
       ) {
         return 'dir_replaced';
       }
-      if (!fingerprintsMatch(value.dirFingerprint, next)) {
+      if (!fingerprintsMatch(target.dirFingerprint, next)) {
         return 'content_changed';
       }
-      value.dirFingerprint = next;
-      value.lastVerifiedAt = now;
+      target.dirFingerprint = next;
+      target.lastVerifiedAt = now;
       return 'fresh';
     }
     return checkCatalogDirEntriesFresh(
-      value.watchDir,
-      value.dirFingerprint,
+      target.watchDir,
+      target.dirFingerprint,
       this.shouldInvalidateFilename,
       now,
     );

@@ -991,11 +991,16 @@ describe('PersistedSessionListCache', () => {
 
         // In-flight mutation during scan prevents installing a stale snapshot even with silent watcher,
         // without tearing down the same-directory watcher.
+        cache.invalidate(SCOPE);
         const pending = deferred<PersistedSessionListSnapshot>();
-        const race = cache.lookup(SCOPE, () => pending.promise, {
+        const pendingLoader = vi.fn(() => pending.promise);
+        const race = cache.lookup(SCOPE, pendingLoader, {
           watchDir: tempDir,
         });
-        await Promise.resolve();
+        expect(race.status).toBe('scan');
+        await vi.waitFor(() => {
+          expect(pendingLoader).toHaveBeenCalledTimes(1);
+        });
         fs.writeFileSync(path.join(tempDir, 'mid-scan.jsonl'), '{"line":1}\n');
         pending.resolve(snapshot(1));
         await race.promise;
@@ -1241,28 +1246,167 @@ describe('PersistedSessionListCache', () => {
           fs.rmSync(movedDir, { recursive: true, force: true });
         }
 
-        // Mid-scan write prevents installing a stale snapshot.
-        const pending = deferred<PersistedSessionListSnapshot>();
-        const race = cache.lookup(SCOPE, () => pending.promise, {
+        // Mid-scan write: first clear cache so the scan actually runs, wait for
+        // the loader to enumerate the current directory, verify concurrent reads
+        // coalesce on unchanged/noisy directories, then write a new transcript
+        // and verify a concurrent lookup starts a fresh scan with the new file
+        // instead of joining the stale in-flight scan.
+        const readDiskSessions =
+          async (): Promise<PersistedSessionListSnapshot> => {
+            const files = fs
+              .readdirSync(tempDir)
+              .filter(
+                (name) =>
+                  name.endsWith('.jsonl') && !name.endsWith('.ledger.jsonl'),
+              )
+              .sort();
+            return snapshot(files.length);
+          };
+        cache.invalidate(SCOPE);
+        const firstGate = deferred<void>();
+        const firstEntered = deferred<void>();
+        let firstReadCount = 0;
+        const firstLoader = vi.fn(async () => {
+          const initial = await readDiskSessions();
+          firstReadCount += 1;
+          firstEntered.resolve();
+          await firstGate.promise;
+          return initial;
+        });
+        const firstScan = cache.lookup(SCOPE, firstLoader, {
           watchDir: tempDir,
         });
-        await Promise.resolve();
-        fs.writeFileSync(path.join(tempDir, 'mid-scan.jsonl'), '{"line":1}\n');
-        pending.resolve(snapshot(1));
-        await race.promise;
-        expect(cache.lookup(SCOPE, loader, { watchDir: tempDir }).status).toBe(
-          'scan',
-        );
+        expect(firstScan.status).toBe('scan');
+        await firstEntered.promise;
+        expect(firstReadCount).toBe(1);
 
-        // Missing directory fails closed to short ttlMs.
+        // Concurrent lookup with unchanged dir (or noisy ledger write) still coalesces.
+        fs.writeFileSync(
+          path.join(tempDir, 'noise-mid-scan.ledger.jsonl'),
+          '{"seq":1}\n',
+        );
+        const coalesced = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(coalesced.status).toBe('single_flight');
+
+        // External relevant write completes while firstScan is still paused:
+        // a new concurrent lookup must NOT join the stale scan; it must start
+        // a fresh scan and return the newly created session immediately.
+        fs.writeFileSync(path.join(tempDir, 'mid-scan.jsonl'), '{"line":1}\n');
+        const concurrentFresh = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(concurrentFresh.status).toBe('scan');
+        const freshResult = await concurrentFresh.promise;
+        expect(freshResult.sessions).toHaveLength(1);
+
+        // Completing the older scan afterward must not clobber the fresh cache.
+        firstGate.resolve();
+        const staleResult = await firstScan.promise;
+        expect(staleResult.sessions).toHaveLength(0);
+        expect((await coalesced.promise).sessions).toHaveLength(0);
+        const afterBoth = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(afterBoth.status).toBe('cache_hit');
+        expect((await afterBoth.promise).sessions).toHaveLength(1);
+
+        // Solo mid-scan write (no concurrent second request) still blocks
+        // installing the stale snapshot when the scan resolves.
+        cache.invalidate(SCOPE);
+        const soloGate = deferred<void>();
+        const soloEntered = deferred<void>();
+        const soloLoader = vi.fn(async () => {
+          const initial = await readDiskSessions();
+          soloEntered.resolve();
+          await soloGate.promise;
+          return initial;
+        });
+        const soloScan = cache.lookup(SCOPE, soloLoader, { watchDir: tempDir });
+        expect(soloScan.status).toBe('scan');
+        await soloEntered.promise;
+        fs.writeFileSync(
+          path.join(tempDir, 'mid-scan-solo.jsonl'),
+          '{"line":1}\n',
+        );
+        soloGate.resolve();
+        expect((await soloScan.promise).sessions).toHaveLength(1);
+        const afterSolo = cache.lookup(SCOPE, readDiskSessions, {
+          watchDir: tempDir,
+        });
+        expect(afterSolo.status).toBe('scan');
+        expect((await afterSolo.promise).sessions).toHaveLength(2);
+
+        // Missing directory fails closed to short ttlMs, and creating it while
+        // a scan is in flight splits concurrent lookups onto a fresh scan.
         const missingScope = { ...SCOPE, workspaceCwd: '/workspace/missing' };
         const missingDir = path.join(tempDir, 'does-not-exist');
         await cache.lookup(missingScope, loader, { watchDir: missingDir })
           .promise;
         await new Promise((resolve) => setTimeout(resolve, 180));
-        expect(
-          cache.lookup(missingScope, loader, { watchDir: missingDir }).status,
-        ).toBe('scan');
+        const missingGate = deferred<void>();
+        const missingEntered = deferred<void>();
+        const missingScan = cache.lookup(
+          missingScope,
+          async () => {
+            missingEntered.resolve();
+            await missingGate.promise;
+            return snapshot(0);
+          },
+          { watchDir: missingDir },
+        );
+        expect(missingScan.status).toBe('scan');
+        await missingEntered.promise;
+        fs.mkdirSync(missingDir);
+        fs.writeFileSync(
+          path.join(missingDir, 'created.jsonl'),
+          '{"line":1}\n',
+        );
+        const afterDirCreated = cache.lookup(
+          missingScope,
+          async () => snapshot(1),
+          { watchDir: missingDir },
+        );
+        expect(afterDirCreated.status).toBe('scan');
+        expect((await afterDirCreated.promise).sessions).toHaveLength(1);
+        missingGate.resolve();
+        await missingScan.promise;
+
+        // Solo scan starting on a missing directory that gets created mid-scan
+        // must not cache the stale empty snapshot even within short ttlMs.
+        const soloMissingScope = {
+          ...SCOPE,
+          workspaceCwd: '/workspace/missing-solo',
+        };
+        const soloMissingDir = path.join(tempDir, 'created-mid-solo-scan');
+        const soloMissingGate = deferred<void>();
+        const soloMissingEntered = deferred<void>();
+        const soloMissingScan = cache.lookup(
+          soloMissingScope,
+          async () => {
+            soloMissingEntered.resolve();
+            await soloMissingGate.promise;
+            return snapshot(0);
+          },
+          { watchDir: soloMissingDir },
+        );
+        expect(soloMissingScan.status).toBe('scan');
+        await soloMissingEntered.promise;
+        fs.mkdirSync(soloMissingDir);
+        fs.writeFileSync(
+          path.join(soloMissingDir, 'first.jsonl'),
+          '{"line":1}\n',
+        );
+        soloMissingGate.resolve();
+        expect((await soloMissingScan.promise).sessions).toHaveLength(0);
+        const afterSoloMissing = cache.lookup(
+          soloMissingScope,
+          async () => snapshot(1),
+          { watchDir: soloMissingDir },
+        );
+        expect(afterSoloMissing.status).toBe('scan');
+        expect((await afterSoloMissing.promise).sessions).toHaveLength(1);
 
         cache.clear();
         expect(watchSpy).not.toHaveBeenCalled();
