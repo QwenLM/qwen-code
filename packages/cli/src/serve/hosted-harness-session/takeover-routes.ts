@@ -426,7 +426,7 @@ export function registerHostedTakeoverRoutes({
         ) => {
           const message = messageRecord(type, parts, model, identity);
           if (type === 'assistant') {
-            const streamed = deltas.takeMessageId();
+            const streamed = await deltas.takeMessageId();
             if (streamed !== undefined) message.uuid = streamed;
           }
           await session.managed.sink.write(message, diagnostics);
