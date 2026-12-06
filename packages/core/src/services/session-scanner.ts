@@ -31,6 +31,7 @@ const EXIT_CODE_LINE_TOO_LARGE = 3;
 const SUPPORTED_TARGETS: Record<string, string> = {
   'x64-linux': 'qwen-session-scan',
   'arm64-linux': 'qwen-session-scan',
+  'riscv64-linux': 'qwen-session-scan',
   'x64-darwin': 'qwen-session-scan',
   'arm64-darwin': 'qwen-session-scan',
   'x64-win32': 'qwen-session-scan.exe',
