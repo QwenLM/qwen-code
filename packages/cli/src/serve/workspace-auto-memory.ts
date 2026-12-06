@@ -611,8 +611,7 @@ export async function readWorkspaceAutoMemoryFile(
     opts.owner,
   )) {
     if (
-      (await admitAutoMemoryProjectRoot(root, opts.owner)).state ===
-      'admitted'
+      (await admitAutoMemoryProjectRoot(root, opts.owner)).state === 'admitted'
     ) {
       projectRoots.push(root);
     }
