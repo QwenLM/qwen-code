@@ -14,7 +14,7 @@ import {
   type McpDirectClient,
   type McpToolAnnotations,
 } from './mcp-tool.js';
-import type { McpAppToolResult, ToolResult, ToolResultDisplay } from './tools.js';
+import type { McpAppToolResult, ToolResult } from './tools.js';
 import { ToolConfirmationOutcome } from './tools.js';
 import type { Config } from '../config/config.js';
 import type { CallableTool, Part } from '@google/genai';
@@ -2745,29 +2745,14 @@ describe('DiscoveredMCPTool', () => {
       const reconnectedClient: McpDirectClient = {
         callTool: vi.fn().mockResolvedValue(textResult('Unexpected replay')),
       };
-      const reconnectedTool = new DiscoveredMCPTool(
-        mockCallableToolInstance,
-        serverName,
-        serverToolName,
-        baseDescription,
-        inputSchema,
-        true,
-        undefined,
-        undefined,
-        reconnectedClient,
-        undefined,
-        undefined,
-        idempotentAnnotations,
-      );
-      const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
-      const ensureTool = vi.fn().mockResolvedValue(reconnectedTool);
+      const reconnectedTool = safeTool({ client: reconnectedClient });
+      const { config, discoverToolsForServer, ensureTool } = registry({
+        ensured: reconnectedTool,
+      });
       const appTool = safeTool({
         appUri: 'ui://demo/dashboard',
         client: initialClient,
-        config: {
-          isTrustedFolder: () => true,
-          getToolRegistry: () => ({ discoverToolsForServer, ensureTool }),
-        } as unknown as Config,
+        config: config as unknown as Config,
       });
       const invocation = appTool.buildForApp(
         { param: 'test' },
@@ -2789,8 +2774,11 @@ describe('DiscoveredMCPTool', () => {
       ).rejects.toThrow(unsafeReplayErrorMessage);
 
       // Repair fired: the session was re-initialized and the registry
-      // reloaded for the App boundary (`withApp=true`).
+      // reloaded by the reconnect path (`discoverToolsForServer(..., true)`
+      // forwards to the pooled-session restart), and the tool was
+      // re-registered against the reconnected client.
       expect(discoverToolsForServer).toHaveBeenCalledWith(serverName, true);
+      expect(ensureTool).toHaveBeenCalledWith(appTool.name);
       // No second execution: the reconnected client never ran the tool.
       expect(reconnectedClient.callTool).not.toHaveBeenCalled();
     });
