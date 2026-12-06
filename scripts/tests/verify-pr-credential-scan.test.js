@@ -186,20 +186,71 @@ describe('scanIgnoredCredentials', () => {
 
   it('R9-3: an inherited GIT_DIR/GIT_WORK_TREE cannot steer the scan to a decoy', () => {
     const dir = makeRepo(['secrets/live.key'], ['*.key']);
+    const cfgDir = makeRepo(['src/app.ts'], []);
+    execFileSync(
+      'git',
+      [
+        'config',
+        '--local',
+        'remote.origin.url',
+        'https://ghp_FAKEPAT@github.com/o/r.git',
+      ],
+      { cwd: cfgDir, env: gitEnv },
+    );
+    const nestedDir = makeRepo(['src/app.ts'], []);
+    const subDir = join(nestedDir, 'subrepo');
+    mkdirSync(subDir, { recursive: true });
+    execFileSync('git', ['init', '-q', subDir], { env: gitEnv });
+    writeFileSync(join(subDir, '.gitignore'), '*.pem\n');
+    writeFileSync(join(subDir, 'inner.pem'), 'PRIVATE KEY\n');
     const decoy = makeRepo(['README.md'], ['node_modules/']);
-    const saved = {
-      GIT_DIR: process.env.GIT_DIR,
-      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
-      GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+    const hostileGitVars = {
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+      GIT_OBJECT_DIRECTORY: join(decoy, '.git', 'objects'),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: join(decoy, '.git', 'objects'),
     };
+    // Pre-import arm: spawn the real CLI child process with every GIT_* repo
+    // redirection variable already exported before module load across all three
+    // git surfaces (ignored files, .git/config, and nested repositories).
+    const cli = spawnSync(process.execPath, [SCRIPT, dir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...hostileGitVars },
+    });
+    expect(cli.status).toBe(1);
+    expect(cli.stdout).toContain(
+      'credential-shaped ignored entry: secrets/live.key',
+    );
+    const cfgCli = spawnSync(process.execPath, [SCRIPT, cfgDir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...hostileGitVars },
+    });
+    expect(cfgCli.status).toBe(1);
+    expect(cfgCli.stderr).toContain('credential-bearing git config');
+    const nestedCli = spawnSync(process.execPath, [SCRIPT, nestedDir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...hostileGitVars },
+    });
+    expect(nestedCli.status).toBe(1);
+    expect(nestedCli.stderr).toContain('nested git repository');
+
+    // Post-import arm: late mutations to process.env after module load also
+    // cannot steer the scan because buildSafeGitEnv() scrubs per invocation.
+    const saved = {};
+    for (const k of Object.keys(hostileGitVars)) {
+      saved[k] = process.env[k];
+    }
     try {
-      // An operator launching from a worktree-style wrapper exports these.
-      // Without deleting them the scan inspects the decoy, finds nothing,
-      // and the round proceeds with a live key readable inside the sandbox.
-      process.env.GIT_DIR = join(decoy, '.git');
-      process.env.GIT_WORK_TREE = decoy;
-      process.env.GIT_INDEX_FILE = join(decoy, '.git', 'index');
+      Object.assign(process.env, hostileGitVars);
       expect(scanIgnoredCredentials(dir)).toEqual(['secrets/live.key']);
+      expect(() => scanIgnoredCredentials(cfgDir)).toThrow(
+        /credential-bearing git config/,
+      );
+      expect(() => scanIgnoredCredentials(nestedDir)).toThrow(
+        /nested git repository/,
+      );
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];

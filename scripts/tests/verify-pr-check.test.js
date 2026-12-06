@@ -7083,6 +7083,11 @@ describe('bwrap lightweight backend contract', () => {
       'bwrap sandbox, as opposed to running in Docker.',
       'bwrap sandbox (mode=bwrap, backend=bubblewrap, network mode: unshare-net).',
       'bwrap sandbox; compatible-mode=v1 upstream.',
+      'bwrap sandbox; backend=bwrap.',
+      'bwrap sandbox; backend=bubblewrap.',
+      'bwrap sandbox; execution mode=prlimit-only.',
+      'bwrap sandbox; network mode=unshare-net.',
+      'bwrap sandbox; seccomp mode=2 active.',
     ]) {
       const noWarn = checkArtifacts({
         files: validFiles({
@@ -7104,9 +7109,12 @@ describe('bwrap lightweight backend contract', () => {
 
     for (const badTokenProse of [
       'bwrap sandbox (mode=container).',
+      'bwrap sandbox; backend=container.',
       'bwrap sandbox; backend=microvm',
       'bwrap sandbox; mode: "waived"',
+      'bwrap sandbox; mode: "docker".',
       'bwrap sandbox; backend: "docker"',
+      'bwrap sandbox; execution mode=prlimit-only, mode=container.',
     ]) {
       const tokenWarn = checkArtifacts({
         files: validFiles({

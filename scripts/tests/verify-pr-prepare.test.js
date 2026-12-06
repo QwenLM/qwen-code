@@ -38,6 +38,7 @@ import {
   detectMandatoryEscalations,
   gitStatusArgs,
   gitSupportsNoLazyFetch,
+  hasHostileInfoAttributes,
   hasPromisorCloneConfig,
   inspectInfoExclude,
   localFilterOverrides,
@@ -557,6 +558,10 @@ describe('git hardening', () => {
       'core.excludesFile=/dev/null',
       '-c',
       'core.attributesFile=/dev/null',
+      '-c',
+      'core.autocrlf=false',
+      '-c',
+      'core.eol=lf',
       // R10-3: a PR-writable .git/config could otherwise hide an in-place,
       // same-size, mtime-restored edit from the launch clean-tree gate.
       '-c',
@@ -5212,6 +5217,7 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'eslint-rules/no-config-object-create.js',
       'docs-site/scripts/evil.mjs',
       'packages/foo/tests/vite.config.ts',
+      'packages/foo/tests/.eslintrc.cjs',
       'packages/web-shell/client/App.tsx',
       'docs/design/sample.md',
       'docs/_meta.ts',
@@ -5300,6 +5306,7 @@ describe('trust classification and mandatory escalation (§4)', () => {
       'eslint-rules/no-config-object-create.js': 'non-inert-path',
       'docs-site/scripts/evil.mjs': 'non-inert-path',
       'packages/foo/tests/vite.config.ts': 'non-inert-path',
+      'packages/foo/tests/.eslintrc.cjs': 'non-inert-path',
       '.gitmodules': 'verify-or-sandbox-script',
       '.gitattributes': 'verify-or-sandbox-script',
       '.husky/pre-commit': 'verify-or-sandbox-script',
@@ -6128,6 +6135,21 @@ describe('trust classification and mandatory escalation (§4)', () => {
         headRefOid: head,
       });
       expect(written.executionApproval).toBeUndefined();
+      // Companion review-threads.json is written beside --context-out for bwrap
+      // rounds whenever review state was fetched, matching the in-clone copy.
+      const hostReviewFile = join(outDir, 'review-threads.json');
+      const cloneReviewFile = join(
+        dir,
+        'tmp',
+        'verify-context',
+        'pr42-review-threads.json',
+      );
+      expect(existsSync(hostReviewFile)).toBe(existsSync(cloneReviewFile));
+      if (existsSync(cloneReviewFile)) {
+        expect(readFileSync(hostReviewFile, 'utf8')).toBe(
+          readFileSync(cloneReviewFile, 'utf8'),
+        );
+      }
 
       // Fork / hardware-isolated PR is refused fail-closed before writing contextOut.
       const forkGhEnv = installFakeGh({
@@ -6154,6 +6176,25 @@ describe('trust classification and mandatory escalation (§4)', () => {
         '--execution bwrap requires executionClass=trusted-shared-kernel',
       );
       expect(existsSync(forkOut)).toBe(false);
+    });
+
+    it('hasHostileInfoAttributes flags active rules and throws on symlinks while accepting absent or comment-only files', () => {
+      const { dir } = makeRepo();
+      expect(hasHostileInfoAttributes(dir)).toBe(false);
+      const attrPath = join(dir, '.git', 'info', 'attributes');
+      writeFileSync(attrPath, '# comment only\n   \n');
+      expect(hasHostileInfoAttributes(dir)).toBe(false);
+      writeFileSync(attrPath, '* text\n');
+      expect(hasHostileInfoAttributes(dir)).toBe(true);
+      if (process.platform !== 'win32') {
+        const target = join(dir, 'attr-target');
+        writeFileSync(target, '* ident\n');
+        rmSync(attrPath, { force: true });
+        symlinkSync(target, attrPath);
+        expect(() => hasHostileInfoAttributes(dir)).toThrow(
+          /must be a regular file/,
+        );
+      }
     });
   });
 });

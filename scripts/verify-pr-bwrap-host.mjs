@@ -89,6 +89,7 @@ import {
   CREDENTIAL_PATHS,
   GIT_HARDENING,
   gitStatusArgs,
+  hasHostileInfoAttributes,
   hasHostileInfoExclude,
   localFilterOverrides,
   untrackedIgnoreSourceError,
@@ -917,6 +918,11 @@ function readSingleLinkJsonFile(filePath, label) {
 // marker is absent.
 export const ROUND_START_MARKER = '.verify-round-started';
 export const GUEST_CONTEXT_PATH = '/verify-context.json';
+export const GUEST_REVIEW_THREADS_PATH = '/review-threads.json';
+export const EXEC_HELPER_GUEST_PATH = '/bwrap-exec.py';
+const EXEC_HELPER_SOURCE = readFileSync(
+  fileURLToPath(new URL('./verify-pr-bwrap-exec.py', import.meta.url)),
+);
 // Fixed because the sandbox owns its netns: nothing else can bind it, and a
 // dynamic port would have to be discovered before the workload starts.
 export const PROXY_BRIDGE_PORT = 8317;
@@ -978,6 +984,8 @@ export function buildBwrapLaunchPlan({
   workCwd = '/work',
   hostHome = null,
   contextFile = null,
+  contextContent = null,
+  reviewThreadsContent = null,
   proxyBridgePort = null,
   guestNodePath = 'node',
   guestApiKey = null,
@@ -1244,6 +1252,11 @@ export function buildBwrapLaunchPlan({
       ),
     },
   ];
+  dataFiles.push({
+    guestPath: EXEC_HELPER_GUEST_PATH,
+    filename: 'bwrap-exec.py',
+    content: EXEC_HELPER_SOURCE,
+  });
   if (proxyBridgePort !== null) {
     // Delivered as bind-data rather than a file in the proxy directory: the
     // reaper removes that directory with a non-recursive rmdir on purpose, so
@@ -1338,10 +1351,26 @@ export function buildBwrapLaunchPlan({
   if (realProxyDir) {
     bwrapArgs.push('--ro-bind', realProxyDir, '/proxy');
   }
-  // The validated context is mounted read-only at a fixed guest path so the
-  // sandboxed command reads the same bytes the host verified, not a writable
-  // copy inside /work.
+  // Deliver the verified context snapshot via --ro-bind-data (immutable bytes
+  // captured at verification time) rather than live-binding the host file path,
+  // so a concurrent `prepare` reusing `--context-out` cannot change what the
+  // sandbox reads while execution-record.json binds the original digest. When a
+  // companion `review-threads.json` is present beside the context, deliver it
+  // read-only at `/review-threads.json` so standard workloads receive it too.
+  let contextBytes = null;
+  let reviewThreadsBytes = null;
   let realContextFile = null;
+  if (contextContent !== null) {
+    if (
+      typeof contextContent !== 'string' &&
+      !Buffer.isBuffer(contextContent)
+    ) {
+      throw new Error('contextContent must be a string or Buffer');
+    }
+    contextBytes = Buffer.isBuffer(contextContent)
+      ? contextContent
+      : Buffer.from(contextContent, 'utf8');
+  }
   if (contextFile !== null) {
     if (typeof contextFile !== 'string' || !isAbsolute(contextFile)) {
       throw new Error('contextFile must be an absolute path');
@@ -1350,7 +1379,54 @@ export function buildBwrapLaunchPlan({
     if (!lstatSync(realContextFile).isFile()) {
       throw new Error(`contextFile is not a regular file: ${contextFile}`);
     }
-    bwrapArgs.push('--ro-bind', realContextFile, GUEST_CONTEXT_PATH);
+    if (contextBytes === null) {
+      contextBytes = readFileSync(realContextFile);
+    }
+  }
+  if (reviewThreadsContent !== null) {
+    if (
+      typeof reviewThreadsContent !== 'string' &&
+      !Buffer.isBuffer(reviewThreadsContent)
+    ) {
+      throw new Error('reviewThreadsContent must be a string or Buffer');
+    }
+    reviewThreadsBytes = Buffer.isBuffer(reviewThreadsContent)
+      ? reviewThreadsContent
+      : Buffer.from(reviewThreadsContent, 'utf8');
+  } else if (realContextFile !== null) {
+    const companionPath = join(dirname(realContextFile), 'review-threads.json');
+    let companionSt = null;
+    try {
+      companionSt = lstatSync(companionPath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        throw new Error(
+          `review-threads.json unreadable (${error.code ?? 'ERR'}): ${companionPath}`,
+        );
+      }
+    }
+    if (companionSt !== null) {
+      if (companionSt.isSymbolicLink() || !companionSt.isFile()) {
+        throw new Error(
+          `review-threads.json must be a regular non-symlink file: ${companionPath}`,
+        );
+      }
+      reviewThreadsBytes = readFileSync(companionPath);
+    }
+  }
+  if (contextBytes !== null) {
+    dataFiles.push({
+      guestPath: GUEST_CONTEXT_PATH,
+      filename: 'verify-context.json',
+      content: contextBytes,
+    });
+  }
+  if (reviewThreadsBytes !== null) {
+    dataFiles.push({
+      guestPath: GUEST_REVIEW_THREADS_PATH,
+      filename: 'review-threads.json',
+      content: reviewThreadsBytes,
+    });
   }
 
   let nextFd = 3;
@@ -1431,99 +1507,16 @@ export function buildBwrapLaunchPlan({
       : `"${guestNodePath}" ${PROXY_BRIDGE_GUEST_PATH} ${proxyBridgePort} /proxy/model.sock ${bridgeReadyPath} &\n` +
         `i=0\nwhile [ ! -f ${bridgeReadyPath} ] && [ "$i" -lt 200 ]; do i=$((i+1)); sleep 0.05; done\n` +
         `[ -f ${bridgeReadyPath} ] || exit 127\n`;
-  // Resolvability is not executability, and the gap recurs at every level of
-  // the shebang chain: `command -v` accepts a directory on some shells, a
-  // script whose interpreter is absent or is itself a directory, and an
-  // `env` whose target is missing. Walk the chain instead of patching one
-  // level, so the marker is written only for a program that can actually run.
-  // A resolved name without a slash is a builtin/function: there is no file to
-  // inspect. The depth bound fails closed — the kernel refuses deep chains
-  // anyway, so refusing them here cannot reject a runnable workload.
-  const execProbe =
-    'set -f\n' +
-    // Prove the shebang reader works rather than checking that its tools
-    // resolve: a missing, non-executable or broken head/sed all yield an
-    // empty read, which would otherwise pass as "no shebang" and skip the
-    // chain check. Validating the tools with the reader itself is circular.
-    "[ \"$(printf '#!x\\n' | head -c 3 | sed -n '1s/^#!//p')\" = x ] || exit 126\n" +
-    'dq=\'"\'; sq="\'"\n' +
-    'resolve_exec() {\n' +
-    '  rp=$(command -v "$1") || exit 127\n' +
-    // Every position needs an external executable file. `exec <builtin>` is
-    // not portable — dash refuses cd/eval/umask/command outright and bash
-    // refuses eval — so a slashless name is resolved through PATH the way
-    // execvp does, not accepted because command -v named a builtin.
-    '  case "$rp" in\n' +
-    '    */*) ;;\n' +
-    '    *) rp=$(IFS=:; for d in $PATH; do if [ -f "${d:-.}/$1" ] && [ -x "${d:-.}/$1" ]; then printf \'%s\' "${d:-.}/$1"; break; fi; done)\n' +
-    '       [ -n "$rp" ] || exit 127 ;;\n' +
-    '  esac\n' +
-    '  [ -f "$rp" ] && [ -x "$rp" ] || exit 126\n' +
-    '  rs=$(head -c 256 "$rp" 2>/dev/null | sed -n \'1s/^#!//p\')\n' +
-    '  [ -n "$rs" ] || return 0\n' +
-    '  rd=$2\n' +
-    '  rt=$3\n' +
-    '  [ "$rt" -gt 0 ] || exit 126\n' +
-    '  set -- $rs\n' +
-    '  [ -n "$1" ] || exit 127\n' +
-    // The kernel resolves every #! interpreter (including env itself) as an
-    // absolute path and enforces the direct-recursion bound before dispatch.
-    '  case "$1" in /*) ;; *) exit 127 ;; esac\n' +
-    '  [ "$rd" -gt 0 ] || exit 126\n' +
-    '  case "$1" in */env)\n' +
-    // Stat and walk the env interpreter itself in a subshell so an absent,
-    // non-executable, directory, or broken-shebang env binary fails closed
-    // without clobbering the caller's positional or loop state.
-    '    (resolve_exec "$1" $((rd - 1)) $((rt - 1))) || exit $?\n' +
-    '    shift\n' +
-    '    re_split=0\n' +
-    '    while [ $# -gt 0 ]; do\n' +
-    '      case "$1" in\n' +
-    '        -S|--split-string) re_split=1; shift; continue ;;\n' +
-    '        -S*) ra=${1#-S}; shift; set -- "$ra" "$@"; re_split=1; continue ;;\n' +
-    '        --split-string=*) ra=${1#--split-string=}; shift; set -- "$ra" "$@"; re_split=1; continue ;;\n' +
-    // No env option other than -S is modelled, before or after it. Skipping
-    // an unknown one certified `-S -x sh`, which env refuses with 125, and
-    // `-S -u sh`, where env takes sh as the option argument and re-execs the
-    // script forever.
-    '        -*) exit 126 ;;\n' +
-    // Only past -S does env split the tail and apply leading assignments.
-    // Requiring at least one character before `=` (`?*=*`) also fails closed on
-    // empty-name assignments (`=foo`, rejected by POSIX setenv / BSD env): they
-    // fall through to `resolve_exec` and are refused rather than skipped.
-    '        ?*=*) [ "$re_split" = 1 ] || exit 126; shift; continue ;;\n' +
-    '        *)\n' +
-    // Without -S the kernel passes the whole tail as one argument, so the
-    // program is that entire string, not its first word.
-    '          if [ "$re_split" = 0 ]; then\n' +
-    '            resolve_exec "$*" 5 $((rt - 1))\n' +
-    '            return 0\n' +
-    '          fi\n' +
-    // Refuse any -S shebang containing quotes, backslashes, or `$` instead of
-    // approximating env -S's own quoting/expansion grammar (which previously
-    // certified `-S sh -c "echo BRIDGE"` where the script body never runs).
-    '          case "$rs" in *"$dq"*|*"$sq"*|*\\\\*|*\'$\'*) exit 126 ;; esac\n' +
-    // The first non-option word is the program; a later word is its argument,
-    // so scanning past an unresolvable one would certify a round env refuses.
-    '          resolve_exec "$1" 5 $((rt - 1))\n' +
-    '          return 0\n' +
-    '      esac\n' +
-    '    done\n' +
-    '    exit 127\n' +
-    // Two different chain mechanisms: a direct shebang recurses inside one
-    // execve and the kernel refuses the sixth indirection, while each env hop
-    // is a fresh process whose counter resets. Only the direct one is bounded
-    // here; the total bound above exists to terminate cycles, not to model
-    // the kernel. A conservative one-argument rule is kept for the direct
-    // case: it also refuses runnable `perl -w -T`, which is disclosed.
-    '  ;; *) [ $# -le 2 ] || exit 126\n' +
-    '     resolve_exec "$1" $((rd - 1)) $((rt - 1)) ;; esac\n' +
-    '}\n' +
-    'resolve_exec "$1" 5 32\n';
+  // Delegate exec certification to the read-only `--ro-bind-data` helper
+  // (`/bwrap-exec.py`, invoked with `python3 -I` isolated mode). It uses a
+  // kernel `O_CLOEXEC` pipe + fork + direct `os.execve` so the marker is
+  // written if and only if the kernel actually execs the workload (closing
+  // UTF-8 BOM shebangs, missing ELF dynamic loaders, and unmodelled binfmt
+  // corners while still certifying workloads that run and exit 126/127).
   bwrapArgs.push(
     '/usr/bin/sh',
     '-c',
-    `${execProbe}${bridgeBlock}: > "$0"; exec "$@"`,
+    `${bridgeBlock}exec /usr/bin/python3 -I ${EXEC_HELPER_GUEST_PATH} "$0" "$@"`,
     guestMarkerPath,
     ...command,
   );
@@ -1552,7 +1545,8 @@ export function buildBwrapLaunchPlan({
     trustedScriptsMounted: Boolean(realTrustedScripts),
     proxySocketMounted: Boolean(realProxyDir),
     proxyBridgePort,
-    contextMounted: Boolean(realContextFile),
+    contextMounted: Boolean(contextBytes),
+    reviewThreadsMounted: Boolean(reviewThreadsBytes),
     startMarkerPath: guestMarkerPath,
     artifactInsideClone,
     workCwd,
@@ -1570,7 +1564,8 @@ export function buildBwrapLaunchPlan({
     prlimitApplied,
     artifactGuestPath: guestArtifactPath,
     startMarkerGuestPath: guestMarkerPath,
-    contextMounted: Boolean(realContextFile),
+    contextMounted: Boolean(contextBytes),
+    reviewThreadsMounted: Boolean(reviewThreadsBytes),
     launchPolicyDigest: sha256Json(policySummary),
     policySummary,
   };
@@ -1722,14 +1717,11 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
     return `prCloneDir refused by promisor lazy-fetch hardening: ${promisorErr}`;
   }
   const gitBaseArgs = [
-    '-C',
-    realPrClone,
-    '-c',
-    'core.fsmonitor=false',
-    '-c',
-    'core.hooksPath=/dev/null',
+    ...GIT_HARDENING,
     '-c',
     'protocol.ext.allow=never',
+    '-C',
+    realPrClone,
   ];
   const gitSafeEnv = buildSafeGitEnv();
   const topRes = spawnSync(
@@ -1781,6 +1773,14 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
   return null;
 }
 
+function hashGitBlob(buf, expectedOid) {
+  const algo = expectedOid.length === 64 ? 'sha256' : 'sha1';
+  return createHash(algo)
+    .update(`blob ${buf.length}\0`)
+    .update(buf)
+    .digest('hex');
+}
+
 // prepare and run are separate invocations: a tracked-file edit between them
 // keeps HEAD unchanged, so the launcher would execute code the record does not
 // name. Re-check the tree at launch, excluding only this round's own artifact
@@ -1788,10 +1788,29 @@ function verifyPrCloneHead(realPrClone, expectedHeadOid) {
 // the shape/seccomp gates so their more specific refusals are not masked.
 function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
   const gitSafeEnv = buildSafeGitEnv();
-  const filterOverrides = localFilterOverrides(realPrClone);
-  const statusArgs = [...gitStatusArgs(realPrClone)];
+  let filterOverrides;
+  try {
+    filterOverrides = localFilterOverrides(realPrClone);
+  } catch (error) {
+    return `prCloneDir git filter configuration could not be neutralized at launch (${error.message}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+  }
+  // On case-sensitive Linux filesystems (where bwrap runs), a PR-written
+  // core.ignoreCase=true in .git/config otherwise hides an untracked
+  // case-variant file (e.g. `app.js` beside tracked `App.js`) from `status`.
+  const linuxCaseHardening =
+    process.platform === 'linux' ? ['-c', 'core.ignoreCase=false'] : [];
+  const rawStatusArgs = gitStatusArgs(realPrClone);
+  const statusCIdx = rawStatusArgs.indexOf('-C');
+  const statusArgs =
+    linuxCaseHardening.length > 0 && statusCIdx !== -1
+      ? [
+          ...rawStatusArgs.slice(0, statusCIdx),
+          ...linuxCaseHardening,
+          ...rawStatusArgs.slice(statusCIdx),
+        ]
+      : [...rawStatusArgs];
   if (typeof excludeRel === 'string' && excludeRel !== '') {
-    statusArgs.push('--', `:(exclude)${excludeRel}`);
+    statusArgs.push('--', `:(exclude,literal)${excludeRel}`);
   }
   const dirty = spawnSync('git', statusArgs, {
     encoding: 'utf8',
@@ -1809,9 +1828,6 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
   // git status trusts the index, so an assume-unchanged or skip-worktree bit
   // set after prepare hides a tracked edit from the check above. Same rule as
   // prepare: only a plain cached 'H' entry exposes its worktree state.
-  // The checkout is bind-mounted read-write, so a round can write .git/config.
-  // Without the same hardening the status call carries, ls-files refreshes the
-  // index and runs core.fsmonitor as the invoking user, outside the sandbox.
   const flagged = spawnSync(
     'git',
     [...filterOverrides, ...GIT_HARDENING, '-C', realPrClone, 'ls-files', '-v'],
@@ -1832,12 +1848,9 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
     const shown = opaque.slice(0, 5).join(', ');
     return `prCloneDir tracked entries hide their worktree state at launch (${shown}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
   }
-  // Reuse prepare's ignore-source refusals rather than a subset: the clone is
-  // bound read-write and reused, so an earlier round can write a .gitignore
-  // or .git/info/exclude that hides a payload from both status and ls-files.
-  // The exclusion keeps this round's own artifact output out of the check.
-  // Convert a throw (e.g. symlinked or oversize .git/info/exclude) into a
-  // structured refusal matching prepare rather than rejecting runBwrapRound.
+  // Reuse prepare's ignore-source and attributes refusals: the clone is bound
+  // read-write and reused, so an earlier round can write `.gitignore`,
+  // `.git/info/exclude`, or `.git/info/attributes` to steer git.
   try {
     if (hasHostileInfoExclude(realPrClone)) {
       return `prCloneDir .git/info/exclude hides worktree state at launch — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
@@ -1845,142 +1858,148 @@ function verifyPrCloneClean(realPrClone, expectedHeadOid, excludeRel) {
   } catch (error) {
     return `prCloneDir .git/info/exclude could not be validated at launch (${error.message}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
   }
+  try {
+    if (hasHostileInfoAttributes(realPrClone)) {
+      return `prCloneDir .git/info/attributes alters worktree comparison at launch — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+    }
+  } catch (error) {
+    return `prCloneDir .git/info/attributes could not be validated at launch (${error.message}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+  }
   const ignoreErr = untrackedIgnoreSourceError(realPrClone, { excludeRel });
   if (ignoreErr) {
     return `prCloneDir ignore source hides worktree state at launch (${ignoreErr}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
   }
-  // Never trust the clone's own .git/index stat cache: because /work is bound
-  // read-write, a previous round can modify a tracked file and rewrite
-  // .git/index's stat fields + trailing SHA-1 so status and ls-files both
-  // report clean. Seed a host-owned throwaway index directly from HEAD (zero
-  // stat cache) and hash every tracked file against HEAD's tree.
-  const scratchIdxDir = mkdtempSync(join(tmpdir(), 'qwen-verify-idx-'));
-  try {
-    chmodSync(scratchIdxDir, 0o700);
-    const idxEnv = {
-      ...gitSafeEnv,
-      GIT_INDEX_FILE: join(scratchIdxDir, 'index'),
-    };
-    const baseArgs = [...filterOverrides, ...GIT_HARDENING, '-C', realPrClone];
-    const readTree = spawnSync('git', [...baseArgs, 'read-tree', 'HEAD'], {
+  // Never trust `.git/index` stat caches or git clean conversions (`* text=auto`,
+  // `core.autocrlf`, `working-tree-encoding`, `ident`, `core.symlinks`,
+  // `core.fileMode`): enumerate HEAD's tree directly and cryptographically hash
+  // every tracked regular file and symlink on disk against its HEAD blob OID.
+  const tree = spawnSync(
+    'git',
+    [...GIT_HARDENING, '-C', realPrClone, 'ls-tree', '-r', '-z', 'HEAD'],
+    {
       encoding: 'utf8',
-      env: idxEnv,
+      env: gitSafeEnv,
       timeout: 30000,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    if (readTree.status !== 0) {
-      return `prCloneDir HEAD tree could not be read into throwaway index (${readTree.error?.code ?? readTree.status}): ${realPrClone}`;
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  if (tree.status !== 0) {
+    return `prCloneDir HEAD tree could not be enumerated (${tree.error?.code ?? tree.status}): ${realPrClone}`;
+  }
+  const suspects = [];
+  for (const rec of (tree.stdout ?? '').split('\0')) {
+    if (!rec) continue;
+    const tab = rec.indexOf('\t');
+    if (tab === -1) continue;
+    const [mode, _type, oid] = rec.slice(0, tab).split(' ');
+    const relPath = rec.slice(tab + 1);
+    if (!relPath || !oid) continue;
+    if (mode === '160000') continue;
+    const absFile = join(realPrClone, relPath);
+    let st;
+    try {
+      st = lstatSync(absFile);
+    } catch {
+      return `prCloneDir tracked content differs from HEAD at launch (missing: ${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
     }
-    const refreshed = spawnSync(
+    if (mode === '120000') {
+      if (!st.isSymbolicLink()) {
+        return `prCloneDir tracked content differs from HEAD at launch (not a symlink: ${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+      }
+      const targetBuf = readlinkSync(absFile, 'buffer');
+      if (hashGitBlob(targetBuf, oid) !== oid) {
+        return `prCloneDir tracked content differs from HEAD at launch (symlink target mismatch: ${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+      }
+      continue;
+    }
+    if (mode !== '100644' && mode !== '100755') continue;
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return `prCloneDir tracked content differs from HEAD at launch (not a regular file: ${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+    }
+    if (
+      process.platform !== 'win32' &&
+      ((st.mode & 0o111) !== 0) !== (mode === '100755')
+    ) {
+      return `prCloneDir tracked content differs from HEAD at launch (mode mismatch: ${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+    }
+    const rawBuf = readFileSync(absFile);
+    if (hashGitBlob(rawBuf, oid) !== oid) {
+      suspects.push({ relPath, oid, rawBuf });
+    }
+  }
+  if (suspects.length > 0) {
+    // Only tracked in-repo `.gitattributes` rules can legitimately alter disk
+    // bytes relative to the HEAD blob (`ident: set` -> `$Id: <oid> $`, and
+    // `eol: crlf` -> LF-to-CRLF checkout). Check both attributes in one call
+    // with `GIT_HARDENING` (external attributesFile neutralized, info/attributes
+    // already refused above).
+    const attrs = spawnSync(
       'git',
-      [...baseArgs, 'update-index', '--refresh'],
+      [
+        ...GIT_HARDENING,
+        '-C',
+        realPrClone,
+        'check-attr',
+        '--stdin',
+        '-z',
+        'ident',
+        'eol',
+      ],
       {
+        input: `${suspects.map((s) => s.relPath).join('\0')}\0`,
         encoding: 'utf8',
-        env: idxEnv,
-        timeout: 60000,
+        env: gitSafeEnv,
+        timeout: 15000,
         maxBuffer: 16 * 1024 * 1024,
       },
     );
-    if (refreshed.status !== 0 || (refreshed.stdout ?? '').trim() !== '') {
-      const shown = (refreshed.stdout ?? refreshed.stderr ?? '')
-        .trim()
-        .split('\n')
-        .slice(0, 5)
-        .join(', ');
-      return `prCloneDir tracked content differs from HEAD at launch (${shown || refreshed.status}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+    if (attrs.status !== 0) {
+      return `prCloneDir tracked attributes could not be checked (${attrs.error?.code ?? attrs.status}): ${realPrClone}`;
     }
-    // `update-index --refresh` runs git's `ident` clean conversion, which
-    // collapses any `$Id: ... $` edit back to `$Id$`. For tracked files with
-    // `ident: set` (zero on typical repos), verify raw bytes directly against
-    // the HEAD blob, permitting only git's own `$Id: <blobOid> $` expansion.
-    const staged = spawnSync('git', [...baseArgs, 'ls-files', '-s', '-z'], {
-      encoding: 'utf8',
-      env: idxEnv,
-      timeout: 15000,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    if (staged.status !== 0) {
-      return `prCloneDir tracked index could not be listed (${staged.error?.code ?? staged.status}): ${realPrClone}`;
+    const attrMap = new Map();
+    const tokens = (attrs.stdout ?? '').split('\0');
+    for (let i = 0; i + 2 < tokens.length; i += 3) {
+      const p = tokens[i];
+      const name = tokens[i + 1];
+      const val = tokens[i + 2];
+      if (!attrMap.has(p)) attrMap.set(p, {});
+      attrMap.get(p)[name] = val;
     }
-    const entriesByPath = new Map();
-    const pathList = [];
-    for (const rec of (staged.stdout ?? '').split('\0')) {
-      if (!rec) continue;
-      const tab = rec.indexOf('\t');
-      if (tab === -1) continue;
-      const [mode, oid] = rec.slice(0, tab).split(' ');
-      const relPath = rec.slice(tab + 1);
-      if (!relPath) continue;
-      entriesByPath.set(relPath, { mode, oid });
-      pathList.push(relPath);
-    }
-    if (pathList.length > 0) {
-      const attrs = spawnSync(
+    for (const { relPath, oid, rawBuf } of suspects) {
+      const fileAttrs = attrMap.get(relPath) ?? {};
+      const identSet = fileAttrs.ident === 'set';
+      const crlfEol = fileAttrs.eol === 'crlf';
+      if (!identSet && !crlfEol) {
+        return `prCloneDir tracked content differs from HEAD at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
+      }
+      const blobRes = spawnSync(
         'git',
-        [
-          ...GIT_HARDENING,
-          '-C',
-          realPrClone,
-          'check-attr',
-          '--stdin',
-          '-z',
-          'ident',
-        ],
+        [...GIT_HARDENING, '-C', realPrClone, 'cat-file', 'blob', oid],
         {
-          input: `${pathList.join('\0')}\0`,
-          encoding: 'utf8',
+          encoding: 'buffer',
           env: gitSafeEnv,
-          timeout: 15000,
-          maxBuffer: 16 * 1024 * 1024,
+          timeout: 10000,
+          maxBuffer: 32 * 1024 * 1024,
         },
       );
-      if (attrs.status !== 0) {
-        return `prCloneDir ident attributes could not be checked (${attrs.error?.code ?? attrs.status}): ${realPrClone}`;
+      if (blobRes.status !== 0 || !Buffer.isBuffer(blobRes.stdout)) {
+        return `prCloneDir HEAD blob could not be read for ${relPath}: ${realPrClone}`;
       }
-      const tokens = (attrs.stdout ?? '').split('\0');
-      for (let i = 0; i + 2 < tokens.length; i += 3) {
-        const relPath = tokens[i];
-        const value = tokens[i + 2];
-        if (value !== 'set') continue;
-        const entry = entriesByPath.get(relPath);
-        if (!entry || (entry.mode !== '100644' && entry.mode !== '100755')) {
-          continue;
-        }
-        const blobRes = spawnSync(
-          'git',
-          [...GIT_HARDENING, '-C', realPrClone, 'cat-file', 'blob', entry.oid],
-          {
-            encoding: 'buffer',
-            env: gitSafeEnv,
-            timeout: 10000,
-            maxBuffer: 32 * 1024 * 1024,
-          },
-        );
-        if (blobRes.status !== 0 || !Buffer.isBuffer(blobRes.stdout)) {
-          return `prCloneDir HEAD blob could not be read for ident file ${relPath}: ${realPrClone}`;
-        }
-        const absFile = join(realPrClone, relPath);
-        let st;
-        try {
-          st = lstatSync(absFile);
-        } catch {
-          return `prCloneDir ident file missing at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
-        }
-        if (!st.isFile()) {
-          return `prCloneDir ident file is not a regular file at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
-        }
-        const worktreeRaw = readFileSync(absFile).toString('latin1');
-        const normalized = worktreeRaw.replaceAll(
-          `$Id: ${entry.oid} $`,
-          '$Id$',
-        );
-        if (normalized !== blobRes.stdout.toString('latin1')) {
+      let expected = blobRes.stdout.toString('latin1');
+      if (crlfEol) {
+        expected = expected.replace(/(?<!\r)\n/g, '\r\n');
+      }
+      let actual = rawBuf.toString('latin1');
+      if (identSet) {
+        actual = actual.replaceAll(`$Id: ${oid} $`, '$Id$');
+      }
+      if (actual !== expected) {
+        if (identSet) {
           return `prCloneDir ident-attributed file differs from HEAD at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
         }
+        return `prCloneDir tracked content differs from HEAD at launch (${relPath}) — the execution record names ${expectedHeadOid}, so refuse to run code it does not name`;
       }
     }
-  } finally {
-    rmSync(scratchIdxDir, { recursive: true, force: true });
   }
   return null;
 }
@@ -2320,6 +2339,73 @@ export async function runBwrapRound({
     return result;
   }
 
+  // R15-2: refuse a caller-supplied --bwrap-bin / --prlimit-bin inside any
+  // PR-writable or round-state root BEFORE probeBwrapCapabilities spawns it on
+  // the host outside any namespace.
+  for (const [flag, binPath] of [
+    ['--bwrap-bin', bwrapBin],
+    ['--prlimit-bin', prlimitBin],
+  ]) {
+    if (typeof binPath !== 'string' || binPath === '') continue;
+    const rawResolved = isAbsolute(binPath) ? resolve(binPath) : null;
+    let realBin = rawResolved;
+    try {
+      if (rawResolved) realBin = realpathSync(rawResolved);
+    } catch {
+      // Let probeBwrapCapabilities report missing/unreadable paths below.
+    }
+    for (const cand of [rawResolved, realBin]) {
+      if (!cand) continue;
+      if (
+        withinPrefix(realPrClone, cand) ||
+        withinPrefix(canonicalArtifact, cand) ||
+        withinPrefix(canonicalLauncher, cand)
+      ) {
+        errors.push(
+          `${flag} must live outside prCloneDir, artifactDir and launcherDir (PR-writable): ${cand}`,
+        );
+        return result;
+      }
+    }
+  }
+
+  // Companion review-threads snapshot beside the host context snapshot
+  // (`review-threads.json` or `pr<N>-review-threads.json`, best-effort when
+  // absent; fail-closed if present as a symlink, non-regular file, or invalid
+  // JSON) is captured once and delivered read-only via --ro-bind-data.
+  let reviewThreadsText = null;
+  const rtCandidates = [join(dirname(realContext), 'review-threads.json')];
+  if (Number.isInteger(contextSnapshot.pr) && contextSnapshot.pr > 0) {
+    rtCandidates.push(
+      join(dirname(realContext), `pr${contextSnapshot.pr}-review-threads.json`),
+    );
+  }
+  for (const reviewThreadsPath of rtCandidates) {
+    let rtSt = null;
+    try {
+      rtSt = lstatSync(reviewThreadsPath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        errors.push(
+          `review-threads.json unreadable (${error.code ?? 'ERR'}): ${reviewThreadsPath}`,
+        );
+        return result;
+      }
+    }
+    if (rtSt !== null) {
+      const rtRead = readSingleLinkJsonFile(
+        reviewThreadsPath,
+        'review threads snapshot',
+      );
+      if (rtRead.error) {
+        errors.push(rtRead.error);
+        return result;
+      }
+      reviewThreadsText = rtRead.text;
+      break;
+    }
+  }
+
   const probe = probeBwrapCapabilities({
     bwrapBin,
     prlimitBin,
@@ -2500,6 +2586,8 @@ export async function runBwrapRound({
       maxFsizeBytes,
       workCwd,
       contextFile: realContext,
+      contextContent: ctxRead.text,
+      reviewThreadsContent: reviewThreadsText,
       proxyBridgePort: proxyOptions ? PROXY_BRIDGE_PORT : null,
       guestApiKey: proxyToken,
       guestNodePath:
@@ -3257,6 +3345,36 @@ async function main(argv) {
       keyFilePath: keyRead.realPath,
       maxRequests: opts.modelMaxRequests,
     };
+  }
+
+  // R15-2: also enforce at the CLI boundary before invoking runBwrapRound so a
+  // PR-shipped --bwrap-bin inside prCloneDir/artifactDir/launcherDir exits 2
+  // immediately without ever touching the binary.
+  if (opts.bwrapBin) {
+    const resolveForBin = (p) => {
+      try {
+        return realpathSync(p);
+      } catch {
+        return resolve(p);
+      }
+    };
+    const binCandidates = [
+      resolve(opts.bwrapBin),
+      resolveForBin(opts.bwrapBin),
+    ];
+    const forbiddenRoots = [
+      resolveForBin(opts.prCloneDir),
+      resolveForBin(opts.artifactDir),
+      resolveForBin(opts.launcherDir),
+    ];
+    for (const cand of binCandidates) {
+      if (forbiddenRoots.some((r) => withinPrefix(r, cand))) {
+        process.stderr.write(
+          `verify-pr bwrap run: --bwrap-bin must live outside prCloneDir, artifactDir and launcherDir (PR-writable): ${cand}\n`,
+        );
+        return 2;
+      }
+    }
   }
 
   const out = await runBwrapRound({

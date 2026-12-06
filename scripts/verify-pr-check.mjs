@@ -1603,18 +1603,32 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
       }
       // If the line also echoes a structured `mode=` / `backend=` token (or
       // JSON-quoted `mode: "..."`), verify it matches bwrap rather than
-      // contradicting boundary.json. Unquoted `mode: <word>` prose phrases
-      // (such as "network mode: unshare-net") are intentionally ignored.
+      // contradicting boundary.json. Drop `.` from the value class so a
+      // sentence-ending period (`backend=bwrap.`) is not folded into the token,
+      // and for `mode` only treat known boundary/isolation modes as boundary
+      // declarations so labelled phrases (`execution mode=prlimit-only.`) and
+      // unquoted prose (`network mode: unshare-net`) stay silent.
+      const OTHER_BOUNDARY_MODES = new Set([
+        ...BOUNDARY_MODES.filter((m) => m !== 'bwrap'),
+        'docker',
+        'podman',
+        'host',
+        'firecracker',
+        'vfkit',
+        'provider-vm',
+        'qemu',
+      ]);
       for (const match of content.matchAll(
-        /(?<![a-z0-9_-])(?:backend|mode)(?:\s*=\s*["'`]?([a-z0-9._-]+)["'`]?|\s*:\s*["'`]([a-z0-9._-]+)["'`])/gi,
+        /(?<![a-z0-9_-])(backend|mode)(?:\s*=\s*["'`]?([a-z0-9_-]+)["'`]?|\s*:\s*["'`]([a-z0-9_-]+)["'`])/gi,
       )) {
-        const declared = (match[1] ?? match[2] ?? '').toLowerCase();
-        if (declared !== 'bwrap' && declared !== 'bubblewrap') {
-          warnings.push(
-            `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line declares ${match[0]} — the structured boundary token contradicts boundary.json`,
-          );
-          break;
-        }
+        const key = match[1].toLowerCase();
+        const declared = (match[2] ?? match[3] ?? '').toLowerCase();
+        if (declared === 'bwrap' || declared === 'bubblewrap') continue;
+        if (key === 'mode' && !OTHER_BOUNDARY_MODES.has(declared)) continue;
+        warnings.push(
+          `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line declares ${match[0]} — the structured boundary token contradicts boundary.json`,
+        );
+        break;
       }
     }
     // A waiver/VM is contradicted by prose naming a container runtime. Probe

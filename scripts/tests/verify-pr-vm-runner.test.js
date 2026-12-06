@@ -273,7 +273,7 @@ describe('verify-pr-vm-runner backend selection (fail-closed)', () => {
     } else {
       expect(cliOk.status).toBe(1);
       expect(`${cliOk.stdout}\n${cliOk.stderr}`).toMatch(
-        /only supported on Linux|unsupported-platform/,
+        /bwrap backend requested but Linux bubblewrap with unprivileged user namespaces is unavailable \(refusing downgrade\)/,
       );
     }
     const cliBwrapWithoutBackend = spawnSync(

@@ -280,7 +280,9 @@ function isProvablyInertPath(p) {
     return true;
   }
   if (
-    !/(?:^|\/)[^/]+\.config\.[cm]?[jt]sx?$/i.test(p) &&
+    !/(?:^|\/)(?:[^/]+\.config\.[cm]?[jt]sx?|\.[^/]+rc\.[cm]?[jt]s)$/i.test(
+      p,
+    ) &&
     (/(?:^|\/)(?:__tests__|tests?|e2e)\//i.test(p) ||
       /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p) ||
       /^integration-tests\//i.test(p))
@@ -1052,6 +1054,12 @@ export const GIT_HARDENING = [
   // tracked in-repo .gitattributes intact.
   '-c',
   'core.attributesFile=/dev/null',
+  // Prevent a PR-writable .git/config from rewriting line endings during clean
+  // conversions; tracked in-repo `.gitattributes` rules still take precedence.
+  '-c',
+  'core.autocrlf=false',
+  '-c',
+  'core.eol=lf',
   // A PR-writable .git/config can otherwise hide an in-place, same-size,
   // mtime-restored edit from both halves of the launch clean-tree gate.
   '-c',
@@ -1367,14 +1375,7 @@ function singleLineOutput(result) {
   return trimmed;
 }
 
-/**
- * Inspects git's info/exclude for active patterns and returns `{ path, hostile }`.
- * A fresh clone has only the commented default there; active patterns hide
- * untracked files from the clean-tree check, and unlike core.excludesFile no
- * `-c` can neutralize this file, so the gate refuses it instead of reading a
- * steered status.
- */
-export function inspectInfoExclude(root) {
+function inspectGitInfoFile(root, fileName) {
   const resolved = runGit(
     ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
     root,
@@ -1392,13 +1393,13 @@ export function inspectInfoExclude(root) {
     if (!raw) {
       throw new Error(
         (fallback.stderr || resolved.stderr || '').trim() ||
-          'could not resolve git common dir for info/exclude',
+          `could not resolve git common dir for info/${fileName}`,
       );
     }
     commonDir = isAbsolute(raw) ? raw : resolve(root, raw);
   }
   const infoDir = join(commonDir, 'info');
-  const path = join(infoDir, 'exclude');
+  const path = join(infoDir, fileName);
   try {
     const dirStat = lstatSync(infoDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
@@ -1426,16 +1427,42 @@ export function inspectInfoExclude(root) {
     .some((rawLine) => {
       const line = rawLine.replace(/\r$/, '');
       if (line.startsWith('#')) return false;
-      // gitignore(5) treats only empty / trailing-ASCII-space-only lines as
-      // blank and '#' only at column 0 as a comment; leading spaces, tabs or
-      // non-ASCII whitespace before '#' (or a lone tab) are active patterns.
+      // gitignore(5) / gitattributes(5) treat only blank lines and column-0 '#'
+      // comments as inactive; leading spaces, tabs, or non-ASCII whitespace
+      // before '#' are treated as active rules (fail-closed).
       return line.replace(/ +$/, '') !== '';
     });
   return { path, hostile };
 }
 
+/**
+ * Inspects git's info/exclude for active patterns and returns `{ path, hostile }`.
+ * A fresh clone has only the commented default there; active patterns hide
+ * untracked files from the clean-tree check, and unlike core.excludesFile no
+ * `-c` can neutralize this file, so the gate refuses it instead of reading a
+ * steered status.
+ */
+export function inspectInfoExclude(root) {
+  return inspectGitInfoFile(root, 'exclude');
+}
+
 export function hasHostileInfoExclude(root) {
   return inspectInfoExclude(root).hostile;
+}
+
+/**
+ * Inspects git's info/attributes for active rules and returns `{ path, hostile }`.
+ * Unlike core.attributesFile, no `-c` can neutralize `.git/info/attributes`; an
+ * attacker with write access to `/work` could otherwise inject `text` or
+ * `working-tree-encoding` rules that make `update-index --refresh` accept
+ * altered worktree bytes.
+ */
+export function inspectInfoAttributes(root) {
+  return inspectGitInfoFile(root, 'attributes');
+}
+
+export function hasHostileInfoAttributes(root) {
+  return inspectInfoAttributes(root).hostile;
 }
 
 const HUSKY_V9_HOOK_SHIMS = new Set([
@@ -1547,7 +1574,7 @@ export function untrackedIgnoreSourceError(root, { excludeRel = null } = {}) {
       '--ignore-submodules=dirty',
       '-z',
       // A launcher reusing this gate must not refuse its own round output.
-      ...(excludeRel ? ['--', `:(exclude)${excludeRel}`] : []),
+      ...(excludeRel ? ['--', `:(exclude,literal)${excludeRel}`] : []),
     ],
     root,
     { encoding: null },
@@ -2663,6 +2690,19 @@ function main(argv) {
         expectedParent: outParentCanonical,
         next: contextBytes,
       });
+      if (options.execution === 'bwrap') {
+        const hostReviewPath = join(dirname(outPath), 'review-threads.json');
+        if (normalizeFsPath(hostReviewPath) !== normalizeFsPath(outPath)) {
+          planned.push({
+            path: hostReviewPath,
+            label: 'host review snapshot',
+            expectedParent: outParentCanonical,
+            next: review.state
+              ? `${JSON.stringify(review.state, null, 2)}\n`
+              : null,
+          });
+        }
+      }
     }
     const records = [];
     for (const item of planned) {

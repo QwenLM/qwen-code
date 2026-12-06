@@ -1016,65 +1016,42 @@ fail-closed: `--execution bwrap` never downgrades `hardware-isolated` work.
    - **Launch integrity — what makes a round certifiable:** the launcher refuses
      to certify a round whose workload never ran, and re-checks the workspace at
      launch rather than trusting `prepare` alone.
-     - The command after `--` is resolved the way exec resolves it, then its
-       shebang chain is walked: every program in the chain must be an
-       executable regular file, and an `env` shebang's target is resolved too.
-       Without `-S` the kernel hands env the whole tail as one argument, so a
-       multi-word tail names one program, not a program plus arguments. A
-       leading NAME=VALUE word is an assignment env applies, not the program,
-       but only past `-S`: without it the whole tail is one argument and env
-       re-execs the script forever. A shebang may carry at most one argument
-       word: the kernel passes the tail as a single argument, and whether an
-       interpreter accepts several options inside it is interpreter-specific,
-       so the walker takes the conservative side.
-       Resolvability alone is not enough — a shell resolver accepts a script
-       with a missing interpreter, and some shells accept a directory. Every
-       position needs an external executable file, including the command after
-       `--`: a slashless name is looked up through PATH the way execvp does,
-       because running a builtin through exec is not portable — dash refuses
-       cd, eval, umask and command, and bash refuses eval. A name with an
-       external counterpart, such as true or echo, still resolves and runs.
-       Only then does the wrapper write `.verify-round-started` in the
-       artifact directory and hand control to the command; the host clears any
-       stale marker first and removes it afterwards. Exit codes 126/127 from a
-       command that really ran are still certified.
-     - These shapes need another program's own grammar and are refused: an
-       `env` option other than `-S` or `--split-string`, before the target or
-       after it; any env -S line carrying quotes, backslashes, or `$`; an
-       empty-name assignment (`=foo`); and two option words after a non-env
-       interpreter. The last has a one-word workaround — write perl -wT rather
-       than perl -w -T.
-     - Several of those refusals are deliberate over-refusals: the workload
-       would run, and the conservative side is taken so a round that never
-       started is never certified. Under `-S`, these are over-refusals —
-       `-i`, `-v`, `--debug`, `--unset=NAME`, `--chdir=DIR`, and quoted
-       targets all run. So are two option words after a non-env interpreter,
-       with the one-word workaround above, and a builtin with no external
-       counterpart that bash can run through its exec builtin but dash cannot.
-       This is a conservative bound, not an enumeration of everything that can
-       run.
-     - Two chain mechanisms are bounded differently. A direct shebang recurses
-       inside one execve and the kernel refuses the sixth indirection, so the
-       walker refuses it too. Each env -S hop is a fresh process whose
-       counter resets, so those chains are not kernel-bounded; the walker
-       still stops after 32 hops to terminate a cycle, and a longer legitimate
-       chain is refused.
+     - Launch certification is observed directly from kernel execution rather
+       than modelled by a shell text scan: a read-only helper script delivered
+       via `--ro-bind-data` opens an `O_CLOEXEC` pipe, forks, and calls direct
+       execve without shell `ENOEXEC` fallback. The helper writes
+       `.verify-round-started` in the artifact directory if and only if the
+       kernel closes the pipe on a successful execution, so missing binaries,
+       broken ELF dynamic loaders, UTF-8 BOM shebangs, non-executable files,
+       and deep direct shebang chains never certify a round, while a workload
+       that runs and exits 126 or 127 still does. Standard OS env shebangs are
+       unwrapped up to 32 hops before calling execve so an unresolvable or
+       broken target also fails before the marker is written. Options other
+       than `-S` or `--split-string`, empty-name assignments, and `-S` lines
+       carrying quotes, backslashes, or dollar signs are refused rather than
+       guessed.
      - The checkout must be clean at launch, not only at `prepare`: a tracked
        edit between the two keeps `HEAD` unchanged while changing the code that
-       runs. Launch re-runs status, refuses non-`H` index flags, reuses
-       prepare's ignore-source gates with this round's artifact directory
-       excluded, hashes every tracked file against a host-owned throwaway index
-       seeded from `HEAD` (ignoring the clone's own index stat cache),
-       and verifies raw bytes for `ident`-attributed files. Commit or stash
-       local edits before running, or the round is refused.
+       runs. Launch re-runs status with case sensitivity pinned on Linux,
+       refuses non-`H` index flags, reuses prepare's ignore-source and
+       info-attributes gates with this round's artifact directory excluded
+       literally, and cryptographically hashes every tracked file and symlink
+       from `HEAD` against raw bytes on disk without relying on index stat
+       caches or clean line-ending conversions, permitting only exact tracked
+       ident and CRLF eol expansions. Commit or stash local edits before
+       running, or the round is refused.
      - Gitignored credential-shaped files in the checkout are refused, matching
        the container recipe's scan.
+     - `--bwrap-bin` and `--prlimit-bin` must live outside the PR checkout,
+       artifact directory, and launcher directory before preflight spawns them.
      - `--model-key-file` is checked against every source the finished plan
        binds, including the default read-only system binds, not just the
        caller-supplied mounts.
-     - The validated context is mounted read-only at /verify-context.json and
-       published as `QWEN_VERIFY_CONTEXT`. Read it there rather than from a
-       writable copy under /work.
+     - The validated context bytes and any companion review-threads snapshot
+       are delivered read-only as bind-data at /verify-context.json alongside
+       the companion review-threads file, published as `QWEN_VERIFY_CONTEXT` so
+       later invocations reusing the same output path cannot mutate what the
+       sandbox reads. Read them there rather than from a writable copy under /work.
    - **Model proxy client path:** the shipped provider speaks HTTP to a
      `baseURL` and does not read `QWEN_VERIFY_PROXY_SOCKET`. With
      `--model-upstream` and `--model-key-file`, the launcher starts a host-authored
