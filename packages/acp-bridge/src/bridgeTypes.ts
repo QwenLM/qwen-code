@@ -1423,11 +1423,36 @@ export interface BridgeSessionGoal {
   } | null;
 }
 
+export interface SessionPrCommentActivityInfo {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type SessionPrReviewDecisionInfo =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export interface SessionPrActivityInfo {
+  observedAt: string;
+  commentsObservedAt?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  reviewDecision?: SessionPrReviewDecisionInfo;
+  latestComment?: SessionPrCommentActivityInfo;
+}
+
 export interface SessionPrInfo {
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
   state?: 'open' | 'merged' | 'closed';
+  /** Daemon-derived GitHub activity; absent until a full view succeeds. */
+  activity?: SessionPrActivityInfo;
   /**
    * Binding provenance: `create`/`worktree` are the session's own delivery
    * units; `review` is a PR merely mentioned in a review/verify command and is
@@ -1453,8 +1478,8 @@ export interface SessionPrIssueInfo {
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
-  /** Issues are daemon-derived, never client-bound — the input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues'>;
+  /** Observations are daemon-derived, never client-bound — input omits them. */
+  pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
   /** Full binding list after the update (return value only; ignored on input). */
   prs?: SessionPrInfo[];
 }
@@ -1684,6 +1709,7 @@ export const DAEMON_ATTACHMENT_REFERENCES_META_KEY =
   'qwen.daemon.attachmentReferences';
 export const DAEMON_ATTACHMENT_CONTEXT_META_KEY =
   'qwen.daemon.attachmentContext';
+export const DAEMON_ATTACHMENT_PATH_META_KEY = 'qwen.daemon.attachmentPath';
 export const MAX_TRUSTED_MODEL_PROMPT_CHARS = 64 * 1024;
 
 export function isValidTrustedModelPrompt(value: unknown): value is string {
@@ -2137,6 +2163,11 @@ export type BridgeWorkspaceGenerationNotificationEvent = Exclude<
   BridgeWorkspaceGenerationStreamEvent,
   { type: 'done' }
 >;
+
+export interface BridgeWorkspaceGenerationOptions {
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<SessionStartupConfig['reasoningEffort'], 'default'>;
+}
 
 /** A daemon-owned worker completion injected into its parent session. */
 /**
@@ -2949,12 +2980,13 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     req: BridgeSessionTurnIndexPageRequest,
   ): Promise<BridgeSessionTurnIndexPage>;
 
-  /** Cancel a background task in a live session. */
+  /** Cancel a background task or session-scoped cron/wakeup in a live session. */
   cancelSessionTask(
     sessionId: string,
     taskId: string,
-    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow',
+    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow' | 'cron',
     context?: BridgeClientRequestContext,
+    source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }>;
 
   /**
@@ -3318,6 +3350,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<SessionAttachmentReference[]>;
 
+  /** Check the selected bridge's live or persisted attachment store for maintenance. */
+  hasSessionAttachments(sessionId: string): Promise<boolean>;
+
   removeSessionAttachment(
     sessionId: string,
     attachmentId: string,
@@ -3520,6 +3555,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     prompt: string,
     signal: AbortSignal,
     originatorClientId: string | undefined,
+    options?: BridgeWorkspaceGenerationOptions,
   ): AsyncIterable<BridgeWorkspaceGenerationStreamEvent>;
 
   /**

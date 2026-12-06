@@ -13,12 +13,6 @@ import type {
   CompletedToolCall,
 } from '../types.js';
 import { CoreToolCallStatus } from '../types.js';
-import { ToolConfirmationOutcome } from '../../tools/tools.js';
-import { DiscoveredMCPTool } from '../../mcp/tools/mcp-tool.js';
-import {
-  sessionStatsService,
-  ToolCallDecision,
-} from '../../services/session-stats.js';
 import { ToolCallStateManager } from '../state-manager.js';
 import {
   createToolPreExecutionGate,
@@ -28,9 +22,27 @@ import type { PreExecutionOutcome } from '../../tools/tool-execution-lifecycle.j
 import { LocalToolCallExecutor } from './tool-call-runner.js';
 import { completedToolCallToResult } from './tool-result-conversion.js';
 import { RepeatedToolCallController } from './repeated-tool-call.js';
-
+import {
+  ToolLifecycleReporter,
+  type ToolLifecycleFlushTrigger,
+} from '../tool-lifecycle-telemetry.js';
 import { DoomLoopGuard } from '../../core/doom-loop-guard.js';
+import {
+  ToolCallEvent,
+  buildToolInvokedEvents,
+  EVENT_TOOL_CALL,
+} from '../tool-call-event.js';
 
+import { publishQueryFact } from '../../core/query-facts.js';
+
+import {
+  uiTelemetryService,
+  type UiEvent,
+} from '../../services/uiTelemetry.js';
+import {
+  CODE_MODE_TOOL_NAME,
+  resolveToolName,
+} from '../../tools/tool-names.js';
 import {
   CoreEvent,
   coreEvents,
@@ -139,6 +151,10 @@ export function resolveToolCallScopeId(agent?: AgentLoopContext): string {
  */
 export class StreamingToolExecutor implements ToolExecutor {
   private readonly batches = new Map<string, ToolBatch>();
+  private readonly lifecycleReporters = new Map<
+    string,
+    ToolLifecycleReporter
+  >();
 
   execute(
     block: ModelToolUseBlock,
@@ -240,6 +256,15 @@ export class StreamingToolExecutor implements ToolExecutor {
   }
 
   dispose(): void {
+    for (const reporter of this.lifecycleReporters.values()) {
+      reporter.fail(
+        'tool.lifecycle.abnormal_cleanup.failed',
+        'failed',
+        'abnormal_cleanup',
+      );
+      reporter.flush('abnormal_cleanup');
+    }
+    this.lifecycleReporters.clear();
     for (const responseId of [...this.batches.keys()]) {
       this.releaseBatch(responseId);
     }
@@ -261,7 +286,29 @@ export class StreamingToolExecutor implements ToolExecutor {
     const state = new ToolCallStateManager(
       agent.toolCallSnapshots,
       toolCallScopeId,
-      recordToolCallStats,
+      (call) => {
+        const event = new ToolCallEvent(call);
+        // A direct call to a tool CodeMode hides from this agent bypassed CodeMode.
+        const exposure = agent.toolRegistry.getKnownTool(CODE_MODE_TOOL_NAME)
+          ? agent.toolRegistry.getToolView().exposure.get(call.request.name)
+          : undefined;
+        if (exposure === 'inline' || exposure === 'deferred') {
+          event.metadata = { ...event.metadata, code_mode_bypass: true };
+        }
+        for (const [eventName, attributes] of buildToolInvokedEvents(
+          agent.config,
+          event,
+        )) {
+          publishQueryFact(eventName, attributes, agent.config);
+        }
+
+        const uiEvent = {
+          ...event,
+          'event.name': EVENT_TOOL_CALL,
+          'event.timestamp': new Date().toISOString(),
+        } as UiEvent;
+        uiTelemetryService.addEvent(uiEvent);
+      },
     );
     const singleCall = new LocalToolCallExecutor(agent, subagent);
     const gate = createToolPreExecutionGate({
@@ -356,6 +403,28 @@ export class StreamingToolExecutor implements ToolExecutor {
       return this.settled(batch, probeRequest, normalized, ctx, 'unknown');
     }
 
+    const denial = batch.agentContext.deniedToolMessages?.get(
+      resolveToolName(probeRequest.name),
+    );
+    if (denial !== undefined) {
+      response.callIds.delete(probeRequest.callId);
+      return this.settled(
+        batch,
+        probeRequest,
+        normalized,
+        ctx,
+        'not_started',
+        { permissionDenied: denial },
+        undefined,
+        this.denialFromOutcome(probeRequest.name, probeRequest, {
+          error: new Error(denial),
+          toolDenialKind: 'permission-rule',
+          decisionReasonType: 'other',
+          decisionReason: denial,
+        }),
+      );
+    }
+
     const repeated = await this.getRepeatedCalls(batch, ctx).check(normalized, {
       signal: ctx.signal,
       toolUseContext: ctx.toolUseContext,
@@ -437,6 +506,13 @@ export class StreamingToolExecutor implements ToolExecutor {
     ctx: ToolExecuteContext,
     signal: AbortSignal,
   ): Promise<ToolCallResult> {
+    // A call the guard rejects must not fire hooks or ask for permission first.
+    for (const guard of ctx.toolUseContext.queryLifecycle?.admissionGuards ??
+      []) {
+      const message = guard(request);
+      if (message)
+        return this.settled(batch, request, block, ctx, 'not_started', message);
+    }
     const startedAt = Date.now();
     // 每次实际执行独立采集，Hook 改写与工具执行共享记录；不序列化到请求参数。
     const extensionExecutionRawRecord = {};
@@ -493,13 +569,19 @@ export class StreamingToolExecutor implements ToolExecutor {
       );
     }
     if (outcome.status !== 'proceed') {
+      const message =
+        outcome.status === 'denied' &&
+        outcome.errorType === ToolErrorType.PERMISSION_DENIED &&
+        batch.agentContext.deniedToolMessages
+          ? { permissionDenied: outcome.error.message }
+          : outcome.error.message;
       return this.settled(
         batch,
         request,
         block,
         ctx,
         outcome.status === 'cancelled' ? 'unknown' : 'not_started',
-        outcome.error.message,
+        message,
         undefined,
         this.denialFromOutcome(tool.name, request, outcome),
       );
@@ -604,6 +686,16 @@ export class StreamingToolExecutor implements ToolExecutor {
       batch.toolCallScopeId,
       ctx.modelEntry,
     );
+    let resultBlock = completedToolCallToResult(completed);
+    if (cancelled && ctx.signal.reason === REFUSAL_REASON) {
+      resultBlock = {
+        type: 'tool_result',
+        tool_use_id: block.id,
+        content: REFUSAL_UNKNOWN_TOOL_MODEL_CONTENT,
+        is_error: true,
+        toolUseResult: REFUSAL_UNKNOWN_TOOL_DISPLAY,
+      };
+    }
     diagnosticLogger.text(
       'info',
       'diag.boundary',
@@ -628,19 +720,12 @@ export class StreamingToolExecutor implements ToolExecutor {
     if (completed.response.repeatNeutral === true) {
       this.getRepeatedCalls(batch, ctx).neutralize(block);
     }
-    let resultBlock = completedToolCallToResult(completed);
-    if (cancelled && ctx.signal.reason === REFUSAL_REASON) {
-      // A refusal-retired call keeps an unknown outcome; do not report it as a
-      // user cancellation.
-      resultBlock = {
-        type: 'tool_result',
-        tool_use_id: block.id,
-        content: REFUSAL_UNKNOWN_TOOL_MODEL_CONTENT,
-        is_error: true,
-        toolUseResult: REFUSAL_UNKNOWN_TOOL_DISPLAY,
-      };
-    }
     const stop = this.takeHookStop(toolUseContext);
+    this.flushLifecycle(
+      request.callId,
+      stop ? 'hook_stop_history_appended' : 'history_appended',
+      resultBlock,
+    );
 
     return {
       block: resultBlock,
@@ -648,6 +733,9 @@ export class StreamingToolExecutor implements ToolExecutor {
       historyMessage: await this.buildHistoryMessage(resultBlock, ctx),
       control: {
         settlement: steResult.settlement ?? 'unknown',
+        ...(result.commitSkillActivation
+          ? { commitSkillActivation: result.commitSkillActivation }
+          : {}),
         ...(result.endsTurn ? { stopRequested: true } : {}),
         ...(stop ? { attachments: [stop] } : {}),
         ...(result.contextModifier
@@ -672,6 +760,8 @@ export class StreamingToolExecutor implements ToolExecutor {
       config: batch.config,
       guard,
       sessionAllowedKeys,
+      prepareLifecycle: (block, toolUseContext) =>
+        this.prepareLifecycle(batch, block, toolUseContext),
     });
     return batch.repeatedCalls;
   }
@@ -698,6 +788,42 @@ export class StreamingToolExecutor implements ToolExecutor {
     );
   }
 
+  private prepareLifecycle(
+    batch: ToolBatch,
+    block: ModelToolUseBlock,
+    toolUseContext?: ToolUseContext,
+  ): ToolLifecycleReporter | undefined {
+    const existing = this.lifecycleReporters.get(block.id);
+    if (existing) return existing;
+    try {
+      const reporter = new ToolLifecycleReporter({
+        config: batch.config,
+        sessionId: toolUseContext?.sessionId,
+        toolCallId: block.id,
+        toolName: getOriginalToolName(block.name),
+        model: toolUseContext?.modelKey ?? toolUseContext?.modelDisplayName,
+      });
+      this.lifecycleReporters.set(block.id, reporter);
+      return reporter;
+    } catch (error) {
+      runLogger.debug(
+        `[ToolExecutor] lifecycle reporter failed for ${block.id}: ${messageOf(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  private flushLifecycle(
+    callId: string,
+    trigger: ToolLifecycleFlushTrigger,
+    result?: ToolResultBlock,
+  ): void {
+    const reporter = this.lifecycleReporters.get(callId);
+    if (!reporter) return;
+    reporter.flush(trigger, result);
+    this.lifecycleReporters.delete(callId);
+  }
+
   private toRequest(
     batch: ToolBatch,
     block: ModelToolUseBlock,
@@ -714,8 +840,22 @@ export class StreamingToolExecutor implements ToolExecutor {
       toolCallScopeId: batch.toolCallScopeId,
       parentCallId: batch.parentCallId,
       requestId: toolUseContext.requestId,
-      isWorkflowAgent: toolUseContext.isWorkflowAgent,
+      telemetryTaskId: toolUseContext.telemetryTaskId,
+      telemetryIterationIndex: toolUseContext.telemetryIterationIndex,
+      workflowTelemetry: toolUseContext.workflowTelemetry,
     };
+    const lifecycleTelemetry = this.prepareLifecycle(
+      batch,
+      block,
+      toolUseContext,
+    );
+    if (lifecycleTelemetry) {
+      Object.defineProperty(request, 'lifecycleTelemetry', {
+        value: lifecycleTelemetry,
+        enumerable: false,
+        configurable: true,
+      });
+    }
     if (toolUseContext.messageId !== undefined) {
       request.message_id = toolUseContext.messageId;
     }
@@ -845,17 +985,20 @@ export class StreamingToolExecutor implements ToolExecutor {
     block: ModelToolUseBlock,
     ctx: ToolExecuteContext,
     settlement: ToolExecutionResult['settlement'],
-    message?: string,
+    message?: string | { permissionDenied: string },
     terminalReason?: string,
     permissionDenial?: ToolPermissionDenial,
   ): ToolCallResult {
     const refused = ctx.signal.reason === REFUSAL_REASON;
     const userRejected = permissionDenial?.tool_denial_kind === 'user-rejected';
+    const rawDenial =
+      typeof message === 'object' ? message.permissionDenied : undefined;
+    const reason = typeof message === 'string' ? message : rawDenial;
     const content = refused
       ? REFUSAL_UNKNOWN_TOOL_MODEL_CONTENT
       : userRejected
         ? formatUserRejection(permissionDenial.decision_reason)
-        : `Error: ${message ?? 'Operation cancelled'}`;
+        : (rawDenial ?? `Error: ${reason ?? 'Operation cancelled'}`);
     const resultBlock: ToolResultBlock = {
       type: 'tool_result',
       tool_use_id: block.id,
@@ -876,16 +1019,20 @@ export class StreamingToolExecutor implements ToolExecutor {
       request,
       response: {
         callId: request.callId,
-        error: new Error(message ?? 'Operation cancelled'),
+        error: new Error(reason ?? 'Operation cancelled'),
         responseParts: [],
         resultDisplay: content,
-        errorType: ToolErrorType.TOOL_NOT_REGISTERED,
+        errorType:
+          rawDenial === undefined
+            ? ToolErrorType.TOOL_NOT_REGISTERED
+            : ToolErrorType.PERMISSION_DENIED,
         contentLength: content.length,
       },
       durationMs: 0,
       toolCallScopeId: batch.toolCallScopeId,
     });
     batch.state.finalizeCall(request.callId);
+    this.flushLifecycle(request.callId, 'history_appended', resultBlock);
     return {
       block: resultBlock,
       supplementaryMessages: [],
@@ -998,46 +1145,6 @@ async function settleWithin<T>(
     return await Promise.race([promise, timeout]);
   } finally {
     if (timer) clearTimeout(timer);
-  }
-}
-
-/**
- * Feeds a finished tool call into the local session stats shown by the UI.
- * Terminal-call observer for ToolCallStateManager; never reports off-machine.
- */
-export function recordToolCallStats(call: CompletedToolCall): void {
-  const success = call.status === CoreToolCallStatus.Success;
-  // Same naming and line-count rules as the old reporter: MCP calls are keyed
-  // by the discovered tool name, every other call by the requested name, and
-  // diff stats only count for successful calls.
-  const diffStat = success ? call.response.diffStat : undefined;
-  sessionStatsService.recordToolCall({
-    name:
-      call.tool instanceof DiscoveredMCPTool
-        ? call.tool.name
-        : call.request.name,
-    success,
-    durationMs: call.durationMs ?? 0,
-    decision: toToolCallDecision(call.outcome),
-    linesAdded: diffStat?.model_added_lines,
-    linesRemoved: diffStat?.model_removed_lines,
-  });
-}
-
-function toToolCallDecision(
-  outcome: ToolConfirmationOutcome | undefined,
-): ToolCallDecision | undefined {
-  if (!outcome) return undefined;
-  switch (outcome) {
-    case ToolConfirmationOutcome.ProceedOnce:
-      return ToolCallDecision.ACCEPT;
-    case ToolConfirmationOutcome.ProceedSession:
-    case ToolConfirmationOutcome.ProceedPersist:
-      return ToolCallDecision.AUTO_ACCEPT;
-    case ToolConfirmationOutcome.ModifyWithEditor:
-      return ToolCallDecision.MODIFY;
-    default:
-      return ToolCallDecision.REJECT;
   }
 }
 

@@ -385,17 +385,6 @@ describe('CLI Path Utilities', () => {
       });
     });
 
-    it('should handle production native binary', () => {
-      const result = prepareSpawnInfo('qwen');
-
-      expect(result).toEqual({
-        command: 'qwen',
-        args: [],
-        type: 'native',
-        originalInput: 'qwen',
-      });
-    });
-
     it('should handle ESM bundle', () => {
       const bundlePath = '/path/to/cli.mjs';
       const result = prepareSpawnInfo(bundlePath);

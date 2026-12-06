@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -131,6 +132,7 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedModelDiagnosticProjection modelDiagnostics;
     private final ManagedActivityDiagnosticProjection activityDiagnostics;
     private final ManagedMcpSettingsProjection mcpSettingsProjection;
+    private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
 
     @Autowired(required = false)
@@ -147,6 +149,7 @@ public class JdbcManagedExtensionRecordStore
         this.modelDiagnostics = new ManagedModelDiagnosticProjection(jdbc, this);
         this.activityDiagnostics = new ManagedActivityDiagnosticProjection(jdbc, this);
         this.mcpSettingsProjection = new ManagedMcpSettingsProjection(jdbc, sessions);
+        this.skillActivationProjection = new ManagedSkillActivationProjection(jdbc);
     }
 
     /** A store beside no public Session table, which announces nothing. */
@@ -190,6 +193,11 @@ public class JdbcManagedExtensionRecordStore
 
     public Optional<JsonNode> diagnosticConfigRef(String tenantId, String sessionId) {
         return ManagedExtensionQueries.configRef(jdbc, tenantId, sessionId);
+    }
+
+    @Override
+    public Optional<JsonNode> diagnosticSkillActivationRef(String tenantId, String sessionId) {
+        return ManagedExtensionQueries.skillActivationRef(jdbc, tenantId, sessionId);
     }
 
     public List<JsonNode> diagnosticMcpRecordRefs(String tenantId, String sessionId, int limit) {
@@ -547,6 +555,9 @@ public class JdbcManagedExtensionRecordStore
             if (ManagedMcpSettings.DOMAIN.equals(domain)) {
                 mcpSettingsProjection.project(tenantId, workspaceId, sessionId, payload, resources,
                         firstSequence + index, occurredAt, lines);
+            } else if (ManagedSkillActivationProjection.DOMAIN.equals(domain)) {
+                skillActivationProjection.project(tenantId, workspaceId, sessionId, payload, resources,
+                        firstSequence + index, occurredAt);
             }
             if (body != null) {
                 require(applied == 0, "A transaction carries at most one"
@@ -725,7 +736,7 @@ public class JdbcManagedExtensionRecordStore
         List<String> lineage = jdbc.query(
                         "SELECT session_id FROM ma_session WHERE session_kind = 'PUBLIC' AND"
                             + " tenant_id = ? AND parent_session_id = ? AND parent_child_run_id = ?"
-                            + " FOR UPDATE",
+                            + JdbcLockClauses.share(jdbc),
                 (result, rowNum) -> result.getString(1), tenantId,
                 sessionId, recordId);
         JsonNode named = record.get("childSessionId");

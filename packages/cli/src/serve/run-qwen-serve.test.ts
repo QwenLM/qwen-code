@@ -118,7 +118,11 @@ import type {
 } from '../commands/channel/pidfile.js';
 import { LARGE_PIPE_FRAME_THRESHOLD_BYTES } from './large-pipe-frame-observer.js';
 import type { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
-import { ChannelDeliveryError } from '../runtime/channel-delivery-ipc.js';
+import {
+  ChannelDeliveryError,
+  MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
+  type ChannelDeliveryRequest,
+} from '../runtime/channel-delivery-ipc.js';
 import { comparableBridgeOptions } from '../test-utils/bridge-options.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
@@ -193,6 +197,18 @@ describe('createBoundChannelDeliveryHandler', () => {
     target: { channelName: 'dingtalk', type: 'user' as const, id: 'user-1' },
     text: 'answer',
     promptId: 'prompt-1',
+  };
+  const scheduledBatch = {
+    sessionId: info.sessionId,
+    deliveryId: 'task-1:100',
+    source: 'scheduled' as const,
+    taskId: 'task-1',
+    firedAt: 100,
+    targets: [
+      info.target,
+      { channelName: 'feishu', type: 'chat' as const, id: 'group-1' },
+    ],
+    text: info.text,
   };
 
   it('routes only to the workspace captured by the bridge', async () => {
@@ -358,6 +374,67 @@ describe('createBoundChannelDeliveryHandler', () => {
     ).resolves.toEqual({ status: 'delivered' });
   });
 
+  it('correlates an authorized single-target scheduled delivery failure', async () => {
+    const scheduledInfo = {
+      sessionId: info.sessionId,
+      deliveryId: 'task-1:100',
+      source: 'scheduled' as const,
+      target: info.target,
+      text: info.text,
+      taskId: 'task-1',
+      firedAt: 100,
+    };
+    const deliverChannelMessage = vi
+      .fn()
+      .mockRejectedValue(
+        new ChannelDeliveryError(
+          'channel_delivery_timeout',
+          'Send to user-1 timed out.',
+        ),
+      );
+    const warn = vi.fn();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledInfo.sessionId,
+      taskId: scheduledInfo.taskId,
+      targets: [scheduledInfo.target],
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+      { warn },
+    );
+
+    const logFields = {
+      sessionId: scheduledInfo.sessionId,
+      deliveryId: scheduledInfo.deliveryId,
+      source: scheduledInfo.source,
+      channelName: scheduledInfo.target.channelName,
+    };
+    await expect(handler(scheduledInfo)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_timeout',
+    });
+    expect(warn).toHaveBeenLastCalledWith('channel delivery failed', {
+      ...logFields,
+      taskId: 'task-1',
+      firedAt: 100,
+      code: 'channel_delivery_timeout',
+      diagnostic: 'Send to <redacted> timed out.',
+    });
+    await expect(handler(scheduledInfo)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(warn).toHaveBeenLastCalledWith('channel delivery failed', {
+      ...logFields,
+      code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('consumes one-shot scheduled authorization before skipping an empty final', async () => {
     const getManager = vi.fn(() => undefined);
     const authorizations = new ChannelDeliveryAuthorizationStore();
@@ -397,6 +474,183 @@ describe('createBoundChannelDeliveryHandler', () => {
       status: 'failed',
       code: 'channel_delivery_invalid',
     });
+  });
+
+  it('delivers an authorized scheduled batch with independent results and no replay', async () => {
+    const deliverChannelMessage = vi.fn(
+      async (_workspace: string, request: ChannelDeliveryRequest) => {
+        if (request.channelName === 'dingtalk') {
+          throw new ChannelDeliveryError(
+            'channel_delivery_timeout',
+            'Send to user-1 timed out.',
+          );
+        }
+        return { delivered: true as const };
+      },
+    );
+    const warn = vi.fn();
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+      { warn },
+    );
+
+    const [result, replay] = await Promise.all([
+      handler(scheduledBatch),
+      handler(scheduledBatch),
+    ]);
+    expect(result).toEqual({
+      status: 'batch',
+      results: [
+        {
+          deliveryId: expect.any(String),
+          channelName: 'dingtalk',
+          status: 'failed',
+          code: 'channel_delivery_timeout',
+          error: 'Channel delivery timed out.',
+        },
+        {
+          deliveryId: expect.any(String),
+          channelName: 'feishu',
+          status: 'delivered',
+        },
+      ],
+    });
+    expect(deliverChannelMessage.mock.calls).toEqual([
+      [
+        '/canonical',
+        {
+          deliveryId: expect.any(String),
+          channelName: 'dingtalk',
+          target: { type: 'user', id: 'user-1' },
+          text: info.text,
+        },
+      ],
+      [
+        '/canonical',
+        {
+          deliveryId: expect.any(String),
+          channelName: 'feishu',
+          target: { type: 'chat', id: 'group-1' },
+          text: info.text,
+        },
+      ],
+    ]);
+    const ids = deliverChannelMessage.mock.calls.map(
+      ([, request]) => request.deliveryId,
+    );
+    expect(new Set(ids).size).toBe(2);
+    expect(result).toMatchObject({
+      results: ids.map((deliveryId) => ({ deliveryId })),
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'channel delivery failed',
+      expect.objectContaining({
+        sessionId: scheduledBatch.sessionId,
+        deliveryId: ids[0],
+        source: 'scheduled',
+        channelName: 'dingtalk',
+        taskId: 'task-1',
+        firedAt: 100,
+        code: 'channel_delivery_timeout',
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith('channel delivery failed', {
+      sessionId: scheduledBatch.sessionId,
+      deliveryId: scheduledBatch.deliveryId,
+      source: 'scheduled',
+      code: 'channel_delivery_invalid',
+    });
+    expect(JSON.stringify({ result, logs: warn.mock.calls })).not.toMatch(
+      /user-1|group-1/u,
+    );
+    expect(replay).toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers both scheduled targets with one worker slot available', async () => {
+    let inFlight = MAX_CHANNEL_DELIVERIES_IN_FLIGHT - 1;
+    const deliverChannelMessage = vi.fn(async () => {
+      if (inFlight >= MAX_CHANNEL_DELIVERIES_IN_FLIGHT) {
+        throw new ChannelDeliveryError(
+          'channel_delivery_queue_full',
+          'Channel delivery queue is full.',
+        );
+      }
+      inFlight++;
+      await Promise.resolve();
+      inFlight--;
+      return { delivered: true as const };
+    });
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: true,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      () => ({ deliverChannelMessage }) as never,
+      authorizations,
+    );
+
+    await expect(handler(scheduledBatch)).resolves.toMatchObject({
+      status: 'batch',
+      results: [
+        { channelName: 'dingtalk', status: 'delivered' },
+        { channelName: 'feishu', status: 'delivered' },
+      ],
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an edited batch before any send and consumes the exact empty batch', async () => {
+    const getManager = vi.fn(() => undefined);
+    const authorizations = new ChannelDeliveryAuthorizationStore();
+    authorizations.registerScheduledTask('/canonical', {
+      sessionId: scheduledBatch.sessionId,
+      taskId: scheduledBatch.taskId,
+      targets: scheduledBatch.targets,
+      recurring: false,
+    });
+    const handler = createBoundChannelDeliveryHandler(
+      '/canonical',
+      getManager,
+      authorizations,
+    );
+
+    await expect(
+      handler({ ...scheduledBatch, targets: [info.target] }),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    await expect(
+      handler({ ...scheduledBatch, text: '  \n' }),
+    ).resolves.toMatchObject({
+      status: 'batch',
+      results: [
+        { channelName: 'dingtalk', status: 'skipped' },
+        { channelName: 'feishu', status: 'skipped' },
+      ],
+    });
+    await expect(handler(scheduledBatch)).resolves.toMatchObject({
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+    });
+    expect(getManager).not.toHaveBeenCalled();
   });
 
   it('logs a sanitized diagnostic for unexpected delivery failures', async () => {
@@ -1612,6 +1866,64 @@ describe('workspace skill settings persistence', () => {
     ).rejects.toThrow('generation closed');
     expect(fs.readFileSync(path.join(qwenHome, 'settings.json'), 'utf8')).toBe(
       before,
+    );
+  });
+
+  it('persists and publishes a case-only change to an existing workspace Skill opt-in', async () => {
+    writeSkillSettings([]);
+    const file = path.join(workspace, '.qwen', 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ skills: { enabled: ['Review'] } }));
+    const bridge = makeRuntimeBridge();
+    bridge.queryWorkspaceStatus = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: workspace,
+      initialized: true,
+      skills: [],
+    });
+    vi.mocked(bridge.isChannelLive).mockReturnValue(false);
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+      },
+      { bridge, trustedWorkspace: true, preheatBridge: false },
+    );
+    await handle.runtimeReady;
+
+    const response = await fetch(
+      `${handle.url}/workspace/skills/review/enable`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      skillName: 'review',
+      changed: true,
+      activation: 'deferred',
+      sessionsRefreshed: 0,
+      sessionsFailed: 0,
+    });
+    expect(bridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).skills).toEqual({
+      enabled: ['review'],
+    });
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledTimes(1);
+    expect(bridge.publishWorkspaceEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'settings_changed',
+        data: expect.objectContaining({
+          scope: 'workspace',
+          key: 'skills.enabled',
+          value: ['review'],
+        }),
+      }),
     );
   });
 
@@ -5341,9 +5653,7 @@ describe('runQwenServe daemon logger wiring', () => {
 
     // Point daemon logger at our temp debug dir
     const origEnv = process.env['QWEN_RUNTIME_DIR'];
-    const originalScope = process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE'];
     process.env['QWEN_RUNTIME_DIR'] = tmpDir;
-    delete process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE'];
 
     try {
       const handle = await runQwenServe(
@@ -5377,10 +5687,6 @@ describe('runQwenServe daemon logger wiring', () => {
       expect(logContent).toContain(
         `workspace=${fs.realpathSync.native(workspace)}`,
       );
-      expect(logContent).toContain('project memory scope resolved');
-      expect(logContent).toContain('projectMemoryScope=workspace');
-      expect(logContent).toContain('projectMemoryScopeSource=default');
-      expect(logContent).toContain('projectMemoryScopeRaw=workspace');
 
       await Promise.all(
         Array.from({ length: 70 }, (_, index) =>
@@ -5412,11 +5718,6 @@ describe('runQwenServe daemon logger wiring', () => {
       delete process.env['QWEN_RUNTIME_DIR'];
       if (origEnv !== undefined) {
         process.env['QWEN_RUNTIME_DIR'] = origEnv;
-      }
-      if (originalScope === undefined) {
-        delete process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE'];
-      } else {
-        process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE'] = originalScope;
       }
     }
   }, 10_000);
@@ -7944,6 +8245,18 @@ describe('runQwenServe deployment profiles', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-cohost-b-')),
     );
     vi.stubEnv(QWEN_CODE_MANAGED_RUNTIME_ENV, undefined);
+    // Clear ambient proxy env before loadCliConfig below: Config installs a
+    // process-global undici EnvHttpProxyAgent when any proxy resolves, which
+    // persists across later tests in the same worker and routes non-NO_PROXY
+    // hosts (such as 0.0.0.0) to the runner's egress proxy.
+    for (const key of [
+      'HTTPS_PROXY',
+      'https_proxy',
+      'HTTP_PROXY',
+      'http_proxy',
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
     let a: RunHandle | undefined;
     let b: RunHandle | undefined;
     try {
@@ -7988,6 +8301,7 @@ describe('runQwenServe deployment profiles', () => {
         sessionIdGenerated: true,
       } as CliArgs);
       expect(turnConfig.getChannel()).toBe('managed');
+      expect(turnConfig.getProxy()).toBeUndefined();
       await b.close();
       b = undefined;
       await a.close();
@@ -10826,43 +11140,13 @@ describe('runQwenServe runtime startup failures', () => {
   });
 
   it.each([
+    ['boots without injecting a memory scope override', undefined, undefined],
     [
-      'defaults every runtime to workspace project-memory scope',
-      undefined,
-      undefined,
-      'workspace',
-    ],
-    [
-      'applies memoryProjectScope to every runtime without mutating process.env',
+      'accepts the deprecated memory scope option without replacing the environment',
       'workspace',
       'git-root',
-      'git-root',
     ],
-    [
-      'preserves the launch environment scope when the option is omitted',
-      'git-root',
-      undefined,
-      'git-root',
-    ],
-    [
-      'treats a blank launch environment scope as unset',
-      '',
-      undefined,
-      'workspace',
-    ],
-    [
-      'treats a whitespace-only launch environment scope as unset',
-      '   ',
-      undefined,
-      'workspace',
-    ],
-    [
-      'passes an unrecognized launch environment scope through unchanged',
-      'workspce',
-      undefined,
-      'workspce',
-    ],
-  ] as const)('%s', async (_name, launchScope, optionScope, expectedScope) => {
+  ] as const)('%s', async (_name, launchScope, optionScope) => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-memory-project-scope-')),
     );
@@ -10928,7 +11212,7 @@ describe('runQwenServe runtime startup failures', () => {
       for (const runtime of workspaceRegistry?.list() ?? []) {
         expect(
           runtime.env.effectiveEnv?.['QWEN_CODE_MEMORY_PROJECT_SCOPE'],
-        ).toBe(expectedScope);
+        ).toBe(launchScope);
       }
       expect(process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE']).toBe(launchScope);
     } finally {
@@ -10946,7 +11230,9 @@ describe('runQwenServe runtime startup failures', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-env-reload-')),
     );
     const originalRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    const originalMemoryBase = process.env['QWEN_CODE_MEMORY_BASE_DIR'];
     delete process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
     const originalBase = process.env['QWEN_TEST_BOOT_BASE'];
     const originalLeak = process.env['QWEN_TEST_RELOAD_LEAK'];
     const originalRemoved = process.env['QWEN_TEST_REMOVED_FROM_DOTENV'];
@@ -10974,6 +11260,9 @@ describe('runQwenServe runtime startup failures', () => {
               QWEN_TEST_RUNTIME_VALUE: runtimeMounted
                 ? reloadedRuntimeValue
                 : 'boot',
+              ...(runtimeMounted
+                ? { QWEN_CODE_MEMORY_BASE_DIR: '.reload-memory-base' }
+                : {}),
             },
           },
         }) as unknown as ReturnType<typeof settingsRuntime.loadSettings>,
@@ -11052,6 +11341,9 @@ describe('runQwenServe runtime startup failures', () => {
       expect(primaryRuntime?.sessionRuntimeBaseDir).toBe(pinnedRuntimeBaseDir);
       expect(capturedRuntimeEnv['QWEN_RUNTIME_DIR']).toBe(pinnedRuntimeBaseDir);
       expect(primaryRuntime?.env.workflowsEnabledBySettings).toBe(true);
+      expect(capturedRuntimeEnv).not.toHaveProperty(
+        'QWEN_CODE_MEMORY_BASE_DIR',
+      );
 
       vi.mocked(settingsRuntime.reloadEnvironment).mockClear();
       await workspace!.reloadModelProviders({
@@ -11079,6 +11371,9 @@ describe('runQwenServe runtime startup failures', () => {
       expect(primaryRuntime?.sessionRuntimeBaseDir).toBe(pinnedRuntimeBaseDir);
       expect(capturedRuntimeEnv['QWEN_RUNTIME_DIR']).toBe(pinnedRuntimeBaseDir);
       expect(primaryRuntime?.env.workflowsEnabledBySettings).toBe(false);
+      expect(capturedRuntimeEnv).not.toHaveProperty(
+        'QWEN_CODE_MEMORY_BASE_DIR',
+      );
 
       reloadedRuntimeValue = 'hot-synced';
       await expect(
@@ -11088,6 +11383,9 @@ describe('runQwenServe runtime startup failures', () => {
         }),
       ).resolves.toEqual({ status: 'applied' });
       expect(capturedRuntimeEnv['QWEN_TEST_RUNTIME_VALUE']).toBe('hot-synced');
+      expect(capturedRuntimeEnv).not.toHaveProperty(
+        'QWEN_CODE_MEMORY_BASE_DIR',
+      );
       expect(bridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
         'qwen/control/workspace/model-providers/reload',
         { cwd: tmpDir },
@@ -11143,6 +11441,11 @@ describe('runQwenServe runtime startup failures', () => {
         delete process.env['QWEN_RUNTIME_DIR'];
       } else {
         process.env['QWEN_RUNTIME_DIR'] = originalRuntimeDir;
+      }
+      if (originalMemoryBase === undefined) {
+        delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
+      } else {
+        process.env['QWEN_CODE_MEMORY_BASE_DIR'] = originalMemoryBase;
       }
       await handle.close();
     }
@@ -11336,13 +11639,15 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-secondary-env-reload-')),
     );
-    const primary = path.join(tmpDir, 'primary');
-    const secondary = path.join(tmpDir, 'secondary');
+    const primary = path.join(tmpDir, 'apps-api');
+    const secondary = path.join(tmpDir, 'apps', 'api');
     const dynamic = path.join(tmpDir, 'dynamic');
     const originalRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    const originalMemoryBase = process.env['QWEN_CODE_MEMORY_BASE_DIR'];
     delete process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
     fs.mkdirSync(primary);
-    fs.mkdirSync(secondary);
+    fs.mkdirSync(secondary, { recursive: true });
     fs.mkdirSync(dynamic);
     vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
@@ -11379,6 +11684,13 @@ describe('runQwenServe runtime startup failures', () => {
                     ? 'provider-reloaded'
                     : 'reloaded'
                 : 'boot',
+              ...(isSecondary
+                ? {
+                    QWEN_CODE_MEMORY_BASE_DIR: runtimeMounted
+                      ? path.join(primary, '.primary-runtime')
+                      : '.boot-memory-base',
+                  }
+                : {}),
             },
           },
         } as unknown as ReturnType<typeof settingsRuntime.loadSettings>;
@@ -11471,6 +11783,10 @@ describe('runQwenServe runtime startup failures', () => {
         pinnedRuntimeBaseDir,
       );
       expect(env.effectiveEnv?.['QWEN_RUNTIME_DIR']).toBe(pinnedRuntimeBaseDir);
+      const pinnedMemoryBase = path.join(secondary, '.boot-memory-base');
+      expect(env.effectiveEnv?.['QWEN_CODE_MEMORY_BASE_DIR']).toBe(
+        pinnedMemoryBase,
+      );
       expect(env.workflowsEnabledBySettings).toBe(true);
 
       await expect(
@@ -11489,6 +11805,9 @@ describe('runQwenServe runtime startup failures', () => {
         pinnedRuntimeBaseDir,
       );
       expect(env.effectiveEnv?.['QWEN_RUNTIME_DIR']).toBe(pinnedRuntimeBaseDir);
+      expect(env.effectiveEnv?.['QWEN_CODE_MEMORY_BASE_DIR']).toBe(
+        pinnedMemoryBase,
+      );
       expect(env.workflowsEnabledBySettings).toBe(false);
 
       const dynamicRuntime = await createWorkspaceRuntime!(dynamic, {
@@ -11513,6 +11832,9 @@ describe('runQwenServe runtime startup failures', () => {
       expect(env.effectiveEnv?.['QWEN_TEST_SECONDARY_ENV']).toBe(
         'provider-reloaded',
       );
+      expect(env.effectiveEnv?.['QWEN_CODE_MEMORY_BASE_DIR']).toBe(
+        pinnedMemoryBase,
+      );
 
       failEnvFileRead = true;
       await expect(
@@ -11529,6 +11851,11 @@ describe('runQwenServe runtime startup failures', () => {
       expect(env.envFileReadFailures).toEqual([]);
     } finally {
       await handle.close();
+      if (originalMemoryBase === undefined) {
+        delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
+      } else {
+        process.env['QWEN_CODE_MEMORY_BASE_DIR'] = originalMemoryBase;
+      }
       if (originalRuntimeDir === undefined) {
         delete process.env['QWEN_RUNTIME_DIR'];
       } else {
@@ -13467,6 +13794,32 @@ describe('runQwenServe runtime startup failures', () => {
       serveOptions: { hostname: '0.0.0.0' },
     });
     try {
+      // Dial 127.0.0.1 directly via node:http rather than fetch('http://0.0.0.0:…'):
+      // NO_PROXY omits 0.0.0.0, so any process-global undici EnvHttpProxyAgent
+      // routes http://0.0.0.0 probes through the runner's egress proxy (which
+      // cannot reach the container's local listener and resets the write with
+      // ECONNRESET), and 0.0.0.0 is not a portable connect target. Sending the
+      // non-loopback Host header alongside matching Origin still exercises
+      // installRemoteSelfOriginMiddleware rather than loopback self-origin strip.
+      const { host: authority, port } = new URL(handle.url);
+      const probe = (headers: Record<string, string>) =>
+        new Promise<number | undefined>((resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port,
+              path: '/capabilities',
+              headers: { Host: authority, ...headers },
+              agent: false,
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode);
+            },
+          );
+          req.once('error', reject);
+          req.end();
+        });
       // Pin the premises, not just the statuses: the daemon really bound the
       // wildcard (read from the socket, not from the option echoed back), and
       // every request below is answered by the bootstrap app — the runtime
@@ -13477,24 +13830,19 @@ describe('runQwenServe runtime startup failures', () => {
       // The single-workspace bootstrap capabilities handler answers 200; a
       // multi-workspace boot would be 503, which the guard's own retry loop
       // tolerates but this exception test is not about.
-      const authed = await fetch(`${handle.url}/capabilities`, {
-        headers: {
+      expect(
+        await probe({
           Origin: handle.url,
           Authorization: 'Bearer secret-token',
-        },
-      });
-      expect(authed.status).toBe(200);
-      const unauthed = await fetch(`${handle.url}/capabilities`, {
-        headers: { Origin: handle.url },
-      });
-      expect(unauthed.status).toBe(401);
-      const crossOrigin = await fetch(`${handle.url}/capabilities`, {
-        headers: {
+        }),
+      ).toBe(200);
+      expect(await probe({ Origin: handle.url })).toBe(401);
+      expect(
+        await probe({
           Origin: 'http://evil.test',
           Authorization: 'Bearer secret-token',
-        },
-      });
-      expect(crossOrigin.status).toBe(403);
+        }),
+      ).toBe(403);
       expect(createBridge).not.toHaveBeenCalled();
     } finally {
       await handle.close();
@@ -15437,6 +15785,66 @@ describe('runQwenServe runtime startup failures', () => {
       mockTotalMemBytes.value = undefined;
     }
   });
+
+  it.each([true, false])(
+    'advertises workspace generation options on both bootstrap envelopes only for a trusted workspace (trusted: %s)',
+    async (trusted) => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-bootstrap-generation-')),
+      );
+      vi.spyOn(
+        trustPolicyRuntime,
+        'readDaemonTrustPolicySnapshot',
+      ).mockResolvedValue({
+        revision: 'workspace-generation',
+        folderTrustEnabled: !trusted,
+        ideTrust: undefined,
+        trustedFolders: {},
+      });
+      const createBridge = vi
+        .spyOn(acpBridge, 'createAcpSessionBridge')
+        .mockImplementation(() => {
+          throw new Error('runtime boom');
+        });
+      const handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          serveWebShell: false,
+        },
+        {
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+        },
+      );
+      try {
+        const [capabilities, status] = await Promise.all([
+          fetch(`${handle.url}/capabilities`).then(
+            (res) => res.json() as Promise<{ features: string[] }>,
+          ),
+          fetch(`${handle.url}/daemon/status`).then(
+            (res) =>
+              res.json() as Promise<{ capabilities: { features: string[] } }>,
+          ),
+        ]);
+        for (const features of [
+          capabilities.features,
+          status.capabilities.features,
+        ]) {
+          expect(features).toContain('workspace_generation');
+          expect(features.includes('workspace_generation_options')).toBe(
+            trusted,
+          );
+        }
+        expect(createBridge).not.toHaveBeenCalled();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 
   it.each([true, false])(
     'mirrors the native directory picker probe on the bootstrap envelopes (available: %s)',

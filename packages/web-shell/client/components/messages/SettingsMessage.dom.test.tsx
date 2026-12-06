@@ -633,6 +633,139 @@ describe('SettingsMessage UI language scope', () => {
   });
 });
 
+describe('SettingsMessage Generated UI restart notice', () => {
+  it.each([
+    ['only Generated UI is pending', undefined],
+    ['another setting is pending', 'another setting'],
+    ['User scope still requires restart', 'user scope'],
+    ['a sole Workspace overrides the pending User value', 'sole workspace'],
+  ] as const)(
+    'updates the notice after reverting workspace Generated UI when %s',
+    async (_name, otherPending) => {
+      const generatedUiKey = 'experimental.generatedUi';
+      const restartNotice = 'This change requires a restart to take effect.';
+      const save = vi.fn(
+        (
+          scope: 'workspace' | 'user',
+          key: string,
+          value: unknown,
+        ): DaemonSettingUpdateResult => ({
+          key,
+          scope,
+          value,
+          requiresRestart: key !== generatedUiKey || value === true,
+          ...(otherPending === 'sole workspace' &&
+          scope === 'workspace' &&
+          key === generatedUiKey &&
+          value === false
+            ? { restartCheckCoversAllWorkspaces: true }
+            : {}),
+        }),
+      );
+      function UpdatingPanel() {
+        const [enabled, setEnabled] = useState<{
+          workspace?: boolean;
+          user: boolean;
+        }>({
+          ...(otherPending === 'sole workspace' ? {} : { workspace: false }),
+          user: false,
+        });
+        const settings: DaemonSettingDescriptor[] = [
+          {
+            key: generatedUiKey,
+            type: 'boolean',
+            label: 'Generated UI',
+            category: 'Experimental',
+            requiresRestart: true,
+            default: true,
+            values: {
+              effective: enabled.workspace ?? enabled.user,
+              ...enabled,
+            },
+          },
+          {
+            ...unsetBoolSetting(),
+            values: { effective: false, workspace: false },
+          },
+        ];
+        return (
+          <I18nProvider language="en">
+            <SettingsMessage
+              settingsState={makeState(settings, async (scope, key, value) => {
+                const result = save(scope, key, value);
+                if (key === generatedUiKey) {
+                  setEnabled((current) => ({
+                    ...current,
+                    [scope]: value === true,
+                  }));
+                }
+                return result;
+              })}
+              embedded
+              onLanguageChange={noop}
+              onOutputLanguageChange={noop}
+              onThemeChange={noop}
+              onSubDialog={noop}
+              chatWidthMode="1000"
+              onChatWidthModeChange={noop}
+            />
+          </I18nProvider>
+        );
+      }
+
+      const container = render(<UpdatingPanel />);
+      const getSwitch = (label: string) =>
+        container.querySelector<HTMLButtonElement>(
+          `button[role="switch"][aria-label="${label}"]`,
+        )!;
+      if (otherPending === 'user scope' || otherPending === 'sole workspace') {
+        clickUserTab(container);
+        await act(async () => getSwitch('Generated UI').click());
+        expect(save).toHaveBeenLastCalledWith('user', generatedUiKey, true);
+        const workspaceTab =
+          container.querySelector<HTMLButtonElement>('[role="tab"]')!;
+        act(() => {
+          workspaceTab.focus();
+          workspaceTab.click();
+        });
+        expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
+      }
+
+      if (otherPending === 'sole workspace') {
+        expect(getSwitch('Generated UI').getAttribute('aria-checked')).toBe(
+          'true',
+        );
+      } else {
+        await act(async () => getSwitch('Generated UI').click());
+        expect(save).toHaveBeenLastCalledWith(
+          'workspace',
+          generatedUiKey,
+          true,
+        );
+      }
+      expect(container.textContent).toContain(restartNotice);
+
+      await act(async () => {
+        if (otherPending === 'another setting') {
+          getSwitch('Unified Agent Loop').click();
+        }
+        getSwitch('Generated UI').click();
+      });
+      expect(save).toHaveBeenLastCalledWith('workspace', generatedUiKey, false);
+      if (otherPending === 'another setting') {
+        expect(save).toHaveBeenCalledWith(
+          'workspace',
+          'experimental.unifiedAgentLoop',
+          true,
+        );
+      }
+      expect(container.textContent?.includes(restartNotice)).toBe(
+        otherPending === 'another setting' || otherPending === 'user scope',
+      );
+    },
+  );
+});
+
 describe('SettingsMessage user-scope editing', () => {
   it('offers display translation only on the User tab', () => {
     const displayLanguage: DaemonSettingDescriptor = {
