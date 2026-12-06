@@ -177,6 +177,8 @@ export class HostedImageInputUnsupportedError extends Error {
 
 export interface HostedHarnessTextDeltas {
   delta(text: string): Promise<void>;
+  /** Commits text that `delta` still buffers. */
+  flush(): Promise<void>;
   /**
    * Retract the current message's published deltas so a restarted attempt
    * replaces them; a no-op when nothing is published (#13319).
@@ -1663,6 +1665,9 @@ async function runPreparedHostedHarnessTextTurn(
         }
         throw cause;
       } finally {
+        // takeMessageId reports a failed commit; do not hide the stream's own
+        // error here.
+        await textDeltas?.flush().catch(() => undefined);
         if (!finalOutputHandled) await completeAttempt?.(finished, usage);
       }
       if (pendingToolResults && input.toolTurn) {
