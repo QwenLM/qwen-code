@@ -765,7 +765,7 @@ describe('MonitorTool', () => {
         ['-c', 'tail -f /var/log/app.log'],
         expect.objectContaining({
           cwd: '/test/dir',
-          detached: true,
+          detached: process.platform !== 'win32',
         }),
       );
       expect(result.llmContent).toContain('Monitor started');
@@ -948,7 +948,7 @@ describe('MonitorTool', () => {
         ['-c', spawned],
         expect.objectContaining({
           cwd: '/test/dir',
-          detached: true,
+          detached: process.platform !== 'win32',
         }),
       );
       expect(monitorRegistry.getRunning()[0]?.command).toBe(spawned);

@@ -404,7 +404,8 @@ class MonitorToolInvocation extends BaseToolInvocation<
         child = spawn(executable, [...argsPrefix, command], {
           cwd: this.params.directory || this.config.getTargetDir(),
           stdio: ['ignore', 'pipe', 'pipe'],
-          detached: true,
+          // A detached cmd.exe can lose stdout/stderr from child executables.
+          detached: process.platform !== 'win32',
           env: {
             ...sanitizeChildEnv(process.env),
             QWEN_CODE: '1',
