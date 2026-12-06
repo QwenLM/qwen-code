@@ -229,6 +229,19 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
+    void turnStartsShareTheBodyBudgetWithWhatThePollAlreadyTook() {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        for (String id : List.of("first", "prompt-1", "prompt-2")) {
+            tx.executeWithoutResult(status -> requests.enqueue(owner, id, new Exchange("POST",
+                    id.startsWith("prompt") ? "/session/session/prompt" : "/session/session/" + id, Map.of(),
+                    new byte[10]), 60_000));
+        }
+        // The other work's 10 bytes count against the Turn starts too, so only one more fits in 25.
+        assertThat(deliverWithTurnSlots("boot-a", 32, 25, 5)).extracting(Request::requestId)
+                .containsExactly("first", "prompt-1");
+    }
+
+    @Test
     void aBootWithoutFreeTurnSlotsHasPendingWorkOnlyBesidesItsTurnStarts() {
         session("other");
         var a = assign(SESSION, "pod-a", "boot-a");
