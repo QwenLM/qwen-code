@@ -1208,6 +1208,119 @@ describe('package asset scripts', () => {
     ).toEqual([]);
   });
 
+  it('recovers from an interrupted swap backup, partial dist/vendor cleanup, and contended stale-lock reclamation', async () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    rmSync(path.join(rootDir, 'packages', 'core', 'vendor'), {
+      recursive: true,
+      force: true,
+    });
+    stubConsole();
+
+    // 1. Complete initial fallback preparePackage (strips dist/vendor/{ripgrep,session-scan,landlock-run}).
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    const nativeOutDir = path.join(rootDir, 'dist-native');
+
+    // Obtain a guaranteed-dead PID from a short-lived exited child process.
+    const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+    const deadPid = deadChild.pid;
+
+    // 2. Simulate crash mid-swap: dist-native moved to .dist-native-backup,
+    //    leftover staging dir, and dead-PID lock left behind.
+    fs.renameSync(nativeOutDir, path.join(rootDir, '.dist-native-backup'));
+    mkdirSync(path.join(rootDir, '.dist-native-staging-crashed'), {
+      recursive: true,
+    });
+    mkdirSync(path.join(rootDir, '.dist-native.lock'), { recursive: true });
+    writeFileSync(
+      path.join(rootDir, '.dist-native.lock', 'owner.json'),
+      JSON.stringify({ pid: deadPid, token: 'dead-holder' }) + '\n',
+    );
+
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    expect(
+      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+    ).toEqual([]);
+
+    // 3. Simulate crash mid-cleanup: dist/vendor/ripgrep was deleted while
+    //    dist/vendor/session-scan and dist/vendor/landlock-run remain.
+    writeFile(
+      rootDir,
+      'dist/vendor/session-scan/x64-linux/qwen-session-scan',
+      'leftover-ss',
+    );
+    writeFile(
+      rootDir,
+      'dist/vendor/landlock-run/x64-linux/qwen-landlock-run',
+      'leftover-ll',
+    );
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan')),
+    ).toBe(false);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run')),
+    ).toBe(false);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+
+    // 4. Simulate 4 concurrent processes contending on reclaiming the same
+    //    expired lock on a fallback checkout: none may evict a live winner.
+    mkdirSync(path.join(rootDir, '.dist-native.lock'), { recursive: true });
+    writeFileSync(
+      path.join(rootDir, '.dist-native.lock', 'owner.json'),
+      JSON.stringify({ pid: deadPid, token: 'expired-contended' }) + '\n',
+    );
+    const prepareUrl = new URL('../prepare-package.js', import.meta.url).href;
+    const runChild = () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stderr }));
+      });
+    const contended = await Promise.all([
+      runChild(),
+      runChild(),
+      runChild(),
+      runChild(),
+    ]);
+    for (const res of contended) {
+      expect(res.code, res.stderr).toBe(0);
+    }
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    expect(
+      readdirSync(rootDir).filter((name) => name.startsWith('.dist-native')),
+    ).toEqual([]);
+  });
+
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {
     const rootDir = createFixtureRoot();
     writeFile(

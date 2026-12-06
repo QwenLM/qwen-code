@@ -45,6 +45,9 @@ const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
   ['ngrok', 'io'].join('.'),
   ['ngrok-free', 'app'].join('.'),
 ];
+const NATIVE_LOCK_TIMEOUT_MS = 30_000;
+const NATIVE_LOCK_STALE_MS = 60_000;
+const NATIVE_LOCK_POLL_MS = 25;
 
 export function preparePackage({
   rootDir = defaultRootDir,
@@ -455,50 +458,71 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
   );
 }
 
-function resolveVendorSourceDirForSpec(rootDir, distDir, nativeOutDir, spec) {
+function resolveNativeBinarySource(
+  rootDir,
+  distDir,
+  nativeOutDir,
+  spec,
+  tool,
+  leaf,
+) {
   const coreVendorDir = path.join(rootDir, 'packages', 'core', 'vendor');
-  if (fs.existsSync(coreVendorDir)) {
-    return coreVendorDir;
+  const candidates = fs.existsSync(coreVendorDir)
+    ? [coreVendorDir]
+    : [
+        path.join(distDir, 'vendor'),
+        path.join(nativeOutDir, spec.id, 'vendor'),
+      ];
+  for (const vendorRoot of candidates) {
+    const binaryPath = path.join(vendorRoot, tool, spec.vendorDir, leaf);
+    if (fs.existsSync(binaryPath)) {
+      return { vendorRoot, binaryPath };
+    }
   }
-  const distVendorDir = path.join(distDir, 'vendor');
-  if (
-    NATIVE_VENDOR_TOOLS.some(({ tool }) =>
-      fs.existsSync(path.join(distVendorDir, tool)),
-    )
-  ) {
-    return distVendorDir;
-  }
-  const existingStagedVendorDir = path.join(nativeOutDir, spec.id, 'vendor');
-  if (fs.existsSync(existingStagedVendorDir)) {
-    return existingStagedVendorDir;
-  }
-  return distVendorDir;
+  return null;
 }
-
-const NATIVE_LOCK_TIMEOUT_MS = 30_000;
-const NATIVE_LOCK_STALE_MS = 60_000;
-const NATIVE_LOCK_DEAD_PID_GRACE_MS = 5_000;
-const NATIVE_LOCK_POLL_MS = 25;
 
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function isLockStale(lockDir) {
+function writeLockOwner(lockDir, token) {
+  const ownerFile = path.join(lockDir, 'owner.json');
+  const tmpFile = `${ownerFile}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify({ pid: process.pid, token }) + '\n');
+  fs.renameSync(tmpFile, ownerFile);
+}
+
+function readLockOwner(lockDir) {
+  try {
+    const parsed = JSON.parse(
+      fs.readFileSync(path.join(lockDir, 'owner.json'), 'utf-8'),
+    );
+    if (
+      parsed &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      typeof parsed.token === 'string'
+    ) {
+      return parsed;
+    }
+  } catch {
+    // Missing or unreadable while holder is initializing or releasing.
+  }
+  return null;
+}
+
+function isLockStale(lockDir, { allowDeadPid = true } = {}) {
   try {
     const ageMs = Date.now() - fs.statSync(lockDir).mtimeMs;
-    const pidFile = path.join(lockDir, 'pid');
-    if (ageMs >= NATIVE_LOCK_DEAD_PID_GRACE_MS && fs.existsSync(pidFile)) {
-      const pid = Number(fs.readFileSync(pidFile, 'utf-8').trim());
-      if (Number.isInteger(pid) && pid > 0) {
+    if (allowDeadPid) {
+      const owner = readLockOwner(lockDir);
+      if (owner) {
         try {
-          process.kill(pid, 0);
+          process.kill(owner.pid, 0);
           return false;
         } catch (error) {
-          if (error?.code === 'ESRCH') {
-            return true;
-          }
-          return false;
+          return error?.code === 'ESRCH';
         }
       }
     }
@@ -508,11 +532,67 @@ function isLockStale(lockDir) {
   }
 }
 
+function releaseOwnedLock(lockDir, token, ownerWritten = true) {
+  try {
+    if (!ownerWritten) {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+      return;
+    }
+    const owner = readLockOwner(lockDir);
+    if (owner && owner.token === token) {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    }
+  } catch {
+    // Lock already removed.
+  }
+}
+
+function tryReclaimStaleLock(lockDir, reclaimLockDir, token) {
+  const reclaimToken = `reclaim-${token}`;
+  let reclaimOwnerWritten = false;
+  try {
+    fs.mkdirSync(reclaimLockDir);
+  } catch (error) {
+    if (error?.code !== 'EEXIST') {
+      throw error;
+    }
+    if (isLockStale(reclaimLockDir, { allowDeadPid: false })) {
+      fs.rmSync(reclaimLockDir, { recursive: true, force: true });
+    }
+    return false;
+  }
+  try {
+    writeLockOwner(reclaimLockDir, reclaimToken);
+    reclaimOwnerWritten = true;
+    // Re-check staleness inside the exclusive reclaim mutex so a contender
+    // that already replaced the expired lock with a live lock is never evicted.
+    if (!isLockStale(lockDir)) {
+      return false;
+    }
+    fs.rmSync(lockDir, { recursive: true, force: true });
+    try {
+      fs.mkdirSync(lockDir);
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        return false;
+      }
+      throw error;
+    }
+    writeLockOwner(lockDir, token);
+    return true;
+  } finally {
+    releaseOwnedLock(reclaimLockDir, reclaimToken, reclaimOwnerWritten);
+  }
+}
+
 function withNativeStageLock(rootDir, fn) {
   const lockDir = path.join(rootDir, '.dist-native.lock');
-  const pidFile = path.join(lockDir, 'pid');
+  const reclaimLockDir = path.join(rootDir, '.dist-native.reclaim.lock');
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const deadline = Date.now() + NATIVE_LOCK_TIMEOUT_MS;
   let acquired = false;
+  let ownerWritten = false;
+
   while (!acquired) {
     try {
       fs.mkdirSync(lockDir);
@@ -522,14 +602,11 @@ function withNativeStageLock(rootDir, fn) {
         throw error;
       }
       if (isLockStale(lockDir)) {
-        const tombstone = `${lockDir}.stale-${process.pid}-${Date.now()}`;
-        try {
-          fs.renameSync(lockDir, tombstone);
-          fs.rmSync(tombstone, { recursive: true, force: true });
-        } catch {
-          // Another process already reclaimed or cleared the stale lock.
+        if (tryReclaimStaleLock(lockDir, reclaimLockDir, token)) {
+          acquired = true;
+          ownerWritten = true;
+          break;
         }
-        continue;
       }
       if (Date.now() >= deadline) {
         throw new Error(
@@ -540,24 +617,40 @@ function withNativeStageLock(rootDir, fn) {
     }
   }
   try {
-    fs.writeFileSync(pidFile, `${process.pid}\n`);
+    if (!ownerWritten) {
+      writeLockOwner(lockDir, token);
+      ownerWritten = true;
+    }
     return fn();
   } finally {
-    try {
-      if (
-        !fs.existsSync(pidFile) ||
-        fs.readFileSync(pidFile, 'utf-8').trim() === String(process.pid)
-      ) {
-        fs.rmSync(lockDir, { recursive: true, force: true });
-      }
-    } catch {
-      // Lock already removed.
+    releaseOwnedLock(lockDir, token, ownerWritten);
+  }
+}
+
+function recoverInterruptedNativeSwap(rootDir, nativeOutDir) {
+  const backupDir = path.join(rootDir, '.dist-native-backup');
+  if (!fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+    fs.renameSync(backupDir, nativeOutDir);
+  } else if (fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  }
+  // Holding .dist-native.lock guarantees any leftover staging directory belongs
+  // to an earlier terminated invocation.
+  for (const entry of fs.readdirSync(rootDir)) {
+    if (entry.startsWith('.dist-native-staging-')) {
+      fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true });
     }
   }
 }
 
 export function swapStagedNativeDir(stagingDir, nativeOutDir) {
-  const backupDir = `${stagingDir}-prev`;
+  const backupDir = path.join(
+    path.dirname(nativeOutDir),
+    '.dist-native-backup',
+  );
+  if (!fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+    fs.renameSync(backupDir, nativeOutDir);
+  }
   fs.rmSync(backupDir, { recursive: true, force: true });
   let backedUp = false;
   try {
@@ -584,34 +677,32 @@ function stageNativePlatformPackages(rootDir, distDir) {
   const nativeOutDir = path.join(rootDir, 'dist-native');
 
   withNativeStageLock(rootDir, () => {
+    recoverInterruptedNativeSwap(rootDir, nativeOutDir);
+
     const stagingDir = fs.mkdtempSync(
       path.join(rootDir, '.dist-native-staging-'),
     );
 
     try {
       for (const spec of NATIVE_PLATFORM_SPECS) {
-        const vendorSourceDir = resolveVendorSourceDirForSpec(
-          rootDir,
-          distDir,
-          nativeOutDir,
-          spec,
-        );
         const pkgDir = path.join(stagingDir, spec.id);
         fs.mkdirSync(pkgDir, { recursive: true });
 
         for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
           const leaf = binaryName(spec.os);
-          const srcBinary = path.join(
-            vendorSourceDir,
+          const source = resolveNativeBinarySource(
+            rootDir,
+            distDir,
+            nativeOutDir,
+            spec,
             tool,
-            spec.vendorDir,
             leaf,
           );
           const required = spec.requiredTools.includes(tool);
-          if (!fs.existsSync(srcBinary)) {
+          if (!source) {
             if (required) {
               throw new Error(
-                `Required native binary not found for ${spec.packageName}: ${path.relative(rootDir, srcBinary)}`,
+                `Required native binary not found for ${spec.packageName}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
               );
             }
             continue;
@@ -625,13 +716,13 @@ function stageNativePlatformPackages(rootDir, distDir) {
             leaf,
           );
           fs.mkdirSync(path.dirname(destBinary), { recursive: true });
-          fs.copyFileSync(srcBinary, destBinary);
+          fs.copyFileSync(source.binaryPath, destBinary);
           if (spec.os !== 'win32' && process.platform !== 'win32') {
             fs.chmodSync(destBinary, 0o755);
           }
 
           for (const extra of extraFiles) {
-            const srcExtra = path.join(vendorSourceDir, tool, extra);
+            const srcExtra = path.join(source.vendorRoot, tool, extra);
             if (fs.existsSync(srcExtra)) {
               const destExtra = path.join(pkgDir, 'vendor', tool, extra);
               fs.copyFileSync(srcExtra, destExtra);
