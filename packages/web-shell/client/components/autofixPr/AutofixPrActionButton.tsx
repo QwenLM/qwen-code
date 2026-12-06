@@ -117,6 +117,7 @@ export function AutofixPrActionButton({
       prUrl: canonicalPrUrl,
       prState,
       sessionId: targetSession.sessionId,
+      sessionWorkspaceCwd: surfaceCwd,
       sessionUnavailable:
         targetSession.isArchived === true ||
         targetSession.worktreeRemoved === true,
@@ -187,6 +188,7 @@ export function AutofixPrActionButton({
             url: entry.watch.url || canonicalPrUrl,
             inPlace: entry.watch.inPlace,
             watch: entry.watch.watch,
+            lastWatch: entry.watch.lastWatch,
           })
         : buildAutofixPrStartCommand({ pr: canonicalPrUrl });
       decision = {

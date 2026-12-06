@@ -414,12 +414,13 @@ describe('AutofixPrActionButton', () => {
         session: 'sess-owner',
         inPlace: false,
         checkedRecently: false,
-        ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
-        watch: {
+        watch: null,
+        ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+        lastWatch: {
           every: 10,
           reply: false,
+          resolve: false,
           instructions: 'keep api',
-          task: null,
         },
       });
       const ctx = makeContext([endedWorktree]);
@@ -434,7 +435,7 @@ describe('AutofixPrActionButton', () => {
       });
       expect(ctx.startInSession).toHaveBeenCalledWith({
         prompt:
-          '/autofix-pr https://github.com/acme/widgets/pull/42 --every 10 --no-reply keep api',
+          '/autofix-pr https://github.com/acme/widgets/pull/42 --every 10 --no-reply --no-resolve keep api',
         sessionId: 'sess-owner',
         workspaceCwd: '/repo',
       });
@@ -572,6 +573,83 @@ describe('AutofixPrActionButton', () => {
       expect(
         renderButton(activeCtx, {
           targetSession: { sessionId: 'sess-live', worktreeRemoved: true },
+        }),
+      ).toBeNull();
+    });
+
+    it('keeps active watch jump for a same-ID archived session in another clone while withholding it for the actual archived owner, and withholds fresh start in a non-git workspace', async () => {
+      const activeCloneA = makeWatch({ session: 'shared-id' });
+      const lists = new Map([
+        ['', { available: true, root: '/clones/a', watches: [activeCloneA] }],
+        ['b', { available: true, root: '/clones/b', watches: [] }],
+        ['nogit', { available: false, watches: [] }],
+      ]);
+      const ctx: AutofixPrContextValue = {
+        watchIndex: indexAutofixPrWatches(
+          lists,
+          new Map([
+            ['', '/clones/a'],
+            ['b', '/clones/b'],
+            ['nogit', '/tmp/plain-dir'],
+          ]),
+        ),
+        lists,
+        error: null,
+        loaded: true,
+        reload: vi.fn().mockResolvedValue(undefined),
+        getWatchListForWorkspace: (cwd) =>
+          cwd === '/clones/a'
+            ? lists.get('')
+            : cwd === '/clones/b'
+              ? lists.get('b')
+              : cwd === '/tmp/plain-dir'
+                ? lists.get('nogit')
+                : undefined,
+        canStartInWorkspace: () => true,
+        startInNewSession: vi.fn().mockResolvedValue(undefined),
+        startInSession: vi.fn().mockResolvedValue(undefined),
+        openWatch: vi.fn().mockResolvedValue(undefined),
+      };
+
+      // Clone B archived session with same id 'shared-id' can still jump to A.
+      const jumpBtn = renderButton(ctx, {
+        workspaceCwd: '/clones/b',
+        targetSession: { sessionId: 'shared-id', isArchived: true },
+      });
+      expect(jumpBtn?.textContent).toBe('Watching');
+      await act(async () => {
+        jumpBtn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.openWatch).toHaveBeenCalledWith(
+        expect.objectContaining({ watch: activeCloneA }),
+      );
+
+      // Clone A's actual archived owner hides the jump.
+      act(() => root?.unmount());
+      expect(
+        renderButton(ctx, {
+          workspaceCwd: '/clones/a',
+          targetSession: { sessionId: 'shared-id', isArchived: true },
+        }),
+      ).toBeNull();
+
+      // Non-git workspace keeps jump to clone A's active watch...
+      act(() => root?.unmount());
+      const nonGitJump = renderButton(ctx, {
+        workspaceCwd: '/tmp/plain-dir',
+        targetSession: { sessionId: 'sess-plain' },
+      });
+      expect(nonGitJump?.textContent).toBe('Watching');
+
+      // ...but withholds fresh in-place start for an unwatched PR.
+      act(() => root?.unmount());
+      expect(
+        renderButton(ctx, {
+          prNumber: 99,
+          prUrl: 'https://github.com/acme/widgets/pull/99',
+          workspaceCwd: '/tmp/plain-dir',
+          targetSession: { sessionId: 'sess-plain' },
         }),
       ).toBeNull();
     });

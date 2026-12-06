@@ -124,6 +124,8 @@ export interface AutofixPrStartOptions {
   every?: number;
   /** Suppress public PR comments (`--no-reply`). */
   noReply?: boolean;
+  /** Keep fixed review threads open (`--no-resolve`). */
+  noResolve?: boolean;
   /** Optional guidance appended to the command. */
   instructions?: string;
 }
@@ -156,6 +158,9 @@ export function buildAutofixPrStartCommand(
   if (options.noReply) {
     parts.push('--no-reply');
   }
+  if (options.noResolve) {
+    parts.push('--no-resolve');
+  }
   const instructions = options.instructions?.replace(/\s+/g, ' ').trim();
   if (instructions) {
     parts.push(instructions);
@@ -166,12 +171,16 @@ export function buildAutofixPrStartCommand(
 /**
  * Build the restart command for an existing `ended` or `unscheduled` watch,
  * preserving `--in-place --watch` for in-place watches plus any recorded
- * interval (`--every`), reply opt-out (`--no-reply`), and instructions.
+ * interval (`--every`), reply/resolve opt-outs (`--no-reply`, `--no-resolve`),
+ * and instructions — falling back to `lastWatch` preserved across `cleanup`.
  */
 export function buildAutofixPrRestartCommand(
-  watch: Pick<DaemonAutofixPrWatch, 'url' | 'pr' | 'inPlace' | 'watch'>,
+  watch: Pick<
+    DaemonAutofixPrWatch,
+    'url' | 'pr' | 'inPlace' | 'watch' | 'lastWatch'
+  >,
 ): string {
-  const config = watch.watch;
+  const config = watch.watch ?? watch.lastWatch;
   return buildAutofixPrStartCommand({
     pr: watch.url || watch.pr,
     ...(watch.inPlace ? { inPlaceWatch: true } : {}),
@@ -179,6 +188,7 @@ export function buildAutofixPrRestartCommand(
       ? { every: config.every }
       : {}),
     ...(config && config.reply === false ? { noReply: true } : {}),
+    ...(config && config.resolve === false ? { noResolve: true } : {}),
     ...(config?.instructions ? { instructions: config.instructions } : {}),
   });
 }
@@ -269,6 +279,8 @@ export interface IndexedAutofixPrWatch {
   phase: AutofixPrWatchPhase;
   workspaceKey: string;
   workspaceCwd?: string;
+  /** Clone main worktree reported by the daemon for the winning watch list. */
+  listRoot?: string;
   /** Pending `needsHuman` items summed across distinct clones watching this PR. */
   needsHumanCount: number;
   /** Distinct clones currently in an active phase for this PR. */
@@ -314,7 +326,8 @@ export function indexAutofixPrWatches(
   const seenClones = new Set<string>();
   for (const [workspaceKey, list] of lists.entries()) {
     const workspaceCwd = nonEmptyCwd(workspaceCwdByKey?.get(workspaceKey));
-    const cloneRoot = list.root ?? workspaceKey;
+    const listRoot = nonEmptyCwd(list.root);
+    const cloneRoot = listRoot ?? workspaceKey;
     for (const watch of list.watches) {
       const key = watchPrUrlKey(watch);
       if (!key) continue;
@@ -334,6 +347,7 @@ export function indexAutofixPrWatches(
           phase,
           workspaceKey,
           ...(workspaceCwd ? { workspaceCwd } : {}),
+          ...(listRoot ? { listRoot } : {}),
           needsHumanCount: terminal ? 0 : cloneNeedsHuman,
           activeCloneCount: terminal ? 0 : cloneActive,
         });
@@ -355,6 +369,7 @@ export function indexAutofixPrWatches(
             phase,
             workspaceKey,
             ...(workspaceCwd ? { workspaceCwd } : {}),
+            ...(listRoot ? { listRoot } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
           });
@@ -419,12 +434,40 @@ export interface ResolveSessionAutofixPrActionInput {
   prUrl: string;
   prState?: string;
   sessionId: string;
+  /** Workspace cwd of the target session, used with `sessionId` to form the
+   * composite session identity when checking whether an unavailable row owns an
+   * active watch. */
+  sessionWorkspaceCwd?: string;
   /** True when active-route load of this session would fail (archived or worktree removed). */
   sessionUnavailable?: boolean;
   watchIndex: ReadonlyMap<string, IndexedAutofixPrWatch>;
   sessionWatchList: DaemonAutofixPrWatchList | undefined;
   watchStateReady: boolean;
   canStartInWorkspace: boolean;
+}
+
+function isSameWatchOwnerSession(
+  entry: IndexedAutofixPrWatch,
+  ownEntry: OwnAutofixPrWatch | undefined,
+  normalizedSessionId: string,
+  sessionWorkspaceCwd: string | undefined,
+  sessionWatchList: DaemonAutofixPrWatchList | undefined,
+): boolean {
+  if (entry.watch.session !== normalizedSessionId) return false;
+  const entryRoot = nonEmptyCwd(entry.listRoot);
+  const sessionRoot = nonEmptyCwd(sessionWatchList?.root);
+  if (entryRoot && sessionRoot) {
+    return entryRoot === sessionRoot;
+  }
+  const entryCwd = nonEmptyCwd(entry.workspaceCwd);
+  const targetCwd = nonEmptyCwd(sessionWorkspaceCwd);
+  if (entryCwd && targetCwd) {
+    return entryCwd === targetCwd;
+  }
+  if (sessionWatchList !== undefined) {
+    return ownEntry !== undefined && isWatchActivePhase(ownEntry.phase);
+  }
+  return true;
 }
 
 /**
@@ -439,6 +482,7 @@ export function resolveSessionAutofixPrAction({
   prUrl,
   prState,
   sessionId,
+  sessionWorkspaceCwd,
   sessionUnavailable = false,
   watchIndex,
   sessionWatchList,
@@ -462,7 +506,16 @@ export function resolveSessionAutofixPrAction({
     normalizedSessionId,
   );
   if (entry && isWatchActivePhase(entry.phase)) {
-    if (sessionUnavailable && entry.watch.session === normalizedSessionId) {
+    if (
+      sessionUnavailable &&
+      isSameWatchOwnerSession(
+        entry,
+        ownEntry,
+        normalizedSessionId,
+        sessionWorkspaceCwd,
+        sessionWatchList,
+      )
+    ) {
       return null;
     }
     return { kind: 'open', entry };
@@ -474,7 +527,12 @@ export function resolveSessionAutofixPrAction({
   // Somebody else's watch cannot be resumed or restarted from this session.
   // Do not fall back to the index-elected entry.
   if (entry && !ownEntry) return null;
-  if (!ownEntry && !watchStateReady) return null;
+  // Fresh in-place starts require a git repository (`available: true`) in this
+  // session's workspace so we do not dispatch a command `prepare` immediately
+  // rejects on `git rev-parse --show-toplevel`.
+  if (!ownEntry && (!watchStateReady || !sessionWatchList?.available)) {
+    return null;
+  }
   if (!canStartInWorkspace) return null;
   if (ownEntry && ownEntry.phase === 'idle') {
     return {
@@ -484,7 +542,8 @@ export function resolveSessionAutofixPrAction({
     };
   }
   // A fresh start fixes this session's own checkout in place. Restarting an
-  // existing watch keeps its recorded mode: an in-place prepare refuses to
+  // existing watch keeps its recorded mode and saved options (including
+  // `lastWatch` preserved across `cleanup`): an in-place prepare refuses to
   // convert a worktree watch, so forcing it would dead-end.
   const prompt = ownEntry
     ? buildAutofixPrRestartCommand({
@@ -492,6 +551,7 @@ export function resolveSessionAutofixPrAction({
         url: ownEntry.watch.url || canonicalPrUrl,
         inPlace: ownEntry.watch.inPlace === true,
         watch: ownEntry.watch.watch,
+        lastWatch: ownEntry.watch.lastWatch,
       })
     : buildAutofixPrStartCommand({
         pr: canonicalPrUrl,

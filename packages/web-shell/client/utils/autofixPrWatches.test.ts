@@ -224,13 +224,32 @@ describe('buildAutofixPrStartCommand', () => {
           watch: {
             every: 30,
             reply: false,
+            resolve: false,
             instructions: 'keep public API stable',
             task: 'feedc0ffee12',
           },
         }),
       ),
     ).toBe(
-      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --every 30 --no-reply keep public API stable',
+      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --every 30 --no-reply --no-resolve keep public API stable',
+    );
+    // Real cleanup-ended shape: `watch: null` with saved settings in `lastWatch`.
+    expect(
+      buildAutofixPrRestartCommand(
+        watch({
+          inPlace: false,
+          watch: null,
+          ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+          lastWatch: {
+            every: 10,
+            reply: false,
+            resolve: false,
+            instructions: 'keep api',
+          },
+        }),
+      ),
+    ).toBe(
+      '/autofix-pr https://github.com/o/r/pull/12 --every 10 --no-reply --no-resolve keep api',
     );
     expect(nonEmptyCwd('  ')).toBeUndefined();
     expect(nonEmptyCwd('/w/a')).toBe('/w/a');
@@ -670,14 +689,20 @@ describe('indexAutofixPrWatches and helpers', () => {
       }),
     ).toBeNull();
 
-    // Ended worktree watch preserves worktree mode & options on restart (never
-    // forces --in-place); ended inPlace watch keeps --in-place --watch.
+    // Real cleanup-ended watch has `watch: null` and keeps restart settings in
+    // `lastWatch`: preserve every, --no-reply, --no-resolve, and instructions.
     const endedWorktree = watch({
       session: 'sess-own',
       inPlace: false,
       checkedRecently: false,
-      ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
-      watch: { every: 5, reply: false, instructions: 'keep api', task: null },
+      watch: null,
+      ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep api',
+      },
     });
     const endedWorktreeList = { available: true, watches: [endedWorktree] };
     expect(
@@ -692,7 +717,7 @@ describe('indexAutofixPrWatches and helpers', () => {
       }),
     ).toEqual({
       kind: 'start',
-      prompt: `/autofix-pr ${url} --every 5 --no-reply keep api`,
+      prompt: `/autofix-pr ${url} --every 10 --no-reply --no-resolve keep api`,
     });
 
     const endedInPlace = watch({
@@ -717,5 +742,101 @@ describe('indexAutofixPrWatches and helpers', () => {
       kind: 'start',
       prompt: `/autofix-pr ${url} --in-place --watch`,
     });
+
+    // P2: composite session identity (sessionId + clone root / workspace cwd).
+    // Clone A holds an active watch owned by session 'S'; an archived session
+    // with the same id 'S' in independent clone B (empty watch list) still gets
+    // the read-only jump to A, while A's actual archived owner (and a linked
+    // worktree sharing clone A's root) hides it.
+    const activeCloneA = watch({ session: 'S' });
+    const cloneAList = {
+      available: true,
+      root: '/clones/a',
+      watches: [activeCloneA],
+    };
+    const cloneBList = {
+      available: true,
+      root: '/clones/b',
+      watches: [],
+    };
+    const crossCloneIndex = indexAutofixPrWatches(
+      new Map([
+        ['', cloneAList],
+        ['b', cloneBList],
+      ]),
+      new Map([
+        ['', '/clones/a'],
+        ['b', '/clones/b'],
+      ]),
+    );
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/clones/b',
+        sessionUnavailable: true,
+        watchIndex: crossCloneIndex,
+        sessionWatchList: cloneBList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeCloneA } });
+    // Actual archived owner in clone A is withheld.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/clones/a',
+        sessionUnavailable: true,
+        watchIndex: crossCloneIndex,
+        sessionWatchList: cloneAList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    // Archived owner in a linked worktree sharing clone A's root is also withheld.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/clones/a-wt2',
+        sessionUnavailable: true,
+        watchIndex: crossCloneIndex,
+        sessionWatchList: cloneAList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // P3: non-git workspace (`available: false`) withholds fresh in-place start
+    // but preserves jumping to an active watch running in another workspace.
+    const nonGitList = { available: false, watches: [] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-no-git',
+        sessionWorkspaceCwd: '/tmp/not-a-git-repo',
+        watchIndex: indexAutofixPrWatches(new Map([['', nonGitList]])),
+        sessionWatchList: nonGitList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-no-git',
+        sessionWorkspaceCwd: '/tmp/not-a-git-repo',
+        watchIndex: crossCloneIndex,
+        sessionWatchList: nonGitList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeCloneA } });
   });
 });

@@ -6822,6 +6822,7 @@ export function WebShellSidebar({
           prUrl: pr.url,
           prState: pr.state,
           sessionId: session.sessionId,
+          sessionWorkspaceCwd: sessionTargetCwd,
           sessionUnavailable,
           watchIndex: autofixPrCtx.watchIndex,
           sessionWatchList,
