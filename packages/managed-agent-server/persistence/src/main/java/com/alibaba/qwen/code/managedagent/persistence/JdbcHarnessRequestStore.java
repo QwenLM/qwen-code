@@ -25,7 +25,7 @@ import java.util.Set;
 
 /**
  * Statements that scan a Session's items (takeover expiry, sweep, retirement) first lock its ma_session
- * row, as enqueue does, so they never overlap. Statements that move one item (delivery, reply, close) lock
+ * row, as enqueue does, so they never overlap. Statements that move one item (delivery, reply, renewal, close) lock
  * only that item, in ascending id order, and leave its tenant, Session and epoch unchanged; a scan locks a
  * Session's items in the same order, so the two never wait on each other in a cycle. An unaddressed item has no
  * Session to lock: no scan but the sweep reads it, and the sweep locks no row for it.
@@ -76,10 +76,11 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         long now = locked.now();
         long deadline = now + timeoutMillis;
         jdbc.update("INSERT INTO ma_harness_request (tenant_id, session_id, request_id, placement_epoch,"
-                + " holder_boot_id, method, path, headers_json, body, state, deadline, gmt_create, gmt_modified)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)",
+                + " holder_boot_id, method, path, headers_json, body, state, deadline, timeout_millis, gmt_create,"
+                + " gmt_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)",
                 expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), expected.bootId(),
-                exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, now, now);
+                exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, timeoutMillis,
+                now, now);
         return new Request(expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), deadline, exchange);
     }
 
@@ -102,7 +103,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         BrokerValues.requireShortId(bootId, "harnessOwnerBootId");
         requireLimit(limit);
         // The read takes no lock; each item is then claimed by its own compare-and-set, so a concurrent
-        // poll of the same boot gets only what this one did not. Bodies are read only once claimed.
+        // poll of the same boot gets only what this one did not. Bodies are read only once claimed. The
+        // holder's time to answer starts at delivery, however long the item waited in the queue.
         var due = jdbc.query("SELECT id, COALESCE(OCTET_LENGTH(body), 0) FROM ma_harness_request"
                 + " WHERE holder_boot_id = ? AND state = 'PENDING' AND deadline > " + NOW + " ORDER BY id LIMIT ?",
                 (row, index) -> new long[] {row.getLong(1), row.getLong(2)}, bootId, limit);
@@ -113,8 +115,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                 break;
             }
             if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', delivered_at = " + NOW
-                    + ", gmt_modified = " + NOW + " WHERE id = ? AND state = 'PENDING' AND deadline > " + NOW,
-                    item[0]) == 1) {
+                    + ", deadline = " + NOW + " + timeout_millis, gmt_modified = " + NOW
+                    + " WHERE id = ? AND state = 'PENDING' AND deadline > " + NOW, item[0]) == 1) {
                 delivered.add(read(item[0]));
                 bytes += item[1];
             }
@@ -216,6 +218,13 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         return Set.copyOf(jdbc.queryForList("SELECT DISTINCT holder_boot_id FROM ma_harness_request WHERE holder_boot_id IN ("
                 + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") AND state = 'PENDING' AND deadline > " + NOW,
                 String.class, bootIds.toArray()));
+    }
+
+    @Override
+    public boolean extendQueued(String tenant, String requestId) {
+        return jdbc.update("UPDATE ma_harness_request SET deadline = " + NOW + " + timeout_millis, gmt_modified = "
+                + NOW + " WHERE tenant_id = ? AND request_id = ? AND state = 'PENDING' AND timeout_millis IS NOT NULL"
+                + " AND deadline > " + NOW, tenant, requestId) == 1;
     }
 
     @Override
