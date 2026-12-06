@@ -12,6 +12,16 @@ import {
 } from './session-scanner.js';
 import { searchSessionContentInDir } from './session-search-scanner.js';
 import {
+  ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
+  collectArtifactScanBatchCandidates,
+  getArtifactLibraryRetainedRecordsHookForTest,
+  runWithArtifactScanBatch,
+  scanArtifactLibraryRecordsDualTrack,
+  setArtifactLibraryMaxRetainedEstimateBytesForTest,
+  setArtifactLibraryRetainedRecordsHookForTest,
+  startArtifactScanBatch,
+} from './session-artifact-scanner.js';
+import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
@@ -155,7 +165,6 @@ import {
   retainArtifactSnapshot,
 } from '../tools/artifact/artifact-snapshots.js';
 import {
-  getSessionTranscriptMaxLineBytes,
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptReader,
   SessionTranscriptTooLargeError,
@@ -4059,160 +4068,49 @@ export class SessionService {
       );
     }
     if (identity.size === 0) return undefined;
-    const handle = await fs.promises.open(
-      identity.filePath,
-      fs.constants.O_RDONLY |
-        (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0)),
-    );
-    const records: ChatRecord[] = [];
-    let firstRecordMeta: { cwd: string; version: string } | undefined;
-    let complete = true;
-    const maxRetainedEstimateBytes =
-      artifactLibraryMaxRetainedEstimateBytesForTest ??
-      ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES;
-    const maxLineBytes = getSessionTranscriptMaxLineBytes();
-    let estimatedRetainedBytes = 0;
-    const processLine = (rawLine: Buffer): void => {
-      const trimmedBuf =
-        rawLine.length > 0 && rawLine[rawLine.length - 1] === 0x0d
-          ? rawLine.subarray(0, rawLine.length - 1)
-          : rawLine;
-      const decoded = trimmedBuf.toString('utf8');
-      const line = forMove ? decoded.trim() : decoded;
-      if (!line.trim()) return;
-      const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
-        line,
-        identity.filePath,
-      );
-      complete &&= parsed.complete;
-      for (const record of parsed.records) {
-        firstRecordMeta ??= {
-          cwd: record.cwd,
-          version: record.version,
-        };
-        if (isSessionArtifactRecord(record)) {
-          estimatedRetainedBytes += 256 + line.length * 2;
-          if (estimatedRetainedBytes > maxRetainedEstimateBytes) {
-            throw new SessionTranscriptTooLargeError(
-              sessionId,
-              identity.size,
-              maxRetainedEstimateBytes,
-              {
-                dimension: 'artifact_library',
-                measuredBytes: estimatedRetainedBytes,
-              },
-            );
-          }
-          records.push(record);
-        } else {
-          // Keep only chain-identity fields for non-artifact records so
-          // large transcripts do not retain message/tool-result bodies
-          // in memory while verifying history continuity.
-          estimatedRetainedBytes +=
-            256 +
-            ((record.uuid?.length ?? 0) +
-              (record.parentUuid?.length ?? 0) +
-              (record.sessionId?.length ?? 0) +
-              (record.timestamp?.length ?? 0) +
-              (record.type?.length ?? 0) +
-              (record.subtype?.length ?? 0)) *
-              2;
-          if (estimatedRetainedBytes > maxRetainedEstimateBytes) {
-            throw new SessionTranscriptTooLargeError(
-              sessionId,
-              identity.size,
-              maxRetainedEstimateBytes,
-              {
-                dimension: 'artifact_library',
-                measuredBytes: estimatedRetainedBytes,
-              },
-            );
-          }
-          records.push({
-            uuid: record.uuid,
-            parentUuid: record.parentUuid,
-            sessionId: record.sessionId,
-            timestamp: record.timestamp,
-            type: record.type,
-            ...(record.subtype !== undefined
-              ? { subtype: record.subtype }
-              : {}),
-            cwd: firstRecordMeta.cwd,
-            version: firstRecordMeta.version,
-          });
-        }
-      }
-    };
-    try {
-      const stats = await handle.stat();
-      if (
-        stats.dev !== identity.dev ||
-        stats.ino !== identity.ino ||
-        stats.size !== identity.size
-      ) {
-        throw new SessionTranscriptChangedError();
-      }
-      const input = handle.createReadStream({
-        start: 0,
-        end: identity.size - 1,
-        autoClose: false,
-      });
-      try {
-        let pending: Buffer[] = [];
-        let pendingLength = 0;
-        for await (const chunk of input) {
-          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          let lineStart = 0;
-          while (lineStart < buffer.length) {
-            const lineEnd = buffer.indexOf(0x0a, lineStart);
-            if (lineEnd === -1) break;
-            const currentLine = buffer.subarray(lineStart, lineEnd);
-            const totalLineLength = pendingLength + currentLine.length;
-            if (totalLineLength > maxLineBytes) {
-              throw new SessionTranscriptTooLargeError(
-                sessionId,
-                identity.size,
-                maxLineBytes,
-                { dimension: 'line', measuredBytes: totalLineLength },
-              );
-            }
-            const rawLine =
-              pendingLength > 0
-                ? Buffer.concat([...pending, currentLine], totalLineLength)
-                : currentLine;
-            processLine(rawLine);
-            pending = [];
-            pendingLength = 0;
-            lineStart = lineEnd + 1;
-          }
-          if (lineStart < buffer.length) {
-            const tail = buffer.subarray(lineStart);
-            const nextPendingLength = pendingLength + tail.length;
-            if (nextPendingLength > maxLineBytes) {
-              throw new SessionTranscriptTooLargeError(
-                sessionId,
-                identity.size,
-                maxLineBytes,
-                { dimension: 'line', measuredBytes: nextPendingLength },
-              );
-            }
-            pending.push(tail);
-            pendingLength = nextPendingLength;
-          }
-        }
-        if (pendingLength > 0) {
-          const rawLine =
-            pending.length === 1
-              ? pending[0]!
-              : Buffer.concat(pending, pendingLength);
-          processLine(rawLine);
-        }
-      } finally {
-        input.destroy();
-      }
-    } finally {
-      await handle.close();
+
+    const scanned = await scanArtifactLibraryRecordsDualTrack({
+      sessionId,
+      identity: {
+        filePath: identity.filePath,
+        expectedSessionId: sessionId,
+        size: identity.size,
+        dev: identity.dev,
+        ino: identity.ino,
+        mtimeMs: identity.mtimeMs,
+        ctimeMs: identity.ctimeMs,
+      },
+      forMove,
+      verifyUnchanged: () =>
+        this.assertMaintainableSessionUnchanged(sessionId, physical),
+    });
+
+    if (scanned.kind === 'changed') {
+      throw new SessionTranscriptChangedError();
     }
+    if (scanned.kind === 'empty') {
+      this.assertMaintainableSessionUnchanged(sessionId, physical);
+      return undefined;
+    }
+    if (scanned.kind === 'rust_ok') {
+      this.assertMaintainableSessionUnchanged(sessionId, physical);
+      const journalWarnings: string[] = [];
+      const snapshot = rebuildSessionArtifactSnapshot(
+        scanned.artifactRecords,
+        sessionId,
+        journalWarnings,
+      );
+      return {
+        physical,
+        identity,
+        firstRecordMeta: scanned.firstRecordMeta,
+        snapshot,
+        journalWarnings,
+        artifactParentUuid: scanned.artifactParentUuid,
+      };
+    }
+
+    const { records, complete } = scanned;
     const stableSessionId = forMove ? sessionId.toLowerCase() : sessionId;
     if (
       (!complete && !forMove) ||
@@ -4231,7 +4129,7 @@ export class SessionService {
       );
     }
     this.assertMaintainableSessionUnchanged(sessionId, physical);
-    artifactLibraryRetainedRecordsHookForTest?.(records);
+    getArtifactLibraryRetainedRecordsHookForTest()?.(records);
     const { messages, gaps } = this.reconstructHistory(records, {
       detectGaps: true,
     });
@@ -4252,7 +4150,10 @@ export class SessionService {
     return {
       physical,
       identity,
-      records,
+      firstRecordMeta: scanned.firstRecordMeta ?? {
+        cwd: records[0]!.cwd,
+        version: records[0]!.version,
+      },
       snapshot,
       journalWarnings,
       // Parenting to side records would hide this removal on conversation replay.
@@ -4275,6 +4176,68 @@ export class SessionService {
         warnings: [],
       } satisfies RebuiltSessionArtifactSnapshot)
     );
+  }
+
+  async readSessionArtifactSnapshots(
+    sessionIds: readonly string[],
+    options: { signal?: AbortSignal; concurrency?: number } = {},
+  ): Promise<
+    Map<
+      string,
+      | { status: 'ok'; snapshot: RebuiltSessionArtifactSnapshot | undefined }
+      | { status: 'error'; error: unknown }
+    >
+  > {
+    options.signal?.throwIfAborted();
+    const uniqueIds = [...new Set(sessionIds)];
+    const results = new Map<
+      string,
+      | { status: 'ok'; snapshot: RebuiltSessionArtifactSnapshot | undefined }
+      | { status: 'error'; error: unknown }
+    >();
+    if (uniqueIds.length === 0) return results;
+
+    const candidates = await collectArtifactScanBatchCandidates(
+      this.getChatsDir(),
+      uniqueIds,
+    );
+    options.signal?.throwIfAborted();
+    const batch = startArtifactScanBatch(candidates, {
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    const run = async () => {
+      const workerCount = Math.max(
+        1,
+        Math.min(options.concurrency ?? 4, uniqueIds.length),
+      );
+      let nextIndex = 0;
+      const worker = async () => {
+        while (nextIndex < uniqueIds.length) {
+          options.signal?.throwIfAborted();
+          const current = uniqueIds[nextIndex++]!;
+          try {
+            const snapshot = await this.readSessionArtifactSnapshot(current);
+            results.set(current, { status: 'ok', snapshot });
+          } catch (error) {
+            results.set(current, { status: 'error', error });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: workerCount }, worker));
+    };
+
+    if (!batch) {
+      await run();
+      return results;
+    }
+
+    try {
+      await runWithArtifactScanBatch(batch.lookup, run);
+    } finally {
+      batch.dispose();
+    }
+    return results;
   }
 
   async removeSessionArtifactForLibrary(
@@ -4328,7 +4291,6 @@ export class SessionService {
     );
     if (artifacts.length === 0) return [];
     const recordedAt = new Date().toISOString();
-    const first = state.records[0];
     const record: ChatRecord = {
       uuid: randomUUID(),
       parentUuid: state.artifactParentUuid,
@@ -4336,8 +4298,8 @@ export class SessionService {
       timestamp: recordedAt,
       type: 'system',
       subtype: 'session_artifact_event',
-      cwd: first.cwd,
-      version: first.version,
+      cwd: state.firstRecordMeta.cwd,
+      version: state.firstRecordMeta.version,
       systemPayload: {
         v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
         sessionId,
@@ -7312,24 +7274,11 @@ export function normalizeDerivedBranchTitle(
   return normalized || undefined;
 }
 
-export const ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES = 128 * 1024 * 1024;
-
-let artifactLibraryRetainedRecordsHookForTest:
-  | ((records: readonly ChatRecord[]) => void)
-  | undefined;
-let artifactLibraryMaxRetainedEstimateBytesForTest: number | undefined;
-
-export function setArtifactLibraryRetainedRecordsHookForTest(
-  hook: ((records: readonly ChatRecord[]) => void) | undefined,
-): void {
-  artifactLibraryRetainedRecordsHookForTest = hook;
-}
-
-export function setArtifactLibraryMaxRetainedEstimateBytesForTest(
-  maxBytes: number | undefined,
-): void {
-  artifactLibraryMaxRetainedEstimateBytesForTest = maxBytes;
-}
+export {
+  ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
+  setArtifactLibraryMaxRetainedEstimateBytesForTest,
+  setArtifactLibraryRetainedRecordsHookForTest,
+};
 
 async function copyTranscriptWithCwd(
   sourcePath: string,

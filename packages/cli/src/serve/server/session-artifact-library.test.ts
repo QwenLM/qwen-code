@@ -4,11 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  hasArtifactScanHelper,
+  resetSessionArtifactScannerForTesting,
+  setSessionArtifactScanSpawnForTesting,
+} from '@qwen-code/qwen-code-core/services/session-artifact-scanner.js';
+import {
+  SESSION_ARTIFACT_PERSISTENCE_VERSION,
+  stableSessionArtifactId,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionConflictError,
@@ -217,4 +228,144 @@ describe('artifact library session metadata', () => {
       reason: 'non_regular',
     });
   });
+
+  it.skipIf(!hasArtifactScanHelper())(
+    'scans multiple active and archived cold sessions in a single Rust helper invocation and skips warm cache hits',
+    async () => {
+      const savedMinFiles = process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+      const savedMinBytes = process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+      const savedDisable = process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+      const savedGlobal = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      try {
+        delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+        process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
+        process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = String(100 * 1024 * 1024);
+
+        const archiveDir = path.join(chats, 'archive');
+        await fs.mkdir(archiveDir, { recursive: true });
+        const secondId = '550e8400-e29b-41d4-a716-446655440001';
+        const thirdId = '550e8400-e29b-41d4-a716-446655440002';
+        const thirdArtifactId = stableSessionArtifactId(
+          thirdId,
+          'workspace:summary.md',
+        );
+        await fs.writeFile(
+          path.join(chats, `${secondId}.jsonl`),
+          JSON.stringify({
+            uuid: 'u2',
+            parentUuid: null,
+            sessionId: secondId,
+            cwd: root,
+            timestamp: createdAt,
+            version: '0.29.5',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'Second prompt' }] },
+          }) + '\n',
+        );
+        await fs.writeFile(
+          path.join(archiveDir, `${thirdId}.jsonl`),
+          [
+            {
+              uuid: 'u3',
+              parentUuid: null,
+              sessionId: thirdId,
+              cwd: root,
+              timestamp: createdAt,
+              version: '0.29.5',
+              type: 'user',
+              message: { role: 'user', parts: [{ text: 'Third prompt' }] },
+            },
+            {
+              uuid: 'art3',
+              parentUuid: 'u3',
+              sessionId: thirdId,
+              cwd: root,
+              timestamp: createdAt,
+              version: '0.29.5',
+              type: 'system',
+              subtype: 'session_artifact_event',
+              systemPayload: {
+                v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
+                sessionId: thirdId,
+                sequence: 1,
+                recordedAt: createdAt,
+                changes: [
+                  {
+                    action: 'created',
+                    artifactId: thirdArtifactId,
+                    artifact: {
+                      id: thirdArtifactId,
+                      title: 'Summary',
+                      kind: 'file',
+                      storage: 'workspace',
+                      workspacePath: 'summary.md',
+                      source: 'tool',
+                      status: 'available',
+                      retention: 'restorable',
+                      clientRetained: false,
+                      createdAt,
+                      updatedAt: createdAt,
+                    },
+                  },
+                ],
+              },
+            },
+          ]
+            .map((entry) => JSON.stringify(entry))
+            .join('\n') + '\n',
+        );
+
+        let spawnCount = 0;
+        setSessionArtifactScanSpawnForTesting(((
+          ...args: Parameters<typeof spawn>
+        ) => {
+          spawnCount += 1;
+          return spawn(...args);
+        }) as typeof spawn);
+
+        const cache = new WorkspaceArtifactCache(runtime);
+        const ids = [id, secondId, thirdId];
+        const closeEmitter = new EventEmitter() as EventEmitter & {
+          writableEnded: boolean;
+        };
+        closeEmitter.writableEnded = false;
+
+        const firstBatch = await cache.runBatchRead(
+          ids,
+          () => Promise.all(ids.map((sessionId) => cache.read(sessionId))),
+          { cancelOnClose: closeEmitter },
+        );
+        expect(spawnCount).toBe(1);
+        expect(firstBatch[0]?.artifacts).toEqual([]);
+        expect(firstBatch[1]?.artifacts).toEqual([]);
+        expect(firstBatch[2]?.artifacts.map((a) => a.id)).toEqual([
+          thirdArtifactId,
+        ]);
+        expect(firstBatch[2]?.session.archiveState).toBe('archived');
+        expect(closeEmitter.listenerCount('close')).toBe(0);
+
+        // Second batch hits warm cold cache entries -> 0 helper spawns.
+        const secondBatch = await cache.runBatchRead(ids, () =>
+          Promise.all(ids.map((sessionId) => cache.read(sessionId))),
+        );
+        expect(spawnCount).toBe(1);
+        expect(secondBatch).toEqual(firstBatch);
+      } finally {
+        resetSessionArtifactScannerForTesting();
+        if (savedMinFiles === undefined)
+          delete process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+        else process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = savedMinFiles;
+        if (savedMinBytes === undefined)
+          delete process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+        else process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = savedMinBytes;
+        if (savedDisable === undefined)
+          delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+        else process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = savedDisable;
+        if (savedGlobal === undefined)
+          delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+        else process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = savedGlobal;
+      }
+    },
+  );
 });

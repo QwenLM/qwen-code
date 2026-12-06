@@ -10,6 +10,8 @@ on:
       - 'packages/core/src/services/session-scanner.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
       - 'packages/core/src/services/session-search-scanner.test.ts'
+      - 'packages/core/src/services/session-artifact-scanner.ts'
+      - 'packages/core/src/services/session-artifact-scanner.test.ts'
   push:
     branches:
       - 'main'
@@ -21,6 +23,8 @@ on:
       - 'packages/core/src/services/session-scanner.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
       - 'packages/core/src/services/session-search-scanner.test.ts'
+      - 'packages/core/src/services/session-artifact-scanner.ts'
+      - 'packages/core/src/services/session-artifact-scanner.test.ts'
   workflow_dispatch:
 
 permissions:
@@ -307,6 +311,46 @@ jobs:
               const tieOut = runHelper(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: helperTimeout });
               const tieMatches = tieOut.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "match").map((e) => e.name);
               assert.deepEqual(tieMatches, ["00000001-1111-4111-8111-111111111111.jsonl"], "search-sessions must break equal-mtime ties by filename asc");
+
+              // scan-artifacts parity: multi-file batch, active-chain filtering, malformed/symlink/FIFO fallback, and size/line budgets
+              const artDir = path.join(tmp, "art-chats");
+              fs.mkdirSync(artDir);
+              const artId1 = "22222222-2222-4222-8222-222222222201";
+              const artPath1 = path.join(artDir, `${artId1}.jsonl`);
+              fs.writeFileSync(artPath1, [
+                JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:00.000Z", version: "0.29.5", type: "user", message: { role: "user", parts: [{ text: "hi" }] } }),
+                JSON.stringify({ uuid: "a-old", parentUuid: "u1", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:01.000Z", version: "0.29.5", type: "assistant" }),
+                JSON.stringify({ uuid: "art-old", parentUuid: "a-old", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:02.000Z", version: "0.29.5", type: "system", subtype: "session_artifact_event", systemPayload: { v: 2, sessionId: artId1, sequence: 1, recordedAt: "2026-12-07T00:00:02.000Z", changes: [] } }),
+                JSON.stringify({ uuid: "a-cur", parentUuid: "u1", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:03.000Z", version: "0.29.5", type: "assistant" }),
+                JSON.stringify({ uuid: "art-cur", parentUuid: "a-cur", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:04.000Z", version: "0.29.5", type: "system", subtype: "session_artifact_event", systemPayload: { v: 2, sessionId: artId1, sequence: 2, recordedAt: "2026-12-07T00:00:04.000Z", changes: [] } }),
+              ].join("\n") + "\n");
+              const artId2 = "22222222-2222-4222-8222-222222222202";
+              const artPath2 = path.join(artDir, `${artId2}.jsonl`);
+              fs.writeFileSync(artPath2, "{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"" + artId2 + "\",\"type\":\"user\"}{\"uuid\":\"u2\"}\n");
+              const artSym = path.join(artDir, "sym.jsonl");
+              fs.symlinkSync(artPath1, artSym);
+              const artFifo = path.join(artDir, "fifo.jsonl");
+              execFileSync("mkfifo", [artFifo]);
+              const artReqLines = [
+                { key: "k1", path: artPath1, expectedSessionId: artId1, expectedSize: fs.statSync(artPath1).size },
+                { key: "k2", path: artPath2, expectedSessionId: artId2, expectedSize: fs.statSync(artPath2).size },
+                { key: "ksym", path: artSym, expectedSessionId: artId1, expectedSize: fs.statSync(artPath1).size },
+                { key: "kfifo", path: artFifo, expectedSessionId: artId1, expectedSize: 0 },
+              ].map((r) => JSON.stringify(r)).join("\n") + "\n";
+              const parseArtBatch = (raw) => {
+                const evs = raw.trim().split("\n").map((l) => JSON.parse(l));
+                assert.equal(evs[0]?.type, "header");
+                assert.equal(evs[evs.length - 1]?.type, "done");
+                return new Map(evs.filter((e) => e.type === "result").map((e) => [e.key, e]));
+              };
+              const artCommittedMap = parseArtBatch(runHelper(committed, ["scan-artifacts", "-"], { input: artReqLines, encoding: "utf8", timeout: helperTimeout }));
+              const artRebuiltMap = parseArtBatch(runHelper(rebuilt, ["scan-artifacts", "-"], { input: artReqLines, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(artCommittedMap, artRebuiltMap, "committed and rebuilt scan-artifacts outputs differ");
+              assert.equal(artCommittedMap.get("k1")?.status, "ok");
+              assert.deepEqual(artCommittedMap.get("k1")?.artifactRecords.map((r) => r.uuid), ["art-cur"]);
+              assert.equal(artCommittedMap.get("k2")?.status, "fallback", "glued JSON must fallback");
+              assert.equal(artCommittedMap.get("ksym")?.status, "fallback", "symlink must fallback");
+              assert.equal(artCommittedMap.get("kfifo")?.status, "fallback", "FIFO must fallback");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }

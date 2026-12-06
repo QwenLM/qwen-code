@@ -9715,21 +9715,27 @@ export function registerSessionRoutes(
                   throw error;
                 }
               };
-              const workers = await Promise.allSettled(
-                Array.from(
-                  {
-                    length: Math.min(
-                      ARTIFACT_LIBRARY_CONCURRENCY,
-                      groups.length,
+              await cache.runBatchRead(
+                groups.map(([sessionId]) => sessionId),
+                async () => {
+                  const workers = await Promise.allSettled(
+                    Array.from(
+                      {
+                        length: Math.min(
+                          ARTIFACT_LIBRARY_CONCURRENCY,
+                          groups.length,
+                        ),
+                      },
+                      worker,
                     ),
-                  },
-                  worker,
-                ),
+                  );
+                  const rejected = workers.find(
+                    (result) => result.status === 'rejected',
+                  );
+                  if (rejected?.status === 'rejected') throw rejected.reason;
+                },
+                { cancelOnClose: res },
               );
-              const rejected = workers.find(
-                (result) => result.status === 'rejected',
-              );
-              if (rejected?.status === 'rejected') throw rejected.reason;
               if (res.destroyed || stream?.closed) return;
               assertOpen?.();
               if (stream) {
