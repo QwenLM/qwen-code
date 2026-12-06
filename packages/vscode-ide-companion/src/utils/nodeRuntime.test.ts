@@ -1,0 +1,156 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const execFileSyncMock = vi.hoisted(() => vi.fn());
+const realpathSyncMock = vi.hoisted(() => vi.fn());
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, execFileSync: execFileSyncMock };
+});
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, realpathSync: realpathSyncMock };
+});
+
+import {
+  getCliNodeExecutable,
+  resetCliNodeExecutableForTesting,
+} from './nodeRuntime.js';
+
+const HOST_EXEC_PATH = '/usr/share/code/code';
+const originalExecPath = process.execPath;
+
+function stubHost({
+  platform,
+  electron,
+}: {
+  platform: NodeJS.Platform;
+  electron?: string;
+}): void {
+  vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+  Object.defineProperty(process, 'execPath', {
+    value: HOST_EXEC_PATH,
+    configurable: true,
+    writable: true,
+  });
+  if (electron) {
+    process.versions['electron'] = electron;
+  }
+}
+
+/** Only the listed files exist; anything else reports ENOENT. */
+function stubFileSystem(realPaths: Record<string, string>): void {
+  realpathSyncMock.mockImplementation((file: string) => {
+    const resolved = realPaths[file];
+    if (!resolved) {
+      throw Object.assign(new Error(`ENOENT: no such file ${file}`), {
+        code: 'ENOENT',
+      });
+    }
+    return resolved;
+  });
+}
+
+describe('getCliNodeExecutable', () => {
+  beforeEach(() => {
+    execFileSyncMock.mockReset();
+    realpathSyncMock.mockReset().mockImplementation((file: string) => file);
+    resetCliNodeExecutableForTesting();
+  });
+
+  afterEach(() => {
+    delete process.versions['electron'];
+    Object.defineProperty(process, 'execPath', {
+      value: originalExecPath,
+      configurable: true,
+      writable: true,
+    });
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the host runtime when the extension is not under Electron', () => {
+    stubHost({ platform: 'linux' });
+    vi.stubEnv('PATH', '/usr/bin');
+
+    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(execFileSyncMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the host runtime outside Linux, where Electron and sharp agree', () => {
+    stubHost({ platform: 'darwin', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/usr/bin');
+
+    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(execFileSyncMock).not.toHaveBeenCalled();
+  });
+
+  it('prefers a system Node under Electron on Linux', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    const nvmNode = '/home/dev/.nvm/versions/node/v24.15.0/bin/node';
+    vi.stubEnv('PATH', '/home/dev/.nvm/versions/node/v24.15.0/bin');
+    execFileSyncMock.mockReturnValue('v24.15.0\n');
+
+    expect(getCliNodeExecutable()).toBe(nvmNode);
+    expect(execFileSyncMock.mock.calls[0]?.slice(0, 2)).toEqual([
+      nvmNode,
+      ['--version'],
+    ]);
+  });
+
+  it('skips a system Node older than the CLI engine requirement', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/old/bin:/new/bin');
+    execFileSyncMock.mockImplementation((executable: string) =>
+      executable === '/old/bin/node' ? 'v20.19.4\n' : 'v22.12.0\n',
+    );
+
+    expect(getCliNodeExecutable()).toBe('/new/bin/node');
+  });
+
+  it('never probes a PATH entry that is the Electron binary itself', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/ide/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/ide/bin/node': HOST_EXEC_PATH,
+    });
+
+    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(execFileSyncMock).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the host runtime when no usable system Node exists', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/usr/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/usr/bin/node': '/usr/bin/node',
+    });
+    execFileSyncMock.mockImplementation(() => {
+      throw new Error('spawn /usr/bin/node ENOENT');
+    });
+
+    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+  });
+
+  it('probes at most once per extension host', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/new/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/new/bin/node': '/new/bin/node',
+    });
+    execFileSyncMock.mockReturnValue('v24.15.0');
+
+    expect(getCliNodeExecutable()).toBe('/new/bin/node');
+    expect(getCliNodeExecutable()).toBe('/new/bin/node');
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
+  });
+});
