@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.PrWatchCreateRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.PrWatchInjectRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.PrWatchRetireRequest;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.PrWatchInjectionRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.PrWatchInjectionRepository.PrWatchInjection;
@@ -24,8 +25,10 @@ import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore;
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.ChannelInstance;
 import com.alibaba.qwen.code.managedagent.repository.PrWatchBindingStore;
 import com.alibaba.qwen.code.managedagent.repository.PrWatchBindingStore.PrWatchBinding;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
@@ -92,7 +95,7 @@ public class ManagedPrWatchService {
         } catch (IllegalArgumentException error) {
             throw new ManagedAgentException(400, "invalid_request",
                     error.getMessage());
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new ManagedAgentException(400, "invalid_request",
                     "The PR-watch event set is not serializable.");
         }
@@ -216,8 +219,9 @@ public class ManagedPrWatchService {
             }
             if (pinnedAccepts) {
                 try {
-                    Map<String, Object> replay = harness.runChannelOperation(
-                            tenantId, row.sessionId(), submitBody(row));
+                    PrWatchInjection pinned = row;
+                    Map<String, Object> replay = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(
+                            tenantId, pinned.sessionId(), submitBody(pinned)));
                     // The pinned Session has the input: admit its row and
                     // return the original admission. Releasing here would
                     // re-deliver an occurrence that Session already acted on.
@@ -253,23 +257,27 @@ public class ManagedPrWatchService {
                                 + " Session.");
             }
         }
-        if ("admitted".equals(row.state())) {
+        PrWatchInjection target = row;
+        if ("admitted".equals(target.state())) {
             // Redelivery of an admitted transition: the original admission,
             // nothing new in the journal. The Harness answers the committed
             // input when it can; the row alone answers when it cannot.
             try {
-                Map<String, Object> replay = harness.runChannelOperation(
-                        tenantId, row.sessionId(), submitBody(row));
-                return admission(replay, row);
+                Map<String, Object> replay = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(
+                        tenantId, target.sessionId(), submitBody(target)));
+                return admission(replay, target);
             } catch (RuntimeException error) {
-                return new PrWatchAdmission(row.inputId(), row.inputId(),
-                        row.sessionId(), row.bindingId(), true);
+                return new PrWatchAdmission(target.inputId(), target.inputId(),
+                        target.sessionId(), target.bindingId(), true);
             }
         }
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId, row.sessionId(),
-                    submitBody(row));
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, target.sessionId(),
+                    submitBody(target)));
+        } catch (HarnessClaimWait wait) {
+            injections.releaseStaged(tenantId, inputId);
+            throw ManagedChannelService.translate(wait);
         } catch (HarnessFailure error) {
             // A refusal verdict proves the input never committed: release the
             // staged receipt so a deterministic refusal does not orphan it. An
@@ -348,7 +356,7 @@ public class ManagedPrWatchService {
                     "The PR-watch prompt exceeds the character bound.");
         }
         try {
-            com.fasterxml.jackson.databind.node.ObjectNode envelope =
+            ObjectNode envelope =
                     mapper.createObjectNode();
             envelope.put("owner", request.owner());
             envelope.put("repo", request.repo());
@@ -362,7 +370,7 @@ public class ManagedPrWatchService {
                 throw new ManagedAgentException(400, "invalid_request",
                         "The PR-watch envelope exceeds the byte bound.");
             }
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new ManagedAgentException(400, "invalid_request",
                     "The PR-watch envelope is not serializable.");
         }
@@ -449,7 +457,7 @@ public class ManagedPrWatchService {
         JsonNode node;
         try {
             node = mapper.readTree(binding.eventsJson());
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new IllegalStateException(
                     "PR-watch binding events are not JSON", error);
         }

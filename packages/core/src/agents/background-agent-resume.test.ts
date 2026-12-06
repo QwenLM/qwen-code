@@ -27,6 +27,7 @@ import {
 import { ToolMode } from '../tools/code-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { AgentTerminateMode } from './runtime/agent-types.js';
+import { StopHookOutput } from '../hooks/types.js';
 import { SubagentError, SubagentErrorCode } from '../subagents/types.js';
 import { AgentEventEmitter } from './runtime/agent-events.js';
 import {
@@ -1554,6 +1555,72 @@ describe('BackgroundAgentResumeService', () => {
     });
   });
 
+  it('lets a resumed subagent stop when SubagentStop returns continue: false without a block', async () => {
+    const agentId = 'agent-stop-hook-continue-false';
+    seedPaused('session-stop-hook-continue-false', agentId, 'Resume stop');
+    const subagent = stubSubagent({ getFinalText: () => 'final output' });
+    const { service, hookSystem } = createService({ subagent });
+    hookSystem.fireSubagentStopEvent.mockResolvedValue(
+      new StopHookOutput({ continue: false, stopReason: 'Done here' }),
+    );
+
+    const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
+
+    expect(resumed).toBeDefined();
+    await waitForStatus(agentId, 'completed');
+    expect(hookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+    expect(subagent.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues a resumed subagent with a SubagentStop additionalContext', async () => {
+    const agentId = 'agent-stop-hook-context';
+    seedPaused('session-stop-hook-context', agentId, 'Resume context');
+    const subagent = stubSubagent({ getFinalText: () => 'final output' });
+    const { service, hookSystem } = createService({ subagent });
+    hookSystem.fireSubagentStopEvent
+      .mockResolvedValueOnce(
+        new StopHookOutput({
+          hookSpecificOutput: {
+            hookEventName: 'SubagentStop',
+            additionalContext: 'Also list the test files.',
+          },
+        }),
+      )
+      .mockResolvedValue(undefined);
+
+    const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
+
+    expect(resumed).toBeDefined();
+    await waitForStatus(agentId, 'completed');
+    expect(hookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(2);
+    expect(subagent.execute).toHaveBeenCalledTimes(2);
+    expect(subagent.execute.mock.calls[1]?.[0]?.get('task_prompt')).toBe(
+      'Also list the test files.',
+    );
+  });
+
+  it('does not restart a resumed subagent stopped by a tool hook', async () => {
+    const agentId = 'agent-tool-hook-stop';
+    seedPaused('session-tool-hook-stop', agentId, 'Resume work');
+    const reason = 'A hook stopped the agent: budget spent';
+    const subagent = stubSubagent({
+      getTerminateMode: () => AgentTerminateMode.HOOK_STOPPED,
+      getFinalText: () => reason,
+    });
+    const { service, hookSystem } = createService({ subagent });
+    hookSystem.fireSubagentStopEvent.mockResolvedValueOnce(
+      new StopHookOutput({ decision: 'block', reason: 'Keep going' }),
+    );
+
+    const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
+
+    expect(resumed).toBeDefined();
+    await waitForStatus(agentId, 'failed');
+    expect(hookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+    expect(subagent.execute).toHaveBeenCalledTimes(1);
+    expect(registry.get(agentId)?.error).toBe(reason);
+  });
+
   it('appends a warning when resumed SubagentStop hooks reach the blocking cap', async () => {
     const agentId = 'agent-stop-hook-cap';
     seedPaused('session-stop-hook-cap', agentId, 'Resume cap path');
@@ -1562,11 +1629,9 @@ describe('BackgroundAgentResumeService', () => {
       stopHookBlockingCap: 2,
       subagent,
     });
-    hookSystem.fireSubagentStopEvent.mockResolvedValue({
-      isBlockingDecision: vi.fn().mockReturnValue(true),
-      shouldStopExecution: vi.fn().mockReturnValue(false),
-      getEffectiveReason: vi.fn().mockReturnValue('Keep going'),
-    });
+    hookSystem.fireSubagentStopEvent.mockResolvedValue(
+      new StopHookOutput({ decision: 'block', reason: 'Keep going' }),
+    );
 
     const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
 

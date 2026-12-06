@@ -1,11 +1,14 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -45,7 +48,7 @@ public final class ExternalWorkspaceMaterializationStore {
             }
             // The grantee is the operator's actor, not an authenticated
             // request actor; it passes the same identity admission.
-            com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(tenant, ownerActorId);
+            ManagedWorkspaceRegistry.actorKey(tenant, ownerActorId);
         } catch (IllegalArgumentException error) {
             throw new RuntimeBrokerException(400, "invalid_external_workspace_materialization",
                     "Invalid external Workspace materialization.", false);
@@ -55,7 +58,7 @@ public final class ExternalWorkspaceMaterializationStore {
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
-                    tenant, idempotencyKey, true);
+                    tenant, idempotencyKey, false);
             if (prior != null) {
                 if (!digest.equals(prior.requestDigest())) {
                     throw conflict("idempotency_conflict");
@@ -64,7 +67,8 @@ public final class ExternalWorkspaceMaterializationStore {
             }
             var registrations = jdbc.queryForList("SELECT registration_json FROM ma_storage"
                     + " WHERE tenant_id = ? AND storage_id = ?"
-                    + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED' FOR UPDATE",
+                    + " AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
+                    + " AND registration_state = 'REGISTERED' FOR UPDATE",
                     String.class, tenant, registeredAliasId);
             if (registrations.size() != 1) {
                 throw conflict("external_workspace_conflict");
@@ -72,27 +76,30 @@ public final class ExternalWorkspaceMaterializationStore {
             // The shared strict decoder is the one every other reader of this
             // column uses; a lenient scalar coercion here would commit an
             // ACTIVE Workspace that every later consumer permanently refuses.
-            final com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage registration;
+            final ExternalStorageRegistry.RegisteredExternalStorage registration;
             try {
-                registration = com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry
+                registration = ExternalStorageRegistry
                         .decodeRegistration(registrations.getFirst());
             } catch (RuntimeException unreadable) {
                 throw conflict("external_workspace_conflict");
             }
             String physical = registration.ownerKey();
             long revision = registration.registrationRevision();
-            if (!registeredAliasId.equals(registration.tenantWorkspaceId())
+            if (registration.ephemeral() && !tenant.equals(registration.ephemeralTenantId())
+                    || !registeredAliasId.equals(registration.tenantWorkspaceId())
                     || jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage"
-                            + " WHERE tenant_id = ? AND storage_id = ? AND physical_id = ? AND registration_revision = ?",
+                            + " WHERE tenant_id = ? AND storage_id = ? AND physical_id = ?"
+                            + " AND registration_revision = ? AND storage_kind = ?",
                             Long.class, tenant, registeredAliasId,
-                            ManagedSchemaKeys.identity(physical), revision) != 1
+                            ManagedSchemaKeys.identity(physical), revision,
+                            registration.storageKind()) != 1
                     || jdbc.queryForList("SELECT physical_id FROM ma_storage_owner WHERE physical_id = ?"
-                            + " AND tenant_id = ? AND storage_id = ? AND storage_kind = 'EXTERNAL'"
+                            + " AND tenant_id = ? AND storage_id = ? AND storage_kind = ?"
                             + " AND mount_revision = ? AND mount_root = ? AND mount_state = 'UNVERIFIED'"
                             + " AND holder_id IS NULL AND binding_id IS NULL AND runtime_generation IS NULL"
                             + " AND runtime_session_id IS NULL AND maintenance_id IS NULL AND maintenance_generation IS NULL FOR UPDATE",
                             String.class, ManagedSchemaKeys.identity(physical), tenant,
-                            registeredAliasId, revision,
+                            registeredAliasId, registration.storageKind(), revision,
                             registration.mountRoot()).size() != 1
                     || !jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE tenant_id = ?"
                             + " AND (workspace_id = ? OR storage_id = ?)", tenant,
@@ -126,7 +133,7 @@ public final class ExternalWorkspaceMaterializationStore {
         try {
             return json.writeValueAsString(value);
         } catch (JsonProcessingException error) {
-            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore
+            throw WorkspaceExecutionStore
                     .unavailable();
         }
     }

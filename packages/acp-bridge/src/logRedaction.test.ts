@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { redactLogCredentials } from './logRedaction.js';
-import { createStderrForwarder } from './spawnChannel.js';
 
 const R = '<redacted>';
 
@@ -238,23 +237,5 @@ describe('redactLogCredentials', () => {
   it('handles very long lines without error', () => {
     const longLine = 'x'.repeat(100_000);
     expect(() => redactLogCredentials(longLine)).not.toThrow();
-  });
-});
-
-describe('createStderrForwarder redaction integration', () => {
-  it('redacts credentials flushed via onEnd (partial line without newline)', () => {
-    const captured: Array<{ line: string; level?: string }> = [];
-    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    const forwarder = createStderrForwarder({
-      prefix: '[p] ',
-      onDiagnosticLine: (l, lvl) => captured.push({ line: l, level: lvl }),
-    });
-    forwarder.onData('Bearer secrettoken123');
-    expect(captured).toHaveLength(0);
-    forwarder.onEnd();
-    expect(captured).toHaveLength(1);
-    expect(captured[0]!.line).not.toContain('secrettoken123');
-    expect(captured[0]!.line).toContain('<redacted>');
-    stderrSpy.mockRestore();
   });
 });

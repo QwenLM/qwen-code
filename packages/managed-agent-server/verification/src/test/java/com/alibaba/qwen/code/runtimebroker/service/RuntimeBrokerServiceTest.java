@@ -37,6 +37,8 @@ import com.alibaba.qwen.code.runtimebroker.provisioning.staticruntime.StaticRunt
 import org.apache.commons.codec.digest.DigestUtils;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import javax.sql.DataSource;
 
@@ -96,6 +98,22 @@ class RuntimeBrokerServiceTest {
     private static final RuntimeScope SESSION_SCOPE = new RuntimeScope(
             "tenant", "workspace", "generation", "/workspace",
             "capability", "session");
+
+    @Test
+    void readsSharedPlacementBeforeAcquireWithoutWarmingAWorker() {
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
+            assertNull(join(fixture.service.findBindingForHarnessSession("tenant", "reader")));
+            assertEquals(0, fixture.provisioner.calls.get());
+
+            RuntimeBindingRecord binding = join(fixture.service.warm("owner"));
+            assertEquals(binding.getBindingId(),
+                    join(fixture.service.findBindingForHarnessSession("tenant", "reader")).getBindingId());
+            assertEquals("runtime_session_conflict",
+                    failure(fixture.service.findBindingForHarnessSession("other", "reader")).getCode());
+            assertEquals(1, fixture.provisioner.calls.get());
+            assertEquals(0, fixture.transport.acquireCalls.get());
+        }
+    }
 
     @Test
     void cleanupBeforeAcquireTombstonesTheOriginalOwnerWithoutAcquiringALease() {
@@ -236,6 +254,7 @@ class RuntimeBrokerServiceTest {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             RuntimeSessionRecord original = join(fixture.service.acquire("harness-a", "runtime-a", "bootstrap"));
             int acquires = fixture.transport.acquireCalls.get();
+            int reclaims = fixture.transport.reclaimMountCalls.get();
             int provisions = fixture.provisioner.calls.get();
             assertUnchanged(original, join(fixture.service.acquireRecovery("harness-a", "runtime-a",
                     original.getBindingId(), original.getRuntimeGeneration())));
@@ -249,6 +268,8 @@ class RuntimeBrokerServiceTest {
             assertEquals("workspace_close_identity_unverified", failure(fixture.service.acquireRecovery("harness-a", "runtime-a",
                     original.getBindingId(), original.getRuntimeGeneration())).getCode());
             assertEquals(acquires, fixture.transport.acquireCalls.get());
+            assertEquals(reclaims, fixture.transport.reclaimMountCalls.get());
+            assertEquals(1, fixture.transport.reclaimRecoveryMountCalls.get());
             assertEquals(provisions, fixture.provisioner.calls.get());
         }
     }
@@ -950,6 +971,49 @@ class RuntimeBrokerServiceTest {
             assertEquals(ToolExecutionRecord.State.SETTLED, started.getState());
             assertEquals(1, fixture.transport.executeCalls.get());
             assertEquals(reference, fixture.transport.lastReference);
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', textBlock = """
+            other tool | read_file | {"file_path":"notes.txt"} | false
+            background | run_shell_command | {"command":"pwd","is_background":true} | false
+            extra field | run_shell_command | {"command":"pwd","cwd":"."} | false
+            missing command | run_shell_command | {} | false
+            blank command | run_shell_command | {"command":"  "} | false
+            NUL command | run_shell_command | {"command":"pwd\\u0000"} | false
+            invalid description | run_shell_command | {"command":"pwd","description":1} | false
+            timeout below minimum | run_shell_command | {"command":"pwd","timeout":0} | false
+            fractional timeout | run_shell_command | {"command":"pwd","timeout":1.5} | false
+            timeout above maximum | run_shell_command | {"command":"pwd","timeout":600001} | false
+            minimum timeout | run_shell_command | {"command":"pwd","timeout":1} | true
+            maximum timeout | run_shell_command | {"command":"pwd","timeout":600000,"is_background":false,"description":"Print cwd"} | true
+            """)
+    void confinedShellDispatchAdmitsOnlyTheSupportedPayload(
+            String scenario, String toolName, String input, boolean allowed) {
+        RuntimeScope scope = new RuntimeScope("tenant", "workspace", "generation", "/workspace",
+                WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST, "session");
+        try (Fixture fixture = new Fixture(scope)) {
+            join(fixture.service.acquire("harness", "runtime", "bootstrap"));
+            String payload = "{\"toolName\":\"" + toolName + "\",\"input\":" + input + "}";
+            String digest = "sha256:" + DigestUtils.sha256Hex(payload.getBytes(StandardCharsets.UTF_8));
+            ToolExecutionRecord prepared = join(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference("runtime", digest)));
+            var started = fixture.service.startExecution("harness", "runtime",
+                    prepared.getExecutionCallId(), payload);
+            if (allowed) {
+                join(started);
+                assertEquals("success", awaitExecution(fixture.executionRepository,
+                        prepared.getExecutionCallId(), ToolExecutionRecord.State.SETTLED).getExecutionStatus(), scenario);
+                assertEquals(1, fixture.transport.executeCalls.get(), scenario);
+            } else {
+                assertEquals(WorkspaceExecutionProfile.CONFINEMENT_DENIED, failure(started).getCode(), scenario);
+                var settled = fixture.executionRepository.findByExecutionCallId(prepared.getExecutionCallId());
+                assertEquals(ToolExecutionRecord.State.SETTLED, settled.getState(), scenario);
+                assertEquals("not_started", settled.getExecutionStatus(), scenario);
+                assertEquals(0, settled.getDispatchGeneration(), scenario);
+                assertEquals(0, fixture.transport.executeCalls.get(), scenario);
+            }
         }
     }
 
@@ -1863,6 +1927,104 @@ class RuntimeBrokerServiceTest {
                     next.getExecutionCallId(), ToolExecutionRecord.State.UNKNOWN).getState());
             assertEquals(2, fixture.transport.executeV3Calls.get());
             assertEquals(0, fixture.transport.statusV3Calls.get());
+        }
+    }
+
+    // #18149 Stage 5 pre-start check: a cold-recovered Shell approval
+    // re-prepares under its saved key, so a Tool v3 reservation must replay
+    // like a native one, never dispatch from prepare, and refuse a changed
+    // publication.
+    @Test
+    void shellV3PrepareReplaysTheOriginalReservationUnderItsExactKey() throws Exception {
+        String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\"}}";
+        String digest = "sha256:" + HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(payload.getBytes(StandardCharsets.UTF_8)));
+        RuntimePublicationVerifier verifier = new RuntimePublicationVerifier() {
+            @Override
+            public RuntimePublicationGrant verify(ToolExecutionRecord execution,
+                    String publicationId, String token) {
+                return new RuntimePublicationGrant(publicationId, token, "https://publisher.test",
+                        Map.of("sessionKey", Map.of("tenantId", "tenant", "sessionId", "managed"),
+                                "turnId", "prompt", "executionCallId", execution.getExecutionCallId(),
+                                "bindingGeneration", "1"));
+            }
+        };
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE, verifier)) {
+            join(fixture.service.acquire("harness", "runtime", "bootstrap"));
+            Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "prompt",
+                    "callId", "call", "argsDigest", "sha256:" + "a".repeat(64));
+            Map<String, Object> notStarted = new LinkedHashMap<>();
+            notStarted.put("executionStatus", "not_started");
+            notStarted.put("capture", null);
+            fixture.transport.executeV3Result = CompletableFuture.completedFuture(Map.of(
+                    "state", "settled", "result", notStarted));
+            ToolExecutionRecord first = join(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference, digest, "pub-1"));
+
+            ToolExecutionRecord replayed = join(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference, digest, "pub-1"));
+            assertEquals(first.getExecutionCallId(), replayed.getExecutionCallId());
+            assertEquals(ToolExecutionRecord.State.PREPARED, replayed.getState());
+            assertEquals(first.getReference(), replayed.getReference());
+            assertEquals(0, fixture.transport.executeV3Calls.get());
+            assertEquals("runtime_idempotency_conflict", failure(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference, digest, "pub-2")).getCode());
+            assertEquals("runtime_idempotency_conflict", failure(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference, "sha256:" + "b".repeat(64), "pub-1")).getCode());
+
+            join(fixture.service.startExecution("harness", "runtime",
+                    first.getExecutionCallId(), payload, "pub-1", "token"));
+            awaitExecution(fixture.executionRepository, first.getExecutionCallId(),
+                    ToolExecutionRecord.State.SETTLED);
+            ToolExecutionRecord answered = join(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference, digest, "pub-1"));
+            assertEquals(first.getExecutionCallId(), answered.getExecutionCallId());
+            assertEquals(ToolExecutionRecord.State.SETTLED, answered.getState());
+            assertEquals(1, fixture.transport.executeV3Calls.get());
+        }
+    }
+
+    // #18149 S8a pre-start check: without tool publication a Shell call
+    // reserves through the deferred runtime-protocol-3 reference, which must
+    // replay the same way under its saved key.
+    @Test
+    void shellLanePrepareReplaysTheOriginalReservationUnderItsExactKey() throws Exception {
+        String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\"}}";
+        String digest = "sha256:" + HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(payload.getBytes(StandardCharsets.UTF_8)));
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
+            join(fixture.service.acquire("harness", "runtime", "bootstrap"));
+            Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "prompt",
+                    "callId", "call", "argsDigest", digest, "runtimeProtocol", 3,
+                    "inputDigest", "b".repeat(64));
+            ToolExecutionRecord first = join(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference));
+            assertEquals("deferred", first.getReference().get("dispatchMode"));
+
+            ToolExecutionRecord replayed = join(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference));
+            assertEquals(first.getExecutionCallId(), replayed.getExecutionCallId());
+            assertEquals(ToolExecutionRecord.State.PREPARED, replayed.getState());
+            assertEquals(first.getReference(), replayed.getReference());
+            assertEquals(0, fixture.transport.executeCalls.get());
+            Map<String, Object> changedInput = new HashMap<>(reference);
+            changedInput.put("inputDigest", "c".repeat(64));
+            assertEquals("runtime_idempotency_conflict", failure(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", changedInput)).getCode());
+            Map<String, Object> changedPayload = new HashMap<>(reference);
+            changedPayload.put("argsDigest", "sha256:" + "d".repeat(64));
+            assertEquals("runtime_idempotency_conflict", failure(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", changedPayload)).getCode());
+
+            join(fixture.service.startExecution("harness", "runtime",
+                    first.getExecutionCallId(), payload));
+            awaitExecution(fixture.executionRepository, first.getExecutionCallId(),
+                    ToolExecutionRecord.State.SETTLED);
+            ToolExecutionRecord answered = join(fixture.service.prepareExecution(
+                    "harness", "runtime", "key", reference));
+            assertEquals(first.getExecutionCallId(), answered.getExecutionCallId());
+            assertEquals(ToolExecutionRecord.State.SETTLED, answered.getState());
+            assertEquals(1, fixture.transport.executeCalls.get());
         }
     }
 
@@ -6806,6 +6968,12 @@ class RuntimeBrokerServiceTest {
         Map<String, Object> nullField = new HashMap<>();
         nullField.put("state", "unknown");
         nullField.put(null, "value");
+        Map<String, Object> settledNull = new HashMap<>();
+        settledNull.put("state", "settled");
+        settledNull.put("result", null);
+        Map<String, Object> executingNull = new HashMap<>();
+        executingNull.put("state", "executing");
+        executingNull.put("result", null);
         List<Map<String, Object>> responses = List.of(
                 nullField,
                 Map.of(),
@@ -6814,6 +6982,8 @@ class RuntimeBrokerServiceTest {
                 Map.of("state", "unknown", "reason", "missing"),
                 Map.of("state", "settled"),
                 Map.of("state", "settled", "result", "success"),
+                settledNull,
+                executingNull,
                 Map.of("state", "settled", "result", Map.of()),
                 Map.of("state", "settled", "result",
                         Map.of("executionStatus", "not_executed")),
@@ -8201,6 +8371,7 @@ class RuntimeBrokerServiceTest {
                 CompletableFuture.completedFuture(true);
         final AtomicInteger releaseMountCalls = new AtomicInteger();
         final AtomicInteger reclaimMountCalls = new AtomicInteger();
+        final AtomicInteger reclaimRecoveryMountCalls = new AtomicInteger();
         final AtomicInteger reclaimMcpCalls = new AtomicInteger();
         volatile CompletableFuture<Void> reclaimMcpResult = CompletableFuture.completedFuture(null);
         volatile CompletableFuture<Boolean> releaseMountResult =
@@ -8357,6 +8528,12 @@ class RuntimeBrokerServiceTest {
         public CompletionStage<Void> reclaimMount(RuntimeLease lease,
                 RuntimeSession session) {
             reclaimMountCalls.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> reclaimRecoveryMount(RuntimeLease lease, RuntimeSession session) {
+            reclaimRecoveryMountCalls.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
 

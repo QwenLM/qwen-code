@@ -1,0 +1,465 @@
+import { expect, test } from '@playwright/test';
+import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+const workspaceCwd = '/tmp/pr-attention-e2e/project';
+const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
+
+test('shows PR attention signals, acknowledges remote/comment alerts across reload, and keeps icons visible @smoke', async ({
+  page,
+}, testInfo) => {
+  const nowIso = new Date().toISOString();
+  const fiveMinAgoIso = new Date(Date.now() - 5 * 60_000).toISOString();
+  const prs: DaemonSessionPrInfo[] = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'review_required',
+      },
+    },
+  ];
+  const sessions = [
+    {
+      sessionId: 'pr-attention-session',
+      displayName: 'PR attention fixture',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:00:00Z',
+      prs,
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'pr-attention-session',
+    displayName: 'PR attention fixture',
+    sessions,
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  await page.goto('/');
+  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  await expect(badge).toBeVisible();
+  await expect(badge).toContainText('#17417');
+  await expect(badge.locator('[data-web-shell-pr-attention]')).toHaveCount(0);
+  await expect(badge).not.toHaveAttribute('title');
+  await badge.hover();
+  const badgeTooltip = page
+    .locator('[data-web-shell-pr-badge-tooltip]')
+    .first();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(badgeTooltip).toContainText('Review required');
+  await expect(badgeTooltip).toContainText('Synced ');
+  await expect(
+    page.locator('[data-web-shell-session-details-content]'),
+  ).toHaveCount(0);
+
+  // Publish new observation: conflict, failing CI, changes_requested, comment, and remote head change.
+  scenario.sessions[0]!.prs = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        headSha: 'b'.repeat(40),
+        mergeable: 'conflicting',
+        checks: 'failing',
+        failingChecks: ['CI / unit', 'CI / lint'],
+        reviewDecision: 'changes_requested',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: fiveMinAgoIso,
+          author: 'octocat',
+        },
+      },
+    },
+  ];
+
+  await page.reload();
+  await expect(badge).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveText('2');
+  await expect(
+    badge.locator('[data-pr-signal="changes_requested"]'),
+  ).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="comment"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="remote"]')).toBeVisible();
+
+  // Hovering the badge opens the rich legend tooltip without also opening the
+  // outer session-details popover.
+  await badge.hover();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(badgeTooltip).toContainText('Merge conflict');
+  await expect(badgeTooltip).toContainText('CI failing (2)');
+  await expect(badgeTooltip).toContainText('CI / unit, CI / lint');
+  await expect(badgeTooltip).toContainText('Changes requested');
+  await expect(badgeTooltip).toContainText(
+    /New comment by @octocat · \d+ min ago/,
+  );
+  await expect(badgeTooltip).toContainText('Remote head bbbbbbb');
+  await expect(badgeTooltip).toContainText('Synced ');
+  await expect(
+    page.locator('[data-web-shell-session-details-content]'),
+  ).toHaveCount(0);
+
+  // Hovering the session title opens the session details popover with the
+  // signals expanded inline into readable text rows.
+  await page.getByText('PR attention fixture', { exact: true }).first().hover();
+  const detailsDialog = page
+    .locator('[data-web-shell-session-details-content]')
+    .first();
+  await expect(detailsDialog).toBeVisible();
+  const detailsList = detailsDialog.locator(
+    '[data-web-shell-pr-attention-details]',
+  );
+  await expect(detailsList).toBeVisible();
+  await expect(detailsList).toContainText('Merge conflict');
+  await expect(detailsList).toContainText('CI failing (2)');
+  await expect(detailsList).toContainText('CI / unit, CI / lint');
+  await expect(detailsList).toContainText('Changes requested');
+  await expect(detailsList).toContainText(
+    /New comment by @octocat · \d+ min ago/,
+  );
+  await expect(detailsList).toContainText('Remote head bbbbbbb');
+
+  // Clicking the badge acknowledges the displayed head and comment (block popup navigation).
+  await page.evaluate(() => {
+    window.open = () => null;
+  });
+  await badge.evaluate((el) => {
+    el.addEventListener('click', (event) => event.preventDefault());
+  });
+  await badge.click();
+  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toBeVisible();
+  await expect(
+    badge.locator('[data-pr-signal="changes_requested"]'),
+  ).toBeVisible();
+
+  // Acknowledgement persists across page reload; approved state shows green check.
+  scenario.sessions[0]!.prs = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        headSha: 'b'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'approved',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: fiveMinAgoIso,
+          author: 'octocat',
+        },
+      },
+    },
+  ];
+  await page.reload();
+  await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
+});
+
+test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sessions = [
+    {
+      sessionId: 'pr-attention-narrow',
+      displayName: 'Narrow PR fixture',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:05:00Z',
+      prs: [
+        {
+          number: 17417,
+          url: prUrl,
+          state: 'open' as const,
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'b'.repeat(40),
+            mergeable: 'conflicting' as const,
+            checks: 'failing' as const,
+            failingChecks: ['CI / unit'],
+            reviewDecision: 'changes_requested' as const,
+          },
+        },
+      ],
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'pr-attention-narrow',
+    displayName: 'Narrow PR fixture',
+    sessions,
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto('/');
+  const toggleMenu = page.getByRole('button', {
+    name: 'Toggle menu',
+    exact: true,
+  });
+  await expect(toggleMenu).toBeVisible();
+  await toggleMenu.click();
+  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  await expect(badge).toBeVisible();
+  await expect(badge).toContainText('#17417');
+  const lifecycleIcon = badge.locator('svg[class*="sessionPrStateOpen"]');
+  await expect(lifecycleIcon).toBeVisible();
+  const iconBox = await lifecycleIcon.boundingBox();
+  expect(iconBox).not.toBeNull();
+  expect(iconBox!.width).toBeGreaterThanOrEqual(10);
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveText('1');
+  await expect(
+    badge.locator('[data-pr-signal="changes_requested"]'),
+  ).toBeVisible();
+  const badgeBox = await badge.boundingBox();
+  expect(badgeBox).not.toBeNull();
+  expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(390);
+});
+
+test('keeps focus-open legend exclusive with details popover and scrolls long CI names within viewport @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const nowIso = new Date().toISOString();
+  const fiveMinAgoIso = new Date(Date.now() - 5 * 60_000).toISOString();
+  const longChecks = Array.from(
+    { length: 5 },
+    (_, i) => `CI / long-check-${i + 1}-${'x'.repeat(235)}`,
+  );
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'pr-attention-long-ci',
+    displayName: 'Long CI fixture',
+    sessions: [
+      {
+        sessionId: 'pr-attention-long-ci',
+        displayName: 'Long CI fixture',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: nowIso,
+        prs: [
+          {
+            number: 17417,
+            url: prUrl,
+            state: 'open',
+            activity: {
+              observedAt: nowIso,
+              commentsObservedAt: nowIso,
+              headSha: 'a'.repeat(40),
+              mergeable: 'mergeable',
+              checks: 'passing',
+            },
+          },
+        ],
+      },
+    ],
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto('/');
+  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  await expect(badge).toBeVisible();
+
+  // Deliver long failing checks + all remaining attention signals after baseline.
+  scenario.sessions[0]!.prs = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        headSha: 'b'.repeat(40),
+        mergeable: 'conflicting',
+        checks: 'failing',
+        failingChecks: longChecks,
+        failingChecksTotal: 5,
+        reviewDecision: 'changes_requested',
+        latestComment: {
+          id: 'PRRC_long_1',
+          createdAt: fiveMinAgoIso,
+          author: 'octocat',
+        },
+      },
+    },
+  ];
+  await page.reload();
+  await expect(badge).toBeVisible();
+
+  const badgeTooltip = page
+    .locator('[data-web-shell-pr-badge-tooltip]')
+    .first();
+  const detailsDialog = page
+    .locator('[data-web-shell-session-details-content]')
+    .first();
+  const title = page.getByText('Long CI fixture', { exact: true }).first();
+
+  // 1. Focus-open legend + hover same session's title must stay exclusive.
+  await page.mouse.move(10, 10);
+  await badge.focus();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(detailsDialog).toHaveCount(0);
+
+  await title.hover();
+  await expect(detailsDialog).toBeVisible();
+  await page.waitForTimeout(200);
+  await expect(badgeTooltip).toHaveCount(0);
+
+  // Sliding the pointer from the title back onto the still-focused PR badge
+  // reopens the badge legend and closes the outer details popover.
+  await badge.hover();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(detailsDialog).toHaveCount(0);
+
+  // Reverse: focusing the PR badge while details popover is open closes it.
+  await title.hover();
+  await expect(detailsDialog).toBeVisible();
+  await badge.evaluate((el) => (el as HTMLElement).blur());
+  await badge.focus();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(detailsDialog).toHaveCount(0);
+
+  // Hovering a sibling PR badge while the first badge is focused keeps only
+  // one badge tooltip visible at a time.
+  const secondBadge = page.locator('a[href="' + prUrl + '"]').nth(1);
+  if ((await secondBadge.count()) > 0) {
+    await secondBadge.hover();
+    await page.waitForTimeout(250);
+    await expect(
+      page.locator('[data-web-shell-pr-badge-tooltip-content]'),
+    ).toHaveCount(1);
+  }
+
+  // 2. Hover PR badge with 5 x 256-char failing checks: tooltip stays inside
+  // the 720px viewport, remains open when moving into it, and scrolls to the
+  // later signals and sync timestamp.
+  await badge.evaluate((el) => (el as HTMLElement).blur());
+  await page.mouse.move(10, 10, { steps: 5 });
+  await expect(badgeTooltip).toHaveCount(0);
+
+  await badge.hover();
+  await expect(badgeTooltip).toBeVisible();
+  const tooltipBox = await badgeTooltip.boundingBox();
+  expect(tooltipBox).not.toBeNull();
+  expect(tooltipBox!.y).toBeGreaterThanOrEqual(0);
+  expect(tooltipBox!.y + tooltipBox!.height).toBeLessThanOrEqual(720);
+
+  const tooltipScrollMetrics = await badgeTooltip.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(tooltipScrollMetrics.scrollHeight).toBeGreaterThan(
+    tooltipScrollMetrics.clientHeight,
+  );
+
+  // Move pointer inside the legend and scroll to the bottom rows.
+  await page.mouse.move(
+    tooltipBox!.x + tooltipBox!.width / 2,
+    tooltipBox!.y + tooltipBox!.height / 2,
+  );
+  await page.waitForTimeout(250);
+  await expect(badgeTooltip).toBeVisible();
+
+  await page.mouse.wheel(0, 2000);
+  await expect
+    .poll(() => badgeTooltip.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  const settledTooltipBox = await badgeTooltip.boundingBox();
+  expect(settledTooltipBox).not.toBeNull();
+  expect(settledTooltipBox!.y).toBeGreaterThanOrEqual(0);
+  expect(settledTooltipBox!.y + settledTooltipBox!.height).toBeLessThanOrEqual(
+    720,
+  );
+  const syncedMeta = badgeTooltip.locator('[data-pr-meta]');
+  await expect(syncedMeta).toBeVisible();
+  const metaBox = await syncedMeta.boundingBox();
+  expect(metaBox).not.toBeNull();
+  expect(metaBox!.y + metaBox!.height).toBeLessThanOrEqual(
+    settledTooltipBox!.y + settledTooltipBox!.height + 2,
+  );
+
+  // 3. Hover session title: the details popover also constrains long CI checks
+  // inside the 720px viewport with its own scroll container.
+  await title.hover();
+  await expect(detailsDialog).toBeVisible();
+  const detailsBox = await detailsDialog.boundingBox();
+  expect(detailsBox).not.toBeNull();
+  expect(detailsBox!.y).toBeGreaterThanOrEqual(0);
+  expect(detailsBox!.y + detailsBox!.height).toBeLessThanOrEqual(720);
+  const detailsScroll = detailsDialog.locator(
+    '[data-web-shell-session-details-scroll]',
+  );
+  const detailsMetrics = await detailsScroll.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(detailsMetrics.scrollHeight).toBeGreaterThan(
+    detailsMetrics.clientHeight,
+  );
+  await page.mouse.move(
+    detailsBox!.x + detailsBox!.width / 2,
+    detailsBox!.y + detailsBox!.height / 2,
+  );
+  await page.mouse.wheel(0, 2000);
+  await expect
+    .poll(() => detailsScroll.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  await expect(detailsDialog.locator('[data-pr-meta]')).toBeVisible();
+});

@@ -2,10 +2,12 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /** Called by the fenced retirement collector after its reader/recovery/effect checks. */
@@ -29,7 +31,7 @@ final class ManagedSessionRetirementStore {
         }
         ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
         var packs = jdbc.queryForList("SELECT pack_id FROM ma_journal_pack WHERE tenant_id = ? AND session_id = ?"
-                + " AND state <> 'RETIRED' ORDER BY pack_id LIMIT ? FOR UPDATE", tenant, session, limit);
+                + " AND state <> 'RETIRED' ORDER BY pack_id LIMIT ?", tenant, session, limit);
         for (var pack : packs) {
             jdbc.update("UPDATE ma_journal_pack SET state = 'RETIRED', gmt_modified = "
                     + ManagedSchemaTime.SQL_NOW + " WHERE pack_id = ? AND tenant_id = ? AND session_id = ?",
@@ -40,7 +42,7 @@ final class ManagedSessionRetirementStore {
         }
         var nativeSnapshots = jdbc.queryForList("SELECT owner_ref, owner_revision, resource_id FROM ma_resource_ref"
                 + " WHERE tenant_id = ? AND session_id = ? AND owner_kind = 'NATIVE_SNAPSHOT'"
-                + " ORDER BY owner_ref, owner_revision, resource_id LIMIT ? FOR UPDATE", tenant, session, limit);
+                + " ORDER BY owner_ref, owner_revision, resource_id LIMIT ?", tenant, session, limit);
         for (var row : nativeSnapshots) {
             jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ? AND owner_kind = 'NATIVE_SNAPSHOT'"
                     + " AND owner_ref = ? AND owner_revision = ? AND resource_id = ?",
@@ -50,7 +52,7 @@ final class ManagedSessionRetirementStore {
             return true;
         }
         var sideRefs = jdbc.queryForList("SELECT owner_ref,owner_revision,resource_id FROM ma_resource_ref"
-                + " WHERE tenant_id=? AND session_id=? AND owner_kind='SIDE_QUERY' ORDER BY owner_ref,owner_revision,resource_id LIMIT ? FOR UPDATE",
+                + " WHERE tenant_id=? AND session_id=? AND owner_kind='SIDE_QUERY' ORDER BY owner_ref,owner_revision,resource_id LIMIT ?",
                 tenant, session, limit);
         for (var row : sideRefs) {
             jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id=? AND session_id=? AND owner_kind='SIDE_QUERY'"
@@ -61,7 +63,7 @@ final class ManagedSessionRetirementStore {
             return true;
         }
         var queries = jdbc.queryForList("SELECT query_id,read_lease_id FROM ma_side_query WHERE tenant_id=? AND session_id=?"
-                + " ORDER BY query_id LIMIT ? FOR UPDATE", tenant, session, limit);
+                + " ORDER BY query_id LIMIT ?", tenant, session, limit);
         for (var row : queries) {
             if (row.get("read_lease_id") != null) {
                 // read_lease_id stays VARBINARY; the lease_id it names is now
@@ -75,7 +77,7 @@ final class ManagedSessionRetirementStore {
             return true;
         }
         var receipts = jdbc.queryForList("SELECT receipt_key FROM ma_request_receipt WHERE tenant_id=? AND session_id=?"
-                + " AND namespace='SIDE_QUERY' ORDER BY receipt_key LIMIT ? FOR UPDATE", tenant, session, limit);
+                + " AND namespace='SIDE_QUERY' ORDER BY receipt_key LIMIT ?", tenant, session, limit);
         for (var row : receipts) {
             jdbc.update("DELETE FROM ma_request_receipt WHERE receipt_key=? AND namespace='SIDE_QUERY'", row.get("receipt_key"));
         }
@@ -83,7 +85,7 @@ final class ManagedSessionRetirementStore {
             return true;
         }
         var clientFilesRequests = jdbc.queryForList("SELECT binding_generation, request_id FROM ma_client_files_request"
-                + " WHERE tenant_id=? AND session_id=? ORDER BY binding_generation, request_id LIMIT ? FOR UPDATE",
+                + " WHERE tenant_id=? AND session_id=? ORDER BY binding_generation, request_id LIMIT ?",
                 tenant, session, limit);
         for (var row : clientFilesRequests) {
             jdbc.update("DELETE FROM ma_client_files_request WHERE tenant_id=? AND session_id=?"
@@ -94,24 +96,28 @@ final class ManagedSessionRetirementStore {
             return true;
         }
         var clientFilesBindings = jdbc.queryForList("SELECT session_id FROM ma_client_files_binding"
-                + " WHERE tenant_id=? AND session_id=? FOR UPDATE", tenant, session);
+                + " WHERE tenant_id=? AND session_id=?", tenant, session);
         if (!clientFilesBindings.isEmpty()) {
             jdbc.update("DELETE FROM ma_client_files_binding WHERE tenant_id=? AND session_id=?", tenant, session);
         }
         if (!clientFilesBindings.isEmpty()) {
             return true;
         }
+        if (jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id=? AND session_id=? LIMIT ?",
+                tenant, session, limit) > 0) {
+            return true;
+        }
         var messages =
                 jdbc.queryForList(
                         "SELECT item_id FROM ma_message WHERE tenant_id = ? AND session_id = ?"
-                                + " ORDER BY item_id LIMIT ? FOR UPDATE",
+                                + " ORDER BY item_id LIMIT ?",
                         tenant,
                         session,
                         limit);
         for (var row : messages) {
             String id = (String) row.get("item_id");
-            release(jdbc, tenant, session, "MESSAGE", com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.ref(
-                    com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.OWNER_REF_BYTES, tenant, session, id));
+            release(jdbc, tenant, session, "MESSAGE", ManagedIdentityRefs.ref(
+                    ManagedIdentityRefs.OWNER_REF_BYTES, tenant, session, id));
             jdbc.update(
                     "DELETE FROM ma_message WHERE tenant_id = ? AND session_id = ? AND item_id = ?",
                     tenant,
@@ -124,7 +130,7 @@ final class ManagedSessionRetirementStore {
         var records =
                 jdbc.queryForList(
                         "SELECT domain, record_id FROM ma_session_record WHERE tenant_id = ?"
-                                + " AND session_id = ? ORDER BY domain, record_id LIMIT ? FOR UPDATE",
+                                + " AND session_id = ? ORDER BY domain, record_id LIMIT ?",
                         tenant,
                         session,
                         limit);
@@ -136,8 +142,8 @@ final class ManagedSessionRetirementStore {
                                 + " WHERE tenant_id = ? AND run_id = ? AND session_id = ?",
                         tenant, recordId, session);
             }
-            release(jdbc, tenant, session, "SESSION_RECORD", com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.ref(
-                    com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.OWNER_REF_BYTES, session, domain, recordId));
+            release(jdbc, tenant, session, "SESSION_RECORD", ManagedIdentityRefs.ref(
+                    ManagedIdentityRefs.OWNER_REF_BYTES, session, domain, recordId));
             jdbc.update(
                     "DELETE FROM ma_session_record WHERE tenant_id = ? AND session_id = ? AND domain = ? AND record_id = ?",
                     tenant,
@@ -151,7 +157,7 @@ final class ManagedSessionRetirementStore {
         List<Long> revisions =
                 jdbc.queryForList(
                         "SELECT journal_revision FROM ma_session_journal_tx WHERE tenant_id = ? AND"
-                                + " session_id = ? ORDER BY journal_revision LIMIT ? FOR UPDATE",
+                                + " session_id = ? ORDER BY journal_revision LIMIT ?",
                         Long.class,
                         tenant,
                         session,
@@ -162,8 +168,8 @@ final class ManagedSessionRetirementStore {
                             + " 'JOURNAL' AND owner_ref = ? AND owner_revision = ?",
                     tenant,
                     session,
-                    ManagedSchemaKeys.identity(com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.ref(
-                            com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.OWNER_REF_BYTES, tenant, session)),
+                    ManagedSchemaKeys.identity(ManagedIdentityRefs.ref(
+                            ManagedIdentityRefs.OWNER_REF_BYTES, tenant, session)),
                     revision);
             jdbc.update(
                     "DELETE FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? AND"
@@ -183,7 +189,7 @@ final class ManagedSessionRetirementStore {
         }
         var cleanupOwners = jdbc.queryForList("SELECT owner_ref, owner_revision, resource_id"
                 + " FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ? AND owner_kind = 'HOSTED_CLEANUP'"
-                + " ORDER BY owner_ref, owner_revision, resource_id LIMIT ? FOR UPDATE", tenant, session, limit);
+                + " ORDER BY owner_ref, owner_revision, resource_id LIMIT ?", tenant, session, limit);
         for (var row : cleanupOwners) {
             jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
                     + " AND owner_kind = 'HOSTED_CLEANUP' AND owner_ref = ? AND owner_revision = ?"
@@ -192,10 +198,18 @@ final class ManagedSessionRetirementStore {
         if (!cleanupOwners.isEmpty()) {
             return true;
         }
+        if (jdbc.update("DELETE FROM ma_hosted_cleanup_retry WHERE tenant_id = ? AND session_id = ? LIMIT ?",
+                tenant, session, limit) > 0) {
+            return true;
+        }
+        if (jdbc.update("DELETE FROM ma_wake_recovery_proof WHERE tenant_id = ? AND session_id = ?",
+                tenant, session) > 0) {
+            return true;
+        }
         var stagedRows = jdbc.queryForList(
                 "SELECT id, execution_call_id_hash, delivery_seq FROM ma_runtime_stage"
                         + " WHERE runtime_session_key = ? ORDER BY execution_call_id_hash, delivery_seq"
-                        + " LIMIT ? FOR UPDATE",
+                        + " LIMIT ?",
                 ManagedSessionStore.sessionScopeKey(tenant, session),
                 limit);
         for (var row : stagedRows) {
@@ -214,7 +228,7 @@ final class ManagedSessionRetirementStore {
         var stagedRefs = jdbc.queryForList(
                 "SELECT owner_ref, owner_revision, resource_id FROM ma_resource_ref"
                         + " WHERE tenant_id = ? AND session_id = ? AND owner_kind = 'RUNTIME_STAGE'"
-                        + " ORDER BY owner_ref, owner_revision, resource_id LIMIT ? FOR UPDATE",
+                        + " ORDER BY owner_ref, owner_revision, resource_id LIMIT ?",
                 tenant,
                 session,
                 limit);
@@ -234,8 +248,7 @@ final class ManagedSessionRetirementStore {
         var streams =
                 jdbc.queryForList(
                         "SELECT stream_kind, stream_id FROM ma_event_stream WHERE tenant_id = ? AND"
-                            + " session_id = ? AND artifact_refs_resource_ref IS NOT NULL LIMIT ?"
-                            + " FOR UPDATE",
+                            + " session_id = ? AND artifact_refs_resource_ref IS NOT NULL LIMIT ?",
                         tenant,
                         session,
                         limit);
@@ -257,7 +270,7 @@ final class ManagedSessionRetirementStore {
                 jdbc.queryForList(
                         "SELECT owner_ref, owner_revision, resource_id FROM ma_resource_ref WHERE"
                                 + " tenant_id = ? AND session_id = ? AND owner_kind = 'EVENT_STREAM' ORDER BY"
-                                + " owner_ref, owner_revision, resource_id LIMIT ? FOR UPDATE",
+                                + " owner_ref, owner_revision, resource_id LIMIT ?",
                         tenant,
                         session,
                         limit);
@@ -281,7 +294,7 @@ final class ManagedSessionRetirementStore {
                 jdbc.queryForList(
                         "SELECT stream_kind, stream_id, sequence_id FROM ma_public_event WHERE"
                             + " tenant_id = ? AND session_id = ? ORDER BY stream_kind, stream_id,"
-                            + " sequence_id LIMIT ? FOR UPDATE",
+                            + " sequence_id LIMIT ?",
                         tenant,
                         session,
                         limit);
@@ -419,6 +432,6 @@ final class ManagedSessionRetirementStore {
 
     private static String text(Object value) {
         return value instanceof byte[] bytes
-                ? new String(bytes, java.nio.charset.StandardCharsets.UTF_8) : (String) value;
+                ? new String(bytes, StandardCharsets.UTF_8) : (String) value;
     }
 }
