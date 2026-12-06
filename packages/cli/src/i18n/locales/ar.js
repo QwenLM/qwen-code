@@ -2592,6 +2592,8 @@ export default {
 
   // === Core: added from PR #3328 ===
   'Open the memory manager.': 'فتح مدير الذاكرة.',
+  'Print the combined memory content the session carries.':
+    'طباعة محتوى الذاكرة المجمّع الذي تحمله الجلسة.',
   'Show current process memory diagnostics':
     'عرض تشخيصات ذاكرة العملية الحالية',
   'Record a CPU profile for Chrome DevTools analysis':
