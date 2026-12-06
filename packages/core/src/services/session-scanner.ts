@@ -469,9 +469,19 @@ export class RustTranscriptLineTooLargeError extends Error {
   }
 }
 
+export interface RustPrunedTranscriptHashMeta {
+  sha256: string;
+  linearMidstate: string;
+  chunkSize: number;
+  deltaFullChunkHashes: string;
+  tailMidstate: string;
+  chunkRoot?: string;
+}
+
 export interface RustPrunedTranscriptMeta {
   bytesRead: number;
   endsWithNewline: boolean;
+  hash?: RustPrunedTranscriptHashMeta;
 }
 
 export interface RustPruneTranscriptOptions {
@@ -481,7 +491,219 @@ export interface RustPruneTranscriptOptions {
   threads?: number;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
+  emitHash?: boolean;
+  chunkSize?: number;
+  initialLinearMidstate?: string;
+  initialTailMidstate?: string;
   signal?: AbortSignal;
+}
+
+export interface RustVerifyPrefixOptions {
+  prefixSize: number;
+  chunkSize?: number;
+  expectedChunkRoot?: string;
+  expectedSha256?: string;
+  requireTrailingNewline?: boolean;
+  threads?: number;
+  signal?: AbortSignal;
+  binaryPath?: string;
+}
+
+export interface RustVerifyPrefixResult {
+  matched: boolean;
+  linearMidstate?: string;
+  chunkSize?: number;
+  fullChunkHashes?: string;
+  tailMidstate?: string;
+  chunkRoot?: string;
+}
+
+const HEX_64_RE = /^[0-9a-f]{64}$/;
+const HEX_64_LIST_RE = /^(?:[0-9a-f]{64})*$/;
+const MIDSTATE_SPEC_RE = /^[0-9a-f]{64}:[0-9]+:[0-9a-f]*$/;
+
+function parsePruneHashTrailer(
+  jsonText: string,
+): RustPrunedTranscriptHashMeta | undefined {
+  try {
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    const sha256 = parsed['sha256'];
+    const linearMidstate = parsed['linearMidstate'];
+    const chunkSize = parsed['chunkSize'];
+    const deltaFullChunkHashes = parsed['deltaFullChunkHashes'];
+    const tailMidstate = parsed['tailMidstate'];
+    const chunkRoot = parsed['chunkRoot'];
+    if (
+      parsed['version'] !== 1 ||
+      typeof sha256 !== 'string' ||
+      !HEX_64_RE.test(sha256) ||
+      typeof linearMidstate !== 'string' ||
+      !MIDSTATE_SPEC_RE.test(linearMidstate) ||
+      typeof chunkSize !== 'number' ||
+      !Number.isSafeInteger(chunkSize) ||
+      chunkSize < 64 ||
+      chunkSize % 64 !== 0 ||
+      typeof deltaFullChunkHashes !== 'string' ||
+      !HEX_64_LIST_RE.test(deltaFullChunkHashes) ||
+      typeof tailMidstate !== 'string' ||
+      !MIDSTATE_SPEC_RE.test(tailMidstate) ||
+      (chunkRoot !== undefined &&
+        (typeof chunkRoot !== 'string' || !HEX_64_RE.test(chunkRoot)))
+    ) {
+      return undefined;
+    }
+    return {
+      sha256,
+      linearMidstate,
+      chunkSize,
+      deltaFullChunkHashes,
+      tailMidstate,
+      ...(chunkRoot !== undefined ? { chunkRoot } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function verifyTranscriptPrefixWithRust(
+  filePath: string,
+  options: RustVerifyPrefixOptions,
+): Promise<RustVerifyPrefixResult | undefined> {
+  options.signal?.throwIfAborted();
+  if (options.binaryPath === undefined && isRustTranscriptIndexDisabled()) {
+    return undefined;
+  }
+  const hasRoot = options.expectedChunkRoot !== undefined;
+  const hasSha = options.expectedSha256 !== undefined;
+  if (
+    !Number.isSafeInteger(options.prefixSize) ||
+    options.prefixSize <= 0 ||
+    hasRoot === hasSha ||
+    (hasRoot && !HEX_64_RE.test(options.expectedChunkRoot!)) ||
+    (hasSha && !HEX_64_RE.test(options.expectedSha256!)) ||
+    (options.chunkSize !== undefined &&
+      (!Number.isSafeInteger(options.chunkSize) ||
+        options.chunkSize < 64 ||
+        options.chunkSize % 64 !== 0))
+  ) {
+    return undefined;
+  }
+  const binary = resolveSessionScanner(options.binaryPath);
+  if (!binary) return undefined;
+
+  const args = [
+    'verify-prefix',
+    filePath,
+    '--prefix-size',
+    String(options.prefixSize),
+  ];
+  if (options.chunkSize !== undefined) {
+    args.push('--chunk-size', String(options.chunkSize));
+  }
+  if (options.expectedChunkRoot !== undefined) {
+    args.push('--expected-chunk-root', options.expectedChunkRoot);
+  }
+  if (options.expectedSha256 !== undefined) {
+    args.push('--expected-sha256', options.expectedSha256);
+  }
+  if (options.requireTrailingNewline) {
+    args.push('--require-trailing-newline');
+  }
+  if (options.threads !== undefined) {
+    args.push('--threads', String(options.threads));
+  }
+
+  const rangeMiB = Math.ceil(options.prefixSize / (1024 * 1024));
+  const timeoutMs = Math.min(
+    PRUNE_MAX_TIMEOUT_MS,
+    Math.max(SCAN_TIMEOUT_MS, rangeMiB * PRUNE_MS_PER_MIB),
+  );
+
+  const stdout = await new Promise<string | undefined>((resolve, reject) => {
+    execFileImpl(
+      binary,
+      args,
+      {
+        encoding: 'utf8',
+        maxBuffer: MAX_SCAN_STDOUT_BYTES,
+        timeout: timeoutMs,
+        signal: options.signal,
+      },
+      (error, out) => {
+        if (error) {
+          if (options.signal?.aborted) {
+            reject(options.signal.reason);
+            return;
+          }
+          const code = (error as NodeJS.ErrnoException).code as
+            | string
+            | number
+            | undefined;
+          if (isPermanentSpawnErrorCode(code)) {
+            failedBinaryPaths.add(binary);
+          }
+          resolve(undefined);
+          return;
+        }
+        resolve(out);
+      },
+    );
+  });
+  if (stdout === undefined) return undefined;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const obj = parsed as Record<string, unknown>;
+  if (obj['version'] !== 1 || typeof obj['matched'] !== 'boolean') {
+    return undefined;
+  }
+  if (!obj['matched']) {
+    return { matched: false };
+  }
+
+  const linearMidstate = obj['linearMidstate'];
+  const chunkSize = obj['chunkSize'];
+  const fullChunkHashes = obj['fullChunkHashes'];
+  const tailMidstate = obj['tailMidstate'];
+  const chunkRoot = obj['chunkRoot'];
+  const hasUpgradeFields =
+    linearMidstate !== undefined ||
+    chunkSize !== undefined ||
+    fullChunkHashes !== undefined ||
+    tailMidstate !== undefined ||
+    chunkRoot !== undefined;
+  if (!hasUpgradeFields) {
+    return { matched: true };
+  }
+  if (
+    typeof linearMidstate !== 'string' ||
+    !MIDSTATE_SPEC_RE.test(linearMidstate) ||
+    typeof chunkSize !== 'number' ||
+    !Number.isSafeInteger(chunkSize) ||
+    chunkSize < 64 ||
+    chunkSize % 64 !== 0 ||
+    typeof fullChunkHashes !== 'string' ||
+    !HEX_64_LIST_RE.test(fullChunkHashes) ||
+    typeof tailMidstate !== 'string' ||
+    !MIDSTATE_SPEC_RE.test(tailMidstate) ||
+    typeof chunkRoot !== 'string' ||
+    !HEX_64_RE.test(chunkRoot)
+  ) {
+    return undefined;
+  }
+  return {
+    matched: true,
+    linearMidstate,
+    chunkSize,
+    fullChunkHashes,
+    tailMidstate,
+    chunkRoot,
+  };
 }
 
 function isPermanentSpawnErrorCode(code: string | number | undefined): boolean {
@@ -565,6 +787,18 @@ export async function forEachPrunedTranscriptLine(
   ];
   if (options.threads !== undefined) {
     args.push('--threads', String(options.threads));
+  }
+  if (options.emitHash) {
+    args.push('--emit-hash');
+    if (options.chunkSize !== undefined) {
+      args.push('--chunk-size', String(options.chunkSize));
+    }
+    if (options.initialLinearMidstate !== undefined) {
+      args.push('--initial-linear-midstate', options.initialLinearMidstate);
+    }
+    if (options.initialTailMidstate !== undefined) {
+      args.push('--initial-tail-midstate', options.initialTailMidstate);
+    }
   }
 
   let child: ReturnType<SessionScannerSpawn>;
@@ -685,6 +919,7 @@ export async function forEachPrunedTranscriptLine(
   }
 
   let meta: RustPrunedTranscriptMeta | undefined;
+  let hashMeta: RustPrunedTranscriptHashMeta | undefined;
   let protocolError = false;
   let callbackError: unknown;
   const decoder = new StringDecoder('utf8');
@@ -700,6 +935,25 @@ export async function forEachPrunedTranscriptLine(
       return;
     }
     if (rawLine.length === 0) return;
+    if (hashMeta !== undefined) {
+      // The #hash trailer must be the final non-empty frame.
+      protocolError = true;
+      abandonChild();
+      return;
+    }
+    if (rawLine.startsWith('#hash\t')) {
+      if (!options.emitHash) {
+        protocolError = true;
+        abandonChild();
+        return;
+      }
+      hashMeta = parsePruneHashTrailer(rawLine.slice('#hash\t'.length));
+      if (!hashMeta) {
+        protocolError = true;
+        abandonChild();
+      }
+      return;
+    }
     const t1 = rawLine.indexOf('\t');
     const t2 = t1 >= 0 ? rawLine.indexOf('\t', t1 + 1) : -1;
     if (t1 <= 0 || t2 <= t1 + 1) {
@@ -857,5 +1111,8 @@ export async function forEachPrunedTranscriptLine(
     }
     return undefined;
   }
-  return meta;
+  if (options.emitHash && hashMeta === undefined) {
+    return undefined;
+  }
+  return hashMeta ? { ...meta, hash: hashMeta } : meta;
 }

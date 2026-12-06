@@ -884,6 +884,7 @@ try {
   const incrAppend = JSON.stringify(incrRecord) + '\n';
   const incrResults = {};
   const incrEvents = {};
+  const incrWallMs = {};
   for (const arm of ['rust', 'js']) {
     fs.writeFileSync(filePath, baseSnapshot);
     if (isManaged) {
@@ -906,9 +907,6 @@ try {
       const baseTurns = await readAllTurns(reader, sessionId);
       const baseAdmission =
         prefixHashMod.getLastSessionTranscriptIndexCacheAdmissionForTest();
-      // Deterministically await the background SHA-256 worker (outside the timed
-      // region) so any delay in worker startup never races with the append below.
-      await prefixHashMod.waitForBackgroundPrefixSha256ForTest();
       const afterBase = counter.getCounts();
       const baseEventsCount = buildEvents.length;
       if (isManaged) {
@@ -922,6 +920,9 @@ try {
       } else {
         fs.appendFileSync(filePath, incrAppend);
       }
+      const tIncr0 = performance.now();
+      await reader.readTurnIndexPage(sessionId, { limit: 200 });
+      incrWallMs[arm] = performance.now() - tIncr0;
       const extendedTurns = await readAllTurns(reader, sessionId);
       const afterIncr = counter.getCounts();
       const incrEvent = buildEvents[baseEventsCount];
@@ -1028,6 +1029,14 @@ try {
   console.log(
     `| ${sizeMB} MB | ${prunedMB} MB (${shrink}x) | ${lineCount} | ${probeMs.toFixed(0)} ms | ${jsMedMs.toFixed(0)} ms | ${rustMedMs.toFixed(0)} ms | ${speedup}x | ${jsMedLag.toFixed(0)} ms | ${rustMedLag.toFixed(0)} ms | ${incrementalStatus} |`,
   );
+  if (incrementalStatus === '100%') {
+    const incrSpeedup = (
+      incrWallMs.js / Math.max(0.1, incrWallMs.rust)
+    ).toFixed(2);
+    console.log(
+      `Incremental extend (+${Buffer.byteLength(incrAppend)} B): JS ${incrWallMs.js.toFixed(1)} ms | Rust ${incrWallMs.rust.toFixed(1)} ms (${incrSpeedup}x)`,
+    );
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

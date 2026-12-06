@@ -195,14 +195,12 @@ import { EventEmitter } from 'node:events';
 import {
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
+  setSessionScannerExecFileForTesting,
   setSessionScannerSpawnForTesting,
+  type SessionScannerExecFile,
   type SessionScannerSpawn,
 } from './session-scanner.js';
-import {
-  setBackgroundPrefixSha256OutcomeForTest,
-  setDeltaHashBeforeReadHookForTest,
-  waitForBackgroundPrefixSha256ForTest,
-} from './session-transcript-prefix-hash.js';
+import { setRustTranscriptHashOutcomeForTest } from './session-transcript-prefix-hash.js';
 import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
@@ -10045,7 +10043,7 @@ describe('Rust transcript index dual-track parity and fallback', () => {
     setSessionScannerSpawnForTesting(undefined);
     setSessionTranscriptMaxLineBytesForTest(undefined);
     setSessionTranscriptIndexBuildModeHookForTest(undefined);
-    setBackgroundPrefixSha256OutcomeForTest(undefined);
+    setRustTranscriptHashOutcomeForTest(undefined);
     resetSessionTranscriptIndexCacheForTest();
     resetSessionScannerCacheForTesting();
     await fs.rm(tempRoot, { recursive: true, force: true });
@@ -10231,10 +10229,10 @@ describe('Rust transcript index dual-track parity and fallback', () => {
           setSessionTranscriptIndexBuildModeHookForTest((event) => {
             buildModes.push(event.mode);
           });
-          // Append #1 verifies background Worker SHA-256 from full build.
+          // Append #1 verifies single-pass SHA-256 + chunked prefix verification from full build.
           await fs.appendFile(filePath, appendLine, 'utf8');
           const turns2 = await reader.readTurnIndexPage(sid);
-          // Append #2 verifies hashDeltaPrefixSha256 from incremental build #1.
+          // Append #2 verifies single-pass incremental midstate continuation from incremental build #1.
           await fs.appendFile(filePath, appendLine2, 'utf8');
           const turns3 = await reader.readTurnIndexPage(sid);
           setSessionTranscriptIndexBuildModeHookForTest(undefined);
@@ -10615,7 +10613,7 @@ describe('Rust transcript index dual-track parity and fallback', () => {
   });
 
   it.runIf(hasScanner)(
-    'reuses a Worker-hashed cached base incrementally once its background SHA-256 digest has settled',
+    'reuses a single-pass Rust-hashed cached base incrementally immediately without any background worker wait',
     async () => {
       const sid = '71111111-2222-4333-8444-555555555555';
       const reader = new SessionTranscriptReader(
@@ -10625,8 +10623,6 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       );
       const filePath = reader.getSessionFilePath(sid);
       await fs.mkdir(path.dirname(filePath), { recursive: true });
-      // >= 600 KiB forces the async Worker path (> 512 KiB), so the base digest
-      // is produced by the background Worker rather than an inline hash.
       const u1 = JSON.stringify({
         uuid: 'pend-u1',
         parentUuid: null,
@@ -10645,7 +10641,8 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       resetSessionTranscriptIndexCacheForTest();
 
       await reader.readTurnIndexPage(sid);
-      // Record build modes so the append below must prove incremental reuse.
+      // Record build modes so the immediate append below proves single-pass
+      // hashing populates prefixSha256/chunkState synchronously before return.
       const buildModes: string[] = [];
       setSessionTranscriptIndexBuildModeHookForTest((e) => {
         buildModes.push(e.mode);
@@ -10660,9 +10657,6 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         cwd: workspaceCwd,
         message: { role: 'user', parts: [{ text: 'second' }] },
       });
-      // Deterministically wait for the background SHA-256 Worker to finish and
-      // populate state.prefixSha256 before appending so machine load never races.
-      await waitForBackgroundPrefixSha256ForTest();
       await fs.appendFile(filePath, `${u2}\n`, 'utf8');
       const turns2 = await reader.readTurnIndexPage(sid);
       setSessionTranscriptIndexBuildModeHookForTest(undefined);
@@ -10803,20 +10797,17 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         'utf8',
       );
 
-      // 3) Build the cached index on the Rust track with the full-build
-      // background digest pinned to '' (fail closed) via a test-only override,
-      // so getLastUserPromptAt lands in index_cache with prefixSha256 === ''.
-      // The seam is the sole mechanism forcing the empty digest; no filesystem
-      // timestamp is touched.
+      // 3) Build the cached index on the Rust track with the single-pass hash
+      // outcome pinned to '' (fail closed) via a test-only override, so
+      // getLastUserPromptAt lands in index_cache with prefixSha256 === ''.
       vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
       resetSessionTranscriptIndexCacheForTest();
-      setBackgroundPrefixSha256OutcomeForTest('');
+      setRustTranscriptHashOutcomeForTest('');
       try {
         await reader.readTurnIndexPage(sid);
-        await waitForBackgroundPrefixSha256ForTest();
       } finally {
-        setBackgroundPrefixSha256OutcomeForTest(undefined);
+        setRustTranscriptHashOutcomeForTest(undefined);
       }
 
       const scanModes: string[] = [];
@@ -11003,7 +10994,7 @@ describe('Rust transcript index dual-track parity and fallback', () => {
   );
 
   it.runIf(hasScanner)(
-    'does not lose a turn when an equal-length in-place rewrite plus append races with incremental Rust delta hashing',
+    'invalidates cached chunked prefix and rebuilds when an equal-length in-place rewrite plus append mutates an already-indexed record',
     async () => {
       const sid = 'aaaaaaaa-2222-4333-8444-555555555555';
       const reader = new SessionTranscriptReader(
@@ -11024,7 +11015,6 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         cwd: workspaceCwd,
         message: { role: 'user', parts: [{ text: 'base turn' }] },
       })}\n`;
-      // Large enough delta (>300 KiB) so hashDeltaPrefixSha256 yields mid-stream.
       const pad = 'Z'.repeat(320 * 1024);
       const blankTurnLine = `${JSON.stringify({
         uuid: 'race-turn',
@@ -11061,61 +11051,34 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       const t0 = await reader.readTurnIndexPage(sid);
       expect(t0.turns.map((t) => t.turnId)).toEqual(['race-base']);
 
-      // 2) Append blank-text user record [race-turn].
+      // 2) Append blank-text user record [race-turn] and extend incrementally
+      // via single-pass Rust hashing (sees blank text and hashes those exact bytes).
       await fs.appendFile(filePath, blankTurnLine, 'utf8');
+      const t1 = await reader.readTurnIndexPage(sid);
+      expect(t1.turns.map((t) => t.turnId)).toEqual(['race-base']);
 
-      // 3) Deterministically synchronize the race: let Rust scan [S0, S1)
-      // (seeing blank text), hold hashDeltaPrefixSha256 until Rust exits, then
-      // perform the equal-length blank->visible rewrite + append on the same
-      // inode BEFORE hashDeltaPrefixSha256 runs its snapshot check and read!
+      // 3) Perform an equal-length in-place blank->visible rewrite on the same
+      // inode plus append [race-tail].
       const baseBytes = Buffer.byteLength(baseLine);
-      let injected = false;
-      let releaseDeltaHash!: () => void;
-      const rustDonePromise = new Promise<void>((resolve) => {
-        releaseDeltaHash = resolve;
-      });
-      setDeltaHashBeforeReadHookForTest(async () => {
-        await rustDonePromise;
-        if (!injected) {
-          injected = true;
-          const fd = fsSync.openSync(filePath, 'r+');
-          try {
-            const replacement = Buffer.from(visibleTurnLine, 'utf8');
-            fsSync.writeSync(fd, replacement, 0, replacement.length, baseBytes);
-          } finally {
-            fsSync.closeSync(fd);
-          }
-          fsSync.appendFileSync(filePath, tailLine, 'utf8');
-        }
-      });
-
-      setSessionScannerSpawnForTesting(((
-        cmd: string,
-        args: readonly string[],
-        opts: SpawnOptions,
-      ) => {
-        const child = realSpawn(cmd, args, opts);
-        child.once('exit', () => {
-          releaseDeltaHash();
-        });
-        return child;
-      }) as unknown as SessionScannerSpawn);
-
+      const fd = fsSync.openSync(filePath, 'r+');
       try {
-        await reader.readTurnIndexPage(sid);
-        await waitForBackgroundPrefixSha256ForTest();
+        const replacement = Buffer.from(visibleTurnLine, 'utf8');
+        fsSync.writeSync(fd, replacement, 0, replacement.length, baseBytes);
       } finally {
-        setDeltaHashBeforeReadHookForTest(undefined);
-        setSessionScannerSpawnForTesting(undefined);
+        fsSync.closeSync(fd);
       }
+      fsSync.appendFileSync(filePath, tailLine, 'utf8');
 
-      // Strictly require that the rewrite+append fired inside the exact
-      // Rust-finished / delta-hash-reading window (no post-read fallback).
-      expect(injected).toBe(true);
-
-      // 4) Subsequent read MUST NOT trust a poisoned prefix digest; it must see all 3 turns!
-      const afterRace = await reader.readTurnIndexPage(sid);
-      expect(afterRace.turns.map((t) => t.turnId)).toEqual([
+      // 4) Subsequent read MUST detect the prefix tamper via chunked SHA-256
+      // verification, fall back to a full rebuild, and observe all 3 turns!
+      const buildModes: string[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => {
+        buildModes.push(e.mode);
+      });
+      const afterRewrite = await reader.readTurnIndexPage(sid);
+      setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      expect(buildModes).toEqual(['full']);
+      expect(afterRewrite.turns.map((t) => t.turnId)).toEqual([
         'race-base',
         'race-turn',
         'race-tail',
@@ -11124,7 +11087,132 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       // Must match a clean cold rebuild!
       resetSessionTranscriptIndexCacheForTest();
       const cold = await reader.readTurnIndexPage(sid);
-      expect(afterRace.turns).toEqual(cold.turns);
+      expect(afterRewrite.turns).toEqual(cold.turns);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'accelerates repeated small incremental extends via Rust verify-prefix --expected-chunk-root and upgrades a JS-built base that grows past the threshold',
+    async () => {
+      const sid = 'bbbbbbbb-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      // 1) Start below the threshold (16 KiB) so the initial build uses the JS
+      // track (no chunkState yet), then append enough bytes to cross 16 KiB.
+      const threshold = 16 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      const u1 = `${JSON.stringify({
+        uuid: 'up-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-06T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'small start' }] },
+      })}\n`;
+      await fs.writeFile(filePath, u1, 'utf8');
+      expect(Buffer.byteLength(u1)).toBeLessThan(threshold);
+
+      const verifyCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+
+      try {
+        await reader.readTurnIndexPage(sid);
+
+        // Append a >threshold record: base (<16 KiB) verifies in JS with
+        // preferMidstate and delta (>=16 KiB) runs single-pass Rust hashing!
+        const bigAppend = `${JSON.stringify({
+          uuid: 'up-u2',
+          parentUuid: 'up-u1',
+          sessionId: sid,
+          timestamp: '2026-12-06T01:01:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'B'.repeat(24 * 1024) },
+          message: { role: 'user', parts: [{ text: 'big growth' }] },
+        })}\n`;
+        await fs.appendFile(filePath, bigAppend, 'utf8');
+        const t2 = await reader.readTurnIndexPage(sid);
+        expect(t2.totalTurns).toBe(2);
+
+        // Now file >16 KiB with chunkState populated: two tiny (<16 KiB) appends
+        // must each verify the prefix via Rust `verify-prefix --expected-chunk-root`
+        // and keep exact incremental linear SHA-256 parity!
+        const smallAppend1 = `${JSON.stringify({
+          uuid: 'up-u3',
+          parentUuid: 'up-u2',
+          sessionId: sid,
+          timestamp: '2026-12-06T01:02:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'tiny append 1' }] },
+        })}\n`;
+        await fs.appendFile(filePath, smallAppend1, 'utf8');
+        const t3 = await reader.readTurnIndexPage(sid);
+        expect(t3.totalTurns).toBe(3);
+
+        const smallAppend2 = `${JSON.stringify({
+          uuid: 'up-u4',
+          parentUuid: 'up-u3',
+          sessionId: sid,
+          timestamp: '2026-12-06T01:03:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'tiny append 2' }] },
+        })}\n`;
+        await fs.appendFile(filePath, smallAppend2, 'utf8');
+        const t4 = await reader.readTurnIndexPage(sid);
+        expect(t4.totalTurns).toBe(4);
+
+        const chunkRootCalls = verifyCalls.filter((args) =>
+          args.includes('--expected-chunk-root'),
+        );
+        expect(chunkRootCalls).toHaveLength(2);
+
+        await reader.getLastUserPromptAt(sid, 'active', {
+          allowSidecarWrite: true,
+        });
+        const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+        const fullBytes = await fs.readFile(filePath);
+        expect(sidecar.prefixSha256).toBe(
+          createHash('sha256').update(fullBytes).digest('hex'),
+        );
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+      }
     },
   );
 });

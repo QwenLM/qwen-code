@@ -1,10 +1,10 @@
-# Multi-Threaded Rust Transcript Pruner & Async Prefix Hashing for `SessionTranscriptReader.buildIndex`
+# Multi-Threaded Rust Transcript Pruner, Single-Pass Prefix Hashing & Parallel Verification for `SessionTranscriptReader.buildIndex`
 
 [English](2026-12-04-rust-transcript-index.md) | [简体中文](2026-12-04-rust-transcript-index.zh-CN.md)
 
 - **Status:** In Implementation
-- **Date:** 2026-12-04
-- **Related Prior Art:** PR #19011 (`docs/design/2026-12-03-rust-session-scanner.md`)
+- **Date:** 2026-12-04 (updated 2026-12-07 for single-pass hashing & parallel incremental prefix verification, #19311)
+- **Related Prior Art:** PR #19011 (`docs/design/2026-12-03-rust-session-scanner.md`), PR #19163
 
 ---
 
@@ -37,8 +37,8 @@ Profiling real local transcripts (9,207 `.jsonl` files / 12.8 GB; 328 files > 5 
 
 - **Zero business-rule duplication in Rust:** Keep 100% of transcript validation (`SessionExecutionEngineAccumulator`, `validateTranscriptRecord`), index entry derivation (`newIndexEntry`, `navigationKindForRecord`, `userPromptTimestamp`, `getSessionTurnRecordHint`, `projectBranchPointRecord`), branch walking, and telemetry deletion tracking in TypeScript as the single source of truth.
 - **Reuse the existing `qwen-session-scan` binary:** Add a `prune-transcript` subcommand to `packages/core/vendor/session-scan/src/qwen-session-scan.rs` — zero new binaries, zero new `postinstall` or release-tarball entries.
-- **Bounded memory & multi-threaded parallel `pread`:** Partition `[startOffset, endOffset)` across worker threads using newline-aligned `pread` (`FileExt::read_at` on Unix, sequential fallback on Windows) with `64 KiB` aligned read buffers and `128 KiB` flush batches per worker instead of loading the entire transcript into RAM.
-- **100% literal `prefixSha256` compatibility without blocking the critical path:** Compute `prefixSha256` on a background Node `Worker` thread concurrently with Rust pruning (with strict pre/post-read `fstat` snapshot verification that fails closed on any concurrent change), letting `buildIndex` return immediately while the two async consumers (`buildIndex(base)` incremental extend and `resolvePromptTimeCold` sidecar persistence) `await` the settled digest.
+- **Bounded memory & single-pass multi-threaded pipeline:** Read `[startOffset, endOffset)` once on the Rust track (eliminating the former duplicate Node `Worker` full-file read), fanning zero-copy `1 MiB` `Arc<Vec<u8>>` blocks across bounded channels to parallel JSON pruning + chunk-SHA-256 workers and a dedicated linear SHA-256 thread (accelerated via zero-dependency x86_64 AVX2+BMI 8-block schedule with portable unrolled scalar fallback), keeping peak RSS bounded and independent of file size.
+- **100% literal `prefixSha256` compatibility & accelerated incremental prefix verification:** Emit both the exact linear `prefixSha256` (with serializable 112-byte SHA-256 midstate for `O(|delta|)` continuation) and a `1 MiB` chunked SHA-256 Merkle root (`chunkRoot = SHA-256(H_0 || ... || H_{m-1} || le64(chunkSize) || le64(prefixSize))`). On incremental appends, `qwen-session-scan verify-prefix` verifies 100% of prefix bytes in parallel across cores (with x86_64 AVX2 8-way multi-buffer SHA-256), cutting 250–450 MiB incremental verification from ~900–1,630 ms to ~115–165 ms while preserving full cryptographic truncation/in-place-rewrite invalidation safety.
 - **Strict fail-closed behavior & kill-switch:** Any malformed JSON, multi-JSON line, duplicate top-level key, escaped key name, non-object root, or unrecognized structure is passed through verbatim to TypeScript; any helper error or missing binary transparently falls back to the JS `forEachLineInSnapshot` path; `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` (or `QWEN_DISABLE_RUST_SESSION_SCAN=1`) forces the pure JS path.
 
 ### Non-Goals
@@ -60,6 +60,14 @@ qwen-session-scan prune-transcript <file_path> \
   --start-offset <u64> \
   --end-offset <u64> \
   --max-line-bytes <usize> \
+  [--threads <N>] \
+  [--emit-hash [--chunk-size <u64>] [--initial-linear-midstate <spec>] [--initial-tail-midstate <spec>]]
+
+qwen-session-scan verify-prefix <file_path> \
+  --prefix-size <u64> \
+  [--chunk-size <u64>] \
+  (--expected-chunk-root <64-hex> | --expected-sha256 <64-hex>) \
+  [--require-trailing-newline] \
   [--threads <N>]
 ```
 
@@ -69,11 +77,17 @@ Safety & framing guarantees:
 2. **Exact snapshot bounds:** Clamps reads strictly to `[start_offset, min(end_offset, file_len))`. Never reads bytes past `end_offset` even if the file is actively appended.
 3. **Exact `forEachLineInSnapshot` framing:**
    - Computes `segment.offset` (absolute file byte offset) and `segment.length` (byte length **excluding** trailing `\n` and optional preceding `\r`, matching `forEachLineInSnapshot` byte-for-byte).
-   - Enforces `max_line_bytes` on the pre-`\n` raw line length (including `\r`): if exceeded, exits with code `3` and emits `{"code":"line_too_large","measuredBytes":N}` on `stderr`, which TypeScript maps directly to `SessionTranscriptPageTooLargeError`.
+   - Enforces `max_line_bytes` on the pre-`\n` raw line length (including `\r`) aligned to the global `start_offset + k * 64 KiB` grid: if exceeded, exits with code `3` and emits `{"code":"line_too_large","measuredBytes":N}` on `stderr`, which TypeScript maps directly to `SessionTranscriptPageTooLargeError`.
    - Emits a single-line JSON header first: `{"version":1,"bytesRead":N,"endsWithNewline":true|false}\n`, followed by `<offset>\t<length>\t<pruned_or_verbatim_json>\n` for each non-empty trimmed physical line.
-4. **Parallel `pread` partitioning (Unix):**
-   - For ranges ≥ `1 MiB` and `threads > 1` (ranges `< 1 MiB` or `threads == 1` use a single sequential streaming pass), divides `[start_offset, actual_end)` into `threads.clamp(2, 8)` partitions (where `threads` defaults to `available_parallelism` clamped to `[2, 16]`, or `--threads` clamped to `[1, 32]`), nudging each split point forward to the next `\n` via small `read_at` probes.
-   - Each worker reads its partition in `64 KiB` slices aligned to the global `start_offset + k * 64 KiB` grid via `read_at` (matching JS `READ_CHUNK_SIZE` so cross-chunk `max_line_bytes` rejections report identical `pageBytes` regardless of partition boundaries) and streams `128 KiB` batches into a bounded per-partition `sync_channel` (`bound = 4`); the main thread drains channels in strict original partition order straight to `stdout` so record order and `sequence` indices stay deterministic while peak RSS is independent of total file size (`O(workers × 5 × max(128 KiB, line_size))` accounting for 4 queued channel batches + 1 active build buffer per worker — observed ~9.3 MiB on 48 MiB mixed transcripts, and flat at ~45.8 MiB across 64→128 MiB of 1 MiB user lines). Note: on synthetic user-prose-only transcripts where nothing can be pruned, IPC + parse overhead makes the Rust path ~1.5x slower than pure JS (can be disabled via `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1`), whereas mixed real production transcripts with tool outputs and telemetry see 1.8x–2.9x speedup.
+   - When `--emit-hash` is passed, emits a final `#hash\t{"version":1,"sha256":"...","linearMidstate":"...","chunkSize":...,"deltaFullChunkHashes":"...","tailMidstate":"..."[,"chunkRoot":"..."]}\n` trailer computed over the exact same in-memory bytes read during pruning.
+4. **Single-pass bounded pipeline (`--emit-hash` on Unix):**
+   - For ranges ≥ `1 MiB`, `threads > 1`, and `chunk_size ∈ [64 KiB, 4 MiB]` (smaller ranges, `threads == 1`, or Windows use a single sequential streaming pass), a single sequential reader thread reads `chunk_size`-aligned (`1 MiB`) blocks once into `Arc<Vec<u8>>`, splits cross-block line boundaries on the exact `64 KiB` grid, and fans out zero-copy `Arc` references through bounded channels to a dedicated linear SHA-256 thread and `threads.clamp(2, 8)` parallel pruning + chunk-SHA-256 workers. The main thread streams worker outputs in strict block order to `stdout` and emits `#hash\t...` after all pruned lines are written.
+   - Because pruning and hashing consume the identical `Arc<Vec<u8>>` bytes, there is zero duplicate full-file disk read and no cross-read TOCTOU window between pruned records and prefix digests.
+   - Legacy `prune-transcript` invocations without `--emit-hash` preserve the exact original output format byte-for-byte.
+5. **Parallel prefix verification (`verify-prefix`):**
+   - Checks `meta.len() >= prefix_size` and (when `--require-trailing-newline` is set) `byte[prefix_size - 1] == '\n'` in `O(1)` before scanning.
+   - With `--expected-chunk-root`, hashes every `1 MiB` chunk across `[0, prefix_size)` in parallel (using x86*64 AVX2 8-way multi-buffer SHA-256 for groups of 8 full chunks and portable unrolled scalar SHA-256 elsewhere), computes `SHA-256(H_0 || ... || H*{m-1} || le64(chunk_size) || le64(prefix_size))`, and compares in constant time. Any single-bit mutation or truncation fails closed (`matched: false`).
+   - With `--expected-sha256`, verifies a legacy sha256-only base (such as a session that started `< 2 MiB` on JS and later grew past the threshold) and returns its `linearMidstate` and `chunkState` so subsequent incremental updates upgrade onto the parallel chunked fast track.
 
 ### 3.2 Lossless Field Pruning Contract
 
@@ -92,24 +106,26 @@ Only lines that parse cleanly as a single top-level JSON object with **unique, u
 | `message.parts` (`type == "assistant"` or `"tool_result"`)                                                                                                                                                                           | Keep `functionCall.{id,name}`, `functionResponse.{id,name}`, `thought`; for `assistant`, collapse `text` to `"x"` only when raw JSON string length `> 256` bytes and it contains a literal visible ASCII byte (`0x21..=0x7e` outside escapes, so short/whitespace-only/pure-CJK strings stay verbatim); omit `args`, `response`, and non-user `inlineData` | `projectBranchPointParts`, `isAssistantPreviewCandidate`, `validateTranscriptRecord`                                                     |
 | `message.parts` (`type == "user"`)                                                                                                                                                                                                   | Keep `text` and `thought` verbatim, keep `functionCall.{id,name}` and `functionResponse.{id,name}`, collapse string `inlineData.data` longer than `64` bytes to `""` (keeping shorter values verbatim) while preserving `inlineData.mimeType`                                                                                                              | `navigationKindForRecord`, `projectUserTranscriptForDisplay`, `isUserPromptRecord`                                                       |
 
-### 3.3 TypeScript Dual-Track Integration & Background SHA-256
+### 3.3 TypeScript Dual-Track Integration, Single-Pass Hashing & Parallel Prefix Verification
 
 1. **Threshold & override (`packages/core/src/services/session-scanner.ts`):**
    - `RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024` (`2 MiB`).
    - Overridable via `QWEN_TRANSCRIPT_INDEX_MIN_BYTES` (for tests); disabled via `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` or `QWEN_DISABLE_RUST_SESSION_SCAN=1`.
-   - `forEachPrunedTranscriptLine(filePath, options, onLine)` streams `stdout` line-by-line (never buffering the entire stdout string in `execFile`'s `maxBuffer`), uses a 30 s idle-progress watchdog (reset on every `stdout` chunk) plus a byte-rate-aware ceiling (`2 s/MiB`, up to 15 min) so large files on slow/network filesystems do not prematurely time out and rescan, and honors `AbortSignal` by terminating the child process immediately.
-2. **Background async `prefixSha256` (`packages/core/src/services/session-transcript-prefix-hash.ts` & `session-transcript-reader.ts`):**
-   - On full builds (`usedBase === undefined`) taking the Rust fast track, launch an `.unref()`'d Node `Worker` (`eval: true`) hashing `file[0..snapshotSize)` with OpenSSL `crypto.createHash('sha256')` on an OS worker thread concurrently with Rust pruning (sub-512 KiB test overrides hash synchronously to avoid worker startup overhead).
-   - Both before reading byte 0 and after reading `[0, snapshotSize)`, the worker runs `fstatSync(fd)` and strictly verifies `(dev, ino)` match `fileIdentity`, `size === snapshotSize`, and `new Date(mtimeMs).toISOString() === lastUpdated` (`allowAppend = false`). Because Rust pruning and prefix hashing are two independent reads, any concurrent size growth or `mtime` change could hide an equal-length in-place rewrite plus append; failing closed (`''`) gives up incremental reuse for that racy snapshot and forces a clean full rebuild on the next read rather than risking a poisoned prefix digest.
-   - On incremental extends (`usedBase !== undefined`) taking the Rust fast track, `prefixHash` already holds `0..scanStartOffset`; the delta `[scanStartOffset, snapshotSize)` is hashed asynchronously via `fs.createReadStream` with `CooperativeReadScheduler` and the same strict pre/post snapshot verification (`allowAppend = false`) in parallel with Rust pruning.
-   - `IncrementalIndexState` reserves a fixed 64-char `prefixSha256` size in `estimateIncrementalIndexStateBytes` and stores `prefixSha256Promise?: Promise<string>`.
-   - Both consumers (`buildIndex` incremental base verification and `resolvePromptTimeCold` sidecar persistence) call `await resolveIncrementalPrefixSha256(state, signal)` (abortable via `signal`), guaranteeing exact literal SHA-256 parity with zero blocking on `turn-index`, `hooks`, `transcript`, and `load`!
+   - `forEachPrunedTranscriptLine(filePath, options, onLine)` streams `stdout` line-by-line, parses and strictly validates the trailing `#hash\t{...}` frame when `emitHash: true`, enforces the 30 s idle-progress watchdog and byte-rate-aware ceiling (`2 s/MiB`, up to 15 min), and honors `AbortSignal`.
+   - `verifyTranscriptPrefixWithRust(filePath, options)` invokes `qwen-session-scan verify-prefix` and returns `{ matched: boolean, ... }` (returning `undefined` on spawn/protocol error for transparent JS fallback, while `matched: false` fails closed immediately without re-reading).
+2. **Single-pass `prefixSha256` + `O(|delta|)` midstate continuation (`packages/core/src/services/session-transcript-prefix-hash.ts` & `session-transcript-reader.ts`):**
+   - On full builds (`usedBase === undefined`) taking the Rust fast track, `tryRunRustTranscriptIndexPass` invokes `prune-transcript --emit-hash` and synchronously receives the exact linear `prefixSha256`, `linearMidstate`, and `1 MiB` `chunkState` in the same pass — zero background Node `Worker` threads and zero duplicate file reads.
+   - On incremental extends (`usedBase !== undefined`), `verifyIncrementalBasePrefix` verifies `[0, baseSize)` via Rust `verify-prefix --expected-chunk-root` (or upgrades a sha256-only base via `--expected-sha256`, falling back transparently to JS `verifyPrefixSha256` when Rust is disabled or unavailable).
+   - Once the prefix is verified:
+     - Small appends (`< 2 MiB`, parsed on the JS track) advance `linearMidstate` and `chunkState` in memory via `TranscriptDeltaHasher` (`Sha256Incremental` + `PrefixChunkAccumulator`) in `O(|delta|)` (< 0.1 ms), preserving both exact linear `prefixSha256` and `chunkRoot` for subsequent appends and `.prompt-time.json` sidecar writes.
+     - Large appends (`>= 2 MiB`, parsed on the Rust track) pass `--initial-linear-midstate` and `--initial-tail-midstate` into `prune-transcript --emit-hash` to extend both hashes in a single pass.
+   - `IncrementalIndexState` accounts for `linearMidstate` and `chunkState` (~14.5 KiB for a 448 MiB file) in `estimateIncrementalIndexStateBytes` and stores the settled `prefixSha256` directly, eliminating `prefixSha256Promise` and all background-worker lifecycle management.
 
 ---
 
 ## 4. Verification & Acceptance Criteria
 
-1. **Exact JS vs. Rust Parity:** On synthetic fixtures covering every pruned subtype, malformed JSON, multi-JSON lines, duplicate keys, escaped keys, CRLF/LF endings, `user` with `provenance` / `inlineData` / `<qwen:user-prompt-submit-context>`, `assistant` with `thought` / `functionCall`, `tool_result`, incremental extend (`startOffset > 0`), and `max_line_bytes` overflow (`SessionTranscriptPageTooLargeError`), `TranscriptIndex` produced by the Rust fast track must deeply equal the pure JS track (`QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1`).
-2. **Reproducible Large-Transcript Parity & Speedup:** Run `node scripts/bench-transcript-index.mjs --size-mb 64` (or `--file <local.jsonl> --cwd <ws>`) to reproduce dual-arm Rust vs `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` wall-time speedup, event-loop lag, and 100% deep parity on `readTurnIndexPage`, `readPage`, and `getLastUserPromptAt`.
-3. **Security & Lifecycle:** Symlink and planted-FIFO transcripts fail safely without blocking; background SHA-256 worker fails closed to `''` on concurrent file rewrite and does not keep Node alive (`unref()`).
-4. **CI Drift Gate:** Extend `.github/workflows/verify-session-scan-helper.yml` to exercise `prune-transcript` parity alongside `scan-catalog` on `x64-linux`, `arm64-linux`, `riscv64-linux` (cross-compiled static musl tested via `qemu-riscv64`), and `arm64-darwin`, updating `.github/workflows/.size-baseline` accordingly.
+1. **Exact JS vs. Rust Parity:** On synthetic fixtures covering every pruned subtype, malformed JSON, multi-JSON lines, duplicate keys, escaped keys, CRLF/LF endings, `user` with `provenance` / `inlineData` / `<qwen:user-prompt-submit-context>`, `assistant` with `thought` / `functionCall`, `tool_result`, incremental extend (`startOffset > 0`, both small JS-parsed and large Rust-parsed deltas), and `max_line_bytes` overflow (`SessionTranscriptPageTooLargeError`), `TranscriptIndex` and `.prompt-time.json` `prefixSha256` produced by the Rust fast track must deeply equal the pure JS track (`QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1`).
+2. **Reproducible Large-Transcript Parity & Speedup:** Run `node scripts/bench-transcript-index.mjs --size-mb 64` (or `--file <local.jsonl> --cwd <ws>`) to reproduce dual-arm Rust vs `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` full-build and incremental-extend latency, event-loop lag, and 100% deep parity on `readTurnIndexPage`, `readPage`, and `getLastUserPromptAt`.
+3. **Security & Lifecycle:** Symlink and planted-FIFO transcripts fail safely without blocking on both `prune-transcript` and `verify-prefix`; single-bit in-place prefix rewrites, truncations, and non-newline prefix boundaries fail closed immediately and trigger a clean full rebuild; no background `Worker` thread is spawned on the Rust track.
+4. **CI Drift Gate:** Extend `.github/workflows/verify-session-scan-helper.yml` to exercise `prune-transcript` (including `--emit-hash`) and `verify-prefix` parity alongside `scan-catalog` on `x64-linux`, `arm64-linux`, `riscv64-linux` (cross-compiled static musl tested via `qemu-riscv64`), and `arm64-darwin`, updating `.github/workflows/.size-baseline` accordingly.

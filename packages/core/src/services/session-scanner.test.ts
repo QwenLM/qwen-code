@@ -29,6 +29,7 @@ import {
   sessionScannerPath,
   setSessionScannerExecFileForTesting,
   setSessionScannerSpawnForTesting,
+  verifyTranscriptPrefixWithRust,
   type SessionScannerExecFile,
   type SessionScannerSpawn,
 } from './session-scanner.js';
@@ -2582,6 +2583,223 @@ describe.runIf(hasLocalScanner)(
         );
         expect(outDup).toEqual([dupLine]);
       } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('emits single-pass linear SHA-256 and chunked hash metadata matching OpenSSL across multi-threaded boundaries and enforces trailer protocol errors', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-emit-hash-'));
+      try {
+        const filePath = path.join(tmpDir, 'multi-chunk.jsonl');
+        const lines: string[] = [];
+        for (let i = 0; i < 65; i += 1) {
+          const pad = i === 12 ? 'L'.repeat(80 * 1024) : 'P'.repeat(24 * 1024);
+          lines.push(
+            JSON.stringify({
+              uuid: `eh-${i}`,
+              parentUuid: i === 0 ? null : `eh-${i - 1}`,
+              sessionId: '11111111-2222-4333-8444-555555555555',
+              timestamp: '2026-12-06T00:00:00.000Z',
+              type: i === 0 ? 'user' : 'assistant',
+              toolCallResult: { big: pad },
+              message: {
+                role: i === 0 ? 'user' : 'model',
+                parts: [{ text: `line-${i}` }],
+              },
+            }),
+          );
+        }
+        const payload = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+        fs.writeFileSync(filePath, payload);
+        expect(payload.length).toBeGreaterThan(1024 * 1024);
+
+        const out1: string[] = [];
+        const meta1 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out1.push(`${offset}:${length}:${text}`);
+          },
+        );
+        const out4: string[] = [];
+        const meta4 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out4.push(`${offset}:${length}:${text}`);
+          },
+        );
+        expect(out4).toEqual(out1);
+        expect(meta4).toEqual(meta1);
+        expect(meta4?.hash?.sha256).toBe(
+          createHash('sha256').update(payload).digest('hex'),
+        );
+        expect(meta4?.hash?.chunkRoot).toMatch(/^[0-9a-f]{64}$/);
+
+        // Verify via verifyTranscriptPrefixWithRust (with >= 9 full 128 KiB chunks -> exercises AVX2 8-way + remainder + tail)
+        const verified = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          requireTrailingNewline: true,
+        });
+        expect(verified).toEqual({ matched: true });
+
+        // Single-bit tamper inside AVX2 group, remainder full chunk, and tail chunk must fail
+        for (const tamperOffset of [
+          0,
+          128 * 1024 * 7 + 33,
+          128 * 1024 * 8 + 11,
+          payload.length - 2,
+          payload.length - 1,
+        ]) {
+          const mutated = Buffer.from(payload);
+          mutated[tamperOffset] ^= 0x01;
+          const mutPath = path.join(tmpDir, `mut-${tamperOffset}.jsonl`);
+          fs.writeFileSync(mutPath, mutated);
+          const mutRes = await verifyTranscriptPrefixWithRust(mutPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          });
+          expect(mutRes).toEqual({ matched: false });
+        }
+
+        // LineTooLarge parity on multi-threaded --emit-hash vs --threads 1
+        let err1: number | undefined;
+        let err4: number | undefined;
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 1,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err1 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 4,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err4 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        expect(err1).toBeGreaterThan(70 * 1024);
+        expect(err4).toBe(err1);
+
+        // Symlink refusal in verify-prefix returns undefined cleanly
+        if (process.platform !== 'win32') {
+          const symPath = path.join(tmpDir, 'sym.jsonl');
+          fs.symlinkSync(filePath, symPath);
+          const symRes = await verifyTranscriptPrefixWithRust(symPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          });
+          expect(symRes).toBeUndefined();
+        }
+
+        // Protocol hardening: missing, duplicate, malformed, or trailing-data #hash trailers all fail closed
+        const mockTrailerCases = [
+          // Missing #hash when emitHash: true
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Unexpected #hash when emitHash: false
+          {
+            emitHash: false,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+            ],
+          },
+          // Record line appearing AFTER #hash trailer
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Malformed #hash trailer (non-hex sha256)
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'Z'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+            ],
+          },
+        ];
+        for (const tc of mockTrailerCases) {
+          setSessionScannerSpawnForTesting((() => {
+            const proc = new EventEmitter() as EventEmitter & {
+              stdout: PassThrough;
+              stderr: PassThrough;
+              kill: () => boolean;
+              unref: () => void;
+            };
+            proc.stdout = new PassThrough();
+            proc.stderr = new PassThrough();
+            proc.kill = () => true;
+            proc.unref = () => {};
+            queueMicrotask(() => {
+              proc.stdout.end(`${tc.lines.join('\n')}\n`);
+              proc.stderr.end();
+              proc.emit('close', 0, null);
+            });
+            return proc;
+          }) as unknown as SessionScannerSpawn);
+          const badMeta = await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: 14,
+              maxLineBytes: 1024,
+              emitHash: tc.emitHash,
+            },
+            () => {},
+          );
+          expect(badMeta).toBeUndefined();
+        }
+        setSessionScannerSpawnForTesting(undefined);
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });
