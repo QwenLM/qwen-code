@@ -3380,11 +3380,11 @@ export function createServeApp(
     mutate,
     archiveCoordinator,
   });
-  // Read-only reverse lookup (PR bindings → sessions) for channel workers
-  // that deliver GitHub events into the session following a PR.
+  // Read-only reverse lookup (PR bindings → sessions) for channel workers.
   registerSessionPrBindingsRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
+    daemonLog,
   });
   // Read-only authorship lookup (which comments a session posted) for the
   // bound PR comment watch, so a bound session receives every other author's

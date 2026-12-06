@@ -37,10 +37,10 @@ public class HarnessRequestStoreTest {
     private static final String TENANT = "tenant";
     private static final String SESSION = "session";
     private static final String PREPARE = "/internal/hosted-harness/v1/managed-packages/linked/prepare";
-    private JdbcTemplate jdbc;
-    private TransactionTemplate tx;
+    JdbcTemplate jdbc;
+    TransactionTemplate tx;
     private JdbcHarnessPlacementStore placements;
-    private JdbcHarnessRequestStore requests;
+    JdbcHarnessRequestStore requests;
     private JdbcHarnessRequestStore otherReplica;
     private DataSource source;
 
@@ -106,7 +106,7 @@ public class HarnessRequestStoreTest {
             assertThat(request.sessionId()).isEqualTo(SESSION);
             assertThat(request.requestId()).isEqualTo("request-1");
             assertThat(request.placementEpoch()).isEqualTo(owner.epoch());
-            assertThat(request.deadline()).isEqualTo(queued.deadline());
+            assertThat(request.deadline()).isEqualTo(deliveredAt("request-1") + 60_000);
             assertThat(request.exchange().method()).isEqualTo("POST");
             assertThat(request.exchange().path()).isEqualTo("/session/session/decision");
             assertThat(request.exchange().headers()).isEqualTo(Map.of("Content-Type", "application/json"));
@@ -331,6 +331,47 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
+    void deliveryGivesTheHolderItsWholeTimeoutHoweverLongTheItemQueued() throws Exception {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "late", exchange("/session/session/prompt"), 60_000));
+        // Most of the caller's timeout passed in the queue.
+        jdbc.update("UPDATE ma_harness_request SET deadline = ? WHERE request_id = 'late'",
+                JdbcHarnessPlacementStore.now(jdbc) + 300);
+
+        assertThat(deliver(requests, "boot-a")).singleElement()
+                .satisfies(request -> assertThat(request.deadline()).isEqualTo(deliveredAt("late") + 60_000));
+        Thread.sleep(400);
+        assertThat(reply(requests, "late", "boot-a", new Reply(202, Map.of(), null))).isTrue();
+        assertThat(requests.find(TENANT, "late").state()).isEqualTo(State.ANSWERED);
+    }
+
+    @Test
+    void aWaitingCallerRestartsOnlyAPendingSessionItemStillWithinItsDeadline() throws Exception {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "delivered", exchange("/session/session/a"), 60_000));
+        assertThat(deliver(requests, "boot-a")).hasSize(1);
+        long delivered = deadline("delivered");
+        for (String id : List.of("pending", "closed")) {
+            tx.executeWithoutResult(status -> requests.enqueue(owner, id, exchange("/session/session/b"), 60_000));
+        }
+        close("closed");
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "lapsed", exchange("/session/session/c"), 1));
+        tx.executeWithoutResult(status -> requests.enqueueUnaddressed(TENANT, "prep", exchange(PREPARE), 60_000));
+        long now = JdbcHarnessPlacementStore.now(jdbc);
+        jdbc.update("UPDATE ma_harness_request SET deadline = ? WHERE request_id = 'pending'", now + 300);
+        Thread.sleep(20);
+
+        assertThat(extendQueued("pending")).isTrue();
+        assertThat(deadline("pending")).isGreaterThanOrEqualTo(now + 60_000);
+        assertThat(requests.find(TENANT, "pending")).isEqualTo(new Outcome(State.PENDING, false, null));
+        for (String refused : List.of("delivered", "closed", "lapsed", "prep", "missing")) {
+            assertThat(extendQueued(refused)).as(refused).isFalse();
+        }
+        assertThat(deadline("delivered")).isEqualTo(delivered);
+        assertThat(deliver(requests, "boot-a")).extracting(Request::requestId).containsExactly("pending");
+    }
+
+    @Test
     void sweepDeletesItemsOnlyOnceTheirRetentionHasPassed() {
         session("second");
         var first = assign(SESSION, "pod-a", "boot-a");
@@ -439,12 +480,12 @@ public class HarnessRequestStoreTest {
                 .containsExactly("kept-0", "kept-1", "kept-2");
     }
 
-    private void session(String session) {
+    void session(String session) {
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                 + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, session);
     }
 
-    private Placement assign(String session, String instance, String boot) {
+    Placement assign(String session, String instance, String boot) {
         placements.recordDemand(TENANT, session);
         Placement placement = tx.execute(status -> placements.claim(TENANT, session,
                 new Placement(TENANT, session, null, null, null, 0, "ACTIVE"), instance, boot).placement());
@@ -473,6 +514,20 @@ public class HarnessRequestStoreTest {
         return tx.execute(status -> requests.close(TENANT, requestId));
     }
 
+    private boolean extendQueued(String requestId) {
+        return Boolean.TRUE.equals(tx.execute(status -> requests.extendQueued(TENANT, requestId)));
+    }
+
+    private long deadline(String requestId) {
+        return jdbc.queryForObject("SELECT deadline FROM ma_harness_request WHERE request_id = ?", Long.class,
+                requestId);
+    }
+
+    private long deliveredAt(String requestId) {
+        return jdbc.queryForObject("SELECT delivered_at FROM ma_harness_request WHERE request_id = ?", Long.class,
+                requestId);
+    }
+
     private int sweep() {
         return tx.execute(status -> requests.sweep(100));
     }
@@ -481,7 +536,7 @@ public class HarnessRequestStoreTest {
         return Boolean.TRUE.equals(tx.execute(status -> store.reply(TENANT, requestId, boot, reply)));
     }
 
-    private static Exchange exchange(String path) {
+    static Exchange exchange(String path) {
         return new Exchange("POST", path, Map.of("Content-Type", "application/json"),
                 bytes("{\"decision\":\"approve\"}"));
     }
