@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LITE_READ_BUF_SIZE: usize = 64 * 1024;
+const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
 const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
 const PRUNE_CHUNK_FLUSH_BYTES: usize = 128 * 1024;
 #[cfg(unix)]
@@ -1155,6 +1156,70 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<Option<String>, ()> 
     Ok(None)
 }
 
+struct HeadMetadata {
+    prompt_text: Option<String>,
+    parent_session_id: Option<String>,
+    source_type: Option<String>,
+    source_id: Option<String>,
+    saw_session_source: bool,
+}
+
+fn parse_catalog_lines(slice: &[u8], records: &mut Vec<ParsedRecord>) -> Result<(), ()> {
+    for line in slice.split(|&c| c == b'\n' || c == b'\r') {
+        let trimmed = trim_ascii(line);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rec = parse_record_line(trimmed)?;
+        if records.is_empty() && is_managed_first_record(&rec) {
+            return Err(());
+        }
+        records.push(rec);
+        if records.len() >= MAX_PROMPT_SCAN_LINES {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn extract_head_metadata(records: &[ParsedRecord]) -> Result<HeadMetadata, ()> {
+    let prompt_text = extract_first_prompt(records)?;
+    let mut parent_session_id: Option<String> = None;
+    let mut raw_source_type: Option<String> = None;
+    let mut source_id: Option<String> = None;
+    let mut saw_session_source = false;
+
+    for rec in records {
+        if rec.rec_type.as_deref() == Some("system")
+            && rec.subtype.as_deref() == Some("parent_session")
+            && parent_session_id.is_none()
+        {
+            if let Some(ref pid) = rec.system_payload.parent_session_id {
+                parent_session_id = Some(pid.clone());
+            }
+        }
+        if rec.rec_type.as_deref() == Some("system")
+            && rec.subtype.as_deref() == Some("session_source")
+        {
+            saw_session_source = true;
+            if raw_source_type.is_none() {
+                if let Some(ref st) = rec.system_payload.source_type {
+                    raw_source_type = Some(st.clone());
+                    source_id = rec.system_payload.source_id.clone();
+                }
+            }
+        }
+    }
+
+    Ok(HeadMetadata {
+        prompt_text,
+        parent_session_id,
+        source_type: raw_source_type.filter(|s| !s.is_empty()),
+        source_id,
+        saw_session_source,
+    })
+}
+
 fn scan_one_catalog_entry(
     chats_dir: &Path,
     name: String,
@@ -1196,21 +1261,8 @@ fn scan_one_catalog_entry(
     };
 
     let mut records: Vec<ParsedRecord> = Vec::with_capacity(MAX_PROMPT_SCAN_LINES);
-    for line in buf[..head_records_end].split(|&c| c == b'\n' || c == b'\r') {
-        let trimmed = trim_ascii(line);
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(rec) = parse_record_line(trimmed) else {
-            return CatalogEntry::status_only(name, mtime_ms, "fallback");
-        };
-        if records.is_empty() && is_managed_first_record(&rec) {
-            return CatalogEntry::status_only(name, mtime_ms, "fallback");
-        }
-        records.push(rec);
-        if records.len() >= MAX_PROMPT_SCAN_LINES {
-            break;
-        }
+    if parse_catalog_lines(&buf[..head_records_end], &mut records).is_err() {
+        return CatalogEntry::status_only(name, mtime_ms, "fallback");
     }
 
     if records.is_empty() {
@@ -1233,51 +1285,13 @@ fn scan_one_catalog_entry(
     }
     let git_branch = records[0].git_branch.clone();
 
-    let Ok(prompt_text) = extract_first_prompt(&records) else {
+    let Ok(mut head_meta) = extract_head_metadata(&records) else {
         return CatalogEntry::status_only(name, mtime_ms, "fallback");
     };
 
-    let mut parent_session_id: Option<String> = None;
-    let mut raw_source_type: Option<String> = None;
-    let mut source_id: Option<String> = None;
-    let mut saw_session_source = false;
-
-    for rec in &records {
-        if rec.rec_type.as_deref() == Some("system")
-            && rec.subtype.as_deref() == Some("parent_session")
-            && parent_session_id.is_none()
-        {
-            if let Some(ref pid) = rec.system_payload.parent_session_id {
-                parent_session_id = Some(pid.clone());
-            }
-        }
-        if rec.rec_type.as_deref() == Some("system")
-            && rec.subtype.as_deref() == Some("session_source")
-        {
-            saw_session_source = true;
-            if raw_source_type.is_none() {
-                if let Some(ref st) = rec.system_payload.source_type {
-                    raw_source_type = Some(st.clone());
-                    source_id = rec.system_payload.source_id.clone();
-                }
-            }
-        }
-    }
-
-    let mut source_type = raw_source_type.filter(|s| !s.is_empty());
-
-    // Early-complete check (eliminates ~87% memory_catalog_snapshot fallbacks):
-    // When the 64 KiB head window holds < 10 complete lines of a > 64 KiB file,
-    // stay on the fast path if both a non-empty first user prompt and a non-empty
-    // session_source.sourceType were already resolved.
-    if !head_complete
-        && records.len() < MAX_PROMPT_SCAN_LINES
-        && (prompt_text.is_none() || source_type.is_none())
-    {
-        return CatalogEntry::status_only(name, mtime_ms, "fallback");
-    }
-
-    // Prepare head-title slice before possibly overwriting `buf` with tail.
+    // Prepare head-title slice strictly from the initial 64 KiB window (matching
+    // readSessionTitleInfoFromFileSync) before possibly overwriting `buf` with
+    // extended head continuation chunks or tail reads.
     let head_title_end = buf[..head_window_len]
         .iter()
         .rposition(|&c| c == b'\n')
@@ -1291,6 +1305,94 @@ fn scan_one_catalog_entry(
     } else {
         None
     };
+
+    // Bounded head continuation: when line 0 completed inside the initial 64 KiB
+    // window, fewer than MAX_PROMPT_SCAN_LINES lines were read, and early-complete
+    // metadata (prompt + non-empty session_source) is not yet resolved, continue
+    // scanning forward up to MAX_CATALOG_HEAD_BYTES so large early snapshots
+    // (e.g. attribution_snapshot / memory_catalog_snapshot) stay on the fast path
+    // without missing any post-snapshot metadata.
+    if !head_complete
+        && records.len() < MAX_PROMPT_SCAN_LINES
+        && (head_meta.prompt_text.is_none() || head_meta.source_type.is_none())
+    {
+        if fits {
+            if parse_catalog_lines(&buf[head_records_end..size], &mut records).is_err() {
+                return CatalogEntry::status_only(name, mtime_ms, "fallback");
+            }
+            let Ok(updated) = extract_head_metadata(&records) else {
+                return CatalogEntry::status_only(name, mtime_ms, "fallback");
+            };
+            head_meta = updated;
+        } else {
+            let max_head_end = size.min(MAX_CATALOG_HEAD_BYTES);
+            let mut pending_len = head_len - head_records_end;
+            if pending_len > 0 {
+                buf.copy_within(head_records_end..head_len, 0);
+            }
+            let mut next_offset = head_len;
+            while records.len() < MAX_PROMPT_SCAN_LINES && next_offset < max_head_end {
+                let step = (max_head_end - next_offset).min(LITE_READ_BUF_SIZE);
+                buf.resize(pending_len + step, 0);
+                match read_exact_at(
+                    &mut file,
+                    next_offset as u64,
+                    &mut buf[pending_len..pending_len + step],
+                ) {
+                    Ok(n) if n == step => {}
+                    _ => return CatalogEntry::status_only(name, mtime_ms, "fallback"),
+                }
+                next_offset += step;
+                let total_len = pending_len + step;
+                let reached_eof = next_offset == size;
+                let complete_end = if reached_eof {
+                    total_len
+                } else {
+                    buf[pending_len..total_len]
+                        .iter()
+                        .rposition(|&c| c == b'\n' || c == b'\r')
+                        .map(|p| pending_len + p + 1)
+                        .unwrap_or(0)
+                };
+                if complete_end > 0 {
+                    if parse_catalog_lines(&buf[..complete_end], &mut records).is_err() {
+                        return CatalogEntry::status_only(name, mtime_ms, "fallback");
+                    }
+                    let rem = total_len - complete_end;
+                    if rem > 0 {
+                        buf.copy_within(complete_end..total_len, 0);
+                    }
+                    pending_len = rem;
+                    let Ok(updated) = extract_head_metadata(&records) else {
+                        return CatalogEntry::status_only(name, mtime_ms, "fallback");
+                    };
+                    head_meta = updated;
+                    if records.len() >= MAX_PROMPT_SCAN_LINES
+                        || reached_eof
+                        || (head_meta.prompt_text.is_some() && head_meta.source_type.is_some())
+                    {
+                        break;
+                    }
+                } else {
+                    pending_len = total_len;
+                }
+            }
+            if next_offset != size
+                && records.len() < MAX_PROMPT_SCAN_LINES
+                && (head_meta.prompt_text.is_none() || head_meta.source_type.is_none())
+            {
+                return CatalogEntry::status_only(name, mtime_ms, "fallback");
+            }
+        }
+    }
+
+    let HeadMetadata {
+        prompt_text,
+        parent_session_id,
+        mut source_type,
+        mut source_id,
+        saw_session_source,
+    } = head_meta;
 
     let (tail_start_in_buf, tail_end_in_buf, first_seg_partial) = if fits {
         let off = size.saturating_sub(LITE_READ_BUF_SIZE);

@@ -340,7 +340,7 @@ describe('SessionService catalog transcript reads', () => {
     });
   });
 
-  it('still falls back when an incomplete head window has no session_source', async () => {
+  it('continues scanning past a large snapshot to extract post-snapshot session_source on the fast path', async () => {
     fs.writeFileSync(
       transcript,
       [
@@ -353,13 +353,191 @@ describe('SessionService catalog transcript reads', () => {
         line('assistant', { padding: 'a'.repeat(70 * 1024) }),
       ].join('\n'),
     );
+    expect(await expectSingleOpen()).toMatchObject({
+      prompt: '没有前置 source 的会话',
+      sourceType: 'channel',
+      sourceId: 'source-id',
+    });
+  });
+
+  it('keeps ordinary sessions with large attribution and memory snapshots (no session_source) on the single-open fast path', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        line('system', {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'parent-19307' },
+        }),
+        title('首窗口标题', 'manual'),
+        line('system', { subtype: 'session_approval_mode' }),
+        prompt('无 session_source 的普通会话'),
+        line('system', { subtype: 'file_history_snapshot' }),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(110 * 1024) },
+        }),
+        title('中部标题不应覆盖首窗口', 'auto'),
+        line('system', {
+          subtype: 'memory_catalog_snapshot',
+          padding: 'm'.repeat(55 * 1024),
+        }),
+        line('assistant', { padding: 'x'.repeat(70 * 1024) }),
+        line('assistant', { padding: 'y'.repeat(10 * 1024) }),
+      ].join('\n'),
+    );
+    expect(await expectSingleOpen()).toMatchObject({
+      prompt: '无 session_source 的普通会话',
+      parentSessionId: 'parent-19307',
+      customTitle: '首窗口标题',
+      titleSource: 'manual',
+    });
+  });
+
+  it('keeps <=128 KiB sessions whose attribution snapshot crosses 64 KiB on the single-open fast path', async () => {
+    const body = [
+      line('system', { subtype: 'session_approval_mode' }),
+      line('system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 'a'.repeat(70 * 1024) },
+      }),
+      line('system', {
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'fits-parent' },
+      }),
+      prompt('fits 区间快照后提示词'),
+      source('channel'),
+    ].join('\n');
+    fs.writeFileSync(transcript, body);
+    const size = fs.statSync(transcript).size;
+    expect(size).toBeGreaterThan(64 * 1024);
+    expect(size).toBeLessThanOrEqual(128 * 1024);
+    expect(await expectSingleOpen()).toMatchObject({
+      prompt: 'fits 区间快照后提示词',
+      parentSessionId: 'fits-parent',
+      sourceType: 'channel',
+      sourceId: 'source-id',
+    });
+  });
+
+  it('preserves multi-byte UTF-8 across the 64 KiB continuation boundary without falling back', async () => {
+    const l0 = line('system', {
+      subtype: 'parent_session',
+      systemPayload: { parentSessionId: 'parent-utf8' },
+    });
+    const l1 = line('system', {
+      subtype: 'attribution_snapshot',
+      systemPayload: { snapshot: 'a'.repeat(63 * 1024) },
+    });
+    const prefixBytes = Buffer.byteLength(`${l0}\n${l1}\n`);
+    const template = line('user', {
+      padding: '',
+      message: { role: 'user', parts: [{ text: '中文跨边界🚀' }] },
+    });
+    const textOffsetInLine = Buffer.byteLength(
+      template.slice(0, template.indexOf('中文跨边界🚀')),
+    );
+    const padToSplit = 64 * 1024 - prefixBytes - textOffsetInLine - 1;
+    expect(padToSplit).toBeGreaterThan(0);
+    // '中' (E4 B8 AD) starts at byte 65535, splitting across 65535 | 65536..65537.
+    const l2 = line('user', {
+      padding: 'p'.repeat(padToSplit),
+      message: { role: 'user', parts: [{ text: '中文跨边界🚀' }] },
+    });
+    const l3 = line('assistant', { padding: 'b'.repeat(70 * 1024) });
+    const raw = Buffer.from([l0, l1, l2, l3].join('\n'), 'utf8');
+    expect(raw[64 * 1024 - 1]).toBe(0xe4);
+    expect(raw[64 * 1024]).toBe(0xb8);
+    expect(raw[64 * 1024 + 1]).toBe(0xad);
+    fs.writeFileSync(transcript, raw);
+    expect(await expectSingleOpen()).toMatchObject({
+      prompt: '中文跨边界🚀',
+      parentSessionId: 'parent-utf8',
+    });
+  });
+
+  it('still falls back when snapshots exceed the 1 MiB bounded head cap without session_source', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        prompt('超 1 MiB 快照回退'),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(1050 * 1024) },
+        }),
+        source('channel'),
+        line('assistant', { padding: 'a'.repeat(70 * 1024) }),
+      ].join('\n'),
+    );
     const baseline = await service.listSessions();
     const actual = await service.listSessions({ forCatalog: true });
     expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 1 });
     expect(actual.items[0]).toMatchObject({
-      prompt: '没有前置 source 的会话',
+      prompt: '超 1 MiB 快照回退',
       sourceType: 'channel',
     });
+  });
+
+  it('falls back when a glued record is attached to a large snapshot past 64 KiB', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        prompt('粘连大快照'),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(90 * 1024) },
+        }) + source('channel'),
+        line('assistant', { padding: 'b'.repeat(70 * 1024) }),
+      ].join('\n'),
+    );
+    const baseline = await service.listSessions();
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 1 });
+    expect(actual.items[0]).toMatchObject({
+      prompt: '粘连大快照',
+      sourceType: 'channel',
+    });
+  });
+
+  it('closes the handle and preserves the cancellation reason during extended head continuation', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        prompt('续读取消'),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(150 * 1024) },
+        }),
+        line('assistant', { padding: 'b'.repeat(70 * 1024) }),
+      ].join('\n'),
+    );
+    const controller = new AbortController();
+    const reason = new Error('canceled during continuation');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const close = vi.fn();
+    let reads = 0;
+    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...args);
+      const realRead = handle.read.bind(handle);
+      vi.spyOn(handle, 'read').mockImplementation(async (...readArgs) => {
+        reads++;
+        const res = await realRead(...readArgs);
+        if (reads === 2) {
+          controller.abort(reason);
+        }
+        return res;
+      });
+      const realClose = handle.close.bind(handle);
+      handle.close = async () => {
+        close();
+        await realClose();
+      };
+      return handle;
+    });
+    await expect(
+      service.listSessions({ forCatalog: true, signal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(reads).toBe(2);
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it.skipIf(process.platform === 'win32')(

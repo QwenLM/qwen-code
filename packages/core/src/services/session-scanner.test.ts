@@ -690,6 +690,351 @@ describe.skipIf(!hasLocalScanner)(
       expect(fallbackResult.items[0]?.sessionId).toBe(id);
     });
 
+    it('matches JS with zero fallbacks on ordinary sessions containing large early snapshots without session_source (#19307)', async () => {
+      const base = 1_760_050_000_000;
+      const ids = {
+        singleAttrSnap: '31111111-1111-4111-8111-111111111101',
+        comboSnaps: '31111111-1111-4111-8111-111111111102',
+        fitsAttrSnap: '31111111-1111-4111-8111-111111111103',
+        postSnapSource: '31111111-1111-4111-8111-111111111104',
+        promptAfterSnap: '31111111-1111-4111-8111-111111111105',
+        utf8ChunkCross: '31111111-1111-4111-8111-111111111106',
+        over1MiBSnap: '31111111-1111-4111-8111-111111111107',
+        gluedPostSnap: '31111111-1111-4111-8111-111111111108',
+        foreignMalformed: '31111111-1111-4111-8111-111111111109',
+      };
+
+      // 1. Real issue #19307 shape: parent_session + head title + prompt + 115 KiB
+      // attribution_snapshot + mid-file title (must NOT override head 64 KiB title)
+      // + 50 KiB memory_catalog_snapshot + large tail with no title/source.
+      writeSession(
+        ids.singleAttrSnap,
+        [
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-a' },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'custom_title',
+            systemPayload: {
+              customTitle: '首 64KiB 标题',
+              titleSource: 'manual',
+            },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'session_approval_mode',
+          }),
+          makeLine(ids.singleAttrSnap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Large attribution prompt' }],
+            },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'file_history_snapshot',
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(115 * 1024) },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '中部标题', titleSource: 'auto' },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(50 * 1024),
+          }),
+          makeLine(ids.singleAttrSnap, 'assistant', {
+            padding: 'x'.repeat(70 * 1024),
+          }),
+          makeLine(ids.singleAttrSnap, 'assistant', {
+            padding: 'y'.repeat(10 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 9_000,
+      );
+
+      // 2. Cumulative 50 KiB attribution_snapshot + 73 KiB memory_catalog_snapshot
+      writeSession(
+        ids.comboSnaps,
+        [
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-b' },
+          }),
+          makeLine(ids.comboSnaps, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Combo snapshots prompt' }],
+            },
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(50 * 1024) },
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'permission_context_snapshot',
+            padding: 'p'.repeat(1024),
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(73 * 1024),
+          }),
+          makeLine(ids.comboSnaps, 'assistant', {
+            padding: 'z'.repeat(20 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 8_000,
+      );
+
+      // 3. `fits` range (64 KiB < size <= 128 KiB) with no trailing newline,
+      // placing parent_session + user prompt strictly AFTER the 72 KiB snapshot
+      // so the `fits` continuation branch is proven non-vacuously.
+      const fitsBody = [
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'session_approval_mode',
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'f'.repeat(72 * 1024) },
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'fits-parent' },
+        }),
+        makeLine(ids.fitsAttrSnap, 'user', {
+          message: { role: 'user', parts: [{ text: 'Fits range prompt' }] },
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'channel', sourceId: 'fits-chan' },
+        }),
+      ].join('\n');
+      expect(Buffer.byteLength(fitsBody)).toBeGreaterThan(64 * 1024);
+      expect(Buffer.byteLength(fitsBody)).toBeLessThanOrEqual(128 * 1024);
+      writeSession(ids.fitsAttrSnap, fitsBody, base + 7_000);
+
+      // 4. Post-snapshot session_source and parent_session past 100 KiB
+      writeSession(
+        ids.postSnapSource,
+        [
+          makeLine(ids.postSnapSource, 'user', {
+            message: { role: 'user', parts: [{ text: 'Post-snap source' }] },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 's'.repeat(100 * 1024) },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'late-parent' },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'late-chan' },
+          }),
+          makeLine(ids.postSnapSource, 'assistant', {
+            padding: 't'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 6_000,
+      );
+
+      // 5. Large snapshot BEFORE first user prompt (line 1 snapshot, line 2 prompt)
+      writeSession(
+        ids.promptAfterSnap,
+        [
+          makeLine(ids.promptAfterSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-before-prompt' },
+          }),
+          makeLine(ids.promptAfterSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'b'.repeat(95 * 1024) },
+          }),
+          makeLine(ids.promptAfterSnap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Prompt after snapshot' }],
+            },
+          }),
+          makeLine(ids.promptAfterSnap, 'assistant', {
+            padding: 'c'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 5_000,
+      );
+
+      // 6. Multi-byte UTF-8 straddling the 64 KiB continuation boundary inside
+      // the extracted prompt itself (plus a second snapshot crossing 128 KiB).
+      const u0 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'parent-utf8-cross' },
+      });
+      const u1 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 'a'.repeat(63 * 1024) },
+      });
+      const u2Template = makeLine(ids.utf8ChunkCross, 'user', {
+        padding: '',
+        message: { role: 'user', parts: [{ text: '中文边界🎉' }] },
+      });
+      const u2TextOffset = Buffer.byteLength(
+        u2Template.slice(0, u2Template.indexOf('中文边界🎉')),
+      );
+      const u2Pad =
+        64 * 1024 - Buffer.byteLength(`${u0}\n${u1}\n`) - u2TextOffset - 1;
+      expect(u2Pad).toBeGreaterThan(0);
+      const u2 = makeLine(ids.utf8ChunkCross, 'user', {
+        padding: 'q'.repeat(u2Pad),
+        message: {
+          role: 'user',
+          parts: [{ text: '中文边界🎉' }],
+        },
+      });
+      const u3 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'memory_catalog_snapshot',
+        padding: 'm'.repeat(70 * 1024),
+      });
+      const u4 = makeLine(ids.utf8ChunkCross, 'assistant', {
+        padding: 'd'.repeat(70 * 1024),
+      });
+      const utf8Raw = Buffer.from([u0, u1, u2, u3, u4].join('\n') + '\n');
+      expect(utf8Raw[64 * 1024 - 1]).toBe(0xe4);
+      expect(utf8Raw[64 * 1024]).toBe(0xb8);
+      expect(utf8Raw[64 * 1024 + 1]).toBe(0xad);
+      writeSession(ids.utf8ChunkCross, utf8Raw.toString('utf8'), base + 4_000);
+
+      // 7. Snapshot exceeding 1 MiB cap without session_source -> fallback on both
+      writeSession(
+        ids.over1MiBSnap,
+        [
+          makeLine(ids.over1MiBSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Over 1 MiB snapshot' }] },
+          }),
+          makeLine(ids.over1MiBSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'o'.repeat(1050 * 1024) },
+          }),
+          makeLine(ids.over1MiBSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'over-cap' },
+          }),
+          makeLine(ids.over1MiBSnap, 'assistant', {
+            padding: 'e'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 3_000,
+      );
+
+      // 8. Glued `}{` record attached to a 90 KiB snapshot -> fallback on both
+      writeSession(
+        ids.gluedPostSnap,
+        [
+          makeLine(ids.gluedPostSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Glued post-snap' }] },
+          }),
+          makeLine(ids.gluedPostSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'g'.repeat(90 * 1024) },
+          }) +
+            makeLine(ids.gluedPostSnap, 'system', {
+              subtype: 'session_source',
+              systemPayload: { sourceType: 'channel', sourceId: 'glued-chan' },
+            }),
+          makeLine(ids.gluedPostSnap, 'assistant', {
+            padding: 'h'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 2_000,
+      );
+
+      // 9. Foreign-project session with 90 KiB snapshot + malformed line 2 ->
+      // both Rust and JS escalate to fallback before project filtering, so
+      // catalogReadFallbacks matches identically.
+      writeSession(
+        ids.foreignMalformed,
+        [
+          makeLine(
+            ids.foreignMalformed,
+            'user',
+            { message: { role: 'user', parts: [{ text: 'Foreign' }] } },
+            otherRoot,
+          ),
+          makeLine(
+            ids.foreignMalformed,
+            'system',
+            {
+              subtype: 'attribution_snapshot',
+              systemPayload: { snapshot: 'x'.repeat(90 * 1024) },
+            },
+            otherRoot,
+          ),
+          '{not valid json',
+          makeLine(ids.foreignMalformed, 'assistant', {
+            padding: 'y'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 1_000,
+      );
+
+      const jsRes = await listWithMode(false, { size: 100 });
+      const rustRes = await listWithMode(true, { size: 100 });
+      const baseline = await service.listSessions({ size: 100 });
+
+      expect(rustRes).toEqual(jsRes);
+      // Only over1MiBSnap, gluedPostSnap, and foreignMalformed fall back (3 total);
+      // all 6 ordinary large-snapshot sessions stay on the fast path with 0 fallbacks.
+      expect(rustRes.catalogReadFallbacks).toBe(3);
+      expect(rustRes.items).toHaveLength(8);
+      expect(
+        rustRes.items.map((item) => ({ ...item, goalObjective: undefined })),
+      ).toEqual(
+        baseline.items.map((item) => ({ ...item, goalObjective: undefined })),
+      );
+
+      const byId = new Map(rustRes.items.map((item) => [item.sessionId, item]));
+      expect(byId.get(ids.singleAttrSnap)).toMatchObject({
+        prompt: 'Large attribution prompt',
+        parentSessionId: 'parent-a',
+        customTitle: '首 64KiB 标题',
+        titleSource: 'manual',
+      });
+      expect(byId.get(ids.comboSnaps)).toMatchObject({
+        prompt: 'Combo snapshots prompt',
+        parentSessionId: 'parent-b',
+      });
+      expect(byId.get(ids.fitsAttrSnap)).toMatchObject({
+        prompt: 'Fits range prompt',
+        parentSessionId: 'fits-parent',
+        sourceType: 'channel',
+        sourceId: 'fits-chan',
+      });
+      expect(byId.get(ids.postSnapSource)).toMatchObject({
+        prompt: 'Post-snap source',
+        parentSessionId: 'late-parent',
+        sourceType: 'channel',
+        sourceId: 'late-chan',
+      });
+      expect(byId.get(ids.promptAfterSnap)).toMatchObject({
+        prompt: 'Prompt after snapshot',
+        parentSessionId: 'parent-before-prompt',
+      });
+      expect(byId.get(ids.utf8ChunkCross)).toMatchObject({
+        prompt: '中文边界🎉',
+        parentSessionId: 'parent-utf8-cross',
+      });
+      expect(byId.get(ids.over1MiBSnap)).toMatchObject({
+        sourceType: 'channel',
+        sourceId: 'over-cap',
+      });
+      expect(byId.get(ids.gluedPostSnap)).toMatchObject({
+        sourceType: 'channel',
+        sourceId: 'glued-chan',
+      });
+    });
+
     it('matches JS on adversarial records, non-regular files, deep nesting, BOM, and UTF-8 64 KiB boundaries', async () => {
       const base = 1_760_100_000_000;
       const ids = {
