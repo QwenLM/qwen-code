@@ -254,7 +254,7 @@ describe('Compact model picker labels', () => {
       {
         at: '',
         selectors: [
-          ':global( [data-web-shell-toolbar-popover][data-web-shell-compact-overlay] ) .dropdownItem[data-model-id] .dropdownItemLabel',
+          ':global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay]) .dropdownItem[data-model-id] .dropdownItemLabel',
         ],
         decls: ['overflow-wrap: anywhere', 'white-space: normal'],
       },
