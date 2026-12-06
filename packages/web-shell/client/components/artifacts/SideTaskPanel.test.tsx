@@ -596,7 +596,7 @@ it('keeps first-text naming available after an image-only user prompt', () => {
   );
 });
 
-it('truncates the first-prompt title by code point, not code unit', async () => {
+it('truncates the first-prompt title on the code-point boundary of the unit cap', async () => {
   connection.sessionId = 'side-session-1';
   connection.displayName = 'Side task';
   connection.status = 'connected';
@@ -609,7 +609,9 @@ it('truncates the first-prompt title by code point, not code unit', async () => 
     renderSideTask({ onTitleChange });
   });
 
-  const longPrompt = `${'a'.repeat(199)}\u{1F600} trailing`;
+  // 198 a (198 units) plus the emoji (2 units) exactly fill the 200-unit
+  // cap: the cut lands on the code-point boundary and keeps the whole emoji.
+  const longPrompt = `${'a'.repeat(198)}\u{1F600} trailing`;
   await act(async () => {
     (
       latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
@@ -619,11 +621,49 @@ it('truncates the first-prompt title by code point, not code unit', async () => 
     await Promise.resolve();
   });
 
-  const expected = `${'a'.repeat(199)}\u{1F600}`;
+  const expected = `${'a'.repeat(198)}\u{1F600}`;
   expect(renameSession).toHaveBeenCalledWith(expected);
   expect(onTitleChange).toHaveBeenCalledWith(
     'side-task:side-session-1',
     expected,
+    true,
+  );
+});
+
+it('propagates the daemon-stored title when the rename reports it', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.displayName = 'Side task';
+  connection.status = 'connected';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  renameSession.mockResolvedValue({
+    displayName: 'Clamped by the daemon',
+  });
+  const onTitleChange = vi.fn();
+  act(() => {
+    renderSideTask({ onTitleChange });
+  });
+
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('Investigate the restored task');
+    await Promise.resolve();
+  });
+
+  expect(renameSession).toHaveBeenCalledWith('Investigate the restored task');
+  expect(catalogController.renamed).toHaveBeenCalledWith(
+    '/work/project',
+    'side-session-1',
+    'Clamped by the daemon',
+  );
+  expect(onTitleChange).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    'Clamped by the daemon',
     true,
   );
 });

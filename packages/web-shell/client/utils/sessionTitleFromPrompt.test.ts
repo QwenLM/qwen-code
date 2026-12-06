@@ -49,6 +49,18 @@ describe('titleFromPrompt', () => {
     expect(titleFromPrompt('fix\u0000login')).toBeUndefined();
   });
 
+  it('strips bidi control marks from every prompt', () => {
+    // Trojan-Source defense, unconditional (no option): a stored mark would
+    // flip the display direction of the session list.
+    expect(titleFromPrompt('Fix login\u202E on mobile')).toBe(
+      'Fix login on mobile',
+    );
+    expect(titleFromPrompt('Fix login \u2066on\u2069 mobile')).toBe(
+      'Fix login on mobile',
+    );
+    expect(titleFromPrompt('\u202E')).toBeUndefined();
+  });
+
   it('rejects blank prompts', () => {
     expect(titleFromPrompt('')).toBeUndefined();
     expect(titleFromPrompt('   ')).toBeUndefined();
@@ -84,6 +96,26 @@ describe('titleFromPrompt', () => {
     ).toBe('a'.repeat(200));
   });
 
+  it('counts the truncate cap in UTF-16 units on code-point boundaries', () => {
+    // 150 emoji = 300 units: the 200-unit cap keeps exactly 100 of them.
+    expect(
+      titleFromPrompt('\u{1F600}'.repeat(150), {
+        minTitleLength: 1,
+        maxTitleLength: 200,
+        truncate: true,
+      }),
+    ).toBe('\u{1F600}'.repeat(100));
+    // 100 a (100 units) plus 100 emoji (200 units): the cut lands on the
+    // code-point boundary after the 50th emoji, never mid-pair.
+    expect(
+      titleFromPrompt('a'.repeat(100) + '\u{1F600}'.repeat(100), {
+        minTitleLength: 1,
+        maxTitleLength: 200,
+        truncate: true,
+      }),
+    ).toBe('a'.repeat(100) + '\u{1F600}'.repeat(50));
+  });
+
   it('still rejects prompts beyond the cap without truncate', () => {
     expect(
       titleFromPrompt('Fix login\non mobile', {
@@ -117,6 +149,20 @@ describe('titleFromPrompt', () => {
         ...sideTaskOptions,
       }),
     ).toBe('Fix login');
+    // A literal mention of the tag mid-text is content, not a fence.
+    expect(
+      titleFromPrompt(
+        'Explain the <quoted-message> tag to me',
+        sideTaskOptions,
+      ),
+    ).toBe('Explain the <quoted-message> tag to me');
+    // The chip may carry attributes on its opening tag.
+    expect(
+      titleFromPrompt(
+        '<quoted-message id="m1">Fix login</quoted-message> What broke?',
+        sideTaskOptions,
+      ),
+    ).toBe('Fix login What broke');
   });
 
   it('still rejects a fence-wrapped prompt under the main-session defaults', () => {

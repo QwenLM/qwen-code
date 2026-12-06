@@ -318,15 +318,22 @@ function SideTaskSession({
           attempt++
         ) {
           try {
-            await actions.renameSession(nextTitle);
+            const result = await actions.renameSession(nextTitle);
+            // The daemon clamps displayName and reports the stored value;
+            // propagate that, not the requested one, so the tab, the local
+            // catalog, and the daemon stay in sync.
+            const storedTitle =
+              typeof result?.displayName === 'string' && result.displayName
+                ? result.displayName
+                : nextTitle;
             if (connection.sessionId && catalogOwnerCwd) {
               sessionCatalogController.renamed(
                 catalogOwnerCwd,
                 connection.sessionId,
-                nextTitle,
+                storedTitle,
               );
             }
-            onTitleChange(tabId, nextTitle, true);
+            onTitleChange(tabId, storedTitle, true);
             return;
           } catch (error) {
             lastError = error;

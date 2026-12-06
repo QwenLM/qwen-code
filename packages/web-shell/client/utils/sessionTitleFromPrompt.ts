@@ -3,14 +3,26 @@ const MIN_PROMPT_TITLE_LENGTH = 4;
 // C1 controls (U+0080–U+009F), built from a string so the source stays free of
 // control-character regex literals (eslint no-control-regex).
 const C1_CONTROL_CHARS = new RegExp('[\\u0080-\\u009f]', 'g');
+// Unicode Bidi_Control marks — ALM (U+061C), LRM/RLM (U+200E/200F), the
+// embedding/override set (U+202A..U+202E), and the isolates (U+2066..U+2069): a
+// Trojan-Source-style reordering defense for the session list, mirroring the
+// daemon's own session namers. Built from a string (not a literal regex) so no
+// invisible control chars appear in the source.
+const BIDI_CONTROL_MARKS = new RegExp(
+  '[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]',
+  'g',
+);
 
 export interface TitleFromPromptOptions {
   /** Minimum title length in code points (default: 4). */
   minTitleLength?: number;
   /**
-   * Title length cap in code points (default: 40). Without `truncate`,
-   * prompts beyond the cap are rejected so the fast-model title can take
-   * over; with `truncate`, the title is cut to the cap.
+   * Title length cap (default: 40). Without `truncate`, prompts beyond the
+   * cap are rejected so the fast-model title can take over. With `truncate`,
+   * the title is cut to the cap counted in UTF-16 units on code-point
+   * boundaries (a surrogate pair is two units): the daemon clamps
+   * displayName in units as well, so the cut can never land mid-character
+   * or diverge from the stored value.
    */
   maxTitleLength?: number;
   /**
@@ -70,11 +82,18 @@ export function titleFromPrompt(
   let trimmed = text.trim();
   if (!trimmed) return undefined;
   if (stripQuoteFences) {
-    // Quote chips serialize the quoted fragment as <quoted-message>…
-    // </quoted-message> inside the first prompt. The title is derived from
-    // the quoted text plus the typed question, so the fence wrappers drop
-    // out before whitespace normalization and the length cap.
-    trimmed = trimmed.replace(/<\/?quoted-message>/g, ' ').trim();
+    // Quote chips serialize the quoted fragment as a <quoted-message>…
+    // </quoted-message> pair at the front of the first prompt (optionally
+    // carrying attributes). The title is derived from the quoted text plus
+    // the typed question, so that leading pair drops out before whitespace
+    // normalization and the length cap; a literal mention of the tag later
+    // in the text is content, not a fence, and stays.
+    trimmed = trimmed
+      .replace(
+        /^<quoted-message\b[^>]*>\s*([\s\S]*?)\s*<\/quoted-message>\s*/,
+        '$1 ',
+      )
+      .trim();
   }
   if (foldC1Controls) {
     trimmed = trimmed.replace(C1_CONTROL_CHARS, ' ');
@@ -83,6 +102,10 @@ export function titleFromPrompt(
     if (!allowMultiLine) return undefined;
     trimmed = trimmed.replace(/[\r\n]+/g, ' ');
   }
+  // Bidi marks never persist: stored in a title they would flip the display
+  // direction of the session list. Stripped outright for every caller,
+  // mirroring the daemon's own session namers.
+  trimmed = trimmed.replace(BIDI_CONTROL_MARKS, '');
 
   const title = trimmed
     .replace(/^[>*#\-+`"'\s]+/, '')
@@ -95,11 +118,22 @@ export function titleFromPrompt(
   if (codePoints.length < minTitleLength) return undefined;
   // With truncate, the dropped tail is not part of the title, so the
   // control-character scan and the slash guard run over the retained prefix
-  // only; the non-truncate path validates the whole title as before.
-  const retained =
-    truncate && codePoints.length > maxTitleLength
-      ? codePoints.slice(0, maxTitleLength).join('')
-      : title;
+  // only; the non-truncate path validates the whole title as before. The
+  // cap counts UTF-16 units on code-point boundaries: the daemon clamps
+  // displayName in units too, so the client cut matches the daemon's count
+  // and can never split a surrogate pair.
+  let retained = title;
+  if (truncate && title.length > maxTitleLength) {
+    const kept: string[] = [];
+    let units = 0;
+    for (const character of codePoints) {
+      if (units + character.length > maxTitleLength) break;
+      kept.push(character);
+      units += character.length;
+    }
+    if (kept.length === 0) return undefined;
+    retained = kept.join('');
+  }
 
   // C0 and DEL cannot be persisted as a title (the daemon rejects them) and
   // must not become a client-only pending label. A loop keeps the source free
