@@ -241,18 +241,18 @@ export function extractPromptHistoryText(
       return trimmedSubmitted;
     }
   }
-  // Only the first text block is user input; later ones can carry
-  // @-imported file contents. session-prompt-admission.ts uses the same rule.
-  const firstTextBlock = prompt.find(
-    (block) =>
-      block !== null &&
-      typeof block === 'object' &&
-      !Array.isArray(block) &&
-      (block as Record<string, unknown>)['type'] === 'text',
-  ) as Record<string, unknown> | undefined;
+  // Only a leading text block can be what the user typed. Later blocks can
+  // carry @-imported file contents, so a non-text lead-in means there is no
+  // user text to record. This is intentionally stricter than the first-text
+  // read in session-prompt-admission.ts: history is shared across devices.
+  const firstBlock = prompt[0];
   const text =
-    typeof firstTextBlock?.['text'] === 'string'
-      ? (firstTextBlock['text'] as string).trim()
+    firstBlock !== null &&
+    typeof firstBlock === 'object' &&
+    !Array.isArray(firstBlock) &&
+    (firstBlock as Record<string, unknown>)['type'] === 'text' &&
+    typeof (firstBlock as Record<string, unknown>)['text'] === 'string'
+      ? ((firstBlock as Record<string, unknown>)['text'] as string).trim()
       : '';
   return text.length > 0 ? text : undefined;
 }

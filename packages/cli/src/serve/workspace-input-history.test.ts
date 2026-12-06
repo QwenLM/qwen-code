@@ -197,7 +197,7 @@ describe('workspace-input-history', () => {
     }
   });
 
-  it('extracts submittedPrompt first and falls back to the first text block', () => {
+  it('extracts submittedPrompt first and falls back to a leading text block', () => {
     expect(
       extractPromptHistoryText(
         [{ type: 'text', text: 'expanded file contents' }],
@@ -211,7 +211,7 @@ describe('workspace-input-history', () => {
         { type: 'text', text: 'line one' },
         { type: 'text', text: 'line two' },
       ]),
-    ).toBe('line one');
+    ).toBeUndefined();
 
     expect(extractPromptHistoryText([{ type: 'image', data: 'abc' }])).toBe(
       undefined,
@@ -233,6 +233,15 @@ describe('workspace-input-history', () => {
       extractPromptHistoryText([
         { type: 'text', text: '   ' },
         { type: 'text', text: 'imported file contents' },
+      ]),
+    ).toBeUndefined();
+
+    // A non-text lead-in means there is no user-typed text to record, even
+    // when a later text block holds imported content.
+    expect(
+      extractPromptHistoryText([
+        { type: 'image', data: 'abc' },
+        { type: 'text', text: 'src/app.ts:\n  1 export const app = ...' },
       ]),
     ).toBeUndefined();
   });
