@@ -881,11 +881,17 @@ fn is_mcp_app_sandbox(url: &Url, origin: &Url) -> bool {
 }
 
 /// The ephemeral sandbox listener the daemon 302-redirects to. The daemon
-/// mints exactly one shape — `${randomUUID()}.localhost:<port>` over plain
-/// http (packages/cli/src/serve/mcp-app-sandbox.ts) — so any other `*.localhost`
-/// host is a different local service and stays denied.
+/// mints `${randomUUID()}.localhost:<port>` over plain http
+/// (packages/cli/src/serve/mcp-app-sandbox.ts). A UUID-shaped label alone is
+/// not a boundary — any `*.localhost` name resolves to loopback and the
+/// guest can mint its own UUID label — so the gate also requires the only
+/// path the listener serves: `/mcp-app-sandbox` (every other path 404s).
+/// Binding the arm to the exact origin the daemon minted is the remaining
+/// narrowing; it needs the 302 target reported to the Rust side, which the
+/// current handshake does not carry.
 fn is_ephemeral_sandbox_host(url: &Url) -> bool {
     url.scheme() == "http"
+        && url.path() == "/mcp-app-sandbox"
         && url
             .host_str()
             .is_some_and(|host| host.strip_suffix(".localhost").is_some_and(is_uuid_label))
@@ -1365,6 +1371,10 @@ mod tests {
             "http://other.localhost:53211/other-service",
             // The UUID shape over https is not the minted listener.
             "https://a1b2c3d4-0000-0000-0000-000000000000.localhost:53211/mcp-app-sandbox",
+            // A UUID label is mintable by the guest: on any other path the
+            // host is a different local service even when the label is
+            // shaped like the minted one.
+            "http://a1b2c3d4-0000-0000-0000-000000000000.localhost:53211/other-service",
             // The Web Shell rewrites [::1] to localhost before navigating.
             "http://[::1]:49152/mcp-app-sandbox",
             // A data: document that is not the proxy page's base64 guest
@@ -1381,9 +1391,14 @@ mod tests {
 
     #[test]
     fn data_guests_require_the_origin_to_be_recorded() {
+        // The exact shape the data: arm accepts, so the absent recorded
+        // origin — not the prefix check — is the only reason left to deny.
         let origin = Mutex::new(None);
         assert!(!is_allowed_navigation(
-            &Url::parse("data:text/html,<p>guest</p>").expect("data"),
+            &Url::parse(
+                "data:text/html;charset=utf-8;base64,PHNjcmlwdD5jb25zb2xlLmxvZygnb2snKTwvc2NyaXB0Pg=="
+            )
+            .expect("data"),
             &origin,
         ));
     }
