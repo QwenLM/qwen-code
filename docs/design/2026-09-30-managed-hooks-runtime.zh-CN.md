@@ -71,6 +71,13 @@ Hook 输入仍内联于计划；若计划将超过 60 KiB，则改为引用与�
 停止。提交包含各 manifest 与分片的引用闭包，Store 在引用缺失或不匹配时原子拒绝事务。
 旧的内联计划仍可读取，Hook execution 记录版本不变。
 
+在允许 Session 发布引用式计划或输入分片之前，先升级支持新引用格式的 Session
+Store 以及全部 Hosted Harness 读写端（含 Workspace 冷恢复）。新读端兼容旧内联
+计划，但旧读端无法恢复新资源布局，旧 Store 也不会校验其完整引用闭包。新资源提交后，
+同一 Session 不得混用版本，也不得回退读端或 Store。升级期间应排空或隔离旧 Session。
+该布局沿用现有资源及 journal 存储 schema，本身不新增 SQL migration；开放流量前仍需
+完成目标服务构建所需的全部数据库迁移。
+
 Manifest 是明确的部署目录，不导入 Harness 主机环境中的 user/project settings 或
 任意 client callback。Source 元数据按原生 registry 排序；Session 注册保留原生追加
 行为。把 Legacy settings 迁移到部署目录时，必须保留其已经解析的 user/project merged

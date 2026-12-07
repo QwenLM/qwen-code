@@ -109,7 +109,10 @@ interface HookPlan {
 
 type HookPlanMetadata = Omit<HookPlan, 'input'>;
 type RestoredHookInput = HookInput & Record<string, unknown>;
-type RestoredHookPlan = HookPlanMetadata & { readonly input: RestoredHookInput };
+type RestoredHookPlan = HookPlanMetadata & {
+  readonly input: RestoredHookInput;
+  readonly inputRef?: ManagedSessionDurableRef;
+};
 
 export async function readHostedHookInput(
   session: ManagedSession,
@@ -135,13 +138,16 @@ export async function readHostedHookPlan(
     new TextDecoder('utf-8', { fatal: true }).decode(
       await session.resources.read(record.planRef),
     ),
-  ) as RestoredHookPlan & { inputRef?: ManagedSessionDurableRef };
+  ) as RestoredHookPlan;
   const inputRef = managedHookPlanInputRef(saved);
   if (!inputRef) return saved;
   if (record.ordinal === 0 && !isDeepStrictEqual(inputRef, record.inputRef))
     throw new Error('Hook execution plan input conflict.');
-  const { inputRef: _, ...metadata } = saved;
-  return { ...metadata, input: await readHostedHookInput(session, inputRef) };
+  return {
+    ...saved,
+    inputRef,
+    input: await readHostedHookInput(session, inputRef),
+  };
 }
 
 function isSynchronousCommand(hook: ManagedHookDescriptor): boolean {

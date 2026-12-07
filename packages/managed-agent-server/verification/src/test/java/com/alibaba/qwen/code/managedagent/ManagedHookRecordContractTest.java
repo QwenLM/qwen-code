@@ -1,13 +1,16 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHookInputChunks;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords.InvalidRecordException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -49,6 +52,39 @@ public class ManagedHookRecordContractTest {
                             merge(template, fixture.get("before")), merge(template, fixture.get("after"))),
                     fixture.get("id").textValue());
         }
+    }
+
+    @Test
+    public void validatesIndependentChunkManifestBounds() {
+        // 138 * 60,787 < 8 MiB, so only the count ceiling rejects it.
+        assertEquals("Invalid Hook input part count.", assertThrows(InvalidRecordException.class,
+                () -> ManagedHookInputChunks.parts(manifest(138, 60_787))).getMessage());
+        assertEquals(137, ManagedHookInputChunks.parts(manifest(137, 60_787)).size());
+        // A single part necessarily also falls below the total floor; pin its count diagnostic.
+        assertEquals("Invalid Hook input part count.", assertThrows(InvalidRecordException.class,
+                () -> ManagedHookInputChunks.parts(manifest(1, 60 * 1024))).getMessage());
+        assertEquals("Hook input chunks exceed bounds.", assertThrows(InvalidRecordException.class,
+                () -> ManagedHookInputChunks.parts(manifest(2, 1))).getMessage());
+    }
+
+    @Test
+    public void streamingHookInputRetainsStrictObjectValidation() throws IOException {
+        for (String input : new String[] {"{}", "{\"nested\":[1,true,null,{\"text\":\"😀\"}]}",
+                "[]", "{} {}", "{\"duplicate\":1,\"duplicate\":2}",
+                "{\"nonFinite\":1e999}", "{\"invalid\":\"\\q\"}", "{\"incomplete\":[1"}) {
+            assertEquals(ManagedExtensionRecordStore.parse(input) != null,
+                    ManagedExtensionRecordStore.isValidObject(new StringReader(input)), input);
+        }
+    }
+
+    private static ObjectNode manifest(int count, int size) {
+        ObjectNode manifest = JSON.createObjectNode();
+        var parts = manifest.putArray("parts");
+        for (int i = 0; i < count; i++) {
+            parts.addObject().put("resourceId", "part-" + i).put("kind", "managed-hook-input-part")
+                    .put("schemaVersion", 1).put("byteLength", size).put("digest", "a".repeat(64));
+        }
+        return manifest;
     }
 
     public static JsonNode fixtures() throws IOException {

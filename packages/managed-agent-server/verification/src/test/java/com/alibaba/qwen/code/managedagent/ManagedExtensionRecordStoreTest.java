@@ -2385,9 +2385,10 @@ class ManagedExtensionRecordStoreTest {
             assertThatThrownBy(() -> journal.commit(journal.requestDomain("missing-input", "hook_execution",
                     execution, incomplete, 1000))).isInstanceOf(ManagedAgentException.class);
         }
-        for (String invalid : List.of("digest", "kind", "version", "order", "aggregate")) {
+        for (String invalid : List.of("digest", "kind", "version", "order", "aggregate", "utf8")) {
             ObjectNode badManifestBody = manifestBody.deepCopy();
             ObjectNode part = badManifestBody.get("parts").get(0).deepCopy();
+            CommitResource secondResource = second;
             switch (invalid) {
                 case "digest" -> part.put("digest", "c".repeat(64));
                 case "kind" -> part.put("kind", "managed-hook-message-part");
@@ -2398,6 +2399,12 @@ class ManagedExtensionRecordStoreTest {
                     for (int index = 0; index < 137; index++) {
                         badParts.add(hookRef(first));
                     }
+                }
+                case "utf8" -> {
+                    byte[] invalidBytes = Arrays.copyOfRange(input, 60 * 1024, input.length);
+                    invalidBytes[0] = (byte) 0xff;
+                    secondResource = hookResource("invalid-utf8", "managed-hook-input-part", invalidBytes);
+                    badManifestBody.putArray("parts").add(hookRef(first)).add(hookRef(secondResource));
                 }
                 default -> throw new AssertionError(invalid);
             }
@@ -2412,8 +2419,9 @@ class ManagedExtensionRecordStoreTest {
             ObjectNode badExecution = execution.deepCopy();
             badExecution.set("planRef", hookRef(badPlan));
             badExecution.set("inputRef", hookRef(badManifest));
+            List<CommitResource> badResources = List.of(badPlan, badManifest, first, secondResource);
             assertThatThrownBy(() -> journal.commit(journal.requestDomain("invalid-" + invalid, "hook_execution",
-                    badExecution, List.of(badPlan, badManifest, first, second), 1000)))
+                    badExecution, badResources, 1000)))
                     .isInstanceOf(ManagedAgentException.class);
         }
         CommitResource small = hookResource("small-input", "managed-hook-input", "{}".getBytes(StandardCharsets.UTF_8));
@@ -2433,6 +2441,14 @@ class ManagedExtensionRecordStoreTest {
         assertThat(restored.toByteArray()).isEqualTo(input);
         assertThat(new JdbcManagedExtensionRecordStore(jdbc, state).listRecords(TENANT, sessionId, "hook_execution"))
                 .extracting(JsonNode::toString).containsExactly(execution.toString());
+
+        ObjectNode cancelled = execution.deepCopy().put("cancelRequested", true);
+        // A prior validated revision does not authorize omitting a part from a new transaction.
+        assertThatThrownBy(() -> journal.commit(journal.requestDomain("missing-revision-input", "hook_execution",
+                cancelled, List.of(plan, manifest, first), 1000)))
+                .isInstanceOf(ManagedAgentException.class).hasMessageContaining("transaction census");
+        assertThat(revisions(sessionId)).isEqualTo(4);
+        commitDomain(journal, "cancel-input", "hook_execution", cancelled, List.of(plan, manifest, first, second));
 
         ObjectNode smallPlanBody = JsonNodeFactory.instance.objectNode();
         smallPlanBody.set("inputRef", hookRef(small));

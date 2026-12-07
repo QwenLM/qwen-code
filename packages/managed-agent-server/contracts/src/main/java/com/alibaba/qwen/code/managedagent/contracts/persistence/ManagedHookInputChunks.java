@@ -5,10 +5,16 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.SequenceInputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Function;
 
@@ -69,19 +75,26 @@ public final class ManagedHookInputChunks {
     public static void validate(JsonNode ref, Function<String, StoredResource> resources) {
         requireInputRef(ref);
         StoredResource stored = resolve(ref, resources);
-        byte[] bytes = stored.bytes();
-        if (CHUNKS.equals(stored.kind())) {
-            List<JsonNode> parts = parts(ManagedExtensionRecordStore.parse(decode(bytes)));
-            int length = parts.stream().mapToInt(part -> part.get("byteLength").intValue()).sum();
-            bytes = new byte[length];
-            int offset = 0;
-            for (JsonNode part : parts) {
-                byte[] content = resolve(part, resources).bytes();
-                System.arraycopy(content, 0, bytes, offset, content.length);
-                offset += content.length;
-            }
+        if (!CHUNKS.equals(stored.kind())) {
+            require(ManagedExtensionRecordStore.parse(decode(stored.bytes())) != null, "Invalid Hook input JSON.");
+            return;
         }
-        require(ManagedExtensionRecordStore.parse(decode(bytes)) != null, "Invalid Hook input JSON.");
+        List<JsonNode> parts = parts(ManagedExtensionRecordStore.parse(decode(stored.bytes())));
+        List<InputStream> streams = new ArrayList<>(parts.size());
+        for (JsonNode part : parts) {
+            streams.add(new ByteArrayInputStream(resolve(part, resources).bytes()));
+        }
+        // Every revision still resolves the complete transaction census and checks identity.
+        // Stream the ordered bytes through one strict UTF-8 decoder (a code point may span parts)
+        // instead of allocating a concatenated array, decoded String and discarded JSON tree.
+        try (var reader = new InputStreamReader(new SequenceInputStream(Collections.enumeration(streams)),
+                StandardCharsets.UTF_8.newDecoder())) {
+            require(ManagedExtensionRecordStore.isValidObject(reader), "Invalid Hook input JSON.");
+        } catch (CharacterCodingException error) {
+            throw new InvalidRecordException("Invalid Hook input UTF-8.");
+        } catch (IOException error) {
+            throw new InvalidRecordException("Invalid Hook input JSON.");
+        }
     }
 
     private static StoredResource resolve(JsonNode ref, Function<String, StoredResource> resources) {

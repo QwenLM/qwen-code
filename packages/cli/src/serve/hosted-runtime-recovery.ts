@@ -1458,7 +1458,11 @@ async function hostedSkillResponse(
       )
         throw new HostedHookRecoveryRequiredError();
     } else {
-      const original = await readHostedHookInput(session, record.inputRef);
+      // Only a referenced plan proves that its restored input is the marker's
+      // original input. Legacy inline plans still require a separate read.
+      const original = isDeepStrictEqual(plan.inputRef, record.inputRef)
+        ? plan.input
+        : await readHostedHookInput(session, record.inputRef);
       if (
         original['tool_name'] !== 'skill' ||
         original['tool_use_id'] !== callId ||

@@ -95,6 +95,17 @@ stops before publication. The commit closes over each manifest and its parts;
 the Store rejects missing or mismatched references atomically. Legacy inline
 plans remain readable without changes to the Hook execution record version.
 
+Roll out the reference-aware Session Store and all Hosted Harness readers
+and writers (including cold Workspace recovery) before admitting Sessions
+that can publish referenced plans or chunked inputs. New readers support
+legacy inline plans, but older readers cannot recover the new resource
+layout and older Stores do not validate its complete reference closure.
+Do not mix versions for a Session or roll back its readers or Store once
+such resources have been committed. Drain or isolate old Sessions during
+the rollout. This layout uses the existing resource and journal storage
+schema; it introduces no SQL migration of its own. Apply all required
+database migrations for the target service build before enabling traffic.
+
 The manifest is an explicit deployment catalog. It does not import the Harness
 host's ambient user/project settings or arbitrary client callbacks. Source
 metadata is sorted using the native registry; Session registrations retain their
