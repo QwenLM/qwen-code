@@ -221,6 +221,8 @@ const state = vi.hoisted(() => ({
       promptId?: string;
       modelScope?: import('@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js').ManagedHookModelScope;
       resumeFromToolResults?: readonly unknown[];
+      initialRound?: number;
+      maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
       modelSelection?: { modelId: string; revision: number };
@@ -640,6 +642,7 @@ async function app(
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
     maxSessions?: number;
+    maxTurns?: number;
     insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,

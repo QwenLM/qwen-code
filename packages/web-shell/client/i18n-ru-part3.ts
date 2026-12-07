@@ -467,6 +467,8 @@ export const RU_PART3: Record<
   'autofixPr.action.start': 'Автоисправление',
   'autofixPr.action.startHint': (v) =>
     `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Запустить /autofix-pr для PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,

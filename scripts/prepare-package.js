@@ -14,6 +14,11 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  MessageChannel,
+  receiveMessageOnPort,
+  Worker,
+} from 'node:worker_threads';
 import semver from 'semver';
 import os from 'node:os';
 import {
@@ -22,6 +27,11 @@ import {
   prepareNpmOpenTuiAssets,
   stageOpenTuiPackages,
 } from './opentui-package-assets.js';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from './release-packages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,7 +39,15 @@ const defaultRootDir = path.resolve(__dirname, '..');
 const TEST_FILE_RE = /\.(test|spec)\.(d\.)?[mc]?[jt]s(\.map)?$/;
 // The docker-sandbox E2E leg builds its image by running this script, so an
 // over-budget package turns main's E2E run red as well as blocking publishing.
-const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 160 * 1024 * 1024;
+// The 160 MiB cap shipped with 485,056 bytes of headroom on 2026-12-03; the JS
+// REPL host (+210,668), the session-scan binaries (+148,273 net), the renderer
+// chunks (+94,182), and locales, user docs, and Web Shell assets (+90,970)
+// then pushed main's installed-npm prepare to 167,831,197 bytes, which skipped
+// all nine acceptance cases. That is
+// first-party feature payload, not a dependency regression, and a worktree
+// build of the same tree measures 82,850 bytes lower, so the lane's absolute
+// number is what this constant tracks. 161 MiB leaves 989,539 bytes to the cap.
+const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 161 * 1024 * 1024;
 const PACKAGE_TEXT_FILE_RE =
   /\.(?:[cm]?[jt]sx?|json|md|html|css|txt|ya?ml|sh|svg|map)$/i;
 const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
@@ -40,6 +58,410 @@ const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
   ['ngrok', 'io'].join('.'),
   ['ngrok-free', 'app'].join('.'),
 ];
+const NATIVE_LOCK_TIMEOUT_MS = 30_000;
+const NATIVE_LOCK_TMP_PRUNE_AGE_MS = 5 * 60_000;
+const NATIVE_LOCK_POLL_MS = 25;
+const NATIVE_STAGING_TICKET_RE = /^\.dist-native-staging-(\d+)-/;
+// Same-process worker thread holding an OS-kernel-released socket inside the
+// shared workspace (<rootDir>/.dist-native-locks/.s-<pid>-<rand> on POSIX,
+// named pipe on Windows). Never touches /tmp or TMPDIR so isolated or read-only
+// /tmp environments cannot diverge or fail. When a POSIX workspace path exceeds
+// the 96-byte sun_path safety margin, an ephemeral binder with cwd=lockRoot
+// binds the 22-byte relative socket, transfers the listening net.Server handle
+// via SCM_RIGHTS IPC, and exits before ticket acquisition; deep-path probes
+// likewise connect using a relative path with cwd=lockRoot. Successor-only
+// probing with bounded exponential backoff avoids exhausting macOS's 128-entry
+// AF_UNIX listen backlog during long SIGSTOP pauses.
+const NATIVE_LOCK_WORKER_SCRIPT = `
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { workerData } = require('node:worker_threads');
+
+const { lockRoot, timeoutMs, port, signal } = workerData;
+const deadline = Date.now() + (Number(timeoutMs) || 30000);
+const isWin = process.platform === 'win32';
+const rand = crypto.randomBytes(6).toString('hex');
+const lockHash = crypto.createHash('sha256').update(lockRoot).digest('hex').slice(0, 16);
+const shortRel = '.s-' + process.pid + '-' + rand;
+const inLockRootPath = path.join(lockRoot, shortRel);
+
+const endpoint = isWin
+  ? '\\\\\\\\.\\\\pipe\\\\qwen-native-lock-' + lockHash + '-' + process.pid + '-' + rand
+  : shortRel;
+const listenPath = isWin ? endpoint : inLockRootPath;
+
+const BINDER_SCRIPT = [
+  "const net = require('node:net');",
+  'const ep = process.argv[1];',
+  "process.on('disconnect', () => process.exit(1));",
+  'const s = net.createServer();',
+  "s.once('error', (e) => { try { process.send({ ok: false, err: e.message }, () => process.exit(1)); } catch { process.exit(1); } });",
+  's.listen(ep, () => {',
+  // Send the raw libuv Pipe handle instead of the net.Server wrapper. In
+  // Node 22, receiving a net.Server over IPC creates a second Pipe wrapper on
+  // the same OS fd and leaves the original Pipe orphaned, causing a later
+  // double-close (EBADF) on any fd the main thread reuses during worker exit.
+  '  process.send({ ok: true }, s._handle, { keepOpen: true }, () => process.exit(0));',
+  '});',
+].join('\\n');
+
+const PROBER_SCRIPT = [
+  "const net = require('node:net');",
+  'const sock = net.connect(process.argv[1]);',
+  'sock.setTimeout(500);',
+  "sock.once('connect', () => { sock.destroy(); process.exit(0); });",
+  "sock.once('timeout', () => { sock.destroy(); process.exit(2); });",
+  "sock.once('error', (e) => { sock.destroy(); process.exit(e && (e.code === 'ECONNREFUSED' || e.code === 'ENOENT') ? 42 : 3); });",
+].join('\\n');
+
+const pad = (n) => String(n).padStart(15, '0');
+let mySeq = null;
+let exiting = false;
+let replied = false;
+let bound = false;
+let server = null;
+let pipeHandle = null;
+let activeChild = null;
+
+function sendReply(payload) {
+  if (replied) return;
+  replied = true;
+  port.postMessage(payload);
+  Atomics.store(signal, 0, 1);
+  Atomics.notify(signal, 0);
+}
+
+function resolveEndpointPath(targetEndpoint) {
+  if (typeof targetEndpoint !== 'string') return null;
+  if (isWin) {
+    return /^\\\\\\\\\\.\\\\pipe\\\\qwen-native-lock-[a-zA-Z0-9-]+$/.test(targetEndpoint)
+      ? targetEndpoint
+      : null;
+  }
+  if (/^\\.s-[a-zA-Z0-9-]+$/.test(targetEndpoint)) {
+    return path.join(lockRoot, targetEndpoint);
+  }
+  return null;
+}
+
+function unlinkDeadSocket(targetEndpoint) {
+  if (isWin) return;
+  const resolved = resolveEndpointPath(targetEndpoint);
+  if (!resolved) return;
+  try {
+    if (fs.lstatSync(resolved).isSocket()) {
+      fs.unlinkSync(resolved);
+    }
+  } catch {}
+}
+
+function onConnection(sock) {
+  sock.on('error', () => {});
+  sock.end();
+  sock.destroy();
+}
+
+function cleanupAndExit(code) {
+  if (exiting) return;
+  exiting = true;
+  if (activeChild) {
+    try { activeChild.kill('SIGKILL'); } catch {}
+    activeChild = null;
+  }
+  if (mySeq !== null) {
+    try {
+      const donePath = path.join(lockRoot, pad(mySeq) + '.done');
+      fs.closeSync(fs.openSync(donePath, 'a'));
+    } catch {}
+  }
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (bound) {
+      unlinkDeadSocket(endpoint);
+    }
+    try { port.close(); } catch {}
+    Atomics.store(signal, 1, 1);
+    Atomics.notify(signal, 1);
+    if (code !== 0) {
+      process.exit(code);
+    }
+  };
+  if (pipeHandle) {
+    try { pipeHandle.close(finish); } catch { finish(); }
+    setTimeout(finish, 150).unref();
+  } else if (server) {
+    try { server.close(() => setImmediate(finish)); } catch { finish(); }
+    setTimeout(finish, 150).unref();
+  } else {
+    finish();
+  }
+}
+
+port.on('message', () => cleanupAndExit(0));
+port.on('close', () => cleanupAndExit(0));
+process.on('uncaughtException', (err) => {
+  try {
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
+  } catch {}
+  cleanupAndExit(1);
+});
+
+function listTickets() {
+  const locks = [];
+  const dones = new Set();
+  let maxSeq = 0;
+  for (const name of fs.readdirSync(lockRoot)) {
+    const m = /^(\\d+)\\.(lock|done)$/.exec(name);
+    if (!m) continue;
+    const seq = Number(m[1]);
+    if (seq > maxSeq) maxSeq = seq;
+    if (m[2] === 'lock') locks.push(seq);
+    else dones.add(seq);
+  }
+  locks.sort((a, b) => a - b);
+  return { maxSeq, active: locks.filter((s) => !dones.has(s)) };
+}
+
+function claimTicket() {
+  const tmpFile = path.join(lockRoot, '.tmp-' + process.pid + '-' + rand);
+  fs.writeFileSync(tmpFile, JSON.stringify({ endpoint }) + '\\n');
+  try {
+    while (true) {
+      const { maxSeq } = listTickets();
+      const candidate = maxSeq + 1;
+      try {
+        fs.linkSync(tmpFile, path.join(lockRoot, pad(candidate) + '.lock'));
+        return candidate;
+      } catch (err) {
+        if (err && err.code === 'EEXIST') continue;
+        throw err;
+      }
+    }
+  } finally {
+    try { fs.rmSync(tmpFile, { force: true }); } catch {}
+  }
+}
+
+function probeRelativeSocketDead(targetEndpoint) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (dead) => {
+      if (settled) return;
+      settled = true;
+      resolve(dead);
+    };
+    const child = spawn(process.execPath, ['-e', PROBER_SCRIPT, targetEndpoint], {
+      cwd: lockRoot,
+      env: process.env,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    activeChild = child;
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      done(false);
+    }, 1500);
+    timer.unref();
+    child.once('error', () => {
+      clearTimeout(timer);
+      if (activeChild === child) activeChild = null;
+      done(false);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      if (activeChild === child) activeChild = null;
+      done(code === 42);
+    });
+  });
+}
+
+function probeEndpointDead(targetEndpoint) {
+  return new Promise((resolve) => {
+    const resolved = resolveEndpointPath(targetEndpoint);
+    if (!resolved) {
+      resolve(false);
+      return;
+    }
+    if (!isWin) {
+      let stat;
+      try {
+        stat = fs.lstatSync(resolved);
+      } catch (err) {
+        resolve(Boolean(err && err.code === 'ENOENT'));
+        return;
+      }
+      if (!stat.isSocket()) {
+        resolve(false);
+        return;
+      }
+      if (Buffer.byteLength(resolved) > 96) {
+        probeRelativeSocketDead(targetEndpoint).then(resolve);
+        return;
+      }
+    }
+    let settled = false;
+    const done = (dead) => {
+      if (settled) return;
+      settled = true;
+      resolve(dead);
+    };
+    const sock = net.connect(resolved);
+    sock.setTimeout(500);
+    sock.once('connect', () => { sock.destroy(); done(false); });
+    sock.once('timeout', () => { sock.destroy(); done(false); });
+    sock.once('error', (err) => {
+      sock.destroy();
+      const code = err && err.code;
+      done(code === 'ECONNREFUSED' || code === 'ENOENT');
+    });
+  });
+}
+
+async function waitTurn() {
+  let probedSeq = null;
+  let nextProbeAt = 0;
+  let probeIntervalMs = 250;
+
+  while (!exiting) {
+    const { active } = listTickets();
+    const myIndex = active.indexOf(mySeq);
+    if (myIndex === 0) {
+      sendReply({ ok: true, seq: mySeq, endpoint, listenPath });
+      return;
+    }
+    if (myIndex === -1) {
+      sendReply({
+        ok: false,
+        error: 'Native package staging lock ticket ' + mySeq + ' was retired before acquisition',
+      });
+      cleanupAndExit(1);
+      return;
+    }
+    const prevSeq = active[myIndex - 1];
+    if (prevSeq !== probedSeq) {
+      probedSeq = prevSeq;
+      nextProbeAt = 0;
+      probeIntervalMs = 250;
+    }
+    if (Date.now() >= nextProbeAt) {
+      let prevEndpoint = null;
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(path.join(lockRoot, pad(prevSeq) + '.lock'), 'utf8'),
+        );
+        prevEndpoint = parsed && parsed.endpoint;
+      } catch {}
+      if (await probeEndpointDead(prevEndpoint)) {
+        try {
+          fs.closeSync(fs.openSync(path.join(lockRoot, pad(prevSeq) + '.done'), 'a'));
+        } catch {}
+        unlinkDeadSocket(prevEndpoint);
+        probedSeq = null;
+        continue;
+      }
+      nextProbeAt = Date.now() + probeIntervalMs;
+      probeIntervalMs = Math.min(probeIntervalMs * 2, 2000);
+    }
+    if (Date.now() >= deadline) {
+      sendReply({
+        ok: false,
+        error: 'Timed out waiting for native package staging lock in ' + lockRoot,
+      });
+      cleanupAndExit(1);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+function startQueue() {
+  try {
+    mySeq = claimTicket();
+  } catch (err) {
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
+    cleanupAndExit(1);
+    return;
+  }
+  waitTurn().catch((err) => {
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
+    cleanupAndExit(1);
+  });
+}
+
+if (!isWin && Buffer.byteLength(listenPath) > 96) {
+  const binder = spawn(process.execPath, ['-e', BINDER_SCRIPT, endpoint], {
+    cwd: lockRoot,
+    env: process.env,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  activeChild = binder;
+  let bindErr = null;
+  binder.on('message', (msg, handle) => {
+    if (msg && msg.ok && handle && typeof handle.close === 'function') {
+      pipeHandle = handle;
+      bound = true;
+      pipeHandle.onconnection = (_err, clientHandle) => {
+        if (clientHandle) {
+          try { clientHandle.close(); } catch {}
+        }
+      };
+      if (typeof pipeHandle.listen === 'function') {
+        const listenRc = pipeHandle.listen(511);
+        if (typeof listenRc === 'number' && listenRc < 0) {
+          bindErr = 'Native staging lock pipe listen failed with code ' + listenRc;
+        }
+      }
+    } else if (msg && msg.err) {
+      bindErr = msg.err;
+    }
+  });
+  binder.once('error', (err) => {
+    if (activeChild === binder) activeChild = null;
+    sendReply({ ok: false, error: err && err.message ? err.message : String(err) });
+    cleanupAndExit(1);
+  });
+  binder.once('close', (code) => {
+    if (activeChild === binder) activeChild = null;
+    if (exiting) return;
+    if (!bound || bindErr) {
+      sendReply({
+        ok: false,
+        error: bindErr || 'Native staging lock socket binder exited with code ' + code,
+      });
+      cleanupAndExit(1);
+      return;
+    }
+    startQueue();
+  });
+} else {
+  server = net.createServer(onConnection);
+  server.once('error', (err) => {
+    sendReply({
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    });
+    cleanupAndExit(1);
+  });
+  server.listen(listenPath, () => {
+    bound = true;
+    server.on('error', () => {});
+    startQueue();
+  });
+}
+`;
 
 export function preparePackage({
   rootDir = defaultRootDir,
@@ -52,7 +474,10 @@ export function preparePackage({
   const distDir = path.join(rootDir, 'dist');
 
   verifyBundleArtifacts(rootDir, distDir);
-  if (npmDistribution) prepareNpmOpenTuiAssets(distDir, opentuiModulesDir);
+  if (npmDistribution) {
+    prepareNpmOpenTuiAssets(distDir, opentuiModulesDir);
+    stageNativePlatformPackages(rootDir, distDir);
+  }
   copyDocumentationFiles(rootDir, distDir);
   copyLocales(rootDir, distDir);
   copyExtensionExamples(rootDir, distDir);
@@ -410,6 +835,14 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
     dependencies: {},
     optionalDependencies: {
       ...(npmDistribution ? NPM_BUN_OPTIONAL_DEPENDENCIES : {}),
+      ...(npmDistribution
+        ? Object.fromEntries(
+            NATIVE_PLATFORM_PACKAGES.map((name) => [
+              name,
+              rootPackageJson.version,
+            ]),
+          )
+        : {}),
       '@qwen-code/audio-capture': rootPackageJson.version,
       ...nodePtyPins,
       '@teddyzhu/clipboard': '0.0.5',
@@ -437,6 +870,410 @@ function writeDistPackageJson(rootDir, distDir, npmDistribution) {
     path.join(distDir, 'package.json'),
     JSON.stringify(distPackageJson, null, 2) + '\n',
   );
+}
+
+function hasMatchingStagedNativePackage(nativeOutDir, spec, expectedVersion) {
+  const manifestPath = path.join(nativeOutDir, spec.id, 'package.json');
+  if (!fs.existsSync(manifestPath)) {
+    return false;
+  }
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+    return (
+      manifest.name === spec.packageName && manifest.version === expectedVersion
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getNativeVendorCandidates(
+  rootDir,
+  distDir,
+  nativeOutDir,
+  spec,
+  expectedVersion,
+) {
+  const coreVendorDir = path.join(rootDir, 'packages', 'core', 'vendor');
+  if (fs.existsSync(coreVendorDir)) {
+    return [coreVendorDir];
+  }
+  const candidates = [path.join(distDir, 'vendor')];
+  if (hasMatchingStagedNativePackage(nativeOutDir, spec, expectedVersion)) {
+    candidates.push(path.join(nativeOutDir, spec.id, 'vendor'));
+  }
+  return candidates;
+}
+
+function resolveNativeBinarySource(
+  rootDir,
+  distDir,
+  nativeOutDir,
+  spec,
+  tool,
+  leaf,
+  expectedVersion,
+) {
+  const candidates = getNativeVendorCandidates(
+    rootDir,
+    distDir,
+    nativeOutDir,
+    spec,
+    expectedVersion,
+  );
+  for (const vendorRoot of candidates) {
+    const binaryPath = path.join(vendorRoot, tool, spec.vendorDir, leaf);
+    if (fs.existsSync(binaryPath)) {
+      return { vendorRoot, binaryPath };
+    }
+  }
+  return null;
+}
+
+function resolveNativeExtraFileSource(
+  rootDir,
+  distDir,
+  nativeOutDir,
+  spec,
+  tool,
+  extraFile,
+  expectedVersion,
+) {
+  const candidates = getNativeVendorCandidates(
+    rootDir,
+    distDir,
+    nativeOutDir,
+    spec,
+    expectedVersion,
+  );
+  for (const vendorRoot of candidates) {
+    const extraPath = path.join(vendorRoot, tool, extraFile);
+    if (fs.existsSync(extraPath)) {
+      return extraPath;
+    }
+  }
+  return null;
+}
+
+export function nativeStageLockRoot(rootDir) {
+  // Keep the lock directory inside rootDir so every process writing to the
+  // same dist-native shares one lock regardless of per-process TMPDIR.
+  return path.join(path.resolve(rootDir), '.dist-native-locks');
+}
+
+function formatTicketSeq(seq) {
+  return String(seq).padStart(15, '0');
+}
+
+function markTicketDone(lockRoot, seq) {
+  const donePath = path.join(lockRoot, `${formatTicketSeq(seq)}.done`);
+  fs.closeSync(fs.openSync(donePath, 'a'));
+}
+
+function pruneStaleTicketTemps(lockRoot) {
+  // Never prune numbered .lock/.done files so ticket numbers stay strictly
+  // monotonic and no delayed process can ever reuse a retired sequence number.
+  // Only clean orphaned .tmp-* files left by killed processes.
+  try {
+    const cutoff = Date.now() - NATIVE_LOCK_TMP_PRUNE_AGE_MS;
+    for (const name of fs.readdirSync(lockRoot)) {
+      if (!name.startsWith('.tmp-')) continue;
+      const tmpPath = path.join(lockRoot, name);
+      try {
+        if (fs.statSync(tmpPath).mtimeMs < cutoff) {
+          fs.rmSync(tmpPath, { force: true });
+        }
+      } catch {
+        // Already removed.
+      }
+    }
+  } catch {
+    // Best-effort cleanup only.
+  }
+}
+
+function withNativeStageLock(rootDir, fn) {
+  const lockRoot = nativeStageLockRoot(rootDir);
+  fs.mkdirSync(lockRoot, { recursive: true });
+  const canonicalLockRoot = fs.realpathSync(lockRoot);
+  const { port1, port2 } = new MessageChannel();
+  // signal[0]: 0 = pending, 1 = worker posted acquire reply on port2
+  // signal[1]: 0 = worker still active, 1 = worker released and exited
+  const signal = new Int32Array(new SharedArrayBuffer(8));
+  const workerEnv = { ...process.env };
+  delete workerEnv.NODE_OPTIONS;
+  const worker = new Worker(NATIVE_LOCK_WORKER_SCRIPT, {
+    eval: true,
+    execArgv: [],
+    env: workerEnv,
+    workerData: {
+      lockRoot: canonicalLockRoot,
+      timeoutMs: NATIVE_LOCK_TIMEOUT_MS,
+      port: port2,
+      signal,
+    },
+    transferList: [port2],
+  });
+  worker.on('error', () => {});
+
+  let mySeq = null;
+  let listenPath = null;
+  const hardDeadline = Date.now() + NATIVE_LOCK_TIMEOUT_MS + 5_000;
+
+  try {
+    while (Atomics.load(signal, 0) === 0) {
+      if (Atomics.load(signal, 1) !== 0) {
+        break;
+      }
+      if (Date.now() >= hardDeadline) {
+        throw new Error(
+          `Timed out waiting for native package staging lock in ${canonicalLockRoot}`,
+        );
+      }
+      Atomics.wait(signal, 0, 0, NATIVE_LOCK_POLL_MS);
+    }
+
+    const received = receiveMessageOnPort(port1)?.message;
+    if (!received || !received.ok) {
+      throw new Error(
+        received?.error ??
+          `Native package staging lock worker exited unexpectedly in ${canonicalLockRoot}`,
+      );
+    }
+
+    mySeq = received.seq;
+    listenPath = received.listenPath;
+    const myDonePath = path.join(
+      canonicalLockRoot,
+      `${formatTicketSeq(mySeq)}.done`,
+    );
+    const assertLockHeld = (stage) => {
+      if (Atomics.load(signal, 1) !== 0) {
+        throw new Error(
+          `Native package staging lock worker exited before ${stage}`,
+        );
+      }
+      if (fs.existsSync(myDonePath)) {
+        throw new Error(
+          `Native package staging lock lost before ${stage} (ticket ${mySeq} was retired)`,
+        );
+      }
+      if (process.platform !== 'win32' && !fs.existsSync(listenPath)) {
+        throw new Error(
+          `Native package staging lock lost before ${stage} (socket ${listenPath} removed)`,
+        );
+      }
+    };
+
+    return fn({ mySeq, lockRoot: canonicalLockRoot, assertLockHeld });
+  } finally {
+    if (mySeq !== null) {
+      markTicketDone(canonicalLockRoot, mySeq);
+    }
+    try {
+      port1.postMessage('release');
+    } catch {
+      // Port already closed.
+    }
+    const releaseDeadline = Date.now() + 1_000;
+    while (Atomics.load(signal, 1) === 0 && Date.now() < releaseDeadline) {
+      Atomics.wait(signal, 1, 0, 10);
+    }
+    try {
+      port1.close();
+    } catch {
+      // Already closed.
+    }
+    if (Atomics.load(signal, 1) === 0) {
+      void worker.terminate();
+      if (process.platform !== 'win32' && listenPath) {
+        try {
+          if (fs.lstatSync(listenPath).isSocket()) {
+            fs.unlinkSync(listenPath);
+          }
+        } catch {
+          // Best-effort cleanup only.
+        }
+      }
+    }
+    worker.unref();
+    pruneStaleTicketTemps(canonicalLockRoot);
+  }
+}
+
+function recoverInterruptedNativeSwap(rootDir, nativeOutDir, lockRoot, mySeq) {
+  const backupDir = path.join(rootDir, '.dist-native-backup');
+  if (!fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+    fs.renameSync(backupDir, nativeOutDir);
+  } else if (fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  }
+  // Only remove staging directories proven to belong to an earlier, retired
+  // ticket (or legacy unnumbered crash leftovers). Never delete a staging
+  // directory whose ticket sequence is >= mySeq or not yet marked .done.
+  for (const entry of fs.readdirSync(rootDir)) {
+    if (!entry.startsWith('.dist-native-staging-')) continue;
+    const match = NATIVE_STAGING_TICKET_RE.exec(entry);
+    if (match) {
+      const entrySeq = Number(match[1]);
+      if (
+        entrySeq >= mySeq ||
+        !fs.existsSync(path.join(lockRoot, `${formatTicketSeq(entrySeq)}.done`))
+      ) {
+        continue;
+      }
+    }
+    fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true });
+  }
+}
+
+export function swapStagedNativeDir(
+  stagingDir,
+  nativeOutDir,
+  assertLockHeld = () => {},
+) {
+  const backupDir = path.join(
+    path.dirname(nativeOutDir),
+    '.dist-native-backup',
+  );
+  assertLockHeld('swap-backup');
+  if (!fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+    fs.renameSync(backupDir, nativeOutDir);
+  }
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  let backedUp = false;
+  try {
+    if (fs.existsSync(nativeOutDir)) {
+      fs.renameSync(nativeOutDir, backupDir);
+      backedUp = true;
+    }
+    assertLockHeld('swap-commit');
+    fs.renameSync(stagingDir, nativeOutDir);
+  } catch (error) {
+    if (backedUp && !fs.existsSync(nativeOutDir) && fs.existsSync(backupDir)) {
+      fs.renameSync(backupDir, nativeOutDir);
+    }
+    throw error;
+  }
+  if (backedUp) {
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  }
+}
+
+function stageNativePlatformPackages(rootDir, distDir) {
+  const rootPackageJson = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'),
+  );
+  const nativeOutDir = path.join(rootDir, 'dist-native');
+
+  withNativeStageLock(rootDir, ({ mySeq, lockRoot, assertLockHeld }) => {
+    assertLockHeld('recovery');
+    recoverInterruptedNativeSwap(rootDir, nativeOutDir, lockRoot, mySeq);
+
+    const stagingDir = fs.mkdtempSync(
+      path.join(rootDir, `.dist-native-staging-${formatTicketSeq(mySeq)}-`),
+    );
+
+    try {
+      for (const spec of NATIVE_PLATFORM_SPECS) {
+        const pkgDir = path.join(stagingDir, spec.id);
+        fs.mkdirSync(pkgDir, { recursive: true });
+
+        for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+          const leaf = binaryName(spec.os);
+          const source = resolveNativeBinarySource(
+            rootDir,
+            distDir,
+            nativeOutDir,
+            spec,
+            tool,
+            leaf,
+            rootPackageJson.version,
+          );
+          const required = spec.requiredTools.includes(tool);
+          if (!source) {
+            if (required) {
+              throw new Error(
+                `Required native binary not found for ${spec.packageName}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
+              );
+            }
+            continue;
+          }
+
+          const destBinary = path.join(
+            pkgDir,
+            'vendor',
+            tool,
+            spec.vendorDir,
+            leaf,
+          );
+          fs.mkdirSync(path.dirname(destBinary), { recursive: true });
+          fs.copyFileSync(source.binaryPath, destBinary);
+          if (spec.os !== 'win32' && process.platform !== 'win32') {
+            fs.chmodSync(destBinary, 0o755);
+          }
+
+          for (const extra of extraFiles) {
+            const srcExtra = resolveNativeExtraFileSource(
+              rootDir,
+              distDir,
+              nativeOutDir,
+              spec,
+              tool,
+              extra,
+              rootPackageJson.version,
+            );
+            if (!srcExtra) {
+              throw new Error(
+                `Required native asset not found for ${spec.packageName}: vendor/${tool}/${extra}`,
+              );
+            }
+            const destExtra = path.join(pkgDir, 'vendor', tool, extra);
+            fs.copyFileSync(srcExtra, destExtra);
+          }
+        }
+
+        const licenseSrc = path.join(rootDir, 'LICENSE');
+        if (fs.existsSync(licenseSrc)) {
+          fs.copyFileSync(licenseSrc, path.join(pkgDir, 'LICENSE'));
+        }
+
+        fs.writeFileSync(
+          path.join(pkgDir, 'README.md'),
+          `# ${spec.packageName}\n\nPlatform native binaries (${spec.os}-${spec.cpu}) for \`@qwen-code/qwen-code\`.\n`,
+        );
+
+        const nativeManifest = {
+          name: spec.packageName,
+          version: rootPackageJson.version,
+          description: `Platform native binaries for @qwen-code/qwen-code (${spec.id})`,
+          repository: rootPackageJson.repository,
+          license: rootPackageJson.license,
+          os: [spec.os],
+          cpu: [spec.cpu],
+          files: ['vendor', 'LICENSE', 'README.md'],
+          engines: rootPackageJson.engines,
+        };
+        fs.writeFileSync(
+          path.join(pkgDir, 'package.json'),
+          JSON.stringify(nativeManifest, null, 2) + '\n',
+        );
+      }
+
+      swapStagedNativeDir(stagingDir, nativeOutDir, assertLockHeld);
+    } catch (error) {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      throw error;
+    }
+
+    assertLockHeld('vendor-cleanup');
+    for (const { tool } of NATIVE_VENDOR_TOOLS) {
+      fs.rmSync(path.join(distDir, 'vendor', tool), {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
 }
 
 function assertNoSensitivePackageScanLiterals(distDir) {

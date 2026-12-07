@@ -82,14 +82,14 @@ public class HarnessRequestStoreTest {
                 new Key("other-tenant", "pending"))))
                 .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"));
         assertThat(requests.findOpen(List.of())).isEmpty();
-        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b", "boot-c"))).containsExactly("boot-a");
-        assertThat(requests.findPendingBoots(List.of())).isEmpty();
+        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b", "boot-c"), List.of())).containsExactly("boot-a");
+        assertThat(requests.findPendingBoots(List.of(), List.of())).isEmpty();
 
         assertThat(deliver(requests, "boot-a")).hasSize(1);
         tx.execute(status -> requests.enqueue(owner, "lapsing", exchange("/session/session/e"), 1));
         Thread.sleep(20);
         // Past its deadline, an item is never delivered, so it wakes no poll.
-        assertThat(requests.findPendingBoots(List.of("boot-a"))).isEmpty();
+        assertThat(requests.findPendingBoots(List.of("boot-a"), List.of())).isEmpty();
     }
 
     @Test
@@ -178,6 +178,85 @@ public class HarnessRequestStoreTest {
         tx.executeWithoutResult(status -> requests.undeliver("boot-a", again));
         assertThat(requests.find(TENANT, "second")).isEqualTo(new Outcome(State.PENDING, false, null));
         assertThat(requests.find(TENANT, "third")).isEqualTo(new Outcome(State.EXPIRED, true, null));
+    }
+
+    @Test
+    void onlyAPromptPostStartsATurn() {
+        assertThat(new Exchange("POST", "/session/s-1/prompt", Map.of(), null).startsTurn()).isTrue();
+        assertThat(new Exchange("GET", "/session/s-1/prompt", Map.of(), null).startsTurn()).isFalse();
+        assertThat(new Exchange("POST", "/session/s-1/prompt?x=1", Map.of(), null).startsTurn()).isFalse();
+        assertThat(new Exchange("POST", "/session/s-1/prompts", Map.of(), null).startsTurn()).isFalse();
+        assertThat(new Exchange("POST", "/session/s-1/child/prompt", Map.of(), null).startsTurn()).isFalse();
+        assertThat(new Exchange("POST", "/session/s-1/cancel", Map.of(), null).startsTurn()).isFalse();
+    }
+
+    @Test
+    void aPollWithTurnSlotsTakesEverythingElseFirstAndAtMostThatManyTurnStarts() {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        for (String id : List.of("prompt-1", "cancel", "prompt-2", "status", "prompt-3")) {
+            tx.executeWithoutResult(status -> requests.enqueue(owner, id,
+                    exchange(id.startsWith("prompt") ? "/session/session/prompt" : "/session/session/" + id),
+                    60_000));
+        }
+        assertThat(jdbc.queryForList("SELECT request_id FROM ma_harness_request WHERE is_turn_start = 1 ORDER BY id",
+                String.class)).containsExactly("prompt-1", "prompt-2", "prompt-3");
+
+        // Older prompts wait while the poll has no free slot; the rest still leaves.
+        assertThat(deliverWithTurnSlots("boot-a", 32, 16L << 20, 0)).extracting(Request::requestId)
+                .containsExactly("cancel", "status");
+        assertThat(deliverWithTurnSlots("boot-a", 32, 16L << 20, 0)).isEmpty();
+        assertThat(deliverWithTurnSlots("boot-a", 32, 16L << 20, 2)).extracting(Request::requestId)
+                .containsExactly("prompt-1", "prompt-2");
+        assertThat(deliverWithTurnSlots("boot-a", 32, 16L << 20, 2)).extracting(Request::requestId)
+                .containsExactly("prompt-3");
+    }
+
+    @Test
+    void turnStartsFollowOnlyWhatFitsInTheLimitAndBodyBudget() {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        for (String id : List.of("prompt", "first", "second")) {
+            tx.executeWithoutResult(status -> requests.enqueue(owner, id, new Exchange("POST",
+                    id.equals("prompt") ? "/session/session/prompt" : "/session/session/" + id, Map.of(),
+                    new byte[10]), 60_000));
+        }
+        // An item left behind by the body budget or the limit keeps the Turn start behind it.
+        assertThat(deliverWithTurnSlots("boot-a", 32, 15, 5)).extracting(Request::requestId)
+                .containsExactly("first");
+        assertThat(deliverWithTurnSlots("boot-a", 1, 16L << 20, 5)).extracting(Request::requestId)
+                .containsExactly("second");
+        assertThat(deliverWithTurnSlots("boot-a", 32, 16L << 20, 5)).extracting(Request::requestId)
+                .containsExactly("prompt");
+    }
+
+    @Test
+    void turnStartsShareTheBodyBudgetWithWhatThePollAlreadyTook() {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        for (String id : List.of("first", "prompt-1", "prompt-2")) {
+            tx.executeWithoutResult(status -> requests.enqueue(owner, id, new Exchange("POST",
+                    id.startsWith("prompt") ? "/session/session/prompt" : "/session/session/" + id, Map.of(),
+                    new byte[10]), 60_000));
+        }
+        // The other work's 10 bytes count against the Turn starts too, so only one more fits in 25.
+        assertThat(deliverWithTurnSlots("boot-a", 32, 25, 5)).extracting(Request::requestId)
+                .containsExactly("first", "prompt-1");
+    }
+
+    @Test
+    void aBootWithoutFreeTurnSlotsHasPendingWorkOnlyBesidesItsTurnStarts() {
+        session("other");
+        var a = assign(SESSION, "pod-a", "boot-a");
+        var b = assign("other", "pod-b", "boot-b");
+        tx.executeWithoutResult(status -> requests.enqueue(a, "prompt-a", exchange("/session/session/prompt"),
+                60_000));
+        tx.executeWithoutResult(status -> requests.enqueue(b, "prompt-b", exchange("/session/other/prompt"), 60_000));
+        tx.executeWithoutResult(status -> requests.enqueue(b, "cancel-b", exchange("/session/other/cancel"), 60_000));
+
+        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b"), List.of()))
+                .containsExactlyInAnyOrder("boot-a", "boot-b");
+        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b"), List.of("boot-a", "boot-b")))
+                .containsExactly("boot-b");
+        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b"), List.of("boot-b")))
+                .containsExactlyInAnyOrder("boot-a", "boot-b");
     }
 
     @Test
@@ -402,7 +481,7 @@ public class HarnessRequestStoreTest {
         assertThat(requests.hasPendingUnaddressed()).isTrue();
         // A holder's own delivery never carries Session-free work, and Session-free work never wakes a holder.
         assertThat(deliver(requests, "boot-a")).extracting(Request::requestId).containsExactly("addressed");
-        assertThat(requests.findPendingBoots(List.of("boot-b", "boot-c"))).isEmpty();
+        assertThat(requests.findPendingBoots(List.of("boot-b", "boot-c"), List.of())).isEmpty();
 
         List<Request> delivered = deliverUnaddressed(otherReplica, "boot-b");
         assertThat(delivered).singleElement().satisfies(request -> {
@@ -503,7 +582,11 @@ public class HarnessRequestStoreTest {
     }
 
     private List<Request> deliver(JdbcHarnessRequestStore store, String boot, int limit, long maxBodyBytes) {
-        return tx.execute(status -> store.deliver(boot, limit, maxBodyBytes));
+        return tx.execute(status -> store.deliver(boot, limit, maxBodyBytes, null));
+    }
+
+    private List<Request> deliverWithTurnSlots(String boot, int limit, long maxBodyBytes, int turnSlots) {
+        return tx.execute(status -> requests.deliver(boot, limit, maxBodyBytes, turnSlots));
     }
 
     private List<Request> deliverUnaddressed(JdbcHarnessRequestStore store, String boot) {

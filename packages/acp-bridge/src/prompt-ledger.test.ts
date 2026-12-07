@@ -4,15 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  type BigIntStats,
+} from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { UNVERIFIABLE_IDENTITY_CODE } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
   appendPromptLedgerRecord,
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
   readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
   type PromptLedgerRecord,
 } from './prompt-ledger.js';
@@ -20,6 +31,10 @@ import {
 const tmpRoot = mkdtempSync(path.join(tmpdir(), 'prompt-ledger-test-'));
 afterAll(() => {
   rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 function ledgerPath(name: string): string {
@@ -354,5 +369,160 @@ describe('recentPromptTerminalRecords', () => {
     expect(terminals).toHaveLength(64);
     expect(terminals[0]?.promptId).toBe('p6');
     expect(terminals[63]?.promptId).toBe('p69');
+  });
+});
+
+describe('readPromptLedgerRecordsAsync', () => {
+  it('matches readPromptLedgerRecords for missing, full, torn, and tail-window reads', async () => {
+    expect(
+      await readPromptLedgerRecordsAsync(ledgerPath('async-missing')),
+    ).toEqual([]);
+
+    const filePath = ledgerPath('async-tail-window');
+    const lines: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      lines.push(
+        `${JSON.stringify({
+          v: 1,
+          promptId: `p${i}`,
+          state: 'in_flight',
+          at: i,
+        })}\n`,
+      );
+    }
+    writeFileSync(filePath, lines.join(''), 'utf8');
+    const lineLength = lines[0]!.length;
+
+    expect(await readPromptLedgerRecordsAsync(filePath)).toEqual(
+      readPromptLedgerRecords(filePath),
+    );
+    expect(
+      await readPromptLedgerRecordsAsync(filePath, {
+        tailBytes: lineLength * 2 + 10,
+      }),
+    ).toEqual(
+      readPromptLedgerRecords(filePath, { tailBytes: lineLength * 2 + 10 }),
+    );
+    expect(
+      await readPromptLedgerRecordsAsync(filePath, {
+        tailBytes: lineLength * 2,
+      }),
+    ).toEqual(readPromptLedgerRecords(filePath, { tailBytes: lineLength * 2 }));
+  });
+
+  it('rejects a directory path instead of returning records', async () => {
+    const dirPath = path.join(tmpRoot, 'async-dir.ledger.jsonl');
+    mkdirSync(dirPath, { recursive: true });
+    await expect(readPromptLedgerRecordsAsync(dirPath)).rejects.toMatchObject({
+      code: 'EISDIR',
+    });
+  });
+
+  it('refuses a symlink without reading its target', async () => {
+    if (process.platform === 'win32') return;
+    const target = ledgerPath('symlink-target');
+    appendPromptLedgerRecord(target, {
+      v: 1,
+      promptId: 'secret',
+      state: 'in_flight',
+      at: 1,
+    });
+    const link = ledgerPath('symlink-ledger');
+    symlinkSync(target, link);
+    await expect(readPromptLedgerRecordsAsync(link)).rejects.toThrow();
+  });
+
+  it('refuses a FIFO without blocking', async () => {
+    if (process.platform === 'win32') return;
+    const fifoPath = ledgerPath('fifo-ledger');
+    execFileSync('mkfifo', [fifoPath]);
+    await expect(readPromptLedgerRecordsAsync(fifoPath)).rejects.toMatchObject({
+      code: 'EINVAL',
+    });
+  });
+
+  it('aborts promptly when the caller signal is already aborted on non-empty and empty ledgers', async () => {
+    const filePath = ledgerPath('async-aborted');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1,
+    });
+    const emptyPath = ledgerPath('async-aborted-empty');
+    writeFileSync(emptyPath, '', 'utf8');
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    controller.abort(reason);
+    await expect(
+      readPromptLedgerRecordsAsync(filePath, { signal: controller.signal }),
+    ).rejects.toBe(reason);
+    await expect(
+      readPromptLedgerRecordsAsync(emptyPath, { signal: controller.signal }),
+    ).rejects.toBe(reason);
+  });
+
+  it('refuses inode-0 volumes and lstat-to-open swaps via openNoFollow when O_NOFOLLOW is unavailable', async () => {
+    const filePath = ledgerPath('fallback-unverifiable');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'secret',
+      state: 'in_flight',
+      at: 1,
+    });
+
+    let mode: 'zero-ino' | 'swap-ino' = 'zero-ino';
+    vi.resetModules();
+    vi.doMock('node:fs', async () => {
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const { O_NOFOLLOW: _omitted, ...restConstants } = actual.constants;
+      const modified = {
+        ...actual,
+        constants: restConstants,
+        promises: {
+          ...actual.promises,
+          lstat: (async (
+            p: Parameters<typeof actual.promises.lstat>[0],
+            opts?: Parameters<typeof actual.promises.lstat>[1],
+          ) => {
+            const real = (await actual.promises.lstat(p, opts)) as BigIntStats;
+            const patched = Object.create(Object.getPrototypeOf(real));
+            Object.assign(patched, real, {
+              ino:
+                mode === 'zero-ino'
+                  ? typeof real.ino === 'bigint'
+                    ? 0n
+                    : 0
+                  : typeof real.ino === 'bigint'
+                    ? real.ino + 1n
+                    : real.ino + 1,
+            });
+            return patched;
+          }) as typeof actual.promises.lstat,
+        },
+      };
+      return { ...modified, default: modified };
+    });
+
+    try {
+      const { readPromptLedgerRecordsAsync: readFallback } = await import(
+        './prompt-ledger.js'
+      );
+
+      // 1) Volume reporting ino === 0n (e.g. FAT/exFAT/SMB) fails closed with EUNVERIFIABLE.
+      mode = 'zero-ino';
+      await expect(readFallback(filePath)).rejects.toMatchObject({
+        code: UNVERIFIABLE_IDENTITY_CODE,
+      });
+
+      // 2) Path swapped between lstat and open (dev/ino mismatch) fails closed with ELOOP.
+      mode = 'swap-ino';
+      await expect(readFallback(filePath)).rejects.toMatchObject({
+        code: 'ELOOP',
+      });
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
   });
 });

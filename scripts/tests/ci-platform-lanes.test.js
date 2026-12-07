@@ -43,6 +43,8 @@ import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
+import { PRETTIER_CACHE_LOCATION } from '../lint.js';
+
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const failureIssue = parse(
   readFileSync('.github/workflows/main-ci-failure-issue.yml', 'utf8'),
@@ -1671,6 +1673,29 @@ describe('post-merge push lane', () => {
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
+    // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
+    // cross-runner restores miss prettier --experimental-cli's absolute-path
+    // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
+    expect(stepByName.has('Restore Prettier cache')).toBe(false);
+    expect(stepByName.has('Save Prettier cache')).toBe(false);
+    expect(stepByName.has('Report Prettier cache')).toBe(false);
+    const runPrettierBody = String(stepByName.get('Run Prettier')?.run ?? '');
+    expect(runPrettierBody).toContain(`cache_dst="${PRETTIER_CACHE_LOCATION}"`);
+    expect(runPrettierBody).toContain(
+      'cache_src="${XDG_CACHE_HOME:-}/prettier-cli-cache.json"',
+    );
+    expect(runPrettierBody).toContain('"${GITHUB_EVENT_NAME:-}" = "push"');
+    expect(runPrettierBody).toContain('mv -f "$tmp_cache" "$cache_src"');
+    const copyInIdx = runPrettierBody.indexOf(
+      'cp -f "$cache_src" "$cache_dst"',
+    );
+    const lintRunIdx = runPrettierBody.indexOf(
+      'node scripts/lint.js --prettier',
+    );
+    const saveIdx = runPrettierBody.indexOf('mv -f "$tmp_cache" "$cache_src"');
+    expect(copyInIdx).toBeGreaterThan(-1);
+    expect(lintRunIdx).toBeGreaterThan(copyInIdx);
+    expect(saveIdx).toBeGreaterThan(lintRunIdx);
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;
@@ -1722,7 +1747,7 @@ describe('post-merge push lane', () => {
       'Check Web Shell and VS Code companion notices are up-to-date':
         'git status --porcelain packages/vscode-ide-companion/NOTICES.txt',
       'Run .github/scripts helper tests':
-        'node --test --test-concurrency=1 ${{ env.HELPER_TESTS }}',
+        'node --test --test-concurrency=4 ${{ env.HELPER_TESTS }}',
     };
     expect(
       Object.keys(LOAD_BEARING_RUN).sort(),
@@ -2020,7 +2045,7 @@ describe('GitHub helper tests', () => {
     );
   });
 
-  it('runs every invocation serially', () => {
+  it('bounds concurrency on every helper-test invocation', () => {
     const helperSteps = Object.values(ci.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => String(step.run ?? '').includes('env.HELPER_TESTS'));
@@ -2033,9 +2058,29 @@ describe('GitHub helper tests', () => {
         .filter((segment) => segment.startsWith('node --test'));
       expect(invocations, step.name).not.toHaveLength(0);
       for (const invocation of invocations) {
-        expect(invocation, step.name).toContain('--test-concurrency=1');
+        const match = invocation.match(/--test-concurrency=(\d+)/);
+        expect(match, step.name).not.toBeNull();
+        const concurrency = Number(match[1]);
+        expect(concurrency, step.name).toBeGreaterThanOrEqual(1);
+        expect(concurrency, step.name).toBeLessThanOrEqual(4);
       }
     }
+  });
+
+  it('pins the dependency-free fast lane to concurrency 4', () => {
+    // The dep-free fast lane is the path most fork PRs take, and its ~3x
+    // wall-clock win is this PR's headline gain. The bound above (1..4)
+    // accepts a silent revert to serial, so pin the exact value here or a
+    // future edit gives the parallelization back without a red test.
+    const step = Object.values(ci.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .find((candidate) =>
+        String(candidate.run ?? '').includes('env.HELPER_TESTS_DEP_FREE'),
+      );
+    expect(step, 'dep-free fast lane missing').toBeDefined();
+    expect(String(step.run)).toContain(
+      'node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}',
+    );
   });
 
   it('routes the battery tmpdir off the host /tmp tmpfs', () => {
@@ -2077,8 +2122,10 @@ describe('GitHub helper tests', () => {
     );
     expect(step, 'helper-tests step missing').toBeDefined();
     const invocations =
-      String(step.run).match(/node --test --test-concurrency=1/g) ?? [];
+      String(step.run).match(/node --test --test-concurrency=(\d+)/g) ?? [];
     expect(invocations).toHaveLength(2);
+    // Retry falls back to serial execution to absorb contention flakes.
+    expect(invocations[1]).toBe('node --test --test-concurrency=1');
     expect(String(step.run)).toContain('||');
     // The retry re-runs the SAME battery, not a cheaper subset.
     expect(String(step.run)).not.toContain('HELPER_TESTS_DEP_FREE');
