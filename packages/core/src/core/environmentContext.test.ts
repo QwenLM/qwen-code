@@ -207,7 +207,7 @@ describe('date announcements', () => {
   });
   const startupText = (date: string) =>
     wrapSystemReminder(
-      `This is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${date}.\nMy operating system is: linux`,
+      `Today's date is ${date}.\nMy operating system is: linux`,
     );
   // A startup context that starts the conversation records its date.
   const startup = (date: string) =>
@@ -440,12 +440,13 @@ describe('getEnvironmentContext', () => {
   });
 
   it('should return basic environment context for a single directory', async () => {
-    const parts = await getEnvironmentContext(mockConfig as Config);
+    const date = 'Tuesday, August 5, 2025';
+    const parts = await getEnvironmentContext(mockConfig as Config, date);
 
     expect(parts.length).toBe(1);
+    expect(parts[0].text?.startsWith(`Today's date is ${date}.\n`)).toBe(true);
     expectContains(
       parts[0].text,
-      "Today's date is",
       `My operating system is: ${process.platform}`,
       SINGLE_DIR,
       folderStructure('Mock Folder Structure'),
@@ -1634,25 +1635,37 @@ describe('changed capability reminders', () => {
 });
 
 describe('omitBundledGeneratedUiSkill', () => {
-  it('keeps a same-name project skill and other skills in the listing', () => {
-    const bundled: AvailableSkillEntry = {
-      name: 'generated-ui',
-      description: 'Render cards <with controls>',
-      level: 'bundled',
-    };
-    const remaining: AvailableSkillEntry[] = [
-      { name: 'generated-ui', description: 'Project skill', level: 'project' },
-      { name: 'reports', description: 'Build reports', level: 'bundled' },
-    ];
-    const original = {
-      text: buildChangedSkillsReminder([bundled, ...remaining], [])!,
-    };
+  it.each(['', ' (bundled)'])(
+    'filters the bundled skill with a %j suffix',
+    (suffix) => {
+      const bundled: AvailableSkillEntry = {
+        name: 'generated-ui',
+        description: 'Render cards <with controls>',
+        level: 'bundled',
+      };
+      const remaining: AvailableSkillEntry[] = [
+        {
+          name: 'generated-ui',
+          description: 'Project skill',
+          level: 'project',
+        },
+        { name: 'reports', description: 'Build reports', level: 'bundled' },
+      ];
+      const description = `Render cards &lt;with controls&gt;${suffix}\n</description>`;
+      const original = {
+        text: buildChangedSkillsReminder([bundled, ...remaining], [])!.replace(
+          'Render cards &lt;with controls&gt;\n</description>',
+          description,
+        ),
+      };
 
-    expect(omitBundledGeneratedUiSkill(original)).toEqual({
-      text: buildChangedSkillsReminder(remaining, []),
-    });
-    expect(original.text).toContain('Render cards &lt;with controls&gt;');
-  });
+      expect(original.text).toContain(description);
+      expect(isSkillListingReminder(original.text)).toBe(true);
+      expect(omitBundledGeneratedUiSkill(original)).toEqual({
+        text: buildChangedSkillsReminder(remaining, []),
+      });
+    },
+  );
 });
 
 describe('isSkillListingReminder (#12235)', () => {

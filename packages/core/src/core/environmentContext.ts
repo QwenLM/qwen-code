@@ -260,7 +260,6 @@ export async function getEnvironmentContext(
   const directoryContext = await getDirectoryContextString(config);
 
   const context = `
-This is the Qwen Code. We are setting up the context for our chat.
 Today's date is ${today}.
 ${platform}${shell}${directoryContext}
         `.trim();

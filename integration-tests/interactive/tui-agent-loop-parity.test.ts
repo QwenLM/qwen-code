@@ -297,7 +297,7 @@ const FOREGROUND_SHELL_VOLATILE: Volatile = {
 };
 
 const DATE_REMINDER =
-  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )/;
+  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )[^\n]*\n<\/system-reminder>$/;
 
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
@@ -364,7 +364,7 @@ describe('normalize', () => {
         role: 'user',
         content: [
           {
-            text: `<system-reminder>\nThis is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${today}.\n</system-reminder>`,
+            text: `<system-reminder>\nToday's date is ${today}.\nMy operating system is: linux\n</system-reminder>`,
           },
         ],
       },
@@ -385,6 +385,16 @@ describe('normalize', () => {
         '/scratch',
       ),
     );
+  });
+
+  it('preserves startup context when filtering standalone date reminders', () => {
+    const startup = startupContext('Wednesday, November 11, 2026');
+    expect(isDateReminder(startup.messages[0].content[0])).toBe(false);
+    expect(
+      isDateReminder({
+        text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\n</system-reminder>",
+      }),
+    ).toBe(true);
   });
 
   // The background shell's launch text names its process, whose width the
