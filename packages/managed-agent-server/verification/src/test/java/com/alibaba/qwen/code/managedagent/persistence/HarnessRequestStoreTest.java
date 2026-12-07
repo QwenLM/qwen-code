@@ -403,6 +403,8 @@ public class HarnessRequestStoreTest {
 
         jdbc.update("UPDATE ma_harness_request SET deadline = ? WHERE tenant_id = ?",
                 JdbcHarnessPlacementStore.now(jdbc) - 1_000, TENANT);
+        assertThat(requests.remainingMillis(TENANT, "delivered")).isNegative();
+        assertThat(requests.remainingMillis(TENANT, "gone")).isZero();
         assertThat(deliver(requests, "boot-a")).isEmpty();
         assertThat(reply(requests, "delivered", "boot-a", new Reply(200, Map.of(), null))).isFalse();
         assertThat(close("delivered")).isEqualTo(new Outcome(State.EXPIRED, true, null));
@@ -419,6 +421,7 @@ public class HarnessRequestStoreTest {
 
         assertThat(deliver(requests, "boot-a")).singleElement()
                 .satisfies(request -> assertThat(request.deadline()).isEqualTo(deliveredAt("late") + 60_000));
+        assertThat(requests.remainingMillis(TENANT, "late")).isBetween(50_000L, 60_000L);
         Thread.sleep(400);
         assertThat(reply(requests, "late", "boot-a", new Reply(202, Map.of(), null))).isTrue();
         assertThat(requests.find(TENANT, "late").state()).isEqualTo(State.ANSWERED);

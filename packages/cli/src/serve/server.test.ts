@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, realpathSync, promises as fsp } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  promises as fsp,
+} from 'node:fs';
 import { EventEmitter, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import {
@@ -143,7 +148,7 @@ import {
 } from '@qwen-code/acp-bridge/status';
 import {
   appendPromptLedgerRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   CancelSentinelCollisionError,
@@ -21018,7 +21023,12 @@ describe('createServeApp', () => {
             hasActivePrompt: false,
           }),
           fireDeferredRestoreAskUserQuestionPromptImpl: () => {
-            expect(readPromptLedgerRecords(ledgerPath)).toEqual([
+            expect(
+              readFileSync(ledgerPath, 'utf8')
+                .trim()
+                .split('\n')
+                .map((line) => JSON.parse(line)),
+            ).toEqual([
               {
                 v: 1,
                 promptId: 'p-original',
@@ -21061,7 +21071,9 @@ describe('createServeApp', () => {
           expect(res.body.hasActivePrompt).toBe(promptAdmitted);
           if (promptAdmitted) {
             expect(res.body.promptTerminals).toBeUndefined();
-            expect(readPromptLedgerRecords(ledgerPath)).toHaveLength(1);
+            expect(await readPromptLedgerRecordsAsync(ledgerPath)).toHaveLength(
+              1,
+            );
           } else {
             expect(res.body.promptTerminals).toEqual([
               expect.objectContaining({
@@ -21070,7 +21082,9 @@ describe('createServeApp', () => {
                 code: 'daemon_lost',
               }),
             ]);
-            expect(readPromptLedgerRecords(ledgerPath)).toHaveLength(2);
+            expect(await readPromptLedgerRecordsAsync(ledgerPath)).toHaveLength(
+              2,
+            );
           }
         } finally {
           mockWt.readSidecar = undefined;
@@ -33415,6 +33429,45 @@ describe('createServeApp', () => {
           runtimeMs: 4_000,
         }),
         expect.objectContaining({ id: 'kid:p2', runtimeMs: 500 }),
+      ]);
+    });
+
+    it('lists launches on a linked daemon only to clients that ask for them', async () => {
+      const listOutgoing = vi.fn(() => [
+        {
+          id: 'here',
+          sessionId: 'here',
+          workspaceCwd: '/work/b',
+          label: 'local',
+          status: 'running' as const,
+          startTime: 1_000,
+          byPerson: false,
+          waitingForInput: false,
+        },
+        {
+          id: 'there',
+          sessionId: 'there',
+          workspaceCwd: '/srv/b',
+          label: 'remote',
+          status: 'running' as const,
+          startTime: 1_000,
+          byPerson: false,
+          waitingForInput: false,
+          daemonLink: 'devbox',
+        },
+      ]);
+      const app = appWithOutgoing(listOutgoing);
+      const legacy = await get(app, '?includeSubSessions=true');
+      expect(
+        legacy.body.subSessions.map((task: { id: string }) => task.id),
+      ).toEqual(['here']);
+      const current = await get(
+        app,
+        '?includeSubSessions=true&includeRemoteSubSessions=true',
+      );
+      expect(current.body.subSessions).toEqual([
+        expect.objectContaining({ id: 'here' }),
+        expect.objectContaining({ id: 'there', daemonLink: 'devbox' }),
       ]);
     });
 
