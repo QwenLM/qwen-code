@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { statWorkspaceFile } from './workspace-file-guard.js';
 import type { ArtifactWorkspaceActions } from '../components/artifacts/artifact-workspace-target.js';
+import type { DaemonFileStat } from '@qwen-code/web-shell/daemon-react-sdk';
 
 type Stat = ArtifactWorkspaceActions['stat'];
 
@@ -16,7 +17,7 @@ function statActions(stat: Stat) {
   return { stat } as unknown as ArtifactWorkspaceActions;
 }
 
-function fileStat(type: 'file' | 'directory') {
+function fileStat(type: 'file' | 'directory'): DaemonFileStat {
   return {
     kind: 'stat',
     path: workspacePath,
@@ -35,6 +36,7 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 function options(overrides: {
   statActions?: ArtifactWorkspaceActions;
   captureOwner?: () => { isCurrent(): boolean };
+  artifactWorkspaceCwd?: string;
   silentUnavailable?: boolean;
   onOpen?: (path: string) => void;
   onFailure?: (message: string) => void;
