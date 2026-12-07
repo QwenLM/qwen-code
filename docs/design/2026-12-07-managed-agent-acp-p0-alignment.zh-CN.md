@@ -11,6 +11,7 @@ Managed Agent Server 的 `/acp` 接口目前仅实现了最初的 v1 最小子�
 P0 在保持无状态多副本 SQL 架构和既有租户/Actor/Workspace 授权边界不变的前提下，优先补齐 Managed Agent Server 底层控制面服务已具备的标准 ACP 协议能力。
 
 ### 本期范围（P0）
+
 1. **握手能力声明（`initialize`）**：广告 `loadSession: true`、`configOptions: true`、`promptCapabilities: { image: true, embeddedContext: true }`、`sessionCapabilities: { list: {}, resume: {} }`。
 2. **标准 ACP 方法**：
    - 控制流路由：`authenticate`、`session/list`、`session/resume`、`session/close`（在原有 `session/new`、`session/load` 基础上新增）。
@@ -27,6 +28,7 @@ P0 在保持无状态多副本 SQL 架构和既有租户/Actor/Workspace 授权�
    - 兼容 Daemon 的 `Record<string, string>` 映射格式和 MA 的结构化 `[{ questionId, optionIds?, text? }]` 数组格式答案，并调用 `ManagedActionService.respond` 提交。
 
 ### 非本期范围（留待 P1 / P2）
+
 - P1：HTTP 参数/状态错误统一返回 JSON-RPC 2.0 信封、pre-attach 缓冲、`/acp` WebSocket 升级、`session/permission` 辅助 RPC，以及依赖 MA 公开投影能力的 `usage_update` / `available_commands_update`。
 - P2：`_qwen/*` 厂商扩展方法、WebSocket Client-MCP 复用以及 WebShell `ManagedAcpConversation` UI 开关放开。
 
