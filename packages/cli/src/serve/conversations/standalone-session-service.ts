@@ -184,6 +184,7 @@ export interface CreateStandaloneChildSessionRequest
   promptId: string;
   sourceType?: string;
   sourceId?: string;
+  personInitiated?: boolean;
 }
 
 export interface CreatedStandaloneSession {
@@ -2869,6 +2870,9 @@ export class StandaloneSessionService {
         workspaceCwd: runtime.workspaceCwd,
         sessionId,
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+        ...('personInitiated' in request && request.personInitiated === true
+          ? { personInitiated: true }
+          : {}),
         ...(request.modelServiceId !== undefined
           ? { modelServiceId: request.modelServiceId }
           : {}),

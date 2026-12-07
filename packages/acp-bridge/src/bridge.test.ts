@@ -48850,6 +48850,48 @@ describe('message group deletion', () => {
 });
 
 describe('unattached sub-session permission bound (#19253)', () => {
+  it('(0) defaults to opt-in (0 / disabled) so unattached sub-sessions keep waiting unless configured', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+    });
+    const session = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+    });
+
+    let settled = false;
+    const perm = handle.agentConnection
+      .requestPermission({
+        sessionId: session.sessionId,
+        toolCall: { toolCallId: 'call-default-opt-in', title: 'Write file' },
+        options: [
+          { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+        ],
+      })
+      .then((res) => {
+        settled = true;
+        return res;
+      });
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(settled).toBe(false);
+
+    const [reqId] = bridge.getSessionPendingPermissionIds(session.sessionId);
+    expect(reqId).toBeDefined();
+    bridge.respondToPermission(
+      reqId!,
+      { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
+      { clientId: session.clientId, fromLoopback: true },
+    );
+    await expect(perm).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'proceed_once' },
+    });
+    await bridge.shutdown();
+  });
+
   it('(a) denies interactive permissions after unattachedPermissionTimeoutMs when a sub-session has attachCount === 0', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({
@@ -49105,7 +49147,7 @@ describe('unattached sub-session permission bound (#19253)', () => {
     }
   });
 
-  it('(f) falls back to cancelled when no reject_once option is offered, and exempts personInitiated spawns and non-interactive resumes', async () => {
+  it('(f) falls back to cancelled when no reject_once option is offered, and exempts personInitiated regular and standalone spawns', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
@@ -49115,13 +49157,6 @@ describe('unattached sub-session permission bound (#19253)', () => {
       workspaceCwd: WS_A,
       sessionScope: 'thread',
       parentSessionId: 'parent-1',
-    });
-    // Non-interactive resume (model follow-up) must NOT bump attachCount, so
-    // the unattended permission timer still fires below.
-    await bridge.resumeSession({
-      sessionId: noRejectSub.sessionId,
-      workspaceCwd: WS_A,
-      interactiveAttach: false,
     });
 
     const noRejectResp = await handle.agentConnection.requestPermission({
@@ -49140,7 +49175,14 @@ describe('unattached sub-session permission bound (#19253)', () => {
       parentSessionId: 'parent-1',
       personInitiated: true,
     });
+    const standalonePersonSub = await bridge.spawnStandaloneSession({
+      sessionId: 'standalone-person-sub',
+      workspaceCwd: WS_A,
+      parentSessionId: 'parent-1',
+      personInitiated: true,
+    });
     let personSettled = false;
+    let standaloneSettled = false;
     const personPerm = handle.agentConnection
       .requestPermission({
         sessionId: personSub.sessionId,
@@ -49154,17 +49196,186 @@ describe('unattached sub-session permission bound (#19253)', () => {
         personSettled = true;
         return res;
       });
+    const standalonePerm = handle.agentConnection
+      .requestPermission({
+        sessionId: standalonePersonSub.sessionId,
+        toolCall: { toolCallId: 'call-standalone-person', title: 'Write file' },
+        options: [
+          { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+        ],
+      })
+      .then((res) => {
+        standaloneSettled = true;
+        return res;
+      });
     await new Promise((r) => setTimeout(r, 80));
     expect(personSettled).toBe(false);
+    expect(standaloneSettled).toBe(false);
 
     const [reqId] = bridge.getSessionPendingPermissionIds(personSub.sessionId);
+    const [standaloneReqId] = bridge.getSessionPendingPermissionIds(
+      standalonePersonSub.sessionId,
+    );
     bridge.respondToPermission(
       reqId!,
       { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
       { clientId: personSub.clientId, fromLoopback: true },
     );
+    bridge.respondToPermission(
+      standaloneReqId!,
+      { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
+      { clientId: standalonePersonSub.clientId, fromLoopback: true },
+    );
     await expect(personPerm).resolves.toEqual({
       outcome: { outcome: 'selected', optionId: 'proceed_once' },
+    });
+    await expect(standalonePerm).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'proceed_once' },
+    });
+    await bridge.shutdown();
+  });
+
+  it('(g) disarms the unattached bound when a cold resumeSession restores a sub-session', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      unattachedPermissionTimeoutMs: 40,
+    });
+    const restored = await bridge.resumeSession({
+      sessionId: 'cold-restored-sub',
+      workspaceCwd: WS_A,
+      parentSessionId: 'parent-1',
+    });
+
+    let settled = false;
+    const perm = handle.agentConnection
+      .requestPermission({
+        sessionId: restored.sessionId,
+        toolCall: { toolCallId: 'call-cold-restore', title: 'Write file' },
+        options: [
+          { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+        ],
+      })
+      .then((res) => {
+        settled = true;
+        return res;
+      });
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(settled).toBe(false);
+
+    const [reqId] = bridge.getSessionPendingPermissionIds(restored.sessionId);
+    bridge.respondToPermission(
+      reqId!,
+      { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
+      { clientId: restored.clientId, fromLoopback: true },
+    );
+    await expect(perm).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'proceed_once' },
+    });
+    await bridge.shutdown();
+  });
+
+  it('(h) keeps the unattached timer armed when a late attacher cannot settle under consensus or designated policy', async () => {
+    for (const permissionPolicy of ['consensus', 'designated'] as const) {
+      let permPromise: Promise<unknown> | undefined;
+      const handle = makeChannel({
+        promptImpl: async (req) => {
+          permPromise = handle.agentConnection.requestPermission({
+            sessionId: req.sessionId,
+            toolCall: {
+              toolCallId: `call-late-nonvoter-${permissionPolicy}`,
+              title: 'Write file',
+            },
+            options: [
+              { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+            ],
+          });
+          await permPromise;
+          return { stopReason: 'end_turn' as const };
+        },
+      });
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        permissionPolicy,
+        unattachedPermissionTimeoutMs: 60,
+      });
+      const sub = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+        parentSessionId: 'parent-1',
+      });
+
+      const promptTurn = bridge.sendPrompt(
+        sub.sessionId,
+        {
+          sessionId: sub.sessionId,
+          prompt: [{ type: 'text', text: 'trigger permission' }],
+        },
+        undefined,
+        { clientId: sub.clientId },
+      );
+
+      await vi.waitFor(() =>
+        expect(
+          bridge.getSessionPendingPermissionIds(sub.sessionId),
+        ).toHaveLength(1),
+      );
+      // Late attacher was not in votersAtIssue (consensus) and is not the
+      // prompt's designated originator (sub.clientId), so it cannot settle.
+      await bridge.resumeSession({
+        sessionId: sub.sessionId,
+        workspaceCwd: WS_A,
+      });
+
+      await expect(permPromise).resolves.toEqual({
+        outcome: { outcome: 'selected', optionId: 'cancel' },
+      });
+      await promptTurn;
+      await bridge.shutdown();
+    }
+  });
+
+  it('(i) arms the unattached timer when a permission is issued while attached and the last interactive client detaches', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      unattachedPermissionTimeoutMs: 40,
+    });
+    const sub = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+    });
+    const attached = await bridge.resumeSession({
+      sessionId: sub.sessionId,
+      workspaceCwd: WS_A,
+    });
+
+    const perm = handle.agentConnection.requestPermission({
+      sessionId: sub.sessionId,
+      toolCall: { toolCallId: 'call-issued-attached', title: 'Write file' },
+      options: [
+        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+        1,
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 70));
+    expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+      1,
+    );
+
+    await bridge.detachClient(sub.sessionId, attached.clientId);
+    await expect(perm).resolves.toEqual({
+      outcome: { outcome: 'selected', optionId: 'cancel' },
     });
     await bridge.shutdown();
   });

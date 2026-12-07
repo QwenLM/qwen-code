@@ -794,6 +794,10 @@ describe('serve fast path argument parsing', () => {
         'permission-response-timeout-ms',
         ['--permission-response-timeout-ms', '1000'],
       ],
+      [
+        'unattached-permission-timeout-ms',
+        ['--unattached-permission-timeout-ms', '5000'],
+      ],
       ['rate-limit', ['--rate-limit']],
       ['rate-limit-prompt', ['--rate-limit-prompt', '10']],
       ['rate-limit-mutation', ['--rate-limit-mutation', '30']],

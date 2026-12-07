@@ -4525,7 +4525,6 @@ describe('following up a sub-session', () => {
         {
           sessionId,
           workspaceCwd: WS,
-          interactiveAttach: false,
           parentSessionId: 'caller',
         },
       ]);
@@ -5330,24 +5329,54 @@ describe('following up a sub-session', () => {
 describe('unattached sub-session permission bound (#19253)', () => {
   const WS = '/tmp/ws-sub-session-perm';
 
-  it('threads personInitiated for /send spawns and interactiveAttach for follow-up resumes', async () => {
+  it('threads personInitiated for regular and standalone /send spawns', async () => {
     const fake = makeFakeBridge({
+      callerSourceTypes: { 'caller-standalone': 'standalone' },
       restoredCallerParents: { kid: 'caller' },
       approvalModes: { caller: 'default', kid: 'default' },
       resumable: ['kid'],
       events: (pid) => [chunk('done'), turnComplete(pid)],
     });
-    const resumeReqs: Array<Record<string, unknown>> = [];
-    const origResume = fake.bridge.resumeSession.bind(fake.bridge);
-    fake.bridge.resumeSession = (async (req) => {
-      resumeReqs.push(req as unknown as Record<string, unknown>);
-      return origResume(req);
-    }) as AcpSessionBridge['resumeSession'];
-
+    const createChildWithInitialPrompt = vi.fn(
+      async (
+        request: {
+          sessionId: string;
+          parentSessionId: string;
+          promptId: string;
+          personInitiated?: boolean;
+        },
+        prompt: string,
+      ) => ({
+        session: {
+          sessionId: request.sessionId,
+          workspaceCwd: WS,
+          attached: false,
+          sourceType: 'standalone' as const,
+          sourcePersisted: true,
+          parentSessionPersisted: true,
+          modelApplied: false,
+        },
+        projectlessOutputDirectory: `${WS}/conversation-${request.sessionId}`,
+        workingDirectory: { state: 'ready' as const },
+        initialPrompt: {
+          promptId: request.promptId,
+          lastEventId: 37,
+          turn: Promise.resolve({ stopReason: 'end_turn' as const }),
+        },
+        prompt,
+      }),
+    );
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       boundWorkspace: WS,
       getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      getStandaloneSessionService: () => ({
+        createChildWithInitialPrompt,
+        resume: vi.fn(),
+        continueSession: vi.fn(async (_sessionId, dispatch) =>
+          dispatch({ bridge: fake.bridge } as never, 'caller-standalone'),
+        ),
+      }),
     });
 
     await launcher.launchForPerson({
@@ -5361,29 +5390,16 @@ describe('unattached sub-session permission bound (#19253)', () => {
       }),
     );
 
-    await launcher.launch({
-      prompt: 'model follow-up',
-      completion: 'first-turn',
-      sessionId: 'kid',
-      callerSessionId: 'caller',
-    });
-    expect(resumeReqs[0]).toEqual(
-      expect.objectContaining({
-        sessionId: 'kid',
-        interactiveAttach: false,
-      }),
-    );
-
     await launcher.launchForPerson({
-      prompt: 'human follow-up',
-      sessionId: 'kid',
-      callerSessionId: 'caller',
+      prompt: 'human standalone spawned',
+      callerSessionId: 'caller-standalone',
     });
-    expect(resumeReqs[1]).toEqual(
+    expect(createChildWithInitialPrompt).toHaveBeenCalledWith(
       expect.objectContaining({
-        sessionId: 'kid',
-        interactiveAttach: true,
+        parentSessionId: 'caller-standalone',
+        personInitiated: true,
       }),
+      'human standalone spawned',
     );
   });
 
@@ -5419,5 +5435,7 @@ describe('unattached sub-session permission bound (#19253)', () => {
     });
     await new Promise((r) => setTimeout(r, 60));
     expect(cancelled).toEqual([]);
+    expect(fake.closes).toEqual([]);
+    expect(fake.kills).toEqual([]);
   });
 });

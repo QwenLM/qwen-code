@@ -310,6 +310,13 @@ describe('serve command args', () => {
     expect(parsed['permission-response-timeout-ms']).toBe(60000);
   });
 
+  it('parses --unattached-permission-timeout-ms as a number', () => {
+    const parsed = buildParser().parseSync(
+      '--unattached-permission-timeout-ms 5000',
+    );
+    expect(parsed['unattached-permission-timeout-ms']).toBe(5000);
+  });
+
   it('defaults and parses --event-ring-max-bytes', () => {
     expect(buildParser().parseSync('')['event-ring-max-bytes']).toBe(
       DEFAULT_RING_MAX_BYTES,
@@ -368,6 +375,11 @@ describe('serve command args', () => {
   it('leaves --permission-response-timeout-ms unset by default', () => {
     const parsed = buildParser().parseSync('');
     expect(parsed['permission-response-timeout-ms']).toBeUndefined();
+  });
+
+  it('leaves --unattached-permission-timeout-ms unset by default', () => {
+    const parsed = buildParser().parseSync('');
+    expect(parsed['unattached-permission-timeout-ms']).toBeUndefined();
   });
 
   it('leaves --initialize-timeout-ms unset by default', () => {

@@ -438,9 +438,10 @@ export interface ServeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
-   * Wall-clock timeout in ms before an unattended permission request on an
-   * unattached model-driven sub-session is denied automatically. 0 = disabled.
-   * Default: 5000ms.
+   * Opt-in timeout in ms before an unattended permission request on an
+   * unattached model-driven sub-session expires automatically. 0 = disabled
+   * (wait for a person, preserving interactive waiting UIs such as Web Shell).
+   * Default: 0.
    */
   unattachedPermissionTimeoutMs?: number;
   /**

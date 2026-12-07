@@ -180,6 +180,18 @@ export interface PermissionMediator {
   ): boolean;
 
   /**
+   * Whether the currently attached interactive `clientIds` can settle a
+   * pending permission request under the request's active policy (e.g.
+   * `first-responder` needs any client, `designated` needs the originator,
+   * and `consensus` needs enough eligible remaining `votersAtIssue` to reach
+   * quorum).
+   */
+  canSettleWithClients(
+    requestId: string,
+    clientIds: ReadonlySet<string>,
+  ): boolean;
+
+  /**
    * Drop any pending state for the session — called when the
    * session is closed or evicted. Pending requests resolve as
    * `{ kind: 'cancelled', reason: 'session_closed' }`.

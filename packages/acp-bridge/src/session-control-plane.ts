@@ -5,10 +5,11 @@
  */
 
 import {
-  parseWorkspaceMemoryDreamResult,
-  parseWorkspaceMemoryForgetResult,
-  parseWorkspaceMemoryRememberResult,
-} from './workspace-memory-parsers.js';
+  clearUnattachedPermissionTimers,
+  markInteractiveClientAttached,
+  resolveBridgePermissionLimits,
+  unmarkInteractiveClientDetached,
+} from './session-permission-timeout.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
@@ -261,9 +262,11 @@ import type {
   BridgeConversationDirectoryExpectation,
   ChangeSessionCwdRequest,
   ChangeSessionCwdResult,
+  BridgeAutoMemoryTopic,
   BridgeWorkspaceMemoryDreamResult,
   BridgeWorkspaceMemoryForgetRequest,
   BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryForgetMatch,
   BridgeWorkspaceMemoryRememberRequest,
   BridgeWorkspaceMemoryRememberResult,
   BridgeSessionTranscriptPage,
@@ -307,7 +310,6 @@ import { MCP_RESTART_SERVER_DEADLINE_MS } from './mcpTimeouts.js';
 import { defaultSpawnChannelFactory } from './spawnChannel.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import {
-  armUnattachedPermissionTimer,
   BridgeClient,
   clearGoalTurn,
   hasAvailableWorkflowApprovalClient,
@@ -997,6 +999,10 @@ interface SessionEntry {
    */
   clientIds: Map<string, number>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
+  personInitiated?: boolean;
+  interactiveClientIds?: Set<string>;
+  pendingUnattachedPermissions?: Map<string, string | undefined>;
+  unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
    * one active prompt per session, and this bridge FIFO-serializes prompts, so
@@ -1068,9 +1074,6 @@ interface SessionEntry {
    * counter is observed atomically across the awaiting boundary.
    */
   attachCount: number;
-  personInitiated?: boolean;
-  pendingUnattachedPermissions?: Map<string, string | undefined>;
-  unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
    * Per-clientId attach reference ledger. Every `attachCount`
    * contribution that materialized into a registered clientId is
@@ -1199,6 +1202,154 @@ function extractPermissionResponseMetadata(
     metadata['expectedPlanExecutionMode'] = expectedPlanExecutionMode;
   }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
+}
+
+function parseWorkspaceMemoryRememberResult(
+  response: unknown,
+): BridgeWorkspaceMemoryRememberResult {
+  if (
+    response === null ||
+    typeof response !== 'object' ||
+    Array.isArray(response)
+  ) {
+    throw new Error('Malformed workspace memory remember response');
+  }
+  const record = response as Record<string, unknown>;
+  const summary = record['summary'];
+  const filesTouched = record['filesTouched'];
+  const touchedScopes = record['touchedScopes'];
+  if (
+    (summary !== undefined && typeof summary !== 'string') ||
+    !Array.isArray(filesTouched) ||
+    !filesTouched.every((file) => typeof file === 'string') ||
+    !Array.isArray(touchedScopes) ||
+    !touchedScopes.every((scope) => scope === 'user' || scope === 'project')
+  ) {
+    throw new Error('Malformed workspace memory remember response');
+  }
+  return {
+    ...(summary === undefined ? {} : { summary }),
+    filesTouched: filesTouched as string[],
+    touchedScopes: touchedScopes as Array<'user' | 'project'>,
+  };
+}
+
+function isBridgeAutoMemoryTopic(
+  value: unknown,
+): value is BridgeAutoMemoryTopic {
+  return (
+    value === 'user' ||
+    value === 'feedback' ||
+    value === 'project' ||
+    value === 'reference'
+  );
+}
+
+function touchedScopesFromTopics(
+  topics: BridgeAutoMemoryTopic[],
+): Array<'user' | 'project'> {
+  const scopes = new Set<'user' | 'project'>();
+  for (const topic of topics) {
+    scopes.add(topic === 'user' || topic === 'feedback' ? 'user' : 'project');
+  }
+  return (['user', 'project'] as const).filter((scope) => scopes.has(scope));
+}
+
+function isBridgeMemoryScope(value: unknown): value is 'user' | 'project' {
+  return value === 'user' || value === 'project';
+}
+
+function parseWorkspaceMemoryForgetMatch(
+  value: unknown,
+): BridgeWorkspaceMemoryForgetMatch | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    !isBridgeAutoMemoryTopic(record['topic']) ||
+    typeof record['summary'] !== 'string' ||
+    typeof record['filePath'] !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    topic: record['topic'],
+    summary: record['summary'],
+    filePath: record['filePath'],
+  };
+}
+
+function parseWorkspaceMemoryForgetResult(
+  response: unknown,
+): BridgeWorkspaceMemoryForgetResult {
+  if (
+    response === null ||
+    typeof response !== 'object' ||
+    Array.isArray(response)
+  ) {
+    throw new Error('Malformed workspace memory forget response');
+  }
+  const record = response as Record<string, unknown>;
+  const summary = record['summary'];
+  const removedEntries = record['removedEntries'];
+  const touchedTopics = record['touchedTopics'];
+  const touchedScopes = record['touchedScopes'];
+  const parsedRemovedEntries = Array.isArray(removedEntries)
+    ? removedEntries.map(parseWorkspaceMemoryForgetMatch)
+    : [];
+  if (
+    (summary !== undefined && typeof summary !== 'string') ||
+    !Array.isArray(removedEntries) ||
+    parsedRemovedEntries.some((entry) => entry === null) ||
+    !Array.isArray(touchedTopics) ||
+    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
+    (touchedScopes !== undefined &&
+      (!Array.isArray(touchedScopes) ||
+        !touchedScopes.every(isBridgeMemoryScope)))
+  ) {
+    throw new Error('Malformed workspace memory forget response');
+  }
+  const parsedTouchedTopics = touchedTopics as BridgeAutoMemoryTopic[];
+  return {
+    ...(summary === undefined ? {} : { summary }),
+    removedEntries: parsedRemovedEntries as BridgeWorkspaceMemoryForgetMatch[],
+    touchedTopics: parsedTouchedTopics,
+    touchedScopes:
+      touchedScopes === undefined
+        ? touchedScopesFromTopics(parsedTouchedTopics)
+        : (touchedScopes as Array<'user' | 'project'>),
+  };
+}
+
+function parseWorkspaceMemoryDreamResult(
+  response: unknown,
+): BridgeWorkspaceMemoryDreamResult {
+  if (
+    response === null ||
+    typeof response !== 'object' ||
+    Array.isArray(response)
+  ) {
+    throw new Error('Malformed workspace memory dream response');
+  }
+  const record = response as Record<string, unknown>;
+  const summary = record['summary'];
+  const touchedTopics = record['touchedTopics'];
+  const dedupedEntries = record['dedupedEntries'];
+  if (
+    (summary !== undefined && typeof summary !== 'string') ||
+    !Array.isArray(touchedTopics) ||
+    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
+    typeof dedupedEntries !== 'number' ||
+    !Number.isFinite(dedupedEntries)
+  ) {
+    throw new Error('Malformed workspace memory dream response');
+  }
+  return {
+    ...(summary === undefined ? {} : { summary }),
+    touchedTopics: touchedTopics as BridgeAutoMemoryTopic[],
+    dedupedEntries,
+  };
 }
 
 function pickUserInputEchoMeta(meta: unknown): Record<string, unknown> {
@@ -2371,11 +2522,6 @@ const CHAT_RECORD_UUID_RE =
  * operator-controlled), just typo defense.
  */
 const MAX_EVENT_RING_SIZE = 1_000_000;
-// Human permissions wait indefinitely by default and still resolve through
-// voter cancellation, session cancellation, and shutdown. Operators can set
-// `BridgeOptions.permissionResponseTimeoutMs` when they need a wall-clock cap.
-const DEFAULT_PERMISSION_TIMEOUT_MS = 0;
-const DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS = 5_000;
 // Bd1z5: per-session cap on pending permissions in flight. A chatty
 // agent making rapid `requestPermission` calls would otherwise grow
 // `pendingPermissions` unboundedly — each entry is a UUID + closure
@@ -2819,53 +2965,15 @@ export function createSessionControlPlane(
   const abandonedRestoreRetryAfterSeconds = restoreRetryAfterSeconds(
     sessionRestoreTimeoutMs,
   );
-  // Bd1yh + Bd1z5: per-permission deadline + per-session pending cap.
-  // Permission caps keep the legacy sentinel behavior; prompt caps are
-  // stricter because they are an admission-control surface.
-  const permissionTimeoutRaw =
-    opts.permissionResponseTimeoutMs ?? DEFAULT_PERMISSION_TIMEOUT_MS;
-  const permissionTimeoutMs =
-    permissionTimeoutRaw > 0 && Number.isFinite(permissionTimeoutRaw)
-      ? // Clamp to 2^31-1: Node treats setTimeout delays larger than
-        // this as 1ms (TimeoutOverflowWarning), which would make a
-        // huge "effectively never" timeout cancel prompts almost
-        // immediately — the opposite of intent. Mirrors the sibling
-        // `resolvePositiveFiniteMs` / `resolvedChannelIdleTimeoutMs`.
-        Math.min(permissionTimeoutRaw, 2_147_483_647)
-      : 0; // 0 = disabled
-  const unattachedPermissionTimeoutRaw =
-    opts.unattachedPermissionTimeoutMs ??
-    DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS;
-  const unattachedPermissionTimeoutMs =
-    unattachedPermissionTimeoutRaw > 0 &&
-    Number.isFinite(unattachedPermissionTimeoutRaw)
-      ? Math.min(unattachedPermissionTimeoutRaw, 2_147_483_647)
-      : 0;
-  const maxPendingRaw =
-    opts.maxPendingPermissionsPerSession ?? DEFAULT_MAX_PENDING_PER_SESSION;
-  const maxPendingPerSession =
-    maxPendingRaw > 0 && Number.isFinite(maxPendingRaw)
-      ? maxPendingRaw
-      : Infinity;
-  const maxPendingPromptsRaw =
-    opts.maxPendingPromptsPerSession ?? DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION;
-  let maxPendingPromptsPerSession: number;
-  if (
-    maxPendingPromptsRaw === 0 ||
-    maxPendingPromptsRaw === Number.POSITIVE_INFINITY
-  ) {
-    maxPendingPromptsPerSession = Infinity;
-  } else if (
-    !Number.isInteger(maxPendingPromptsRaw) ||
-    maxPendingPromptsRaw < 0
-  ) {
-    throw new TypeError(
-      `Invalid maxPendingPromptsPerSession: ${maxPendingPromptsRaw}. ` +
-        `Must be a non-negative integer (0 / Infinity = unlimited).`,
-    );
-  } else {
-    maxPendingPromptsPerSession = maxPendingPromptsRaw;
-  }
+  const {
+    permissionTimeoutMs,
+    unattachedPermissionTimeoutMs,
+    maxPendingPerSession,
+    maxPendingPromptsPerSession,
+  } = resolveBridgePermissionLimits(opts, {
+    maxPendingPermissionsPerSession: DEFAULT_MAX_PENDING_PER_SESSION,
+    maxPendingPromptsPerSession: DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION,
+  });
   // The bound path is the canonical form `spawnOrAttach` compares
   // incoming `workspaceCwd` against. The caller MUST pass an already-
   // canonical value (via `canonicalizeWorkspace`). `runQwenServe`
@@ -4834,6 +4942,12 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      unmarkInteractiveClientDetached(
+        entry,
+        clientId,
+        unattachedPermissionTimeoutMs,
+        permissionMediator,
+      );
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -4859,12 +4973,12 @@ export function createSessionControlPlane(
   // reservation) — never for owner-style registrations.
   const recordAttachRef = (entry: SessionEntry, clientId: string): void => {
     entry.attachRefs.set(clientId, (entry.attachRefs.get(clientId) ?? 0) + 1);
-    if (entry.unattachedPermissionTimers?.size) {
-      for (const timer of entry.unattachedPermissionTimers.values()) {
-        clearTimeout(timer);
-      }
-      entry.unattachedPermissionTimers.clear();
-    }
+    markInteractiveClientAttached(
+      entry,
+      clientId,
+      unattachedPermissionTimeoutMs,
+      permissionMediator,
+    );
   };
 
   // Release one attach-ref for `clientId`. Returns true only when a
@@ -5956,7 +6070,6 @@ export function createSessionControlPlane(
         undefined,
         {
           parentSessionId,
-          ...(personInitiated === true ? { personInitiated: true } : {}),
           sourceType,
           sourceId,
           worktree,
@@ -5969,6 +6082,10 @@ export function createSessionControlPlane(
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
       const clientId = registerClient(entry, requestedClientId);
+      if (personInitiated === true) entry.personInitiated = true;
+      if (entry.parentSessionId === undefined || personInitiated === true) {
+        (entry.interactiveClientIds ??= new Set()).add(clientId);
+      }
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -7649,7 +7766,6 @@ export function createSessionControlPlane(
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
       parentSessionId?: string;
-      personInitiated?: boolean;
       sourceType?: string;
       sourceId?: string;
       worktree?: {
@@ -7673,7 +7789,6 @@ export function createSessionControlPlane(
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
         : {}),
-      ...(options.personInitiated === true ? { personInitiated: true } : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.sourceId !== undefined ? { sourceId: options.sourceId } : {}),
       ...(options.worktree ? { worktree: options.worktree } : {}),
@@ -8929,10 +9044,9 @@ export function createSessionControlPlane(
           ? await resolveHistoryAnchorRecordId(existing, replayFields)
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
-      const interactiveAttach = req.interactiveAttach !== false;
-      if (interactiveAttach) existing.attachCount++;
+      existing.attachCount++;
       const clientId = registerClient(existing, req.clientId);
-      if (interactiveAttach) recordAttachRef(existing, clientId);
+      recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9066,15 +9180,14 @@ export function createSessionControlPlane(
       // owner's `requireZeroAttaches` disconnect-reaper observes our
       // intent. The IIFE folds this counter into `entry.attachCount`
       // at `createSessionEntry` time.
-      const interactiveAttach = req.interactiveAttach !== false;
-      if (interactiveAttach) inFlight.coalesceState.count++;
+      inFlight.coalesceState.count++;
       let restored: BridgeRestoredSession;
       try {
         restored = await inFlight.publicPromise;
       } catch (err) {
         // Roll back our reservation so a subsequent retry isn't
         // permanently skewed if the in-flight restore failed.
-        if (interactiveAttach) inFlight.coalesceState.count--;
+        inFlight.coalesceState.count--;
         throw err;
       }
       const entry = byId.get(restored.sessionId);
@@ -9082,7 +9195,7 @@ export function createSessionControlPlane(
         // Restore owner's session got reaped before our await
         // resumed (channel died mid-microtask, etc). Roll back the
         // reservation too — there's no entry for it to live on.
-        if (interactiveAttach) inFlight.coalesceState.count--;
+        inFlight.coalesceState.count--;
         throw new SessionNotFoundError(
           restored.sessionId,
           'the agent child likely crashed during session restore — retry to restore the session',
@@ -9094,10 +9207,8 @@ export function createSessionControlPlane(
         );
         assertAttachableSessionEntry(restored.sessionId, entry);
       } catch (error) {
-        if (interactiveAttach) {
-          inFlight.coalesceState.count--;
-          entry.attachCount = Math.max(0, entry.attachCount - 1);
-        }
+        inFlight.coalesceState.count--;
+        entry.attachCount = Math.max(0, entry.attachCount - 1);
         throw error;
       }
       // The owner's result carries replay fields selected for the OWNER'S
@@ -9126,10 +9237,8 @@ export function createSessionControlPlane(
       try {
         assertAttachableSessionEntry(restored.sessionId, entry);
       } catch (error) {
-        if (interactiveAttach) {
-          inFlight.coalesceState.count--;
-          entry.attachCount = Math.max(0, entry.attachCount - 1);
-        }
+        inFlight.coalesceState.count--;
+        entry.attachCount = Math.max(0, entry.attachCount - 1);
         throw error;
       }
       // NOTE: do NOT bump entry.attachCount here — `createSessionEntry`
@@ -9140,7 +9249,7 @@ export function createSessionControlPlane(
       const clientId = registerClient(entry, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
-      if (interactiveAttach) recordAttachRef(entry, clientId);
+      recordAttachRef(entry, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9679,11 +9788,9 @@ export function createSessionControlPlane(
         // Self + any coalescers we accumulated while the restore was
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
-        const interactiveAttach = req.interactiveAttach !== false;
-        racedEntry.attachCount +=
-          (interactiveAttach ? 1 : 0) + coalesceState.count;
+        racedEntry.attachCount += 1 + coalesceState.count;
         const clientId = registerClient(racedEntry, req.clientId);
-        if (interactiveAttach) recordAttachRef(racedEntry, clientId);
+        recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
           try {
@@ -9895,6 +10002,7 @@ export function createSessionControlPlane(
       }
       assertAttachableSessionEntry(req.sessionId, entry);
       const clientId = registerClient(entry, req.clientId);
+      (entry.interactiveClientIds ??= new Set()).add(clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -10183,6 +10291,7 @@ export function createSessionControlPlane(
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock close.
       if (!requireIdle) {
+        clearUnattachedPermissionTimers(entry);
         permissionMediator.forgetSession(sessionId);
         entry.pendingPermissionIds.clear();
         entry.pendingInteractions.clear();
@@ -11248,6 +11357,7 @@ export function createSessionControlPlane(
         ...(req.parentSessionId !== undefined
           ? { parentSessionId: req.parentSessionId }
           : {}),
+        ...(req.personInitiated ? { personInitiated: true } : {}),
         ...(req.modelServiceId !== undefined
           ? { modelServiceId: req.modelServiceId }
           : {}),
@@ -11685,7 +11795,7 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
-        req.personInitiated === true,
+        req.personInitiated,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel
@@ -17896,6 +18006,7 @@ export function createSessionControlPlane(
       }
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock kill.
+      clearUnattachedPermissionTimers(entry);
       permissionMediator.forgetSession(sessionId);
       entry.pendingPermissionIds.clear();
       entry.pendingInteractions.clear();
@@ -18061,24 +18172,6 @@ export function createSessionControlPlane(
       // must keep the close-on-last-detach path reachable.
       if (clientId !== undefined && releaseAttachRef(entry, clientId)) {
         if (entry.attachCount > 0) entry.attachCount--;
-        if (
-          entry.attachCount === 0 &&
-          unattachedPermissionTimeoutMs > 0 &&
-          entry.pendingUnattachedPermissions?.size
-        ) {
-          for (const [
-            reqId,
-            rejectOptionId,
-          ] of entry.pendingUnattachedPermissions) {
-            armUnattachedPermissionTimer(
-              entry,
-              reqId,
-              rejectOptionId,
-              unattachedPermissionTimeoutMs,
-              permissionMediator,
-            );
-          }
-        }
       }
       unregisterClient(entry, clientId);
       // Last registered client left. Whether that means close, kill, or

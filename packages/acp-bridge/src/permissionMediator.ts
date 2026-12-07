@@ -599,6 +599,43 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     return true;
   }
 
+  canSettleWithClients(
+    requestId: string,
+    clientIds: ReadonlySet<string>,
+  ): boolean {
+    const pending = this.pending.get(requestId);
+    if (!pending) return true;
+    switch (pending.policy) {
+      case 'first-responder':
+      case 'local-only':
+        return clientIds.size > 0;
+      case 'designated':
+        return pending.originatorClientId === undefined
+          ? clientIds.size > 0
+          : clientIds.has(pending.originatorClientId);
+      case 'consensus': {
+        const needed = this.votesNeededFor(pending);
+        if (needed <= 0) return true;
+        const alreadyVoted = new Set<string>();
+        for (const voters of pending.tallies.values()) {
+          for (const v of voters) alreadyVoted.add(v);
+        }
+        let eligibleAttached = 0;
+        for (const voter of pending.votersAtIssue) {
+          if (clientIds.has(voter) && !alreadyVoted.has(voter)) {
+            eligibleAttached++;
+          }
+        }
+        return eligibleAttached >= needed;
+      }
+      default: {
+        const _exhaustive: never = pending.policy;
+        void _exhaustive;
+        return clientIds.size > 0;
+      }
+    }
+  }
+
   vote(vote: PermissionVote): PermissionVoteOutcome {
     const pending = this.pending.get(vote.requestId);
 

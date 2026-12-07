@@ -393,9 +393,9 @@ export interface BridgeSpawnRequest {
    */
   parentSessionId?: string;
   /**
-   * True when a human operator initiated this sub-session (for example via
-   * `/send`). Exempts the session from the unattended sub-session permission
-   * auto-expiry timer even before a UI client attaches.
+   * True when a human operator initiated this child session (for example via
+   * `/send`), exempting it from opt-in unattended sub-session permission
+   * expiry.
    */
   personInitiated?: boolean;
   /** Immutable attribution supplied by the creator of a fresh session. */
@@ -447,6 +447,12 @@ export interface BridgeStandaloneSpawnRequest {
   sessionId: string;
   /** Explicit standalone parent lineage for a depth-1 sub-session. */
   parentSessionId?: string;
+  /**
+   * True when a human operator initiated this standalone child session (for
+   * example via `/send`), exempting it from opt-in unattended sub-session
+   * permission expiry.
+   */
+  personInitiated?: boolean;
   /** Optional explicit model service id; falls back to settings default. */
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
@@ -576,12 +582,6 @@ export interface BridgeRestoreSessionRequest {
   workspaceCwd: string;
   /** Optional echo of a daemon-issued client id for this session. */
   clientId?: string;
-  /**
-   * Whether this restore represents an interactive client attach that should
-   * increment `attachCount` and disarm unattended permission timers. Defaults
-   * to `true`; automated model follow-ups pass `false`.
-   */
-  interactiveAttach?: boolean;
   /** Internal replay transport for `session/load`; defaults to stream. */
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */

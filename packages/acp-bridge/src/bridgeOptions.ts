@@ -437,10 +437,12 @@ export interface BridgeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
-   * Wall-clock ms before an interactive permission request inside an
-   * unattached spawned sub-session (`parentSessionId` set, `attachCount === 0`)
-   * automatically resolves as denied when no client attaches to answer it.
-   * Defaults to 5000ms. `0` / `Infinity` / non-finite disable the bound.
+   * Opt-in wall-clock ms before a tool permission request inside a
+   * model-spawned sub-session (`parentSessionId` set, `personInitiated !== true`)
+   * automatically expires as denied when no interactive client capable of
+   * settling the request is attached. Defaults to `0` (disabled — wait for a
+   * person, matching `permissionResponseTimeoutMs`). Headless SDK /
+   * automation hosts can set a positive ms bound (e.g. `5000`).
    */
   unattachedPermissionTimeoutMs?: number;
   /**

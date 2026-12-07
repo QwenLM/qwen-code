@@ -7428,6 +7428,7 @@ describe('runQwenServe paired execution engines', () => {
         sessionIdleTimeoutMs: 3_456_789,
         sessionPromptSettledCloseGraceMs: 4567,
         permissionResponseTimeoutMs: 56_789,
+        unattachedPermissionTimeoutMs: 4_321,
         serveWebShell: false,
         ...(paired ? { experimentalPairedEngines: true } : {}),
       },
@@ -7462,6 +7463,7 @@ describe('runQwenServe paired execution engines', () => {
       expect(createBridge).toHaveBeenCalledTimes(4);
       for (const [options] of createBridge.mock.calls) {
         expect(options.eventRingMaxBytes).toBe(1_234_567);
+        expect(options.unattachedPermissionTimeoutMs).toBe(4_321);
       }
       const factoryStorage = spawnFactoryStorage();
       return {
@@ -8693,6 +8695,38 @@ describe('runQwenServe permissionResponseTimeoutMs validation', () => {
         path.join(tmpDir, 'debug', 'daemon', '.stable-writer.lock'),
       ),
     ).toBe(false);
+  });
+
+  it('rejects a non-finite unattachedPermissionTimeoutMs', async () => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qws-pt-')));
+    const fakeBridge = {
+      spawnOrAttach: vi.fn(),
+      shutdown: vi.fn().mockResolvedValue(undefined),
+      killAllSync: vi.fn(),
+    } as unknown as HttpAcpBridge;
+
+    const origEnv = process.env['QWEN_RUNTIME_DIR'];
+    process.env['QWEN_RUNTIME_DIR'] = tmpDir;
+    try {
+      await expect(
+        runQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: tmpDir,
+            maxSessions: 1,
+            unattachedPermissionTimeoutMs: Number.NaN,
+          },
+          { bridge: fakeBridge },
+        ),
+      ).rejects.toThrow(/unattachedPermissionTimeoutMs/);
+    } finally {
+      delete process.env['QWEN_RUNTIME_DIR'];
+      if (origEnv !== undefined) {
+        process.env['QWEN_RUNTIME_DIR'] = origEnv;
+      }
+    }
   });
 });
 

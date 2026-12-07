@@ -66,6 +66,7 @@ const NUMBER_OPTIONS = new Map<
   ['sessionIdleTimeoutMs', 'session-idle-timeout-ms'],
   ['sessionPromptSettledCloseGraceMs', 'session-prompt-settled-close-grace-ms'],
   ['permissionResponseTimeoutMs', 'permission-response-timeout-ms'],
+  ['unattachedPermissionTimeoutMs', 'unattached-permission-timeout-ms'],
   ['rateLimitPrompt', 'rate-limit-prompt'],
   ['rateLimitMutation', 'rate-limit-mutation'],
   ['rateLimitRead', 'rate-limit-read'],

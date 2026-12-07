@@ -98,6 +98,10 @@ import {
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from './session-source.js';
+import {
+  registerUnattachedPermission,
+  unregisterUnattachedPermission,
+} from './session-permission-timeout.js';
 import type { PermissionMediator } from './permission.js';
 import type {
   PermissionRequestRecord,
@@ -769,7 +773,7 @@ export interface BridgeClientSessionEntry {
   attachments: SessionAttachmentStore;
   recordingDegraded: boolean;
   clientIds: ReadonlyMap<string, number>;
-  attachCount?: number;
+  interactiveClientIds?: Set<string>;
   personInitiated?: boolean;
   pendingUnattachedPermissions?: Map<string, string | undefined>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
@@ -954,39 +958,6 @@ export function clearGoalTurn(
  * theatre. Stage 4+ remote-sandbox deployments swap this `Client` for a
  * sandbox-aware variant.
  */
-export function armUnattachedPermissionTimer(
-  entry: BridgeClientSessionEntry,
-  requestId: string,
-  rejectOptionId: string | undefined,
-  timeoutMs: number,
-  mediator: Partial<Pick<PermissionMediator, 'expireUnattended'>>,
-): void {
-  if (
-    timeoutMs <= 0 ||
-    entry.parentSessionId === undefined ||
-    entry.personInitiated === true ||
-    (entry.attachCount ?? 0) > 0
-  ) {
-    return;
-  }
-  const existing = entry.unattachedPermissionTimers?.get(requestId);
-  if (existing !== undefined) {
-    clearTimeout(existing);
-  }
-  const timer = setTimeout(() => {
-    entry.unattachedPermissionTimers?.delete(requestId);
-    if ((entry.attachCount ?? 0) > 0) return;
-    try {
-      mediator.expireUnattended?.(requestId, timeoutMs, rejectOptionId);
-    } catch {
-      // Already resolved or cancelled by another path.
-    }
-  }, timeoutMs);
-  timer.unref();
-  entry.unattachedPermissionTimers ??= new Map();
-  entry.unattachedPermissionTimers.set(requestId, timer);
-}
-
 export class BridgeClient implements Client {
   constructor(
     /**
@@ -1016,7 +987,9 @@ export class BridgeClient implements Client {
       PermissionMediator,
       'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
     > &
-      Partial<Pick<PermissionMediator, 'expireUnattended'>>,
+      Partial<
+        Pick<PermissionMediator, 'expireUnattended' | 'canSettleWithClients'>
+      >,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
      * if no client vote arrives. 0 = disabled. Forwarded directly to
@@ -1355,9 +1328,7 @@ export class BridgeClient implements Client {
           typeof rejectOption?.optionId === 'string'
             ? rejectOption.optionId
             : undefined;
-        entry.pendingUnattachedPermissions ??= new Map();
-        entry.pendingUnattachedPermissions.set(requestId, rejectOptionId);
-        armUnattachedPermissionTimer(
+        registerUnattachedPermission(
           entry,
           requestId,
           rejectOptionId,
@@ -1368,12 +1339,7 @@ export class BridgeClient implements Client {
       const resolution = await promise;
       return resolutionToAcpResponse(resolution);
     } finally {
-      const activeTimer = entry.unattachedPermissionTimers?.get(requestId);
-      if (activeTimer !== undefined) {
-        clearTimeout(activeTimer);
-        entry.unattachedPermissionTimers?.delete(requestId);
-      }
-      entry.pendingUnattachedPermissions?.delete(requestId);
+      unregisterUnattachedPermission(entry, requestId);
       entry.pendingPermissionIds.delete(requestId);
       entry.pendingInteractions.delete(requestId);
     }

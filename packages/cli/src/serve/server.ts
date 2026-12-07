@@ -114,6 +114,7 @@ import {
   type ServeModelProviderRuntimeSyncResult,
   type ServeOptions,
 } from './types.js';
+import { pickBridgePermissionTimeoutOptions } from './permission-timeout-options.js';
 import { acpChildExtraArgs } from './acp-child-extra-args.js';
 import {
   mountWebShellAssets,
@@ -1648,10 +1649,9 @@ export function createServeApp(
         maxJournalBytes: opts.maxJournalBytes,
         initializeTimeoutMs: opts.initializeTimeoutMs,
         sessionRestoreTimeoutMs,
-        permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs,
-        ...(opts.restoreAskUserQuestion === true
-          ? { restoreAskUserQuestion: true }
-          : {}),
+        ...pickBridgePermissionTimeoutOptions(opts),
+        restoreAskUserQuestion:
+          opts.restoreAskUserQuestion === true || undefined,
         ...defaultBridgeChannels(),
         boundWorkspace,
         sessionShellCommandEnabled,
