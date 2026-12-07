@@ -2406,6 +2406,13 @@ function testUpdaterMirrorConfiguration() {
     main,
     /app\.updater_builder\(\)\s*\.timeout\(UPDATE_CHECK_TIMEOUT\)/,
   );
+  assert.match(
+    main,
+    /const UPDATE_FEED_URLS: \[&str; 2\] = \[\s*"https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/desktop\/latest\/desktop-latest\.json",\s*"https:\/\/github\.com\/QwenLM\/qwen-code\/releases\/download\/desktop-latest\/desktop-latest\.json",\s*\];/,
+  );
+  assert.match(main, /for endpoint in UPDATE_FEED_URLS \{/);
+  assert.match(main, /\.endpoints\(vec!\[endpoint\]\)/);
+  assert.match(main, /Ok\(Some\(update\)\) => return Ok\(Some\(update\)\)/);
   assert.match(main, /"QWEN_DESKTOP_DISABLE_UPDATES"/);
   // The adapter must actually read the env var: without this pin, rewiring
   // updates_disabled() to any other source keeps every other gate green.

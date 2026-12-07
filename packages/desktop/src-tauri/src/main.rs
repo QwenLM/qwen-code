@@ -38,6 +38,10 @@ const DEFAULT_WORKSPACE_DIRECTORY: &str = "Qwen";
 const DESKTOP_DOWNLOAD_URL: &str =
     "https://github.com/QwenLM/qwen-code/releases/tag/desktop-latest";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const UPDATE_FEED_URLS: [&str; 2] = [
+    "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/desktop/latest/desktop-latest.json",
+    "https://github.com/QwenLM/qwen-code/releases/download/desktop-latest/desktop-latest.json",
+];
 // Managed deployments pin the app version and apply updates themselves; this
 // is their hard off-switch for the startup update check (#12575).
 const DISABLE_UPDATES_ENV: &str = "QWEN_DESKTOP_DISABLE_UPDATES";
@@ -947,13 +951,29 @@ fn check_updates_silently(app: AppHandle) {
 }
 
 async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
-    app.updater_builder()
-        .timeout(UPDATE_CHECK_TIMEOUT)
-        .build()
-        .map_err(|error| format!("Failed to initialize updater: {error}"))?
-        .check()
-        .await
-        .map_err(|error| format!("Failed to check for updates: {error}"))
+    let mut successful_check = false;
+    let mut errors = Vec::new();
+    for endpoint in UPDATE_FEED_URLS {
+        let endpoint = Url::parse(endpoint)
+            .map_err(|error| format!("Invalid updater endpoint {endpoint}: {error}"))?;
+        let result = app.updater_builder()
+            .timeout(UPDATE_CHECK_TIMEOUT)
+            .endpoints(vec![endpoint])
+            .map_err(|error| format!("Failed to configure updater: {error}"))?
+            .build()
+            .map_err(|error| format!("Failed to initialize updater: {error}"))?
+            .check()
+            .await;
+        match result {
+            Ok(Some(update)) => return Ok(Some(update)),
+            Ok(None) => successful_check = true,
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+    if successful_check {
+        return Ok(None);
+    }
+    Err(format!("Failed to check for updates: {}", errors.join("; ")))
 }
 
 fn is_safe_external_url(url: &Url) -> bool {
