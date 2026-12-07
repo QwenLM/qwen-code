@@ -81,7 +81,10 @@ import {
   streamLinkedLaunch,
   type DaemonLinkError,
 } from './daemon-link-client.js';
-import type { DaemonLink } from './daemon-links.js';
+import {
+  readDaemonLinks as readDaemonLinkFile,
+  type DaemonLink,
+} from './daemon-links.js';
 import type { StandaloneSessionService } from './conversations/standalone-session-service.js';
 import {
   resolveSessionIdForRestore,
@@ -446,10 +449,7 @@ export interface CreateSubSessionLauncherOptions {
    * means this launcher cannot run sub-sessions in another workspace.
    */
   resolveWorkspace?: (selector: string) => SubSessionWorkspaceResolution;
-  /**
-   * The daemons this daemon's operator linked. Absent means this launcher
-   * cannot run sub-sessions on another daemon.
-   */
+  /** The daemons this daemon's operator linked; defaults to the link file. */
   readDaemonLinks?: () => DaemonLink[];
   /** Whether this launcher's own workspace is trusted, read per launch. */
   isTrusted?: (bridge: AcpSessionBridge) => boolean;
@@ -1299,7 +1299,7 @@ export function createSubSessionLauncher(
     notifySentCompletion = false,
     isolatedWorkspace,
     resolveWorkspace,
-    readDaemonLinks,
+    readDaemonLinks = readDaemonLinkFile,
     isTrusted,
     getWorktreeRoot,
   } = opts;
@@ -2527,9 +2527,6 @@ export function createSubSessionLauncher(
 
   /** The link the model named, refused with the names it could use. */
   const findLink = (name: string): DaemonLink => {
-    if (!readDaemonLinks) {
-      throw new Error('Sub-sessions on another daemon are not available here.');
-    }
     let links: DaemonLink[];
     try {
       links = readDaemonLinks();

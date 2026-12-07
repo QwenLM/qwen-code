@@ -638,6 +638,7 @@ import {
   readDaemonInputAnnotations,
   readPromptSource,
 } from './daemon-prompt-context.js';
+import { subSessionCreateParams } from './sub-session-request.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
@@ -4225,22 +4226,10 @@ export class Session implements SessionContext {
     };
     this.config.setSubSessionSpawner(
       async (req) => {
-        const resp = await request(SERVE_CONTROL_EXT_METHODS.createSubSession, {
-          prompt: req.prompt,
-          completion: req.completion,
-          ...(req.model ? { model: req.model } : {}),
-          ...(req.name ? { name: req.name } : {}),
-          ...(req.workspace !== undefined
-            ? {
-                workspace: req.workspace,
-                workspaceGeneration: req.workspaceGeneration,
-                ...(req.daemon ? { daemon: req.daemon } : {}),
-                ...(req.requiresYolo ? { requiresYolo: true } : {}),
-                ...(req.requiresAutoMode ? { requiresAutoMode: true } : {}),
-              }
-            : {}),
-          ...(req.sessionId ? { sessionId: req.sessionId } : {}),
-        });
+        const resp = await request(
+          SERVE_CONTROL_EXT_METHODS.createSubSession,
+          subSessionCreateParams(req),
+        );
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(
             'create_sub_session: bridge returned non-string sessionId',
