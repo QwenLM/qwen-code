@@ -15,15 +15,17 @@ P0 阶段已补齐 Managed Agent Server `/acp` 的核心标准方法、多模态
 5. **缺少 `/acp` WebSocket 升级传输（`ws://.../acp`）**：使用 `AcpWsTransport` 的客户端无法在 `/acp` 上通过单条 WebSocket 多路复用 JSON-RPC。
 
 ### 本期范围（P1）
+
 1. **统一 JSON-RPC 2.0 错误信封与 HTTP 边界对齐**：
    - 所有 `POST /acp` 协议、校验与状态层的同步拒绝（`400`/`403`/`404`/`409`/`410`/`413`/`429`/`501`/`503`）统一返回带关联 `id` 和 `error.data.{code, httpStatus}` 的 JSON-RPC 2.0 错误体；异步 SSE 错误帧同样附带 `error.data.httpStatus`（来自 `SignatureAuthFilter` 与 `requireActorId` 的传输层鉴权拒绝仍保持 MA 标准 `401` 契约）。
    - 对 JSON-RPC 批量数组（`[...]`）返回 HTTP `501 Not Implemented`。
    - 非 `initialize` 的 `POST /acp` 缺少 `Acp-Connection-Id` 时返回 HTTP `400`（`acp_connection_required`），未知/过期/跨 Actor 连接保持 `404`（`acp_connection_not_found`）。
-   - `503` 连接容量拒绝附带 `Retry-After: 5`。
-   - 将 `/acp` 单消息体上限从 1 MiB 提升至 10 MiB，覆盖 MA 8 MiB 附件上限与 JSON 开销。
+   - `503` 拒绝统一附带 `Retry-After: 5`。
+   - `initialize` 将 `params.protocolVersion` 视为可选（缺省默认协商为协议版本 `1`，传入非整数仍返回 `400`），与 Daemon `dispatch.ts` 及 `AcpHttpTransport`/`AcpWsTransport` 保持一致。
+   - 将 `/acp` 单消息体上限从 1 MiB 提升至 10 MiB 编码后 JSON 字节数（与 Daemon 10 MiB 上限及 MA 默认 `qwen.managed-agent.auth.max-signed-body-bytes` 对齐；签名模式下由 `SignatureAuthFilter` 先行按 `max-signed-body-bytes` 校验）。
 2. **基于 SQL 的 pre-attach 缓冲与可选 `Acp-Session-Id` 请求头**：
    - 允许在 `GET /acp` 控制流建立前（`control_stream_gen == 0`）接收控制类 `POST /acp`，以及在 `GET /acp` 会话流建立前（`stream_gen == 0`）接收会话类 `POST /acp` 与 `session/prompt`（仍对未知会话返回 `404`，对已终态关闭会话返回 `410 acp_stream_closed`）。由于回复与事件均持久化在 SQL（`ma_acp_control_request`、`ma_acp_session_binding`、`ma_public_event`），无需内存 pre-attach 缓冲队列即可保持跨副本无状态。
-   - 会话类 `POST /acp` 请求及 `session/cancel` 通知在未传 `Acp-Session-Id` 请求头时回退读取 `params.sessionId`（两者同时存在但不一致时仍返回 `400`）。
+   - 会话类 `POST /acp` 请求及 `session/cancel` 通知在未传 `Acp-Session-Id` 请求头时回退读取 `params.sessionId`（两者同时存在但不一致时仍返回 `400`）。WebSocket `/acp` 无 `Acp-Session-Id` 请求头，仅从 `params.sessionId`（或审批回复对应的活跃待决 Action）解析目标会话。
 3. **`session/permission` 辅助 RPC**：
    - 经由控制流路由，接受 `{ requestId, sessionId?, outcome, answers? }`（同时支持权限审批与结构化提问 Action）；`sessionId` 优先取 `params.sessionId` 或请求头，缺失时遍历当前连接处于 `TRACKING` 状态的绑定查找归属会话，复用与标准 `session/request_permission` 应答相同的决策校验与 CAS 去重逻辑。
    - 成功返回 `{}`，失败返回兼容 Daemon 的 `data.httpStatus`（`400` 参数/选项非法、`403` 会话未绑定到当前连接、`404` Action 不存在或已结束、`409` 重复/已处理）。
@@ -31,9 +33,10 @@ P0 阶段已补齐 Managed Agent Server `/acp` 的核心标准方法、多模态
    - 在 `turn.completed` 时尽力查询 `ManagedSessionDiagnosticsService.context(...)`；当存在与当前结束 Turn 匹配且未过期的上下文用量（`inputTokens >= 0` 且 `contextWindowSize > 0`）时，在 `seq * 100 + 0` 发出 `{ sessionUpdate: "usage_update", used, size }`，紧随其后在 `seq * 100 + 1` 发出 Prompt 终态回复；不可用时保持终态回复在 `seq * 100 + 0`。
 5. **多路复用 `/acp` WebSocket 升级（`ws://.../acp`）**：
    - 在 `/acp` 注册 Spring WebSocket 处理器，与 HTTP/SSE 共存（`@GetMapping(value = "/acp", produces = MediaType.TEXT_EVENT_STREAM_VALUE, headers = "!Sec-WebSocket-Key")`），复用既有 `TenantContextFilter` 与 `SignatureAuthFilter` 鉴权。
-   - 要求首帧必须为 `initialize`（30 秒超时），复用 SQL 控制流与会话流泵将控制回复、会话事件及审批请求串行推送到同一 WebSocket 连接；拒绝二进制帧（关闭码 `1003`）；断连时关闭 SQL 连接并停止全部本地泵。
+   - 要求首帧必须为 `initialize`（30 秒超时，握手阶段受 128 全局 / 32 单租户的 pre-initialize 额度约束），复用 SQL 控制流与会话流泵将控制回复、会话事件及审批请求串行推送到同一 WebSocket 连接，并通过协议层 `Ping` 保活及时探测断连对端；拒绝二进制帧（关闭码 `1003`）；断连时关闭 SQL 连接并停止全部本地泵。
 
 ### 非本期范围 / 延后项
+
 - **`available_commands_update`**：待 MA 提供公开斜杠命令注册表及命令/技能变更的公开事件后再补齐，避免在会话 SSE 建连时插入非事件驱动的合成帧破坏既有流序。
 - **浏览器 ticket 模式的 `/acp` WebSocket 鉴权（`Sec-WebSocket-Protocol: qwen-bearer.*`）**：SDK/CLI/网关客户端可通过标准 HTTP 头完成升级鉴权；如后续 WebShell 切换至 WS `/acp`，可复用 `TerminalTicketStore` 模式单独补齐。
 - **P2（`_qwen/*` 厂商扩展与基于 WS 的 Client-MCP）**：继续在 `#19386` 跟踪。
@@ -41,25 +44,29 @@ P0 阶段已补齐 Managed Agent Server `/acp` 的核心标准方法、多模态
 ## 2. 架构与存储变更
 
 ### 2.1 SQL Schema（`V1__managed_schema.sql`）
+
 - 原地扩展 `ck_ma_acp_control_request_method` 允许 `'session/permission'`（18 字符，在 `VARCHAR(32)` 内），不新增表或列。
 
 ### 2.2 SSE 与 WebSocket 共享 `FrameSink`
+
 - 在 `ManagedAcpController` 中引入包级私有最小接口 `FrameSink`（`send(long id, JsonNode frame)` 与 `keepalive()`），使 `serveControlStream` 与 `serveSessionStream` 在 HTTP+SSE 与 WebSocket 之间 100% 复用 SQL 轮询、租约续期、代际围栏、事件投影与权限吊销逻辑。
-- WebSocket 侧通过单连接发送锁串行写出 `TextMessage`，并在控制流写出 `session/new`、`session/load`、`session/resume` 成功结果时自动为对应 `sessionId` 启动会话流泵。
+- WebSocket 侧在单连接发送锁下串行写出 `TextMessage` 并通过 `keepalive()` 发送协议层 `PingMessage`，使半开/断网连接在心跳时即触发异常并释放 SQL 连接额度；控制流写出 `session/new`、`session/load`、`session/resume` 成功结果时自动为对应 `sessionId` 启动会话流泵，且在会话泵因瞬时异常退出后，下次派发会话方法时可从 `lastEmittedId` 自动重挂。
 
 ### 2.3 基于 SQL 的 Pre-Attach 缓冲
+
 - 控制流：`control_stream_gen == 0` 时即允许写入 `ma_acp_control_request (stream_scope = 'CONTROL')`；后续 `GET /acp` 首次附着（`control_stream_gen: 0 -> 1`）即按 `id >= 1` 顺序冲刷已排队/已完成回复。未认领连接仍受 `UNCLAIMED_TTL`（2 分钟）/ `ACTIVE_TTL`（15 分钟）与 `MAX_CONTROL_REQUESTS`（256）约束。
 - 会话流：`store.requireOpenBinding` 与 `store.reservePrompt` 校验 `stream_closed_at IS NULL` 而不强制 `stream_gen > 0`；未附着前提交的 `session/prompt` 与 `SESSION` 作用域 RPC 均持久化在 SQL 中，`GET /acp`（`Acp-Session-Id`）建连后立即按序投递。首次建连前携带 `Last-Event-ID` 仍返回 `410 acp_replay_expired`。
 
 ### 2.4 `session/permission` 路由与解析
-- 新增 `ManagedAcpStore.listTrackingBindings(connectionHash)` 查询当前连接处于活跃追踪态的绑定（受 `MAX_SESSIONS = 16` 限制）。
+
+- 新增 `ManagedAcpStore.listTrackingBindings(connectionHash)` 查询当前连接满足 `stream_closed_at IS NULL AND prompt_state = 'TRACKING' AND prompt_turn_id IS NOT NULL` 的绑定（总数受 `MAX_SESSIONS = 16` 限制）。
 - 当请求显式携带 `sessionId` 时校验归属当前连接（未绑定返回 `403`）；未携带时扫描活跃绑定定位持有 `actionId = requestId` 的会话（未找到返回 `404`），统一走抽取后的 `applyActionDecision(...)` 逻辑。
 
 ## 3. 风险与约束
 
 - **WebSocket 租户与 Actor 安全**：`/acp` 已由 `PublicSurface.covers("/acp")` 覆盖，升级请求先经过 `TenantContextFilter` 与 `SignatureAuthFilter`，握手拦截器再校验非空 `actorId`（缺失返回 `401`）。
 - **Spring MVC 与 WebSocket 同路径共存**：`@GetMapping("/acp")` 增加 `headers = "!Sec-WebSocket-Key"` 后，SSE 请求（包括默认携带 `Upgrade: h2c` 的 JDK `HttpClient`）继续由 `ManagedAcpController` 处理，遵循 RFC 6455 携带 `Sec-WebSocket-Key` 的 WebSocket 升级请求落到 `ManagedAcpWebSocketHandler`，同时 `SurfaceRegistryGateTest` 看到的 `GET /acp` 路由保持不变。
-- **容器缓冲区共存**：`AcpWebSocketConfig` 通过 `SmartInitializingSingleton`（`acpWebSocketBufferInitializer`）在真实容器存在 `jakarta.websocket.server.ServerContainer` 时将单帧缓冲区下限提升至 10 MiB，既避免与 `TerminalWebSocketConfig` 的 `ServletServerContainerFactoryBean` 产生 Bean 冲突，也在 `MockServletContext` 切片测试中安全空转。
+- **单会话缓冲区隔离与 Pre-Init 限额**：`ManagedAcpWebSocketHandler` 在升级完成后按单个 ACP 会话调用 `session.setTextMessageSizeLimit(MAX_REQUEST_BYTES + 1)`，不修改共享的 `ServerContainer` 默认值，保持 `TerminalWebSocketConfig` 的 8 MiB 文本/二进制限制不受影响，并允许刚好超出 10 MiB 的文本帧进入处理器返回 JSON-RPC `413 acp_payload_too_large`（远超缓冲上限的帧仍由容器以 `1009` 关闭）。未初始化的升级连接受内存配额限制（全局 128 / 单租户 32，超限返回 `503` + `Retry-After: 5`），初始化后即释放并转由 SQL 连接额度约束。
 - **诊断容错隔离**：`usage_update` 查询吞掉非吊销异常，确保诊断不可用或并发变更不会阻断 `turn.completed` 投递。
 
 ## 4. 验证计划与验收标准

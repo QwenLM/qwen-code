@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.api.ManagedAcpController;
+import com.alibaba.qwen.code.managedagent.api.ManagedAcpWebSocketHandler;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -41,6 +43,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -111,6 +114,7 @@ class ManagedAgentAcpIntegrationTest {
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
     @Autowired @Qualifier("managedJdbcTemplate") private JdbcTemplate jdbc;
+    @Autowired private ManagedAcpWebSocketHandler wsHandler;
     @MockitoBean private ManagedAgentService sessions;
     @MockitoBean private ManagedActionService actions;
     @MockitoBean private ManagedSessionDiagnosticsService diagnostics;
@@ -2278,6 +2282,260 @@ class ManagedAgentAcpIntegrationTest {
         assertThat(remaining).isZero();
     }
 
+    @Test
+    void turnTerminalResumeRecoversAcrossStaleAndFreshDiagnosticsFlips() throws Exception {
+        AtomicInteger turnNum = new AtomicInteger();
+        AtomicReference<JsonNode> diagResponse = new AtomicReference<>(json.readTree("""
+                {"stale":true,"context":{"turnId":"turn-1","inputTokens":1500,"contextWindowSize":128000}}
+                """));
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
+            int num = turnNum.incrementAndGet();
+            String tid = "turn-" + num;
+            long base = (num - 1) * 2L;
+            events.add(event(base + 1, tid, "item.output_text.delta", "m-" + num, Map.of("text", "Reply " + num),
+                    false));
+            events.add(event(base + 2, tid, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+            return new CommandAdmission(SESSION, tid, "running", false);
+        });
+        when(diagnostics.context(TENANT, ACTOR, SESSION)).thenAnswer(ignored -> diagResponse.get());
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            // 1. Turn 1 settles while diagnostics are stale -> terminal emitted at 200 (DONE, lastEmittedId=200).
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                assertThat(nextEvent(output).id()).isEqualTo("100");
+                SseFrame done1 = nextEvent(output);
+                assertThat(done1.id()).isEqualTo("200");
+                assertThat(done1.payload().path("id").asInt()).isEqualTo(3);
+            }
+            // Diagnostics turn fresh for turn-1; resuming below 200 (client missed 200) must emit usage@200 + term@201.
+            diagResponse.set(json.readTree("""
+                    {"stale":false,"context":{"turnId":"turn-1","inputTokens":1500,"contextWindowSize":128000}}
+                    """));
+            try (BufferedReader resumedBelow = stream(connection, SESSION, "100")) {
+                SseFrame usage = nextEvent(resumedBelow);
+                assertThat(usage.id()).isEqualTo("200");
+                assertThat(usage.payload().at("/params/update/sessionUpdate").asText()).isEqualTo("usage_update");
+                SseFrame term = nextEvent(resumedBelow);
+                assertThat(term.id()).isEqualTo("201");
+                assertThat(term.payload().path("id").asInt()).isEqualTo(3);
+                assertThat(term.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+
+            // 2. Turn 2 settles with fresh diagnostics -> usage@400 + terminal@401 (DONE, lastEmittedId=401).
+            diagResponse.set(json.readTree("""
+                    {"stale":false,"context":{"turnId":"turn-2","inputTokens":2400,"contextWindowSize":128000}}
+                    """));
+            try (BufferedReader output = stream(connection, SESSION, "201")) {
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
+                         "sessionId":"s1","prompt":[{"type":"text","text":"Second turn"}]}}
+                        """, 202);
+                assertThat(nextEvent(output).id()).isEqualTo("300");
+                assertThat(nextEvent(output).id()).isEqualTo("400");
+                SseFrame done2 = nextEvent(output);
+                assertThat(done2.id()).isEqualTo("401");
+                assertThat(done2.payload().path("id").asInt()).isEqualTo(4);
+            }
+            // Diagnostics turn stale; client resumes at 400 (received usage@400, missed term@401) -> receives term@401.
+            diagResponse.set(json.readTree("""
+                    {"stale":true,"context":{"turnId":"turn-2","inputTokens":2400,"contextWindowSize":128000}}
+                    """));
+            try (BufferedReader resumedAfterUsage = stream(connection, SESSION, "400")) {
+                SseFrame replayedTerm = nextEvent(resumedAfterUsage);
+                assertThat(replayedTerm.id()).isEqualTo("401");
+                assertThat(replayedTerm.payload().path("id").asInt()).isEqualTo(4);
+                assertThat(replayedTerm.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+
+                // 3. Turn 3 completes with stale=false but mismatched turnId -> omits usage_update, terminal at 600.
+                diagResponse.set(json.readTree("""
+                        {"stale":false,"context":{"turnId":"turn-other","inputTokens":999,"contextWindowSize":128000}}
+                        """));
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{
+                         "sessionId":"s1","prompt":[{"type":"text","text":"Third turn"}]}}
+                        """, 202);
+                assertThat(nextEvent(resumedAfterUsage).id()).isEqualTo("500");
+                SseFrame done3 = nextEvent(resumedAfterUsage);
+                assertThat(done3.id()).isEqualTo("600");
+                assertThat(done3.payload().path("id").asInt()).isEqualTo(5);
+            }
+            // Reconnect at 600 after stale/no-usage settlement with fresh turn-3 diagnostics must not duplicate 601.
+            diagResponse.set(json.readTree("""
+                    {"stale":false,"context":{"turnId":"turn-3","inputTokens":3000,"contextWindowSize":128000}}
+                    """));
+            try (BufferedReader resumedAtTerm = stream(connection, SESSION, "600")) {
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":6,"method":"session/cancel","params":{"sessionId":"s1"}}
+                        """, 202);
+                SseFrame cancelReply = nextEvent(resumedAtTerm);
+                assertThat(cancelReply.id()).isEqualTo("667");
+                assertThat(cancelReply.payload().path("id").asInt()).isEqualTo(6);
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void sdkInitializeWithoutProtocolVersion413And429EnvelopesAndDeletedSessionPermission404() throws Exception {
+        // Exact AcpHttpTransport initialize payload without protocolVersion defaults to 1.
+        var sdkInit = post(null, null, """
+                {"jsonrpc":"2.0","id":1,"method":"initialize",
+                 "params":{"clientInfo":{"name":"qwen-code-sdk","version":"1.0.0"}}}
+                """, 200);
+        String connection = sdkInit.headers().firstValue("Acp-Connection-Id").orElseThrow();
+        assertThat(json.readTree(sdkInit.body()).at("/result/protocolVersion").asInt()).isEqualTo(1);
+
+        // Non-integral protocolVersion is still rejected with 400 acp_invalid_params.
+        var badVersion = post(null, null,
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"v1\"}}",
+                400);
+        assertThat(json.readTree(badVersion.body()).at("/error/data/code").asText()).isEqualTo("acp_invalid_params");
+
+        try (BufferedReader control = stream(connection, null)) {
+            // Body > 10 MiB returns 413 JSON-RPC envelope.
+            String oversized = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"authenticate\",\"params\":{\"pad\":\""
+                    + "a".repeat(ManagedAcpController.MAX_REQUEST_BYTES + 16) + "\"}}";
+            var tooLarge = post(connection, null, oversized, 413);
+            JsonNode largeBody = json.readTree(tooLarge.body());
+            assertThat(largeBody.at("/error/data/code").asText()).isEqualTo("acp_payload_too_large");
+            assertThat(largeBody.at("/error/data/httpStatus").asInt()).isEqualTo(413);
+
+            // Deleted backing session propagates 404 session_not_found instead of acp_permission_not_found.
+            create(connection, control);
+            post(connection, SESSION, PROMPT, 202);
+            when(actions.get(TENANT, ACTOR, SESSION, "act-deleted", true))
+                    .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":20,"method":"session/permission","params":{
+                     "requestId":"permission-act-deleted","sessionId":"s1",
+                     "outcome":{"outcome":"selected","optionId":"allow"}}}
+                    """, 202);
+            JsonNode permNotFound = next(control);
+            assertThat(permNotFound.path("id").asInt()).isEqualTo(20);
+            assertThat(permNotFound.at("/error/data/code").asText()).isEqualTo("session_not_found");
+            assertThat(permNotFound.at("/error/data/httpStatus").asInt()).isEqualTo(404);
+
+            // Reaching MAX_SESSIONS (16) returns 429 acp_session_limit JSON-RPC envelope.
+            String connHash = DigestUtils.sha256Hex(connection);
+            for (int index = 2; index <= 16; index++) {
+                jdbc.update("INSERT INTO ma_acp_session_binding (connection_hash, session_id, stream_gen,"
+                                + " stream_floor_seq, last_emitted_id, prompt_state, gmt_create, gmt_modified)"
+                                + " VALUES (?, ?, 0, 0, 0, 'IDLE', 1, 1)",
+                        connHash, "s-fill-" + index);
+            }
+            var sessionCap = post(connection, null, """
+                    {"jsonrpc":"2.0","id":21,"method":"session/new","params":{"cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 429);
+            JsonNode capBody = json.readTree(sessionCap.body());
+            assertThat(capBody.path("id").asInt()).isEqualTo(21);
+            assertThat(capBody.at("/error/data/code").asText()).isEqualTo("acp_session_limit");
+            assertThat(capBody.at("/error/data/httpStatus").asInt()).isEqualTo(429);
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void webSocketSupportsSdkInitPingKeepaliveInitTimeoutOversize413AndResumeLoadPumps() throws Exception {
+        // 1. Silent uninitialized client is closed with 1008 when initTimeout elapses.
+        Object originalTimeout = ReflectionTestUtils.getField(wsHandler, "initTimeout");
+        try {
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", Duration.ofMillis(150));
+            WsCollector silentCollector = new WsCollector();
+            connectWs(silentCollector);
+            assertThat(silentCollector.awaitCloseCode()).isEqualTo(1008);
+        } finally {
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", originalTimeout);
+        }
+
+        // 2. SDK initialize without protocolVersion succeeds, emits protocol Ping keepalive, handles 413, and
+        //    attaches Session pumps on both session/resume and session/load.
+        PublicSession stored = mock(PublicSession.class);
+        when(stored.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(stored);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s2")).thenReturn(stored);
+        SessionRecord session2 = mock(SessionRecord.class);
+        when(session2.lastSequence()).thenReturn(0L);
+        when(sessions.requireReadableSession(TENANT, ACTOR, "s2")).thenReturn(session2);
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(), false, null));
+        when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
+                .thenReturn(new PublicList<>("list", List.of(), false, null));
+        when(sessions.listPublicItems(TENANT, ACTOR, "s2", null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        List<PublicEvent> s2Events = new CopyOnWriteArrayList<>();
+        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq("s2"), anyLong(), eq(100))).thenAnswer(inv -> {
+            long after = inv.getArgument(3);
+            return new PublicList<>("list", s2Events.stream().filter(e -> e.sequence() > after).toList(), false, null);
+        });
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(inv -> {
+            events.add(event(1, "turn-r", "item.output_text.delta", "m-r", Map.of("text", "Resumed reply"), false));
+            events.add(event(2, "turn-r", "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+            return new CommandAdmission(SESSION, "turn-r", "running", false);
+        });
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq("s2"), any())).thenAnswer(inv -> {
+            s2Events.add(event(1, "turn-l", "item.output_text.delta", "m-l", Map.of("text", "Loaded reply"), false));
+            s2Events.add(event(2, "turn-l", "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+            return new CommandAdmission("s2", "turn-l", "running", false);
+        });
+
+        WsCollector collector = new WsCollector();
+        WebSocket ws = connectWs(collector);
+        try {
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize",
+                     "params":{"clientInfo":{"name":"qwen-code-sdk","version":"1.0.0"}}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            JsonNode initReply = collector.nextJson(json);
+            assertThat(initReply.path("id").asInt()).isEqualTo(1);
+            assertThat(initReply.at("/result/protocolVersion").asInt()).isEqualTo(1);
+            // Control stream emits an immediate protocol Ping keepalive on idle first pass.
+            collector.awaitPing();
+
+            // Exactly MAX_REQUEST_BYTES + 1 byte text frame hits per-session limit and returns JSON-RPC 413.
+            String prefix = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"authenticate\",\"params\":{\"p\":\"";
+            String suffix = "\"}}";
+            int padLen = ManagedAcpController.MAX_REQUEST_BYTES + 1 - prefix.length() - suffix.length();
+            ws.sendText(prefix + "x".repeat(padLen) + suffix, true).get(5, TimeUnit.SECONDS);
+            JsonNode tooLarge = collector.nextJson(json);
+            assertThat(tooLarge.at("/error/data/code").asText()).isEqualTo("acp_payload_too_large");
+            assertThat(tooLarge.at("/error/data/httpStatus").asInt()).isEqualTo(413);
+
+            // session/resume attaches Session pump and streams prompt output on the same WebSocket.
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":2,"method":"session/resume",
+                     "params":{"sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/sessionId").asText()).isEqualTo(SESSION);
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":3,"method":"session/prompt",
+                     "params":{"sessionId":"s1","prompt":[{"type":"text","text":"After resume"}]}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/params/update/content/text").asText()).isEqualTo("Resumed reply");
+            assertThat(collector.nextJson(json).path("id").asInt()).isEqualTo(3);
+
+            // session/load attaches Session pump and streams prompt output on the same WebSocket.
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":4,"method":"session/load",
+                     "params":{"sessionId":"s2","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).path("id").asInt()).isEqualTo(4);
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":5,"method":"session/prompt",
+                     "params":{"sessionId":"s2","prompt":[{"type":"text","text":"After load"}]}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/params/update/content/text").asText()).isEqualTo("Loaded reply");
+            assertThat(collector.nextJson(json).path("id").asInt()).isEqualTo(5);
+        } finally {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            collector.awaitCloseCode();
+        }
+    }
+
     private WebSocket connectWs(WsCollector collector) throws Exception {
         return http.newWebSocketBuilder()
                 .header("X-Qwen-Tenant-Id", TENANT)
@@ -2289,6 +2547,7 @@ class ManagedAgentAcpIntegrationTest {
     private static final class WsCollector implements WebSocket.Listener {
         private final BlockingQueue<String> messages = new LinkedBlockingQueue<>();
         private final CompletableFuture<Integer> closeCode = new CompletableFuture<>();
+        private final CompletableFuture<Boolean> pingReceived = new CompletableFuture<>();
         private final StringBuilder buffer = new StringBuilder();
 
         @Override
@@ -2300,6 +2559,12 @@ class ManagedAgentAcpIntegrationTest {
             }
             webSocket.request(1);
             return null;
+        }
+
+        @Override
+        public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
+            pingReceived.complete(Boolean.TRUE);
+            return WebSocket.Listener.super.onPing(webSocket, message);
         }
 
         @Override
@@ -2321,6 +2586,10 @@ class ManagedAgentAcpIntegrationTest {
 
         int awaitCloseCode() throws Exception {
             return closeCode.get(6, TimeUnit.SECONDS);
+        }
+
+        void awaitPing() throws Exception {
+            assertThat(pingReceived.get(6, TimeUnit.SECONDS)).isTrue();
         }
     }
 

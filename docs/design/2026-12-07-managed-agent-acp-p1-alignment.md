@@ -15,15 +15,17 @@ P0 aligned Managed Agent Server's `/acp` endpoint with Daemon's core standard AC
 5. **No `/acp` WebSocket transport (`ws://.../acp`)**: Clients using `AcpWsTransport` cannot upgrade `GET /acp` to a multiplexed JSON-RPC WebSocket.
 
 ### In scope (P1)
+
 1. **Unified JSON-RPC 2.0 error envelopes & HTTP edge alignment on `/acp`**:
    - Return JSON-RPC 2.0 error envelopes with correlated `id` and `error.data.{code, httpStatus}` for all synchronous `POST /acp` protocol, validation, and store refusals (`400`/`403`/`404`/`409`/`410`/`413`/`429`/`501`/`503`) and include `error.data.httpStatus` on asynchronous SSE error replies (transport-level auth refusals from `SignatureAuthFilter` / `requireActorId` stay on MA's standard `401` auth contract).
    - Return HTTP `501 Not Implemented` on JSON-RPC batch arrays (`[...]`).
    - Return HTTP `400 Bad Request` (`acp_connection_required`) when `Acp-Connection-Id` is missing on non-`initialize` `POST /acp`, keeping `404` (`acp_connection_not_found`) for unknown/expired/foreign connections.
-   - Include `Retry-After: 5` on `503` connection-capacity rejections.
-   - Raise the `/acp` message size limit from 1 MiB to 10 MiB to accommodate MA's 8 MiB attachment limit plus JSON overhead.
+   - Include `Retry-After: 5` on `503` rejections.
+   - Treat `params.protocolVersion` as optional on `initialize` (defaulting to protocol version `1` when omitted, while still rejecting non-integral values), matching Daemon's `dispatch.ts` and `AcpHttpTransport` / `AcpWsTransport`.
+   - Raise the `/acp` message size limit from 1 MiB to 10 MiB of raw encoded JSON bytes (aligned with Daemon's 10 MiB limit and MA's default `qwen.managed-agent.auth.max-signed-body-bytes`; in signed mode `SignatureAuthFilter` enforces `max-signed-body-bytes` before the controller runs).
 2. **SQL-backed pre-attach buffering & optional `Acp-Session-Id` on `POST /acp`**:
    - Allow `POST /acp` control requests before `GET /acp` (Control SSE) attaches (`control_stream_gen == 0`) and session requests/prompts before `GET /acp` (Session SSE) attaches (`stream_gen == 0`, while still rejecting unknown sessions with `404` and terminally closed sessions with `410 acp_stream_closed`). Because replies and events already persist durably in SQL (`ma_acp_control_request`, `ma_acp_session_binding`, `ma_public_event`), no in-memory pre-attach queue is needed and multi-replica statelessness is preserved.
-   - Allow session-scoped `POST /acp` requests and `session/cancel` notifications to supply `params.sessionId` without repeating the `Acp-Session-Id` header (while still rejecting header/param mismatches with `400`).
+   - Allow session-scoped `POST /acp` requests and `session/cancel` notifications to supply `params.sessionId` without repeating the `Acp-Session-Id` header (while still rejecting header/param mismatches with `400`). WebSocket `/acp` has no `Acp-Session-Id` header and resolves target sessions solely from `params.sessionId` (or active pending Actions for permission replies).
 3. **`session/permission` helper RPC**:
    - Control-stream routed RPC accepting `{ requestId, sessionId?, outcome, answers? }` (both permission and structured question Actions), resolving `sessionId` from `params.sessionId`, optional `Acp-Session-Id` header, or the connection's active tracking bindings, reusing the exact permission/question decision + CAS dedupe path.
    - Returns `{}` on success, or JSON-RPC errors carrying Daemon-compatible `data.httpStatus` (`400` invalid params/option, `403` session not owned by connection, `404` missing/settled action, `409` duplicate/already answered).
@@ -31,9 +33,10 @@ P0 aligned Managed Agent Server's `/acp` endpoint with Daemon's core standard AC
    - On `turn.completed`, query `ManagedSessionDiagnosticsService.context(...)` best-effort; when non-stale context matches the completing Turn with valid `inputTokens >= 0` and `contextWindowSize > 0`, emit `session/update` `{ sessionUpdate: "usage_update", used, size }` at `seq * 100 + 0` immediately before the prompt terminal reply at `seq * 100 + 1`. When unavailable, keep the terminal reply at `seq * 100 + 0`.
 5. **Multiplexed `/acp` WebSocket upgrade (`ws://.../acp`)**:
    - Register a Spring WebSocket handler at `/acp` coexisting with HTTP/SSE (`@GetMapping(value = "/acp", produces = MediaType.TEXT_EVENT_STREAM_VALUE, headers = "!Sec-WebSocket-Key")`), reusing `TenantContextFilter` / `SignatureAuthFilter` authentication on the HTTP upgrade request.
-   - Enforce `initialize` as the first frame (30s timeout), pump the SQL Control stream and each bound Session's SQL stream onto the same serialized WebSocket sink, reject binary frames with close code `1003`, and close the SQL connection when the WebSocket disconnects.
+   - Enforce `initialize` as the first frame (30s timeout, bounded pre-initialize socket quota of 128 global / 32 per tenant), pump the SQL Control stream and each bound Session's SQL stream onto the same serialized WebSocket sink with protocol `Ping` keepalives so vanished peers are detected promptly, reject binary frames with close code `1003`, and close the SQL connection when the WebSocket disconnects.
 
 ### Out of scope / Deferred
+
 - **`available_commands_update`**: Deferred until Managed Agent exposes a public slash-command registry and committed public event on command/skill changes; injecting unsolicited frames on Session SSE open would break deterministic transcript ordering.
 - **Browser ticket-based WebSocket auth (`Sec-WebSocket-Protocol: qwen-bearer.*`)**: Non-browser SDK/CLI/gateway clients authenticate `/acp` WS via standard MA HTTP headers; browser WS ticket exchange can follow `TerminalTicketStore` separately if WebShell adopts WS `/acp`.
 - **P2 (`_qwen/*` vendor extensions & Client-MCP over WS)**: Remains tracked in `#19386`.
@@ -41,17 +44,21 @@ P0 aligned Managed Agent Server's `/acp` endpoint with Daemon's core standard AC
 ## 2. Architecture and Storage Changes
 
 ### 2.1 SQL Schema (`V1__managed_schema.sql`)
+
 - Extend `ck_ma_acp_control_request_method` in place to include `'session/permission'` (18 chars, within `VARCHAR(32)`). No new tables or columns are required.
 
 ### 2.2 Shared `FrameSink` for SSE and WebSocket
+
 - Introduce a minimal package-private `FrameSink` interface (`send(long id, JsonNode frame)` and `keepalive()`) in `ManagedAcpController` so `serveControlStream` and `serveSessionStream` share 100% of their SQL polling, lease renewal, generation fencing, event mapping, and revocation logic across both HTTP+SSE (`GET /acp`) and WebSocket (`ws://.../acp`).
-- On WebSocket, `send(...)` serializes JSON frames over `WebSocketSession.sendMessage(TextMessage)` under a per-socket lock, and triggers automatic attachment of a Session pump whenever a `session/new`, `session/load`, or `session/resume` control reply succeeds with a `sessionId`.
+- On WebSocket, `send(...)` serializes JSON frames over `WebSocketSession.sendMessage(TextMessage)` and `keepalive()` sends protocol `PingMessage` frames under a per-socket lock so half-open/vanished peers fail cleanly and release SQL connection capacity. Completing `session/new`, `session/load`, or `session/resume` automatically attaches a Session pump, and dispatching a session-stream message re-attaches a detached open Session pump from `lastEmittedId` if a previous pump exited on a transient error.
 
 ### 2.3 SQL-Backed Pre-Attach Buffering
+
 - Control stream: `POST /acp` control methods insert into `ma_acp_control_request (stream_scope = 'CONTROL')` even when `control_stream_gen == 0`. When `GET /acp` later attaches (advancing `control_stream_gen` from `0` to `1`), `serveControlStream` reads from row `id >= 1` and delivers all pending/completed replies in order. Unclaimed connections remain bounded by `UNCLAIMED_TTL` (2m) / `ACTIVE_TTL` (15m) and `MAX_CONTROL_REQUESTS` (256).
 - Session stream: `store.requireOpenBinding` and `store.reservePrompt` require `stream_closed_at IS NULL` instead of `stream_gen > 0`. Pre-attach `session/prompt` and `SESSION`-scoped RPCs persist durably in `ma_acp_session_binding` / `ma_acp_control_request` and flush automatically as soon as `GET /acp` (`Acp-Session-Id`) opens. Reconnects with `Last-Event-ID` before any stream has ever attached (`stream_gen == 0`) still return `410 acp_replay_expired`.
 
 ### 2.4 `session/permission` Resolution
+
 - `ManagedAcpStore.listTrackingBindings(connectionHash)` lists active bindings on the connection (`stream_closed_at IS NULL AND prompt_state = 'TRACKING' AND prompt_turn_id IS NOT NULL`, bounded by `MAX_SESSIONS = 16`).
 - When `session/permission` supplies `sessionId`, it validates connection binding (`403` if unbound). When `sessionId` is omitted, it inspects the connection's tracking bindings to find the Session whose active Turn owns `actionId = requestId` (`404` if none). Both paths invoke the shared `applyActionDecision(...)` helper also used by standard `session/request_permission` client replies.
 
@@ -59,7 +66,7 @@ P0 aligned Managed Agent Server's `/acp` endpoint with Daemon's core standard AC
 
 - **Tenant & Actor Security on WebSocket**: `/acp` is already covered by `PublicSurface.covers("/acp")`, so `TenantContextFilter` and `SignatureAuthFilter` enforce tenant/actor authentication before the WebSocket handshake interceptor runs; the interceptor additionally requires a non-null `actorId` (`401` otherwise).
 - **Spring MVC / WebSocket Path Coexistence**: Restricting `@GetMapping("/acp")` with `headers = "!Sec-WebSocket-Key"` ensures SSE requests (including HTTP/2 cleartext `Upgrade: h2c` clients such as JDK `HttpClient`) stay on `ManagedAcpController`, WebSocket upgrades (which always include `Sec-WebSocket-Key` per RFC 6455) route cleanly to `ManagedAcpWebSocketHandler`, and `SurfaceRegistryGateTest` sees the exact registered `GET /acp` route.
-- **Container Buffer Coexistence**: `AcpWebSocketConfig` configures Tomcat's `jakarta.websocket.server.ServerContainer` via a `SmartInitializingSingleton` (`acpWebSocketBufferInitializer`) that raises buffer ceilings to at least 10 MiB when a servlet `ServerContainer` is present — avoiding `ServletServerContainerFactoryBean` bean conflicts with `TerminalWebSocketConfig` and safely no-oping in `MockServletContext` slice tests.
+- **Per-Session Buffer Isolation & Pre-Init Cap**: `ManagedAcpWebSocketHandler` applies `session.setTextMessageSizeLimit(MAX_REQUEST_BYTES + 1)` per ACP WebSocket session after upgrade rather than mutating the shared `ServerContainer` defaults, leaving `TerminalWebSocketConfig`'s 8 MiB text/binary limits untouched and allowing 10 MiB + 1 byte text frames to return JSON-RPC `413 acp_payload_too_large` (grossly oversized frames beyond the container buffer still close with `1009`). Uninitialized upgrades are bounded in-memory (`128` global / `32` per tenant, returning `503` + `Retry-After: 5`) until `initialize` transfers admission to the SQL connection cap.
 - **Diagnostics Fault Isolation**: `usage_update` lookup catches non-revocation errors so unavailable or concurrently changing diagnostics never prevent `turn.completed` delivery.
 
 ## 4. Validation Plan and Acceptance Criteria

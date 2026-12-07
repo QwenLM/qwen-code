@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.Connection;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.ControlAttachment;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionAttachment;
+import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionBinding;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -19,6 +20,7 @@ import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.PingMessage;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketSession;
@@ -29,7 +31,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -49,14 +54,22 @@ import java.util.concurrent.atomic.AtomicReference;
 public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     private static final Logger LOG = LoggerFactory.getLogger(ManagedAcpWebSocketHandler.class);
     static final Duration INIT_TIMEOUT = Duration.ofSeconds(30);
+    static final int MAX_PRE_INIT_SOCKETS = 128;
+    static final int MAX_PRE_INIT_PER_TENANT = 32;
     private static final long PUMP_DRAIN_WAIT_MILLIS = 2_000L;
+    private static final Set<String> SESSION_STREAM_METHODS = Set.of(
+            "session/prompt", "session/cancel", "session/set_config_option", "session/set_mode", "session/set_model");
 
     private final ConcurrentHashMap<String, SocketState> sockets = new ConcurrentHashMap<>();
+    private final Object preInitLock = new Object();
+    private final Map<String, Integer> preInitByTenant = new HashMap<>();
+    private int preInitTotal;
     private final ManagedAcpController controller;
     private final ManagedAcpStore store;
     private final ExecutorService executor;
     private final TaskScheduler scheduler;
     private final ObjectMapper mapper;
+    volatile Duration initTimeout = INIT_TIMEOUT;
 
     public ManagedAcpWebSocketHandler(ManagedAcpController controller, ManagedAcpStore store,
             @Qualifier("managedAgentExecutor") ExecutorService executor,
@@ -72,17 +85,31 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         Object attr = session.getAttributes().get(AcpHandshakeInterceptor.TENANT_ATTRIBUTE);
+        Object slotAttr = session.getAttributes().get(AcpHandshakeInterceptor.PRE_INIT_SLOT_ATTRIBUTE);
+        AtomicBoolean preInitSlot = slotAttr instanceof AtomicBoolean token ? token : null;
         if (!(attr instanceof TenantContext tenant)) {
             closeQuietly(session, CloseStatus.POLICY_VIOLATION);
             return;
         }
-        SocketState state = new SocketState(session, tenant);
+        // Scope the 10 MiB (+1 byte for 413 detection) text ceiling per ACP session without widening other endpoints.
+        try {
+            session.setTextMessageSizeLimit(ManagedAcpController.MAX_REQUEST_BYTES + 1);
+        } catch (RuntimeException closed) {
+            releasePreInitSlot(tenant.tenantId(), preInitSlot);
+            closeQuietly(session, CloseStatus.SERVER_ERROR);
+            return;
+        }
+        SocketState state = new SocketState(session, tenant, preInitSlot);
         sockets.put(session.getId(), state);
         ScheduledFuture<?> timer = scheduler.schedule(() -> {
-            if (state.connection.get() == null && state.closed.compareAndSet(false, true)) {
+            boolean timedOut;
+            synchronized (state.initLock) {
+                timedOut = state.connection.get() == null && state.closed.compareAndSet(false, true);
+            }
+            if (timedOut) {
                 closeQuietly(session, new CloseStatus(1008, "ACP initialize timeout."));
             }
-        }, Instant.now().plus(INIT_TIMEOUT));
+        }, Instant.now().plus(initTimeout));
         state.initTimeout.set(timer);
         if (state.closed.get()) {
             cancelInitTimeout(state);
@@ -102,7 +129,8 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         String payload = message.getPayload();
-        if (payload.getBytes(StandardCharsets.UTF_8).length > ManagedAcpController.MAX_REQUEST_BYTES) {
+        if (payload.length() > ManagedAcpController.MAX_REQUEST_BYTES / 3
+                && payload.getBytes(StandardCharsets.UTF_8).length > ManagedAcpController.MAX_REQUEST_BYTES) {
             sendErrorQuietly(state, ManagedAcpController.errorFrame(
                     null, 413, "acp_payload_too_large", "ACP message too large."));
             return;
@@ -142,6 +170,12 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
         }
         try {
             controller.dispatchMessage(state.tenant, existing, null, frame);
+            if (SESSION_STREAM_METHODS.contains(method)) {
+                String targetSession = params.path("sessionId").asText("");
+                if (!targetSession.isBlank() && !state.sessionPumps.containsKey(targetSession)) {
+                    ensureSessionPump(state, targetSession);
+                }
+            }
         } catch (ManagedAgentException refused) {
             if (id != null) {
                 sendErrorQuietly(state, ManagedAcpController.errorFrame(
@@ -176,7 +210,7 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
             closeQuietly(session, new CloseStatus(1008, "Expected initialize."));
             return;
         }
-        if (id == null || !params.path("protocolVersion").isIntegralNumber()) {
+        if (!ManagedAcpController.validInitializeParams(id, params)) {
             sendErrorQuietly(state, ManagedAcpController.errorFrame(
                     id, 400, "acp_invalid_params", "Invalid initialization."));
             closeQuietly(session, new CloseStatus(1008, "Invalid initialization."));
@@ -198,12 +232,28 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
                     ? CloseStatus.SERVICE_RESTARTED : CloseStatus.POLICY_VIOLATION;
             closeQuietly(session, closeStatus);
             return;
+        } catch (RuntimeException failure) {
+            if (connId != null) {
+                store.closeConnectionByHash(ManagedAcpStore.hash(connId));
+            }
+            LOG.warn("ACP WebSocket initialize failed", failure);
+            sendErrorQuietly(state, ManagedAcpController.errorFrame(
+                    id, 500, "acp_request_failed", "The ACP request failed."));
+            closeQuietly(session, CloseStatus.SERVER_ERROR);
+            return;
         }
-        state.connectionId.set(connId);
-        state.connectionHash.set(attachment.connection().hash());
-        state.connection.set(attachment.connection());
+        boolean stillOpen;
+        synchronized (state.initLock) {
+            stillOpen = !state.closed.get();
+            if (stillOpen) {
+                state.connectionId.set(connId);
+                state.connectionHash.set(attachment.connection().hash());
+                state.connection.set(attachment.connection());
+            }
+        }
         cancelInitTimeout(state);
-        if (state.closed.get()) {
+        releasePreInitSlot(state);
+        if (!stillOpen) {
             store.closeConnectionByHash(attachment.connection().hash());
             return;
         }
@@ -225,7 +275,7 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
 
             @Override
             public void keepalive() throws IOException {
-                ensureOpen(state);
+                sendPing(state);
             }
 
             @Override
@@ -240,11 +290,15 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
         };
         try {
             Future<?> future = executor.submit(() -> {
+                boolean cleanExit = false;
                 try {
                     controller.serveControlStream(attachment, null, sink);
+                    cleanExit = true;
+                } catch (RuntimeException failure) {
+                    LOG.warn("ACP WebSocket control stream failed", failure);
                 } finally {
                     if (state.closed.compareAndSet(false, true)) {
-                        closeQuietly(state.ws, CloseStatus.NORMAL);
+                        closeQuietly(state.ws, cleanExit ? CloseStatus.NORMAL : CloseStatus.SERVER_ERROR);
                     }
                 }
             });
@@ -260,61 +314,76 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void ensureSessionPump(SocketState state, String sessionId) {
-        if (state.closed.get() || !state.ws.isOpen()) {
-            return;
-        }
-        SessionPump existing = state.sessionPumps.get(sessionId);
-        if (existing != null) {
-            if (!existing.cancelled.get()) {
+        synchronized (state.pumpLock) {
+            if (state.closed.get() || !state.ws.isOpen()) {
                 return;
             }
-            awaitPumpExit(existing);
-        }
-        String connId = state.connectionId.get();
-        if (connId == null) {
-            return;
-        }
-        SessionAttachment attachment;
-        try {
-            long lastSequence = controller.requireReadable(state.tenant, sessionId).lastSequence();
-            attachment = store.openSessionStream(state.tenant, connId, sessionId, null, lastSequence);
-        } catch (ManagedAgentException refused) {
-            if (!"acp_stream_open".equals(refused.getCode())) {
-                LOG.debug("Skipping ACP WebSocket session pump attach for {}: {}", sessionId, refused.getCode());
-            }
-            return;
-        }
-        SessionPump pump = new SessionPump();
-        state.sessionPumps.put(sessionId, pump);
-        ManagedAcpController.FrameSink sink = new ManagedAcpController.FrameSink() {
-            @Override
-            public void send(long id, JsonNode frame) throws IOException {
-                sendFrame(state, frame);
-            }
-
-            @Override
-            public void keepalive() throws IOException {
-                ensureOpen(state);
-            }
-        };
-        try {
-            Future<?> future = executor.submit(() -> {
-                try {
-                    controller.serveSessionStream(attachment, null, sink);
-                } finally {
-                    state.sessionPumps.remove(sessionId, pump);
-                    pump.done.countDown();
+            SessionPump existing = state.sessionPumps.get(sessionId);
+            if (existing != null) {
+                if (!existing.cancelled.get()) {
+                    return;
                 }
-            });
-            pump.future.set(future);
-            if (state.closed.get() || pump.cancelled.get()) {
-                future.cancel(true);
+                awaitPumpExit(existing);
             }
-        } catch (RuntimeException rejected) {
-            state.sessionPumps.remove(sessionId, pump);
-            store.releaseSessionLease(attachment.connection().hash(), sessionId, attachment.generation());
-            pump.done.countDown();
-            LOG.warn("Failed to submit ACP WebSocket session pump for {}", sessionId, rejected);
+            String connId = state.connectionId.get();
+            String connHash = state.connectionHash.get();
+            if (connId == null || connHash == null) {
+                return;
+            }
+            SessionAttachment attachment;
+            Long resumeAfter;
+            try {
+                long lastSequence = controller.requireReadable(state.tenant, sessionId).lastSequence();
+                List<SessionBinding> rows = store.findBinding(connHash, sessionId);
+                resumeAfter = !rows.isEmpty() && rows.getFirst().streamGen() > 0L
+                        && rows.getFirst().lastEmittedId() > 0L
+                        ? rows.getFirst().lastEmittedId()
+                        : null;
+                attachment = store.openSessionStream(state.tenant, connId, sessionId, resumeAfter, lastSequence);
+            } catch (ManagedAgentException refused) {
+                if (!"acp_stream_open".equals(refused.getCode())) {
+                    LOG.debug("Skipping ACP WebSocket session pump attach for {}: {}", sessionId, refused.getCode());
+                }
+                return;
+            } catch (RuntimeException failure) {
+                LOG.warn("Failed to attach ACP WebSocket session pump for {}", sessionId, failure);
+                return;
+            }
+            SessionPump pump = new SessionPump();
+            state.sessionPumps.put(sessionId, pump);
+            ManagedAcpController.FrameSink sink = new ManagedAcpController.FrameSink() {
+                @Override
+                public void send(long id, JsonNode frame) throws IOException {
+                    sendFrame(state, frame);
+                }
+
+                @Override
+                public void keepalive() throws IOException {
+                    sendPing(state);
+                }
+            };
+            Long initialCursor = resumeAfter;
+            try {
+                Future<?> future = executor.submit(() -> {
+                    try {
+                        controller.serveSessionStream(attachment, initialCursor, sink);
+                    } catch (RuntimeException failure) {
+                        LOG.warn("ACP WebSocket session stream failed for {}", sessionId, failure);
+                    } finally {
+                        state.sessionPumps.remove(sessionId, pump);
+                        pump.done.countDown();
+                    }
+                });
+                pump.future.set(future);
+                if (state.closed.get() || pump.cancelled.get()) {
+                    future.cancel(true);
+                }
+            } catch (RuntimeException rejected) {
+                state.sessionPumps.remove(sessionId, pump);
+                store.releaseSessionLease(attachment.connection().hash(), sessionId, attachment.generation());
+                pump.done.countDown();
+                LOG.warn("Failed to submit ACP WebSocket session pump for {}", sessionId, rejected);
+            }
         }
     }
 
@@ -341,8 +410,11 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
         if (state == null) {
             return;
         }
-        state.closed.set(true);
+        synchronized (state.initLock) {
+            state.closed.set(true);
+        }
         cancelInitTimeout(state);
+        releasePreInitSlot(state);
         Future<?> control = state.controlPump.getAndSet(null);
         if (control != null) {
             control.cancel(true);
@@ -371,6 +443,48 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     private static void ensureOpen(SocketState state) throws IOException {
         if (state.closed.get() || !state.ws.isOpen()) {
             throw new IOException("ACP WebSocket closed.");
+        }
+    }
+
+    private static void sendPing(SocketState state) throws IOException {
+        synchronized (state.sendLock) {
+            ensureOpen(state);
+            state.ws.sendMessage(new PingMessage());
+        }
+    }
+
+    private AtomicBoolean tryAcquirePreInitSlot(String tenantId) {
+        synchronized (preInitLock) {
+            int tenantCount = preInitByTenant.getOrDefault(tenantId, 0);
+            if (preInitTotal >= MAX_PRE_INIT_SOCKETS || tenantCount >= MAX_PRE_INIT_PER_TENANT) {
+                return null;
+            }
+            preInitTotal++;
+            preInitByTenant.put(tenantId, tenantCount + 1);
+            return new AtomicBoolean(true);
+        }
+    }
+
+    private void releasePreInitSlot(SocketState state) {
+        releasePreInitSlot(state.tenant.tenantId(), state.preInitSlot);
+    }
+
+    private void releasePreInitSlot(String tenantId, AtomicBoolean slot) {
+        if (slot == null || !slot.compareAndSet(true, false)) {
+            return;
+        }
+        synchronized (preInitLock) {
+            if (preInitTotal > 0) {
+                preInitTotal--;
+            }
+            Integer count = preInitByTenant.get(tenantId);
+            if (count != null) {
+                if (count <= 1) {
+                    preInitByTenant.remove(tenantId);
+                } else {
+                    preInitByTenant.put(tenantId, count - 1);
+                }
+            }
         }
     }
 
@@ -403,6 +517,9 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     private static final class SocketState {
         private final WebSocketSession ws;
         private final TenantContext tenant;
+        private final AtomicBoolean preInitSlot;
+        private final Object initLock = new Object();
+        private final Object pumpLock = new Object();
         private final Object sendLock = new Object();
         private final AtomicBoolean closed = new AtomicBoolean(false);
         private final AtomicReference<ScheduledFuture<?>> initTimeout = new AtomicReference<>();
@@ -412,9 +529,10 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
         private final AtomicReference<Future<?>> controlPump = new AtomicReference<>();
         private final ConcurrentHashMap<String, SessionPump> sessionPumps = new ConcurrentHashMap<>();
 
-        private SocketState(WebSocketSession ws, TenantContext tenant) {
+        private SocketState(WebSocketSession ws, TenantContext tenant, AtomicBoolean preInitSlot) {
             this.ws = ws;
             this.tenant = tenant;
+            this.preInitSlot = preInitSlot;
         }
     }
 
@@ -439,6 +557,13 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
      */
     public static final class AcpHandshakeInterceptor implements HandshakeInterceptor {
         public static final String TENANT_ATTRIBUTE = AcpHandshakeInterceptor.class.getName() + ".tenant";
+        static final String PRE_INIT_SLOT_ATTRIBUTE = AcpHandshakeInterceptor.class.getName() + ".preInitSlot";
+
+        private final ManagedAcpWebSocketHandler handler;
+
+        public AcpHandshakeInterceptor(ManagedAcpWebSocketHandler handler) {
+            this.handler = handler;
+        }
 
         @Override
         public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
@@ -459,14 +584,29 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
                 response.setStatusCode(HttpStatus.valueOf(refused.getStatus()));
                 return false;
             }
+            AtomicBoolean slot = handler.tryAcquirePreInitSlot(tenant.tenantId());
+            if (slot == null) {
+                response.setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+                response.getHeaders().set("Retry-After", "5");
+                return false;
+            }
             attributes.put(TENANT_ATTRIBUTE, tenant);
+            attributes.put(PRE_INIT_SLOT_ATTRIBUTE, slot);
+            http.setAttribute(PRE_INIT_SLOT_ATTRIBUTE, slot);
             return true;
         }
 
         @Override
         public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
                 WebSocketHandler wsHandler, Exception exception) {
-            // Cleanup is owned by ManagedAcpWebSocketHandler.
+            if (exception != null && request instanceof ServletServerHttpRequest servletRequest) {
+                HttpServletRequest http = servletRequest.getServletRequest();
+                Object tenantAttr = http.getAttribute(TenantContextFilter.ATTRIBUTE);
+                Object slotAttr = http.getAttribute(PRE_INIT_SLOT_ATTRIBUTE);
+                if (tenantAttr instanceof TenantContext tenant && slotAttr instanceof AtomicBoolean slot) {
+                    handler.releasePreInitSlot(tenant.tenantId(), slot);
+                }
+            }
         }
     }
 }

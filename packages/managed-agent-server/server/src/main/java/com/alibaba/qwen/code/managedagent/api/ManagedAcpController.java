@@ -173,7 +173,7 @@ public class ManagedAcpController {
         JsonNode params = frame.path("params");
         try {
             if ("initialize".equals(method)) {
-                if (id == null || !params.path("protocolVersion").isIntegralNumber()) {
+                if (!validInitializeParams(id, params)) {
                     throw badParams("Invalid initialization.");
                 }
                 return initialize(tenant, id, params);
@@ -1274,10 +1274,21 @@ public class ManagedAcpController {
         try {
             return actions.get(tenant.tenantId(), tenant.actorId(), sessionId, actionId, true);
         } catch (ManagedAgentException missing) {
-            if (missing.getStatus() == 404) {
+            if (missing.getStatus() == 404 && "action_not_found".equals(missing.getCode())) {
                 return null;
             }
             throw missing;
+        }
+    }
+
+    private JsonNode fetchCandidateActionIfPresent(TenantContext tenant, String sessionId, String actionId) {
+        try {
+            return fetchActionIfPresent(tenant, sessionId, actionId);
+        } catch (ManagedAgentException gone) {
+            if (isSessionRevocation(gone)) {
+                return null;
+            }
+            throw gone;
         }
     }
 
@@ -1400,6 +1411,8 @@ public class ManagedAcpController {
         TenantContext tenant = connection.tenant();
         long baseId = event.sequence() * SESSION_STRIDE;
         long current = lastSentId;
+        boolean alreadySettledAtBase = lastSentId == baseId && "DONE".equals(binding.promptState())
+                && binding.lastEmittedId() == baseId;
         TurnUsage usage = "turn.completed".equals(event.type())
                 ? loadTurnUsage(tenant, sessionId, binding.promptTurnId())
                 : null;
@@ -1410,8 +1423,6 @@ public class ManagedAcpController {
                 current = baseId;
             }
             long termId = baseId + 1L;
-            boolean alreadySettledAtBase = current == baseId && "DONE".equals(binding.promptState())
-                    && binding.lastEmittedId() == baseId;
             if (termId > current && !alreadySettledAtBase) {
                 requireReadable(tenant, sessionId);
                 emitTerminal(connection, sessionId, binding, outcome, termId, sink);
@@ -1423,7 +1434,8 @@ public class ManagedAcpController {
             requireReadable(tenant, sessionId);
             emitTerminal(connection, sessionId, binding, outcome, baseId, sink);
             current = baseId;
-        } else if (current == baseId && "TRACKING".equals(binding.promptState())) {
+        } else if (lastSentId == baseId && ("TRACKING".equals(binding.promptState())
+                || ("DONE".equals(binding.promptState()) && binding.lastEmittedId() == baseId + 1L))) {
             // Reconnect resumed right after usage_update at baseId while diagnostics later went stale.
             long termId = baseId + 1L;
             requireReadable(tenant, sessionId);
@@ -1516,7 +1528,7 @@ public class ManagedAcpController {
             return isSupportedTurnAction(action, binding.promptTurnId()) ? new ResolvedAction(binding, action) : null;
         }
         for (SessionBinding candidate : store.listTrackingBindings(connection.hash())) {
-            JsonNode action = fetchActionIfPresent(tenant, candidate.sessionId(), actionId);
+            JsonNode action = fetchCandidateActionIfPresent(tenant, candidate.sessionId(), actionId);
             if (isSupportedTurnAction(action, candidate.promptTurnId())) {
                 return new ResolvedAction(candidate, action);
             }
@@ -1550,7 +1562,7 @@ public class ManagedAcpController {
         }
         boolean foundResolved = false;
         for (SessionBinding candidate : store.listTrackingBindings(connection.hash())) {
-            JsonNode action = fetchActionIfPresent(tenant, candidate.sessionId(), actionId);
+            JsonNode action = fetchCandidateActionIfPresent(tenant, candidate.sessionId(), actionId);
             if (action == null || !candidate.promptTurnId().equals(action.path("turnId").asText())) {
                 continue;
             }
@@ -1756,7 +1768,7 @@ public class ManagedAcpController {
     private static ResponseEntity<JsonNode> jsonRpcErrorResponse(JsonNode id, ManagedAgentException refused) {
         int status = refused.getStatus();
         var builder = ResponseEntity.status(status);
-        if (status == 503 && "acp_connection_capacity".equals(refused.getCode())) {
+        if (status == 503) {
             builder.header("Retry-After", "5");
         }
         return builder.body(errorFrame(id, status, refused.getCode(), refused.getMessage()));
@@ -2073,6 +2085,20 @@ public class ManagedAcpController {
         } catch (NumberFormatException overflow) {
             throw badParams("The Last-Event-ID header is invalid.");
         }
+    }
+
+    static boolean validInitializeParams(JsonNode id, JsonNode params) {
+        if (id == null) {
+            return false;
+        }
+        if (params == null || params.isMissingNode() || params.isNull()) {
+            return true;
+        }
+        if (!params.isObject()) {
+            return false;
+        }
+        JsonNode version = params.get("protocolVersion");
+        return version == null || version.isNull() || version.isIntegralNumber();
     }
 
     static boolean validFrame(JsonNode frame) {
