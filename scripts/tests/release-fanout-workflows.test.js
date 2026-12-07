@@ -131,12 +131,17 @@ describe('release-vscode-companion install retry', () => {
   // or a `pnpm install` spelling without the `corepack` prefix slips past it.
   // Fail closed on the mention instead, as the sibling e2e suite does
   // (scripts/tests/e2e-workflow.test.js:2652-2681): every executable line
-  // mentioning `pnpm install` must open with one of the two retried lines
-  // pinned above; full-line `#` comments never execute, so they are excluded.
+  // mentioning an install must open with one of the two retried lines pinned
+  // above; full-line `#` comments never execute, so they are excluded. Match
+  // the command rather than the literal `pnpm install`, because the repo also
+  // writes `corepack pnpm -C ../.. install …` (cd-cua-driver.yml) and
+  // `corepack pnpm --filter … install …` (audio-capture-prebuilds.yml), and a
+  // trailing `\` wraps the command across lines.
   const retriedInstallLines = [
     'if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then',
     'echo "::warning::corepack pnpm install',
   ];
+  const installCommand = /\bpnpm\b[^;|&]*\binstall\b/;
   const findUnretriedInstalls = (jobs) =>
     Object.entries(jobs).flatMap(([jobName, job]) =>
       (job.steps ?? [])
@@ -144,11 +149,14 @@ describe('release-vscode-companion install retry', () => {
           (step) =>
             typeof step.run === 'string' &&
             step.run
+              // A trailing backslash continues the shell command onto the next
+              // line; fold it so the command match sees one logical line.
+              .replace(/\\\n/g, ' ')
               .split('\n')
               .filter((line) => !line.trimStart().startsWith('#'))
               .some(
                 (line) =>
-                  line.includes('pnpm install') &&
+                  installCommand.test(line) &&
                   !retriedInstallLines.some((ok) =>
                     line.trimStart().startsWith(ok),
                   ),
@@ -208,29 +216,60 @@ describe('release-vscode-companion install retry', () => {
   });
 
   it('flags an unretried install however shell spells it', () => {
+    // Each synthetic body slipped an earlier guard shape — a whole-body
+    // exemption for the retry loop let a trailing bare install ride it, and
+    // the rest never open their install line or spell `pnpm install`
+    // contiguously. `build` is overridden by a copy carrying a bare install
+    // appended after `done`, the shape a body-level exemption pardons unread.
+    // A comment-only mention stays unflagged because it never executes.
     const jobs = {
       prepare: { steps: [installStep('prepare')] },
       build: {
         steps: [
-          installStep('prepare'),
           {
-            name: 'Install integration dependencies',
-            run: 'cd integration-tests && corepack pnpm install --frozen-lockfile',
+            name: 'Install Dependencies',
+            run: `${installStep('prepare').run}\ncd integration-tests && pnpm install`,
           },
         ],
       },
-      extra: {
+      synthetic: {
         steps: [
           {
-            name: 'Install dependencies',
-            run: 'pnpm install --frozen-lockfile',
+            name: 'Install integration dependencies',
+            run: 'cd integration-tests && pnpm install',
+          },
+          { name: 'Time the install', run: 'time pnpm install' },
+          {
+            name: 'Retry the install once',
+            run: 'for attempt in 1; do pnpm install --prefer-offline; done',
+          },
+          {
+            name: 'Mention the recipe',
+            run: '# pnpm install is retried elsewhere\necho done',
+          },
+          {
+            name: 'Install a parent workspace',
+            run: 'corepack pnpm -C ../.. install --frozen-lockfile',
+          },
+          {
+            name: 'Install one workspace',
+            run: 'corepack pnpm --filter @qwen-code/audio-capture install --frozen-lockfile',
+          },
+          {
+            name: 'Install wrapped across lines',
+            run: 'corepack pnpm \\\n  install --frozen-lockfile',
           },
         ],
       },
     };
     expect(findUnretriedInstalls(jobs)).toEqual([
-      'build/Install integration dependencies',
-      'extra/Install dependencies',
+      'build/Install Dependencies',
+      'synthetic/Install integration dependencies',
+      'synthetic/Time the install',
+      'synthetic/Retry the install once',
+      'synthetic/Install a parent workspace',
+      'synthetic/Install one workspace',
+      'synthetic/Install wrapped across lines',
     ]);
   });
 
