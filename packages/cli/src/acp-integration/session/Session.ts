@@ -4310,6 +4310,7 @@ export class Session implements SessionContext {
             ? {
                 workspace: req.workspace,
                 workspaceGeneration: req.workspaceGeneration,
+                ...(req.daemon ? { daemon: req.daemon } : {}),
                 ...(req.requiresYolo ? { requiresYolo: true } : {}),
                 ...(req.requiresAutoMode ? { requiresAutoMode: true } : {}),
               }
@@ -4346,10 +4347,10 @@ export class Session implements SessionContext {
             : {}),
         };
       },
-      async (workspace) => {
+      async (workspace, daemon) => {
         const resp = await request(
           SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace,
-          { workspace },
+          { workspace, ...(daemon ? { daemon } : {}) },
         );
         const {
           workspaceId,

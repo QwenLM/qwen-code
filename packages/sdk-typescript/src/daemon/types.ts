@@ -4277,6 +4277,16 @@ export interface DaemonSessionSubSessionTaskStatus {
    * that predate it.
    */
   waitingForInput?: boolean;
+  /**
+   * The linked daemon it runs on, by the operator's link name. `sessionId`
+   * and `workspaceCwd` are on that daemon, not this one. Listed only when
+   * requested with `includeRemoteSubSessions`.
+   */
+  daemonLink?: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
+  /** Contact with the linked daemon was lost, so the final status is unknown. */
+  lostContact?: boolean;
 }
 
 /**

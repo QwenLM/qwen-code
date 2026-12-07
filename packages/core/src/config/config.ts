@@ -2536,6 +2536,8 @@ export interface SubSessionSpawnRequest {
    * absent means the caller's workspace. */
   workspace?: string;
   workspaceGeneration?: string;
+  /** A linked daemon to run it on; `workspace` names a workspace there. */
+  daemon?: string;
   /** The named workspace was selected under YOLO without one-time approval. */
   requiresYolo?: true;
   /** The authorization was automatic under AUTO and requires that mode still. */
@@ -2554,6 +2556,7 @@ export interface SubSessionWorkspaceBinding {
 
 export type SubSessionWorkspaceResolver = (
   workspace: string,
+  daemon?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
 /** Result returned to the `create_sub_session` tool. `result` (the sub-session's

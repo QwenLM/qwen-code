@@ -6696,9 +6696,11 @@ async function runQwenServeImpl(
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
       scheduledTaskRoutes,
+      { readDaemonLinks },
     ] = await Promise.all([
       import('./create-sub-session.js'),
       import('./routes/scheduled-tasks.js'),
+      import('./daemon-links.js'),
     ]);
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
@@ -6771,6 +6773,7 @@ async function runQwenServeImpl(
         runtimeBootSettings?.merged.serve ?? {},
       ),
       resolveWorkspace: subSessionWorkspaces.resolve,
+      readDaemonLinks,
       isTrusted: (bridge) =>
         subSessionWorkspaces.isTrusted(boundWorkspace, bridge),
       getWorktreeRoot: () =>
@@ -7444,6 +7447,7 @@ async function runQwenServeImpl(
           secondarySettings?.merged.serve ?? {},
         ),
         resolveWorkspace: subSessionWorkspaces.resolve,
+        readDaemonLinks,
         isTrusted: (bridge) =>
           subSessionWorkspaces.isTrusted(workspaceInput.cwd, bridge),
         getWorktreeRoot: () =>
@@ -8504,6 +8508,7 @@ async function runQwenServeImpl(
           wsSettings?.merged.serve ?? {},
         ),
         resolveWorkspace: subSessionWorkspaces.resolve,
+        readDaemonLinks,
         isTrusted: (bridge) => subSessionWorkspaces.isTrusted(cwd, bridge),
       });
       let wsBridge: ReturnType<typeof runtime.createAcpSessionBridge>;

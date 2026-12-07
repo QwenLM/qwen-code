@@ -4686,10 +4686,22 @@ export class DaemonClient {
   async sessionTasks(
     sessionId: string,
     clientId?: string,
-    opts: { includeSubSessions?: boolean } = {},
+    opts: {
+      includeSubSessions?: boolean;
+      /** Also list launches on linked daemons; see `daemonLink`. */
+      includeRemoteSubSessions?: boolean;
+    } = {},
   ): Promise<DaemonSessionTasksStatus> {
+    const query = new URLSearchParams();
+    if (opts.includeSubSessions) {
+      query.set('includeSubSessions', 'true');
+      if (opts.includeRemoteSubSessions) {
+        query.set('includeRemoteSubSessions', 'true');
+      }
+    }
+    const search = query.size > 0 ? `?${query}` : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${opts.includeSubSessions ? '?includeSubSessions=true' : ''}`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${search}`,
       { headers: this.headers({}, clientId) },
       async (res) => {
         if (!res.ok) {
