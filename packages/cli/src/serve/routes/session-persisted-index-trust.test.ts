@@ -194,6 +194,26 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
     );
     expect(toolCallsRes.status).toBe(200);
     await expect(fs.stat(cacheDir)).rejects.toThrow();
+
+    // Also exercise the singular primary `/session/:id/turn-index` route when
+    // the primary runtime itself is untrusted (D8).
+    const untrustedPrimarySid = '33333333-3333-4333-8333-333333333333';
+    await writeSessionTranscript(primaryCwd, untrustedPrimarySid);
+    const untrustedPrimaryApp = makeApp([
+      makeRuntime({
+        workspaceId: 'primary',
+        workspaceCwd: primaryCwd,
+        primary: true,
+        trusted: false,
+        runtimeBaseDir: runtimeDir,
+      }),
+    ]);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const singularTurnIndexRes = await request(untrustedPrimaryApp).get(
+      `/session/${untrustedPrimarySid}/turn-index`,
+    );
+    expect(singularTurnIndexRes.status).toBe(200);
+    await expect(fs.stat(cacheDir)).rejects.toThrow();
   });
 
   it('populates the persisted index cache on trusted workspace routes', async () => {

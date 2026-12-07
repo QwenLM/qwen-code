@@ -17,7 +17,6 @@ import {
   parsePersistedTranscriptIndex,
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
-  readPersistedTranscriptIndex,
   resetPersistedTranscriptIndexCacheConfigForTest,
   serializePersistedTranscriptIndex,
   setPersistedTranscriptIndexBeforePublishLockHookForTest,
@@ -96,6 +95,7 @@ function makeSampleIndex(
         navigationOrdinal: 0,
         navigationTextSuppressed: false,
         assistantPreviewCandidate: false,
+        turnResultPromptId: 'trp-1',
         daemonPromptId: 'dp-1',
         segments: [{ offset: 0, length: 512, sequence: 0, fragmentIndex: 0 }],
       },
@@ -191,7 +191,7 @@ function makeSampleIndex(
         finalAssistantRecordId: 'a1',
       },
     ],
-    goalStatePositions: [],
+    goalStatePositions: [2],
     gaps: [{ childUuid: 'orphan-1', missingParentUuid: 'missing-0' }],
     restoreStartTime: '2026-12-07T00:00:00.000Z',
     startTime: '2026-12-07T00:00:00.000Z',
@@ -303,14 +303,61 @@ describe('session-transcript-index-cache', () => {
     expect(serialized).not.toContain(tailUtf8);
     expect(serialized).not.toContain(tailBuf.toString('hex'));
     expect(serialized).not.toContain(tailBuf.toString('base64'));
+    expect(serialized).not.toContain(tailBuf.join(','));
     expect(serialized).not.toContain('"lm"');
     expect(serialized).not.toContain('"cs"');
+
+    // Structurally enforce the persisted incremental-state key allowlist so no
+    // tail bytes can be smuggled under a new key or encoding (R1-6).
+    const parsedBody = JSON.parse(serialized.trimEnd().split('\n')[1]!) as {
+      inc?: Record<string, unknown>;
+    };
+    expect(parsedBody.inc).toBeDefined();
+    for (const key of Object.keys(parsedBody.inc!)) {
+      expect(['sha', 'nl', 'leb', 'frt', 'rst', 'ee', 'bpr']).toContain(key);
+    }
 
     const hydrated = parsePersistedTranscriptIndex(serialized, filePath);
     expect(hydrated).toBeDefined();
     expect(hydrated!.index).toEqual(index);
     const { linearMidstate: _lm, chunkState: _cs, ...expectedInc } = inc;
     expect(hydrated!.incrementalState).toEqual(expectedInc);
+
+    // Also verify unavailable executionEngine round-trips losslessly (D4).
+    const unverifiedIdx = makeSampleIndex(filePath, {
+      snapshotSize: 4111,
+      executionEngine: {
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        snapshot: {
+          filePath,
+          dev: index.fileIdentity.dev,
+          ino: index.fileIdentity.ino,
+          size: 4111,
+          lastUpdated: index.lastUpdated,
+        },
+        status: 'unavailable',
+        reason: 'missing_header',
+      },
+    });
+    const hydratedUnverified = parsePersistedTranscriptIndex(
+      serializePersistedTranscriptIndex(unverifiedIdx, undefined, 16384),
+      filePath,
+    );
+    expect(hydratedUnverified?.index).toEqual(unverifiedIdx);
+
+    // Out-of-domain enum values must fail closed instead of coercing to a
+    // valid code (D2).
+    const badEnumIdx = makeSampleIndex(filePath, { snapshotSize: 4111 });
+    badEnumIdx.physicalRecords = [
+      {
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'unknown_future_record_type' as unknown as 'user',
+      },
+    ];
+    expect(() =>
+      serializePersistedTranscriptIndex(badEnumIdx, undefined, 16384),
+    ).toThrow(/Unknown persisted record type/);
   });
 
   it('rejects valid-type enum tampering via payload SHA-256 and rejects structural corruption even with a recomputed valid SHA-256', () => {
@@ -362,6 +409,15 @@ describe('session-transcript-index-cache', () => {
         .digest('hex');
       return `${JSON.stringify(h)}\n${bodyStr}\n`;
     };
+
+    // Positive control: unmutated re-signed payload must pass envelope SHA-256
+    // and parse cleanly, proving subsequent rejections fire structural guards (R1-5).
+    expect(
+      parsePersistedTranscriptIndex(
+        reSign(() => {}),
+        filePath,
+      ),
+    ).toBeDefined();
 
     // Out-of-bounds segment past snapshotSize.
     expect(
@@ -492,11 +548,17 @@ describe('session-transcript-index-cache', () => {
     // Resume older writer: lock + live stat must reject overwriting S2 with S1.
     releaseOlder();
     expect(await writeOlder).toBe(false);
-    const persisted = await readPersistedTranscriptIndex({
+    const persisted = await lookupPersistedTranscriptIndex({
       runtimeBaseDir,
       filePath,
+      fileIdentity: idx2.fileIdentity,
+      snapshotSize: idx2.snapshotSize,
+      lastUpdated: idx2.lastUpdated,
     });
-    expect(persisted?.index.snapshotSize).toBe(st2.size);
+    expect(persisted.kind).toBe('exact');
+    if (persisted.kind === 'exact') {
+      expect(persisted.hydrated.index.snapshotSize).toBe(st2.size);
+    }
 
     // Real truncation on disk below S2 must allow S1 to replace the unreachable S2.
     setPersistedTranscriptIndexBeforePublishLockHookForTest(undefined);
@@ -515,11 +577,17 @@ describe('session-transcript-index-cache', () => {
         estimatedIndexBytes: 20000,
       }),
     ).toBe(true);
-    const afterTrunc = await readPersistedTranscriptIndex({
+    const afterTrunc = await lookupPersistedTranscriptIndex({
       runtimeBaseDir,
       filePath,
+      fileIdentity: idxTrunc.fileIdentity,
+      snapshotSize: idxTrunc.snapshotSize,
+      lastUpdated: idxTrunc.lastUpdated,
     });
-    expect(afterTrunc?.index.snapshotSize).toBe(stTrunc.size);
+    expect(afterTrunc.kind).toBe('exact');
+    if (afterTrunc.kind === 'exact') {
+      expect(afterTrunc.hydrated.index.snapshotSize).toBe(stTrunc.size);
+    }
   });
 
   it('refuses stale older publish after an equal-length same-inode rewrite with newer mtime', async () => {
@@ -584,11 +652,17 @@ describe('session-transcript-index-cache', () => {
     // Older writer resumes: equal size with stale lastUpdated must be rejected.
     releaseOlder();
     expect(await writeOlder).toBe(false);
-    const persisted = await readPersistedTranscriptIndex({
+    const persisted = await lookupPersistedTranscriptIndex({
       runtimeBaseDir,
       filePath,
+      fileIdentity: idxNew.fileIdentity,
+      snapshotSize: idxNew.snapshotSize,
+      lastUpdated: idxNew.lastUpdated,
     });
-    expect(persisted?.index.lastUpdated).toBe(newerIso);
+    expect(persisted.kind).toBe('exact');
+    if (persisted.kind === 'exact') {
+      expect(persisted.hydrated.index.lastUpdated).toBe(newerIso);
+    }
     void s2;
   });
 
@@ -645,6 +719,7 @@ describe('session-transcript-index-cache', () => {
         estimatedIndexBytes: 20000,
       }),
     ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
     expect((await fs.stat(lockPath)).isFile()).toBe(true);
 
     // Replace with a provably dead PID (aged > grace window): reclaimed cleanly.
@@ -815,9 +890,13 @@ describe('session-transcript-index-cache', () => {
     const staleTmp = path.join(cacheDir, '.tmp-stale-1234');
     const staleLock = path.join(cacheDir, 'dead.v2.json.lock');
     const legacyV1 = path.join(cacheDir, 'dead.v1.json');
+    const legacyV0 = path.join(cacheDir, 'dead.v0.json');
+    const futureV3 = path.join(cacheDir, 'future.v3.json');
     await fs.writeFile(staleTmp, 'partial', 'utf8');
     await fs.writeFile(staleLock, '99999\n', 'utf8');
     await fs.writeFile(legacyV1, '{}', 'utf8');
+    await fs.writeFile(legacyV0, '{}', 'utf8');
+    await fs.writeFile(futureV3, '{}', 'utf8');
     const oldTime = new Date(Date.now() - 10 * 60 * 1000);
     await fs.utimes(staleTmp, oldTime, oldTime);
     await fs.utimes(staleLock, oldTime, oldTime);
@@ -825,6 +904,7 @@ describe('session-transcript-index-cache', () => {
     const files = ['a.jsonl', 'b.jsonl', 'c.jsonl'].map((f) =>
       path.join(tmpDir, f),
     );
+    const writtenIndices: PersistedTranscriptIndex[] = [];
     for (let i = 0; i < files.length; i++) {
       const s = await createBackingFile(files[i]!, 4111);
       const idx = makeSampleIndex(files[i]!, {
@@ -832,6 +912,7 @@ describe('session-transcript-index-cache', () => {
         snapshotSize: s.size,
         lastUpdated: s.lastUpdated,
       });
+      writtenIndices.push(idx);
       expect(
         await writePersistedTranscriptIndex({
           runtimeBaseDir,
@@ -855,18 +936,28 @@ describe('session-transcript-index-cache', () => {
     await expect(fs.stat(staleTmp)).rejects.toThrow();
     await expect(fs.stat(staleLock)).rejects.toThrow();
     await expect(fs.stat(legacyV1)).rejects.toThrow();
+    await expect(fs.stat(legacyV0)).rejects.toThrow();
+    expect((await fs.stat(futureV3)).isFile()).toBe(true);
     expect(
-      await readPersistedTranscriptIndex({
+      await lookupPersistedTranscriptIndex({
         runtimeBaseDir,
         filePath: files[0]!,
+        fileIdentity: writtenIndices[0]!.fileIdentity,
+        snapshotSize: writtenIndices[0]!.snapshotSize,
+        lastUpdated: writtenIndices[0]!.lastUpdated,
       }),
-    ).toBeUndefined();
+    ).toEqual({ kind: 'miss' });
     expect(
-      await readPersistedTranscriptIndex({
-        runtimeBaseDir,
-        filePath: files[2]!,
-      }),
-    ).toBeDefined();
+      (
+        await lookupPersistedTranscriptIndex({
+          runtimeBaseDir,
+          filePath: files[2]!,
+          fileIdentity: writtenIndices[2]!.fileIdentity,
+          snapshotSize: writtenIndices[2]!.snapshotSize,
+          lastUpdated: writtenIndices[2]!.lastUpdated,
+        })
+      ).kind,
+    ).toBe('exact');
   });
 
   it('refuses symlinked cache directories and symlinked cache files on both read and write', async () => {
@@ -893,9 +984,6 @@ describe('session-transcript-index-cache', () => {
     );
     await fs.symlink(decoy, targetCachePath);
 
-    expect(
-      await readPersistedTranscriptIndex({ runtimeBaseDir, filePath }),
-    ).toBeUndefined();
     expect(
       await lookupPersistedTranscriptIndex({
         runtimeBaseDir,
@@ -1027,8 +1115,13 @@ describe('session-transcript-index-cache', () => {
         estimatedIndexBytes: 20000,
       }),
     ).toBe(false);
-    const lock2 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file2)}.lock`;
-    await expect(fs.stat(lock2)).rejects.toThrow();
+    // Failure after O_EXCL create of the temp lock cleans up `.tmp-lock-*`
+    // immediately via `finally` (R2-8).
+    const cacheDir2 = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    const leftoverTempLocks = (await fs.readdir(cacheDir2)).filter((name) =>
+      name.startsWith('.tmp-lock-'),
+    );
+    expect(leftoverTempLocks).toEqual([]);
     const retryStart = Date.now();
     expect(
       await writePersistedTranscriptIndex({
@@ -2756,5 +2849,353 @@ describe('session-transcript-index-cache', () => {
       ),
     );
     expect(res.filter(Boolean).length).toBe(32);
+  });
+
+  it('recovers an exhausted queued lock in a partially filled queue when a sibling session publishes (R2-2)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexPendingRetryConfigForTest({
+      maxBgRetries: 1,
+      initialBackoffMs: 10,
+      maxBackoffMs: 10,
+      recoveryCooldownMs: 20,
+    });
+
+    const fileA = path.join(tmpDir, 'partial-exhaust-a.jsonl');
+    const fileB = path.join(tmpDir, 'partial-sibling-b.jsonl');
+    const sA = await createBackingFile(fileA, 4111);
+    const sB = await createBackingFile(fileB, 4111);
+    const idxA = makeSampleIndex(fileA, {
+      fileIdentity: { dev: sA.dev, ino: sA.ino },
+      snapshotSize: sA.size,
+      lastUpdated: sA.lastUpdated,
+    });
+    const idxB = makeSampleIndex(fileB, {
+      fileIdentity: { dev: sB.dev, ino: sB.ino },
+      snapshotSize: sB.size,
+      lastUpdated: sB.lastUpdated,
+    });
+    const lockA = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fileA)}.lock`;
+
+    let failA = true;
+    let readsA = 0;
+    setPersistedTranscriptIndexReleaseReadHookForTest((lp) => {
+      if (lp === lockA) {
+        readsA += 1;
+        if (failA) {
+          throw Object.assign(new Error('too many open files'), {
+            code: 'EMFILE',
+          });
+        }
+      }
+    });
+
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxA,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+
+    // Wait for the single background retry (5 inline/finally + 1 bg = 6 reads).
+    const exhaustDeadline = Date.now() + 1000;
+    while (readsA < 6 && Date.now() < exhaustDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    expect(readsA).toBe(6);
+    await expect(fs.stat(lockA)).resolves.toBeDefined();
+
+    // Clear fault while queue size is only 1 (well below 32) and publish sibling B.
+    failA = false;
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxB,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+
+    // Unconditional rate-limited recovery kick at top of acquirePublishLock must
+    // unlink session A's exhausted lock in the background.
+    const clearDeadline = Date.now() + 1000;
+    let lockAGone = false;
+    while (Date.now() < clearDeadline) {
+      try {
+        await fs.stat(lockA);
+        await new Promise((r) => setTimeout(r, 15));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          lockAGone = true;
+          break;
+        }
+        throw err;
+      }
+    }
+    expect(lockAGone).toBe(true);
+  });
+
+  it('coalesces overlapping background maintenance requests and schedules pruning even after transient release EMFILE (R2-6 & R2-7)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 1,
+      maxTotalBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+    });
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+
+    // === R2-6: Second publish while first maintenance is in flight coalesces ===
+    const sentinelLock = path.join(cacheDir, 'sentinel.v2.json.lock');
+    await fs.writeFile(
+      sentinelLock,
+      `${JSON.stringify({
+        ownerId: 'sentinel-live-owner',
+        pid: process.pid,
+        procStart: null,
+        pidNs: null,
+        host: os.hostname(),
+      })}\n`,
+      'utf8',
+    );
+    const oldTime = new Date(Date.now() - 5_000);
+    await fs.utimes(sentinelLock, oldTime, oldTime);
+
+    let firstMaintPaused!: () => void;
+    const firstMaintPausedPromise = new Promise<void>((resolve) => {
+      firstMaintPaused = resolve;
+    });
+    let resumeFirstMaint!: () => void;
+    const resumeFirstMaintPromise = new Promise<void>((resolve) => {
+      resumeFirstMaint = resolve;
+    });
+    let pausedOnce = false;
+    setPersistedTranscriptIndexInspectLockReadHookForTest(async (lp) => {
+      if (lp === sentinelLock && !pausedOnce) {
+        pausedOnce = true;
+        firstMaintPaused();
+        await resumeFirstMaintPromise;
+      }
+    });
+
+    const f1 = path.join(tmpDir, 'coalesce-1.jsonl');
+    const f2 = path.join(tmpDir, 'coalesce-2.jsonl');
+    const s1 = await createBackingFile(f1, 4111);
+    const s2 = await createBackingFile(f2, 4111);
+    const idx1 = makeSampleIndex(f1, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+    const idx2 = makeSampleIndex(f2, {
+      fileIdentity: { dev: s2.dev, ino: s2.ino },
+      snapshotSize: s2.size,
+      lastUpdated: s2.lastUpdated,
+    });
+
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx1,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await firstMaintPausedPromise;
+    // Age f1's cache file so f2 is clearly newer, then publish f2 while pass #1
+    // is still paused in flight.
+    const cache1 = persistedTranscriptIndexCachePath(runtimeBaseDir, f1);
+    const olderMtime = new Date(Date.now() - 10_000);
+    await fs.utimes(cache1, olderMtime, olderMtime);
+
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx2,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+
+    resumeFirstMaint();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(undefined);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+    await fs.unlink(sentinelLock);
+
+    const remainingCoalesced = (await fs.readdir(cacheDir)).filter((n) =>
+      n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.json`),
+    );
+    expect(remainingCoalesced).toEqual([
+      path.basename(persistedTranscriptIndexCachePath(runtimeBaseDir, f2)),
+    ]);
+
+    // === R2-7: Pruning still runs when lock release hits EMFILE ===
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 2,
+      maxTotalBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+    });
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    });
+    for (let i = 0; i < 3; i++) {
+      const fp = path.join(tmpDir, `emfile-prune-${i}.jsonl`);
+      const st = await createBackingFile(fp, 4111 + i);
+      const idx = makeSampleIndex(fp, {
+        fileIdentity: { dev: st.dev, ino: st.ino },
+        snapshotSize: st.size,
+        lastUpdated: st.lastUpdated,
+      });
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idx,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
+    }
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    const remainingAfterEmfile = (await fs.readdir(cacheDir)).filter((n) =>
+      n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.json`),
+    );
+    expect(remainingAfterEmfile).toHaveLength(2);
+  });
+
+  it('enforces maxTotalBytes, maxFileBytes, and pre-read heap budget ahead of SHA verification (D3 & D6)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+
+    // 1. maxFileBytes ceiling rejects oversized write and oversized read (D3).
+    const fBig = path.join(tmpDir, 'file-cap.jsonl');
+    const sBig = await createBackingFile(fBig, 4111);
+    const idxBig = makeSampleIndex(fBig, {
+      fileIdentity: { dev: sBig.dev, ino: sBig.ino },
+      snapshotSize: sBig.size,
+      lastUpdated: sBig.lastUpdated,
+    });
+    const rawSize = Buffer.byteLength(
+      serializePersistedTranscriptIndex(idxBig, undefined, 20000),
+      'utf8',
+    );
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 32,
+      maxTotalBytes: 10 * 1024 * 1024,
+      maxFileBytes: rawSize - 1,
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxBig,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+
+    // Write under a generous limit, then lower maxFileBytes below disk size: read must miss.
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 32,
+      maxTotalBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxBig,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 32,
+      maxTotalBytes: 10 * 1024 * 1024,
+      maxFileBytes: rawSize - 1,
+    });
+    expect(
+      await lookupPersistedTranscriptIndex({
+        runtimeBaseDir,
+        filePath: fBig,
+        fileIdentity: idxBig.fileIdentity,
+        snapshotSize: idxBig.snapshotSize,
+        lastUpdated: idxBig.lastUpdated,
+      }),
+    ).toEqual({ kind: 'miss' });
+
+    // 2. maxTotalBytes prunes oldest entries even when file count <= maxFiles (D3).
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 32,
+      maxTotalBytes: Math.floor(rawSize * 1.5),
+      maxFileBytes: 10 * 1024 * 1024,
+    });
+    const fSecond = path.join(tmpDir, 'total-cap-2.jsonl');
+    const sSecond = await createBackingFile(fSecond, 4111);
+    const idxSecond = makeSampleIndex(fSecond, {
+      fileIdentity: { dev: sSecond.dev, ino: sSecond.ino },
+      snapshotSize: sSecond.size,
+      lastUpdated: sSecond.lastUpdated,
+    });
+    const cacheFirst = persistedTranscriptIndexCachePath(runtimeBaseDir, fBig);
+    const oldTime = new Date(Date.now() - 10_000);
+    await fs.utimes(cacheFirst, oldTime, oldTime);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxSecond,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+    const afterTotalPrune = (await fs.readdir(cacheDir)).filter((n) =>
+      n.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.json`),
+    );
+    expect(afterTotalPrune).toEqual([
+      path.basename(persistedTranscriptIndexCachePath(runtimeBaseDir, fSecond)),
+    ]);
+
+    // 3. Pre-read OS st.size > maxHeapGrowthBytes gate rejects with budget_exceeded
+    // BEFORE reading the body or verifying SHA-256 (distinguishing it from the
+    // post-SHA pre-parse gate, which returns 'miss' on corrupted SHA) (D6).
+    const cacheSecond = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      fSecond,
+    );
+    const [hdrLine, bodyLine] = (await fs.readFile(cacheSecond, 'utf8'))
+      .trimEnd()
+      .split('\n');
+    // Corrupt body SHA so post-SHA path would return 'miss'.
+    const corruptBody = `${bodyLine} `;
+    await fs.writeFile(cacheSecond, `${hdrLine}\n${corruptBody}\n`, 'utf8');
+    const diskSize = (await fs.stat(cacheSecond)).size;
+    const preReadRes = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath: fSecond,
+      fileIdentity: idxSecond.fileIdentity,
+      snapshotSize: idxSecond.snapshotSize,
+      lastUpdated: idxSecond.lastUpdated,
+      heapBudget: {
+        maxIndexBuildBytes: 10 * 1024 * 1024,
+        maxHeapGrowthBytes: diskSize - 1,
+        transientHeapPressure: false,
+      },
+    });
+    expect(preReadRes.kind).toBe('budget_exceeded');
+    if (preReadRes.kind === 'budget_exceeded') {
+      expect(preReadRes.measuredBytes).toBe(diskSize);
+      expect(preReadRes.retryable).toBe(true);
+    }
+    // Control: raising maxHeapGrowthBytes >= diskSize lets lookup proceed to SHA
+    // check, which rejects the corrupted body as 'miss'.
+    expect(
+      await lookupPersistedTranscriptIndex({
+        runtimeBaseDir,
+        filePath: fSecond,
+        fileIdentity: idxSecond.fileIdentity,
+        snapshotSize: idxSecond.snapshotSize,
+        lastUpdated: idxSecond.lastUpdated,
+        heapBudget: {
+          maxIndexBuildBytes: 10 * 1024 * 1024,
+          maxHeapGrowthBytes: diskSize + 1024,
+          transientHeapPressure: false,
+        },
+      }),
+    ).toEqual({ kind: 'miss' });
   });
 });

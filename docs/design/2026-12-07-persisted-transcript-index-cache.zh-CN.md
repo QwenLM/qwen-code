@@ -52,7 +52,7 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 
 ### 紧凑 JSON v1 实测基准
 
-在 Linux x86_64 上基于合成 JSONL 夹具实测：
+在 Linux x86_64 上通过合成 JSONL 夹具直接调用 `serializePersistedTranscriptIndex` / `parsePersistedTranscriptIndex` 实测（注：`scripts/bench-transcript-index.mjs` 刻意关闭磁盘缓存以保证冷启动 JS 与 Rust A/B 口径一致）：
 
 - **31.0 MiB**（3,940 条记录 / 1,970 轮）：Rust 构建 `203.2 ms`、JS 构建 `280.9 ms`、紧凑 JSON 缓存 `188 KiB`（占原文件 0.6%）、写入 `1.4 ms`、读取并还原 `6.0 ms`（**较 Rust 快 34 倍 / 较 JS 快 47 倍**）。
 - **236.5 MiB**（30,000 条记录 / 15,000 轮）：Rust 构建 `1,135.3 ms`、JS 构建 `1,639.7 ms`、紧凑 JSON 缓存 `1.5 MiB`（占原文件 0.6%）、写入 `7.3 ms`、读取并还原 `53.2 ms`（**较 Rust 快 21 倍 / 较 JS 快 31 倍**）。
@@ -70,7 +70,7 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 - **阈值与上限**：
   - `PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024`（1 MiB）：小于 1 MiB 的转录跳过磁盘缓存读写。
   - `PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024`（32 MiB）：单缓存文件读写上限。
-  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` 与 `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024`（128 MiB）：缓存目录全局容量上限，写入后按最旧 `mtimeMs` 淘汰（同时清理 5 分钟前的残留 `.tmp-*`、通过共用存活检测确认已退出属主的陈旧 `.lock` 与遗留 `.v1.json` 文件）。
+  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` 与 `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024`（128 MiB）：缓存目录全局容量上限，写入后按最旧 `mtimeMs` 淘汰（同时清理 5 分钟前的残留 `.tmp-*`、通过共用存活检测确认已退出属主的陈旧 `.lock` 与任意更低版本的遗留 `.v<k>.json` 文件）。会话删除/归档刻意不与缓存目录耦合：缓存不含原始正文，凭 `(filePath, dev, ino, snapshotSize, lastUpdated)` 校验绝不会误命中重建后的文件，旧条目按全局 LRU 自动淘汰。
 - **总开关**：`QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE=1` 可同时关闭持久化读取与写入（与 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` 保持一致）。
 
 ### `getCachedIndex` 中的查询、准入与持久化流程
@@ -94,7 +94,7 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 3. **`buildIndex` 校验通过后持久化**：
    - 仅当 `allowPersistedIndexCache === true`、`verifiedSize !== undefined`、`value.projectedRecords === undefined`、`value.snapshotSize >= minSnapshotBytes` 且未关闭总开关时执行。
    - 由于 `#19325` 已在 `buildIndex` 内单遍内联产出 `finalizedHash.prefixSha256`，完整缓存条目（含 `prefixSha256` 与 `est = estimateIndexCacheBytes(value)`、不含中间状态尾缓冲）在锁外写入临时文件，并在 **`getCachedIndex` 返回前**原子发布（1–9 ms），消除子进程 `POST /session/:id/load` 返回后父 daemon 紧随其后的 HTTP 读取撞上落盘竞态窗口的问题。
-   - **跨进程互斥锁单调发布**：先向唯一 `.tmp-lock-*` 临时文件（`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`，权限 `0o600`）写入完整 `{ ownerId, pid, procStart, pidNs, host }` JSON 后再通过原子 `fsp.link` 发布到 `${targetPath}.lock`（绝不向其他进程暴露空锁文件），全程严格受 250 ms 重试截止时间约束且遇非 `ENOENT` 错误或非普通文件立即放弃；获取锁与目录清理共用 `inspectPublishLock`（经 `isSameProcess` 核实存活状态，绝不按 mtime 回收同主机同命名空间活进程锁）和 `tryReclaimPublishLock`（经按属主 `ownerId` 键控的守卫 `${lockPath}.reclaim.<ownerId|staleIno>` 互斥回收，在截止时间内支持最多 32 跳链式越过已死守卫，并在守卫内重新核对 inode、属主 `ownerId`/原文与存活状态后再 `unlink`，彻底杜绝双回收与文件系统 inode 复用误删新持有者锁）。锁内重新 `stat` 活转录文件校验 `(dev, ino)`、`liveStats.size >= candidate.sz`，并在等长（`liveStats.size === candidate.sz`）时额外核对 `liveLastUpdated === candidate.lastUpdated` 以防等长重写后旧快照覆盖新索引；随后读取目标文件头（遇非 `ENOENT` 的读/`stat` 错误一律 fail-closed 跳过替换，防止瞬时 `EMFILE`/`EIO` 导致旧快照覆盖新快照），若同 inode 已存在严格更大的有效快照（`existing.sz > candidate.sz && liveStats.size >= existing.sz`）则跳过替换，若活文件真实截短（`liveStats.size < existing.sz`）则允许用新快照替换不可达大快照。校验 `lstat().ino === ownedIno`、`fstat().ino === ownedIno` 与 `ownerId` 释放锁（遇 `EMFILE` 等瞬时错误执行有界内联重试，仍失败则进入单飞的进程内有界待释放队列，由 `.unref()` 退避后台重试定时器——仅在定时器实际触发时才推进重试次数与退避——补释放，且 `acquirePublishLock` 仅在 250 ms 截止时间内等待自身目标锁清理而绝不阻塞其他会话；目标锁与回收守卫共享同一容量准入上限以绝不淘汰活进程仍持有的锁，队列满载且重试耗尽时由新请求以限频非阻塞方式唤醒一次后台恢复），随后将尽力而为的目录裁剪交由按目录合并的后台维护任务异步执行，让已完成 `rename` 的读取直接返回而不被其他会话的锁检查阻塞（目录清理仅在确认父 `.lock` 为 `ENOENT` 或成功读出其内容且身份已变化时才删除孤儿已死 `.lock.reclaim.*` 守卫）；任何磁盘写、锁或裁剪错误均非致命，仅记 debug 日志。
+   - **跨进程互斥锁单调发布**：先向唯一 `.tmp-lock-*` 临时文件（`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`，权限 `0o600`）写入完整 `{ ownerId, pid, procStart, pidNs, host }` JSON 后再通过原子 `fsp.link` 发布到 `${targetPath}.lock`（绝不向其他进程暴露空锁文件），全程严格受 250 ms 重试截止时间约束且遇非 `ENOENT` 错误或非普通文件立即放弃；获取锁与目录清理共用 `inspectPublishLock`（经 `isSameProcess` 核实存活状态，绝不按 mtime 回收同主机同命名空间活进程锁）和 `tryReclaimPublishLock`（经按属主 `ownerId` 键控的守卫 `${lockPath}.reclaim.<ownerId|staleIno>` 互斥回收，在截止时间内支持最多 32 跳链式越过已死守卫，并在守卫内重新核对 inode、属主 `ownerId`/原文与存活状态后再 `unlink`，彻底杜绝双回收与文件系统 inode 复用误删新持有者锁）。锁内重新 `stat` 活转录文件校验 `(dev, ino)`、`liveStats.size >= candidate.sz`，并在等长（`liveStats.size === candidate.sz`）时额外核对 `liveLastUpdated === candidate.lastUpdated` 以防等长重写后旧快照覆盖新索引；随后读取目标文件头（遇非 `ENOENT` 的读/`stat` 错误一律 fail-closed 跳过替换，防止瞬时 `EMFILE`/`EIO` 导致旧快照覆盖新快照），若同 inode 已存在严格更大的有效快照（`existing.sz > candidate.sz && liveStats.size >= existing.sz`）则跳过替换，若活文件真实截短（`liveStats.size < existing.sz`）则允许用新快照替换不可达大快照。校验 `lstat().ino === ownedIno`、`fstat().ino === ownedIno` 与 `ownerId` 释放锁（遇 `EMFILE` 等瞬时错误执行有界内联重试，仍失败则进入单飞的进程内有界待释放队列，由 `.unref()` 退避后台重试定时器——仅在定时器实际触发时才推进重试次数与退避——补释放，且 `acquirePublishLock` 入口无条件以限频非阻塞方式唤醒任意已耗尽重试的排队项，同时仅在 250 ms 截止时间内等待自身目标锁清理而绝不阻塞其他会话；目标锁与回收守卫共享同一容量准入上限以绝不淘汰活进程仍持有的锁），随后无论本次锁释放是否遇到瞬时错误均在 `rename` 后调度按目录合并的后台维护任务异步执行裁剪，让已完成 `rename` 的读取直接返回而不被其他会话的锁检查阻塞（目录清理仅在确认父 `.lock` 为 `ENOENT` 或成功读出其内容且身份已变化时才删除孤儿已死 `.lock.reclaim.*` 守卫）；任何磁盘写、锁或裁剪错误均非致命，仅记 debug 日志。
 
 ### 安全与故障边界不变量
 
@@ -108,12 +108,11 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 ### 遥测与测试开关
 
 - `qwen-code.daemon.session_restore.index_cache_state` 取值由 `'hit' | 'pending' | 'miss'` 扩展为 `'hit' | 'pending' | 'disk_hit' | 'miss'`。
-- `packages/core/src/services/session-transcript-reader.ts` 暴露测试辅助开关（均由 `resetSessionTranscriptIndexCacheForTest()` 统一复位）：
+- `packages/core/src/services/session-transcript-reader.ts` 转出的测试辅助开关（均由 `resetSessionTranscriptIndexCacheForTest()` 统一复位）：
+  - `getSessionTranscriptPersistedIndexCacheDirForTest(runtimeBaseDir)`
+  - `getSessionTranscriptPersistedIndexCachePathForTest(runtimeBaseDir, filePath)`
   - `setSessionTranscriptPersistedIndexCacheMinBytesForTest(bytes)`
-  - `setSessionTranscriptPersistedIndexCacheDisabledForTest(disabled)`
-  - `setSessionTranscriptPersistedIndexCacheLimitsForTest({ maxFiles, maxTotalBytes, maxFileBytes })`
   - `setSessionTranscriptPersistedIndexBodyDecodeHookForTest(hook)`
-  - `setSessionTranscriptPersistedIndexBeforePublishLockHookForTest(hook)`
 
 ## 验证计划与验收标准
 

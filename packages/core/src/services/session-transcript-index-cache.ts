@@ -175,6 +175,7 @@ const MAX_RECLAIM_GUARD_HOPS = 32;
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE';
 const CACHE_SUBDIR = path.join('cache', 'transcript-index');
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const VERSIONED_CACHE_FILE_RE = /\.v(\d+)\.json$/;
 
 // Read fs.constants lazily at file-open time so test files that mock `node:fs`
 // without exporting `constants` do not throw when importing this module.
@@ -672,6 +673,24 @@ function computeEnvelopeIntegritySha256(
   return hash.digest('hex');
 }
 
+function encodeRecordTypeCode(type: ChatRecord['type']): number {
+  const code = RECORD_TYPE_TO_CODE.get(type);
+  if (code === undefined) {
+    throw new Error(`Unknown persisted record type: ${String(type)}`);
+  }
+  return code;
+}
+
+function encodeNavKindCode(
+  kind: PersistedTranscriptNavigationTurnKind,
+): number {
+  const code = NAV_KIND_TO_CODE.get(kind);
+  if (code === undefined) {
+    throw new Error(`Unknown persisted navigation kind: ${String(kind)}`);
+  }
+  return code;
+}
+
 export function serializePersistedTranscriptIndex(
   index: PersistedTranscriptIndex,
   incrementalState?: PersistedIncrementalIndexState,
@@ -691,13 +710,13 @@ export function serializePersistedTranscriptIndex(
     by.push([
       uuid,
       entry.parentUuid,
-      RECORD_TYPE_TO_CODE.get(entry.type) ?? 0,
+      encodeRecordTypeCode(entry.type),
       encodeFlags(entry),
       flatSegments,
       entry.subtype ?? null,
       entry.lastUserPromptAt ?? null,
       entry.navigationKind !== undefined
-        ? (NAV_KIND_TO_CODE.get(entry.navigationKind) ?? null)
+        ? encodeNavKindCode(entry.navigationKind)
         : null,
       entry.navigationOrdinal ?? null,
       entry.turnResultPromptId ?? null,
@@ -708,13 +727,8 @@ export function serializePersistedTranscriptIndex(
 
   const phys = index.physicalRecords.map((rec) =>
     rec.subtype !== undefined
-      ? [
-          rec.uuid,
-          rec.parentUuid,
-          RECORD_TYPE_TO_CODE.get(rec.type) ?? 0,
-          rec.subtype,
-        ]
-      : [rec.uuid, rec.parentUuid, RECORD_TYPE_TO_CODE.get(rec.type) ?? 0],
+      ? [rec.uuid, rec.parentUuid, encodeRecordTypeCode(rec.type), rec.subtype]
+      : [rec.uuid, rec.parentUuid, encodeRecordTypeCode(rec.type)],
   );
 
   let del: Record<string, string[]> | undefined;
@@ -731,7 +745,7 @@ export function serializePersistedTranscriptIndex(
   const nav = index.navigationTurns.map((t) => [
     t.turnId,
     t.replayPosition,
-    NAV_KIND_TO_CODE.get(t.kind) ?? 0,
+    encodeNavKindCode(t.kind),
     t.promptId ?? null,
     t.finalAssistantRecordId ?? null,
   ]);
@@ -758,7 +772,7 @@ export function serializePersistedTranscriptIndex(
       bpr.push([
         rec.uuid,
         rec.parentUuid,
-        RECORD_TYPE_TO_CODE.get(rec.type) ?? 0,
+        encodeRecordTypeCode(rec.type),
         rec.subtype ?? null,
         encodeBranchParts(rec.message?.parts),
         rec.systemPayload ?? null,
@@ -1607,41 +1621,6 @@ export async function lookupPersistedTranscriptIndex(params: {
   }
 }
 
-export async function readPersistedTranscriptIndex(params: {
-  runtimeBaseDir: string;
-  filePath: string;
-  signal?: AbortSignal;
-}): Promise<HydratedPersistedTranscriptIndex | undefined> {
-  params.signal?.throwIfAborted();
-  if (isPersistedTranscriptIndexCacheDisabled()) return undefined;
-  if (!(await isCacheAncestrySafeForRead(params.runtimeBaseDir))) {
-    return undefined;
-  }
-  const cachePath = persistedTranscriptIndexCachePath(
-    params.runtimeBaseDir,
-    params.filePath,
-  );
-  if (!(await isSafeRegularFileForRead(cachePath))) return undefined;
-  const { maxFileBytes } = getEffectiveLimits();
-  let fh: fsp.FileHandle | undefined;
-  try {
-    fh = await fsp.open(cachePath, getOpenFlags('read'));
-    params.signal?.throwIfAborted();
-    const st = await fh.stat();
-    if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) {
-      return undefined;
-    }
-    const raw = await fh.readFile({ encoding: 'utf8' });
-    params.signal?.throwIfAborted();
-    return parsePersistedTranscriptIndex(raw, params.filePath);
-  } catch {
-    if (params.signal?.aborted) throw params.signal.reason;
-    return undefined;
-  } finally {
-    await fh?.close().catch(() => {});
-  }
-}
-
 type ExistingCacheHeaderResult =
   | { kind: 'missing' }
   | { kind: 'valid'; header: PersistedIndexHeaderV2 }
@@ -2168,14 +2147,20 @@ async function acquirePublishLock(
   lockPath: string,
 ): Promise<PublishLockHandle | null> {
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
-  if (!(await awaitPendingReleaseWithDeadline(lockPath, 2, deadline))) {
-    return null;
-  }
+  const ownCleared = await awaitPendingReleaseWithDeadline(
+    lockPath,
+    2,
+    deadline,
+  );
+  // Wake exhausted pending releases unconditionally (rate-limited, non-blocking)
+  // so entries parked in a partially filled queue also recover once transient
+  // I/O pressure clears.
+  kickExhaustedPendingReleases();
+  if (!ownCleared) return null;
   if (
     pendingReleaseLocks.size + activePublishLockSlots >=
     MAX_PENDING_RELEASE_LOCKS
   ) {
-    kickExhaustedPendingReleases();
     return null;
   }
   activePublishLockSlots += 1;
@@ -2394,11 +2379,14 @@ async function prunePersistedIndexCacheDir(
         }
         continue;
       }
-      if (name.endsWith('.v1.json')) {
+      const versionMatch = VERSIONED_CACHE_FILE_RE.exec(name);
+      if (!versionMatch) continue;
+      const fileVersion = Number(versionMatch[1]);
+      if (fileVersion < PERSISTED_INDEX_CACHE_VERSION) {
         await fsp.unlink(fullPath).catch(() => {});
         continue;
       }
-      if (!name.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.json`)) continue;
+      if (fileVersion !== PERSISTED_INDEX_CACHE_VERSION) continue;
       entries.push({ name, size: st.size, mtimeMs: st.mtimeMs });
     }
     let totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
@@ -2604,13 +2592,13 @@ export async function writePersistedTranscriptIndex(params: {
         acquiredSlot = false;
         activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
       }
-      schedulePersistedIndexCacheMaintenance(
-        cacheDir,
-        path.basename(targetPath),
-        maxFiles,
-        maxTotalBytes,
-      );
     }
+    schedulePersistedIndexCacheMaintenance(
+      cacheDir,
+      path.basename(targetPath),
+      maxFiles,
+      maxTotalBytes,
+    );
     debugLogger.debug(
       `persisted index cache written file=${params.index.filePath} snapshotSize=${params.index.snapshotSize} cacheBytes=${byteLength}`,
     );

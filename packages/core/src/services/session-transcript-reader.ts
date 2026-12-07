@@ -154,10 +154,7 @@ import {
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
   resetPersistedTranscriptIndexCacheConfigForTest,
-  setPersistedTranscriptIndexBeforePublishLockHookForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest,
-  setPersistedTranscriptIndexCacheDisabledForTest,
-  setPersistedTranscriptIndexCacheLimitsForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
   writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState as IncrementalIndexState,
@@ -3752,7 +3749,6 @@ async function getCachedIndex(params: {
           hydratedFromDisk = true;
           releaseOnce();
           debugLogger.debug(`index disk cache hit ${key}`);
-          params.onCacheState?.('disk_hit');
         } else {
           const effectiveBase =
             diskLookup.kind === 'prefix' ? diskLookup.base : base;
@@ -3801,15 +3797,24 @@ async function getCachedIndex(params: {
             error instanceof Error ? error.message : String(error)
           }`,
         );
+        if (hydratedFromDisk) {
+          params.onCacheState?.('disk_hit');
+        }
         return value;
       }
       if (verifiedSize === undefined) {
         clearIfOwned();
         noteAdmission('snapshot_changed', value.byUuid.size);
         debugLogger.debug(`index cache skipped changed snapshot ${key}`);
+        if (hydratedFromDisk) {
+          params.onCacheState?.('miss');
+        }
         throw new SessionTranscriptSnapshotUnavailableError(
           path.basename(params.filePath, '.jsonl'),
         );
+      }
+      if (hydratedFromDisk) {
+        params.onCacheState?.('disk_hit');
       }
       const incrementalForPersist =
         !hydratedFromDisk &&
@@ -4941,35 +4946,13 @@ export class SessionTranscriptReader {
       lastUpdated,
       signal,
     } = params;
-    const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
-    const buildHeapUsedStart = process.memoryUsage().heapUsed;
-    const heapSizeLimit = getHeapStatistics().heap_size_limit;
-    const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
-    const remainingHeapBudget =
-      availableHeapBudgetForTest ??
-      Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
-    const estimatedOldSpaceAvailableBytes = Math.max(
-      0,
-      availableHeapBytes - 96 * 1024 * 1024,
-    );
-    const maxHeapGrowthBytes =
-      availableHeapBudgetForTest ??
-      Math.max(
-        64 * 1024,
-        Math.min(
-          Math.floor((availableHeapBytes * 5) / 8),
-          Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
-        ),
-      );
-    const maxIndexBuildBytes = Math.min(
+    const {
+      buildHeapUsedStart,
       maxIndexEstimateBytes,
-      remainingHeapBudget,
-    );
-    const transientHeapPressure =
-      availableHeapBudgetForTest !== undefined
-        ? remainingHeapBudget < maxIndexEstimateBytes
-        : remainingHeapBudget < maxIndexEstimateBytes &&
-          buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
+      maxHeapGrowthBytes,
+      maxIndexBuildBytes,
+      transientHeapPressure,
+    } = computeIndexHeapBudgets();
 
     let estimatedBytes =
       INDEX_ENTRY_BASE_BYTES +
@@ -7238,10 +7221,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
 export {
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
   persistedTranscriptIndexCachePath as getSessionTranscriptPersistedIndexCachePathForTest,
-  setPersistedTranscriptIndexBeforePublishLockHookForTest as setSessionTranscriptPersistedIndexBeforePublishLockHookForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest as setSessionTranscriptPersistedIndexBodyDecodeHookForTest,
-  setPersistedTranscriptIndexCacheDisabledForTest as setSessionTranscriptPersistedIndexCacheDisabledForTest,
-  setPersistedTranscriptIndexCacheLimitsForTest as setSessionTranscriptPersistedIndexCacheLimitsForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest as setSessionTranscriptPersistedIndexCacheMinBytesForTest,
 };
 

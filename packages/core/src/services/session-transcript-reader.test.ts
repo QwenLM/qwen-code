@@ -6859,11 +6859,10 @@ describe('SessionTranscriptReader', () => {
     const secret = 'TAIL_LEAK_987';
     const filePath = await writeRecords(chain('hello prompt', secret));
     const rawFile = await fs.readFile(filePath);
-    const tailLen = rawFile.length % 64;
-    const tailSlice = rawFile.subarray(rawFile.length - (tailLen || 64));
+    // Use the final full 64-byte block so the assertion is completely
+    // independent of TMPDIR length modulo 64 (R2-3).
+    const tailSlice = rawFile.subarray(Math.max(0, rawFile.length - 64));
     const tailUtf8 = tailSlice.toString('utf8');
-    // Ensure a meaningful tail fragment sits inside the final partial 64-byte block.
-    expect(tailLen).toBeGreaterThan(0);
     const reader = newReader();
     const builds = countBuilds(filePath);
 
@@ -6880,6 +6879,7 @@ describe('SessionTranscriptReader', () => {
     expect(rawCache).not.toContain(tailUtf8.trimEnd());
     expect(rawCache).not.toContain(tailSlice.toString('hex'));
     expect(rawCache).not.toContain(tailSlice.toString('base64'));
+    expect(rawCache).not.toContain(tailSlice.join(','));
 
     // Read-side kill switch on SessionTranscriptReader forces a rebuild instead
     // of hydrating from disk (R1-8).
@@ -7134,6 +7134,41 @@ describe('SessionTranscriptReader', () => {
     const page3 = await reader.readTurnIndexPage(sid);
     expect(page3.totalTurns).toBe(8);
     expect(builds).toBe(0);
+  });
+
+  it('emits miss rather than disk_hit when transcript disappears before verifiedSnapshotSize re-check and shares runtimeBaseDir across independent readers (R2-5 & D5)', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const file = await writeRecords(chain('hello runtime', 'reply'));
+
+    // Reader 1 populates persisted cache under Storage.getRuntimeBaseDir().
+    const reader1 = newReader();
+    await reader1.readTurnIndexPage(sessionId);
+
+    // Independent Reader 2 sharing the same Storage.getRuntimeBaseDir() hits disk
+    // without rebuilding (D5).
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const reader2 = new SessionTranscriptReader(workspaceDir);
+    const builds = countBuilds(file);
+    mockAddDaemonRequestAttribute.mockClear();
+    await reader2.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(0);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+
+    // Unlink the transcript during disk body decode so verifiedSnapshotSize fails:
+    // restore must throw SessionTranscriptSnapshotUnavailableError and MUST NOT
+    // emit 'disk_hit' (R2-5).
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(async () => {
+      await fs.unlink(file);
+    });
+    await expect(
+      reader2.readRestoreProjection(sessionId, NONE),
+    ).rejects.toThrow(SessionTranscriptSnapshotUnavailableError);
+    const cacheStateCalls = mockAddDaemonRequestAttribute.mock.calls.filter(
+      (c) => c[0] === 'qwen-code.daemon.session_restore.index_cache_state',
+    );
+    expect(cacheStateCalls.map((c) => c[1])).toEqual(['miss']);
   });
 
   it('evicts the least-recently-used index after 32 cached sessions', async () => {
