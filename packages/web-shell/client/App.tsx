@@ -61,6 +61,7 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { visualViewportBottomInset } from './utils/visualViewportInset';
+import { FollowupSuggestions } from './components/FollowupSuggestions';
 import {
   createRef,
   forwardRef,
@@ -26507,6 +26508,35 @@ export function App({
     fanoutOrigins,
     workspacesByOrigin,
   });
+  const handleSelectFollowupSuggestion = useCallback(
+    (text: string) => {
+      editorRef.current?.selectFollowupChip(text, onDismissFollowup);
+    },
+    [onDismissFollowup],
+  );
+  const followupSuggestionsDisabled =
+    isDisabled || interactionBlocked || approvalOverlayActive;
+  const transcriptTail = useMemo(() => {
+    const hasFollowups = (followupSuggestions?.length ?? 0) > 0;
+    if (!sessionAgentTail && !hasFollowups) return undefined;
+    return (
+      <>
+        {sessionAgentTail}
+        {hasFollowups ? (
+          <FollowupSuggestions
+            suggestions={followupSuggestions}
+            disabled={followupSuggestionsDisabled}
+            onSelect={handleSelectFollowupSuggestion}
+          />
+        ) : null}
+      </>
+    );
+  }, [
+    followupSuggestions,
+    followupSuggestionsDisabled,
+    handleSelectFollowupSuggestion,
+    sessionAgentTail,
+  ]);
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -30106,7 +30136,7 @@ export function App({
                                 centerWelcomeHeader={
                                   showMobileWelcomeFooterMiddle || undefined
                                 }
-                                tailContent={sessionAgentTail}
+                                tailContent={transcriptTail}
                                 tailKey="session-agent-runs"
                                 onLocateTail={currentRunFocus?.reveal}
                                 onCanScrollToBottomChange={
@@ -31011,7 +31041,6 @@ export function App({
                           followupState,
                           onAcceptFollowup,
                           onDismissFollowup,
-                          followupSuggestions,
                           composerInput,
                           composerInputVersion,
                           placeholderText: composerPlaceholderText,
