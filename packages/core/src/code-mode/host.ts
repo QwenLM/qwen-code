@@ -205,6 +205,8 @@ function normalizeGeneratedImage(value: unknown): {
 // accepts native flags but does not name the async global-script flag.
 const ASYNC_GLOBAL_SCRIPT = 1 << 7;
 const RESET_NOTICE = '\nThe runtime was reset; session bindings were lost.';
+const REDECLARATION_HINT =
+  'Top-level let/const bindings persist across cells; assign to an existing binding, wrap temporary const/let in { ... }, use var, or run .reset.';
 
 async function createGuest(persistent: boolean) {
   const quickjs = await newQuickJSWASMModuleFromVariant(variant);
@@ -543,7 +545,17 @@ async function execute(message: ExecuteMessage): Promise<void> {
     if (evaluated.error) {
       const dumped = vm.dump(evaluated.error);
       evaluated.error.dispose();
-      throw new Error(errorMessage(dumped));
+      const reason = errorMessage(dumped);
+      if (
+        message.persistent === true &&
+        isRecord(dumped) &&
+        dumped['name'] === 'SyntaxError' &&
+        typeof dumped['message'] === 'string' &&
+        dumped['message'].startsWith("redeclaration of '")
+      ) {
+        throw new Error(`${reason.trimEnd()}\n\n${REDECLARATION_HINT}`);
+      }
+      throw new Error(reason);
     }
     const promiseHandle = evaluated.value;
     const nativePromise = vm.resolvePromise(promiseHandle);
