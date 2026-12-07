@@ -59,12 +59,30 @@ const LIVE_REBUILD_WINDOW_DAYS = 35;
  */
 const REBUILD_CONCURRENCY = 8;
 /**
- * Bounded concurrency for Phase-1 discovery (readdir + stat). Thousands of
- * project dirs and transcript stats run as async I/O so the daemon event loop
- * never blocks on them; selection afterwards stays sequential in directory
- * order, so candidates and scope keep the exact order of a synchronous scan.
+ * Bounded concurrency for Phase-1 discovery (readdir + stat). Shared across
+ * concurrent `rebuildFromSessionJsonl` calls (e.g. multi-root dashboard loads)
+ * so total in-flight discovery I/O stays capped at 16 instead of scaling by
+ * root count. Selection afterwards stays sequential in directory order, so
+ * candidates and scope keep the exact order of a synchronous scan.
  */
 const DISCOVERY_CONCURRENCY = 16;
+let activeDiscoveryOps = 0;
+const discoveryWaiters: Array<() => void> = [];
+
+async function withDiscoverySlot<T>(fn: () => Promise<T>): Promise<T> {
+  while (activeDiscoveryOps >= DISCOVERY_CONCURRENCY) {
+    await new Promise<void>((resolve) => {
+      discoveryWaiters.push(resolve);
+    });
+  }
+  activeDiscoveryOps++;
+  try {
+    return await fn();
+  } finally {
+    activeDiscoveryOps--;
+    discoveryWaiters.shift()?.();
+  }
+}
 
 export interface UsageSummaryRecord {
   version: 1;
@@ -551,7 +569,7 @@ async function summarizeTranscriptFile(
   // Phase 1 must not park the load. O_NONBLOCK keeps the open from blocking; the
   // fd-level isFile() check below is what refuses a non-regular file. Symlink
   // policy: the helper refuses a symlinked final component (ELOOP), unlike the
-  // symlink-following Phase-1 statSync prefilter, so a symlinked transcript is
+  // symlink-following Phase-1 stat prefilter, so a symlinked transcript is
   // skipped. That refusal applies to every caller of this shared reader — the
   // dashboard replay, the persisting migration, and the pre-deletion salvage —
   // so a symlinked transcript's usage is neither replayed, migrated, nor
@@ -1510,20 +1528,24 @@ async function rebuildFromSessionJsonl(
   );
   const replayBoundariesByCaller = beforeMsByCallerSession;
   const candidates: Array<{ filePath: string; stats?: fs.Stats }> = [];
-  // Discovery I/O (readdir + stat) runs with bounded async concurrency so
-  // thousands of project dirs never block the daemon event loop. Results stay
-  // in directory order and the selection below walks them sequentially, so
-  // candidates, pathsBySessionId and scope keep the exact synchronous order.
-  type DiscoveredFile = {
-    fileName: string;
-    isRegularEntry: boolean;
-  } & ({ ok: true; stats: fs.Stats } | { ok: false; statError: unknown });
+  // Discovery I/O runs in two bounded async pools (readdir per chatsDir, then
+  // flattened stat across all candidate entries) so neither thousands of
+  // project dirs nor a single project dir with thousands of transcripts blocks
+  // the event loop or serializes stats. Results land in pre-allocated indexed
+  // slots and selection walks them sequentially, so candidates,
+  // pathsBySessionId and scope keep the exact synchronous directory + readdir
+  // order.
+  type PendingFile = { fileName: string; isRegularEntry: boolean };
+  type ReadDirResult = { entries: PendingFile[] } | { readError: unknown };
+  type DiscoveredFile = PendingFile &
+    ({ ok: true; stats: fs.Stats } | { ok: false; statError: unknown });
   type DiscoveredDir = { files: DiscoveredFile[] } | { readError: unknown };
-  const discovered: DiscoveredDir[] = new Array(chatsDirs.length);
-  let discoveryCursor = 0;
-  const discoveryWorker = async (): Promise<void> => {
-    while (discoveryCursor < chatsDirs.length) {
-      const dirIdx = discoveryCursor++;
+
+  const readDirs: ReadDirResult[] = new Array(chatsDirs.length);
+  let readdirCursor = 0;
+  const readdirWorker = async (): Promise<void> => {
+    while (readdirCursor < chatsDirs.length) {
+      const dirIdx = readdirCursor++;
       const chatsDir = chatsDirs[dirIdx]!;
       let names: Array<string | fs.Dirent<string>>;
       if (projectChatsDirs && selectedSessionIds.size > 0) {
@@ -1533,18 +1555,20 @@ async function rebuildFromSessionJsonl(
           // The prompt terminal ledger sidecar (<id>.ledger.jsonl) is not a
           // transcript — only real session JSONL files carry usage evidence.
           names = (
-            await fs.promises.readdir(chatsDir, { withFileTypes: true })
+            await withDiscoverySlot(() =>
+              fs.promises.readdir(chatsDir, { withFileTypes: true }),
+            )
           ).filter(
             (entry) =>
               entry.name.endsWith('.jsonl') &&
               !entry.name.endsWith('.ledger.jsonl'),
           );
         } catch (e) {
-          discovered[dirIdx] = { readError: e };
+          readDirs[dirIdx] = { readError: e };
           continue;
         }
       }
-      const files: DiscoveredFile[] = [];
+      const entries: PendingFile[] = [];
       for (const name of names) {
         const fileName = typeof name === 'string' ? name : name.name;
         const fileSessionId = path.basename(fileName, '.jsonl');
@@ -1553,22 +1577,77 @@ async function rebuildFromSessionJsonl(
           !selectedSessionIds.has(fileSessionId)
         )
           continue;
-        const filePath = path.join(chatsDir, fileName);
-        const isRegularEntry = typeof name !== 'string' && name.isFile();
-        try {
-          const stats = await fs.promises.stat(filePath);
-          files.push({ fileName, isRegularEntry, ok: true, stats });
-        } catch (e) {
-          files.push({ fileName, isRegularEntry, ok: false, statError: e });
-        }
+        entries.push({
+          fileName,
+          isRegularEntry: typeof name !== 'string' && name.isFile(),
+        });
       }
-      discovered[dirIdx] = { files };
+      readDirs[dirIdx] = { entries };
     }
   };
   await Promise.all(
     Array.from(
       { length: Math.min(DISCOVERY_CONCURRENCY, chatsDirs.length) },
-      () => discoveryWorker(),
+      () => readdirWorker(),
+    ),
+  );
+
+  const discovered: DiscoveredDir[] = new Array(chatsDirs.length);
+  const statTasks: Array<{
+    files: DiscoveredFile[];
+    fileIdx: number;
+    filePath: string;
+    fileName: string;
+    isRegularEntry: boolean;
+  }> = [];
+  for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
+    const dirResult = readDirs[dirIdx]!;
+    if ('readError' in dirResult) {
+      discovered[dirIdx] = { readError: dirResult.readError };
+      continue;
+    }
+    const chatsDir = chatsDirs[dirIdx]!;
+    const files: DiscoveredFile[] = new Array(dirResult.entries.length);
+    discovered[dirIdx] = { files };
+    for (let fileIdx = 0; fileIdx < dirResult.entries.length; fileIdx++) {
+      const { fileName, isRegularEntry } = dirResult.entries[fileIdx]!;
+      statTasks.push({
+        files,
+        fileIdx,
+        filePath: path.join(chatsDir, fileName),
+        fileName,
+        isRegularEntry,
+      });
+    }
+  }
+  let statCursor = 0;
+  const statWorker = async (): Promise<void> => {
+    while (statCursor < statTasks.length) {
+      const task = statTasks[statCursor++]!;
+      try {
+        const stats = await withDiscoverySlot(() =>
+          fs.promises.stat(task.filePath),
+        );
+        task.files[task.fileIdx] = {
+          fileName: task.fileName,
+          isRegularEntry: task.isRegularEntry,
+          ok: true,
+          stats,
+        };
+      } catch (e) {
+        task.files[task.fileIdx] = {
+          fileName: task.fileName,
+          isRegularEntry: task.isRegularEntry,
+          ok: false,
+          statError: e,
+        };
+      }
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(DISCOVERY_CONCURRENCY, statTasks.length) },
+      () => statWorker(),
     ),
   );
 

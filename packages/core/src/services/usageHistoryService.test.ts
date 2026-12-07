@@ -1586,12 +1586,13 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
   it.skipIf(process.platform === 'win32')(
     'withLive: skips and logs non-regular transcript entries',
     async () => {
-      // Phase 1's statSync refuses this FIFO before any read — the log asserted
-      // below pins that skip. statSync is not mocked here, so the open is never
-      // reached. The fd-level isFile() recheck covers a file swapped in AFTER
-      // Phase 1 — see 'settles and skips a FIFO swapped in after the Phase-1
-      // stat'. Observed in the wild from a test-suite leftover. The mkfifo call
-      // is skipped on Windows, matching storage.test.ts.
+      // Phase 1's async stat refuses this FIFO before any read — the log
+      // asserted below pins that skip. fs.promises.stat is not mocked here, so
+      // the open is never reached. The fd-level isFile() recheck covers a file
+      // swapped in AFTER Phase 1 — see 'settles and skips a FIFO swapped in
+      // after the Phase-1 stat'. Observed in the wild from a test-suite
+      // leftover. The mkfifo call is skipped on Windows, matching
+      // storage.test.ts.
       plantChatJsonl('sess-real', 1600);
       const fifoPath = planted('sess-fifo');
       const mkfifo = spawnSync('mkfifo', [fifoPath], { stdio: 'inherit' });
@@ -7117,6 +7118,209 @@ describe('loadUsageHistoryWithLive — replay cache + selective scan', () => {
       }
     },
   );
+
+  it('Phase-1 discovery makes zero synchronous readdirSync or statSync calls', async () => {
+    const projectsRoot = path.join(process.env['QWEN_HOME']!, 'projects');
+    const seededIds: string[] = [];
+    for (let p = 0; p < 3; p++) {
+      for (let s = 0; s < 2; s++) {
+        const sid = `sync-guard-p${p}-s${s}`;
+        seededIds.push(sid);
+        writeTranscript(`sync-proj-${p}`, sid, {
+          cwd: `/sync/proj-${p}`,
+          day: '2026-06-11',
+          durationMs: 500,
+          tokens: 100 + p * 10 + s,
+        });
+      }
+    }
+    const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
+    const statSyncSpy = vi.spyOn(fs, 'statSync');
+    try {
+      const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      expect(records.map((r) => r.sessionId).sort()).toEqual(seededIds.sort());
+      // Scope assertions to `<QWEN_HOME>/projects` so unrelated module-level
+      // statSync calls (e.g. usage_record.jsonl) stay out of scope.
+      const discoveryReaddirCalls = readdirSyncSpy.mock.calls.filter(([p]) =>
+        String(p).startsWith(projectsRoot),
+      );
+      const discoveryStatCalls = statSyncSpy.mock.calls.filter(([p]) =>
+        String(p).startsWith(projectsRoot),
+      );
+      expect(discoveryReaddirCalls).toEqual([]);
+      expect(discoveryStatCalls).toEqual([]);
+    } finally {
+      readdirSyncSpy.mockRestore();
+      statSyncSpy.mockRestore();
+    }
+  });
+
+  it('bounds multi-directory discovery concurrency and preserves directory order under out-of-order async completion', async () => {
+    const projectsRoot = path.join(process.env['QWEN_HOME']!, 'projects');
+    const dirCount = 20; // > DISCOVERY_CONCURRENCY (16) to pin the upper bound
+    for (let i = 0; i < dirCount; i++) {
+      const tag = String(i).padStart(2, '0');
+      writeTranscript(`conc-proj-${tag}`, `conc-sess-${tag}`, {
+        cwd: `/conc/proj-${tag}`,
+        day: '2026-06-11',
+        durationMs: 500,
+        tokens: 100 + i,
+      });
+    }
+    const expectedDirOrder = fs.readdirSync(projectsRoot);
+    const origReaddir = fs.promises.readdir.bind(fs.promises);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const readdirSpy = vi
+      .spyOn(fs.promises, 'readdir')
+      .mockImplementation((async (target: fs.PathLike, ...rest: unknown[]) => {
+        const targetStr = String(target);
+        if (
+          targetStr.startsWith(projectsRoot) &&
+          targetStr.endsWith(`${path.sep}chats`)
+        ) {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          // Reverse delay so earlier directories finish AFTER later ones.
+          const idx = expectedDirOrder.indexOf(
+            path.basename(path.dirname(targetStr)),
+          );
+          const delayMs = Math.max(1, (dirCount - Math.max(0, idx)) * 2);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            return await (
+              origReaddir as (
+                p: fs.PathLike,
+                ...a: unknown[]
+              ) => Promise<unknown>
+            )(target, ...rest);
+          } finally {
+            inFlight--;
+          }
+        }
+        return (
+          origReaddir as (p: fs.PathLike, ...a: unknown[]) => Promise<unknown>
+        )(target, ...rest);
+      }) as typeof fs.promises.readdir);
+    try {
+      const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(16);
+      const expectedSessionOrder = expectedDirOrder.map((dir) =>
+        dir.replace('conc-proj-', 'conc-sess-'),
+      );
+      expect(records.map((r) => r.sessionId)).toEqual(expectedSessionOrder);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('parallelizes Phase-1 stat calls across files inside a single chats directory with bounded concurrency', async () => {
+    const fileCount = 20; // > DISCOVERY_CONCURRENCY (16) inside one chatsDir
+    for (let i = 0; i < fileCount; i++) {
+      const tag = String(i).padStart(2, '0');
+      writeTranscript('single-proj', `single-sess-${tag}`, {
+        cwd: '/single/proj',
+        day: '2026-06-11',
+        durationMs: 500,
+        tokens: 200 + i,
+      });
+    }
+    const chatsDir = path.join(
+      process.env['QWEN_HOME']!,
+      'projects',
+      'single-proj',
+      'chats',
+    );
+    const expectedFileOrder = fs
+      .readdirSync(chatsDir)
+      .filter((n) => n.endsWith('.jsonl') && !n.endsWith('.ledger.jsonl'));
+    const origStat = fs.promises.stat.bind(fs.promises);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation((async (
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      const targetStr = String(target);
+      if (targetStr.startsWith(`${chatsDir}${path.sep}`)) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const idx = expectedFileOrder.indexOf(path.basename(targetStr));
+        const delayMs = Math.max(1, (fileCount - Math.max(0, idx)) * 2);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          return await (
+            origStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
+          )(target, ...rest);
+        } finally {
+          inFlight--;
+        }
+      }
+      return (
+        origStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
+      )(target, ...rest);
+    }) as typeof fs.promises.stat);
+    try {
+      const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(16);
+      expect(records.map((r) => r.sessionId)).toEqual(
+        expectedFileOrder.map((name) => path.basename(name, '.jsonl')),
+      );
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
+  it('isolates a rejecting chatsDir readdir so surviving projects still load and logs cannot read chatsDir', async () => {
+    writeTranscript('proj-bad', 'sess-bad', {
+      cwd: '/proj/bad',
+      day: '2026-06-11',
+      durationMs: 500,
+      tokens: 111,
+    });
+    writeTranscript('proj-good', 'sess-good', {
+      cwd: '/proj/good',
+      day: '2026-06-11',
+      durationMs: 500,
+      tokens: 222,
+    });
+    const badChatsDir = path.join(
+      process.env['QWEN_HOME']!,
+      'projects',
+      'proj-bad',
+      'chats',
+    );
+    const origReaddir = fs.promises.readdir.bind(fs.promises);
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (String(target) === badChatsDir) {
+        return Promise.reject(
+          Object.assign(new Error('EACCES: permission denied'), {
+            code: 'EACCES',
+          }),
+        );
+      }
+      return (
+        origReaddir as (p: fs.PathLike, ...a: unknown[]) => Promise<unknown>
+      )(target, ...rest);
+    }) as typeof fs.promises.readdir);
+    debugMock.mockClear();
+    try {
+      const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      expect(records.map((r) => r.sessionId)).toEqual(['sess-good']);
+      expect(debugMock).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `rebuildFromSessionJsonl: cannot read chatsDir ${badChatsDir}:`,
+        ),
+      );
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
 });
 
 // Regression for #7384: deleting a session erased its usage from the
