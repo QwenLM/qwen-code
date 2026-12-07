@@ -4,11 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import {
+  resetDebugLoggingState,
+  setDebugLogSession,
+} from '../utils/debugLogger.js';
+import {
+  readPidNamespaceId,
+  readProcStartToken,
+} from '../utils/process-liveness.js';
 import {
   PERSISTED_INDEX_CACHE_VERSION,
   VALID_PERSISTED_UUID_FLAGS_MASK,
@@ -3197,5 +3207,219 @@ describe('session-transcript-index-cache', () => {
         },
       }),
     ).toEqual({ kind: 'miss' });
+  });
+
+  it('spares an aged lock owned by an external live OS process (real pid/procStart/pidNs) and reclaims it once that child exits', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+
+    const fp = path.join(tmpDir, 'external-live-owner.jsonl');
+    const st = await createBackingFile(fp, 4111);
+    const idx = makeSampleIndex(fp, {
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize: st.size,
+      lastUpdated: st.lastUpdated,
+    });
+    const lockPath = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fp)}.lock`;
+
+    const child = spawn(
+      process.execPath,
+      ['-e', 'process.stdout.write("READY\\n"); setInterval(() => {}, 10000);'],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let buf = '';
+        child.once('error', reject);
+        child.once('exit', (code) =>
+          reject(new Error(`child exited before READY (code=${code})`)),
+        );
+        child.stdout!.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          if (buf.includes('READY')) resolve();
+        });
+      });
+
+      const childPid = child.pid!;
+      expect(childPid).toBeGreaterThan(0);
+      expect(childPid).not.toBe(process.pid);
+
+      const realProcStart = readProcStartToken(childPid);
+      const realPidNs = readPidNamespaceId();
+      if (process.platform === 'linux') {
+        expect(realProcStart).not.toBeNull();
+        expect(realPidNs).not.toBeNull();
+      }
+
+      const externalPayload = `${JSON.stringify({
+        ownerId: 'external-live-child-owner',
+        pid: childPid,
+        procStart: realProcStart,
+        pidNs: realPidNs,
+        host: os.hostname(),
+      })}\n`;
+      await fs.writeFile(lockPath, externalPayload, 'utf8');
+      const aged = new Date(Date.now() - 60_000);
+      await fs.utimes(lockPath, aged, aged);
+
+      // 1. While the external child is alive, publish MUST fail closed and
+      // leave the child's aged lock untouched (even well past 30s).
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idx,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(false);
+      expect(await fs.readFile(lockPath, 'utf8')).toBe(externalPayload);
+
+      // Background directory maintenance from a sibling publish must also spare
+      // the external live child's aged lock.
+      const sibling = path.join(tmpDir, 'external-live-sibling.jsonl');
+      const sSib = await createBackingFile(sibling, 4111);
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: makeSampleIndex(sibling, {
+            fileIdentity: { dev: sSib.dev, ino: sSib.ino },
+            snapshotSize: sSib.size,
+            lastUpdated: sSib.lastUpdated,
+          }),
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
+      expect(await fs.readFile(lockPath, 'utf8')).toBe(externalPayload);
+
+      // 2. On Linux, verify mismatched procStart on the SAME live PID IS
+      // treated as a recycled PID (reclaimable), proving procStart is checked.
+      if (process.platform === 'linux' && realProcStart !== null) {
+        const fpRecycled = path.join(tmpDir, 'external-recycled-pid.jsonl');
+        const sRec = await createBackingFile(fpRecycled, 4111);
+        const idxRec = makeSampleIndex(fpRecycled, {
+          fileIdentity: { dev: sRec.dev, ino: sRec.ino },
+          snapshotSize: sRec.size,
+          lastUpdated: sRec.lastUpdated,
+        });
+        const lockRec = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fpRecycled)}.lock`;
+        await fs.writeFile(
+          lockRec,
+          `${JSON.stringify({
+            ownerId: 'recycled-pid-stale-owner',
+            pid: childPid,
+            procStart: `${realProcStart}-mismatch`,
+            pidNs: realPidNs,
+            host: os.hostname(),
+          })}\n`,
+          'utf8',
+        );
+        await fs.utimes(lockRec, aged, aged);
+        expect(
+          await writePersistedTranscriptIndex({
+            runtimeBaseDir,
+            index: idxRec,
+            estimatedIndexBytes: 20000,
+          }),
+        ).toBe(true);
+        await expect(fs.stat(lockRec)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      }
+
+      // 3. Kill the external child and wait for exit: parent MUST now reclaim
+      // the dead external lock cleanly and persist the index.
+      const exitPromise = new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+      });
+      child.kill('SIGKILL');
+      await exitPromise;
+
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idx,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+      await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(
+        (
+          await lookupPersistedTranscriptIndex({
+            runtimeBaseDir,
+            filePath: fp,
+            fileIdentity: idx.fileIdentity,
+            snapshotSize: idx.snapshotSize,
+            lastUpdated: idx.lastUpdated,
+          })
+        ).kind,
+      ).toBe('exact');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+    }
+  });
+
+  it('logs prune errors at debug level without failing writes', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    const fp = path.join(tmpDir, 'prune-debug-log.jsonl');
+    const st = await createBackingFile(fp, 4111);
+    const idx = makeSampleIndex(fp, {
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize: st.size,
+      lastUpdated: st.lastUpdated,
+    });
+
+    const prevDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+    const prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    const debugSid = '55555555-5555-4555-8555-555555555555';
+    process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+    Storage.setRuntimeBaseDir(runtimeBaseDir);
+    resetDebugLoggingState();
+    setDebugLogSession({ getSessionId: () => debugSid });
+
+    try {
+      // Remove cacheDir during own-lock release so the immediately scheduled
+      // background prune hits ENOENT on readdir and logs at debug level.
+      let removedOnce = false;
+      setPersistedTranscriptIndexReleaseReadHookForTest(async () => {
+        if (!removedOnce) {
+          removedOnce = true;
+          await fs.rm(cacheDir, { recursive: true, force: true });
+        }
+      });
+
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idx,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
+
+      await vi.waitFor(async () => {
+        const log = await fs.readFile(
+          Storage.getDebugLogPath(debugSid),
+          'utf8',
+        );
+        expect(log).toContain(
+          `persisted index cache prune skipped dir=${cacheDir}:`,
+        );
+      });
+    } finally {
+      setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+      setDebugLogSession(null);
+      resetDebugLoggingState();
+      Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+      if (prevDebugLogFile === undefined) {
+        delete process.env['QWEN_DEBUG_LOG_FILE'];
+      } else {
+        process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogFile;
+      }
+    }
   });
 });

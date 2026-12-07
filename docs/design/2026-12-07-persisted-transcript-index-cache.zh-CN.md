@@ -98,7 +98,7 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 
 ### 安全与故障边界不变量
 
-1. **不可信次级工作区**：`SessionTranscriptReader` 构造函数新增可选参数 `options?: { allowPersistedIndexCache?: boolean }`（默认 `true`）。`packages/cli/src/serve/routes/session.ts` 中 5 处 daemon-local 读取入口全部传入 `{ allowPersistedIndexCache: runtime.trusted }`；为 `false` 时对持久化缓存目录执行零 `stat`/`open`/`mkdir`。
+1. **不可信次级工作区**：`SessionTranscriptReader` 构造函数新增可选参数 `options?: { allowPersistedIndexCache?: boolean }`（默认 `true`），`SessionServiceOptions` 亦透传该选项，`packages/cli/src/serve/workspace-runtime-storage.ts` 中的 `createWorkspaceRuntimeSessionService` 始终强制传入 `allowPersistedIndexCache: runtime.trusted && (options.allowPersistedIndexCache ?? true)`，并与 `packages/cli/src/serve/routes/session.ts` 中 5 处 daemon-local 读取入口保持一致；为 `false` 时对持久化缓存目录执行零 `stat`/`open`/`mkdir`。
 2. **符号链接防御**：对 `cache/` 与 `cache/transcript-index/` 采用 `lstat`-before-`mkdir` 与 `realpath` 归属包含校验，读路径显式 `lstat` 校验普通文件（覆盖 Windows 下 `O_NOFOLLOW === 0`），并在读（`O_RDONLY | O_NOFOLLOW`）与临时/锁文件创建（`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`，权限 `0o600`）时加 `O_NOFOLLOW`。
 3. **零原文、零鉴权结论、零正文泄露**：持久化文件仅包含物理字节偏移元数据与单向 `prefixSha256` 摘要（绝不写入 SHA-256 中间状态尾缓冲、消息正文或已解码 Managed 投影）。每次恢复（包括 `'disk_hit'`）仍在缓存之外执行 `validateFirstRecord` 归属校验，并在返回前执行 `assertIndexSnapshotUnchanged`（`allowAppend = false`）。
 4. **篡改与损坏 fail-closed**：解析前先对第 2 行做整行 SHA-256 验签，连保持合法枚举类型的单字段篡改也会被拦截；任何头/正文不一致、版本号不符、`filePath`/`dev`/`ino`/`snapshotSize`/`lastUpdated`/`est` 失配、越界偏移（`offset + length > snapshotSize`）、悬空 UUID 引用或读取异常均返回 `undefined` 并透明回退到 `buildIndex`。

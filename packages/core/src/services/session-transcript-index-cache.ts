@@ -229,6 +229,7 @@ let headerReadHookForTest:
 let inspectLockReadHookForTest:
   | ((lockPath: string) => void | Promise<void>)
   | undefined;
+let lookupEntryHookForTest: ((filePath: string) => void) | undefined;
 
 interface PendingRetryConfigForTest {
   maxBgRetries?: number;
@@ -270,6 +271,7 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   releaseLockReadHookForTest = undefined;
   headerReadHookForTest = undefined;
   inspectLockReadHookForTest = undefined;
+  lookupEntryHookForTest = undefined;
   pendingRetryConfigForTest = undefined;
   for (const entry of pendingReleaseLocks.values()) {
     if (entry.retryTimer !== null) {
@@ -357,6 +359,12 @@ export function setPersistedTranscriptIndexInspectLockReadHookForTest(
   hook: ((lockPath: string) => void | Promise<void>) | undefined,
 ): void {
   inspectLockReadHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexLookupEntryHookForTest(
+  hook: ((filePath: string) => void) | undefined,
+): void {
+  lookupEntryHookForTest = hook;
 }
 
 export function isPersistedTranscriptIndexCacheDisabled(): boolean {
@@ -1488,6 +1496,7 @@ export async function lookupPersistedTranscriptIndex(params: {
   heapBudget?: PersistedIndexHeapBudget;
   signal?: AbortSignal;
 }): Promise<PersistedIndexLookupResult> {
+  lookupEntryHookForTest?.(params.filePath);
   params.signal?.throwIfAborted();
   if (isPersistedTranscriptIndexCacheDisabled()) return { kind: 'miss' };
   if (!(await isCacheAncestrySafeForRead(params.runtimeBaseDir))) {
@@ -2400,12 +2409,20 @@ async function prunePersistedIndexCacheDir(
         await fsp.unlink(path.join(cacheDir, entry.name));
         remainingCount -= 1;
         totalBytes -= entry.size;
-      } catch {
-        // Best-effort eviction.
+      } catch (error) {
+        debugLogger.debug(
+          `persisted index cache eviction skipped path=${path.join(cacheDir, entry.name)}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
       }
     }
-  } catch {
-    // Best-effort pruning; never fail a read/write.
+  } catch (error) {
+    debugLogger.debug(
+      `persisted index cache prune skipped dir=${cacheDir}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
   }
 }
 

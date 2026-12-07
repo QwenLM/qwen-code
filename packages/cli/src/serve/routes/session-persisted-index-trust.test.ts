@@ -27,6 +27,7 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { registerSessionRoutes } from './session.js';
 
@@ -271,6 +272,71 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
           getSessionTranscriptPersistedIndexCachePathForTest(
             runtimeDir,
             secondaryFile,
+          ),
+        )
+      ).isFile(),
+    ).toBe(true);
+  });
+
+  it('propagates runtime.trusted into createWorkspaceRuntimeSessionService so untrusted services fail closed', async () => {
+    const untrustedCwd = path.join(tmpDir, 'svc-untrusted');
+    const trustedCwd = path.join(tmpDir, 'svc-trusted');
+    await fs.mkdir(untrustedCwd, { recursive: true });
+    await fs.mkdir(trustedCwd, { recursive: true });
+    const untrustedSid = '44444444-4444-4444-8444-444444444441';
+    const trustedSid = '44444444-4444-4444-8444-444444444442';
+    await writeSessionTranscript(untrustedCwd, untrustedSid);
+    const trustedFile = await writeSessionTranscript(trustedCwd, trustedSid);
+
+    const untrustedRuntime = makeRuntime({
+      workspaceId: 'svc-untrusted',
+      workspaceCwd: untrustedCwd,
+      primary: false,
+      trusted: false,
+      runtimeBaseDir: runtimeDir,
+    });
+    const trustedRuntime = makeRuntime({
+      workspaceId: 'svc-trusted',
+      workspaceCwd: trustedCwd,
+      primary: false,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    });
+    const cacheDir =
+      getSessionTranscriptPersistedIndexCacheDirForTest(runtimeDir);
+
+    const restoreOpts = {
+      replay: { kind: 'none' as const },
+      includeApiHistory: false,
+      includeMetadata: false,
+    };
+
+    // Even if a caller passes allowPersistedIndexCache: true, an untrusted
+    // runtime must fail closed and never create or populate the cache dir.
+    const untrustedService = createWorkspaceRuntimeSessionService(
+      untrustedRuntime,
+      { allowPersistedIndexCache: true },
+    );
+    const untrustedProjection = await untrustedService.readRestoreProjection(
+      untrustedSid,
+      restoreOpts,
+    );
+    expect(untrustedProjection).toBeDefined();
+    await expect(fs.stat(cacheDir)).rejects.toThrow();
+
+    // Positive control: a trusted runtime populates the persisted cache.
+    const trustedService = createWorkspaceRuntimeSessionService(trustedRuntime);
+    const trustedProjection = await trustedService.readRestoreProjection(
+      trustedSid,
+      restoreOpts,
+    );
+    expect(trustedProjection).toBeDefined();
+    expect(
+      (
+        await fs.stat(
+          getSessionTranscriptPersistedIndexCachePathForTest(
+            runtimeDir,
+            trustedFile,
           ),
         )
       ).isFile(),

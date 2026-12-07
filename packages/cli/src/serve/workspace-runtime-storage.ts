@@ -33,6 +33,8 @@ export function createWorkspaceRuntimeSessionService(
       : undefined);
   return new SessionService(runtime.workspaceCwd, {
     ...options,
+    allowPersistedIndexCache:
+      runtime.trusted && (options.allowPersistedIndexCache ?? true),
     ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });
