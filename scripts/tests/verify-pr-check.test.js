@@ -3430,12 +3430,24 @@ describe('containerNonceErrors (R16-1 / D17-1 / D17-2)', () => {
       join(dir, 'harness.log'),
       'x'.repeat(65 * 1024 * 1024) + `\ncontainer-nonce: ${NONCE}\n`,
     );
-    const message = containerNonceErrors(boundary, gateWith(), dir).join('\n');
-    expect(message).toMatch(/hit its resource bound/);
-    expect(message).toMatch(/--execution host\|vm/);
-    expect(message).toMatch(/BEFORE the battery/);
-    expect(message).toMatch(/never hand-write the declaration/);
-    expect(message).not.toMatch(/declare mode:"waived"/);
+    const refusal = containerNonceErrors(boundary, gateWith(), dir).join('\n');
+    expect(refusal).toMatch(/hit its resource bound/);
+    // B2 (#17371 round-7): pin the exact constants the bound is documented at,
+    // so a silent TOTAL_BUDGET / MAX_ENTRIES change reds this, not just the phrase.
+    // R4-1 (#17371): the rendered bound names the evidence/ exemption, agreeing
+    // with the skill — the scan charges non-evidence file bytes, not "total".
+    expect(refusal).toMatch(
+      /64 MiB of non-evidence\/ file bytes \/ 20000 entries/,
+    );
+    expect(refusal).not.toMatch(/64 MiB total/);
+    // B1 (#17371 round-7): the remedy must not imply log order controls the
+    // unsorted walk — the "early log" advice is retracted.
+    expect(refusal).toMatch(/unsorted/);
+    expect(refusal).not.toMatch(/echo the nonce into an early log/);
+    expect(refusal).toMatch(/--execution host\|vm/);
+    expect(refusal).toMatch(/BEFORE the battery/);
+    expect(refusal).toMatch(/never hand-write the declaration/);
+    expect(refusal).not.toMatch(/declare mode:"waived"/);
   });
 
   // R4-4: directories count against the entry cap, so a planted forest of empty
@@ -3472,6 +3484,66 @@ describe('containerNonceErrors (R16-1 / D17-1 / D17-2)', () => {
     expect(containerNonceErrors(boundary, gateWith(), dir)).toEqual([]);
   });
 
+  // B3 (#17371 round-7): the entry cap is aggregate across the whole walk, not
+  // reset per directory — a forest split under nested parents still trips it.
+  // A per-directory reset would keep each parent under the cap and ship green.
+  it('counts entries against the cap across nested directories', () => {
+    const dir = dirWithLog(null);
+    for (let i = 0; i < 200; i++) {
+      const sub = join(dir, `p${i}`);
+      mkdirSync(sub);
+      for (let j = 0; j < 101; j++) mkdirSync(join(sub, `d${j}`));
+    }
+    const refusal = containerNonceErrors(boundary, gateWith(), dir).join('\n');
+    expect(refusal).toMatch(/hit its resource bound/);
+    // R1-7 (#17371): an entry-cap refusal must name the entry-side remedy too —
+    // directories and empty files charge no bytes, so trimming volume alone
+    // cannot clear it.
+    expect(refusal).toMatch(/consolidate it into fewer files or directories/);
+  });
+
+  // B3 (#17371 round-7): the byte budget is aggregate across files too — two
+  // 33 MiB logs carrying no nonce line exhaust it together. A per-file reset
+  // would read each under the budget and answer "no marker" instead of the
+  // bound refusal. Both files sit outside the byte-exempt top-level evidence/
+  // subtree, so this witnesses the budget, not the exemption.
+  it('spends the byte budget across files, not per file', () => {
+    const dir = dirWithLog(null);
+    writeFileSync(join(dir, 'a.log'), 'x'.repeat(33 * 1024 * 1024));
+    writeFileSync(join(dir, 'b.log'), 'y'.repeat(33 * 1024 * 1024));
+    expect(containerNonceErrors(boundary, gateWith(), dir).join('\n')).toMatch(
+      /hit its resource bound/,
+    );
+  });
+
+  // R3-1 (#17371): the budget charges every non-evidence FILE's bytes, not just
+  // logs. A 65 MiB non-log artifact (a saved snapshot/dump, not a log) exhausts
+  // it while the round's log is a few bytes, so the remedy must name BYTE volume
+  // — "keep the non-evidence log volume under it" would not clear this refusal.
+  // The tiny log carries no nonce, so the bound trips regardless of walk order.
+  it('charges non-log file bytes against the budget and names byte volume', () => {
+    const dir = dirWithLog('a tiny log with no nonce\n');
+    writeFileSync(join(dir, 'snapshot.bin'), 'z'.repeat(65 * 1024 * 1024));
+    const refusal = containerNonceErrors(boundary, gateWith(), dir).join('\n');
+    expect(refusal).toMatch(/hit its resource bound/);
+    expect(refusal).toMatch(/non-evidence byte volume/);
+    expect(refusal).not.toMatch(/non-evidence log volume/);
+  });
+
+  // D17-10 (#17371): the walk uses withFileTypes and never follows a symlink —
+  // a symlinked directory carrying a nonce log is not recursed, so the marker
+  // is not found through it (fail-closed, not a followed alias).
+  it('does not follow a symlinked log directory', () => {
+    const dir = dirWithLog(null);
+    const real = mkdtempSync(join(tmpdir(), 'verify-pr-nonce-real-'));
+    tmpDirs.push(real);
+    writeFileSync(join(real, 'run.log'), `container-nonce: ${NONCE}\n`);
+    symlinkSync(real, join(dir, 'logs'));
+    expect(containerNonceErrors(boundary, gateWith(), dir).join('\n')).toMatch(
+      /carry no container-nonce line/,
+    );
+  });
+
   it('refuses a plaintext-only legacy record with no nonceSha256', () => {
     const dir = dirWithLog(`container-nonce: ${NONCE}\n`);
     const legacy = JSON.stringify({
@@ -3482,8 +3554,16 @@ describe('containerNonceErrors (R16-1 / D17-1 / D17-2)', () => {
       credentialFree: true,
       nonce: NONCE,
     });
-    expect(containerNonceErrors(boundary, legacy, dir).join('\n')).toMatch(
-      /records no nonceSha256/,
+    const refusal = containerNonceErrors(boundary, legacy, dir).join('\n');
+    expect(refusal).toMatch(/records no nonceSha256/);
+    // R3-7 (#17371): the operator-facing refusal carries the same echo-time
+    // scoping as the skill — it must not claim the battery echoed from inside
+    // the boundary (the echoed line rides the PR-writable round dir), while
+    // keeping the true contrast that the record holds only the hash.
+    expect(refusal).toMatch(/does not establish where the battery ran/);
+    expect(refusal).toMatch(/the plaintext is never copied from the record/);
+    expect(refusal).not.toMatch(
+      /a nonce the battery echoed from inside the boundary/,
     );
   });
 

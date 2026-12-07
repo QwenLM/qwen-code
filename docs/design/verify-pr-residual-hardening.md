@@ -98,7 +98,11 @@ string is resting — admitted but never migrates to block a head).
 - `requireBoundary` stores `nonceSha256` (sha256 of the plaintext) in the record
   instead of the plaintext `nonce`. The plaintext is written only to the
   container-local `$HOME/.qwen-verify-nonce`. A host battery cannot recover the
-  plaintext from the hash, so it cannot produce a matching log line.
+  plaintext from the hash; the binding is that the round's harness read the
+  container-local value at echo time — the mandated echo copies the plaintext
+  into the PR-writable round dir, so a matching line does not establish where
+  the battery ran (R2-1 / R3-7 scope this consistently across the skill, the
+  checker refusals and the gate comment).
 - `verify-pr-check.mjs` adds the authoritative machine-owned enforcement:
   `containerNonceErrors(boundaryText, gateText, roundDir)`, run from `main`
   (the round dir is available there, not in `checkArtifacts`). For a
@@ -203,6 +207,15 @@ parseArgs refuses (R3-4).
   scoping pin, the checker-sole-matcher pin, the step-5↔checker nonce-spelling
   pin (R6 deferred); the shimmed-node replay keeps the declaration/teardown
   witness (nonce witnesses moved to the checker tests).
+- `docs/design/verify-pr-watch.md` + `.zh-CN.md` — the canonical watch design's
+  shape-guard prose aligned to the ladder-derived guard (F3: previously omitted
+  from this list).
+- `docs/design/2026-11-14-verify-pr-java-container-recipe.md` + `.zh-CN.md` —
+  the recipe's nonce/boundary prose aligned to the hash-only record; the full
+  waived-model coherence sweep was deferred as R5-2 at the time and remains
+  tracked in #17371 — verify-pr-deferred-residual-hardening.md (F1) proposed
+  sweeping it, but the merge adopts main's execution-approval recipe verbatim
+  and does not edit the pair (F3: previously omitted).
 
 ## Scope boundaries
 
