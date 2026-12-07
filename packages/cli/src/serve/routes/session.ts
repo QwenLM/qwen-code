@@ -1264,6 +1264,8 @@ export function registerSessionRoutes(
       const reader = new SessionTranscriptReader(
         runtime.workspaceCwd,
         readerCodec,
+        undefined,
+        { allowPersistedIndexCache: runtime.trusted },
       );
       const getLivePromptState = (): {
         live: boolean;
@@ -8482,6 +8484,8 @@ export function registerSessionRoutes(
               const reader = new SessionTranscriptReader(
                 runtime.workspaceCwd,
                 codec,
+                undefined,
+                { allowPersistedIndexCache: runtime.trusted },
               );
               const hasActivePrompt = () => {
                 try {
@@ -8655,6 +8659,8 @@ export function registerSessionRoutes(
                   const page = await new SessionTranscriptReader(
                     runtime.workspaceCwd,
                     getTranscriptCursorCodec(runtime),
+                    undefined,
+                    { allowPersistedIndexCache: runtime.trusted },
                   ).readTurnHooksPage(sessionId, promptId, {
                     ...(snapshot !== undefined ? { snapshot } : {}),
                     ...(start !== undefined ? { start } : {}),
@@ -8779,6 +8785,9 @@ export function registerSessionRoutes(
               try {
                 const page = await new SessionTranscriptReader(
                   runtime.workspaceCwd,
+                  undefined,
+                  undefined,
+                  { allowPersistedIndexCache: runtime.trusted },
                 ).readTurnIndexPage(sessionId, {
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
@@ -8894,6 +8903,8 @@ export function registerSessionRoutes(
                 const page = await new SessionTranscriptReader(
                   runtime.workspaceCwd,
                   getTranscriptCursorCodec(runtime),
+                  undefined,
+                  { allowPersistedIndexCache: runtime.trusted },
                 ).readTurnIndexPage(sessionId, {
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
@@ -9089,18 +9100,21 @@ export function registerSessionRoutes(
             ) => SubSessionLauncher | undefined;
           }
         ).subSessionLauncherFor?.(runtime);
+        // A client that cannot tell a session on a linked daemon from one
+        // here would open the wrong session, so those rows are opt-in.
+        const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
         res.status(200).json({
           ...status,
-          subSessions: (launcher?.listOutgoing(sessionId) ?? []).map(
-            (task) => ({
+          subSessions: (launcher?.listOutgoing(sessionId) ?? [])
+            .filter((task) => includeRemote || task.daemonLink === undefined)
+            .map((task) => ({
               kind: 'session',
               ...task,
               runtimeMs: Math.max(
                 0,
                 (task.endTime ?? status.now) - task.startTime,
               ),
-            }),
-          ),
+            })),
         });
       },
     ),
@@ -9715,21 +9729,33 @@ export function registerSessionRoutes(
                   throw error;
                 }
               };
-              const workers = await Promise.allSettled(
-                Array.from(
-                  {
-                    length: Math.min(
-                      ARTIFACT_LIBRARY_CONCURRENCY,
-                      groups.length,
+              await cache.runBatchRead(
+                groups.map(([sessionId]) => sessionId),
+                async () => {
+                  const workers = await Promise.allSettled(
+                    Array.from(
+                      {
+                        length: Math.min(
+                          ARTIFACT_LIBRARY_CONCURRENCY,
+                          groups.length,
+                        ),
+                      },
+                      worker,
                     ),
-                  },
-                  worker,
-                ),
+                  );
+                  const rejected = workers.find(
+                    (result) => result.status === 'rejected',
+                  );
+                  if (rejected?.status === 'rejected') throw rejected.reason;
+                },
+                {
+                  cancelOnClose: res,
+                  canPrefetchSession: (sessionId) =>
+                    !isInternalWorkspaceRuntime(runtime) &&
+                    workspaceRegistry.resolveLiveSessionOwner(sessionId)
+                      .kind === 'not_found',
+                },
               );
-              const rejected = workers.find(
-                (result) => result.status === 'rejected',
-              );
-              if (rejected?.status === 'rejected') throw rejected.reason;
               if (res.destroyed || stream?.closed) return;
               assertOpen?.();
               if (stream) {
