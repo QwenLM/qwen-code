@@ -55,6 +55,7 @@ function resolveCliNodeExecutable(): string {
 
   const hostExecutable = toRealPath(process.execPath);
   const deadline = Date.now() + PROBE_BUDGET_MS;
+  let budgetExhausted = false;
   for (const candidate of nodeCandidates()) {
     const realPath = toRealPath(candidate);
     // Skips missing files and any alias of the Electron binary itself, which
@@ -62,17 +63,25 @@ function resolveCliNodeExecutable(): string {
     if (!realPath || realPath === hostExecutable) {
       continue;
     }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      logger.warn(
-        `[runtime] Node probe budget (${PROBE_BUDGET_MS}ms) exhausted; stopping the runtime sweep.`,
-      );
-      break;
+
+    // The hard-coded fallbacks are trusted absolute paths, not PATH wrappers,
+    // so they are always probed (each bounded by the per-probe timeout) even
+    // after the aggregate PATH budget is spent. Otherwise a GUI launch with a
+    // minimal PATH would skip them and fall back to the Electron binary the
+    // resolver exists to avoid (#19263).
+    let timeoutMs: number;
+    if (FALLBACK_NODE_PATHS.includes(candidate)) {
+      timeoutMs = PROBE_TIMEOUT_MS;
+    } else {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        budgetExhausted = true;
+        continue;
+      }
+      timeoutMs = Math.min(PROBE_TIMEOUT_MS, remaining);
     }
-    const version = probeNodeVersion(
-      candidate,
-      Math.min(PROBE_TIMEOUT_MS, remaining),
-    );
+
+    const version = probeNodeVersion(candidate, timeoutMs);
     if (version && Number.parseInt(version, 10) >= MIN_NODE_MAJOR) {
       // Return the absolute path that was validated, not the raw candidate:
       // a relative PATH entry would otherwise reach the spawn sites and be
@@ -85,7 +94,9 @@ function resolveCliNodeExecutable(): string {
   }
 
   logger.warn(
-    `[runtime] No system Node >= ${MIN_NODE_MAJOR} found; falling back to the Electron binary, where image processing can crash the agent (#19263).`,
+    budgetExhausted
+      ? `[runtime] Node probe budget (${PROBE_BUDGET_MS}ms) exhausted before the PATH sweep finished; falling back to the Electron binary, where image processing can crash the agent (#19263).`
+      : `[runtime] No system Node >= ${MIN_NODE_MAJOR} found; falling back to the Electron binary, where image processing can crash the agent (#19263).`,
   );
   return process.execPath;
 }
