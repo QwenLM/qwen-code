@@ -2595,8 +2595,12 @@ describe('App view navigation hotkeys — surface chords', () => {
   const APPROVAL_FIXTURE = `
     <div data-web-shell-permission-panel>
       <div role="radiogroup">
-        <button type="button" role="radio">Reject</button>
-        <button type="button" role="radio">Allow</button>
+        <button type="button" role="radio" data-web-shell-permission-option>
+          Reject
+        </button>
+        <button type="button" role="radio" data-web-shell-permission-option>
+          Allow
+        </button>
       </div>
     </div>`;
 

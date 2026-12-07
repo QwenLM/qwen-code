@@ -554,14 +554,16 @@ export function pressSelectedRowsSplit(
   if (!isVisible(viewport)) return false;
   // The panel renders the button present-but-disabled when the selection
   // cannot be opened in split (a standalone row, more rows than the pane
-  // limit); a consumed key that clicks nothing is worse than leaving it
-  // to the browser, so ineligible buttons keep the chord unconsumed.
+  // limit); a consumed key that clicks nothing leaves the chord without
+  // effect or explanation, so a disabled button keeps it unconsumed.
+  // Visibility is the viewport's, already checked above. With no button
+  // at all (no rows selected) the key is swallowed.
   const button = scope.querySelector<HTMLButtonElement>(
     '[data-web-shell-session-split-button]',
   );
-  if (!button || !isEligible(button)) return false;
+  if (button && isDisabled(button)) return false;
   consume(e);
-  button.click();
+  button?.click();
   return true;
 }
 

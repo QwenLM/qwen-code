@@ -509,6 +509,19 @@ describe('pressSelectedRowsSplit (Cmd/Ctrl+Shift+\\)', () => {
     expect(clicks).toEqual([]);
   });
 
+  it('leaves the key unconsumed while the split button is present but disabled', () => {
+    makeOverviewRows(3);
+    const clicks = makeBulkGroup(4);
+    const button = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-split-button]',
+    )!;
+    button.disabled = true;
+    const event = press({ code: 'Backslash', metaKey: true, shiftKey: true });
+    expect(pressSelectedRowsSplit(event)).toBe(false);
+    expect(event.defaultPrevented).toBe(false);
+    expect(clicks).toEqual([]);
+  });
+
   it('ignores unmarked DIVs before the marked group', () => {
     makeOverviewRows(3);
     const groupClicks = makeBulkGroup(4);
@@ -834,8 +847,9 @@ describe('pressNavigationDigit (Cmd/Ctrl+1..9)', () => {
       const [panel] = makeApprovalPanels([
         { visible: true, buttons: 2, groupRole: 'group', nested: [1] },
       ]);
-      const options =
-        panel.querySelectorAll('[data-web-shell-permission-option]');
+      const options = panel.querySelectorAll(
+        '[data-web-shell-permission-option]',
+      );
       const first = press({ code: 'Digit1', key: '1', metaKey: true });
       expect(pressNavigationDigit(first)).toBe(true);
       expect(first.defaultPrevented).toBe(true);
@@ -1837,7 +1851,7 @@ describe('shell scoping (multi-shell and ShadowRoot hosts)', () => {
     expect(eventFromShellScope(scope, bare)).toBe(false);
   });
 
-  it('admits focus inside the shell own portal root, not another shell\'s', () => {
+  it("admits focus inside the shell own portal root, not another shell's", () => {
     // Radix popovers portal into the App's portal root — a sibling of
     // the shell's tree, so containment alone cannot attribute a key
     // pressed there. Each App instance passes its own root, so
