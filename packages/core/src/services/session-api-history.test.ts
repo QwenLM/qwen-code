@@ -28,6 +28,7 @@ import {
   getLastApiPromptCancellation,
   markApiHistoryPrompt,
   cloneApiHistory,
+  SessionApiHistoryAccumulator,
 } from './session-api-history.js';
 import { composePostCompactHistory } from './postCompactAttachments.js';
 import { microcompactHistory } from './microcompaction/microcompact.js';
@@ -981,6 +982,48 @@ describe('trailingSystemNotifications provenance signal', () => {
     const built = buildSessionHistoryFromConversation({ messages });
     expect(built.apiHistory).toHaveLength(1);
     expect(built.trailingSystemNotifications).toBe(0);
+  });
+
+  it('recovers pending notifications retained by the model history', () => {
+    const pending = (taskId: string): ChatRecord => ({
+      ...notificationRecord(taskId),
+      notificationAwaitingDelivery: true,
+      systemPayload: {
+        displayText: taskId,
+        backgroundTask: { taskId, kind: 'agent', status: 'completed' },
+      },
+    });
+    const history = new SessionApiHistoryAccumulator();
+    history.add(pending('before-compression'));
+    history.add({
+      ...base,
+      uuid: 'compression',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'chat_compression',
+      systemPayload: {
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 50,
+          compressionStatus: CompressionStatus.COMPRESSED,
+        },
+        compressedHistory: [],
+      },
+    });
+    history.add(pending('already-delivered'));
+    history.add(pending('still-pending'));
+    history.add({
+      ...base,
+      uuid: 'delivery',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'background_notification_delivery',
+      systemPayload: { taskId: 'already-delivered' },
+    });
+
+    expect(history.getPendingBackgroundNotificationTaskIds()).toEqual([
+      'still-pending',
+    ]);
   });
 
   it('makes recovery keep an envelope-shaped real prompt and trim a cold notification', () => {

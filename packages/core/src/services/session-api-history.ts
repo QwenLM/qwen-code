@@ -7,9 +7,11 @@
 import type { Content, Part } from '@google/genai';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
+  BackgroundNotificationDeliveryRecordPayload,
   ChatCompressionRecordPayload,
   ChatRecord,
   GoalTurnEndRecordPayload,
+  NotificationRecordPayload,
   SlashCommandRecordPayload,
   TurnResultRecordPayload,
   UserPromptRecordPayload,
@@ -374,6 +376,7 @@ export class SessionApiHistoryAccumulator {
    * can never drift out of alignment.
    */
   private systemNotificationFlags: boolean[] = [];
+  private pendingBackgroundNotifications = new Set<string>();
   private compressionCandidate: unknown;
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
@@ -384,6 +387,14 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'background_notification_delivery') {
+        const payload = record.systemPayload as
+          | BackgroundNotificationDeliveryRecordPayload
+          | undefined;
+        if (payload?.taskId)
+          this.pendingBackgroundNotifications.delete(payload.taskId);
+        return;
+      }
       if (record.subtype === 'permission_context_snapshot') {
         const snapshot = record.message?.parts?.[0];
         if (
@@ -458,6 +469,7 @@ export class SessionApiHistoryAccumulator {
       if (!isApiHistoryCompressionCandidate(record)) return;
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
+      this.pendingBackgroundNotifications.clear();
       const directoryContextIndices = new Set(
         Array.isArray(payload.directoryContextIndices)
           ? payload.directoryContextIndices
@@ -495,6 +507,13 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (!record.message || record.subtype === 'realtime_message') return;
+    if (record.notificationAwaitingDelivery) {
+      const payload = record.systemPayload as
+        | NotificationRecordPayload
+        | undefined;
+      const taskId = payload?.backgroundTask?.taskId;
+      if (taskId) this.pendingBackgroundNotifications.add(taskId);
+    }
     for (const part of record.message.parts ?? []) {
       if (part.functionCall?.id) {
         this.completedToolCallIds.delete(part.functionCall.id);
@@ -527,6 +546,10 @@ export class SessionApiHistoryAccumulator {
 
   getCompletedToolCallIds(): string[] {
     return [...this.completedToolCallIds];
+  }
+
+  getPendingBackgroundNotificationTaskIds(): string[] {
+    return [...this.pendingBackgroundNotifications];
   }
 
   finish(options: BuildApiHistoryOptions = {}): Content[] {

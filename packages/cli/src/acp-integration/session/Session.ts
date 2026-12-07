@@ -5513,6 +5513,14 @@ export class Session implements SessionContext {
    * they do not hear historical messages.
    */
   installMods(): void {
+    if (!this.modsInstalled) {
+      // The restored model history already has these; the live queue is gone.
+      const recorder = this.config.getChatRecordingService();
+      for (const taskId of this.config.getSessionRestoreRuntime?.()
+        ?.pendingBackgroundNotificationTaskIds ?? []) {
+        recorder?.recordBackgroundNotificationDelivery(taskId);
+      }
+    }
     this.mods ??= AcpModSession.create(
       this.config,
       this.settings,

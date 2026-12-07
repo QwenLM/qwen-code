@@ -12,7 +12,15 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -50,6 +58,10 @@ const cases = [
   {
     name: 'excludes /clear from the outgoing and reopened Mod transcript',
     scenario: 'clear',
+  },
+  {
+    name: 'reads a recovered notice once across reopens',
+    scenario: 'notification-restore',
   },
   {
     name: 'excludes a completed ACP /docs with a stored text attachment',
@@ -149,6 +161,12 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
           $.ui.log('prompts ' + (await $.session.messages())
             .filter((row) => row.role === 'user' && !row.toolResults)
             .map((row) => row.text).join(' | '));
+          if (${scenario === 'notification-restore'} && e.answer !== 'Answer 1') {
+            const rows = await $.session.messages({ last: 100 });
+            const anchor = rows.find((row) => row.role === 'assistant' && row.text === 'Answer 1');
+            const page = await $.session.messages({ after: anchor.uuid });
+            $.ui.log('reopened page ' + JSON.stringify(page.map((row) => row.text)));
+          }
           const r = await $.model.complete({ model: 'sonnet', prompt: 'Summarize: ' + e.answer });
           await $.store.set('last', e.answer);
           return { text: 'turn ' + ++turns + ': ' + e.answer + ' / '
@@ -255,7 +273,9 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
-      ...((scenario === 'docs' || scenario === 'goal-status') && {
+      ...((scenario === 'docs' ||
+        scenario === 'goal-status' ||
+        scenario === 'notification-restore') && {
         QWEN_DISABLE_AUTO_TITLE: '1',
       }),
       QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
@@ -376,6 +396,19 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         child.kill('SIGTERM');
       });
     }
+    async function reopenSession(sessionId: string) {
+      const reopened = openClient();
+      await reopened.client.initialize({
+        protocolVersion: 1,
+        clientCapabilities: {},
+      });
+      await reopened.client.loadSession({
+        sessionId,
+        cwd: workspace,
+        mcpServers: [],
+      });
+      return reopened;
+    }
     const { child, client } = openClient();
     // The turn's note: its answer, the model call's and the stored one.
     const note = (turn: number) =>
@@ -419,17 +452,8 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
           .toBe('acp-probe: end transcript [["assistant","Answer 1"]]');
 
         await closeChild(child);
-        const { client: reloadClient } = openClient();
-        await reloadClient.initialize({
-          protocolVersion: 1,
-          clientCapabilities: {},
-        });
         const reloadedLogOffset = logs.length;
-        await reloadClient.loadSession({
-          sessionId: first.sessionId,
-          cwd: workspace,
-          mcpServers: [],
-        });
+        const { client: reloadClient } = await reopenSession(first.sessionId);
         const afterReload = await reloadClient.prompt({
           sessionId: first.sessionId,
           prompt: [{ type: 'text', text: 'After reload' }],
@@ -447,6 +471,96 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         expect(reopenedRow()).toBe(
           'start transcript [["assistant","Answer 1"]]',
         );
+        return;
+      }
+      if (scenario === 'notification-restore') {
+        expect((await promptFirst('Before reload')).stopReason, stderr).toBe(
+          'end_turn',
+        );
+        await waitForFirstTurnHook();
+        await closeChild(child);
+
+        // Leave the transcript in the state reached when the process exits
+        // after persisting the notification but before its turn takes it.
+        const entry = readdirSync(join(scratch, 'runtime'), {
+          recursive: true,
+          withFileTypes: true,
+        }).find((entry) => entry.name === `${first.sessionId}.jsonl`)!;
+        const transcript = join(entry.parentPath, entry.name);
+        const previous = JSON.parse(
+          readFileSync(transcript, 'utf8').trimEnd().split('\n').at(-1)!,
+        ) as { uuid: string };
+        const notification = 'The fixture background task finished.';
+        appendFileSync(
+          transcript,
+          JSON.stringify({
+            uuid: randomUUID(),
+            parentUuid: previous.uuid,
+            sessionId: first.sessionId,
+            timestamp: new Date().toISOString(),
+            cwd: workspace,
+            type: 'user',
+            subtype: 'notification',
+            provenance: 'system',
+            notificationAwaitingDelivery: true,
+            message: { role: 'user', parts: [{ text: notification }] },
+            systemPayload: {
+              displayText: notification,
+              backgroundTask: {
+                taskId: 'fixture-task',
+                kind: 'agent',
+                status: 'completed',
+              },
+            },
+          }) + '\n',
+        );
+
+        const expectedPage = [notification];
+        for (const turn of [2, 3]) {
+          const reopened = await reopenSession(first.sessionId);
+          const prompt = `After reload ${turn}`;
+          const requestOffset = server.requests.length;
+          const logOffset = logs.length;
+          const response = await reopened.client.prompt({
+            sessionId: first.sessionId,
+            prompt: [{ type: 'text', text: prompt }],
+          });
+          expect(response.stopReason, stderr).toBe('end_turn');
+          const modelText = server.requests
+            .slice(requestOffset)
+            .map(({ body }) =>
+              ((body['messages'] ?? []) as Message[])
+                .filter((message) => message.role === 'user')
+                .map((message) => text(message.content))
+                .join('\n'),
+            )
+            .find((value) => value.includes(prompt));
+          expect(modelText).toContain(notification);
+          expectedPage.push(prompt, `Answer ${turn}`);
+          const reopenedPage = () =>
+            logs
+              .slice(logOffset)
+              .find(
+                (log) =>
+                  log.sessionId === first.sessionId &&
+                  log.text.startsWith('reopened page '),
+              )?.text;
+          await vi.waitFor(() => expect(reopenedPage()).toBeDefined(), {
+            timeout: 30_000,
+          });
+          expect(reopenedPage()).toBe(
+            `reopened page ${JSON.stringify(expectedPage)}`,
+          );
+          await closeChild(reopened.child);
+        }
+        expect(
+          readFileSync(transcript, 'utf8')
+            .trimEnd()
+            .split('\n')
+            .filter((line) =>
+              line.includes('"subtype":"background_notification_delivery"'),
+            ),
+        ).toHaveLength(1);
         return;
       }
       if (scenario === 'docs') {

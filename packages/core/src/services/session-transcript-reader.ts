@@ -403,6 +403,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   goalRecoverySourceUuid?: string;
   initialTurn: number;
   backgroundNotificationTaskIds: string[];
+  pendingBackgroundNotificationTaskIds?: string[];
 }
 
 export interface SessionRestoreProjection {
@@ -545,6 +546,8 @@ function buildManagedSessionRestoreProjection(
       : {}),
     initialTurn: turnStateValue.initialTurn,
     backgroundNotificationTaskIds: turnStateValue.backgroundNotificationTaskIds,
+    pendingBackgroundNotificationTaskIds:
+      apiHistory.getPendingBackgroundNotificationTaskIds(),
   };
   const replay = managedReplayPage(records, input.replay);
   return {
@@ -5991,6 +5994,7 @@ export class SessionTranscriptReader {
           entry?.subtype === 'memory_catalog_snapshot' ||
           entry?.subtype === 'permission_context_snapshot' ||
           entry?.subtype === 'goal_turn_end' ||
+          entry?.subtype === 'background_notification_delivery' ||
           entry?.subtype === 'slash_command') &&
           (compressionPosition < 0 || position > compressionPosition))
       ) {
@@ -6424,6 +6428,8 @@ export class SessionTranscriptReader {
       ),
       backgroundNotificationTaskIds:
         turnStateValue.backgroundNotificationTaskIds,
+      pendingBackgroundNotificationTaskIds:
+        apiHistory.getPendingBackgroundNotificationTaskIds(),
     };
 
     await assertIndexSnapshotUnchanged(index, sessionId);
