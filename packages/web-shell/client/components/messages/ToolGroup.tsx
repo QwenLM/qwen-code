@@ -1434,10 +1434,10 @@ export const ToolLine = memo(function ToolLine({
       tool.toolName,
     ],
   );
-  // Handing a host-owned diff preview back unlocks the row while the approval
-  // is still pending; that diff has to be on screen, so the hand-back expands
-  // regardless of the latch. When the approval is gone instead, the user's own
-  // toggle wins (#10585 R3-10).
+  // While the approval is still pending, releasing the lock keeps its diff on
+  // screen: clear the latch and expand regardless of the user's toggle. Once
+  // the approval is gone the latch is left alone, so the user's own toggle
+  // wins (#10585 R3-10).
   const hadApprovalLockRef = useRef(false);
   useEffect(() => {
     const wasLocked = hadApprovalLockRef.current;
