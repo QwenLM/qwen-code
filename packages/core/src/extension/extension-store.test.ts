@@ -721,6 +721,33 @@ describe('ExtensionStore', () => {
     ).toEqual({});
   });
 
+  it('records the uninstalled workspace so a later prune can retry secret cleanup', async () => {
+    const identity = {
+      id: 'e8'.repeat(32),
+      name: 'demo',
+      versionSlot: '1.0.0',
+    };
+    const store = makeStore();
+    const directory = store.resolveVersionedDirectory(
+      identity.name,
+      identity.versionSlot,
+    );
+    await fsp.mkdir(directory, { recursive: true });
+    await store.ensureInitialized([identity]);
+    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
+
+    await store.pruneUnusedVersions({
+      uninstall: { identity, workspacePath: workspacePath('a') },
+    });
+
+    const uninstalled = (await store.readSnapshot()).extensions[identity.id];
+    expect(uninstalled?.workspaceOverrides).toEqual({});
+    expect(uninstalled?.detachedWorkspaces).toEqual([workspacePath('a')]);
+
+    const preview = await store.pruneUnusedVersions({ dryRun: true });
+    expect(preview.pruned[0]?.detachedWorkspaces).toEqual([workspacePath('a')]);
+  });
+
   it('rejects loaded extension names that differ only by case', async () => {
     const store = makeStore();
     const projection = JSON.stringify({ unrelated });

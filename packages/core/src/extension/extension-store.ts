@@ -2089,6 +2089,7 @@ export class ExtensionStore {
           if (hasWorkspaceRef || hasSkillRef) {
             delete policy.workspaceOverrides[workspace];
             delete policy.skillWorkspaceOverrides?.[workspace];
+            addDetachedWorkspace(policy, workspace);
             removedWorkspaceRefs = 1;
             detachedWorkspaceEnv = this.workspaceEnvFilePath(id, workspace);
           }
