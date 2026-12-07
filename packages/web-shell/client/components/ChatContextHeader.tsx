@@ -12,7 +12,6 @@ import { useInlineSessionRename } from '../hooks/useInlineSessionRename';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
-import { LocalControlQrButton } from './LocalControlQrButton';
 import styles from './ChatContextHeader.module.css';
 import {
   Tooltip,
@@ -73,8 +72,6 @@ interface ChatContextHeaderProps {
   onOpenScheduledTasks?: () => void;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
-  /** Shows the Local Control QR entry; hidden when omitted. */
-  onOpenLocalControlSettings?: () => void;
   /**
    * Makes a string `content` title renamable in place: a single click (or
    * Enter/Space on the focused title) opens an inline editor. Supplied only
@@ -111,7 +108,6 @@ export function ChatContextHeader({
   scheduledTaskNextRunAt,
   onOpenScheduledTasks,
   renderLeadingAction,
-  onOpenLocalControlSettings,
   titleRename,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();

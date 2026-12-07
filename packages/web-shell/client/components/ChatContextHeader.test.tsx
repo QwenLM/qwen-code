@@ -6,21 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { ChatContextHeader } from './ChatContextHeader';
 
-// The QR entry reads the workspace connection from context.
-vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('@qwen-code/web-shell/daemon-react-sdk')
-    >();
-  return {
-    ...actual,
-    useWorkspace: () => ({
-      baseUrl: 'http://127.0.0.1:8080/',
-      token: 'test-token',
-    }),
-  };
-});
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let container: HTMLDivElement | null = null;
