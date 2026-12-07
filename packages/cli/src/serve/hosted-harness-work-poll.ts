@@ -587,10 +587,9 @@ export function startHostedHarnessWorkPoll(options: {
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
         keys.set(key, claim);
-        if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
-        load(claim, claim.load, key);
+        if (claim.load !== null) load(claim, claim.load, key);
       }
       for (const request of outcome.requests) {
         if (request.sessionId !== null) held.add(request.sessionId);
