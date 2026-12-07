@@ -1698,4 +1698,175 @@ describe('external reasoning controls', () => {
       ).toBe('none');
     },
   );
+
+  it.each([
+    { reasoning: false },
+    { reasoning: { enabled: false } },
+    { reasoning: { effort: 'none' } },
+  ] as const)(
+    'keeps OpenRouter mandatory Kimi K3 display enabled when nested disable %j is stripped',
+    (samplingParams) => {
+      const k3Generation: ContentGeneratorConfig = {
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        model: 'kimi-k3',
+        samplingParams,
+      };
+      const resolved = resolveReasoningCapabilities(k3Generation, undefined);
+      expect(
+        getGptReasoningOverrideState(k3Generation, resolved),
+      ).toBeUndefined();
+      const config = {
+        getModel: () => k3Generation.model,
+        getContentGeneratorConfig: () => k3Generation,
+        getResolvedModelConfig: () => undefined,
+      } as unknown as Config;
+      expect(getReasoningForDisplay(config, k3Generation)).toEqual({
+        effort: 'max',
+      });
+      expect(
+        getReasoningForDisplay(config, {
+          ...k3Generation,
+          reasoning: { effort: 'low' },
+        }),
+      ).toEqual({ effort: 'low' });
+      expect(
+        buildModelReasoningRoutePreview(k3Generation, resolved, undefined)?.[0]
+          .currentValue,
+      ).toBe('max');
+    },
+  );
+
+  it('projects surviving effort, max_tokens, and flat tier overrides on mandatory OpenRouter K3', () => {
+    const base: ContentGeneratorConfig = {
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'kimi-k3',
+    };
+    const resolved = resolveReasoningCapabilities(base, undefined);
+    expect(
+      getGptReasoningOverrideState(
+        {
+          ...base,
+          samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+        },
+        resolved,
+      ),
+    ).toEqual({
+      enabled: true,
+      effort: 'low',
+      useDefaultEffort: false,
+      blocksTierChange: true,
+    });
+    expect(
+      getGptReasoningOverrideState(
+        {
+          ...base,
+          samplingParams: { reasoning: { enabled: false, max_tokens: 8192 } },
+        },
+        resolved,
+      ),
+    ).toEqual({
+      enabled: true,
+      useDefaultEffort: true,
+      blocksTierChange: true,
+    });
+    expect(
+      getGptReasoningOverrideState(
+        {
+          ...base,
+          samplingParams: { reasoning: { enabled: false } },
+          extra_body: { reasoning_effort: 'low' },
+        },
+        resolved,
+      ),
+    ).toEqual({
+      enabled: true,
+      effort: 'low',
+      useDefaultEffort: false,
+      blocksTierChange: true,
+    });
+    const declaredProfile = resolveReasoningCapabilities(base, {
+      profile: 'openai-effort',
+      defaultEffort: 'high',
+    });
+    expect(
+      getGptReasoningOverrideState(
+        {
+          ...base,
+          samplingParams: { reasoning: { enabled: false } },
+          extra_body: { reasoning_effort: 'low' },
+        },
+        declaredProfile,
+        {
+          getResolvedModelConfig: () => ({
+            capabilities: {
+              reasoning: { profile: 'openai-effort', defaultEffort: 'high' },
+            },
+          }),
+        } as unknown as Config,
+      ),
+    ).toEqual({
+      enabled: true,
+      effort: 'low',
+      useDefaultEffort: false,
+      blocksTierChange: true,
+    });
+  });
+
+  it('keeps non-OpenRouter inferred Kimi K3 display enabled when flat none is stripped', () => {
+    const k3Generation: ContentGeneratorConfig = {
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://gateway.example.com/v1',
+      model: 'kimi-k3.1-pro',
+      samplingParams: { reasoning_effort: 'none' },
+    };
+    const resolved = resolveReasoningCapabilities(k3Generation, undefined);
+    expect(
+      getGptReasoningOverrideState(k3Generation, resolved),
+    ).toBeUndefined();
+    const config = {
+      getModel: () => k3Generation.model,
+      getContentGeneratorConfig: () => k3Generation,
+      getResolvedModelConfig: () => undefined,
+    } as unknown as Config;
+    expect(getReasoningForDisplay(config, k3Generation)).toEqual({
+      effort: 'max',
+    });
+  });
+
+  it('locks OpenRouter mandatory GPT without a configured capability when nested disable is stripped', () => {
+    const syntheticGptReasoning =
+      getModelConfiguration('gpt-6-astra')?.reasoning;
+    expect(
+      getGptReasoningOverrideState(
+        {
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          model: 'gpt-6-astra',
+          samplingParams: { reasoning: { enabled: false } },
+        } as ContentGeneratorConfig,
+        syntheticGptReasoning,
+      ),
+    ).toEqual({
+      enabled: true,
+      useDefaultEffort: true,
+      blocksTierChange: true,
+    });
+    expect(
+      getGptReasoningOverrideState(
+        {
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-6-astra',
+          samplingParams: { reasoning_effort: 'none' },
+        } as ContentGeneratorConfig,
+        syntheticGptReasoning,
+      ),
+    ).toEqual({
+      enabled: true,
+      useDefaultEffort: true,
+      blocksTierChange: true,
+    });
+  });
 });

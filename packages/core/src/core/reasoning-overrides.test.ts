@@ -323,6 +323,42 @@ describe('reasoning declarations', () => {
     });
   });
 
+  it.each([
+    [
+      'https://api.moonshot.cn/v1',
+      { defaultEffort: 'medium' as const },
+      'high',
+    ],
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      { profile: 'openai-effort' as const, defaultEffort: 'xhigh' as const },
+      'max',
+    ],
+  ])(
+    'clamps a partial declared default on built-in kimi-k3 route %s',
+    (baseUrl, declaration, expected) => {
+      expect(
+        resolveReasoningCapabilities(
+          { ...route, baseUrl, model: 'kimi-k3' },
+          declaration,
+        ),
+      ).toMatchObject({
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: expected,
+        canDisable: false,
+      });
+    },
+  );
+
+  it('still rejects an out-of-ladder default when built-in kimi-k3 declares efforts explicitly', () => {
+    expect(
+      resolveReasoningCapabilities(
+        { ...route, baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3' },
+        { efforts: ['low', 'high'], defaultEffort: 'medium' },
+      ),
+    ).toBeUndefined();
+  });
+
   it('rejects a non-Kimi declared default outside the inherited ladder', () => {
     expect(
       resolveReasoningCapabilities(

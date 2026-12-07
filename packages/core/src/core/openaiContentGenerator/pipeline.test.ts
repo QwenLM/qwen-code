@@ -3159,6 +3159,28 @@ describe('ContentGenerationPipeline', () => {
       ['extra_body', { enabled: false, effort: 'low' }, { effort: 'low' }],
       [
         'samplingParams',
+        { enabled: false, max_tokens: 8192 },
+        { max_tokens: 8192 },
+      ],
+      [
+        'extra_body',
+        { enabled: false, max_tokens: 8192 },
+        { max_tokens: 8192 },
+      ],
+      [
+        'samplingParams',
+        { effort: 'none', max_tokens: 8192 },
+        { max_tokens: 8192 },
+      ],
+      ['samplingParams', { enabled: false, max_tokens: 0 }, { effort: 'max' }],
+      ['samplingParams', { enabled: false, effort: '' }, { effort: 'max' }],
+      [
+        'samplingParams',
+        { enabled: false, exclude: true },
+        { effort: 'max', exclude: true },
+      ],
+      [
+        'samplingParams',
         { enabled: false, budget_tokens: 8192 },
         { effort: 'max', budget_tokens: 8192 },
       ],
@@ -3194,7 +3216,7 @@ describe('ContentGenerationPipeline', () => {
           },
         },
         {
-          reasoning: { effort: 'high', max_tokens: 8192 },
+          reasoning: { max_tokens: 8192 },
           reasoning_effort: undefined,
         },
       ],
@@ -3235,6 +3257,204 @@ describe('ContentGenerationPipeline', () => {
         expectFields(wire, expected);
       },
     );
+
+    it('preserves an OpenRouter max_tokens budget without adding effort when flat none is stripped', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { max_tokens: 8192 } },
+          extra_body: { reasoning_effort: 'none' },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each([false, { enabled: false }, { effort: 'none' }] as const)(
+      'restores the mandatory K3 OpenRouter default when both flat none and nested %j are present',
+      async (nested) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: { reasoning_effort: 'none', reasoning: nested },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: 'max' },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it('keeps a surviving nested effort without adding a flat tier', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        { profile: 'openai-effort', defaultEffort: 'high' },
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'low' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('keeps a surviving nested max_tokens without adding a flat tier', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        { profile: 'openai-effort', defaultEffort: 'high' },
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, max_tokens: 8192 } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each(['samplingParams', 'extra_body'] as const)(
+      'restores a profile-less mandatory capability flat default over %s raw none',
+      async (source) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          {
+            thinking: true,
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+            disableField: 'reasoning_effort',
+            canDisable: false,
+          },
+          {
+            ...(source === 'extra_body' ? { samplingParams: undefined } : {}),
+            [source]: { reasoning_effort: 'none' },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: 'high',
+        });
+      },
+    );
+
+    it.each([
+      { reasoning_effort: 'none' },
+      { reasoning: { enabled: false } },
+    ] as const)(
+      'restores a profile-less mandatory capability nested default on OpenRouter over %j',
+      async (raw) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          {
+            thinking: true,
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+            disableField: 'reasoning_effort',
+            canDisable: false,
+          },
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: raw,
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: 'high' },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it('drops nested reasoning siblings on a profile-less DeepSeek route', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['high', 'max'],
+          disableField: 'reasoning_effort',
+        },
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 4096 },
+          extra_body: { reasoning_effort: 'low' },
+        },
+        'deepseek-v4.1-flash',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'low',
+      });
+    });
+
+    it.each([
+      { reasoning: { enabled: false } },
+      { reasoning_effort: 'none' },
+    ] as const)(
+      'warns once per pipeline when replacing mandatory disable %j with the default tier',
+      async (samplingParams) => {
+        mockPipelineWarn.mockClear();
+        routeThrough(DefaultOpenAICompatibleProvider);
+        await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams,
+          },
+          'kimi-k3',
+        );
+        await executeOk(userRequest('kimi-k3'), 'second');
+        expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+        expect(mockPipelineWarn).toHaveBeenCalledWith(
+          "reasoning disable shape replaced with this model's mandatory default tier",
+        );
+      },
+    );
+
+    it('does not warn about default tier replacement when an explicit nested effort or max_tokens budget survives', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const budgetWire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 4096 },
+          samplingParams: { reasoning: { enabled: false, max_tokens: 8192 } },
+        },
+        'kimi-k3',
+      );
+      expectFields(budgetWire, {
+        reasoning: { budget_tokens: 4096, max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+      const effortWire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 4096 },
+          samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+        },
+        'kimi-k3',
+      );
+      expectFields(effortWire, {
+        reasoning: { effort: 'low', budget_tokens: 4096 },
+        reasoning_effort: undefined,
+      });
+      expect(mockPipelineWarn).not.toHaveBeenCalled();
+    });
 
     it('lets a real flat tier win while keeping nested budget data', async () => {
       routeThrough(DefaultOpenAICompatibleProvider);

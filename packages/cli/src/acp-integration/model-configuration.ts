@@ -208,13 +208,17 @@ export function getGptReasoningOverrideState(
     | false
     | null
     | undefined;
-  const openRouter =
-    profile === 'openai-reasoning' || isOpenRouterHostname(generation);
-  const removedFlatNone =
-    ((model === generation.model && generation.thinkingMandatory === true) ||
-      reasoning?.canDisable === false ||
-      capabilities?.thinkingMandatory) &&
-    flat === REASONING_EFFORT_NONE;
+  const isOpenRouterHost = isOpenRouterHostname(generation);
+  const openRouter = profile === 'openai-reasoning' || isOpenRouterHost;
+  const thinkingMandatory =
+    (model === generation.model && generation.thinkingMandatory === true) ||
+    reasoning?.canDisable === false ||
+    capabilities?.thinkingMandatory === true;
+  const parsedConfigured = parseModelReasoningCapabilities(configuredReasoning);
+  const restoresMandatoryDefault = Boolean(
+    profile || (parsedConfigured && !parsedConfigured.toggleOnly),
+  );
+  const removedFlatNone = thinkingMandatory && flat === REASONING_EFFORT_NONE;
   if (!openRouter && !isReasoningEffortPlaceholder(flat) && !removedFlatNone) {
     const effort = efforts.find((tier) => tier === flat);
     return {
@@ -229,12 +233,12 @@ export function getGptReasoningOverrideState(
       ? getBuiltinKimiK3Reasoning({ ...generation, model })
         ? !removedFlatNone &&
           hasOpenRouterReasoningEffortOverride(config, generation, model)
-        : !parseModelReasoningCapabilities(configuredReasoning) &&
+        : !parsedConfigured &&
           !isReasoningEffortPlaceholder(
             generation.samplingParams?.['reasoning_effort'],
           ) &&
           !isReasoningEffortPlaceholder(flat)
-      : removedFlatNone;
+      : removedFlatNone && !restoresMandatoryDefault;
     const effort = removedFlatNone
       ? undefined
       : efforts.find((tier) => tier === flat);
@@ -256,20 +260,67 @@ export function getGptReasoningOverrideState(
       blocksTierChange: true,
     };
   }
-  const effort =
-    nested === false
-      ? undefined
-      : efforts.find((tier) => tier === nested.effort);
-  const enabled =
+  const nestedObject =
+    nested && typeof nested === 'object' && !Array.isArray(nested)
+      ? nested
+      : undefined;
+  const nestedEffort = nestedObject?.effort;
+  const hasExplicitNestedEffort =
+    typeof nestedEffort === 'string' &&
+    nestedEffort.length > 0 &&
+    nestedEffort !== REASONING_EFFORT_NONE;
+  const hasPositiveMaxTokens =
+    typeof nestedObject?.max_tokens === 'number' &&
+    Number.isFinite(nestedObject.max_tokens) &&
+    nestedObject.max_tokens > 0;
+  const effort = nestedObject
+    ? efforts.find((tier) => tier === nestedObject.effort)
+    : undefined;
+  const isNestedDisable =
     nested === false ||
-    nested.enabled === false ||
-    nested.effort === REASONING_EFFORT_NONE
-      ? false
-      : nested.enabled === true ||
-          (typeof nested.effort === 'string' && nested.effort.length > 0) ||
-          (nested.max_tokens ?? 0) > 0
-        ? true
-        : defaultEnabled;
+    nestedObject?.enabled === false ||
+    nestedObject?.effort === REASONING_EFFORT_NONE;
+  if (thinkingMandatory && isOpenRouterHost && isNestedDisable) {
+    if (hasExplicitNestedEffort) {
+      return {
+        enabled: true,
+        ...(effort ? { effort } : {}),
+        useDefaultEffort: effort === undefined,
+        blocksTierChange: true,
+      };
+    }
+    if (hasPositiveMaxTokens) {
+      return {
+        enabled: true,
+        useDefaultEffort: true,
+        blocksTierChange: true,
+      };
+    }
+    if (!removedFlatNone && !isReasoningEffortPlaceholder(flat)) {
+      const flatEffort = efforts.find((tier) => tier === flat);
+      return {
+        enabled: flat !== REASONING_EFFORT_NONE,
+        ...(flatEffort ? { effort: flatEffort } : {}),
+        useDefaultEffort: flatEffort === undefined,
+        blocksTierChange: true,
+      };
+    }
+    if (restoresMandatoryDefault) {
+      return undefined;
+    }
+    return {
+      enabled: true,
+      useDefaultEffort: true,
+      blocksTierChange: true,
+    };
+  }
+  const enabled = isNestedDisable
+    ? false
+    : nestedObject?.enabled === true ||
+        hasExplicitNestedEffort ||
+        hasPositiveMaxTokens
+      ? true
+      : defaultEnabled;
   return {
     enabled,
     ...(effort ? { effort } : {}),

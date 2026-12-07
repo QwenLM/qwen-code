@@ -196,37 +196,128 @@ function profileReasoning(
   }
 }
 
+function isPositiveReasoningBudget(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function resolveProfilelessEffort(
+  capabilities: ResolvedReasoning,
+  requested: unknown,
+  model: unknown,
+): ReasoningEffort | undefined {
+  if (capabilities.toggleOnly || !Array.isArray(capabilities.efforts)) {
+    return undefined;
+  }
+  const direct = capabilities.efforts.find(
+    (candidate) => candidate === requested,
+  );
+  if (direct) return direct;
+  // qwen4-max's documented contract clamps legacy tiers onto the declared
+  // ladder (medium -> high, max -> xhigh) instead of dropping them to the
+  // server default. Other profile-less declarations (including other qwen4*
+  // routes) keep their shipped drop semantics (the legacy no-re-tier contract).
+  if (
+    typeof requested === 'string' &&
+    REASONING_EFFORT_TIERS.includes(requested as ReasoningEffort) &&
+    String(model ?? '')
+      .toLowerCase()
+      .startsWith('qwen4-max')
+  ) {
+    return clampReasoningEffort(
+      requested as ReasoningEffort,
+      capabilities.efforts,
+    );
+  }
+  return undefined;
+}
+
 function restoreReasoningDefaults(
   request: Record<string, unknown>,
   reasoning: Exclude<ContentGeneratorConfig['reasoning'], false | undefined>,
   capabilities: ResolvedReasoning | undefined,
-): void {
-  if (!capabilities?.profile) return;
-  const defaults = profileReasoning(
-    capabilities.profile,
-    reasoning,
-    capabilities.disableField,
-  );
+  isOpenRouter: boolean,
+): boolean {
+  if (!capabilities) return false;
+  let defaults: Record<string, unknown>;
+  if (capabilities.profile) {
+    defaults = profileReasoning(
+      capabilities.profile,
+      reasoning,
+      capabilities.disableField,
+    );
+  } else {
+    const effort = resolveProfilelessEffort(
+      capabilities,
+      reasoning.effort,
+      request['model'],
+    );
+    if (!effort) return false;
+    defaults = isOpenRouter
+      ? { reasoning: { ...reasoning, effort } }
+      : { reasoning_effort: effort };
+  }
   const flatEffort = request['reasoning_effort'];
-  const nestedEffort = asObject(request['reasoning'])?.['effort'];
+  const nested = asObject(request['reasoning']);
+  const nestedEffort =
+    nested &&
+    !isReasoningEffortPlaceholder(nested['effort']) &&
+    nested['effort'] !== 'none'
+      ? nested['effort']
+      : undefined;
+  const hasNestedMaxTokens = isPositiveReasoningBudget(nested?.['max_tokens']);
+  let restored = false;
   for (const [field, value] of Object.entries(defaults)) {
     if (field === 'reasoning' && !isReasoningEffortPlaceholder(flatEffort)) {
       continue;
     }
     if (
       field === 'reasoning_effort' &&
-      (!isReasoningEffortPlaceholder(flatEffort) || nestedEffort !== undefined)
+      (!isReasoningEffortPlaceholder(flatEffort) ||
+        nestedEffort !== undefined ||
+        hasNestedMaxTokens)
     ) {
       continue;
     }
     const current = asObject(request[field]);
     const fallback = asObject(value);
     if (current && fallback) {
-      request[field] = { ...fallback, ...current };
+      if (field === 'reasoning') {
+        if (hasNestedMaxTokens) {
+          // OpenRouter rejects or ignores mixed `effort` + `max_tokens`;
+          // keep an explicit positive budget without injecting a tier.
+          const { effort: _effort, ...fallbackSiblings } = fallback;
+          request[field] = { ...fallbackSiblings, ...current };
+        } else {
+          const nextCurrent = { ...current };
+          if (
+            'effort' in nextCurrent &&
+            isReasoningEffortPlaceholder(nextCurrent['effort'])
+          ) {
+            delete nextCurrent['effort'];
+          }
+          if (
+            'max_tokens' in nextCurrent &&
+            !isPositiveReasoningBudget(nextCurrent['max_tokens'])
+          ) {
+            delete nextCurrent['max_tokens'];
+          }
+          if ('effort' in fallback && !('effort' in nextCurrent)) {
+            restored = true;
+          }
+          request[field] = { ...fallback, ...nextCurrent };
+        }
+      } else {
+        if (Object.keys(fallback).some((key) => !(key in current))) {
+          restored = true;
+        }
+        request[field] = { ...fallback, ...current };
+      }
     } else if (isReasoningEffortPlaceholder(request[field])) {
       request[field] = value;
+      restored = true;
     }
   }
+  return restored;
 }
 
 function applyConfiguredReasoningEffort(
@@ -258,27 +349,11 @@ function applyConfiguredReasoningEffort(
   const reasoning = asObject(loose['reasoning']);
   if (!reasoning || !('effort' in reasoning)) return request;
 
-  const requested = reasoning['effort'];
-  let effort = capabilities.efforts.find(
-    (candidate) => candidate === requested,
+  const effort = resolveProfilelessEffort(
+    capabilities,
+    reasoning['effort'],
+    loose['model'],
   );
-  // qwen4-max's documented contract clamps legacy tiers onto the declared
-  // ladder (medium -> high, max -> xhigh) instead of dropping them to the
-  // server default. Other profile-less declarations (including other qwen4*
-  // routes) keep their shipped drop semantics (the legacy no-re-tier contract).
-  if (
-    !effort &&
-    typeof requested === 'string' &&
-    REASONING_EFFORT_TIERS.includes(requested as ReasoningEffort) &&
-    String(loose['model'] ?? '')
-      .toLowerCase()
-      .startsWith('qwen4-max')
-  ) {
-    effort = clampReasoningEffort(
-      requested as ReasoningEffort,
-      capabilities.efforts,
-    );
-  }
   // GPT flattens after raw overrides merge in the provider.
   if (effort && getGptReasoningCapabilities(loose['model'] as string))
     return request;
@@ -643,6 +718,7 @@ export class ContentGenerationPipeline {
   client: OpenAI;
   private contentGeneratorConfig: ContentGeneratorConfig;
   private readonly requiredThinkingModels = new Set<string>();
+  private reasoningDefaultWarned = false;
   // Resolved once (config field > env > default) so the env read + any
   // invalid-value warning happen per pipeline, not per streaming request.
   private readonly streamIdleTimeoutMs: number;
@@ -1497,10 +1573,7 @@ export class ContentGenerationPipeline {
       reasoningCapabilities &&
       !('reasoning' in baseRequest) &&
       effectiveReasoning &&
-      (!this.hasExplicitOpenRouterEffort(
-        context.model,
-        reasoningCapabilities?.canDisable,
-      ) ||
+      (!this.hasExplicitOpenRouterEffort(context.model) ||
         (resolveReasoningDeclaration(
           this.config.cliConfig,
           this.contentGeneratorConfig,
@@ -1826,6 +1899,8 @@ export class ContentGenerationPipeline {
 
     if (thinkingMandatory) {
       const typed = providerRequest as unknown as Record<string, unknown>;
+      const isOpenRouter = isOpenRouterHostname(this.contentGeneratorConfig);
+      let shouldRestoreReasoning = false;
       if (typed['enable_thinking'] === false) {
         delete typed['enable_thinking'];
       }
@@ -1834,16 +1909,7 @@ export class ContentGenerationPipeline {
       // it); a thinking-mandatory model rejects it like the boolean shapes.
       if (typed['reasoning_effort'] === 'none') {
         delete typed['reasoning_effort'];
-        if (
-          request.config?.thinkingConfig?.includeThoughts !== false &&
-          effectiveReasoning
-        ) {
-          restoreReasoningDefaults(
-            typed,
-            effectiveReasoning,
-            reasoningCapabilities,
-          );
-        }
+        shouldRestoreReasoning = true;
       }
       const thinking = asObject(typed['thinking']);
       if (thinking?.['type'] === 'disabled') {
@@ -1866,7 +1932,7 @@ export class ContentGenerationPipeline {
       }
       if (
         request.config?.thinkingConfig?.includeThoughts !== false &&
-        isOpenRouterHostname(this.contentGeneratorConfig)
+        isOpenRouter
       ) {
         const reasoning = asObject(typed['reasoning']);
         const hasDisabledReasoning =
@@ -1876,20 +1942,38 @@ export class ContentGenerationPipeline {
         if (hasDisabledReasoning) {
           const remaining = { ...reasoning };
           delete remaining['enabled'];
-          if (remaining['effort'] === 'none') delete remaining['effort'];
+          if (
+            'effort' in remaining &&
+            (remaining['effort'] === 'none' ||
+              isReasoningEffortPlaceholder(remaining['effort']))
+          ) {
+            delete remaining['effort'];
+          }
+          if (
+            'max_tokens' in remaining &&
+            !isPositiveReasoningBudget(remaining['max_tokens'])
+          ) {
+            delete remaining['max_tokens'];
+          }
           if (Object.keys(remaining).length > 0) {
             typed['reasoning'] = remaining;
           } else {
             delete typed['reasoning'];
           }
-          if (effectiveReasoning) {
-            restoreReasoningDefaults(
-              typed,
-              effectiveReasoning,
-              reasoningCapabilities,
-            );
-          }
+          shouldRestoreReasoning = true;
         }
+      }
+      if (
+        shouldRestoreReasoning &&
+        request.config?.thinkingConfig?.includeThoughts !== false &&
+        effectiveReasoning
+      ) {
+        this.restoreMandatoryReasoningDefaults(
+          typed,
+          effectiveReasoning,
+          reasoningCapabilities,
+          isOpenRouter,
+        );
       }
     }
 
@@ -2222,15 +2306,33 @@ export class ContentGenerationPipeline {
     return params;
   }
 
-  private hasExplicitOpenRouterEffort(
-    model?: string,
-    canDisable?: boolean,
-  ): boolean {
+  private restoreMandatoryReasoningDefaults(
+    request: Record<string, unknown>,
+    reasoning: Exclude<ContentGeneratorConfig['reasoning'], false | undefined>,
+    capabilities: ResolvedReasoning | undefined,
+    isOpenRouter: boolean,
+  ): void {
+    if (
+      restoreReasoningDefaults(
+        request,
+        reasoning,
+        capabilities,
+        isOpenRouter,
+      ) &&
+      !this.reasoningDefaultWarned
+    ) {
+      debugLogger.warn(
+        "reasoning disable shape replaced with this model's mandatory default tier",
+      );
+      this.reasoningDefaultWarned = true;
+    }
+  }
+
+  private hasExplicitOpenRouterEffort(model?: string): boolean {
     return hasOpenRouterReasoningEffortOverride(
       this.config.cliConfig,
       this.contentGeneratorConfig,
       model || this.contentGeneratorConfig.model,
-      canDisable,
     );
   }
 
@@ -2270,7 +2372,7 @@ export class ContentGenerationPipeline {
       return {};
     }
 
-    if (this.hasExplicitOpenRouterEffort(request.model, resolved?.canDisable)) {
+    if (this.hasExplicitOpenRouterEffort(request.model)) {
       if (
         getBuiltinDeepSeekReasoning({ ...this.contentGeneratorConfig, model })
       )
