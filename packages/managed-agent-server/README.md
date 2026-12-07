@@ -1516,14 +1516,16 @@ The former separate Broker `schema.sql` has been removed.
 
 ### Terminal Runtime record retention
 
-Runtime JDBC retention is disabled by default. It removes old terminal
+Runtime JDBC retention runs automatically whenever
+`qwen.managed-agent.runtime-broker.enabled` is `true`. It removes old terminal
 executions, Sessions and bindings in bounded batches on a dedicated scheduler;
 it does not stop workers or delete Workspace files. Its settings use the
 `qwen.managed-agent.runtime-broker.retention` prefix; the
 [configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentruntime-brokerretention)
 lists them with their environment variables, defaults and limits.
 
-Recovery records and Workspace holders keep their bindings.
+Recovery records, Workspace holders, owed Hosted cleanup references, and
+unverified cleanup histories keep their bindings.
 Child Session lineage also keeps a binding until its canonical parent child_run
 has a committed terminal projection; a missing projection remains protected.
 This lets cascade and relay repair a stopped child's original Runtime identity.
@@ -1544,27 +1546,23 @@ and stopped-writer evidence. Binding slots and generation counters, placement
 guards, harness drains and storage fences remain durable. Successful ticks log
 scanned, skipped and deleted counts and duration; failures retry on the next tick.
 
-Enabling retention allows eligible, unreferenced historical records to be deleted
+Retention allows eligible, unreferenced historical records to be deleted
 once they age past `max-age`; it does not guarantee deletion by that age.
 Publication references retain executions and their parent sessions and
 bindings regardless of age, including COLLECTED publications.
 After cleanup, existing missing-record responses apply. Callers must not reuse
 expired Runtime Session IDs or idempotency keys. Initialize a fresh database with
-the single canonical 38-table V1 baseline and keep cleanup disabled. Legacy
-catalogs are rejected; no in-place upgrade or old-data migration is provided.
-Verify repeated initialization preserves terminal receipts, retain the old
-environment for historical reads and settle its in-flight work before cutover.
-Shared publication and Session record variants are checked
-by their typed discriminators; their metadata and physical owner headers are
-not collected. Every publication writer must use the locking protocol, and
-retention stays disabled until the exact-identity Hosted cleanup
-release-proof contract in [#13992](https://github.com/QwenLM/qwen-code/issues/13992)
-is delivered and verified. An owed cleanup descriptor can outlive its RELEASED binding;
-collection then makes the original release conflict and blocks the Hosted
-Session. This PR does not implement that release-proof contract.
-Disable retention before reverting to older writers;
-disabling prevents future cleanup but cannot restore deleted records. See the
-[retention design](../../docs/design/runtime-broker-jdbc-retention.md).
+the single canonical V1 baseline. Legacy catalogs are rejected; no in-place
+upgrade or old-data migration is provided. Verify repeated initialization
+preserves terminal receipts, retain the old environment for historical reads
+and settle its in-flight work before cutover. Shared publication and Session
+record variants are checked by their typed discriminators; their metadata and
+physical owner headers are not collected. Every publication writer must use
+the locking protocol. The exact-identity Hosted cleanup protection from
+[#13992](https://github.com/QwenLM/qwen-code/issues/13992) keeps owed cleanup
+bindings available until every debt is confirmed; see the
+[retention design](../../docs/design/runtime-broker-jdbc-retention.md) and the
+[Hosted cleanup retention design](../../docs/design/2026-10-20-hosted-cleanup-retention.md).
 
 ### Private Workspace tool execution (W0c-3)
 

@@ -323,10 +323,9 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `batch-size` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_BATCH_SIZE` | 整数 | `100` | 每轮保留期清理最多处理的记录数：同时限制每轮扫描的绑定数、扫描的子记录数和删除的总行数。取值须在 1 到 1000 之间；即使未启用清理也会在启动时校验，越界则启动时拒绝。 |
-| `enabled` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED` | 布尔 | `false` | 是否在独立调度线程上按有限批次，定期从数据库删除已终结的旧 Runtime 记录（工具执行、Runtime Session 和绑定）。仅当 `qwen.managed-agent.runtime-broker.enabled` 也为 true 时生效。它不会停止 worker，也不删除 Workspace 文件，并保留仍被引用的记录，例如恢复记录、Workspace 持有者和尚未结算的子 Session 谱系。 |
-| `max-age` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_MAX_AGE` | 时长 | `30d` | 已终结的 Runtime 记录至少要闲置多久才可被保留期清理删除：绑定和 Runtime Session 从最后活动时间算起，工具执行从结算或放弃的时间算起。不带单位的数字按天解析。至少为 `1ms`；即使未启用清理也会在启动时校验，不满足则启动时拒绝。 |
-| `scan-delay` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_SCAN_DELAY` | 时长 | `1m` | 保留期清理任务在一轮结束后、开始下一轮前的等待时间。不带单位的数字按毫秒解析。至少为 `1ms`；即使未启用清理也会在启动时校验，不满足则启动时拒绝。 |
+| `batch-size` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_BATCH_SIZE` | 整数 | `100` | 每轮保留期清理最多处理的记录数：同时限制每轮扫描的绑定数、扫描的子记录数和删除的总行数。只要 `qwen.managed-agent.runtime-broker.enabled` 为 true，保留期清理就会在独立调度线程上自动运行。取值须在 1 到 1000 之间；即使未启用 Runtime Broker 也会在启动时校验，越界则启动时拒绝。 |
+| `max-age` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_MAX_AGE` | 时长 | `30d` | 已终结的 Runtime 记录至少要闲置多久才可被保留期清理删除：绑定和 Runtime Session 从最后活动时间算起，工具执行从结算或放弃的时间算起。只要 `qwen.managed-agent.runtime-broker.enabled` 为 true，保留期清理就会自动运行；它不会停止 worker，也不删除 Workspace 文件，并保留仍被引用的记录（恢复记录、Workspace 持有者、待确认的 Hosted cleanup 引用和尚未结算的子 Session 谱系）。不带单位的数字按天解析。至少为 `1ms`；即使未启用 Runtime Broker 也会在启动时校验，不满足则启动时拒绝。 |
+| `scan-delay` | `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_SCAN_DELAY` | 时长 | `1m` | 保留期清理任务在一轮结束后、开始下一轮前的等待时间。不带单位的数字按毫秒解析。至少为 `1ms`；即使未启用 Runtime Broker 也会在启动时校验，不满足则启动时拒绝。 |
 
 ## `qwen.managed-agent.runtime-broker.ssh`
 

@@ -28,7 +28,7 @@ JdbcRuntimeRetention 提供不依赖框架的 JDBC sweep，嵌入方提供同连
 
 批量值为 B 时，每轮最多选取 B 个 binding 候选、B 个待删子行候选，三表合计最多删除 B 行。引用查询可能读取额外的索引行；批量计数不限制数据库实际读取行数。大家族跨轮处理。每个事务依次锁 tenant placement domain、slot、binding 和子记录；使用当前已提交状态复查资格与引用，然后依次删除 execution、session、binding。不执行无界级联删除。数据库错误回滚并向上抛出。Local publication 修改在原有事务中依次锁 tenant placement guard、原 JDBC binding 和 execution，再锁 publication，防止引用创建与删除竞争，并保持 session 生命周期的锁顺序。CSI 保持现有锁顺序。
 
-Managed-server 使用独立单线程 scheduler，只有 Broker 和 retention 同时开启才创建。qwen.managed-agent.runtime-broker.retention 配置为 enabled=false、max-age=30d、batch-size=100（1–1000）、scan-delay=1m。保留期和间隔必须至少为 1ms。不带单位的 max-age 按天解析；显式单位（包括至少为 1ms 且小于一天的保留期）保持原义。成功轮次记录计数；失败轮次记录错误并在下个周期重试。失败只回滚当前 binding 事务，同轮此前的提交继续保留，暂不提供这些部分提交的计数报告。恢复调度保持独立。已有 HTTP 和业务 repository 接口保持不变。
+Managed-server 使用独立单线程 scheduler，随 Runtime Broker 开启（`qwen.managed-agent.runtime-broker.enabled=true`）自动创建。`qwen.managed-agent.runtime-broker.retention` 配置为 `max-age=30d`、`batch-size=100`（1–1000）、`scan-delay=1m`；原独立的 `retention.enabled` 开关已在 [#13992](https://github.com/QwenLM/qwen-code/issues/13992) 完成 MySQL 8.4 验收后移除。保留期和间隔必须至少为 1ms。不带单位的 max-age 按天解析；显式单位（包括至少为 1ms 且小于一天的保留期）保持原义。成功轮次记录计数；失败轮次记录错误并在下个周期重试。失败只回滚当前 binding 事务，同轮此前的提交继续保留，暂不提供这些部分提交的计数报告。恢复调度保持独立。已有 HTTP 和业务 repository 接口保持不变。
 
 三类清理家族分别使用 `ma_runtime_binding`、`ma_runtime_session` 和 `ma_tool_execution`。唯一现役 `V1__managed_schema.sql` 提供 binding 状态/时间/ID、tenant/状态索引、`ma_output_capture.execution_key` 索引及 `ma_operation_work` 的 `(work_kind, target_key, operation_key)` 索引，复用 `ma_storage_owner` 的 binding/generation 索引及 `ma_operation` 的有类型 target 索引。Operator recovery 和 CSI retirement 必须具备对应 operation kind 及 `RUNTIME_BINDING` target；CSI ACK 保护要求 `CSI_WORKER_ACK` work 及 `CSI_RETIREMENT` 父 operation 同时匹配。父与 Shell projection 必须是 `ma_session_record` 中的 `DOMAIN` 记录，其他共享表变体不能误保护或授权清理。退役 V69 SQL 与旧库升级 witness 保留在 `docs/archive/managed-agent-schema/`，不在现役 classpath 中；它们是历史证据，不是部署前置条件。Placement 使用 SELECT 1、LIMIT 1 和状态/身份标量条件，保持有效记录的 blocksPlacement 语义、身份精确比较，并把不完整 seed/lease 字段保守视为存在。不解密历史凭据，且不依赖 retention 开关。
 
@@ -36,7 +36,7 @@ Managed-server 使用独立单线程 scheduler，只有 Broker 和 retention 同
 
 开启清理后，符合清理资格且无引用的历史记录在超过 max-age 后可以删除；这不保证记录在该年龄时被删除。Publication 和 CSI worker ACK 引用持续保留 execution 及其父 session 和 binding，不受年龄限制，包括 COLLECTED publication。无引用的兄弟记录可以删除。删除后沿用缺失记录行为；调用方不得复用过期 runtime-session ID 或 idempotency key。本次不增加永久 execution 墓碑。
 
-使用 canonical 32 表 V1 baseline 初始化新库，并保持清理关闭。验证 Managed Server/Broker 的精确 catalog 一致性，以及重复初始化保持已有终态 receipt 不变。旧库、残缺库或外部 catalog 在初始化写入前被拒绝；本次不迁移旧数据、不支持原地升级。旧环境保留历史读取，切换前停止新准入并结算在途工作，新 Session 只在新环境创建。新库产生数据后的回滚必须保留并从新库提供这些记录。除全部实例使用新的 publication 锁协议外，还须先在 [#13992](https://github.com/QwenLM/qwen-code/issues/13992) 交付并验证精确身份的 Hosted cleanup 释放证明，期间保持清理关闭。Owed cleanup descriptor 可以比 RELEASED binding 保留更久；清理该 binding 后，原释放请求会变成冲突并阻塞 Hosted Session。本 PR 不实现这项释放证明契约。观察扫描、删除、跳过数、耗时和失败次数。回退到旧 writer 前先关闭清理。关闭只停止后续删除，不能恢复已删除数据。
+使用 canonical V1 baseline 初始化新库。验证 Managed Server/Broker 的精确 catalog 一致性，以及重复初始化保持已有终态 receipt 不变。旧库、残缺库或外部 catalog 在初始化写入前被拒绝；本次不迁移旧数据、不支持原地升级。旧环境保留历史读取，切换前停止新准入并结算在途工作，新 Session 只在新环境创建。新库产生数据后的回滚必须保留并从新库提供这些记录。[#13992](https://github.com/QwenLM/qwen-code/issues/13992) 的精确身份 Hosted cleanup 保护（已由 #14764、#15824、#19062 交付，并由 #19397 在 MySQL 8.4 上完成验收；按 #15827 的数据库支持范围，MariaDB 不再纳入持续验收）会在全部欠账确认前保留原 binding 家族，因此 retention 现随 Runtime Broker 启用自动运行。全部 publication writer 仍须使用新的锁协议。观察扫描、删除、跳过数、耗时和失败次数；已删除数据不能恢复。
 
 ## 验证与验收
 
@@ -48,4 +48,4 @@ Managed-server 使用独立单线程 scheduler，只有 Broker 和 retention 同
 
 旧 schema 的验证继续作为历史证据。32 表适配须重跑同一集成 witness、定向回归测试，以及原生 MySQL/MariaDB 清理、引用竞争与 catalog 契约后才验收。查询计划不代表延迟保证；这些检查不构成生产切换、物理 worker 恢复或独立 cleanup 释放证明契约的验收。
 
-实施产物包括 Broker sweep 和 placement guard、managed-server 引用检查器、调度与配置、唯一 canonical baseline、repository 测试和 README 更新。精确 cleanup 释放证明契约由 #13992 单独交付，完成前保持清理关闭。
+实施产物包括 Broker sweep 和 placement guard、managed-server 引用检查器、调度与配置、唯一 canonical baseline、repository 测试和 README 更新。随着 [#13992](https://github.com/QwenLM/qwen-code/issues/13992) 在 MySQL 8.4 上完成交付与验收，原独立的 `retention.enabled` 开关已移除，retention 随 Runtime Broker 启用自动运行。

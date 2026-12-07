@@ -1108,7 +1108,6 @@ public class ManagedAgentProperties
         public static class Retention
                 implements ManagedAgentSettings
                         .RuntimeBroker.Retention {
-            private boolean enabled;
             @DurationUnit(ChronoUnit.DAYS)
             private Duration maxAge = Duration.ofDays(30);
             private int batchSize = 100;
