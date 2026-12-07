@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ExecFileException } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, statSync } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
@@ -77,6 +77,9 @@ const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
+const SCAN_TRANSIENT_FAILURE_THRESHOLD = 2;
+const SCAN_TRANSIENT_COOLDOWN_MS = 60_000;
+const MAX_TRANSIENT_FAILURE_ENTRIES = 256;
 const PRUNE_IDLE_TIMEOUT_MS = 30_000;
 const PRUNE_MS_PER_MIB = 2_000;
 const PRUNE_MAX_TIMEOUT_MS = 15 * 60_000;
@@ -93,6 +96,69 @@ const SUPPORTED_TARGETS: Record<string, string> = {
 };
 
 const failedBinaryPaths = new Set<string>();
+
+interface TransientFailureState {
+  consecutiveFailures: number;
+  cooldownUntil: number;
+  probeOwner?: symbol;
+  epoch: number;
+}
+
+const transientFailureStates = new Map<string, TransientFailureState>();
+
+function transientStateKey(binary: string, args: readonly string[]): string {
+  const subcommand = args[0] ?? '';
+  const targetDir = args[1] ? path.resolve(args[1]) : '';
+  return `${binary}\0${subcommand}\0${targetDir}`;
+}
+
+function setTransientFailureState(
+  stateKey: string,
+  state: TransientFailureState,
+): void {
+  if (
+    !transientFailureStates.has(stateKey) &&
+    transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES
+  ) {
+    const now = Date.now();
+    for (const [key, entry] of transientFailureStates) {
+      if (
+        entry.probeOwner === undefined &&
+        entry.cooldownUntil > 0 &&
+        entry.cooldownUntil <= now
+      ) {
+        transientFailureStates.delete(key);
+        if (transientFailureStates.size < MAX_TRANSIENT_FAILURE_ENTRIES) break;
+      }
+    }
+    if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+      for (const [key, entry] of transientFailureStates) {
+        if (entry.probeOwner === undefined && entry.cooldownUntil === 0) {
+          transientFailureStates.delete(key);
+          break;
+        }
+      }
+    }
+    if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+      for (const [key, entry] of transientFailureStates) {
+        if (entry.probeOwner === undefined) {
+          transientFailureStates.delete(key);
+          break;
+        }
+      }
+    }
+  }
+  transientFailureStates.set(stateKey, state);
+}
+
+function deleteTransientStatesForBinary(binary: string): void {
+  const prefix = `${binary}\0`;
+  for (const key of transientFailureStates.keys()) {
+    if (key.startsWith(prefix)) {
+      transientFailureStates.delete(key);
+    }
+  }
+}
 
 export type SessionScannerExecFile = typeof execFile;
 let execFileImpl: SessionScannerExecFile = execFile;
@@ -173,6 +239,7 @@ export interface RustProjectIdScanOptions {
 
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryPaths.clear();
+  transientFailureStates.clear();
   execFileImpl = execFile;
   spawnImpl = spawn;
 }
@@ -286,48 +353,156 @@ export function resolveSessionScanner(
   return resolved;
 }
 
+function isTransientScanFailure(error: ExecFileException): boolean {
+  if (error.killed || error.signal) {
+    return true;
+  }
+  const code = (error as NodeJS.ErrnoException).code as
+    | string
+    | number
+    | undefined;
+  return (
+    code === 'ENOBUFS' ||
+    code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+    code === 'ETIMEDOUT'
+  );
+}
+
 function runSessionScanner(
   binary: string,
   args: string[],
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   signal?.throwIfAborted();
+  const subcommand = args[0] ?? '';
+  const targetDir = args[1] ? path.resolve(args[1]) : '';
+  const stateKey = transientStateKey(binary, args);
+  const existingState = transientFailureStates.get(stateKey);
+  const observedEpoch = existingState?.epoch ?? 0;
+  let probeToken: symbol | undefined;
+  if (existingState) {
+    const now = Date.now();
+    if (
+      existingState.probeOwner !== undefined ||
+      existingState.cooldownUntil > now
+    ) {
+      debugLogger.debug(
+        `session-scan cooldown short-circuit (${subcommand} ${targetDir}, ${existingState.probeOwner !== undefined ? 'probe in flight' : `${existingState.cooldownUntil - now}ms remaining`})`,
+      );
+      return Promise.resolve(undefined);
+    }
+    if (existingState.cooldownUntil > 0) {
+      probeToken = Symbol('scan-probe');
+      existingState.probeOwner = probeToken;
+    }
+  }
+  const releaseProbe = () => {
+    if (probeToken === undefined) return;
+    const current = transientFailureStates.get(stateKey);
+    if (current?.probeOwner === probeToken) {
+      current.probeOwner = undefined;
+    }
+  };
   return new Promise((resolve, reject) => {
-    execFileImpl(
-      binary,
-      args,
-      {
-        encoding: 'utf8',
-        maxBuffer: MAX_SCAN_STDOUT_BYTES,
-        timeout: SCAN_TIMEOUT_MS,
-        signal,
-      },
-      (error, stdout) => {
-        if (error) {
+    try {
+      execFileImpl(
+        binary,
+        args,
+        {
+          encoding: 'utf8',
+          maxBuffer: MAX_SCAN_STDOUT_BYTES,
+          timeout: SCAN_TIMEOUT_MS,
+          signal,
+        },
+        (error, stdout) => {
           if (signal?.aborted) {
+            releaseProbe();
             reject(signal.reason);
             return;
           }
-          const code = (error as NodeJS.ErrnoException).code as
-            | string
-            | number
-            | undefined;
-          if (
-            code === 'ENOENT' ||
-            code === 'EACCES' ||
-            code === 'ENOEXEC' ||
-            code === 'EPERM' ||
-            code === 126 ||
-            code === 127
-          ) {
-            failedBinaryPaths.add(binary);
+          if (error) {
+            const code = (error as NodeJS.ErrnoException).code as
+              | string
+              | number
+              | undefined;
+            if (isPermanentSpawnErrorCode(code)) {
+              failedBinaryPaths.add(binary);
+              deleteTransientStatesForBinary(binary);
+            } else if (isTransientScanFailure(error)) {
+              const cur = transientFailureStates.get(stateKey);
+              // Leave state ownership to a newer live probe if a stale
+              // pre-probe call finishes late.
+              if (
+                cur?.probeOwner === undefined ||
+                cur.probeOwner === probeToken
+              ) {
+                releaseProbe();
+                const latest = transientFailureStates.get(stateKey);
+                const consecutiveFailures =
+                  (latest?.consecutiveFailures ?? 0) + 1;
+                const shouldCooldown =
+                  consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD;
+                const cooldownUntil = shouldCooldown
+                  ? Date.now() + SCAN_TRANSIENT_COOLDOWN_MS
+                  : (latest?.cooldownUntil ?? 0);
+                const epoch = shouldCooldown
+                  ? (latest?.epoch ?? 0) + 1
+                  : (latest?.epoch ?? 0);
+                setTransientFailureState(stateKey, {
+                  consecutiveFailures,
+                  cooldownUntil,
+                  epoch,
+                });
+                if (shouldCooldown) {
+                  debugLogger.debug(
+                    `session-scan cooldown armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
+                  );
+                }
+              }
+            } else if (probeToken !== undefined) {
+              // Post-cooldown probe failed with an unclassified exit/error
+              // (e.g. exit 1): re-arm cooldown immediately so subsequent calls
+              // do not spawn one probe per request.
+              releaseProbe();
+              const latest = transientFailureStates.get(stateKey);
+              setTransientFailureState(stateKey, {
+                consecutiveFailures: Math.max(
+                  latest?.consecutiveFailures ?? 0,
+                  SCAN_TRANSIENT_FAILURE_THRESHOLD,
+                ),
+                cooldownUntil: Date.now() + SCAN_TRANSIENT_COOLDOWN_MS,
+                epoch: (latest?.epoch ?? 0) + 1,
+              });
+              debugLogger.debug(
+                `session-scan cooldown re-armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (${subcommand} ${targetDir}) after unclassified probe failure (${String(code ?? error.signal ?? 'error')})`,
+              );
+            }
+            resolve(undefined);
+            return;
           }
-          resolve(undefined);
-          return;
-        }
-        resolve(stdout);
-      },
-    );
+          const cur = transientFailureStates.get(stateKey);
+          if (probeToken !== undefined) {
+            if (cur?.probeOwner === probeToken) {
+              transientFailureStates.delete(stateKey);
+              debugLogger.debug(
+                `session-scan cooldown cleared (${subcommand} ${targetDir}) after healthy probe`,
+              );
+            }
+          } else if (
+            cur !== undefined &&
+            cur.probeOwner === undefined &&
+            cur.cooldownUntil === 0 &&
+            cur.epoch === observedEpoch
+          ) {
+            transientFailureStates.delete(stateKey);
+          }
+          resolve(stdout);
+        },
+      );
+    } catch (err) {
+      releaseProbe();
+      reject(err);
+    }
   });
 }
 
