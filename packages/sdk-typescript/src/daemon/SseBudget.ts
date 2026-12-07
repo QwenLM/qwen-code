@@ -116,6 +116,17 @@ export class SseBudgetRegistry {
    * not clear it.
    */
   private readonly sameSessionCooldownUntil = new Map<string, number>();
+  /**
+   * Monotonic LRU clock: Date.now() ties (several panes acquiring or
+   * delivering within one millisecond) would make the eviction victim
+   * choice order-arbitrary; a per-operation counter keeps it
+   * deterministic.
+   */
+  private lruSeq = 0;
+
+  private lruNow(): number {
+    return ++this.lruSeq;
+  }
 
   constructor(max: number = DEFAULT_MAX_LIVE_SSE_STREAMS, active = true) {
     this.max = max;
@@ -203,7 +214,7 @@ export class SseBudgetRegistry {
         key,
         sessionId,
         subscriberId,
-        lastActiveAt: Date.now(),
+        lastActiveAt: this.lruNow(),
         controller,
       });
       return true;
@@ -253,7 +264,7 @@ export class SseBudgetRegistry {
         key,
         sessionId,
         subscriberId,
-        lastActiveAt: now,
+        lastActiveAt: this.lruNow(),
         controller,
       });
       return true;
@@ -283,7 +294,7 @@ export class SseBudgetRegistry {
       key,
       sessionId,
       subscriberId,
-      lastActiveAt: Date.now(),
+      lastActiveAt: this.lruNow(),
       controller,
     });
     return true;
@@ -293,7 +304,7 @@ export class SseBudgetRegistry {
   touch(key: string): void {
     const holder = this.holders.get(key);
     if (holder) {
-      holder.lastActiveAt = Date.now();
+      holder.lastActiveAt = this.lruNow();
     }
   }
 

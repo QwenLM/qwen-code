@@ -478,6 +478,10 @@ describe('RestSseTransport SSE budget promotion', () => {
     try {
       setSseBudgetFocus(null);
       let released = false;
+      // The overridden bodies are not the fake daemon's tracked
+      // connections, so their closes are counted here instead of via
+      // the `closed` flag.
+      let ringCancels = 0;
       const emptyRing = (): Response =>
         new Response(
           new ReadableStream<Uint8Array>({
@@ -487,6 +491,9 @@ describe('RestSseTransport SSE budget promotion', () => {
                   `data: ${JSON.stringify({ v: 1, type: 'replay_complete', data: { replayedCount: 0 } })}\n\n`,
                 ),
               );
+            },
+            cancel() {
+              ringCancels += 1;
             },
           }),
           { status: 200, headers: { 'content-type': 'text/event-stream' } },
@@ -512,7 +519,9 @@ describe('RestSseTransport SSE budget promotion', () => {
       const eNext = itE.next(); // boundary swallowed; E parks on the wait
       await vi.advanceTimersByTimeAsync(2 * SSE_CATCH_UP_RETRY_DELAY_MS);
       expect(connsFor(connections, 'E')[0].lastEventId).toBe(0);
-      expect(connsFor(connections, 'E')[0].closed).toBe(true);
+      // Every catch-up body opened so far was closed at its cycle end.
+      expect(ringCancels).toBeGreaterThanOrEqual(2);
+      expect(ringCancels).toBe(connsFor(connections, 'E').length);
 
       // A slot frees: the promoted LIVE request carries the same
       // cursor-0 header, and delivery resumes from the ring start.
@@ -529,13 +538,17 @@ describe('RestSseTransport SSE budget promotion', () => {
       expect((rE as IteratorResult<DaemonEvent>).value?.id).toBe(1);
 
       const eConns = connsFor(connections, 'E');
-      expect(eConns).toHaveLength(3);
-      expect(eConns[0].lastEventId).toBe(0);
-      expect(eConns[0].closed).toBe(true);
-      expect(eConns[1].lastEventId).toBe(0);
-      expect(eConns[1].closed).toBe(true);
-      expect(eConns[2].lastEventId).toBe(0);
-      expect(eConns[2].closed).toBe(false);
+      for (const c of eConns) {
+        expect(c.lastEventId).toBe(0);
+      }
+      // Exactly one promoted LIVE connection (the fake daemon marks its
+      // live bodies with the late-frame timer); it stays open...
+      const live = eConns.filter((c) => c.lateTimer !== undefined);
+      expect(live).toHaveLength(1);
+      expect(live[0].closed).toBe(false);
+      // ...and every catch-up body was closed at its cycle end.
+      expect(ringCancels).toBe(eConns.length - 1);
+      expect(ringCancels).toBeGreaterThanOrEqual(2);
     } finally {
       vi.useRealTimers();
     }
@@ -699,10 +712,12 @@ describe('RestSseTransport SSE budget retries and boundaries', () => {
       const rE = await itE.next();
       expect(rE.value?.id).toBe(6);
 
-      // F probes every retry delay; while E's body is open it must
-      // never open its own replay connection.
+      // F probes on its first retry delay; while E's body is open it
+      // must never open its own replay connection. One probe: the
+      // catch-up frame window (5 s) ends a cycle whose consumer parks
+      // that long, so a longer pause would close E's body instead.
       const rF = transport.subscribeEvents('F', { lastEventId: 5 }).next();
-      await vi.advanceTimersByTimeAsync(2 * SSE_CATCH_UP_RETRY_DELAY_MS);
+      await vi.advanceTimersByTimeAsync(SSE_CATCH_UP_RETRY_DELAY_MS);
       expect(connsFor(connections, 'F')).toHaveLength(0);
 
       // E's consumer resumes and drains the replay through its
@@ -824,7 +839,11 @@ describe('RestSseTransport SSE budget activation and opt-out', () => {
       headers.delete('last-event-id');
       return daemonFetch(input, { ...init, headers });
     }) as typeof globalThis.fetch;
-    const transport = new RestSseTransport('http://daemon', undefined, proxyFetch);
+    const transport = new RestSseTransport(
+      'http://daemon',
+      undefined,
+      proxyFetch,
+    );
 
     const gens = ['A', 'B', 'C', 'D'].map((id) =>
       transport.subscribeEvents(id),
