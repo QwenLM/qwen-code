@@ -1204,22 +1204,74 @@ function testLinuxInstallerSmokeArguments() {
   }
 }
 
+function rpmOverlayFloors() {
+  const workflow = fs.readFileSync(
+    path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
+    'utf8',
+  );
+  const pairs = [];
+  for (const [, name, body] of workflow.matchAll(
+    /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
+  )) {
+    const field = (key) =>
+      body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
+    if (field('rpm') !== 'true') continue;
+    const overlay = field('tauri_config');
+    assert.ok(
+      overlay,
+      `${name} builds an rpm but declares no tauri_config overlay`,
+    );
+    const glibcFloor = field('glibc_floor');
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    const declaredFloor = config.bundle.linux.rpm.depends
+      .flatMap((dep) => {
+        const symbol = dep.match(
+          /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
+        )?.[1];
+        return symbol ? [symbol] : [];
+      })
+      .sort((left, right) =>
+        left.localeCompare(right, undefined, { numeric: true }),
+      )
+      .at(-1);
+    assert.equal(
+      declaredFloor,
+      glibcFloor,
+      `${overlay} must declare the same glibc floor as the release matrix`,
+    );
+    pairs.push([overlay, glibcFloor]);
+  }
+  assert.ok(
+    pairs.length >= 2,
+    'the release matrix must declare the rpm overlay legs',
+  );
+  return pairs;
+}
+
 function testRpmDependencyVerification() {
   const installer = '/tmp/qwen-code.rpm';
   const runWith =
-    ({ arch = 'x86_64', requires, files }) =>
+    ({ arch = 'x86_64', dependencies, files }) =>
     (command, args) => {
       assert.equal(command, 'rpm');
       if (args[0] === '-qpl') return `${files.join('\n')}\n`;
-      if (args[1] === '--qf') return `${arch}\n`;
-      if (args[1] === '--requires') return `${requires.join('\n')}\n`;
-      throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      if (args[1] !== '--qf') {
+        throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      }
+      if (args[2] === '%{ARCH}\n') return `${arch}\n`;
+      assert.equal(
+        args[2],
+        '[%{REQUIRENAME}\t%{REQUIREFLAGS:depflags}\t%{REQUIREVERSION}\n]',
+      );
+      return `${dependencies.map((name) => `${name}\t\t`).join('\n')}\n`;
     };
   const valid = {
-    requires: [
+    dependencies: [
       'libwebkit2gtk-4.1.so.0()(64bit)',
-      'glibc >= 2.39',
-      'GLIBC_2.34()(64bit)',
+      'libc.so.6(GLIBC_2.39)(64bit)',
+      'rpmlib(FileDigests)',
     ],
     files: [
       '/usr/bin/qwen-code-desktop',
@@ -1230,20 +1282,66 @@ function testRpmDependencyVerification() {
   verifyRpmDependencies(installer, '2.39', runWith(valid));
   verifyRpmDependencies(installer, '2.43', runWith(valid));
 
+  // The two overlays are the actual fix; drive the verifier with each leg's
+  // real depends list so reverting one fails here, not in the release build.
+  // The leg → overlay → floor binding comes from the release matrix, not a
+  // hand-copied table, so a root bump that forgets one side fails here too.
+  for (const [overlay, expectGlibc] of rpmOverlayFloors()) {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    verifyRpmDependencies(
+      installer,
+      expectGlibc,
+      runWith({
+        dependencies: [
+          ...config.bundle.linux.rpm.depends,
+          'rpmlib(FileDigests)',
+        ],
+        files: valid.files,
+      }),
+    );
+  }
+
   for (const [overrides, message] of [
     [{ arch: 'noarch' }, /native architecture/],
     [
       {
         ...valid,
-        requires: ['glibc >= 2.39'],
+        dependencies: ['libc.so.6(GLIBC_2.39)(64bit)'],
       },
-      /must require libwebkit2gtk-4\.1\.so\.0/,
+      /must require libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)/,
     ],
     [
       {
         ...valid,
-        requires: valid.requires.filter(
-          (entry) => !entry.startsWith('GLIBC_') && !entry.startsWith('glibc'),
+        // The unqualified soname resolves on no architecture, and the
+        // versioned string Tauri stores verbatim resolves on none either.
+        dependencies: ['libwebkit2gtk-4.1.so.0', 'glibc >= 2.39'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0, glibc >= 2\.39/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: [...valid.dependencies, 'libwebkit2gtk-4.1.so.0'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0/,
+    ],
+    [
+      {
+        ...valid,
+        // A symbol version without its `libc.so.6(...)` wrapper is provided by
+        // no package, even though the floor matcher below ignores it.
+        dependencies: [...valid.dependencies, 'GLIBC_2.43()(64bit)'],
+      },
+      /requires names no package provides: GLIBC_2\.43\(\)\(64bit\)/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: valid.dependencies.filter(
+          (name) => !name.startsWith('libc.so.6(GLIBC_'),
         ),
       },
       /must declare a glibc requirement/,
@@ -1261,7 +1359,7 @@ function testRpmDependencyVerification() {
     [
       {
         ...valid,
-        requires: [...valid.requires, 'glibc >= 2.43'],
+        dependencies: [...valid.dependencies, 'libc.so.6(GLIBC_2.43)(64bit)'],
       },
       /no newer than 2\.39/,
     ],
@@ -2069,6 +2167,206 @@ globalThis.fetch = async (url) => {
     missingPrebuild.stderr,
     /@lydell\/node-pty-darwin-x64 is not pinned/,
   );
+
+  // QWEN_DESKTOP_SKIP_BUILD=1 reusing an npm-prepared dist/ (where split tools
+  // moved out of dist/vendor/ into dist-native/<target>/vendor/) must restore
+  // the selected target's binaries, hash them into checksums.json, drop foreign
+  // targets, and fail loudly if the target binary is missing altogether.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const nativeDarwinRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  const nativeLinuxRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'linux-x64',
+    'vendor',
+    'ripgrep',
+    'x64-linux',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeLinuxRg), { recursive: true });
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+  fs.writeFileSync(nativeLinuxRg, 'foreign-linux-rg');
+
+  const reusedNpmDist = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(reusedNpmDist.status, 0, reusedNpmDist.stderr);
+  assert.equal(
+    fs.readFileSync(stagedRipgrep, 'utf8'),
+    'npm-staged-darwin-x64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-linux',
+      ),
+    ),
+    false,
+    'foreign target vendor binaries must not be bundled into the runtime',
+  );
+  const reusedChecksums = JSON.parse(
+    fs.readFileSync(
+      path.join(runtimeDir, 'qwen-code', 'checksums.json'),
+      'utf8',
+    ),
+  );
+  assert.equal(
+    reusedChecksums['lib/vendor/ripgrep/x64-darwin/rg'],
+    crypto
+      .createHash('sha256')
+      .update('npm-staged-darwin-x64-rg')
+      .digest('hex'),
+  );
+
+  fs.rmSync(nativeDarwinRg);
+  const missingNative = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(missingNative.status, 0);
+  assert.match(
+    missingNative.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
+  );
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+
+  // Legacy QWEN_CODE_ROOT (e.g. v0.29.3 darwin-arm64 before session-scan
+  // existed) must succeed when rg is present and session-scan does not exist in
+  // that checkout, while a split layout (dist-native/darwin-arm64) must fail
+  // closed when session-scan is missing.
+  const arm64ArchiveName = `node-v${nodeVersion}-darwin-arm64.tar.gz`;
+  const arm64ArchivePath = path.join(directory, arm64ArchiveName);
+  const arm64ExtractedRoot = path.join(
+    directory,
+    `node-v${nodeVersion}-darwin-arm64`,
+  );
+  fs.mkdirSync(path.join(arm64ExtractedRoot, 'bin'), { recursive: true });
+  fs.copyFileSync(
+    path.join(extractedRoot, 'bin', 'node'),
+    path.join(arm64ExtractedRoot, 'bin', 'node'),
+  );
+  fs.writeFileSync(path.join(arm64ExtractedRoot, 'LICENSE'), 'test\n');
+  execFileSync('tar', [
+    '-czf',
+    arm64ArchivePath,
+    '-C',
+    directory,
+    `node-v${nodeVersion}-darwin-arm64`,
+  ]);
+  const arm64Hash = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(arm64ArchivePath))
+    .digest('hex');
+  fs.appendFileSync(checksumsPath, `${arm64Hash}  ${arm64ArchiveName}\n`);
+  const arm64Env = {
+    ...env,
+    QWEN_DESKTOP_TARGET: 'aarch64-apple-darwin',
+    QWEN_TEST_NODE_ARCHIVE: arm64ArchivePath,
+  };
+  fs.rmSync(path.join(sourceRoot, 'dist-native'), {
+    recursive: true,
+    force: true,
+  });
+  const legacyArm64Rg = path.join(
+    sourceRoot,
+    'dist',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  const legacyLinuxLandlock = path.join(
+    sourceRoot,
+    'dist',
+    'vendor',
+    'landlock-run',
+    'x64-linux',
+    'qwen-landlock-run',
+  );
+  fs.mkdirSync(path.dirname(legacyArm64Rg), { recursive: true });
+  fs.mkdirSync(path.dirname(legacyLinuxLandlock), { recursive: true });
+  fs.writeFileSync(legacyArm64Rg, 'v0.29.3-arm64-rg');
+  fs.writeFileSync(legacyLinuxLandlock, 'linux-only-landlock');
+
+  const legacyArm64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: arm64Env,
+  });
+  assert.equal(legacyArm64Res.status, 0, legacyArm64Res.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'arm64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'v0.29.3-arm64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(runtimeDir, 'qwen-code', 'lib', 'vendor', 'landlock-run'),
+    ),
+    false,
+    'empty foreign tool directories must be pruned from non-Linux Desktop runtimes',
+  );
+
+  // Split darwin-arm64 layout missing session-scan must fail closed.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const splitArm64Rg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-arm64',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(splitArm64Rg), { recursive: true });
+  fs.writeFileSync(splitArm64Rg, 'split-arm64-rg');
+  const splitMissingSessionScan = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: arm64Env,
+  });
+  assert.notEqual(splitMissingSessionScan.status, 0);
+  assert.match(
+    splitMissingSessionScan.stderr,
+    /Required vendored binary missing for desktop target darwin-arm64: vendor\/session-scan\/arm64-darwin\/qwen-session-scan/,
+  );
+
+  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
+  fs.rmSync(path.join(sourceRoot, 'dist-native'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
 
   const marker = path.join(runtimeDir, 'qwen-code', 'complete-marker');
   fs.writeFileSync(marker, 'preserve me');

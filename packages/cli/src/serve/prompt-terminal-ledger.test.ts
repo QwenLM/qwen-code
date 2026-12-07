@@ -8,12 +8,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SessionService,
   TURN_INTERRUPTION_HISTORY_TAIL_COUNT,
   type ChatRecord,
 } from '@qwen-code/qwen-code-core';
+import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import {
   appendPromptLedgerRecord,
   readPromptLedgerRecords,
@@ -30,6 +31,10 @@ import {
 const tmpRoot = mkdtempSync(path.join(tmpdir(), 'prompt-terminals-test-'));
 afterAll(() => {
   rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 interface Fixture {
@@ -1270,22 +1275,28 @@ describe('reconcileDanglingPromptTerminals', () => {
 });
 
 describe('readRecentPromptTerminals + withPromptTerminals', () => {
-  it('returns undefined without ledger evidence', () => {
+  it('returns undefined without ledger evidence', async () => {
     const fixture = makeFixture();
     expect(
-      readRecentPromptTerminals(fixture.sessionService, fixture.sessionId),
+      await readRecentPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+      ),
     ).toBeUndefined();
   });
 
-  it('returns undefined when the ledger holds only in_flight records', () => {
+  it('returns undefined when the ledger holds only in_flight records', async () => {
     const fixture = makeFixture();
     writeLedger(fixture, [{ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }]);
     expect(
-      readRecentPromptTerminals(fixture.sessionService, fixture.sessionId),
+      await readRecentPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+      ),
     ).toBeUndefined();
   });
 
-  it('returns the trailing terminal records', () => {
+  it('returns the trailing terminal records', async () => {
     const fixture = makeFixture();
     writeLedger(fixture, [
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
@@ -1300,7 +1311,10 @@ describe('readRecentPromptTerminals + withPromptTerminals', () => {
       },
     ]);
     expect(
-      readRecentPromptTerminals(fixture.sessionService, fixture.sessionId),
+      await readRecentPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+      ),
     ).toEqual([
       { v: 1, promptId: 'p1', terminal: 'completed', at: 2 },
       {
@@ -1313,7 +1327,7 @@ describe('readRecentPromptTerminals + withPromptTerminals', () => {
     ]);
   });
 
-  it('reads only the trailing window, not the whole ledger', () => {
+  it('reads only the trailing window, not the whole ledger', async () => {
     const fixture = makeFixture();
     // A distinctive sentinel terminal, then >256 KiB of in_flight filler,
     // then <64 trailing terminals. A full read would return the sentinel
@@ -1351,7 +1365,7 @@ describe('readRecentPromptTerminals + withPromptTerminals', () => {
     mkdirSync(path.dirname(fixture.ledgerPath), { recursive: true });
     writeFileSync(fixture.ledgerPath, lines.join(''), 'utf8');
 
-    const terminals = readRecentPromptTerminals(
+    const terminals = await readRecentPromptTerminals(
       fixture.sessionService,
       fixture.sessionId,
     );
@@ -1437,5 +1451,33 @@ describe('readTranscriptTailUuid', () => {
       'utf8',
     );
     expect(readTranscriptTailUuid(fixture.transcriptPath)).toBeUndefined();
+  });
+});
+
+describe('async prompt ledger usage', () => {
+  it('uses readPromptLedgerRecordsAsync and never readPromptLedgerRecords in reconcile and recent-terminal reads', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
+      { v: 1, promptId: 'p1', terminal: 'completed', at: 2 },
+      { v: 1, promptId: 'p2', state: 'in_flight', at: 3 },
+    ]);
+    writeTranscript(fixture, [record(fixture, 'u1', null, 'question')]);
+
+    const syncSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecords');
+    const asyncSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecordsAsync');
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+    );
+    const terminals = await readRecentPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+    );
+
+    expect(terminals?.map((t) => t.promptId)).toEqual(['p1', 'p2']);
+    expect(syncSpy).not.toHaveBeenCalled();
+    expect(asyncSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 });

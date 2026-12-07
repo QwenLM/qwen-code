@@ -267,6 +267,12 @@ export function SessionDetailsContent({
                   prUrl={pr.url}
                   prState={pr.state}
                   workspaceCwd={session.workspaceCwd}
+                  targetSession={{
+                    sessionId: session.sessionId,
+                    isArchived: session.isArchived === true,
+                    worktreeRemoved:
+                      session.worktree?.worktreeRemoved !== undefined,
+                  }}
                   compact
                   tabIndex={actionTabIndex}
                   onTriggered={onActionTriggered}

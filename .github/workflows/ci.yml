@@ -2067,7 +2067,8 @@ jobs:
           node scripts/lint.js --setup
           node scripts/lint.js --actionlint
           node scripts/lint.js --yamllint
-          node --test --test-concurrency=1 ${{ env.HELPER_TESTS_DEP_FREE }}
+          # Bounded concurrency (4): parallel test files, not a dependency.
+          node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}
 
       - name: 'Install dependencies'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
@@ -2194,9 +2195,35 @@ jobs:
       # prelude widens to this same gate to provide that Prettier. The
       # dependency-free helper step still gives github_ci_only
       # actionlint/yamllint feedback ahead of this lane.
+      # Persist Prettier's content cache locally on each self-hosted runner under
+      # XDG_CACHE_HOME instead of actions/cache: prettier --experimental-cli
+      # hashes absolute config paths into its cacheVersion (so cross-runner
+      # restores miss 100%) and recursive hashFiles('**/...') globs over
+      # node_modules cost ~34s per run. Copy-in is read-only for PRs; only
+      # successful push runs atomically refresh the runner-local cache.
       - name: 'Run Prettier'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
-        run: 'node scripts/lint.js --prettier'
+        run: |-
+          cache_src="${XDG_CACHE_HOME:-}/prettier-cli-cache.json"
+          cache_dst="node_modules/.cache/prettier-cli-cache.json"
+          if [ -n "${XDG_CACHE_HOME:-}" ] && [ -f "$cache_src" ]; then
+            mkdir -p "$(dirname "$cache_dst")"
+            if cp -f "$cache_src" "$cache_dst"; then
+              echo "Prettier local cache: hit ($cache_src)"
+            fi
+          else
+            echo "Prettier local cache: miss"
+          fi
+          node scripts/lint.js --prettier
+          if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ -n "${XDG_CACHE_HOME:-}" ] && [ -f "$cache_dst" ]; then
+            mkdir -p "${XDG_CACHE_HOME}"
+            tmp_cache="${cache_src}.tmp.${GITHUB_RUN_ID:-$$}.${GITHUB_RUN_ATTEMPT:-1}"
+            if cp -f "$cache_dst" "$tmp_cache" && mv -f "$tmp_cache" "$cache_src"; then
+              echo "Prettier local cache: saved ($cache_src)"
+            else
+              rm -f "$tmp_cache"
+            fi
+          fi
 
       - name: 'Run sensitive keyword linter'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
@@ -2256,7 +2283,10 @@ jobs:
             export TMPDIR
             trap 'rm -rf "$HELPER_TMPDIR"' EXIT
           fi
-          node --test --test-concurrency=1 ${{ env.HELPER_TESTS }} 2>&1 | tee "${RUNNER_TEMP}/helper-attempt1.log" || {
+          # Attempt 1: bounded concurrency (4); retry: serial (1).
+          # Every child and the retry share the one private TMPDIR exported
+          # above; a suite needing isolation must mkdtemp inside it.
+          node --test --test-concurrency=4 ${{ env.HELPER_TESTS }} 2>&1 | tee "${RUNNER_TEMP}/helper-attempt1.log" || {
             node --test --test-concurrency=1 ${{ env.HELPER_TESTS }} &&
               echo "::warning::helper tests failed once and the retry absorbed it; attempt-1 failures: $(grep -E '^not ok' "${RUNNER_TEMP}/helper-attempt1.log" | head -5 | paste -sd ';' -) — count this toward the #12772 helper-battery recurrence threshold"
           }
