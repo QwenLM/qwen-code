@@ -941,7 +941,13 @@ export class ExtensionManager {
   getExtensionSettingsPathOptions(
     extension: Pick<
       Extension,
-      'id' | 'name' | 'path' | 'installDir' | 'versionSlot'
+      | 'id'
+      | 'name'
+      | 'path'
+      | 'installDir'
+      | 'versionSlot'
+      | 'config'
+      | 'installMetadata'
     >,
     workspaceDir = this.workspaceDir,
   ): ExtensionSettingsPathOptions {
@@ -957,6 +963,12 @@ export class ExtensionManager {
         workspaceDir,
       ),
       userSettingsDir: this.getUserSettingsDirectory(extension.name),
+      userSettingsKey: extension.installMetadata
+        ? getExtensionId(extension.config, {
+            ...extension.installMetadata,
+            versionKey: undefined,
+          })
+        : extension.id,
     };
   }
 
