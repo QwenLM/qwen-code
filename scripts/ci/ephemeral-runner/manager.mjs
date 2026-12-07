@@ -1203,6 +1203,20 @@ export function createManager(config, dependencies = {}) {
         await writeFile(tempPath, token, { mode: 0o600 });
         try {
           await link(tempPath, lockPath);
+          // A concurrent reclaim can remove this lock and link its own token
+          // between our link() and any later read. Wait a settle window, then
+          // confirm the lock still names us, otherwise refuse so exactly one
+          // manager holds the single-instance lock.
+          await sleep(100);
+          let owner = null;
+          try {
+            owner = (await readFile(lockPath, 'utf8')).trim();
+          } catch {
+            owner = null;
+          }
+          if (owner !== token.trim()) {
+            throw new Error('Could not acquire manager lock');
+          }
           return {
             release: async () => {
               try {
