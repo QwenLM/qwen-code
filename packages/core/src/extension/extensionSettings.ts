@@ -655,7 +655,7 @@ async function clearKeychainSettings(keychain: HybridTokenStorage) {
 }
 
 export async function clearWorkspaceExtensionSettings(
-  extensionConfig: ExtensionConfig,
+  extensionName: string,
   extensionId: string,
   options: ExtensionSettingsPathOptions,
 ): Promise<void> {
@@ -664,7 +664,7 @@ export async function clearWorkspaceExtensionSettings(
   // drop a sensitive declaration after its secret was stored, and cleanup
   // must still remove that secret on uninstall or prune.
   const serviceName = getKeychainStorageName(
-    extensionConfig.name,
+    extensionName,
     extensionId,
     ExtensionSettingScope.WORKSPACE,
     options,

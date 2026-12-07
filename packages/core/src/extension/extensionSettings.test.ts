@@ -148,7 +148,7 @@ describe('extensionSettings', () => {
         }) as unknown as KeychainTokenStorage,
     );
 
-    await clearWorkspaceExtensionSettings(config, ID, {
+    await clearWorkspaceExtensionSettings(config.name, ID, {
       workspaceDir: tempWorkspaceDir,
     });
     expect(stored.size).toBe(0);
@@ -162,7 +162,7 @@ describe('extensionSettings', () => {
     await workspaceKeychain().setSecret('VAR1', 'workspace-secret');
     const changedConfig = extConfig([setting(1)]);
 
-    await clearWorkspaceExtensionSettings(changedConfig, ID, {
+    await clearWorkspaceExtensionSettings(changedConfig.name, ID, {
       workspaceDir: tempWorkspaceDir,
     });
 

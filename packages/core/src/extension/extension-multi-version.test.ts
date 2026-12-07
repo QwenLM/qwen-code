@@ -1126,6 +1126,80 @@ describe('single-store multi-version extensions', () => {
     }
   });
 
+  it('clears workspace secrets when pruning an unloadable detached slot', async () => {
+    const { root, sourcesDir, wsA, makeManager } = await setupHarness();
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+    try {
+      const settings = [
+        {
+          name: 'API Token',
+          description: 'Secret token',
+          envVar: 'API_TOKEN',
+          sensitive: true,
+        },
+      ];
+      const srcV1 = await createLocalExtensionSource(
+        sourcesDir,
+        'secret-ext',
+        '1.0.0',
+        { settings },
+      );
+      const srcV2 = await createLocalExtensionSource(
+        sourcesDir,
+        'secret-ext',
+        '2.0.0',
+        { settings },
+      );
+      const manager = await makeManager(wsA);
+
+      const first = await installWorkspaceVersion(
+        manager,
+        wsA,
+        { type: 'local', source: srcV1 },
+        async () => 'secret-v1',
+      );
+      const firstOpts = manager.getExtensionSettingsPathOptions(first, wsA);
+      expect(
+        (
+          await getScopedEnvContents(
+            first.config,
+            first.id,
+            ExtensionSettingScope.WORKSPACE,
+            firstOpts,
+          )
+        )['API_TOKEN'],
+      ).toBe('secret-v1');
+
+      // Switching wsA to v2 detaches v1's slot, leaving its workspace secret
+      // behind. Delete v1's artifact so its manifest can no longer be loaded
+      // when the manager prunes the slot.
+      await installWorkspaceVersion(
+        manager,
+        wsA,
+        { type: 'local', source: srcV2 },
+        async () => 'secret-v2',
+      );
+      await fs.rm(first.path, { recursive: true, force: true });
+      await manager.refreshCache();
+
+      await manager.pruneUnusedVersions();
+
+      expect(
+        (
+          await getScopedEnvContents(
+            first.config,
+            first.id,
+            ExtensionSettingScope.WORKSPACE,
+            firstOpts,
+          )
+        )['API_TOKEN'],
+      ).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('reuses one versioned slot for byte-identical hooked Claude plugins installed from different paths', async () => {
     const { versionsDir, sourcesDir, wsA, wsB, makeManager } =
       await setupHarness();
