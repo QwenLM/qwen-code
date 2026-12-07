@@ -170,10 +170,30 @@ export function normalizePermissionRuleList(value: unknown): string[] {
 }
 
 /**
+ * Synthesizes built-in deny rules derived from non-permission settings
+ * (currently `tools.toolSearch.enabled === false` -> `tool_search`, `tool_call`).
+ * Shared by `loadCliConfig` and live ACP permission sync so synthesized denies
+ * are never stripped during cross-workspace permission reloads.
+ * Intentionally unconditional (not gated on bare/safe mode).
+ */
+export function readSynthesizedDenyRules(settings: unknown): string[] {
+  const toolSearchEnabled =
+    settings && typeof settings === 'object'
+      ? (
+          settings as {
+            tools?: { toolSearch?: { enabled?: unknown } };
+          }
+        ).tools?.toolSearch?.enabled
+      : undefined;
+  return toolSearchEnabled === false ? ['tool_search', 'tool_call'] : [];
+}
+
+/**
  * Reads persistent allow/deny rules still granted outside `settings.permissions.*`
  * (legacy `settings.tools.allowed` / `settings.tools.exclude` when neither bare
- * nor safe mode is active, plus launch-time `argv.allowedTools` /
- * `argv.excludeTools`), matching `loadCliConfig` (`config.ts:2056-2075`).
+ * nor safe mode is active, launch-time `argv.allowedTools` / `argv.excludeTools`,
+ * plus unconditional synthesized denies from `readSynthesizedDenyRules`),
+ * matching `loadCliConfig`.
  */
 export function readNonPermissionRuleProviders(
   settings: unknown,
@@ -199,6 +219,7 @@ export function readNonPermissionRuleProviders(
     deny: new Set([
       ...normalizePermissionRuleList(tools?.exclude),
       ...normalizePermissionRuleList(options?.argvExcludeTools),
+      ...readSynthesizedDenyRules(settings),
     ]),
   };
 }

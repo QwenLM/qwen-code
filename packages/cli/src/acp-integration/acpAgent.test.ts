@@ -26874,14 +26874,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }) as AgentLike;
 
     try {
-      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
-        v: 1,
-        revision: 1,
-        kind: 'permissions',
-        tightening: true,
-        cwd: malformedRoot,
-        scope: 'workspace',
-      });
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+          v: 1,
+          revision: 1,
+          kind: 'permissions',
+          tightening: true,
+          cwd: malformedRoot,
+          scope: 'workspace',
+        }),
+      ).rejects.toThrow(
+        'The permission rules could not be reloaded for a workspace change.',
+      );
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
         v: 1,
         revision: 2,
@@ -27094,6 +27098,189 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           command: 'python foo.py',
         }),
       ).toBe('ask');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('workspaceChange permissions reload preserves synthesized tool_search and tool_call denies when tools.toolSearch.enabled is false', async () => {
+    const rootA = '/work/project-a';
+    const worktreeB = '/work/project-a/.qwen/worktrees/slug-b';
+
+    const settingsB = makeCoreSettings();
+    (settingsB as unknown as { workspace: { path: string } }).workspace.path =
+      `${worktreeB}/.qwen/settings.json`;
+    const settingsA = makeCoreSettings();
+    (settingsA as unknown as { workspace: { path: string } }).workspace.path =
+      `${rootA}/.qwen/settings.json`;
+    (settingsA.merged as Record<string, unknown>)['tools'] = {
+      toolSearch: { enabled: false },
+    };
+
+    vi.mocked(loadSettings).mockImplementation((cwd?: string) =>
+      cwd === worktreeB ? settingsB : settingsA,
+    );
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const pmA = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => ['tool_search', 'tool_call'],
+      getCoreTools: () => undefined,
+      getProjectRoot: () => rootA,
+      getCwd: () => rootA,
+      getApprovalMode: () => 'default',
+    } as unknown as ConstructorParameters<
+      (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+    >[0]);
+    pmA.initialize();
+
+    const agentPromise = runAcpAgent(
+      {
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(rootA),
+      } as unknown as Config,
+      settingsB,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    (agent as unknown as { sessions: Map<string, unknown> }).sessions.set(
+      'root-session',
+      {
+        getId: () => 'root-session',
+        isIdle: () => true,
+        cancelPendingPrompt: vi.fn(),
+        getConfig: () => ({
+          ...mockConfig,
+          getTargetDir: vi.fn().mockReturnValue(rootA),
+          storage: { getProjectRoot: () => rootA },
+          isTrustedFolder: () => true,
+          getPermissionManager: () => pmA,
+        }),
+      },
+    );
+
+    try {
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+        v: 1,
+        revision: 1,
+        kind: 'permissions',
+        tightening: true,
+        cwd: rootA,
+        scope: 'workspace',
+      });
+
+      expect(await pmA.evaluate({ toolName: 'tool_search' })).toBe('deny');
+      expect(await pmA.evaluate({ toolName: 'tool_call' })).toBe('deny');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('workspaceChange permissions reload applies new workspace deny to sibling sessions that lack it even when another session already holds it', async () => {
+    const rootA = '/work/project-a';
+    const worktreeB = '/work/project-a/.qwen/worktrees/slug-b';
+
+    const settingsB = makeCoreSettings();
+    (settingsB as unknown as { workspace: { path: string } }).workspace.path =
+      `${worktreeB}/.qwen/settings.json`;
+    const settingsA = makeCoreSettings();
+    (settingsA as unknown as { workspace: { path: string } }).workspace.path =
+      `${rootA}/.qwen/settings.json`;
+    settingsA.setValue(SettingScope.Workspace, 'permissions.deny', [
+      'Bash(rm:*)',
+    ]);
+
+    vi.mocked(loadSettings).mockImplementation((cwd?: string) =>
+      cwd === worktreeB ? settingsB : settingsA,
+    );
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const makePm = (denyRules: string[]) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => denyRules,
+        getCoreTools: () => undefined,
+        getProjectRoot: () => rootA,
+        getCwd: () => rootA,
+        getApprovalMode: () => 'default',
+      } as unknown as ConstructorParameters<
+        (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+      >[0]);
+      pm.initialize();
+      return pm;
+    };
+    const pm1 = makePm(['Bash(rm:*)']);
+    const pm2 = makePm([]);
+
+    const agentPromise = runAcpAgent(
+      {
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(rootA),
+      } as unknown as Config,
+      settingsB,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    const sessions = (agent as unknown as { sessions: Map<string, unknown> })
+      .sessions;
+    for (const [id, pm] of [
+      ['session-1', pm1],
+      ['session-2', pm2],
+    ] as const) {
+      sessions.set(id, {
+        getId: () => id,
+        isIdle: () => true,
+        cancelPendingPrompt: vi.fn(),
+        getConfig: () => ({
+          ...mockConfig,
+          getTargetDir: vi.fn().mockReturnValue(rootA),
+          storage: { getProjectRoot: () => rootA },
+          isTrustedFolder: () => true,
+          getPermissionManager: () => pm,
+        }),
+      });
+    }
+
+    try {
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+        v: 1,
+        revision: 1,
+        kind: 'permissions',
+        tightening: true,
+        cwd: rootA,
+        scope: 'workspace',
+      });
+
+      expect(
+        await pm1.evaluate({
+          toolName: 'run_shell_command',
+          command: 'rm foo',
+        }),
+      ).toBe('deny');
+      expect(
+        await pm2.evaluate({
+          toolName: 'run_shell_command',
+          command: 'rm foo',
+        }),
+      ).toBe('deny');
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

@@ -5721,7 +5721,7 @@ class QwenAgent implements Agent {
     this.disposeTranscriptReplayConfigs();
   }
 
-  private settingsWorkspaceDir: string;
+  private settingsWorkspaceDir?: string;
 
   constructor(
     private config: Config,
@@ -5737,7 +5737,6 @@ class QwenAgent implements Agent {
     private readonly managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'],
   ) {
     this.workspaceSettings = settings;
-    this.settingsWorkspaceDir = config.getTargetDir();
     if (expectedPrivateParentCapability !== undefined) {
       const onClosed = () => {
         this.workflowAncestorTrustConnected = false;
@@ -8357,7 +8356,7 @@ class QwenAgent implements Agent {
     ) {
       return path.dirname(path.dirname(workspaceSettingsPath));
     }
-    return this.settingsWorkspaceDir;
+    return this.settingsWorkspaceDir ?? this.config.getTargetDir();
   }
 
   private readEffectivePermissionScope(
@@ -8396,31 +8395,20 @@ class QwenAgent implements Agent {
     return this.settings.isTrusted !== false;
   }
 
-  private collectLiveSessionPermissionRules(
-    canonicalWorkspace: string,
+  private collectSessionPersistentRules(
+    pm: NonNullable<ReturnType<Config['getPermissionManager']>>,
   ): PermissionRuleSet {
     const allow = new Set<string>();
     const ask = new Set<string>();
     const deny = new Set<string>();
-    for (const session of this.sessions.values()) {
-      const cfg = session.getConfig();
-      if (
-        this.canonicalWorkspacePath(this.sessionWorkspaceRoot(cfg)) !==
-        canonicalWorkspace
-      ) {
-        continue;
-      }
-      const pm = cfg.getPermissionManager?.();
-      if (!pm) continue;
-      for (const entry of pm.listRules?.() ?? []) {
-        if (entry.scope !== 'user') continue;
-        if (entry.type === 'allow') allow.add(entry.rule.raw);
-        else if (entry.type === 'ask') ask.add(entry.rule.raw);
-        else if (entry.type === 'deny') deny.add(entry.rule.raw);
-      }
-      for (const rule of pm.getStrippedDangerousRules?.()?.persistent ?? []) {
-        allow.add(rule.raw);
-      }
+    for (const entry of pm.listRules?.() ?? []) {
+      if (entry.scope !== 'user') continue;
+      if (entry.type === 'allow') allow.add(entry.rule.raw);
+      else if (entry.type === 'ask') ask.add(entry.rule.raw);
+      else if (entry.type === 'deny') deny.add(entry.rule.raw);
+    }
+    for (const rule of pm.getStrippedDangerousRules?.()?.persistent ?? []) {
+      allow.add(rule.raw);
     }
     return {
       allow: [...allow],
@@ -8429,16 +8417,15 @@ class QwenAgent implements Agent {
     };
   }
 
-  private syncLivePermissionManagers(
+  private computePermissionDeltas(
     before: PermissionRuleSet,
     after: PermissionRuleSet,
-    settingScope: SettingScope,
-    settingsCwd: string,
-    strict: boolean,
-    mergedSettings: unknown,
-    mergedSettingsCwd: string | undefined,
-  ): void {
-    const deltas = PERMISSION_RULE_TYPES.map((ruleType) => {
+  ): Array<{
+    ruleType: (typeof PERMISSION_RULE_TYPES)[number];
+    removed: string[];
+    added: string[];
+  }> {
+    return PERMISSION_RULE_TYPES.map((ruleType) => {
       const beforeNormalized = normalizePermissionRuleList(before[ruleType]);
       const afterNormalized = normalizePermissionRuleList(after[ruleType]);
       const oldRules = new Set(beforeNormalized);
@@ -8449,8 +8436,27 @@ class QwenAgent implements Agent {
         added: afterNormalized.filter((rule) => !oldRules.has(rule)),
       };
     }).filter((delta) => delta.removed.length > 0 || delta.added.length > 0);
+  }
 
-    if (deltas.length === 0) return;
+  private syncLivePermissionManagers(
+    before:
+      | PermissionRuleSet
+      | ((
+          pm: NonNullable<ReturnType<Config['getPermissionManager']>>,
+        ) => PermissionRuleSet),
+    after: PermissionRuleSet,
+    settingScope: SettingScope,
+    settingsCwd: string,
+    strict: boolean,
+    mergedSettings: unknown,
+    mergedSettingsCwd: string | undefined,
+  ): void {
+    const sharedDeltas =
+      typeof before === 'function'
+        ? undefined
+        : this.computePermissionDeltas(before, after);
+
+    if (sharedDeltas !== undefined && sharedDeltas.length === 0) return;
 
     const canonicalSettingsCwd = this.canonicalWorkspacePath(settingsCwd);
     const canonicalMergedSettingsCwd =
@@ -8465,10 +8471,15 @@ class QwenAgent implements Agent {
       workspaceTrusted: boolean,
     ): string => `${canonicalWorkspace}:${workspaceTrusted ? '1' : '0'}`;
 
-    if (deltas.some((delta) => delta.removed.length > 0)) {
-      const removedSummary = deltas
-        .flatMap((d) => d.removed.map((r) => `${d.ruleType}:${r}`))
-        .join(', ');
+    const needsForeignSnapshots =
+      sharedDeltas === undefined ||
+      sharedDeltas.some((delta) => delta.removed.length > 0);
+    if (needsForeignSnapshots) {
+      const removedSummary = sharedDeltas
+        ? sharedDeltas
+            .flatMap((d) => d.removed.map((r) => `${d.ruleType}:${r}`))
+            .join(', ')
+        : 'per-session-reconcile';
       for (const session of this.sessions.values()) {
         const sessionConfig = session.getConfig();
         const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
@@ -8510,40 +8521,48 @@ class QwenAgent implements Agent {
       }
     }
 
-    for (const { ruleType, removed, added } of deltas) {
-      for (const session of this.sessions.values()) {
-        const sessionConfig = session.getConfig();
-        const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
-        const canonicalSessionWorkspace =
-          this.canonicalWorkspacePath(sessionWorkspace);
-        if (
-          settingScope === SettingScope.Workspace &&
-          canonicalSessionWorkspace !== canonicalSettingsCwd
-        ) {
-          // Workspace writes apply only to sessions bound to `settingsCwd`.
-          continue;
-        }
-        const pm = sessionConfig.getPermissionManager?.();
-        if (!pm) continue;
-        // Isolate per-session failures so a broken manager does not abort sync.
-        try {
+    for (const session of this.sessions.values()) {
+      const sessionConfig = session.getConfig();
+      const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
+      const canonicalSessionWorkspace =
+        this.canonicalWorkspacePath(sessionWorkspace);
+      if (
+        settingScope === SettingScope.Workspace &&
+        canonicalSessionWorkspace !== canonicalSettingsCwd
+      ) {
+        // Workspace writes apply only to sessions bound to `settingsCwd`.
+        continue;
+      }
+      const pm = sessionConfig.getPermissionManager?.();
+      if (!pm) continue;
+      // Isolate per-session failures so a broken manager does not abort sync.
+      try {
+        const sessionDeltas =
+          sharedDeltas ?? this.computePermissionDeltas(before(pm), after);
+        if (sessionDeltas.length === 0) continue;
+
+        const isForeignWorkspace =
+          canonicalSessionWorkspace !== canonicalMergedSettingsCwd;
+        const workspaceTrusted = Boolean(
+          sessionConfig.isTrustedFolder?.() ?? false,
+        );
+        const foreignKey = foreignKeyFor(
+          canonicalSessionWorkspace,
+          workspaceTrusted,
+        );
+        const bareOrSafeMode = Boolean(
+          sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
+        );
+        const snapshotFailedForForeign =
+          isForeignWorkspace &&
+          !bareOrSafeMode &&
+          failedForeignSnapshots.has(foreignKey);
+        const sessionMergedSettings = isForeignWorkspace
+          ? foreignMergedByWorkspace.get(foreignKey)
+          : mergedSettings;
+
+        for (const { ruleType, removed, added } of sessionDeltas) {
           if (removed.length > 0) {
-            const isForeignWorkspace =
-              canonicalSessionWorkspace !== canonicalMergedSettingsCwd;
-            const workspaceTrusted = Boolean(
-              sessionConfig.isTrustedFolder?.() ?? false,
-            );
-            const foreignKey = foreignKeyFor(
-              canonicalSessionWorkspace,
-              workspaceTrusted,
-            );
-            const bareOrSafeMode = Boolean(
-              sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
-            );
-            const snapshotFailedForForeign =
-              isForeignWorkspace &&
-              !bareOrSafeMode &&
-              failedForeignSnapshots.has(foreignKey);
             if (snapshotFailedForForeign && ruleType !== 'allow') {
               // Fail closed: keep active restrictive rules (deny/ask) when a
               // foreign workspace's settings snapshot could not be read
@@ -8551,9 +8570,6 @@ class QwenAgent implements Agent {
               // folders). `allow` removals still proceed in the tightening
               // direction.
             } else {
-              const sessionMergedSettings = isForeignWorkspace
-                ? foreignMergedByWorkspace.get(foreignKey)
-                : mergedSettings;
               const nonPermissionRetained = readNonPermissionRuleProviders(
                 sessionMergedSettings,
                 {
@@ -8583,14 +8599,14 @@ class QwenAgent implements Agent {
           for (const rule of added) {
             pm.addPersistentRule(rule, ruleType);
           }
-        } catch (error) {
-          firstSyncError ??= error;
-          debugLogger.warn(
-            `Failed to sync permission rules to a live session: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
         }
+      } catch (error) {
+        firstSyncError ??= error;
+        debugLogger.warn(
+          `Failed to sync permission rules to a live session: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
       }
     }
 
@@ -12272,7 +12288,11 @@ class QwenAgent implements Agent {
                 settingsMatchesChange ||
                 !hasWorkspaceIdentity;
 
-              let before: PermissionRuleSet;
+              let before:
+                | PermissionRuleSet
+                | ((
+                    pm: NonNullable<ReturnType<Config['getPermissionManager']>>,
+                  ) => PermissionRuleSet);
               let after: PermissionRuleSet;
               let mergedSettings: unknown;
               let mergedSettingsCwd: string | undefined;
@@ -12320,7 +12340,7 @@ class QwenAgent implements Agent {
               } else {
                 const workspaceTrusted =
                   this.isWorkspaceTrustedForSessions(canonicalChangeCwd);
-                let changeSnapshot: LoadedSettings | undefined;
+                let changeSnapshot: LoadedSettings;
                 try {
                   changeSnapshot = readSettingsSnapshot(changeCwd, {
                     environment: process.env,
@@ -12328,16 +12348,15 @@ class QwenAgent implements Agent {
                   });
                 } catch (error) {
                   debugLogger.warn(
-                    `Failed to snapshot settings for ${changeCwd} during workspaceChange; skipping unreadable workspace permission reload: ${
+                    `Failed to snapshot settings for ${changeCwd} during workspaceChange: ${
                       error instanceof Error ? error.message : String(error)
                     }`,
                   );
+                  throw new Error(
+                    'The permission rules could not be reloaded for a workspace change.',
+                  );
                 }
-                if (!changeSnapshot) {
-                  break;
-                }
-                before =
-                  this.collectLiveSessionPermissionRules(canonicalChangeCwd);
+                before = (pm) => this.collectSessionPersistentRules(pm);
                 after = readPermissionRuleSet(
                   this.readEffectivePermissionScope(
                     changeSnapshot,
