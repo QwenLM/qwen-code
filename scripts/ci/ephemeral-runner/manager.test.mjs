@@ -3020,6 +3020,10 @@ test('validates remote ssh dockerHost and rejects unsafe or conflicting settings
       createManager({ ...f.config, dockerHost: 'ssh://runner-ctl@hz15/path' }),
     /Invalid manager configuration/,
   );
+  assert.throws(
+    () => createManager({ ...f.config, dockerHost: 'ssh://-runner@hz15' }),
+    /Invalid manager configuration/,
+  );
 });
 
 test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_TOKEN', async (t) => {
@@ -3093,6 +3097,14 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
   assert.ok(sshCall, 'remote disk capacity must be checked via ssh');
   assert.ok(sshCall.args.includes('-p') && sshCall.args.includes('2222'));
   assert.ok(sshCall.args.includes('runner-ctl@hz15'));
+  assert.ok(
+    sshCall.args.includes('BatchMode=yes'),
+    'ssh must disable interactive prompts on a headless control host',
+  );
+  assert.ok(
+    sshCall.args.includes('ConnectTimeout=10'),
+    'ssh must bound the connect timeout',
+  );
   assert.equal(sshCall.options.env.SSH_AUTH_SOCK, '/tmp/test-ssh-agent.sock');
   assert.equal(sshCall.options.env.GH_TOKEN, undefined);
 
@@ -3108,6 +3120,12 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
     '/tmp/test-ssh-agent.sock',
   );
   assert.equal(createCall.options.env.GH_TOKEN, undefined);
+  const infoCall = f.calls.find(
+    (c) => c.program === 'docker' && c.args[0] === 'info',
+  );
+  assert.ok(infoCall, 'docker info must query the remote Docker Root Dir');
+  assert.equal(infoCall.options.env.GH_TOKEN, undefined);
+  assert.equal(infoCall.options.env.GITHUB_TOKEN, undefined);
   assert.equal(
     f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'rm').length,
     1,
@@ -3183,4 +3201,44 @@ test('falls back to PID lockfile when flock is absent and recovers stale locks',
     !remaining.includes('manager.lock'),
     'PID lockfile is removed on clean shutdown',
   );
+});
+
+test('PID lockfile fallback reclaims empty and corrupt residue', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  for (const residue of ['', 'not-a-pid:garbage\n']) {
+    await writeFile(join(f.config.stateDir, 'manager.lock'), residue);
+    let signalWait;
+    const waitStarted = new Promise((resolve) => {
+      signalWait = resolve;
+    });
+    let releaseWait;
+    const manager = createManager(f.config, {
+      command: (program, args, options) => {
+        if (program === 'docker' && args[0] === 'wait') {
+          signalWait();
+          return new Promise((done) => {
+            releaseWait = () => done('0\n');
+          });
+        }
+        return baseCommand(program, args, options);
+      },
+    });
+    const running = manager.start();
+    await waitStarted;
+    manager.stop();
+    releaseWait();
+    await running;
+    const remaining = await readdir(f.config.stateDir);
+    assert.ok(
+      !remaining.includes('manager.lock'),
+      'PID lockfile is removed on clean shutdown',
+    );
+  }
 });

@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import {
+  link,
   lstat,
   mkdir,
-  open,
   readFile,
   readdir,
   rename,
@@ -90,11 +90,7 @@ function parseSshDockerHost(value) {
     return null;
   const hostname = url.hostname;
   const isIpv6 = hostname.startsWith('[') && hostname.endsWith(']');
-  if (
-    !isIpv6 &&
-    (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(hostname) || hostname.startsWith('-'))
-  )
-    return null;
+  if (!isIpv6 && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(hostname)) return null;
   const username = url.username;
   if (username && !/^[a-zA-Z0-9._][a-zA-Z0-9._-]*$/.test(username)) return null;
   if (url.port) {
@@ -1198,23 +1194,28 @@ export function createManager(config, dependencies = {}) {
   async function acquirePidLock() {
     const token = `${process.pid}:${randomUUID()}\n`;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const tempPath = `${lockPath}.${process.pid}.${randomUUID()}`;
       try {
-        const handle = await open(lockPath, 'wx', 0o600);
+        // Write the token to a private temp file, then link() it into place so
+        // manager.lock is never observable in an empty half-written state. The
+        // flock path leaves a zero-byte file, and a crash between open('wx')
+        // and the token write used to leave one too; both would wedge start.
+        await writeFile(tempPath, token, { mode: 0o600 });
         try {
-          await handle.writeFile(token, 'utf8');
+          await link(tempPath, lockPath);
+          return {
+            release: async () => {
+              try {
+                const current = await readFile(lockPath, 'utf8');
+                if (current === token) await rm(lockPath, { force: true });
+              } catch {
+                // Lock file already gone.
+              }
+            },
+          };
         } finally {
-          await handle.close();
+          await rm(tempPath, { force: true });
         }
-        return {
-          release: async () => {
-            try {
-              const current = await readFile(lockPath, 'utf8');
-              if (current === token) await rm(lockPath, { force: true });
-            } catch {
-              // Lock file already gone.
-            }
-          },
-        };
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
         let existing = '';
@@ -1224,8 +1225,10 @@ export function createManager(config, dependencies = {}) {
           if (readError.code === 'ENOENT') continue;
           throw readError;
         }
+        // Only a live process can own the lock. Empty or unparseable residue is
+        // stale (the flock path and the old write window both produce it).
         const pid = Number(existing.split(':')[0]);
-        if (!Number.isInteger(pid) || pid < 1 || isProcessAlive(pid)) {
+        if (Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid)) {
           throw new Error('Could not acquire manager lock');
         }
         await rm(lockPath, { force: true });
