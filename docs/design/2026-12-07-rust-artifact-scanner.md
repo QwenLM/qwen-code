@@ -2,7 +2,7 @@
 
 [English](2026-12-07-rust-artifact-scanner.md) | [简体中文](2026-12-07-rust-artifact-scanner.zh-CN.md)
 
-- **Status:** Implemented in PR #19318 (issue #19308; all four platform binaries `x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin` synced to source SHA-256 `aefdb9195c16` and verified via `.github/workflows/verify-session-scan-helper.yml`)
+- **Status:** In Progress in PR #19318 (issue #19308; `x64-linux` and `riscv64-linux` binaries rebuilt for merged source SHA-256 `5a35d4d390c8`, `arm64-linux` and `arm64-darwin` pending sync via `.github/workflows/verify-session-scan-helper.yml`)
 - **Date:** 2026-12-07
 - **Related Issues / PRs:** Issue #19308; extends the `qwen-session-scan` dual-track infrastructure from PR #19011 (`scan-catalog`), PR #19163 (`prune-transcript`), PR #19167 (`search-sessions`), and per-platform native distribution from PR #19268
 
@@ -63,7 +63,7 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
   - Zero-allocation field checks for `sessionId`, `type`, `subtype`, and `timestamp` on unescaped JSON strings; only compact chain identity (`uuid`, `parentUuid`, 1-byte `ArtifactRecordRole`, `retained_delta`) is retained in memory.
   - Only the surviving active-chain `session_artifact_event` / `session_artifact_snapshot` raw JSON lines are emitted back to TypeScript, where `rebuildSessionArtifactSnapshot()` remains the single source of truth for artifact payload validation, tombstones, sticky ephemerals, and warnings.
   - **Parallel execution and bounded memory:**
-    - Multi-file batches sort targets by `expectedSize DESC` (LPT scheduling) and run work-stealing workers across `min(threads, targets.len())` threads under a shared `AtomicUsize` live retained-memory budget (`BatchMemoryBudget`); if concurrent workers collectively exceed `max_retained_bytes`, secondary workers release their buffers and defer those files to a single-threaded tail pass so peak RSS stays bounded without deadlock.
+    - Multi-file batches sort targets by `expectedSize DESC` (LPT scheduling) and run work-stealing workers across `min(threads, targets.len())` threads under a shared `AtomicUsize` live retained-memory budget (`BatchMemoryBudget`) held through `finalize_artifact_records` (moving raw artifacts without cloning), `write_artifact_result_line`, `flush()`, and outcome drop; if concurrent workers collectively exceed `max_retained_bytes`, secondary workers release their buffers and defer those files to a single-threaded tail pass so peak RSS stays bounded without deadlock.
     - Single large files (`>= 4 MiB` on Unix, `threads > 1`) partition across `threads.clamp(2, 8)` `pread` workers on 64 KiB-aligned chunks with bounded newline probing. Only partition 0 captures `first_meta` (falling back to sequential scan if partition 0 contains no records), and all partitions share one `AtomicUsize` retained-memory budget so an artifact-heavy file halts at ~1x budget rather than multiplying RSS by the partition count; if early truncation prevents exact sequential overflow calculation, partition buffers are dropped and the sequential reader reports the exact JS-identical `measuredBytes`.
 
 ### 2. Core Dual-Track Integration (`packages/core/src/services/session-artifact-scanner.ts` & `sessionService.ts`)
@@ -76,7 +76,7 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
   - Exit codes `2`, `126`, `127` (e.g., older binary lacking `scan-artifacts`) or permanent spawn errors (`ENOENT`, `EACCES`, `ENOEXEC`, `EPERM`) retire the binary path for the process lifetime and fall back to JS.
   - Transient exit code `1`, 30-second stream-inactivity timeouts, `AbortSignal` cancellations, or any malformed/incomplete NDJSON protocol frame kill the helper child and fail closed to JS without retiring the binary.
 - **Request-scoped batch prefetch (`AsyncLocalStorage`):**
-  - `startArtifactScanBatch(entries, { signal })` reads the single-source global `maxLineBytes` and `maxRetainedEstimateBytes` limits, spawns a single `scan-artifacts` process, and exposes a streaming `ArtifactScanBatchLookup` inside `runWithArtifactScanBatch()`.
+  - `startArtifactScanBatch(entries, { signal })` reads the single-source global `maxLineBytes` and `maxRetainedEstimateBytes` limits, maps entries via a shared `toWireTarget()` helper, spawns a single `scan-artifacts` process in zero-duplication streaming `onResult` mode, releases each slot upon consumption, and enforces an aggregate TS unconsumed retained-bytes ceiling (`2 * maxRetainedEstimateBytes`; excess results drop to `undefined` for lazy JS fallback under `ARTIFACT_LIBRARY_CONCURRENCY`).
   - `SessionService.readArtifactLibraryState()` remains authoritative: it runs `resolveMaintainableSessionSnapshot()`, matches prefetched results against the exact 7-tuple `(filePath, expectedSessionId, size, dev, ino, mtimeMs, ctimeMs)` plus `(maxLineBytes, maxRetainedBytes)`, verifies `assertMaintainableSessionUnchanged()`, and rebuilds the snapshot via `rebuildSessionArtifactSnapshot()`. When an active batch lookup is present and resolves to `undefined` (for example after client-disconnect abort, timeout, or protocol failure), the reader drops straight to `readArtifactLibraryRecordsWithJs()` without spawning replacement un-cancelled single-session helpers.
 
 ### 3. Serve Batch Integration (`workspace-artifact-cache.ts` & `routes/session.ts`)
@@ -98,7 +98,7 @@ Measured on Linux x86_64 against real `qwen-code` transcripts (`origin/main` `4a
 
 ## Constraints & Risks
 
-- **Prebuilt cross-platform binaries:** All four platform binaries (`x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin`) are synced to `qwen-session-scan.rs` SHA-256 `aefdb9195c16` (`arm64-linux` and `arm64-darwin` synced from `.github/workflows/verify-session-scan-helper.yml` run `47719932189`).
+- **Prebuilt cross-platform binaries:** `x64-linux` and `riscv64-linux` are rebuilt locally for merged source SHA-256 `5a35d4d390c8`; `arm64-linux` and `arm64-darwin` binaries are synced from `.github/workflows/verify-session-scan-helper.yml` CI artifacts before PR merge.
 - **Subtype lockstep with `transcript-records.ts`:** `ARTIFACT_RECORD_SUBTYPES`, `MANAGED_SESSION_RECORD_SUBTYPES`, and `NON_CONVERSATION_RECORD_SUBTYPES` are exported from `packages/core/src/utils/transcript-records.ts` and enumerated directly by the table-driven dual-track parity test in `session-artifact-scanner.test.ts`; any new member added without a matching Rust `ArtifactRecordRole` arm fails that test immediately.
 - **Stdout buffering for artifact-heavy sessions:** Each result line's artifact records are bounded by `maxRetainedEstimateBytes` (`128 MiB` default) and a TS per-line cap; pathological lines kill the helper and fail closed to JS.
 
@@ -109,4 +109,4 @@ Measured on Linux x86_64 against real `qwen-code` transcripts (`origin/main` `4a
 - [x] CLI tests (`workspace-artifact-cache.test.ts`, `session-artifact-library.test.ts`, `routes/session-artifact-library.test.ts`, `process-env-guard.test.ts`) green, including single-spawn cold batching, warm-cache skip, and `cancelOnClose` disconnect cancellation with zero replacement helper spawns.
 - [x] Real-corpus A/B `deepStrictEqual` parity verified locally across 100 largest sessions (`2.54 GiB`), 202 mixed active/archived sessions, and a local `session-artifact-library.test.ts` (38 tests) run under both `QWEN_ARTIFACT_SCAN_MIN_BYTES=0` and `QWEN_DISABLE_RUST_ARTIFACT_SCAN=1`.
 - [x] `.github/workflows/verify-session-scan-helper.yml` extended with `scan-artifacts` cross-platform verification (batch, active-chain, `session_artifact_snapshot`, malformed/symlink/FIFO fallback, `--max-line-bytes`, and `--max-retained-bytes`) and `.github/workflows/.size-baseline` synchronized.
-- [x] `arm64-linux` and `arm64-darwin` vendored binaries synced from CI `Verify Session Scan helper` run `47719932189` artifacts (`16016903107` / `16016059521`) and verified against source SHA-256 `aefdb9195c16`.
+- [ ] `arm64-linux` and `arm64-darwin` vendored binaries synced from CI `Verify Session Scan helper` artifacts for merged source SHA-256 `5a35d4d390c8`.

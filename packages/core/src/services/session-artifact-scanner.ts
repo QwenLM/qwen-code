@@ -164,7 +164,7 @@ export interface RustArtifactScanOptions {
   threads?: number;
   signal?: AbortSignal;
   binaryPath?: string;
-  onResult?: (result: RustArtifactScanFileResult) => void;
+  onResult?: (result: RustArtifactScanFileResult, rawLineChars: number) => void;
 }
 
 type RustArtifactStreamEvent =
@@ -285,6 +285,7 @@ export async function scanSessionArtifactsBatchWithRust(
   );
 
   const results = new Map<string, RustArtifactScanFileResult>();
+  const seenResultKeys = new Set<string>();
   const wireTargets: RustArtifactScanTarget[] = [];
   const expectedKeys = new Set<string>();
 
@@ -298,8 +299,12 @@ export async function scanSessionArtifactsBatchWithRust(
         key: target.key,
         status: 'fallback',
       };
-      results.set(target.key, fallback);
-      onResult?.(fallback);
+      seenResultKeys.add(target.key);
+      if (!onResult) {
+        results.set(target.key, fallback);
+      } else {
+        onResult(fallback, 0);
+      }
       continue;
     }
     if (expectedKeys.has(target.key)) {
@@ -439,13 +444,17 @@ export async function scanSessionArtifactsBatchWithRust(
           sawDone = true;
           return true;
         }
-        if (sawDone || results.has(event.key)) {
+        if (sawDone || seenResultKeys.has(event.key)) {
           failAndKill();
           return false;
         }
+        seenResultKeys.add(event.key);
         const { type: _type, ...fileResult } = event;
-        results.set(fileResult.key, fileResult);
-        onResult?.(fileResult);
+        if (onResult) {
+          onResult(fileResult, rawLine.length);
+        } else {
+          results.set(fileResult.key, fileResult);
+        }
         return true;
       };
 
@@ -606,6 +615,24 @@ interface PendingBatchEntry {
   promise: Promise<RustArtifactScanFileResult | undefined>;
   resolve: (value: RustArtifactScanFileResult | undefined) => void;
   settled: boolean;
+  retainedBytes: number;
+}
+
+function toWireTarget(
+  identity: PrefetchedArtifactScanIdentity,
+): RustArtifactScanTarget {
+  return {
+    key: identity.filePath,
+    filePath: identity.filePath,
+    expectedSessionId: identity.expectedSessionId,
+    expectedSize: identity.size,
+    ...(Number.isSafeInteger(identity.dev) && identity.dev >= 0
+      ? { expectedDev: identity.dev }
+      : {}),
+    ...(Number.isSafeInteger(identity.ino) && identity.ino >= 0
+      ? { expectedIno: identity.ino }
+      : {}),
+  };
 }
 
 function samePrefetchedIdentity(
@@ -669,6 +696,8 @@ export function startArtifactScanBatch(
 
   const maxLineBytes = getSessionTranscriptMaxLineBytes();
   const maxRetainedBytes = getArtifactLibraryMaxRetainedEstimateBytes();
+  const maxBatchRetainedBytes = maxRetainedBytes * 2;
+  let liveRetainedBytes = 0;
 
   const pendingByPath = new Map<string, PendingBatchEntry>();
   const wireTargets: RustArtifactScanTarget[] = [];
@@ -685,33 +714,48 @@ export function startArtifactScanBatch(
       promise,
       resolve: resolveFn,
       settled: false,
+      retainedBytes: 0,
     });
-    wireTargets.push({
-      key: identity.filePath,
-      filePath: identity.filePath,
-      expectedSessionId: identity.expectedSessionId,
-      expectedSize: identity.size,
-      ...(Number.isSafeInteger(identity.dev) && identity.dev >= 0
-        ? { expectedDev: identity.dev }
-        : {}),
-      ...(Number.isSafeInteger(identity.ino) && identity.ino >= 0
-        ? { expectedIno: identity.ino }
-        : {}),
-    });
+    wireTargets.push(toWireTarget(identity));
   }
+
+  const releaseSlotBytes = (slot: PendingBatchEntry) => {
+    if (slot.retainedBytes > 0) {
+      liveRetainedBytes = Math.max(0, liveRetainedBytes - slot.retainedBytes);
+      slot.retainedBytes = 0;
+    }
+  };
 
   const resolveEntry = (
     key: string,
     value: RustArtifactScanFileResult | undefined,
+    rawLineChars: number,
   ) => {
     const slot = pendingByPath.get(key);
     if (!slot || slot.settled) return;
     slot.settled = true;
+    if (value !== undefined) {
+      const estimatedBytes =
+        value.status === 'ok' && value.artifactRecords.length > 0
+          ? 256 + rawLineChars * 2
+          : 256;
+      if (liveRetainedBytes + estimatedBytes > maxBatchRetainedBytes) {
+        // Aggregate batch heap ceiling reached: drop this payload so the worker
+        // falls back lazily under ARTIFACT_LIBRARY_CONCURRENCY instead of
+        // holding unbounded payloads in V8 memory.
+        pendingByPath.delete(key);
+        slot.resolve(undefined);
+        return;
+      }
+      slot.retainedBytes = estimatedBytes;
+      liveRetainedBytes += estimatedBytes;
+    }
     slot.resolve(value);
   };
 
   const resolveAllPendingUndefined = () => {
     for (const slot of pendingByPath.values()) {
+      releaseSlotBytes(slot);
       if (!slot.settled) {
         slot.settled = true;
         slot.resolve(undefined);
@@ -723,6 +767,7 @@ export function startArtifactScanBatch(
   const forwardAbort = () => {
     controller.abort();
     resolveAllPendingUndefined();
+    pendingByPath.clear();
   };
   if (options.signal) {
     if (options.signal.aborted) {
@@ -736,8 +781,8 @@ export function startArtifactScanBatch(
     maxLineBytes,
     maxRetainedBytes,
     signal: controller.signal,
-    onResult: (result) => {
-      resolveEntry(result.key, result);
+    onResult: (result, rawLineChars) => {
+      resolveEntry(result.key, result, rawLineChars);
     },
   }).finally(() => {
     options.signal?.removeEventListener('abort', forwardAbort);
@@ -756,7 +801,13 @@ export function startArtifactScanBatch(
       if (!slot || !samePrefetchedIdentity(slot.identity, expected)) {
         return Promise.resolve(undefined);
       }
-      return slot.promise;
+      // Consume once and release slot references immediately so V8 can GC
+      // completed payloads while later sessions in the batch are still streaming.
+      return slot.promise.then((value) => {
+        releaseSlotBytes(slot);
+        pendingByPath.delete(expected.filePath);
+        return value;
+      });
     },
   };
 
@@ -764,6 +815,7 @@ export function startArtifactScanBatch(
     options.signal?.removeEventListener('abort', forwardAbort);
     controller.abort();
     resolveAllPendingUndefined();
+    pendingByPath.clear();
   };
 
   return { lookup, dispose };
@@ -1085,20 +1137,7 @@ export async function scanArtifactLibraryRecordsDualTrack(params: {
       identity.size >= getRustArtifactScanMinBytes()
     ) {
       const single = await scanSessionArtifactsBatchWithRust(
-        [
-          {
-            key: identity.filePath,
-            filePath: identity.filePath,
-            expectedSessionId: sessionId,
-            expectedSize: identity.size,
-            ...(Number.isSafeInteger(identity.dev) && identity.dev >= 0
-              ? { expectedDev: identity.dev }
-              : {}),
-            ...(Number.isSafeInteger(identity.ino) && identity.ino >= 0
-              ? { expectedIno: identity.ino }
-              : {}),
-          },
-        ],
+        [toWireTarget(identity)],
         {
           maxLineBytes,
           maxRetainedBytes: maxRetainedEstimateBytes,

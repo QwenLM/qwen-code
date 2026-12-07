@@ -2,7 +2,7 @@
 
 [English](2026-12-07-rust-artifact-scanner.md) | [简体中文](2026-12-07-rust-artifact-scanner.zh-CN.md)
 
-- **状态：** 已在 PR #19318 实现（issue #19308；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均已同步至源码 SHA-256 `aefdb9195c16` 并由 `.github/workflows/verify-session-scan-helper.yml` 校验）
+- **状态：** PR #19318 实现中（issue #19308；`x64-linux` 与 `riscv64-linux` 二进制已按合并后源码 SHA-256 `5a35d4d390c8` 本地重建，`arm64-linux` 与 `arm64-darwin` 待通过 `.github/workflows/verify-session-scan-helper.yml` 同步）
 - **日期：** 2026-12-07
 - **关联 PR / Issue：** Issue #19308；复用并扩展 PR #19011（`scan-catalog`）、PR #19163（`prune-transcript`）、PR #19167（`search-sessions`）的 `qwen-session-scan` 双轨基础设施以及 PR #19268 的按平台原生二进制分发体系
 
@@ -63,7 +63,7 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
   - 对无转义的 `sessionId`、`type`、`subtype`、`timestamp` 执行零堆分配字段校验；内存仅保留紧凑链身份（`uuid`、`parentUuid`、1 字节 `ArtifactRecordRole`、`retained_delta`）。
   - 仅把活跃链上存活的 `session_artifact_event` / `session_artifact_snapshot` 原始 JSON 行返回给 TypeScript，由 `rebuildSessionArtifactSnapshot()` 保持产物载荷校验、tombstone、sticky ephemeral 与 warning 的单一事实源。
   - **并行执行与内存封顶：**
-    - 多文件批量按 `expectedSize DESC`（LPT 最大文件优先）排序，启动 `min(threads, targets.len())` 个 work-stealing 工作线程并共享同一个 `AtomicUsize` 实时保留内存预算（`BatchMemoryBudget`）；当多个并发 worker 合计超出 `max_retained_bytes` 时，次级 worker 立即释放自身缓冲并将该文件延后到尾段串行处理，确保无死锁且峰值 RSS 始终受控。
+    - 多文件批量按 `expectedSize DESC`（LPT 最大文件优先）排序，启动 `min(threads, targets.len())` 个 work-stealing 工作线程并共享同一个 `AtomicUsize` 实时保留内存预算（`BatchMemoryBudget`），预算预约持续到 `finalize_artifact_records`（按值移动原始产物零克隆）、`write_artifact_result_line`、`flush()` 与释放 `outcome` 完毕；当多个并发 worker 合计超出 `max_retained_bytes` 时，次级 worker 立即释放自身缓冲并将该文件延后到尾段串行处理，确保无死锁且峰值 RSS 始终受控。
     - 单个大文件（Unix 上 `>= 4 MiB` 且 `threads > 1`）按 64 KiB 网格对齐切分为 `threads.clamp(2, 8)` 个 `pread` 分区（带有限换行探测上限）并行扫描。仅分区 0 捕获 `first_meta`（若分区 0 无记录则回退顺序扫描），且所有分区共享一个 `AtomicUsize` 保留内存预算，避免重产物大文件按分区数倍增 RSS；若因全局预算提前截断而无法在当前分区确定顺序溢出点，则立即释放分区缓冲并改走单线程顺序扫描，输出与 JS 逐字节一致的 `measuredBytes`。
 
 ### 2. Core 双轨集成（`packages/core/src/services/session-artifact-scanner.ts` 与 `sessionService.ts`）
@@ -76,7 +76,7 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
   - 退出码 `2`、`126`、`127`（如旧版二进制无 `scan-artifacts` 子命令）或永久拉起失败（`ENOENT`、`EACCES`、`ENOEXEC`、`EPERM`）将在进程生命周期内熔断该二进制路径并回退 JS。
   - 瞬时退出码 `1`、30 秒流空闲超时、`AbortSignal` 取消或畸形/截断 NDJSON 协议帧均会立即终止子进程并单次 fail-closed 回退 JS，不永久熔断。
 - **请求作用域批扫预取（`AsyncLocalStorage`）：**
-  - `startArtifactScanBatch(entries, { signal })` 从单一来源读取全局 `maxLineBytes` 与 `maxRetainedEstimateBytes` 上限，启动单次 `scan-artifacts` 进程，并通过 `runWithArtifactScanBatch()` 暴露流式 `ArtifactScanBatchLookup`。
+  - `startArtifactScanBatch(entries, { signal })` 从单一来源读取全局 `maxLineBytes` 与 `maxRetainedEstimateBytes` 上限，复用共享 `toWireTarget()` 映射，以零重复存储的流式 `onResult` 模式启动单次 `scan-artifacts` 进程，每条结果消费后立即从槽位释放，并强制执行 TS 侧未消费聚合保留字节上限（`2 * maxRetainedEstimateBytes`，超额条目回落为 `undefined` 交由受 `ARTIFACT_LIBRARY_CONCURRENCY` 限流的惰性 JS 读取）。
   - `SessionService.readArtifactLibraryState()` 仍保持权威性：照常执行 `resolveMaintainableSessionSnapshot()`，按完整 7 元组 `(filePath, expectedSessionId, size, dev, ino, mtimeMs, ctimeMs)` 及 `(maxLineBytes, maxRetainedBytes)` 精确核对预扫结果，再执行 `assertMaintainableSessionUnchanged()` 与 `rebuildSessionArtifactSnapshot()`。当处于活跃批扫上下文且预扫返回 `undefined`（如客户端断开中止、超时或批次协议异常）时，直接回退 `readArtifactLibraryRecordsWithJs()`，不再起新的无取消信号单会话辅助进程。
 
 ### 3. Serve 批量集成（`workspace-artifact-cache.ts` 与 `routes/session.ts`）
@@ -98,7 +98,7 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 
 ## 约束与风险
 
-- **跨平台预编译二进制同步：** 全部四个平台二进制（`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin`）均已同步对齐 `qwen-session-scan.rs` SHA-256 `aefdb9195c16`（其中 `arm64-linux` 与 `arm64-darwin` 同步自 `.github/workflows/verify-session-scan-helper.yml` run `47719932189`）。
+- **跨平台预编译二进制同步：** `x64-linux` 与 `riscv64-linux` 已按合并后源码 SHA-256 `5a35d4d390c8` 本地重建；`arm64-linux` 与 `arm64-darwin` 二进制在 PR 合入前从 `.github/workflows/verify-session-scan-helper.yml` CI 产物同步。
 - **与 `transcript-records.ts` 的 subtype 同步约束：** `ARTIFACT_RECORD_SUBTYPES`、`MANAGED_SESSION_RECORD_SUBTYPES` 与 `NON_CONVERSATION_RECORD_SUBTYPES` 已由 `packages/core/src/utils/transcript-records.ts` 导出，并由 `session-artifact-scanner.test.ts` 的表驱动双轨等价单测逐项枚举验证；未来新增 subtype 若未同步更新 Rust `ArtifactRecordRole`，该单测会立即失败。
 - **多产物会话的 stdout 缓冲：** 单文件返回的产物记录受 `maxRetainedEstimateBytes`（默认 `128 MiB`）与 TS 单行缓冲上限双重约束；异常大输出行会终止子进程并 fail-closed 回退至 JS。
 
@@ -109,4 +109,4 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 - [x] CLI 单测（`workspace-artifact-cache.test.ts`、`session-artifact-library.test.ts`、`routes/session-artifact-library.test.ts`、`process-env-guard.test.ts`）全部通过，含单次 spawn 冷批扫、热缓存跳过及 `cancelOnClose` 断开取消零二次 spawn 断言。
 - [x] 本机真实语料 100 个最大冷会话（`2.54 GiB`）与 202 个混合活跃/归档会话 A/B 深度等价校验通过，并在本地用 `QWEN_ARTIFACT_SCAN_MIN_BYTES=0` 与 `QWEN_DISABLE_RUST_ARTIFACT_SCAN=1` 双模式实跑通过 `session-artifact-library.test.ts`（38 用例）。
 - [x] `.github/workflows/verify-session-scan-helper.yml` 已补充 `scan-artifacts` 跨平台自检（批扫、活跃链、`session_artifact_snapshot`、畸形/symlink/FIFO 回退、`--max-line-bytes` 与 `--max-retained-bytes`）并同步 `.github/workflows/.size-baseline`。
-- [x] `arm64-linux` 与 `arm64-darwin` 二进制已从 CI `Verify Session Scan helper` run `47719932189` 产物（`16016903107` / `16016059521`）同步并核验对齐源码 SHA-256 `aefdb9195c16`。
+- [ ] `arm64-linux` 与 `arm64-darwin` 二进制从 CI `Verify Session Scan helper` 产物同步至合并后源码 SHA-256 `5a35d4d390c8`。

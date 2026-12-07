@@ -36,6 +36,7 @@ import {
   setArtifactLibraryMaxRetainedEstimateBytesForTest,
   setSessionArtifactScanSpawnForTesting,
   startArtifactScanBatch,
+  type PrefetchedArtifactScanIdentity,
 } from './session-artifact-scanner.js';
 import { resolveSessionScanner } from './session-scanner.js';
 import {
@@ -47,6 +48,7 @@ import {
   SessionTranscriptTooLargeError,
   setSessionTranscriptMaxLineBytesForTest,
 } from './session-transcript-reader.js';
+import { SessionTranscriptChangedError } from './session-writer-lease.js';
 
 const STAMP = '2026-10-20T00:00:00.000Z';
 
@@ -238,6 +240,7 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
     'QWEN_DISABLE_RUST_ARTIFACT_SCAN',
     'QWEN_ARTIFACT_SCAN_MIN_BYTES',
     'QWEN_ARTIFACT_SCAN_MIN_FILES',
+    'QWEN_SESSION_SCAN_BIN',
   ] as const;
   const savedEnv: Record<string, string | undefined> = {};
 
@@ -271,6 +274,7 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
 
   afterEach(async () => {
     vi.useRealTimers();
+    setArtifactLibraryMaxRetainedEstimateBytesForTest(undefined);
     resetSessionArtifactScannerForTesting();
     vi.restoreAllMocks();
     for (const key of envKeys) {
@@ -718,6 +722,193 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
     );
     expect(spawnsAfterAbort).toBe(0);
     expect(snapshot?.artifacts).toEqual([]);
+  });
+
+  it('bounds aggregate TS batch retained payloads and releases consumed slots immediately', async () => {
+    const fakeBin = path.join(tempDir, 'fake-helper-batch-cap');
+    await fs.writeFile(fakeBin, '');
+    process.env['QWEN_SESSION_SCAN_BIN'] = fakeBin;
+    process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
+    // Per-file cap = 2048 -> batch aggregate ceiling = 4096 bytes.
+    setArtifactLibraryMaxRetainedEstimateBytesForTest(2048);
+
+    const identities: PrefetchedArtifactScanIdentity[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const sid = randomUUID();
+      const fp = path.join(tempDir, `cap-${i}-${sid}.jsonl`);
+      await fs.writeFile(fp, '{"u":1}\n');
+      const st = await fs.lstat(fp);
+      identities.push({
+        filePath: fp,
+        expectedSessionId: sid,
+        size: st.size,
+        dev: st.dev,
+        ino: st.ino,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+      });
+    }
+
+    const bigTitle = 't'.repeat(600);
+    let streamFinished!: () => void;
+    const streamDone = new Promise<void>((resolve) => {
+      streamFinished = resolve;
+    });
+
+    setSessionArtifactScanSpawnForTesting((() => {
+      const child = makeFakeChild();
+      child.stdin.resume();
+      child.stdin.on('end', () => {
+        child.stdout.write('{"version":1,"type":"header"}\n');
+        // Emit all 4 large artifact results (~2.2 KiB UTF-16 estimate each)
+        // before any consumer reads: first fits under 4096, later ones exceed
+        // the aggregate ceiling and must be dropped to `undefined`.
+        for (const id of identities) {
+          const art = makeArtifactEventRecord(id.expectedSessionId, tempDir, {
+            uuid: 'art-big',
+            parentUuid: 'u1',
+            sequence: 1,
+            workspacePath: 'big.md',
+            title: bigTitle,
+          });
+          child.stdout.write(
+            JSON.stringify({
+              type: 'result',
+              key: id.filePath,
+              status: 'ok',
+              firstCwd: tempDir,
+              firstVersion: '0.29.5',
+              artifactParentUuid: 'u1',
+              artifactRecords: [art],
+            }) + '\n',
+          );
+        }
+        child.stdout.end('{"type":"done"}\n');
+        child.exitCode = 0;
+        child.emit('close', 0, null);
+        streamFinished();
+      });
+      return child;
+    }) as unknown as typeof spawn);
+
+    const batch = startArtifactScanBatch(identities);
+    expect(batch).toBeDefined();
+    await streamDone;
+    const limits = { maxLineBytes: 32 * 1024 * 1024, maxRetainedBytes: 2048 };
+    try {
+      const firstHit = await batch!.lookup.get(identities[0]!, limits);
+      expect(firstHit?.status).toBe('ok');
+      // Consumed slot is immediately evicted (re-reading returns undefined).
+      expect(await batch!.lookup.get(identities[0]!, limits)).toBeUndefined();
+
+      const remaining = await Promise.all(
+        identities.slice(1).map((id) => batch!.lookup.get(id, limits)),
+      );
+      expect(remaining.some((entry) => entry === undefined)).toBe(true);
+    } finally {
+      batch!.dispose();
+    }
+  });
+
+  it('exercises both service-level changed arms: throws on real post-lstat mutation and falls back to JS on transient mismatch', async () => {
+    const ws = path.join(tempDir, 'ws-changed');
+    const rt = path.join(tempDir, 'rt-changed');
+    await fs.mkdir(ws);
+    const storage = new Storage(ws, rt);
+    const chats = path.join(storage.getProjectDir(), 'chats');
+    await fs.mkdir(chats, { recursive: true });
+
+    const fakeBin = path.join(tempDir, 'fake-helper-changed');
+    await fs.writeFile(fakeBin, '');
+    process.env['QWEN_SESSION_SCAN_BIN'] = fakeBin;
+    process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+
+    const service = new SessionService(ws, { runtimeBaseDir: rt });
+
+    // (a) Real post-lstat mutation while helper runs -> verifyUnchanged() throws SessionTranscriptChangedError.
+    const mutatedId = randomUUID();
+    const mutatedFile = path.join(chats, `${mutatedId}.jsonl`);
+    const u1 = JSON.stringify({
+      uuid: 'u1',
+      parentUuid: null,
+      sessionId: mutatedId,
+      cwd: ws,
+      timestamp: STAMP,
+      version: '0.29.5',
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'initial' }] },
+    });
+    await fs.writeFile(mutatedFile, `${u1}\n`);
+
+    setSessionArtifactScanSpawnForTesting((() => {
+      const child = makeFakeChild();
+      child.stdin.resume();
+      child.stdin.on('end', () => {
+        void fs
+          .appendFile(
+            mutatedFile,
+            JSON.stringify({
+              uuid: 'u2',
+              parentUuid: 'u1',
+              sessionId: mutatedId,
+              cwd: ws,
+              timestamp: STAMP,
+              version: '0.29.5',
+              type: 'assistant',
+            }) + '\n',
+          )
+          .then(() => {
+            child.stdout.end(
+              `{"version":1,"type":"header"}\n{"type":"result","key":${JSON.stringify(mutatedFile)},"status":"changed"}\n{"type":"done"}\n`,
+            );
+            child.exitCode = 0;
+            child.emit('close', 0, null);
+          });
+      });
+      return child;
+    }) as unknown as typeof spawn);
+
+    await expect(
+      service.readSessionArtifactSnapshot(mutatedId),
+    ).rejects.toThrow(SessionTranscriptChangedError);
+
+    // (b) Transient batch 'changed' while on-disk file is actually unchanged -> verifyUnchanged() succeeds and falls through to JS.
+    const stableId = randomUUID();
+    const stableFile = path.join(chats, `${stableId}.jsonl`);
+    await fs.writeFile(
+      stableFile,
+      [
+        {
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: stableId,
+          cwd: ws,
+          timestamp: STAMP,
+          version: '0.29.5',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'stable' }] },
+        },
+        makeArtifactEventRecord(stableId, ws, {
+          uuid: 'art-stable',
+          parentUuid: 'u1',
+          sequence: 1,
+          workspacePath: 'stable.md',
+        }),
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n',
+    );
+
+    const snap = await runWithArtifactScanBatch(
+      {
+        get: async (expected) => ({
+          key: expected.filePath,
+          status: 'changed',
+        }),
+      },
+      () => service.readSessionArtifactSnapshot(stableId),
+    );
+    expect(snap?.artifacts.map((a) => a.workspacePath)).toEqual(['stable.md']);
   });
 });
 
@@ -1806,11 +1997,12 @@ describe.skipIf(!hasRealBinary)(
       const jsMap = await readAll();
 
       // Rust batch with low threshold + tight shared budget to also exercise
-      // multi-worker deferral in cmd_scan_artifacts.
+      // multi-worker deferral in cmd_scan_artifacts while fitting all 10 small
+      // results under the 2x TS aggregate retention cap.
       delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
       process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
       process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = String(100 * 1024 * 1024);
-      setArtifactLibraryMaxRetainedEstimateBytesForTest(4096);
+      setArtifactLibraryMaxRetainedEstimateBytesForTest(8192);
 
       let spawnCount = 0;
       setSessionArtifactScanSpawnForTesting(((
