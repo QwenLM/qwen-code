@@ -891,6 +891,8 @@ const EXTENSION_RECORD_KINDS = new Set(
   ),
 );
 
+const KNOWN_RESOURCE_LIMIT = 32;
+
 // Resources a pre-closure-edge snapshot may name without having staged them:
 // extension contribution children, plus the children a pre-fix config_install
 // record named. The inspection, native-page and commit walks degrade an absent
@@ -915,12 +917,15 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       nested?: ManagedSessionDurableRef[];
     }
   >();
-  // The last declared resource a commit released. A Hosted model request is
-  // committed again by its attempt's terminal event, which then needs neither
-  // a read of up to 32 MiB nor a parse to list its references.
-  private released:
-    | { ref: ManagedSessionDurableRef; nested: ManagedSessionDurableRef[] }
-    | undefined;
+  // The references of resources the store already holds, so a commit that
+  // closes over one again needs neither its read of up to 32 MiB nor a parse:
+  // a Hosted model request is committed again by its attempt's terminal event,
+  // and every model round's commits reach the Session's definition. Resources
+  // never change, so an entry stays true; the bound keeps the recent ones.
+  private readonly known = new Map<
+    string,
+    { ref: ManagedSessionDurableRef; nested: ManagedSessionDurableRef[] }
+  >();
   private client: ManagedSessionStoreHttpClient | undefined;
 
   bind(client: ManagedSessionStoreHttpClient): void {
@@ -1071,13 +1076,12 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         ref.kind !== CHECKPOINT_HISTORY_KIND &&
         isReferenceContainer(ref.kind)
       ) {
-        const released =
-          this.released?.ref.resourceId === ref.resourceId
-            ? this.released
-            : undefined;
-        if (released !== undefined) requireSameRef(released.ref, ref);
-        for (const nested of released?.nested ??
-          collectNestedResourceRefs(ref, await this.read(ref))) {
+        const known = this.known.get(ref.resourceId);
+        if (known !== undefined) requireSameRef(known.ref, ref);
+        const children =
+          known?.nested ?? collectNestedResourceRefs(ref, await this.read(ref));
+        this.remember(ref, children);
+        for (const nested of children) {
           // A legacy bundle may name a contributions child (or part) that was
           // never staged — the commit-side counterpart of the read-side
           // tolerance (R6-1 / R7-1). Drop only an absent one from the closure;
@@ -1111,14 +1115,24 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     for (const ref of refs) {
       const staged = this.staged.get(ref.resourceId);
       if (staged?.nested !== undefined)
-        this.released = { ref: staged.ref, nested: staged.nested };
+        this.remember(staged.ref, staged.nested);
       this.staged.delete(ref.resourceId);
     }
   }
 
   clear(): void {
     this.staged.clear();
-    this.released = undefined;
+    this.known.clear();
+  }
+
+  private remember(
+    ref: ManagedSessionDurableRef,
+    nested: ManagedSessionDurableRef[],
+  ): void {
+    this.known.delete(ref.resourceId);
+    this.known.set(ref.resourceId, { ref, nested });
+    if (this.known.size > KNOWN_RESOURCE_LIMIT)
+      this.known.delete(this.known.keys().next().value!);
   }
 }
 
@@ -4282,11 +4296,27 @@ function decodeRecords(bytes: Buffer): unknown[] {
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {
-  const parsed = parseManagedSessionRecordJson(
-    JSON.stringify(value),
-    MANAGED_SESSION_LIMITS.maxEventBytes,
-  );
+  const text = JSON.stringify(value);
+  if (Buffer.byteLength(text, 'utf8') > MANAGED_SESSION_LIMITS.maxEventBytes) {
+    throw new ManagedSessionRecordError(
+      `record exceeds ${MANAGED_SESSION_LIMITS.maxEventBytes} UTF-8 bytes.`,
+    );
+  }
+  const parsed: unknown = JSON.parse(text);
+  // JSON.stringify writes no duplicate keys and JSON.parse returns only plain
+  // JSON values, so depth is the one record rule this copy can still break.
+  assertRecordDepth(parsed);
   return asRecord(parsed, label);
+}
+
+function assertRecordDepth(value: unknown, depth = 1): void {
+  if (value === null || typeof value !== 'object') return;
+  if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) {
+    throw new ManagedSessionRecordError(
+      `record exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+    );
+  }
+  for (const child of Object.values(value)) assertRecordDepth(child, depth + 1);
 }
 
 export interface StoredTransaction {

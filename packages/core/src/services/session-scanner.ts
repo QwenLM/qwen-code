@@ -6,19 +6,30 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, statSync } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
+import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
 import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
 import type { TitleSource } from './chatRecordingService.js';
 
+const debugLogger = createDebugLogger('SESSION_SCANNER');
 const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
+/**
+ * Maximum head bytes scanned on the fast path before escalating to the legacy
+ * fallback reader. Hitting this 1 MiB cap intentionally discards the partial
+ * head read and lets the fallback re-read from offset 0 — an accepted rare-path
+ * cost that keeps the fast-path/fallback boundary simple and strictly bounded.
+ */
+export const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
@@ -469,9 +480,20 @@ export class RustTranscriptLineTooLargeError extends Error {
   }
 }
 
+export interface RustPrunedTranscriptHashMeta {
+  sha256: string;
+  linearMidstate: string;
+  chunkSize: number;
+  deltaFullChunkHashes: string;
+  tailMidstate: string;
+  chunkRoot?: string;
+  snapshotStable: boolean;
+}
+
 export interface RustPrunedTranscriptMeta {
   bytesRead: number;
   endsWithNewline: boolean;
+  hash?: RustPrunedTranscriptHashMeta;
 }
 
 export interface RustPruneTranscriptOptions {
@@ -481,7 +503,221 @@ export interface RustPruneTranscriptOptions {
   threads?: number;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
+  emitHash?: boolean;
+  chunkSize?: number;
+  initialLinearMidstate?: string;
+  initialTailMidstate?: string;
   signal?: AbortSignal;
+}
+
+export interface RustVerifyPrefixOptions {
+  prefixSize: number;
+  chunkSize?: number;
+  expectedChunkRoot?: string;
+  expectedSha256?: string;
+  requireTrailingNewline?: boolean;
+  threads?: number;
+  signal?: AbortSignal;
+}
+
+export interface RustVerifyPrefixResult {
+  matched: boolean;
+  linearMidstate?: string;
+  chunkSize?: number;
+  fullChunkHashes?: string;
+  tailMidstate?: string;
+  chunkRoot?: string;
+}
+
+const HEX_64_RE = /^[0-9a-f]{64}$/;
+const HEX_64_LIST_RE = /^(?:[0-9a-f]{64})*$/;
+const MIDSTATE_SPEC_RE = /^[0-9a-f]{64}:[0-9]+:[0-9a-f]*$/;
+
+function parsePruneHashTrailer(
+  jsonText: string,
+): RustPrunedTranscriptHashMeta | undefined {
+  try {
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    const sha256 = parsed['sha256'];
+    const linearMidstate = parsed['linearMidstate'];
+    const chunkSize = parsed['chunkSize'];
+    const deltaFullChunkHashes = parsed['deltaFullChunkHashes'];
+    const tailMidstate = parsed['tailMidstate'];
+    const chunkRoot = parsed['chunkRoot'];
+    const snapshotStable = parsed['snapshotStable'];
+    if (
+      parsed['version'] !== 1 ||
+      typeof sha256 !== 'string' ||
+      !HEX_64_RE.test(sha256) ||
+      typeof linearMidstate !== 'string' ||
+      !MIDSTATE_SPEC_RE.test(linearMidstate) ||
+      typeof chunkSize !== 'number' ||
+      !Number.isSafeInteger(chunkSize) ||
+      chunkSize < 64 ||
+      chunkSize % 64 !== 0 ||
+      typeof deltaFullChunkHashes !== 'string' ||
+      !HEX_64_LIST_RE.test(deltaFullChunkHashes) ||
+      typeof tailMidstate !== 'string' ||
+      !MIDSTATE_SPEC_RE.test(tailMidstate) ||
+      typeof snapshotStable !== 'boolean' ||
+      (chunkRoot !== undefined &&
+        (typeof chunkRoot !== 'string' || !HEX_64_RE.test(chunkRoot)))
+    ) {
+      return undefined;
+    }
+    return {
+      sha256,
+      linearMidstate,
+      chunkSize,
+      deltaFullChunkHashes,
+      tailMidstate,
+      snapshotStable,
+      ...(chunkRoot !== undefined ? { chunkRoot } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function verifyTranscriptPrefixWithRust(
+  filePath: string,
+  options: RustVerifyPrefixOptions,
+): Promise<RustVerifyPrefixResult | undefined> {
+  options.signal?.throwIfAborted();
+  if (isRustTranscriptIndexDisabled()) {
+    return undefined;
+  }
+  const hasRoot = options.expectedChunkRoot !== undefined;
+  const hasSha = options.expectedSha256 !== undefined;
+  if (
+    !Number.isSafeInteger(options.prefixSize) ||
+    options.prefixSize <= 0 ||
+    hasRoot === hasSha ||
+    (hasRoot && !HEX_64_RE.test(options.expectedChunkRoot!)) ||
+    (hasSha && !HEX_64_RE.test(options.expectedSha256!)) ||
+    (options.chunkSize !== undefined &&
+      (!Number.isSafeInteger(options.chunkSize) ||
+        options.chunkSize < 64 ||
+        options.chunkSize % 64 !== 0))
+  ) {
+    return undefined;
+  }
+  const binary = resolveSessionScanner();
+  if (!binary) return undefined;
+
+  const args = [
+    'verify-prefix',
+    filePath,
+    '--prefix-size',
+    String(options.prefixSize),
+  ];
+  if (options.chunkSize !== undefined) {
+    args.push('--chunk-size', String(options.chunkSize));
+  }
+  if (options.expectedChunkRoot !== undefined) {
+    args.push('--expected-chunk-root', options.expectedChunkRoot);
+  }
+  if (options.expectedSha256 !== undefined) {
+    args.push('--expected-sha256', options.expectedSha256);
+  }
+  if (options.requireTrailingNewline) {
+    args.push('--require-trailing-newline');
+  }
+  if (options.threads !== undefined) {
+    args.push('--threads', String(options.threads));
+  }
+
+  const rangeMiB = Math.ceil(options.prefixSize / (1024 * 1024));
+  const timeoutMs = Math.min(
+    PRUNE_MAX_TIMEOUT_MS,
+    Math.max(SCAN_TIMEOUT_MS, rangeMiB * PRUNE_MS_PER_MIB),
+  );
+
+  const stdout = await new Promise<string | undefined>((resolve, reject) => {
+    execFileImpl(
+      binary,
+      args,
+      {
+        encoding: 'utf8',
+        maxBuffer: MAX_SCAN_STDOUT_BYTES,
+        timeout: timeoutMs,
+        signal: options.signal,
+      },
+      (error, out) => {
+        if (error) {
+          if (options.signal?.aborted) {
+            reject(options.signal.reason);
+            return;
+          }
+          const code = (error as NodeJS.ErrnoException).code as
+            | string
+            | number
+            | undefined;
+          if (isPermanentSpawnErrorCode(code)) {
+            failedBinaryPaths.add(binary);
+          }
+          resolve(undefined);
+          return;
+        }
+        resolve(out);
+      },
+    );
+  });
+  if (stdout === undefined) return undefined;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const obj = parsed as Record<string, unknown>;
+  if (obj['version'] !== 1 || typeof obj['matched'] !== 'boolean') {
+    return undefined;
+  }
+  if (!obj['matched']) {
+    return { matched: false };
+  }
+
+  const linearMidstate = obj['linearMidstate'];
+  const chunkSize = obj['chunkSize'];
+  const fullChunkHashes = obj['fullChunkHashes'];
+  const tailMidstate = obj['tailMidstate'];
+  const chunkRoot = obj['chunkRoot'];
+  const hasUpgradeFields =
+    linearMidstate !== undefined ||
+    chunkSize !== undefined ||
+    fullChunkHashes !== undefined ||
+    tailMidstate !== undefined ||
+    chunkRoot !== undefined;
+  if (!hasUpgradeFields) {
+    return { matched: true };
+  }
+  if (
+    typeof linearMidstate !== 'string' ||
+    !MIDSTATE_SPEC_RE.test(linearMidstate) ||
+    typeof chunkSize !== 'number' ||
+    !Number.isSafeInteger(chunkSize) ||
+    chunkSize < 64 ||
+    chunkSize % 64 !== 0 ||
+    typeof fullChunkHashes !== 'string' ||
+    !HEX_64_LIST_RE.test(fullChunkHashes) ||
+    typeof tailMidstate !== 'string' ||
+    !MIDSTATE_SPEC_RE.test(tailMidstate) ||
+    typeof chunkRoot !== 'string' ||
+    !HEX_64_RE.test(chunkRoot)
+  ) {
+    return undefined;
+  }
+  return {
+    matched: true,
+    linearMidstate,
+    chunkSize,
+    fullChunkHashes,
+    tailMidstate,
+    chunkRoot,
+  };
 }
 
 function isPermanentSpawnErrorCode(code: string | number | undefined): boolean {
@@ -565,6 +801,18 @@ export async function forEachPrunedTranscriptLine(
   ];
   if (options.threads !== undefined) {
     args.push('--threads', String(options.threads));
+  }
+  if (options.emitHash) {
+    args.push('--emit-hash');
+    if (options.chunkSize !== undefined) {
+      args.push('--chunk-size', String(options.chunkSize));
+    }
+    if (options.initialLinearMidstate !== undefined) {
+      args.push('--initial-linear-midstate', options.initialLinearMidstate);
+    }
+    if (options.initialTailMidstate !== undefined) {
+      args.push('--initial-tail-midstate', options.initialTailMidstate);
+    }
   }
 
   let child: ReturnType<SessionScannerSpawn>;
@@ -685,6 +933,7 @@ export async function forEachPrunedTranscriptLine(
   }
 
   let meta: RustPrunedTranscriptMeta | undefined;
+  let hashMeta: RustPrunedTranscriptHashMeta | undefined;
   let protocolError = false;
   let callbackError: unknown;
   const decoder = new StringDecoder('utf8');
@@ -700,6 +949,34 @@ export async function forEachPrunedTranscriptLine(
       return;
     }
     if (rawLine.length === 0) return;
+    if (hashMeta !== undefined) {
+      // The #hash trailer must be the final non-empty frame.
+      debugLogger.debug(
+        `prune-transcript protocol error: trailing data after #hash file=${filePath}`,
+      );
+      protocolError = true;
+      abandonChild();
+      return;
+    }
+    if (rawLine.startsWith('#hash\t')) {
+      if (!options.emitHash) {
+        debugLogger.debug(
+          `prune-transcript protocol error: unexpected #hash trailer file=${filePath}`,
+        );
+        protocolError = true;
+        abandonChild();
+        return;
+      }
+      hashMeta = parsePruneHashTrailer(rawLine.slice('#hash\t'.length));
+      if (!hashMeta) {
+        debugLogger.debug(
+          `prune-transcript protocol error: malformed or incompatible #hash trailer file=${filePath}`,
+        );
+        protocolError = true;
+        abandonChild();
+      }
+      return;
+    }
     const t1 = rawLine.indexOf('\t');
     const t2 = t1 >= 0 ? rawLine.indexOf('\t', t1 + 1) : -1;
     if (t1 <= 0 || t2 <= t1 + 1) {
@@ -857,5 +1134,168 @@ export async function forEachPrunedTranscriptLine(
     }
     return undefined;
   }
-  return meta;
+  if (options.emitHash && hashMeta === undefined) {
+    debugLogger.debug(
+      `prune-transcript protocol error: missing #hash trailer file=${filePath}`,
+    );
+    return undefined;
+  }
+  return hashMeta ? { ...meta, hash: hashMeta } : meta;
+}
+
+export type CatalogHeadWindowResult<T> =
+  | {
+      status: 'ok';
+      records: T[];
+      headComplete: boolean;
+      headTitleWindow: string;
+    }
+  | { status: 'empty' }
+  | { status: 'fallback' };
+
+function findLastLineBreakByte(buffer: Buffer, length: number): number {
+  for (let i = length - 1; i >= 0; i--) {
+    const b = buffer[i];
+    if (b === 0x0a || b === 0x0d) {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Parses the initial 64 KiB head window of a catalog transcript and, when
+ * line 0 already parsed cleanly but early large snapshots (such as
+ * `attribution_snapshot` or `memory_catalog_snapshot`) pushed the first
+ * `maxLines` past 64 KiB before early-complete metadata was resolved,
+ * continues reading forward on the already-open handle up to
+ * {@link MAX_CATALOG_HEAD_BYTES} (1 MiB) until `maxLines` or EOF is reached,
+ * emitting `fallback` if that cap is hit before `maxLines` or EOF.
+ *
+ * Mirrors `scan_one_catalog_entry` in `qwen-session-scan.rs` so the JS and
+ * Rust tracks stay identical on both metadata and fallback counts.
+ */
+export async function readCatalogHeadWindow<T>(options: {
+  handle: FileHandle;
+  filePath: string;
+  buffer: Buffer;
+  initialSize: number;
+  fits: boolean;
+  headLength: number;
+  maxLines: number;
+  chunkSize: number;
+  isManagedFirstRecord: (record: T) => boolean;
+  hasSufficientHead: (records: T[]) => boolean;
+  signal?: AbortSignal;
+}): Promise<CatalogHeadWindowResult<T>> {
+  const {
+    handle,
+    filePath,
+    buffer,
+    initialSize,
+    fits,
+    headLength,
+    maxLines,
+    chunkSize,
+    isManagedFirstRecord,
+    hasSufficientHead,
+    signal,
+  } = options;
+
+  const headWindowLen = Math.min(headLength, chunkSize);
+  const headComplete = initialSize <= chunkSize;
+  const headRecordsEnd = headComplete
+    ? headWindowLen
+    : findLastLineBreakByte(buffer, headWindowLen);
+  const headTitleEnd = headComplete
+    ? 0
+    : buffer.subarray(0, headWindowLen).lastIndexOf(0x0a) + 1;
+  const headTitleWindow =
+    !headComplete && headTitleEnd > 0
+      ? buffer.toString('utf8', 0, headTitleEnd)
+      : '';
+
+  const records: T[] = [];
+  const appendLines = (text: string): boolean => {
+    for (const line of text.split(/\r\n|[\r\n]/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
+      if (!parsed.complete || parsed.records.length !== 1) return false;
+      if (records.length === 0 && isManagedFirstRecord(parsed.records[0])) {
+        return false;
+      }
+      records.push(parsed.records[0]);
+      if (records.length === maxLines) break;
+    }
+    return true;
+  };
+
+  if (!appendLines(buffer.toString('utf8', 0, headRecordsEnd))) {
+    return { status: 'fallback' };
+  }
+  if (records.length === 0) {
+    return headComplete ? { status: 'empty' } : { status: 'fallback' };
+  }
+
+  if (
+    !headComplete &&
+    records.length < maxLines &&
+    !hasSufficientHead(records)
+  ) {
+    if (fits) {
+      if (!appendLines(buffer.toString('utf8', headRecordsEnd, headLength))) {
+        return { status: 'fallback' };
+      }
+    } else {
+      const maxHeadEnd = Math.min(initialSize, MAX_CATALOG_HEAD_BYTES);
+      let pendingParts: Buffer[] =
+        headRecordsEnd < headLength
+          ? [Buffer.from(buffer.subarray(headRecordsEnd, headLength))]
+          : [];
+      let nextOffset = headLength;
+
+      while (records.length < maxLines && nextOffset < maxHeadEnd) {
+        const step = Math.min(chunkSize, maxHeadEnd - nextOffset);
+        const chunkRead = await handle.read(buffer, 0, step, nextOffset);
+        signal?.throwIfAborted();
+        if (chunkRead.bytesRead !== step) return { status: 'fallback' };
+        nextOffset += step;
+
+        const reachedEof = nextOffset === initialSize;
+        const chunkCompleteEnd = reachedEof
+          ? step
+          : findLastLineBreakByte(buffer, step);
+
+        if (chunkCompleteEnd > 0) {
+          const chunkSlice = buffer.subarray(0, chunkCompleteEnd);
+          const text =
+            pendingParts.length === 0
+              ? chunkSlice.toString('utf8')
+              : Buffer.concat([...pendingParts, chunkSlice]).toString('utf8');
+          if (!appendLines(text)) return { status: 'fallback' };
+          pendingParts =
+            chunkCompleteEnd < step
+              ? [Buffer.from(buffer.subarray(chunkCompleteEnd, step))]
+              : [];
+          if (records.length >= maxLines || reachedEof) {
+            break;
+          }
+        } else {
+          pendingParts.push(Buffer.from(buffer.subarray(0, step)));
+        }
+      }
+
+      if (nextOffset !== initialSize && records.length < maxLines) {
+        return { status: 'fallback' };
+      }
+    }
+  }
+
+  return {
+    status: 'ok',
+    records,
+    headComplete,
+    headTitleWindow,
+  };
 }

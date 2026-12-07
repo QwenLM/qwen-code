@@ -24,12 +24,14 @@ import {
   ManagedSessionStoreTransportError,
   collectNestedResourceRefs,
   createHttpManagedSessionStores,
+  describeTransaction,
   readOnlyManagedSessionSnapshot,
   type HttpManagedSessionStores,
 } from './http-managed-session-store.js';
 import type { McpConfiguration } from './managed-mcp-record.js';
 import type { HookExecution, HookRegistration } from './managed-hook-record.js';
 import {
+  MANAGED_SESSION_COMMIT_SUBTYPE,
   MANAGED_SESSION_EVENT_SUBTYPE,
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
@@ -1085,6 +1087,89 @@ describe('HTTP Managed Session store', () => {
         requestUrl(url).includes(`/resources/${recoveryRef.resourceId}`),
       ),
     ).toHaveLength(0);
+    await session.close();
+  });
+
+  it('reads a persisted definition only once across the model rounds that close over it', async () => {
+    const server = new FakeManagedSessionStore();
+    const open = await createSessionOpener(server);
+    const session = await open('harness-a', TOKEN_A);
+    const { rootSnapshotRef } = session.authority.sessionHeader;
+    const definitionRef = await session.resources.publish(
+      'managed-definition',
+      Buffer.from(
+        JSON.stringify({
+          agentDefinition: { instructionsRef: rootSnapshotRef },
+        }),
+      ),
+    );
+    const routeRef = await session.resources.publish(
+      'managed-hosted-model-route',
+      Buffer.from('{}'),
+    );
+    const commitAttempt = (
+      round: number,
+      state: 'started' | 'output_committed',
+      recoveryRef: ManagedSessionDurableRef,
+    ) =>
+      session.authority.appendExecutionEvent(
+        {
+          operation: 'model.attempt',
+          commandId: `model-${round}:${state}`,
+          sessionKey: SESSION_KEY,
+          contentDigest: 'e'.repeat(64),
+        },
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `model-${round}:${state}`,
+          sessionKey: SESSION_KEY,
+          kind: 'model.attempt',
+          occurredAt: Date.now(),
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          payload: {
+            attemptId: `prompt:main:${round}`,
+            routeRef,
+            inputCheckpointRef: null,
+            state,
+            usageRef: null,
+            recoveryRef,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+
+    for (const round of [0, 1, 2]) {
+      const recoveryRef = await session.resources.publish(
+        'hosted-model-request',
+        Buffer.from('{}'),
+        undefined,
+        [definitionRef],
+      );
+      for (const state of ['started', 'output_committed'] as const) {
+        await commitAttempt(round, state, recoveryRef);
+        // The definition and what it names stay in every commit's census.
+        expect(server.commits.at(-1)?.['resources']).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining(definitionRef),
+            expect.objectContaining(rootSnapshotRef),
+          ]),
+        );
+      }
+    }
+    // The first commit uploaded it; the next read it back once to list its
+    // references, and the four after that needed neither.
+    expect(
+      server.fetch.mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? 'GET') === 'GET' &&
+          requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
+      ),
+    ).toHaveLength(1);
     await session.close();
   });
 
@@ -10946,6 +11031,70 @@ function jsonResponse(body: unknown, status = 200): Response {
     },
   });
 }
+
+describe('describeTransaction', () => {
+  function describeCancel(targetDepth: number, extra = {}) {
+    let target: unknown = 'leaf';
+    for (let depth = 0; depth < targetDepth; depth++) target = { a: target };
+    const event = parseManagedSessionEvent({
+      v: 1,
+      sequence: 1,
+      eventId: 'cancel-1',
+      sessionKey: SESSION_KEY,
+      kind: 'cancel.requested',
+      occurredAt: 1,
+      payload: {
+        requestId: 'request-1',
+        target,
+        reason: 'user',
+        requestedBy: 'user',
+      },
+    });
+    const marker = {
+      transactionId: 'transaction-1',
+      commandId: 'cancel-1',
+      operation: 'cancel',
+      contentDigest: 'c'.repeat(64),
+      firstSequence: 1,
+      lastSequence: 1,
+      eventCount: 1,
+      eventsDigest: managedSessionEventsDigest([event]),
+      previousCommitDigest: null,
+    };
+    const sessionId = SESSION_KEY.sessionId;
+    return describeTransaction(
+      [
+        {
+          subtype: MANAGED_SESSION_EVENT_SUBTYPE,
+          sessionId,
+          managedSession: event,
+          ...extra,
+        },
+        {
+          subtype: MANAGED_SESSION_COMMIT_SUBTYPE,
+          sessionId,
+          managedSession: marker,
+        },
+      ],
+      Buffer.alloc(0),
+      1,
+      SESSION_KEY,
+    );
+  }
+
+  // The target sits three levels into its record, so the deeper event is
+  // valid on its own but its record line could not be read back.
+  it('refuses a record deeper than a reader accepts', () => {
+    const deepest = MANAGED_SESSION_LIMITS.maxJsonDepth - 3;
+    expect(describeCancel(deepest).commandId).toBe('cancel-1');
+    expect(() => describeCancel(deepest + 1)).toThrow(/maximum JSON depth/);
+  });
+
+  it('refuses a record larger than a reader accepts', () => {
+    const cwd = 'x'.repeat(MANAGED_SESSION_LIMITS.maxEventBytes);
+    expect(() => describeCancel(1, { cwd })).toThrow(/UTF-8 bytes/);
+  });
+});
 
 describe('collectNestedResourceRefs', () => {
   function closureRef(kind: string, seed: string): ManagedSessionDurableRef {

@@ -2319,6 +2319,8 @@ export const ZH: Messages = {
   'autofixPr.action.start': '自动修复',
   'autofixPr.action.startHint': (v) =>
     `在新会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
   'autofixPr.action.resume': '恢复监视',
   'autofixPr.action.resumeHint': (v) =>
     `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,

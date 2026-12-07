@@ -4,6 +4,8 @@
 
 Status: implemented with this design, 2026-12-06. Current-state claims are checked against `main` at `4ef193f064`, after A0 (#19250), B1 (#19233), A2 (#19251), A1 (#19270) and the first part of C1 (#19274) landed. This is item D of #19232. It amends the work pull protocol of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) (§4 "Request" and "Handling") and its holder channel (§7). It depends on [the request deadline from delivery](2026-12-05-managed-harness-request-delivery-deadline.md) (A1), which keeps a held prompt alive in the queue.
 
+Amended 2026-12-06 after #19289's review: a second index keeps the default delivery query in `id` order (§4.3), a recovered Turn waiting to be driven counts as running (§4.1), and §4.5 states the `childWait` contract as implemented.
+
 ## 1. Problem and current state
 
 In pull mode Java hands a Harness its Sessions' exchanges as items in its work poll, and the Harness runs each item as soon as it arrives:
@@ -56,7 +58,7 @@ At 32/s a Turn waits 38 s at P95 inside the Harness between receipt and its mode
 
 ### 4.1 Counting slots on the Harness
 
-- `running` is the set of Sessions whose `active` Turn is set and is not waiting for a foreground child (§4.5). `delivering` is the set of Sessions with a delivered `POST /session/{id}/prompt` item the Harness has not answered yet.
+- `running` is the set of Sessions whose `active` Turn is set and is not waiting for a foreground child (§4.5), plus those with no `active` Turn whose recovered Turn waits to be driven (`recoveredTurn`), which the prompt route already refuses as busy. `delivering` is the set of Sessions with a delivered `POST /session/{id}/prompt` item the Harness has not answered yet.
 - `turnSlots = min(100, max(0, maxTurns − |running ∪ delivering|))`, computed for each poll.
 - Turns the Harness starts by itself appear in `running`, so a Harness can run more Turns than its limit. It then reports 0 until enough of them end. Nothing is held for those Turns.
 - The Session registry exposes `freeTurnSlots(delivering)`, which returns `undefined` when no limit is set or the instance is not accepting work. The work poll keeps `delivering`, because only it sees delivered items.
@@ -70,7 +72,7 @@ At 32/s a Turn waits 38 s at P95 inside the Harness between receipt and its mode
 
 ### 4.3 Marking and delivery in Java
 
-- Schema: `ma_harness_request.is_turn_start TINYINT UNSIGNED NOT NULL DEFAULT 0`, with a check that it is 0 or 1. The index `idx_ma_harness_request_delivery` becomes `(holder_boot_id, state, is_turn_start)`, so both delivery queries below are index range scans in `id` order.
+- Schema: `ma_harness_request.is_turn_start TINYINT UNSIGNED NOT NULL DEFAULT 0`, with a check that it is 0 or 1. `idx_ma_harness_request_delivery (holder_boot_id, state)` stays as it is for a poll without a limit and for Session-free work, which take every kind in `id` order. A second index, `idx_ma_harness_request_turn_delivery (holder_boot_id, state, is_turn_start)`, serves the two passes of a limited poll. Each of the three queries is then an index range scan in `id` order. One three-column index for all of them would make the default query read the boot's whole backlog and sort it.
 - `HarnessRequestStore.Exchange` gains `startsTurn()`: `POST` and a path matching `^/session/[^/?]+/prompt$`. `enqueue` stores it. The channel and its callers do not change, and Session-free items are never Turn starts.
 - `HarnessRequestStore.deliver(bootId, limit, maxBodyBytes, turnSlots)`, with `turnSlots` nullable:
   - `null`: one query over all pending items, oldest first, exactly as today.
@@ -89,7 +91,7 @@ At 32/s a Turn waits 38 s at P95 inside the Harness between receipt and its mode
 
 A foreground child launch (the `agent` tool with `run_in_background: false`, or a foreground `workflow` launch) creates a child Session and waits inside the parent's Turn for its result. Java creates the child Session and dispatches its first Turn as an ordinary prompt to the child's holder, which can be the same Harness. If waiting parents counted as busy, parents could fill every slot while their children's prompts waited in Java for one; each parent would then wait until its Turn deadline.
 
-So a Turn does not count while it waits for a child. `HostedWorkspaceToolTurn.awaitChildToolResult` is the single wait used by the live launch, the workflow launch and the recovered wait (`resumeAgentWaitRuns`). It takes an optional `childWait(delta)` callback from the tool turn's options, calls it with +1 on entry and −1 in a `finally`. Both places that build a tool turn (`executeHostedTurn` and the takeover continuation) pass a callback that adjusts a counter on the Session's `active` Turn. A Turn is in `running` while that counter is 0. The counter lives on `active`, so it also goes away when the Turn ends.
+So a Turn does not count while it waits for a child. `HostedWorkspaceToolTurn.awaitChildToolResult` is the single wait used by the live launch, the workflow launch and the recovered wait (`resumeAgentWaitRuns`). It takes an optional `childWait: () => () => void` callback from the tool turn's child-agent options. It calls it on entry, which raises a counter on the Session's `active` Turn, and calls the function it returned in a `finally`, which lowers the counter again. Both places that build a tool turn (`executeHostedTurn` and the takeover continuation) pass that callback. A Turn is in `running` while that counter is 0. The counter lives on `active`, so it also goes away when the Turn ends.
 
 The slot a waiting parent stops using goes to the oldest held prompt, not necessarily to its child. That is enough: the slots are then held only by Turns that are not waiting for a child, and each of them ends by its own deadline, so held prompts keep moving. A child Session is never offered the `agent` or `workflow` tools, and a workflow child runs its agents in process, so a chain is one level deep.
 
@@ -99,7 +101,7 @@ Other waits still count: an approval or a question waiting for a person, a Runti
 
 | Area                      | Change                                                                                                             |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Schema (V1, edited)       | `ma_harness_request.is_turn_start` with its check; `idx_ma_harness_request_delivery` gains `is_turn_start`         |
+| Schema (V1, edited)       | `ma_harness_request.is_turn_start` with its check; new index `idx_ma_harness_request_turn_delivery`                |
 | `HarnessRequestStore`     | `Exchange.startsTurn()`; `deliver` with nullable `turnSlots`; `findPendingBoots` ignores Turn starts of full boots |
 | `JdbcHarnessRequestStore` | `enqueue` stores the mark; the two-step delivery; the extended pending-boots query                                 |
 | `HarnessWorkPoll`         | `Poll.turnSlots` and its validation; delivery passes it; the tick's wake rule                                      |
