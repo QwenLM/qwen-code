@@ -16333,15 +16333,12 @@ class QwenAgent implements Agent {
         const recording = sourceConfig.getChatRecordingService();
         if (recording) await recording.flush();
         const sessionService = sourceConfig.getSessionService();
-        const requestedName = normalizeRequestedBranchName(name);
-        let title = requestedName;
-        if (title === undefined) {
-          const sourceCustomTitle = recording?.getCurrentCustomTitle();
-          title = sourceCustomTitle
-            ? (normalizeDerivedBranchTitle(sourceCustomTitle) ??
-              sessionId.slice(0, 8))
-            : sessionId.slice(0, 8);
-        }
+        const title =
+          normalizeRequestedBranchName(name) ??
+          normalizeDerivedBranchTitle(
+            recording?.getCurrentCustomTitle() ?? '',
+          ) ??
+          sessionId.slice(0, 8);
         const newSessionId = randomUUID();
         const fork = () =>
           sessionService.forkSession(sessionId, newSessionId, {
@@ -16351,10 +16348,10 @@ class QwenAgent implements Agent {
             },
             title,
           });
-        if (recording) {
-          await recording.runWithWriteBarrier(fork);
-        } else {
-          await fork();
+        try {
+          await (recording ? recording.runWithWriteBarrier(fork) : fork());
+        } catch (error) {
+          throw mapSessionRestoreRequestError(error, sessionId);
         }
         return { newSessionId, title, displayName: title };
       }

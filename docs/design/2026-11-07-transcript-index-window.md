@@ -150,7 +150,9 @@ catalogs include this notice.
   branch abandoned before the window.
 - **Fork.** Forking materializes the full source history. The shared fork path
   checks the source size before reading and rejects files over 1 GiB with
-  `transcript_too_large`. A windowed session can be resumed and paged.
+  `transcript_too_large` for branches and side tasks. Fork output is staged one
+  record at a time to avoid the runtime's aggregate string length limit.
+  A windowed session can be resumed and paged.
 - **Rewind.** Turns before the window are not in the restored turn list or file
   history, so they cannot be selected as rewind targets.
 

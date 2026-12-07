@@ -4019,6 +4019,47 @@ describe('SessionService', () => {
       }
     });
 
+    it('forks without fitting the entire transcript into one string', async () => {
+      const firstText = 'a'.repeat(1024);
+      const lastText = 'é'.repeat(1024);
+      seedSession([
+        msg('u3', 'u2', 'user', 2, firstText, { cwd }),
+        msg('u4', 'u3', 'assistant', 3, lastText, { cwd }),
+      ]);
+      const openFile = fs.promises.open;
+      const open = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation(async (...args) => {
+          const handle = await openFile(...args);
+          if (isTmpOf(newId)(realPath.basename(String(args[0])))) {
+            const writeFile = handle.writeFile.bind(handle);
+            vi.spyOn(handle, 'writeFile').mockImplementation(
+              (data, options) => {
+                if (typeof data === 'string' && data.length > 1536) {
+                  throw new RangeError('test string length limit');
+                }
+                return writeFile(data, options);
+              },
+            );
+          }
+          return handle;
+        });
+
+      try {
+        const result = await fork();
+        expect(result.copiedCount).toBe(4);
+        const raw = fs.readFileSync(result.filePath, 'utf8');
+        expect(raw.endsWith('\n')).toBe(true);
+        expect(
+          readJsonl(result.filePath).map((record) => record['uuid']),
+        ).toEqual(['u1', 'u2', 'u3', 'u4']);
+        expect(raw).toContain(firstText);
+        expect(raw).toContain(lastText);
+      } finally {
+        open.mockRestore();
+      }
+    });
+
     it('copies the selected branch approval state into a fork', async () => {
       const { file, lines } = seedSession();
       lines[1]!['parentUuid'] = 'approval-yolo';
