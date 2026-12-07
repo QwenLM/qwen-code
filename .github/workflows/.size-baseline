@@ -30,6 +30,7 @@
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml
 14321 finalize-release.yml
+1229 hardening-pr-checks.yml
 1704 harness-ci.yml
 16647 live-host-release.yml
 5950 live-host.yml
