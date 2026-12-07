@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { DaemonSessionClient } from '../../src/daemon/DaemonSessionClient.js';
 import {
   DaemonClient,
   DaemonHttpError,
@@ -17,6 +18,7 @@ import {
 } from '../../src/daemon/DaemonClient.js';
 import type { DaemonTransport } from '../../src/daemon/DaemonTransport.js';
 import type { DaemonSessionAgentsStatus } from '../../src/daemon/index.js';
+import type { RestoreWorktreeSessionRequest } from '../../src/index.js';
 import { negotiateTransport } from '../../src/daemon/negotiateTransport.js';
 import { AcpHttpTransport } from '../../src/daemon/AcpHttpTransport.js';
 import {
@@ -147,6 +149,151 @@ function recordingFetch(
   ) as unknown as typeof globalThis.fetch;
   return { fetch: fetchImpl, calls };
 }
+
+describe('worktree snapshot restore', () => {
+  it('uses the snapshot-restore route and workspace-scoped restore fields', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, {
+        sessionId: 'id/with/slash',
+        workspaceCwd: '/work/secondary',
+        attached: false,
+        callbackReplay: [],
+        state: {},
+      }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await client.restoreWorktreeSession(
+      'id/with/slash',
+      {
+        workspaceCwd: '/work/secondary',
+        historyPageSize: 41,
+        approvalMode: 'yolo',
+        sourceType: 'fixture',
+        sourceId: 'fixture-1',
+      } satisfies RestoreWorktreeSessionRequest,
+      'local-client',
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(
+      'http://daemon/session/id%2Fwith%2Fslash/worktree-restore',
+    );
+    expect(calls[0]!.method).toBe('POST');
+    expect(calls[0]!.headers['x-qwen-client-id']).toBe('local-client');
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      cwd: '/work/secondary',
+      approvalMode: 'yolo',
+      historyPageSize: 41,
+      sourceType: 'fixture',
+      sourceId: 'fixture-1',
+    });
+  });
+
+  it('keeps legacy empty-body normalization for a primary-owned restore', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, {
+        sessionId: 's-1',
+        workspaceCwd: '/primary',
+        attached: false,
+        restoreState: {},
+      }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await client.restoreWorktreeSession('s-1');
+    expect(JSON.parse(calls[0]!.body!)).toEqual({});
+  });
+
+  it('makes scope explicit through a workspace client but refuses id-only selectors', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, {
+        sessionId: 's-1',
+        workspaceCwd: '/work/secondary',
+        attached: false,
+        state: {},
+      }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await client
+      .workspaceByCwd('/work/secondary')
+      .restoreWorktreeSession('s-1', { historyPageSize: 77 }, 'client-1');
+    expect(calls[0]!.url).toBe('http://daemon/session/s-1/worktree-restore');
+    expect(calls[0]!.headers['x-qwen-client-id']).toBe('client-1');
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      cwd: '/work/secondary',
+      historyPageSize: 77,
+    });
+
+    await expect(
+      client.workspaceByCwd('secondary-id').restoreWorktreeSession('s-1'),
+    ).rejects.toThrow('registered workspace cwd');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('returns a replay-ready session client after ordinary restore', async () => {
+    const compactedReplay = [{ id: 1, v: 1, type: 'session_update', data: {} }];
+    const liveJournal = [{ id: 27, v: 1, type: 'session_update', data: {} }];
+    const lifecycleReplay = [
+      { id: 26, v: 1, type: 'session_update', data: {} },
+    ];
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, {
+        sessionId: 's-1',
+        workspaceCwd: '/work/secondary',
+        state: { mode: 'replay-ready' },
+        lastEventId: 27,
+        eventEpoch: 'epoch-restore',
+        compactedReplay,
+        liveJournal,
+        lifecycleReplay,
+        lifecycleReplayIncomplete: true,
+        historyHasMore: true,
+        historyAnchorRecordId: 'anchor-restore-1',
+        replayProjectionWatermark: 17,
+        replayDegraded: true,
+        worktree: {
+          slug: 'recovered',
+          path: '/work/secondary/.qwen/worktrees/recovered',
+          branch: '',
+        },
+      }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const restored = await DaemonSessionClient.restoreWorktree(
+      client,
+      's-1',
+      {
+        workspaceCwd: '/work/secondary',
+      },
+      'restore-client',
+    );
+    expect(restored).toBeInstanceOf(DaemonSessionClient);
+    expect(restored.workspaceCwd).toBe('/work/secondary');
+    expect(restored.worktree?.branch).toBe('');
+    expect(restored.state).toEqual({ mode: 'replay-ready' });
+    expect(restored.replaySnapshot).toEqual({
+      compactedReplay,
+      liveJournal,
+      lifecycleReplay,
+      lifecycleReplayIncomplete: true,
+    });
+    expect(restored.lastEventId).toBe(27);
+    expect(restored.eventEpoch).toBe('epoch-restore');
+    expect(restored.historyHasMore).toBe(true);
+    expect(restored.historyAnchorRecordId).toBe('anchor-restore-1');
+    expect(restored.replayProjectionWatermark).toBe(17);
+    expect(restored.replayDegraded).toBe(true);
+    expect(restored.consumeReplaySnapshot().compactedReplay).toEqual(
+      compactedReplay,
+    );
+    expect(restored.replaySnapshot.compactedReplay).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('http://daemon/session/s-1/worktree-restore');
+    expect(calls[0]!.headers['x-qwen-client-id']).toBe('restore-client');
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      cwd: '/work/secondary',
+    });
+  });
+});
 
 describe('DaemonClient', () => {
   describe('MCP App request deadlines', () => {
@@ -884,7 +1031,7 @@ describe('DaemonClient', () => {
 
       expect(res).toEqual(body);
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
       );
       expect(calls[0]?.method).toBe('GET');
     });
@@ -901,7 +1048,7 @@ describe('DaemonClient', () => {
       });
 
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
       );
       // The client composes the caller signal with its timeout signal.
       const seen = calls[0]?.signal;
@@ -1783,6 +1930,18 @@ describe('DaemonClient', () => {
   });
 
   describe('model configuration', () => {
+    it('requests image catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.imageModelConfigurations();
+      await client.workspaceById('secondary').imageModelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/image-models',
+        'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
     it('loads configured models and patches a window reset as null', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { updated: true, requiresRestart: true }),
@@ -2745,6 +2904,47 @@ describe('DaemonClient', () => {
         [
           'GET',
           'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/42/files?cwd=%2Fwork%2Fsecondary&sessionId=sess-1',
+        ],
+      ]);
+    });
+
+    it('resolves a single PR reference over REST with optional worktree cwd and sessionId', async () => {
+      const resolved = {
+        v: 1 as const,
+        workspaceCwd: '/work/secondary',
+        status: 'pr' as const,
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'merged' as const,
+      };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, resolved),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest(
+            '42',
+            '/work/secondary/.qwen/worktrees/wt-1',
+            'sess-1',
+          ),
+      ).resolves.toEqual(resolved);
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest('https://github.com/o/r/pull/42'),
+      ).resolves.toEqual(resolved);
+
+      expect(calls.map((call) => [call.method, call.url])).toEqual([
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=42&cwd=%2Fwork%2Fsecondary%2F.qwen%2Fworktrees%2Fwt-1&sessionId=sess-1',
+        ],
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F42',
         ],
       ]);
     });
@@ -5414,6 +5614,138 @@ describe('DaemonClient', () => {
       });
     });
 
+    it('requires snapshot capability before posting a pinned prompt and verifies its receipt', async () => {
+      const digest = 'a'.repeat(64);
+      const body = {
+        prompt: [{ type: 'text' as const, text: 'hi' }],
+        pinSkills: true,
+        expectedSkillDigest: digest,
+      };
+      const { fetch, calls } = recordingFetch((req) =>
+        req.url.endsWith('/capabilities')
+          ? jsonResponse(200, { features: [] })
+          : jsonResponse(500, { error: 'unexpected prompt' }),
+      );
+      await expect(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }).promptNonBlocking(
+          's-1',
+          body,
+        ),
+      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+      expect(calls).toHaveLength(1);
+
+      let admittedDigest = digest;
+      const { fetch: supported } = recordingFetch((req) =>
+        req.url.endsWith('/capabilities')
+          ? jsonResponse(200, { features: ['turn_skill_file_snapshot'] })
+          : jsonResponse(202, {
+              promptId: 'p-1',
+              lastEventId: 1,
+              skillDigest: admittedDigest,
+            }),
+      );
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: supported,
+      });
+      await expect(
+        client.promptNonBlocking('s-1', body),
+      ).resolves.toMatchObject({
+        promptId: 'p-1',
+        skillDigest: digest,
+      });
+      admittedDigest = 'b'.repeat(64);
+      await expect(client.promptNonBlocking('s-1', body)).rejects.toThrow(
+        'did not confirm',
+      );
+    });
+
+    it('requires a usable event cursor and prompt identity in a pinned acceptance', async () => {
+      for (const receipt of [
+        { lastEventId: 0 },
+        { promptId: 'p', lastEventId: -1 },
+      ]) {
+        const { fetch } = recordingFetch((req) =>
+          req.url.endsWith('/capabilities')
+            ? jsonResponse(200, { features: ['turn_skill_file_snapshot'] })
+            : jsonResponse(202, { ...receipt, skillDigest: 'a'.repeat(64) }),
+        );
+        await expect(
+          new DaemonClient({
+            baseUrl: 'http://daemon',
+            fetch,
+          }).promptNonBlocking('s', {
+            pinSkills: true,
+            prompt: [{ type: 'text', text: 'test' }],
+          }),
+        ).rejects.toThrow('usable pinned prompt receipt');
+      }
+    });
+
+    it('rejects inconsistent resource pinning before contacting a legacy daemon', async () => {
+      const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const prompt = [{ type: 'text' as const, text: 'test' }];
+      for (const options of [
+        { expectedSkillDigest: 'a'.repeat(64) },
+        { pinExtensions: true, expectedExtensionGeneration: 1 },
+        { pinSkills: true, pinExtensions: true },
+        { pinSkills: true, expectedExtensionGeneration: 1 },
+        { pinSkills: true, expectedSkillDigest: 'invalid' },
+        {
+          pinSkills: true,
+          pinExtensions: true,
+          expectedExtensionGeneration: -1,
+        },
+      ]) {
+        await expect(
+          client.promptNonBlocking('s-1', { prompt, ...options }),
+        ).rejects.toThrow();
+        await expect(
+          client.prompt('s-1', { prompt, ...options }),
+        ).rejects.toThrow();
+      }
+      expect(calls).toHaveLength(0);
+    });
+
+    it('checks native skill session effects capability before sending and verifies its receipt', async () => {
+      const body = {
+        prompt: [{ type: 'text' as const, text: 'guarded' }],
+        pinSkills: true,
+        requireSessionSkillEffects: true,
+      };
+      let capable = false;
+      const { fetch, calls } = recordingFetch((req) =>
+        req.url.endsWith('/capabilities')
+          ? jsonResponse(200, {
+              features: capable
+                ? [
+                    'turn_skill_session_effects_check',
+                    'turn_skill_file_snapshot',
+                  ]
+                : ['turn_skill_file_snapshot'],
+            })
+          : jsonResponse(202, {
+              promptId: 'p-1',
+              lastEventId: 0,
+              skillDigest: 'a'.repeat(64),
+            }),
+      );
+      const client = () =>
+        new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await expect(
+        client().promptNonBlocking('s-1', body),
+      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+      expect(calls).toHaveLength(1);
+      capable = true;
+      await expect(client().promptNonBlocking('s-1', body)).rejects.toThrow(
+        'did not confirm the requested skill session effects',
+      );
+      expect(
+        calls.filter((call) => call.url.endsWith('/session/s-1/prompt')),
+      ).toHaveLength(1);
+    });
+
     it('maps invalid client id responses on non-blocking prompts', async () => {
       const { fetch, calls } = recordingFetch((req) => {
         if (req.url.endsWith('/session/s-1/prompt')) {
@@ -6385,6 +6717,44 @@ describe('DaemonClient', () => {
     });
   });
 
+  it('moves a session over REST when an ACP transport is configured', async () => {
+    const result = { sessionId: 'id/with/slash', workspaceCwd: '/work/target' };
+    const { fetch: restFetch, calls } = recordingFetch(() =>
+      jsonResponse(200, result),
+    );
+    const transport = new AcpHttpTransport(
+      'http://daemon',
+      'secret',
+      restFetch,
+    );
+    const transportFetch = vi
+      .spyOn(transport, 'fetch')
+      .mockResolvedValue(jsonResponse(404, { error: 'No ACP mapping' }));
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      transport,
+    });
+
+    await expect(
+      client.moveSession('id/with/slash', {
+        workspaceCwd: '/work/source',
+        targetCwd: '/work/target',
+      }),
+    ).resolves.toEqual(result);
+    expect(transportFetch).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://daemon/session/id%2Fwith%2Fslash/move',
+      headers: {
+        authorization: 'Bearer secret',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetCwd: '/work/target', cwd: '/work/source' }),
+    });
+  });
+
   describe('branchSession', () => {
     it('keeps the v1 latest-state branch immediately usable', async () => {
       const reply = {
@@ -6628,6 +6998,13 @@ describe('DaemonClient', () => {
 
       expect(calls[0]?.url).toBe(
         'http://daemon/session/main-1/tasks?includeSubSessions=true',
+      );
+      await client.sessionTasks('main-1', undefined, {
+        includeSubSessions: true,
+        includeRemoteSubSessions: true,
+      });
+      expect(calls[1]?.url).toBe(
+        'http://daemon/session/main-1/tasks?includeSubSessions=true&includeRemoteSubSessions=true',
       );
     });
   });
@@ -6877,6 +7254,23 @@ describe('DaemonClient', () => {
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
       await client.deleteSessionsData(['s-1'], 'client-1');
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+    });
+
+    it('sends requireIdle option with optional client identity', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { removed: ['s-1'], notFound: [], errors: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.deleteSessionsData(
+        ['s-1'],
+        { requireIdle: true },
+        'client-2',
+      );
+      expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-2');
+      expect(JSON.parse(calls[0]!.body!)).toEqual({
+        sessionIds: ['s-1'],
+        requireIdle: true,
+      });
     });
 
     it('sends Content-Type application/json', async () => {
@@ -11759,6 +12153,44 @@ describe('DaemonClient', () => {
       });
     });
 
+    it('forwards content=true on workspace-qualified memory reads', async () => {
+      const snapshot = {
+        v: 1,
+        workspaceCwd: '/work/b',
+        initialized: true,
+        files: [
+          {
+            kind: 'memory_file' as const,
+            path: '/work/b/QWEN.md',
+            scope: 'workspace' as const,
+            bytes: 12,
+            content: '# Secondary\n',
+          },
+        ],
+        totalBytes: 12,
+        fileCount: 1,
+        ruleCount: 0,
+      };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, snapshot),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await expect(
+        client.workspaceByCwd('/work/b').workspaceMemory({
+          includeContent: true,
+        }),
+      ).resolves.toEqual(snapshot);
+      expect(calls[0]).toMatchObject({
+        method: 'GET',
+        url: 'http://daemon/workspaces/%2Fwork%2Fb/memory?content=true',
+      });
+      await client.workspaceByCwd('/work/b').workspaceMemory();
+      expect(calls[1]).toMatchObject({
+        method: 'GET',
+        url: 'http://daemon/workspaces/%2Fwork%2Fb/memory',
+      });
+    });
+
     it('POSTs /workspace/memory and forwards X-Qwen-Client-Id', async () => {
       const reply = {
         ok: true,
@@ -12238,7 +12670,7 @@ describe('DaemonClient', () => {
     });
 
     it('streams stateless workspace generation with the session envelope', async () => {
-      const { fetch } = recordingFetch(() =>
+      const { fetch, calls } = recordingFetch(() =>
         sseResponse(
           `data: ${JSON.stringify({ v: 1, type: 'started', requestId: 'request-1', model: 'qwen-plus', modelSource: 'fast' })}\n\n` +
             `data: ${JSON.stringify({ v: 1, type: 'delta', requestId: 'request-1', seq: 0, text: 'hello' })}\n\n` +
@@ -12275,7 +12707,68 @@ describe('DaemonClient', () => {
           modelSource: 'fast',
         },
       ]);
+      expect(calls.map(({ url, body }) => ({ url, body }))).toEqual([
+        {
+          url: 'http://daemon/workspace/generate',
+          body: JSON.stringify({ prompt: 'say hello' }),
+        },
+      ]);
     });
+
+    it('negotiates workspace generation options before sending them', async () => {
+      const { fetch, calls } = recordingFetch(({ url }) =>
+        url.endsWith('/capabilities')
+          ? jsonResponse(200, { features: ['workspace_generation_options'] })
+          : sseResponse(
+              'data: {"v":1,"type":"done","requestId":"r","model":"fast","modelSource":"fast"}\n\n',
+            ),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const events = client.generateWorkspaceContent('say hello', {
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+        clientId: 'host',
+      });
+      await expect(events.next()).resolves.toMatchObject({
+        value: { type: 'done', modelSource: 'fast' },
+      });
+      await events.next();
+      expect(calls.map(({ url }) => url)).toEqual([
+        'http://daemon/capabilities',
+        'http://daemon/workspace/generate',
+      ]);
+      expect(calls[1]?.headers['x-qwen-client-id']).toBe('host');
+      expect(JSON.parse(calls[1]!.body!)).toEqual({
+        prompt: 'say hello',
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+      });
+    });
+
+    it.each([
+      { workspaceId: 'secondary' },
+      { modelPolicy: 'fast-only' as const },
+      { reasoningEffort: 'low' as const },
+    ])(
+      'refuses workspace generation options on older daemons',
+      async (options) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { features: ['workspace_generation'] }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.generateWorkspaceContent('say hello', options).next(),
+        ).rejects.toMatchObject({
+          name: 'DaemonCapabilityMissingError',
+          capability: 'workspace_generation_options',
+        });
+        expect(calls.map(({ url }) => url)).toEqual([
+          'http://daemon/capabilities',
+        ]);
+      },
+    );
 
     it('keeps structured workspace agent generation compatible', async () => {
       const generated = {
@@ -12450,6 +12943,22 @@ describe('DaemonClient', () => {
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     });
 
+    it('requests fresh model discovery only when explicitly requested', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { status: 'applied' }),
+      );
+      const workspace = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+      }).workspaceByCwd('/work');
+      await workspace.reloadModelProviders();
+      await workspace.reloadModelProviders({ refreshModels: true });
+      expect(JSON.parse(calls[0]!.body as string)).toEqual({});
+      expect(JSON.parse(calls[1]!.body as string)).toEqual({
+        refreshModels: true,
+      });
+    });
+
     it('workspaceById and workspaceByCwd call workspace-qualified agents routes', async () => {
       const list = {
         v: 1,
@@ -12587,6 +13096,13 @@ describe('DaemonClient', () => {
         workspace.deleteSessionsData(['s-1'], 'client-1'),
       ).resolves.toEqual(replies['/sessions/delete']);
       await expect(
+        workspace.deleteSessionsData(
+          ['s-1'],
+          { requireIdle: true },
+          'client-4',
+        ),
+      ).resolves.toEqual(replies['/sessions/delete']);
+      await expect(
         workspace.archiveSessionsData(
           ['s-1'],
           { resolveConflicts: true, requireIdle: true },
@@ -12599,16 +13115,19 @@ describe('DaemonClient', () => {
 
       expect(calls.map((c) => [c.method, c.url])).toEqual([
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
+        ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/archive'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/unarchive'],
       ]);
       expect(calls.map((c) => c.headers['x-qwen-client-id'])).toEqual([
         'client-1',
+        'client-4',
         'client-2',
         'client-3',
       ]);
       expect(calls.map((call) => JSON.parse(call.body!))).toEqual([
         { sessionIds: ['s-1'] },
+        { sessionIds: ['s-1'], requireIdle: true },
         {
           sessionIds: ['s-1'],
           resolveConflicts: true,

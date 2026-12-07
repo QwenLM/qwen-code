@@ -9,11 +9,6 @@ on:
       source:
         required: true
         type: 'string'
-    secrets:
-      ALIYUN_OSS_ACCESS_KEY_ID:
-        required: true
-      ALIYUN_OSS_ACCESS_KEY_SECRET:
-        required: true
   workflow_dispatch:
     inputs:
       version:
@@ -43,6 +38,7 @@ jobs:
     permissions:
       actions: 'read'
       contents: 'read'
+      id-token: 'write'
     steps:
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -132,18 +128,26 @@ jobs:
           rm -rf "$tmp_dir"
           "$HOME/.local/bin/ossutil" >/dev/null
 
+      - name: 'Authenticate to Aliyun via OIDC'
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-run-${{ github.run_id }}'
+          role-session-expiration: '900'
+
       - name: 'Configure Aliyun OSS credentials'
         env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
           ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
         run: |
           set -euo pipefail
-          if [[ -z "$ALIYUN_OSS_ACCESS_KEY_ID" || -z "$ALIYUN_OSS_ACCESS_KEY_SECRET" ]]; then
-            echo '::error::Missing Aliyun OSS credentials in the production-release environment.'
+          umask 077
+          if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+            echo '::error::Missing Aliyun STS credentials from OIDC authentication in the production-release environment.'
             exit 1
           fi
-          ossutil config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIYUN_OSS_ACCESS_KEY_ID" -k "$ALIYUN_OSS_ACCESS_KEY_SECRET" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
+          ossutil config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIBABA_CLOUD_ACCESS_KEY_ID" -k "$ALIBABA_CLOUD_ACCESS_KEY_SECRET" -t "$ALIBABA_CLOUD_SECURITY_TOKEN" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
 
       - name: 'Upload versioned assets to Aliyun OSS'
         env:
@@ -219,4 +223,4 @@ jobs:
 
       - name: 'Cleanup Aliyun OSS credentials'
         if: '${{ always() }}'
-        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig"'
+        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig" /tmp/token'

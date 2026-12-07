@@ -26,6 +26,10 @@ import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 import type { DaemonLogger } from './daemon-logger.js';
+import {
+  DISABLED_LOAD_ADMISSION_SNAPSHOT,
+  type LoadAdmissionSnapshot,
+} from './load-admission.js';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 
@@ -1156,6 +1160,108 @@ describe('buildDaemonStatusResponse', () => {
     });
   });
 
+  it('reports the load admission snapshot and warns while overloaded', async () => {
+    const snapshot: LoadAdmissionSnapshot = {
+      enabled: true,
+      overloaded: true,
+      reason: 'cpu_load',
+      loadRatio: 2.5,
+      eventLoopLagP99Ms: 120,
+      sampledAtMs: 1_000,
+    };
+    const response = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ loadAdmissionSnapshot: snapshot }),
+    );
+
+    expect(response.runtime.loadAdmission).toEqual(snapshot);
+    expect(response).toMatchObject({
+      status: 'warning',
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'system_overloaded',
+          severity: 'warning',
+        }),
+      ]),
+    });
+  });
+
+  it('reports a normal load admission snapshot without an issue', async () => {
+    const snapshot: LoadAdmissionSnapshot = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.3,
+      eventLoopLagP99Ms: 12,
+      sampledAtMs: 1_000,
+    };
+    const response = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({ loadAdmissionSnapshot: snapshot }),
+    );
+
+    expect(response.runtime.loadAdmission).toEqual(snapshot);
+    expect(
+      response.issues.filter((issue) => issue.code === 'system_overloaded'),
+    ).toHaveLength(0);
+  });
+
+  it('reports the disabled snapshot without an issue', async () => {
+    const response = await buildDaemonStatusResponse(
+      'summary',
+      makeOptions({
+        loadAdmissionSnapshot: DISABLED_LOAD_ADMISSION_SNAPSHOT,
+      }),
+    );
+
+    expect(response.runtime.loadAdmission).toEqual(
+      DISABLED_LOAD_ADMISSION_SNAPSHOT,
+    );
+    expect(
+      response.issues.filter((issue) => issue.code === 'system_overloaded'),
+    ).toHaveLength(0);
+  });
+
+  it('stamps generatedAt at observation time, before full diagnostics resolve (R6-4)', async () => {
+    // A client arbitrating between summary and full by `generatedAt` must not
+    // see a slow full report outrank a newer summary: the load reading is taken
+    // before the await, so the stamp has to be taken there too.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const options = makeOptions({
+      loadAdmissionSnapshot: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.2,
+        eventLoopLagP99Ms: 5,
+        sampledAtMs: 1_000,
+      },
+    });
+    options.workspace = {
+      ...options.workspace,
+      getWorkspaceMcpStatus: async () => {
+        await gate;
+        return okStatus({ servers: [] });
+      },
+    } as unknown as DaemonWorkspaceService;
+
+    const pending = buildDaemonStatusResponse('full', options);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const releasedAt = Date.now();
+    release();
+    const full = await pending;
+    expect(Date.parse(full.generatedAt)).toBeLessThan(releasedAt);
+  });
+
+  it('omits the load admission section when no monitor is wired', async () => {
+    const response = await buildDaemonStatusResponse('summary', makeOptions());
+
+    expect(response.runtime.loadAdmission).toBeUndefined();
+  });
+
   it('uses total admission live count for total session capacity warnings', async () => {
     const options = makeOptions({
       totalAdmissionLiveCount: 8,
@@ -1544,11 +1650,72 @@ describe('buildDaemonStatusResponse', () => {
       getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
     });
     expect(withSeries.runtime.metrics?.series).toHaveLength(1);
+    expect(withSeries.runtime.metrics?.slowRoutes).toBeUndefined();
+
+    const withSlowRoutes = await buildDaemonStatusResponse('summary', {
+      ...base,
+      getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
+      getSlowRoutes: () => [
+        {
+          route: 'GET /workspaces/:workspace/autofix-pr/watches',
+          count: 14,
+          maxMs: 1_820,
+          avgMs: 910,
+          slowCount: 14,
+          lastSeenAtMs: 123_456,
+        },
+      ],
+    });
+    expect(withSlowRoutes.runtime.metrics?.slowRoutes).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 14,
+        maxMs: 1_820,
+        avgMs: 910,
+        slowCount: 14,
+        lastSeenAtMs: 123_456,
+      },
+    ]);
+
+    // Empty slowRoutes is emitted as `[]` so clients can distinguish a
+    // measured zero from an older daemon omitting the field (`undefined`).
+    const withEmptySlowRoutes = await buildDaemonStatusResponse('summary', {
+      ...base,
+      getMetricsSeries: () => [{ t: 1 } as DaemonMetricsBucket],
+      getSlowRoutes: () => [],
+    });
+    expect(withEmptySlowRoutes.runtime.metrics?.slowRoutes).toEqual([]);
 
     // Omitting the provider leaves no `metrics` key — backward compatible with
     // older clients that don't expect it.
     const without = await buildDaemonStatusResponse('summary', base);
     expect(without.runtime.metrics).toBeUndefined();
+  });
+
+  it('wires DaemonMetricsRing recordRequest into runtime.metrics.slowRoutes', async () => {
+    const { DaemonMetricsRing } = await import('./daemon-metrics-ring.js');
+    const ring = new DaemonMetricsRing({ capacity: 10 });
+    ring.recordRequest(
+      1_450,
+      200,
+      'GET /workspaces/:workspace/autofix-pr/watches',
+      10_000,
+    );
+    const response = await buildDaemonStatusResponse('summary', {
+      ...makeOptions({}),
+      getMetricsSeries: () => ring.snapshot(),
+      getSlowRoutes: () => ring.slowRoutesSnapshot({ nowMs: 10_000 }),
+    });
+    expect(response.runtime.metrics?.slowRoutes).toEqual([
+      {
+        route: 'GET /workspaces/:workspace/autofix-pr/watches',
+        count: 1,
+        maxMs: 1_450,
+        avgMs: 1_450,
+        slowCount: 1,
+        lastSeenAtMs: 10_000,
+      },
+    ]);
   });
 
   it('reports permanently failed channel worker snapshots as errors', async () => {
@@ -2443,6 +2610,7 @@ interface MakeOptionsInput {
   lastActivityAt?: number | null;
   totalAdmissionLiveCount?: number;
   totalAdmissionInFlight?: number;
+  loadAdmissionSnapshot?: LoadAdmissionSnapshot;
   daemonLog?: DaemonLogger;
   writerIdleTimeoutMs?: number;
 }
@@ -2542,6 +2710,7 @@ function makeOptions(input: MakeOptionsInput = {}): BuildDaemonStatusOptions {
         hostedEvents: 0,
         acpSse: 0,
         acpWs: 0,
+        daemonLink: 0,
       },
       byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
     }),
@@ -2566,6 +2735,9 @@ function makeOptions(input: MakeOptionsInput = {}): BuildDaemonStatusOptions {
             inFlight: input.totalAdmissionInFlight!,
           }),
         }),
+    ...(input.loadAdmissionSnapshot
+      ? { getLoadAdmissionSnapshot: () => input.loadAdmissionSnapshot! }
+      : {}),
   };
 }
 

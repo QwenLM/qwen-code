@@ -34,6 +34,7 @@ import {
 } from './config.js';
 import type { Settings } from './settings.js';
 import * as ServerConfig from '@qwen-code/qwen-code-core';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
@@ -1579,6 +1580,28 @@ describe('loadCliConfig', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['imageModel', 'voiceModel'] as const)(
+    'does not fetch subscription catalogs at startup for a saved %s without cache',
+    async (key) => {
+      vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+        true,
+      );
+      const scenes = vi
+        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionScenes')
+        .mockResolvedValue({ scenes: {}, cached: false });
+      const models = vi
+        .spyOn(ServerConfig.Config.prototype, 'refreshSubscriptionModels')
+        .mockResolvedValue({ models: ['chat'], cached: false });
+      process.argv = ['node', 'script.js'];
+      const argv = await parseArguments();
+
+      await loadCliConfig({ [key]: 'qwen-subscription:saved-model' }, argv);
+
+      expect(scenes).not.toHaveBeenCalled();
+      expect(models).not.toHaveBeenCalled();
+    },
+  );
+
   it('H03 forwards only an explicitly supplied workflow ancestor provider', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -1911,7 +1934,7 @@ describe('loadCliConfig', () => {
     await loadCliConfig(
       {
         tools: {
-          codeModeOnly: true,
+          mode: 'repl',
           truncateToolOutputThreshold: 2500,
           shell: { defaultTimeoutMs: 45000 },
         },
@@ -1921,7 +1944,7 @@ describe('loadCliConfig', () => {
     );
     expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        codeModeOnly: false,
+        toolMode: 'direct',
         disableAllHooks: true,
         mcpServers: {},
         overrideExtensions: [],
@@ -3334,20 +3357,47 @@ describe('loadCliConfig', () => {
     },
   );
 
-  it('does not prepare a Generated UI server for Safe mode', async () => {
-    process.argv = ['node', 'script.js', '--safe-mode'];
-    const argv = await parseArguments();
-    await loadCliConfig({ experimental: { generatedUi: true } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bundledGeneratedUi: {
+  it.each([false, true])(
+    'only reads the latest Generated UI startup setting for supported runtimes (Safe mode: %s)',
+    async (safeMode) => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...(safeMode ? ['--safe-mode'] : []),
+      ];
+      const argv = await parseArguments();
+      const readGeneratedUiStartupSetting = vi.fn().mockReturnValue(false);
+      await loadCliConfig(
+        { experimental: { generatedUi: true } },
+        argv,
+        process.cwd(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        { readGeneratedUiStartupSetting },
+      );
+      const candidate =
+        mockConfigConstructorParams.mock.lastCall?.[0].bundledGeneratedUi;
+      expect(readGeneratedUiStartupSetting).not.toHaveBeenCalled();
+      if (safeMode) {
+        expect(candidate).toEqual({
           enabled: true,
           unavailableReason: 'unsupported-runtime',
           explicit: true,
-        },
-      }),
-    );
-  });
+        });
+      } else {
+        expect(typeof candidate === 'function' && candidate(false)).toEqual({
+          enabled: false,
+        });
+        expect(readGeneratedUiStartupSetting).toHaveBeenCalledExactlyOnceWith(
+          false,
+        );
+      }
+    },
+  );
 
   it('should keep the session writer lease disabled by default', async () => {
     process.argv = ['node', 'script.js'];
@@ -5237,6 +5287,22 @@ describe('mergeExcludeTools', () => {
     expect(codeMode.getToolMode()).toBe('code_mode_only');
   });
 
+  it.each(['direct', 'code_mode', 'repl'] as const)(
+    'selects %s ahead of the legacy flag',
+    async (mode) => {
+      process.argv = ['node', 'script.js'];
+      const config = await loadCliConfig(
+        { tools: { mode, codeModeOnly: mode === 'direct', freeform: true } },
+        await parseArguments(),
+        undefined,
+        [],
+      );
+      expect(config.getCodeModeOnly()).toBe(mode !== 'direct');
+      expect(config.getFreeform()).toBe(mode !== 'direct');
+      expect(!!config.getCodeModeSession()).toBe(mode === 'repl');
+    },
+  );
+
   it('should only enable tools.freeform inside CodeModeOnly', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -5265,13 +5331,14 @@ describe('mergeExcludeTools', () => {
       process.argv = ['node', 'script.js', flag];
       const argv = await parseArguments();
       const config = await loadCliConfig(
-        { tools: { codeModeOnly: true, freeform: true } },
+        { tools: { mode: 'repl', freeform: true } },
         argv,
         undefined,
         [],
       );
 
       expect(config.getCodeModeOnly()).toBe(false);
+      expect(config.getCodeModeSession()).toBeUndefined();
       expect(config.getFreeform()).toBe(false);
     },
   );
@@ -6459,6 +6526,22 @@ describe('loadCliConfig with includeDirectories', () => {
     expect(NativeLspService).not.toHaveBeenCalled();
   });
 
+  it('keeps the retention limit out of the static worktree config', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'retention-config-'));
+    try {
+      const argv = await parseArguments();
+      await loadCliConfig(
+        { worktree: { maxRetained: 0 } } as Settings,
+        argv,
+        cwd,
+      );
+      const forwarded = mockConfigConstructorParams.mock.lastCall?.[0];
+      expect(forwarded.worktree).not.toHaveProperty('maxRetained');
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   describe('project hooks approval gate', () => {
     const projectHooks = { SessionStart: [{ hooks: [] }] };
     const cwd = path.resolve(path.sep, 'home', 'user', 'project');
@@ -7412,47 +7495,25 @@ describe('loadCliConfig chatCompression', () => {
     });
   });
 
-  it('passes model.loopProtection to the core config, defaulting to warn', async () => {
+  it('leaves the per-turn tool-call cap off unless maxToolCallsPerTurn is set', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
-    const load = (loopProtection?: unknown) =>
-      loadCliConfig(
-        { model: { loopProtection } } as Settings,
-        argv,
-        undefined,
-        [],
-      );
-    expect((await load('stop')).getLoopProtection()).toBe('stop');
-    expect((await load('off')).getLoopProtection()).toBe('off');
-    expect((await load()).getLoopProtection()).toBe('warn');
-    expect((await load('never')).getLoopProtection()).toBe('warn');
-  });
-
-  it('warns once about an invalid model.loopProtection value', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      for (let i = 0; i < 2; i++) {
-        const config = await loadCliConfig(
-          { model: { loopProtection: 'Stop' } } as unknown as Settings,
-          argv,
-          undefined,
-          [],
-        );
-        expect(config.getLoopProtection()).toBe('warn');
-      }
-      const warnings = errorSpy.mock.calls.filter(([message]) =>
-        String(message).includes('model.loopProtection'),
-      );
-      expect(warnings).toEqual([
-        [
-          'WARNING: Invalid model.loopProtection value "Stop": expected "warn", "stop" or "off"; using the default "warn".',
-        ],
-      ]);
-    } finally {
-      errorSpy.mockRestore();
-    }
+    const load = (model: Settings['model']) =>
+      loadCliConfig({ model } as Settings, argv, undefined, []);
+    expect((await load({})).getMaxToolCallsPerTurn()).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+    expect(
+      (await load({ maxToolCallsPerTurn: 100 })).getMaxToolCallsPerTurn(),
+    ).toBe(100);
+    expect(
+      (
+        await load({
+          loopProtection: 'stop',
+          skipLoopDetection: false,
+        } as unknown as Settings['model'])
+      ).getMaxToolCallsPerTurn(),
+    ).toBe(Number.POSITIVE_INFINITY);
   });
 
   it('should have undefined chatCompression if not in settings', async () => {
@@ -8000,13 +8061,6 @@ describe('loadCliConfig approval mode', () => {
     argv.yolo = true;
     const config = await loadCliConfig({}, argv, undefined, []);
     expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.DEFAULT);
-  });
-
-  it('should fall back to --yolo behavior when --approval-mode is not set', async () => {
-    process.argv = ['node', 'script.js', '--yolo'];
-    const argv = await parseArguments();
-    const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ServerConfig.ApprovalMode.YOLO);
   });
 
   // --- Untrusted Folder Scenarios ---

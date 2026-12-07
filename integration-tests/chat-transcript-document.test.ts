@@ -21,14 +21,17 @@ import {
   toHtml,
 } from '../packages/cli/src/ui/utils/export/formatters/html.js';
 import { escapeJsonForHtmlScriptData } from '../packages/cli/src/ui/utils/export/html-script-data.js';
-import { documentExportBudgetMs } from './document-export-budget.js';
+import {
+  assertDocumentBudget,
+  documentCaseCeilingMs,
+} from './document-export-budget.js';
+import { loadPublishedRendererAssets } from './published-renderer-assets.js';
 
 const RENDERER_VERSION = EXPORT_TRANSCRIPT_RENDERER_VERSION;
 const RENDERER_URL = `https://unpkg.com/@qwen-code/qwen-code@${RENDERER_VERSION.split('+')[0]}/export-transcript-document.js`;
 const RENDERER_CSS_URL = `https://unpkg.com/@qwen-code/qwen-code@${RENDERER_VERSION.split('+')[0]}/export-transcript-document.css`;
 const EXPORTED_AT = '2026-08-16T01:00:00.000Z';
 const CANARY = 'CHAT_TRANSCRIPT_TEST_SECRET_DO_NOT_EXPORT';
-const MAX_DOCUMENT_DURATION_MS = documentExportBudgetMs(process.env);
 const MAX_HEAP_DELTA_BYTES = 512 * 1024 * 1024;
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtureRoot = resolve(
@@ -619,14 +622,14 @@ describe('ExportTranscriptDocument browser gate', () => {
         /(?:1969-12-31|1970-01-01)/,
       );
       await expectConnectSrcCspEnforced(page);
-      expect(durationMs).toBeLessThan(MAX_DOCUMENT_DURATION_MS);
+      assertDocumentBudget(durationMs, process.env);
       const heapDeltaBytes = Math.max(0, heapAfter - heapBefore);
       expect(heapDeltaBytes).toBeLessThan(MAX_HEAP_DELTA_BYTES);
       await page.close();
       await browser.close();
       browser = undefined;
     },
-    MAX_DOCUMENT_DURATION_MS + 30_000,
+    documentCaseCeilingMs(process.env),
   );
 
   it('renders a stable error page for incompatible document envelopes', async () => {
@@ -738,35 +741,37 @@ describe('ExportTranscriptDocument browser gate', () => {
   });
 
   it('opens V1 and rejects V2 with the pinned pre-V2 public renderer', async () => {
-    const legacyIdentity = '0.28.3+88485ce86a090982';
+    const legacyVersion = '0.28.3';
+    const legacyIdentity = legacyVersion + '+88485ce86a090982';
+    const legacyBase = `https://unpkg.com/@qwen-code/qwen-code@${legacyVersion}/`;
     const legacyAssets = [
       {
-        url: 'https://unpkg.com/@qwen-code/qwen-code@0.28.3/export-transcript-document.js',
+        file: 'export-transcript-document.js',
         integrity:
           'sha384-RmZTu+dlEMG0jEt1MPe6uwIFPUR0wy3BVWW/vf8HIJwf0DvYK5GVg9c8F+mo3xei',
         bytes: 2_149_861,
       },
       {
-        url: 'https://unpkg.com/@qwen-code/qwen-code@0.28.3/export-transcript-document.css',
+        file: 'export-transcript-document.css',
         integrity:
           'sha384-1b7aeIUXXz756dLmrlvZotdgyGVkZgJTxDJSHyrGt+l87CPiuPqosQM4Uz7dElT7',
         bytes: 2_426_053,
       },
-    ];
-    // Fetch immutable public bytes and verify them before serving only these
-    // two requests through Chromium's route handler.
-    const publishedAssets = await Promise.all(
-      legacyAssets.map(async ({ url, integrity, bytes }) => {
-        const response = await fetch(url);
-        expect(response.ok, `${url}: HTTP ${response.status}`).toBe(true);
-        const asset = Buffer.from(await response.arrayBuffer());
-        expect(asset.byteLength).toBe(bytes);
-        expect(
-          `sha384-${createHash('sha384').update(asset).digest('base64')}`,
-        ).toBe(integrity);
-        return asset;
-      }),
-    );
+    ].map((asset) => ({ ...asset, url: legacyBase + asset.file }));
+    const publishedAssets = await loadPublishedRendererAssets({
+      packageName: '@qwen-code/qwen-code',
+      version: legacyVersion,
+      assets: legacyAssets,
+    });
+    // Every source must match the same pinned bytes before Chromium uses them.
+    legacyAssets.forEach(({ url, integrity, bytes }, index) => {
+      const asset = publishedAssets[index]!;
+      expect(asset.byteLength, url).toBe(bytes);
+      expect(
+        `sha384-${createHash('sha384').update(asset).digest('base64')}`,
+        url,
+      ).toBe(integrity);
+    });
 
     const prompt = '/loop 60 seconds: preserve this V1 instruction';
     const cronRecord = {
