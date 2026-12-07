@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
@@ -37,12 +38,13 @@ final class ChildSessionAdmissions {
     private final JdbcManagedAgentDefinitionStore definitions;
     private final ExtensionPackages extensionPackages;
     private final boolean workspaceFilesEnabled;
+    private final JdbcManagedWorkspaceRegistry workspaces;
 
     ChildSessionAdmissions(JdbcTemplate jdbc, Clock clock, AgentStoreRows storeRows,
             AgentEventJournal eventJournal, AgentSessionCommands sessionCommands,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcManagedSessionSkills creationSkills, JdbcManagedAgentDefinitionStore definitions,
-            ExtensionPackages extensionPackages, boolean workspaceFilesEnabled) {
+            ExtensionPackages extensionPackages, boolean workspaceFilesEnabled, JdbcManagedWorkspaceRegistry workspaces) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.storeRows = storeRows;
@@ -54,6 +56,7 @@ final class ChildSessionAdmissions {
         this.definitions = definitions;
         this.extensionPackages = extensionPackages;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
+        this.workspaces = workspaces;
     }
 
     static String childActorOf(String parentSessionId) {
@@ -102,11 +105,35 @@ final class ChildSessionAdmissions {
         }
         SessionRecord parent = storeRows.requireSessionForUpdate(tenantId,
                 parentSessionId);
+        boolean external = parent.workspace() != null && workspaces.isExternal(parent.workspace());
+        if (external && !existing.isEmpty()) {
+            WorkspaceCommand receipt = existing.getFirst();
+            if (!requestDigest.equals(receipt.requestDigest())) {
+                throw new ManagedAgentException(409, "idempotency_conflict", "The child creation request changed.");
+            }
+            if (ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, receipt.sessionId())) {
+                return new Admission(receipt.sessionId(), receipt.turnId(), true, false);
+            }
+        }
         if (parent.workspace() == null || !"ACTIVE".equals(parent.status())
                 || WorkspaceToolProfiles.EXTERNAL_FILES.equals(parent.toolProfile())) {
             throw new ManagedAgentException(409,
                     "child_parent_unavailable",
                     "The parent Session cannot admit a child.");
+        }
+        String inheritedRules = null;
+        if (external) {
+            if (parent.publicChildAgentsVersion() != 1 || !WorkspaceToolProfiles.SHELL.equals(parent.toolProfile())
+                    || parent.agentDefinitionDigest() == null || !ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, parentSessionId)
+                    || !parentSessionId.equals(lineage.parentSessionId()) || !parentSessionId.equals(lineage.rootSessionId())
+                    || !idempotencyKey.equals(com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection
+                            .recordKey(parentSessionId, "child_run", lineage.parentChildRunId()))
+                    || lineage.depth() != 1 || childCwdRelative != null || input.isEmpty() || snapshot == null
+                    || snapshot.path("version").asInt() != 2 || snapshot.path("modelRoute").has("origin")
+                    || !workspaces.externalPackageChildrenAllowed(parent.workspace())) {
+                throw new ManagedAgentException(409, "child_parent_unavailable", "An external package child requires its admitted root and pinned launch.");
+            }
+            inheritedRules = requireExternalLaunchPolicy(parent, lineage, snapshot);
         }
         if (parent.publicChildAgentsVersion() == 1) {
             if (snapshot == null || !snapshot.path("version").isIntegralNumber() || !Set.of(1, 2).contains(snapshot.path("version").asInt()) || lineage.depth() != 1
@@ -240,9 +267,11 @@ final class ChildSessionAdmissions {
             modelConfigs.inherit(tenantId, parentSessionId, sessionId);
         }
         if (snapshot != null) {
-            String owner = jdbc.queryForObject("SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session WHERE tenant_id=? AND session_id=?", String.class, tenantId, parentSessionId);
-            jdbc.update("UPDATE ma_session SET public_child_agents_version=1, owner_actor_key=?, approval_mode=?, selected_approval_mode=NULL, approval_revision=0, model_id=?, model_revision=1 WHERE tenant_id=? AND session_id=?",
-                    owner, snapshot.path("approvalMode").asText(), snapshot.path("modelId").asText(), tenantId, sessionId);
+            String mode = snapshot.path("approvalMode").asText();
+            jdbc.update("UPDATE ma_session SET public_child_agents_version=1, approval_mode=?, selected_approval_mode=?,"
+                            + " approval_revision=?, permission_rules_json=?, model_id=?, model_revision=1 WHERE tenant_id=? AND session_id=?",
+                    mode, inheritedRules == null ? null : mode, inheritedRules == null ? 0 : 1, inheritedRules,
+                    snapshot.path("modelId").asText(), tenantId, sessionId);
         }
         if (turnId != null) {
             sessionCommands.insertTurn(tenantId, sessionId, turnId, promptId, input,
@@ -252,6 +281,9 @@ final class ChildSessionAdmissions {
         ManagedReceipts.insertCreation(jdbc, tenantId,
                 com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(tenantId, childActorOf(parentSessionId)),
                 idempotencyKey, requestDigest, sessionId, turnId, now);
+        if (external) {
+            ManagedReceipts.pinExternalPackageChildAdmission(jdbc, tenantId, sessionId);
+        }
         var inheritedSkills = snapshot == null ? creationSkills.snapshot(tenantId, parentSessionId)
                 : creationSkills.fromLaunchReference(tenantId, parentSessionId, snapshot.path("skillsRef"));
         boolean parentDefinitionHasLoop = toolProfile != null
@@ -334,6 +366,46 @@ final class ChildSessionAdmissions {
                     "The child run's Workspace is not ready to bind a child Session.");
         }
         return JdbcChildWorkspaceStore.workspaceMode(requests.getFirst());
+    }
+
+    private String requireExternalLaunchPolicy(SessionRecord parent, StoreModels.SessionLineage lineage, JsonNode snapshot) {
+        if (configRecords == null) {
+            throw invalidExternalLaunch();
+        }
+        JsonNode run = configRecords.findRecord(parent.tenantId(), parent.sessionId(), "child_run", lineage.parentChildRunId())
+                .orElseThrow(ChildSessionAdmissions::invalidExternalLaunch);
+        if (!lineage.parentChildRunId().equals(run.path("childRunId").textValue())
+                || !parent.sessionId().equals(run.path("rootSessionId").textValue()) || run.path("depth").asInt(-1) != 1
+                || !"child_agent".equals(run.path("kind").textValue()) || !"shared".equals(run.path("workspaceMode").textValue())
+                || !run.path("childSessionId").isNull()) {
+            throw invalidExternalLaunch();
+        }
+        JsonNode envelope = configRecords.readRecordResource(parent.tenantId(), parent.sessionId(), run.required("inputRef"));
+        if (!snapshot.equals(envelope.path("publicLaunch"))) {
+            throw invalidExternalLaunch();
+        }
+        // The locked root owns the current approval revision. The source Turn owns the model pin.
+        var policies = jdbc.query("SELECT s.permission_rules_json, t.model_id, t.model_revision FROM ma_session s"
+                        + " JOIN ma_turn t ON t.tenant_id=s.tenant_id AND t.session_id=s.session_id"
+                        + " WHERE s.tenant_id=? AND s.session_id=? AND s.parent_session_id IS NULL"
+                        + " AND s.is_plan_enabled=FALSE AND t.is_plan_enabled=FALSE AND s.approval_revision=? AND t.prompt_id=?",
+                (row, index) -> {
+                    String model = row.getString("model_id");
+                    if ((model != null && !model.equals(snapshot.path("modelId").asText()))
+                            || row.getLong("model_revision") != snapshot.path("modelRevision").asLong(-1)) {
+                        throw invalidExternalLaunch();
+                    }
+                    return row.getString("permission_rules_json");
+                }, parent.tenantId(), parent.sessionId(), snapshot.path("approvalRevision").asLong(-1),
+                snapshot.path("sourcePromptId").asText());
+        if (policies.size() != 1) {
+            throw invalidExternalLaunch();
+        }
+        return policies.getFirst();
+    }
+
+    private static ManagedAgentException invalidExternalLaunch() {
+        return new ManagedAgentException(409, "child_launch_snapshot_invalid", "The external package launch does not match its source Turn.");
     }
 
     // H2 truncates bare BINARY casts; the suffix also prevents NUL-padding aliases.

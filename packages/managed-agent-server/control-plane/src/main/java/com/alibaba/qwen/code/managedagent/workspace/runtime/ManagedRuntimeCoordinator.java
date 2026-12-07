@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -28,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -197,6 +199,21 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 }
             }
             return capability.thenCompose(fetch -> {
+                SessionRecord session = store.requireSession(tenant, sessionId);
+                boolean externalChildren = session.publicChildAgentsVersion() == 1
+                        && store.hasExternalPackageChildAdmission(tenant, sessionId);
+                Optional<List<String>> childServers;
+                if (externalChildren) {
+                    if (!WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
+                            || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                            || !workspaces.matchesExternalPackageWorkspace(session, binding.getRequest().getScope())) {
+                        throw WorkspaceExecutionStore.unavailable();
+                    }
+                    requireExtensionBinding(tenant, sessionId, binding);
+                    childServers = store.externalPackageChildMcpServers(session, binding, selected);
+                } else {
+                    childServers = Optional.empty();
+                }
                 Map<String, Map<String, String>> settings = new LinkedHashMap<>();
                 Map<String, Object> manifests = new LinkedHashMap<>();
                 CompletionStage<Void> delivery = CompletableFuture.completedFuture(null);
@@ -207,7 +224,17 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                     Map<String, Object> prepared = new LinkedHashMap<>(operation);
                     prepared.put("settings", settings);
                     prepared.put("packageManifests", manifests);
-                    prepared.put("toolProfile", store.requireSession(tenant, sessionId).toolProfile());
+                    prepared.put("toolProfile", session.toolProfile());
+                    prepared.remove("externalPackageChildren");
+                    prepared.remove("externalPackageChildMcpServers");
+                    if (externalChildren) {
+                        if (!workspaces.matchesExternalPackageWorkspace(session, binding.getRequest().getScope())) {
+                            throw WorkspaceExecutionStore.unavailable();
+                        }
+                        requireExtensionBinding(tenant, sessionId, binding);
+                        prepared.put("externalPackageChildren", true);
+                        childServers.ifPresent(servers -> prepared.put("externalPackageChildMcpServers", servers));
+                    }
                     return prepared;
                 });
             });
@@ -254,7 +281,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         // installing the archive does not make the caller the sole Worker owner.
         boolean sharedExternalExecution = binding != null
                 && WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
-                && com.alibaba.qwen.code.runtimebroker.HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
+                && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
         if (binding == null || binding.getGeneration() != expected.getGeneration()
                 || !binding.getRequest().equals(expected.getRequest())
                 || !Objects.equals(binding.getProvisionSeed(), expected.getProvisionSeed())

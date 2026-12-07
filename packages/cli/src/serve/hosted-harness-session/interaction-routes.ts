@@ -199,6 +199,7 @@ export function childAgentsOf(session: HostedSession) {
       funnel: session.childAgents,
       depth: session.childDepth ?? 0,
       publicChildren: session.publicChildAgentsVersion === 1,
+      externalPackageChildren: session.externalPackageChildren,
       launchEnabled: () => session.publicChildLaunchEnabled !== false,
       snapshot: async (
         promptId: string,
@@ -216,6 +217,11 @@ export function childAgentsOf(session: HostedSession) {
         );
         if (
           !selection ||
+          (session.externalPackageChildren &&
+            (!extensionAgent ||
+              route.origin ||
+              selection.planMode ||
+              admitted?.planMode)) ||
           (admitted &&
             (selection.revision < admitted.revision ||
               (selection.revision === admitted.revision &&
@@ -276,6 +282,16 @@ export function childAgentsOf(session: HostedSession) {
       childWorkspaces: session.childWorkspaces === true,
       childSnapshots:
         session.childWorkspaces === true && session.childSnapshots === true,
+      // A Turn waiting for its child takes no Turn slot, or waiting parents
+      // could fill every slot while their children's prompts wait for one.
+      childWait: () => {
+        const active = session.active;
+        if (!active) return () => undefined;
+        active.childWaits = (active.childWaits ?? 0) + 1;
+        return () => {
+          active.childWaits = (active.childWaits ?? 1) - 1;
+        };
+      },
       queueConsumption: (childRunId: string) =>
         session.childConsumption.add(childRunId),
     }

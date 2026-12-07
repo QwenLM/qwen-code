@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -20,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Com
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Snapshot;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,8 +49,11 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -75,6 +80,8 @@ class ManagedUserMessageStoreTest {
     private RequestDigests digests;
     @Autowired
     private ManagedAgentStore store;
+    @Autowired
+    private UserMessageDispatcher dispatcher;
 
     private JdbcManagedUserMessageStore messages;
     private String session;
@@ -583,6 +590,47 @@ class ManagedUserMessageStoreTest {
         var next = messages.readySessions();
         assertThat(next).hasSize(32);
         assertThat(next.subList(0, 4)).containsExactlyElementsOf(ordered.subList(32, 36));
+    }
+
+    @Test
+    void disabledDispatcherLeavesQueueForAnotherReplicaToRepair() {
+        Message queued = command("queued", submit("queued")).messages().getFirst();
+        dispatcher.dispatch();
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isZero();
+
+        // A legacy close left a queued message in a session with no further lifecycle command.
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        dispatcher.dispatch();
+        assertThat(state(queued)).isEqualTo("queued");
+
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        UserMessageDispatcher repairing = new UserMessageDispatcher(messages, agents, harness);
+        repairing.dispatch();
+        assertThat(state(queued)).isEqualTo("withdrawn");
+
+        // retireClosed() alone produces the withdrawn row above; also pin the dispatch loop the
+        // repair replica exists to run: an ACTIVE session's queued message must reach
+        // submitQueuedTurn, not just collect the attempted() stamp from the dispatcher's finally.
+        session = agents.createSession(TENANT, ACTOR, "repair-dispatch-" + UUID.randomUUID(),
+                "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
+        Message dispatchable = command("dispatchable", submit("dispatchable")).messages().getFirst();
+        ManagedAgentService dispatchAgents = mock(ManagedAgentService.class);
+        when(dispatchAgents.submitQueuedTurn(any(), any(), any(), any(), any(), anyList())).thenAnswer(call -> {
+            String target = call.getArgument(4);
+            var admission = store.insertTurnCommand(TENANT, "queue-test", call.getArgument(3), "digest",
+                    target, dispatchable.input(), "sha256:" + "0".repeat(64), ACTOR);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        new UserMessageDispatcher(messages, dispatchAgents, harness).dispatch();
+        assertThat(state(dispatchable)).isEqualTo("claimed");
+        verify(dispatchAgents).submitQueuedTurn(any(), any(), any(), any(), eq(session), anyList());
+        // Pin attempted()'s fairness stamp too: readySessions() orders by last_dispatch_at, so
+        // dropping it would re-serve the first 32 queues every tick and starve the rest.
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isNotZero();
     }
 
     @Test

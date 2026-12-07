@@ -2578,7 +2578,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             return null;
         }
         return session.deletedAt() == null && ready(worktree) && harness.supportsPublicChildAgents()
-                && store.findChildLineage(session.tenantId(), session.sessionId()) == null;
+                && store.findChildLineage(session.tenantId(), session.sessionId()) == null
+                && (!store.hasExternalPackageChildAdmission(session.tenantId(), session.sessionId())
+                        || workspaces.externalPackageChildrenAllowed(session.workspace()));
     }
 
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {

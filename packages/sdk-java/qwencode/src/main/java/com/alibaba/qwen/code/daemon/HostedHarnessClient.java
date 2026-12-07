@@ -464,10 +464,11 @@ public final class HostedHarnessClient implements AutoCloseable {
             throw new IllegalArgumentException("request must not be null");
         }
         ensureOpen();
-        requireSessionConfigurationCapabilities(request.toJson());
+        Map<String, Object> body = request.toJson();
+        requireSessionConfigurationCapabilities(body);
         HttpResponse<HttpSupport.Body> raw;
         try {
-            raw = send("/session", "POST", request.toJson(), null);
+            raw = send("/session", "POST", body, null);
         } catch (IOException | InterruptedException e) {
             restoreInterrupt(e);
             throw new SessionCreationOutcomeUnknownException(e);
@@ -520,6 +521,13 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (request.containsKey("modelConfigDigest")
                 && !capabilities.getFeatures().contains("session-model-config/1")) {
             throw new DaemonProtocolException("Hosted Session model configuration capability is required");
+        }
+        if (Boolean.TRUE.equals(request.get("externalPackageChildren"))
+                && (!capabilities.getFeatures().contains("external-workspace-package-children/1")
+                        || !capabilities.getFeatures().contains("public-child-agents/1")
+                        || !capabilities.getFeatures().contains("approval-selection/1")
+                        || !capabilities.getLifecycleV2Profiles().contains("hosted-workspace-shell/1"))) {
+            throw new DaemonProtocolException("Hosted external package child capability is required");
         }
     }
 
@@ -2285,24 +2293,48 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !"turn_error".equals(event.getType())) {
             return;
         }
+        String terminalPromptId = event.terminalPromptId();
+        if (terminalPromptId != null) {
+            retireTerminalPrompt(session.getHarnessSessionId(),
+                    terminalPromptId);
+        }
+    }
+
+    /**
+     * Records a terminal event that reached the caller without this
+     * client's event stream, such as one the Harness pushed through event
+     * ingest. The prompt's admission marker retires exactly as for a
+     * terminal event read from a stream, so the next prompt on the Session
+     * is sent without a status probe.
+     */
+    public void observeTerminal(String harnessSessionId, String promptId) {
+        retireTerminalPrompt(requireUuid(harnessSessionId, "harnessSessionId"),
+                requireUuid(promptId, "promptId"));
+    }
+
+    /** The promptId whose admission marker this client holds for the Session, or null. */
+    public String activePromptId(String harnessSessionId) {
+        ActivePrompt active = activePrompts.get(
+                requireUuid(harnessSessionId, "harnessSessionId"));
+        return active == null ? null : active.promptId;
+    }
+
+    private void retireTerminalPrompt(String sessionId,
+            String terminalPromptId) {
         // Key the terminal clear on the promptId inside the bin lock, not
         // on a snapshotted instance: a same-identity retry's 202 may have
         // republished a fresh entry since any read, and the turn that just
         // ended is the one the ledger tracks regardless of which object
         // currently represents it.
-        activePrompts.compute(session.getHarnessSessionId(),
-                (sessionId, active) -> {
-                    // Written under the same bin lock as the clear: an
-                    // owning same-identity replay answered from the journal
-                    // after this terminal event owes no future terminal
-                    // event, and its 202 arm retires the marker it planted.
-                    String terminalPromptId = event.terminalPromptId();
-                    if (terminalPromptId != null) {
-                        terminalPromptIds.put(sessionId, terminalPromptId);
-                    }
-                    return active != null && event.belongsTo(active.promptId)
-                            ? null : active;
-                });
+        activePrompts.compute(sessionId, (id, active) -> {
+            // Written under the same bin lock as the clear: an owning
+            // same-identity replay answered from the journal after this
+            // terminal event owes no future terminal event, and its 202 arm
+            // retires the marker it planted.
+            terminalPromptIds.put(id, terminalPromptId);
+            return active != null && terminalPromptId.equals(active.promptId)
+                    ? null : active;
+        });
     }
 
     void registerStream(HarnessEventStream stream) {
@@ -2743,10 +2775,14 @@ public final class HostedHarnessClient implements AutoCloseable {
         }
         DaemonHttpException http = (DaemonHttpException) error.getCause();
         String code;
+        String reason;
         try {
-            code = JsonSupport.optionalString(JsonSupport.parseObject(
-                    http.getResponseBody(), "load refusal response"),
-                    "code");
+            Map<String, Object> body = JsonSupport.parseObject(
+                    http.getResponseBody(), "load refusal response");
+            code = JsonSupport.optionalString(body, "code");
+            Object detail = body.get("reason");
+            reason = detail instanceof String && REFUSAL_CODE_PATTERN.matcher((String) detail).matches()
+                    ? (String) detail : null;
         } catch (DaemonProtocolException parseFailure) {
             return error;
         }
@@ -2754,7 +2790,7 @@ public final class HostedHarnessClient implements AutoCloseable {
             return error;
         }
         return new HarnessSessionRefusedException(error.getOperation(),
-                http.getStatusCode(), code, error);
+                http.getStatusCode(), code, reason, error);
     }
 
     private HttpResponse<HttpSupport.Body> send(String path, String method,

@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -92,24 +93,33 @@ public class HarnessWorkPoll {
      * {@code capabilities} is the poller's own capabilities document.
      * {@code preparationSlots}: how many package preparations it can take now.
      * {@code startedClaims}: its claims whose load it has started; null from a Harness that sends none.
+     * {@code turnSlots}: how many more Turns it can start now; null from a Harness without a Turn limit, which
+     * receives its prompts as they come.
      */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
             int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
-            List<StartedClaim> startedClaims) {
+            List<StartedClaim> startedClaims, Integer turnSlots) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
                     preparationSlots, null);
+        }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+                List<StartedClaim> startedClaims) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, startedClaims, null);
         }
     }
 
@@ -153,7 +163,11 @@ public class HarnessWorkPoll {
     private record ProcessKey(String instanceId, String bootId) {
     }
 
-    private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
+    private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply,
+            AtomicBoolean refresh) {
+        Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
+            this(key, poll, deadline, reply, new AtomicBoolean());
+        }
     }
 
     public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
@@ -215,6 +229,26 @@ public class HarnessWorkPoll {
                     "The Harness request no longer accepts this reply.");
         }
         harness.requestAnswered(reply.tenantId(), requestId);
+        // A poller suppresses preparationSlots to 0 while any earlier request is unanswered;
+        // once a reply lands, release that parked poll through check() so the next poll can
+        // advertise freed preparation slots immediately instead of waiting out the 20s long poll.
+        Waiter waiting = waiters.get(new ProcessKey(reply.instanceId(), reply.bootId()));
+        if (links != null && waiting != null && waiting.poll().preparationSlots() == 0
+                && waiting.poll().features().contains(PackagePreparationLinks.FEATURE)
+                && waiting.refresh().compareAndSet(false, true)) {
+            execute(() -> check(waiting));
+        }
+    }
+
+    private void execute(Runnable task) {
+        if (poller.isShutdown()) {
+            return;
+        }
+        try {
+            poller.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Shutting down via @PreDestroy; any open waiter times out or exits with the process.
+        }
     }
 
     /**
@@ -240,6 +274,7 @@ public class HarnessWorkPoll {
                         && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS
                         && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS
                         && (poll.startedClaims() == null || poll.startedClaims().size() <= MAX_SLOTS)
+                        && (poll.turnSlots() == null || poll.turnSlots() >= 0 && poll.turnSlots() <= MAX_SLOTS)
                         && capabilities != null && capabilities.length <= MAX_CAPABILITIES_BYTES);
         return capabilities;
     }
@@ -272,8 +307,9 @@ public class HarnessWorkPoll {
 
     /**
      * Wakes the waiters with work, while any poll is open: one query finds the boots among them with a pending
-     * item, and one reads the unreserved claim demand, whose change wakes every waiter, since any may claim it.
-     * Demand that stays unclaimable leaves the mark unchanged, so it wakes no one again.
+     * item, other than a Turn start for a boot that reported no free Turn slot, and one reads the unreserved claim
+     * demand, whose change wakes every waiter, since any may claim it. Demand that stays unclaimable leaves the mark
+     * unchanged, so it wakes no one again.
      */
     private void tick() {
         if (waiters.isEmpty()) {
@@ -281,8 +317,14 @@ public class HarnessWorkPoll {
         }
         try {
             Set<String> boots = new HashSet<>();
-            waiters.values().forEach(waiter -> boots.add(waiter.key().bootId()));
-            Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots);
+            Set<String> full = new HashSet<>();
+            waiters.values().forEach(waiter -> {
+                boots.add(waiter.key().bootId());
+                if (Integer.valueOf(0).equals(waiter.poll().turnSlots())) {
+                    full.add(waiter.key().bootId());
+                }
+            });
+            Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots, full);
             boolean preparations = waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
                     && requests.hasPendingUnaddressed();
             DemandMark mark = placements.unreservedDemand();
@@ -346,7 +388,8 @@ public class HarnessWorkPoll {
                 delivered = List.of();
                 items = List.of();
             }
-            if (offers.answer() || !items.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
+            if (offers.answer() || !items.isEmpty() || waiter.refresh().get()
+                    || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
                 if (!waiter.reply().complete(new Reply(offers.claims(), items)) && !delivered.isEmpty()) {
                     undeliver(waiter.poll(), delivered);
@@ -360,7 +403,7 @@ public class HarnessWorkPoll {
                 // What woke the skipped check may have come after this one read the store.
                 Waiter current = waiters.get(waiter.key());
                 if (current != null) {
-                    poller.execute(() -> check(current));
+                    execute(() -> check(current));
                 }
             }
         }
@@ -456,7 +499,8 @@ public class HarnessWorkPoll {
     }
 
     private List<Request> deliver(Poll poll) {
-        List<Request> delivered = new ArrayList<>(requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES));
+        List<Request> delivered = new ArrayList<>(requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES,
+                poll.turnSlots()));
         if (preparing(poll)) {
             try {
                 delivered.addAll(requests.deliverUnaddressed(poll.bootId(),

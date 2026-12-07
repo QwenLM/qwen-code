@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookDescriptor } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import { HostedHookSession } from './hosted-hook-session.js';
+import type { HostedMcpSession } from './hosted-mcp-session.js';
 import {
   HostedWorkspaceToolTurn,
   HOSTED_AGENT_TOOL,
@@ -61,6 +62,8 @@ import {
 // constructor warms it.
 const broker = vi.hoisted(() => ({
   capabilityDigest: '',
+  sharedLocalRuntime: false,
+  recordChildDispatch: vi.fn(),
   fileHistory: vi.fn(),
   warm: vi.fn().mockResolvedValue(undefined),
   acquire: vi.fn().mockResolvedValue(undefined),
@@ -84,6 +87,15 @@ vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
     get capabilityDigest() {
       return broker.capabilityDigest;
     }
+    get externalPackageProcessRuntime() {
+      return (
+        this.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST
+      );
+    }
+    get sharedLocalRuntime() {
+      return broker.sharedLocalRuntime;
+    }
+    recordChildDispatch = broker.recordChildDispatch;
     acquired = false;
     runtime = {
       bindingId: 'binding',
@@ -118,6 +130,7 @@ let session: ManagedSession;
 let children: HostedChildAgentSession;
 let sessionKey: { tenantId: string; workspaceId: string; sessionId: string };
 let consumption: string[];
+let childWaits: string[];
 
 const messageFitsInline = vi.fn<
   ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
@@ -150,8 +163,14 @@ function createTurn(
   launchEnabled: () => boolean = () => true,
   extensionExtras: Pick<
     NonNullable<ConstructorParameters<typeof HostedWorkspaceToolTurn>[9]>,
-    'extensionAgents' | 'extensionConfig' | 'mcp' | 'hooks' | 'clientFiles'
+    | 'extensionAgents'
+    | 'extensionConfig'
+    | 'mcp'
+    | 'hooks'
+    | 'clientFiles'
+    | 'processChildMember'
   > = {},
+  externalPackageChildren = false,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -194,6 +213,7 @@ function createTurn(
             childAgents: {
               funnel: children,
               publicChildren,
+              externalPackageChildren,
               launchEnabled,
               snapshot: async (
                 sourcePromptId,
@@ -215,6 +235,10 @@ function createTurn(
               childWorkspaces,
               childSnapshots,
               queueConsumption: (childRunId) => consumption.push(childRunId),
+              childWait: () => {
+                childWaits.push('start');
+                return () => childWaits.push('end');
+              },
             },
           }
         : {}),
@@ -282,6 +306,7 @@ function cancelWhenChildWaits(abort: AbortController): void {
 beforeEach(async () => {
   vi.resetAllMocks();
   broker.capabilityDigest = '';
+  broker.sharedLocalRuntime = false;
   for (const method of [
     broker.warm,
     broker.acquire,
@@ -331,11 +356,195 @@ beforeEach(async () => {
   // basis the real driver provides.
   await createManagedHarnessHandle(session).ensureCheckpoint();
   consumption = [];
+  childWaits = [];
 });
 
 afterEach(async () => {
   await session?.close();
   await rm(root, { recursive: true, force: true });
+});
+
+it.each(['local-process', 'external-workspace'])(
+  'records the admitted text-only child prompt without claiming a %s mount',
+  async (provider) => {
+    const external = provider === 'external-workspace';
+    broker.sharedLocalRuntime = !external;
+    broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+    const turn = createTurn(
+      1,
+      undefined,
+      'prompt',
+      false,
+      false,
+      true,
+      undefined,
+      'hosted-workspace-shell/1',
+      false,
+      false,
+      undefined,
+      { processChildMember: external },
+    );
+    await turn.declarations(new AbortController().signal);
+    await turn.finish();
+    expect(broker.recordChildDispatch).toHaveBeenCalledWith('prompt');
+    expect(broker.acquire).not.toHaveBeenCalled();
+  },
+);
+
+it('refuses inference when the child dispatch generation is unacknowledged', async () => {
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  broker.recordChildDispatch.mockRejectedValueOnce(
+    new Error('selected generation moved'),
+  );
+  const turn = createTurn(
+    1,
+    undefined,
+    'prompt',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    false,
+    undefined,
+    { processChildMember: true },
+  );
+  await expect(
+    turn.declarations(new AbortController().signal),
+  ).rejects.toThrow();
+  await expect(turn.finish()).rejects.toThrow();
+  expect(broker.recordChildDispatch).toHaveBeenCalledTimes(1);
+});
+
+it('launches only a named, model-bound package agent on an admitted external workspace', async () => {
+  const pin = {
+    extensionId: 'review',
+    packageRevision: 1,
+    packageDigest: 'a'.repeat(64),
+  };
+  const descriptor = {
+    configRevision: 1,
+    bundleRef: await session.resources.publish(
+      'managed-extension-config-bundle',
+      Buffer.from('{}'),
+    ),
+    pin,
+    contributionsRef: await session.resources.publish(
+      'managed-extension-contributions',
+      Buffer.from('{}'),
+    ),
+    agentName: 'review:auditor',
+    toolNames: [],
+  };
+  const alias = `mcp_${'1'.repeat(32)}`;
+  const grant = {
+    serverName: 'demo',
+    operationName: 'echo',
+    configurationId: 'active-config',
+    definitionDigest: 'c'.repeat(64),
+    inputSchemaDigest: 'd'.repeat(64),
+    catalogRef: await session.resources.publish(
+      'managed-mcp-catalog',
+      Buffer.from('{}'),
+    ),
+  };
+  const mcp = {
+    broker: new HostedWorkspaceBroker(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      sessionKey,
+      'parent-mcp',
+    ),
+    ensureReady: async () => undefined,
+    refresh: async () => undefined,
+    tools: () => [{ name: alias }],
+    toolInput: () => undefined,
+    packageTool: vi.fn(() => ({ alias, grant })),
+  };
+  const agent = {
+    name: descriptor.agentName,
+    descriptor,
+    model: 'model',
+    tools: [
+      'read_file',
+      'run_shell_command',
+      'mcp__demo__echo',
+      'mcp__demo__erase',
+      'mcp__other__echo',
+    ],
+    disallowedTools: ['run_shell_command', 'mcp__demo__erase'],
+    mcpServers: [
+      { serverName: 'demo', definitionDigest: grant.definitionDigest },
+    ],
+  };
+  const turn = createTurn(
+    0,
+    undefined,
+    'prompt',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    true,
+    () => true,
+    {
+      extensionAgents: [agent],
+      extensionConfig: {
+        revision: 1,
+        packages: [{ pin, assetRoot: 'extension://review/' }],
+      },
+      mcp: mcp as unknown as HostedMcpSession,
+    },
+    true,
+  );
+  const signal = new AbortController().signal;
+  expect(
+    (await turn.declarations(signal)).map((tool) => tool.name),
+  ).not.toContain('agent');
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  expect(
+    (await turn.declarations(signal)).find((tool) => tool.name === 'agent')
+      ?.parametersJsonSchema,
+  ).toMatchObject({
+    required: ['description', 'prompt', 'subagent_type'],
+    properties: { subagent_type: { enum: ['review:auditor'] } },
+  });
+  const task = { description: 'audit', prompt: 'review' };
+  const named = { ...task, subagent_type: descriptor.agentName };
+  const route = {
+    authType: 'openai',
+    endpointDigest: 'a'.repeat(64),
+    providerPin: 'b'.repeat(64),
+  };
+  const resolver = vi.fn();
+  turn.setChildModelResolver(resolver);
+  turn.setChildModelRoute('other', route);
+  expect(
+    JSON.stringify(await executeAgent(turn, call(task, 'anonymous'))),
+  ).toContain('named extension agent');
+  expect(
+    JSON.stringify(await executeAgent(turn, call(named, 'model-mismatch'))),
+  ).toContain('active parent model');
+  expect(children.launchedChildRunsOf(sessionKey.sessionId)).toEqual([]);
+  agent.model = 'inherit';
+  turn.setChildModelRoute('model', route);
+  await executeAgent(turn, call(named, 'matched'));
+  expect(await children.publicLaunchSnapshot('prompt:matched')).toMatchObject({
+    version: 2,
+    modelId: 'model',
+    modelRoute: route,
+    extensionAgent: {
+      ...descriptor,
+      toolNames: ['read_file'],
+      mcpGrants: [grant],
+    },
+  });
+  expect(mcp.packageTool.mock.calls).toEqual([
+    ['review', 'demo', 'echo', grant.definitionDigest],
+  ]);
+  expect(resolver).not.toHaveBeenCalled();
 });
 
 it('advertises child agents only on a shell lane that public admission has not suppressed', () => {
@@ -1351,6 +1560,8 @@ it('answers the tool arm from the committed acceptance, accepting it', async () 
       if (children.record(childRunId) !== undefined) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+    // The parent gives up its Turn slot for as long as it waits.
+    await vi.waitFor(() => expect(childWaits).toEqual(['start']));
     await children.dispatchStarted(childRunId, {
       dispatchId: 'dispatch-1',
       runtime: { runtimeBindingId: 'binding-1', generation: '1' },
@@ -1376,6 +1587,7 @@ it('answers the tool arm from the committed acceptance, accepting it', async () 
     ])
   )[0];
   expect(JSON.stringify(responses)).toContain('审阅通过');
+  expect(childWaits).toEqual(['start', 'end']);
   // An agent-only batch never takes the mount: a turn that would mount
   // against its own Session is exactly the deadlock a shared Workspace
   // creates between the waiting parent and the child's first tool call.
@@ -1484,6 +1696,7 @@ it('a cancelled turn abandons the answer but never the committed child', async (
     abort.signal,
   );
   expect(JSON.stringify(responses)).toContain('cancelled');
+  expect(childWaits).toEqual(['start', 'end']);
   const record = children.record(childRunId)!;
   expect(record.run.state).toBe('admitted');
   expect(record.run.execution).toBe('intent');

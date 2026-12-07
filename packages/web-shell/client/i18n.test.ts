@@ -1591,6 +1591,7 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.startFailed',
   'autofixPr.action.start',
   'autofixPr.action.startHint',
+  'autofixPr.action.startInSessionHint',
   'autofixPr.action.resume',
   'autofixPr.action.resumeHint',
   'autofixPr.action.watching',

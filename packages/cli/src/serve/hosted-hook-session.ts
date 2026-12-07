@@ -28,6 +28,7 @@ import type {
   PromptHookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import { MANAGED_SESSION_LIMITS } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type {
   ManagedSessionDurableRef,
   ManagedSessionKey,
@@ -191,6 +192,13 @@ export function isHostedConfigScopedOwner(runtimeSessionId: string): boolean {
 
 function exceedsHookResourceLimit(value: unknown): boolean {
   return Buffer.byteLength(JSON.stringify(value)) > 60 * 1024;
+}
+
+function exceedsHookInputLimit(value: unknown): boolean {
+  return (
+    Buffer.byteLength(JSON.stringify(value)) >
+    MANAGED_SESSION_LIMITS.maxEventBytes
+  );
 }
 
 function byteLimitOutput(event: HookEventName): HookOutput {
@@ -491,6 +499,7 @@ export class HostedHookSession {
     broker?: HostedWorkspaceBroker,
     private readonly lifecycleV2: () => boolean = () => false,
     runtimeSessionId?: string,
+    private readonly requirePromptHooks = false,
   ) {
     this.ownsBroker = broker === undefined;
     const previous = lifecycleV2()
@@ -526,8 +535,8 @@ export class HostedHookSession {
           registration.registrationId,
         )!.record,
       );
-      this.catalog = await this.read<ManagedHookCatalog>(
-        registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(registration.catalogRef),
       );
       return;
     }
@@ -537,6 +546,25 @@ export class HostedHookSession {
       0,
       signal,
     );
+  }
+
+  get hasOnlyPromptHooks(): boolean {
+    return (
+      this.catalog?.hooks.every(
+        (hook) => hook.config.type === HookType.Prompt,
+      ) === true
+    );
+  }
+
+  private admitCatalog(catalog: ManagedHookCatalog): ManagedHookCatalog {
+    if (
+      this.requirePromptHooks &&
+      catalog.hooks.some((hook) => hook.config.type !== HookType.Prompt)
+    )
+      throw new Error(
+        'External package children cannot execute process Hooks.',
+      );
+    return catalog;
   }
 
   get selectedPin(): ManagedHookCatalogPin {
@@ -1011,8 +1039,8 @@ export class HostedHookSession {
         .at(-1);
       if (!latest) throw new HostedHookRecoveryRequiredError();
       this.registration = parseHookRegistration(latest.record);
-      this.catalog = await this.read<ManagedHookCatalog>(
-        this.registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(this.registration.catalogRef),
       );
       return;
     }
@@ -1055,6 +1083,7 @@ export class HostedHookSession {
       )
     )
       throw new Error('Hook catalog unavailable.');
+    this.admitCatalog(catalog);
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,
@@ -1257,9 +1286,10 @@ export class HostedHookSession {
         sequential: hooks.some((hook) => hook.sequential),
         ...(toolInputOrder ? { toolInputOrder } : {}),
       };
+      const planBytes = Buffer.byteLength(JSON.stringify(plan));
       let messagesLimitExceeded = false;
       if (
-        !exceedsHookResourceLimit(plan) &&
+        planBytes <= MANAGED_SESSION_LIMITS.maxEventBytes &&
         hooks.some((hook) => hook.config.type === HookType.Function)
       ) {
         const messages =
@@ -1276,14 +1306,15 @@ export class HostedHookSession {
         const bytes = Buffer.from(JSON.stringify(messages));
         // Reserve space for the plan, input, chunk manifest and record closure.
         messagesLimitExceeded =
-          bytes.length > MANAGED_HOOK_MAX_REQUEST_BYTES - 256 * 1024;
+          bytes.length + planBytes * 2 >
+          MANAGED_HOOK_MAX_REQUEST_BYTES - 256 * 1024;
         if (!messagesLimitExceeded)
           plan = {
             ...plan,
             messagesRef: await this.publishMessages(bytes),
           };
       }
-      if (messagesLimitExceeded || exceedsHookResourceLimit(plan)) {
+      if (messagesLimitExceeded || exceedsHookInputLimit(plan)) {
         plan = {
           registrationId: plan.registrationId,
           refusedInputDigest: semanticInputDigest(input),
@@ -1350,7 +1381,7 @@ export class HostedHookSession {
     };
     if (plan.sequential) {
       for (const [index, hook] of plan.hooks.entries()) {
-        if (exceedsHookResourceLimit(effectiveInput)) {
+        if (exceedsHookInputLimit(effectiveInput)) {
           inputLimitExceeded = true;
           break;
         }
@@ -2009,7 +2040,7 @@ export class HostedHookSession {
     let effectiveInput = plan.input;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
     for (const [index, hook] of plan.hooks.entries()) {
-      if (plan.sequential && exceedsHookResourceLimit(effectiveInput)) {
+      if (plan.sequential && exceedsHookInputLimit(effectiveInput)) {
         inputLimitExceeded = true;
         break;
       }

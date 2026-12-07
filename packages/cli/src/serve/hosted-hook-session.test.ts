@@ -3677,7 +3677,7 @@ it.each(['input', 'plan'] as const)(
     const fields = {
       tool_name: 'write_file',
       tool_input: {
-        text: 'x'.repeat((limit === 'input' ? 70 : 35) * 1024),
+        text: 'x'.repeat((limit === 'input' ? 1050 : 1000) * 1024),
         file: 'a',
       },
     };
@@ -3741,6 +3741,57 @@ it.each(['input', 'plan'] as const)(
     ).toHaveLength(1);
   },
 );
+
+it('preserves a multilingual Skill PostToolUse Hook input larger than 60 KiB across durable recovery', async () => {
+  enforceHostedResourceLimit();
+  catalog = {
+    ...catalog,
+    hooks: [
+      {
+        ...catalog.hooks[0],
+        eventName: HookEventName.PostToolUse,
+      },
+    ],
+  };
+  const skillBody = '技能说明 / Skill guide\n'.repeat(3000);
+  expect(Buffer.byteLength(skillBody, 'utf8')).toBeGreaterThan(64 * 1024);
+  const fields = {
+    tool_name: 'skill',
+    tool_input: { skill: 'large-multilingual-skill' },
+    tool_response: { output: skillBody },
+  };
+  const output = await hooks.fire(
+    HookEventName.PostToolUse,
+    'large-skill-input',
+    fields,
+    signal(),
+  );
+  expect(output?.decision).not.toBe('block');
+  expect(output?.continue).not.toBe(false);
+  const dispatched = requests.filter(
+    (request) => request.kind === 'hook-execute',
+  );
+  expect(dispatched).toHaveLength(1);
+  expect(dispatched[0].input).toMatchObject({
+    tool_name: 'skill',
+    tool_response: { output: skillBody },
+  });
+  const restored = new HostedHookSession(options, session, pin);
+  expect((await restored.status('large-skill-input')).run.state).toBe(
+    'settled',
+  );
+  expect(
+    await restored.fire(
+      HookEventName.PostToolUse,
+      'large-skill-input',
+      fields,
+      signal(),
+    ),
+  ).toEqual(output);
+  expect(
+    requests.filter((request) => request.kind === 'hook-execute'),
+  ).toHaveLength(1);
+});
 
 function loseFinalMarkerWrite() {
   const commit = session.authority.commitExtensionRecord.bind(
@@ -3959,11 +4010,12 @@ it.each([false, true])(
         hookSpecificOutput: { additionalContext: 'x'.repeat(36 * 1024) },
       },
     });
+    const prompt = 'p'.repeat(1024 * 1024 - 50 * 1024);
     const lost = loseMarker ? loseFinalMarkerWrite() : undefined;
     const firing = hooks.fire(
       HookEventName.UserPromptSubmit,
       'large-sequential',
-      { prompt: 'original' },
+      { prompt },
       signal(),
     );
     if (lost) {
@@ -3978,7 +4030,7 @@ it.each([false, true])(
       await restored.fire(
         HookEventName.UserPromptSubmit,
         'large-sequential',
-        { prompt: 'original' },
+        { prompt },
         signal(),
       ),
     ).toMatchObject({ continue: false, decision: 'block' });

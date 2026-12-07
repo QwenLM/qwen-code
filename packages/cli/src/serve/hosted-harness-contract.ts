@@ -121,6 +121,7 @@ export function createHostedHarnessContract(
       'context-compression/1',
       'user-message-queue/1',
       'public-child-agents/1',
+      'external-workspace-package-children/1',
       'approval-selection/1',
       'auto-approval/1',
       'permission-rules/1',

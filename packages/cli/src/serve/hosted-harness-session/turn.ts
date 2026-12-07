@@ -92,6 +92,7 @@ import {
   readHostedTurnHostActions,
 } from '../hosted-turn-host-actions.js';
 import {
+  consumedHostedModelRounds,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
@@ -140,6 +141,7 @@ import {
   record,
 } from './session-http.js';
 import {
+  awaitHostedSettling,
   rememberHostedAdmission,
   type HostedSession,
   type HostedSuspensionStats,
@@ -778,7 +780,7 @@ export async function executeHostedTurn(
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
         ) =>
           record(session, sessionId, type, parentUuid, {
@@ -794,13 +796,13 @@ export async function executeHostedTurn(
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
           diagnostics?: readonly ManagedInvocationObservation[],
         ) => {
           const message = messageRecord(type, parts, model, identity);
           if (type === 'assistant' && deltas) {
-            const streamed = deltas.takeMessageId();
+            const streamed = await deltas.takeMessageId();
             if (streamed !== undefined) message.uuid = streamed;
           }
           await session.managed.sink.write(message, diagnostics);
@@ -867,6 +869,13 @@ export async function executeHostedTurn(
                     : undefined,
                   extensionAgents: extensionAgentsOf(session),
                   allowedToolNames: session.extensionAgentTools,
+                  processChildMember: !!(
+                    session.externalPackageChildren &&
+                    session.publicChildExtensionAgent
+                  ),
+                  extensionChild: session.externalPackageChildren
+                    ? session.publicChildExtensionAgent?.extensionAgent
+                    : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
                   context: workspaceContext,
@@ -1028,6 +1037,16 @@ export async function executeHostedTurn(
                   ...(resumeFromToolResults ? { resumeFromToolResults } : {}),
                   ...(resumeApproval
                     ? { initialRound: resumeApproval.plan.round + 1 }
+                    : resumeFromToolResults
+                      ? {
+                          initialRound: consumedHostedModelRounds(
+                            projected,
+                            promptId,
+                          ),
+                        }
+                      : {}),
+                  ...(session.extensionAgentMaxTurns !== undefined
+                    ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
                   ...(!session.hooks
@@ -1255,6 +1274,7 @@ export function registerHostedPromptRoute({
     req: Request,
     res: Response,
     reconciled = false,
+    cleanupWaited = false,
   ): Promise<void> => {
     const session = identity(req, sessions);
     if (!session) return error(res, 404, 'hosted_session_not_found');
@@ -1479,6 +1499,14 @@ export function registerHostedPromptRoute({
       acceptedInputSequence(session, promptId) === undefined
     )
       return error(res, 409, 'hosted_harness_quiescing');
+    // A control plane that learned the Turn ended from its pushed terminal
+    // event sends the next prompt without a status read, so the prompt
+    // waits out the Turn's cleanup the way that read would have.
+    const cleanup = cleanupWaited ? undefined : session.active?.settling;
+    if (cleanup) {
+      await awaitHostedSettling(cleanup);
+      return admitPrompt(req, res, reconciled, true);
+    }
     if (session.active) return error(res, 409, 'hosted_turn_active');
     // A Hook recovery fence is not terminal: reconcile the pending records
     // once — a non-cancelling poll, so no fenced occurrence re-dispatches —

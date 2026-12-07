@@ -9,9 +9,13 @@ import { dirname, join } from 'node:path';
 import type { Application } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base';
 import {
+  formatDroppedSessionPrSnapshots,
   readSessionPrsDetailed,
   SESSION_PR_LIST_LIMIT,
+  type DroppedSessionPrSnapshot,
+  type SessionPr,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import type { DaemonLogger } from '../daemon-logger.js';
 import { collectActivePrWatches, prWatchKey } from './session-pr-watches.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -68,6 +72,64 @@ export interface SessionPrBindingSummary {
 export interface SessionPrBindingsRouteDeps {
   workspaceRegistry: WorkspaceRegistry;
   sendBridgeError: SendBridgeError;
+  daemonLog?: DaemonLogger;
+}
+
+const MAX_WARNED_DROPPED_SESSIONS = 4096;
+const warnedDroppedByLogger = new WeakMap<DaemonLogger, Map<string, string>>();
+
+/**
+ * Emit a structured `daemonLog.warn` once per session per dropped-snapshot
+ * shape, so an unchanged sidecar (e.g. a foreign merged binding this PR keeps
+ * on disk, or an activity-only drop) does not repeat identical WARN lines
+ * across status polls, bindings scans and 5-minute refresh sweeps.
+ *
+ * A clean read re-arms the session: the next corruption warns again, and a
+ * different dropped shape warns immediately because it is new information.
+ * Scoped per logger via `WeakMap` and bounded so a long-running daemon cannot
+ * grow this map without limit.
+ */
+export function warnDroppedSessionPrSnapshots(
+  daemonLog: DaemonLogger | undefined,
+  sessionId: string,
+  droppedSnapshots: readonly DroppedSessionPrSnapshot[] | undefined,
+  /**
+   * Dedupe identity of the file that was read, `${archiveState}:${sessionId}`.
+   * A session owns two sidecars and the sweep reads both, so keying on the
+   * session alone lets a clean half re-arm the corrupt half every sweep; every
+   * reader of the same file must pass the same identity or each surface warns
+   * once for it.
+   */
+  dedupeKey: string = `active:${sessionId}`,
+  /**
+   * Which half was read. A session owns two sidecars, so without this the two
+   * lines are byte-identical and the operator cannot tell which file to open.
+   * Only the archived half is labelled; active keeps the original record shape.
+   */
+  archiveState?: 'active' | 'archived',
+): void {
+  if (!daemonLog) return;
+  if (!droppedSnapshots?.length) {
+    warnedDroppedByLogger.get(daemonLog)?.delete(dedupeKey);
+    return;
+  }
+  const dropped = formatDroppedSessionPrSnapshots(droppedSnapshots);
+  let seen = warnedDroppedByLogger.get(daemonLog);
+  if (!seen) {
+    seen = new Map<string, string>();
+    warnedDroppedByLogger.set(daemonLog, seen);
+  }
+  if (seen.get(dedupeKey) === dropped) return;
+  if (seen.size >= MAX_WARNED_DROPPED_SESSIONS && !seen.has(dedupeKey)) {
+    const oldest = seen.keys().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+  seen.set(dedupeKey, dropped);
+  daemonLog.warn('session PR sidecar dropped malformed derived snapshot', {
+    sessionId,
+    dropped,
+    ...(archiveState === 'archived' ? { archiveState } : {}),
+  });
 }
 
 function validTimestamp(value: string | undefined): string | undefined {
@@ -173,6 +235,7 @@ async function resolveAttribution(
 export async function scanWorkspaceBindings(
   runtime: WorkspaceRuntime,
   out: SessionPrBindingSummary[],
+  daemonLog?: DaemonLogger,
 ): Promise<boolean> {
   const sessionService = createWorkspaceRuntimeSessionService(runtime);
   const sessionIds = sessionService.listSessionIdsWithPrSidecar('active');
@@ -248,6 +311,12 @@ export async function scanWorkspaceBindings(
         });
         continue;
       }
+      warnDroppedSessionPrSnapshots(
+        daemonLog,
+        sessionId,
+        sidecar.droppedSnapshots,
+        `active:${sessionId}`,
+      );
       if (sidecar.prs.length === 0) {
         // Tombstone: "scanned, no bindings" (an observed unbind) must stay
         // distinguishable from "not enumerated" for callers that retain
@@ -374,6 +443,40 @@ export async function scanWorkspaceBindings(
   return liveReadFailed || failures.length > 0;
 }
 
+/**
+ * Hydrate persisted PR bindings into a live bridge entry for
+ * `GET /session/:id/status`. Returns `true` when the sidecar is unreadable
+ * (`invalid` or unexpected I/O error) so callers can set `prsUnreadable`, and
+ * emits a structured `daemonLog.warn` whenever malformed derived snapshots
+ * (`activity` / `issues`) were dropped on read — observable in the daemon log
+ * even when `QWEN_DEBUG_LOG_FILE` is unset.
+ */
+export async function hydrateSessionPrsForStatus(
+  sidecarPath: string,
+  sessionId: string,
+  bridge: { seedSessionPrs?: (sessionId: string, prs: SessionPr[]) => void },
+  daemonLog?: DaemonLogger,
+): Promise<boolean> {
+  try {
+    const sidecar = await readSessionPrsDetailed(sidecarPath);
+    if (sidecar.status === 'ok') {
+      if (sidecar.prs.length > 0) {
+        bridge.seedSessionPrs?.(sessionId, sidecar.prs);
+      }
+      warnDroppedSessionPrSnapshots(
+        daemonLog,
+        sessionId,
+        sidecar.droppedSnapshots,
+        `active:${sessionId}`,
+      );
+      return false;
+    }
+    return sidecar.status === 'invalid';
+  } catch {
+    return true;
+  }
+}
+
 export function registerSessionPrBindingsRoutes(
   app: Application,
   deps: SessionPrBindingsRouteDeps,
@@ -403,7 +506,9 @@ export function registerSessionPrBindingsRoutes(
         // serves its sessions.
         if (!runtime.trusted && !runtime.primary) continue;
         try {
-          if (await scanWorkspaceBindings(runtime, bindings)) partial = true;
+          if (await scanWorkspaceBindings(runtime, bindings, deps.daemonLog)) {
+            partial = true;
+          }
         } catch (err) {
           // One unreadable workspace must not hide the others' bindings.
           process.stderr.write(

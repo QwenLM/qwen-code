@@ -252,6 +252,7 @@ import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatc
 import {
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
+  hostedHarnessMaxTurns,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
@@ -2858,6 +2859,7 @@ export function createServeApp(
         sseAdmissionCaps,
         daemonLog,
         maxSessions: hostedHarnessMaxSessions(),
+        maxTurns: hostedHarnessMaxTurns(),
         // Only the validated work origin may carry both plaintext protocols.
         ...(workUrl?.protocol === 'http:'
           ? { insecureSessionStoreOrigin: workUrl.origin }
@@ -2890,6 +2892,7 @@ export function createServeApp(
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeClaimSlots,
         preparationSlots: preparation.freeSlots,
+        turnSlots: ordinary.freeTurnSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
         health,
@@ -3381,11 +3384,11 @@ export function createServeApp(
     mutate,
     archiveCoordinator,
   });
-  // Read-only reverse lookup (PR bindings → sessions) for channel workers
-  // that deliver GitHub events into the session following a PR.
+  // Read-only reverse lookup (PR bindings → sessions) for channel workers.
   registerSessionPrBindingsRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
+    daemonLog,
   });
   // Read-only authorship lookup (which comments a session posted) for the
   // bound PR comment watch, so a bound session receives every other author's

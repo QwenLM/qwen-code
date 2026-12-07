@@ -576,6 +576,19 @@ final class AgentTurnExecution {
         eventJournal.publishAfterCommit(committed);
     }
 
+    // Only a terminal event recorded from the Harness journal carries a
+    // source key; the ones Java writes when it fails or cancels a Turn
+    // itself have none.
+    boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        List<Boolean> terminal = jdbc.queryForList("SELECT e.source_key IS NOT NULL FROM ma_turn t"
+                        + " JOIN ma_public_event e ON e.tenant_id = t.tenant_id AND e.session_id = t.session_id"
+                        + " AND e.turn_id = t.turn_id WHERE t.tenant_id = ? AND t.session_id = ? AND t.prompt_id = ?"
+                        + " AND e.stream_kind = 'SESSION' AND e.is_terminal = 1"
+                        + " ORDER BY e.sequence_id DESC LIMIT 1",
+                Boolean.class, tenantId, sessionId, promptId);
+        return !terminal.isEmpty() && terminal.getFirst();
+    }
+
     int updateHarnessCursor(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch,
             long lastSourceId, long now) {

@@ -175,6 +175,7 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
   const start = original.authority.committedSequence;
   await stream.delta('hello ');
   await stream.delta('world');
+  await stream.flush();
   expect(await routes(original).page(start)).toMatchObject([
     chunk('hello '),
     chunk('world'),
@@ -246,6 +247,7 @@ it('resumes transcript, SSE and ingest after a previous writer streamed the answ
   handoff.bindMessageId(handoffId);
   await handoff.delta('first');
   await handoff.delta('second');
+  await handoff.flush();
   expect(
     replacement.authority.hasMessageDeltaBefore(
       handoffId,

@@ -33,7 +33,7 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   isPromptLedgerTerminalRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import type {
   AcpSessionBridge,
@@ -50,6 +50,7 @@ import {
   type PersistedSessionListSnapshot,
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
+import { runWithConcurrency } from '../concurrency.js';
 import { laterActivityTimestamp } from './activity-timestamp.js';
 import { classifyTopLevelConversationSource } from '../../runtime/live-session-source.js';
 import {
@@ -64,6 +65,8 @@ import {
 const DEFAULT_SESSION_PAGE_SIZE = 20;
 const MAX_SESSION_PAGE_SIZE = 100;
 const MAX_ORGANIZED_SESSIONS = 50_000;
+const PAGE_SIDECAR_CONCURRENCY = 8;
+const PROMPT_TIME_ENRICH_CONCURRENCY = 16;
 // Bounds the emitted-identity list an activity cursor may carry; the cursor
 // travels as a query parameter, so it must stay well under URL/header limits.
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
@@ -532,29 +535,39 @@ export function isBridgeSessionRetirementFenced(
   }
 }
 
+function createRuntimeRootsLoader(
+  sessionService: SessionService,
+): () => Promise<readonly string[]> {
+  let runtimeRootsPromise: Promise<readonly string[]> | undefined;
+  return () => {
+    if (runtimeRootsPromise !== undefined) return runtimeRootsPromise;
+    runtimeRootsPromise = (async () => {
+      const roots = new Set([sessionService.getProjectRoot()]);
+      try {
+        const repoTop = await new GitWorktreeService(
+          sessionService.getProjectRoot(),
+        ).getRepoTopLevel();
+        if (repoTop) roots.add(repoTop);
+      } catch {
+        // The runtime root still bounds a plain workspace. Ownership
+        // calibration and the actual restore use a fresh Git read.
+      }
+      return [...roots];
+    })();
+    return runtimeRootsPromise;
+  };
+}
+
 export async function enrichWorktreeSidecars(
   bySessionId: Map<string, BridgeSessionSummary>,
   sessionService: SessionService,
   archiveState: SessionArchiveState = 'active',
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
+  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<void> {
-  let runtimeRoots: readonly string[] | undefined;
-  const getRuntimeRoots = async () => {
-    if (runtimeRoots !== undefined) return runtimeRoots;
-    const roots = new Set([sessionService.getProjectRoot()]);
-    try {
-      const repoTop = await new GitWorktreeService(
-        sessionService.getProjectRoot(),
-      ).getRepoTopLevel();
-      if (repoTop) roots.add(repoTop);
-    } catch {
-      // The runtime root still bounds a plain workspace. Ownership
-      // calibration and the actual restore use a fresh Git read.
-    }
-    runtimeRoots = [...roots];
-    return runtimeRoots;
-  };
+  const getRuntimeRoots =
+    sharedGetRuntimeRoots ?? createRuntimeRootsLoader(sessionService);
   for (const [sessionId, summary] of bySessionId) {
     signal?.throwIfAborted();
     const sidecarPath = sessionService.getWorktreeSessionPathForArchiveState(
@@ -884,20 +897,16 @@ async function enrichPromptContinuation(
   signal?: AbortSignal,
 ): Promise<void> {
   if (archiveState !== 'active') return;
-  let scanned = 0;
   for (const [sessionId, summary] of bySessionId) {
     signal?.throwIfAborted();
-    // The ledger reads are synchronous; yield periodically so a large
-    // result does not stall the daemon's event loop.
-    if (++scanned % 64 === 0) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      signal?.throwIfAborted();
-    }
-    let records: ReturnType<typeof readPromptLedgerRecords>;
+    let records: Awaited<ReturnType<typeof readPromptLedgerRecordsAsync>>;
     try {
-      records = readPromptLedgerRecords(
+      records = await readPromptLedgerRecordsAsync(
         sessionService.getPromptLedgerPath(sessionId),
-        { tailBytes: CONTINUATION_LEDGER_TAIL_BYTES },
+        {
+          tailBytes: CONTINUATION_LEDGER_TAIL_BYTES,
+          ...(signal ? { signal } : {}),
+        },
       );
     } catch {
       signal?.throwIfAborted();
@@ -1169,6 +1178,89 @@ function clonePersistedSummary(
   };
 }
 
+async function enrichSingleRowSidecars(
+  session: Readonly<BridgeSessionSummary>,
+  service: SessionService,
+  archiveState: SessionArchiveState,
+  signal: AbortSignal | undefined,
+  isSessionRetirementFenced?: (sessionId: string) => boolean,
+  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+): Promise<BridgeSessionSummary> {
+  signal?.throwIfAborted();
+  const continuationRows = new Map([[session.sessionId, { ...session }]]);
+  const worktreeRows = new Map([[session.sessionId, { ...session }]]);
+  const prRows = new Map([[session.sessionId, { ...session }]]);
+  const artifactRows = new Map([[session.sessionId, { ...session }]]);
+  const goalRows = new Map([[session.sessionId, { ...session }]]);
+  await Promise.all([
+    enrichPromptContinuation(continuationRows, service, archiveState, signal),
+    enrichWorktreeSidecars(
+      worktreeRows,
+      service,
+      archiveState,
+      signal,
+      isSessionRetirementFenced,
+      sharedGetRuntimeRoots,
+    ),
+    enrichPrSidecars(prRows, service, archiveState, signal),
+    enrichArtifactSummaries(artifactRows, service, archiveState, signal),
+    enrichGoalSidecars(goalRows, service, archiveState, signal),
+  ]);
+  signal?.throwIfAborted();
+  const merged: BridgeSessionSummary = { ...session };
+  const continuation = continuationRows.get(session.sessionId);
+  if (continuation?.needsContinuation !== undefined) {
+    merged.needsContinuation = continuation.needsContinuation;
+  }
+  const worktree = worktreeRows.get(session.sessionId);
+  if (worktree?.worktree !== undefined) {
+    merged.worktree = worktree.worktree;
+  } else {
+    delete merged.worktree;
+  }
+  const pr = prRows.get(session.sessionId);
+  if (pr?.prs !== undefined) {
+    merged.prs = pr.prs;
+  }
+  const artifact = artifactRows.get(session.sessionId);
+  if (artifact?.artifactCount !== undefined) {
+    merged.artifactCount = artifact.artifactCount;
+  }
+  const goal = goalRows.get(session.sessionId);
+  if (goal?.goal !== undefined) {
+    merged.goal = goal.goal;
+  }
+  return merged;
+}
+
+async function enrichPersistedSummariesSidecars(
+  bySessionId: Map<string, BridgeSessionSummary>,
+  service: SessionService,
+  archiveState: SessionArchiveState,
+  signal?: AbortSignal,
+  isSessionRetirementFenced?: (sessionId: string) => boolean,
+): Promise<void> {
+  const entries = [...bySessionId.entries()];
+  if (entries.length === 0) return;
+  const getRuntimeRoots = createRuntimeRootsLoader(service);
+  await runWithConcurrency(
+    entries,
+    PAGE_SIDECAR_CONCURRENCY,
+    async ([sessionId, summary]) => {
+      const enriched = await enrichSingleRowSidecars(
+        summary,
+        service,
+        archiveState,
+        signal,
+        isSessionRetirementFenced,
+        getRuntimeRoots,
+      );
+      bySessionId.set(sessionId, enriched);
+    },
+    { signal },
+  );
+}
+
 function readPersistedSidecars(
   session: Readonly<BridgeSessionSummary>,
   service: SessionService,
@@ -1176,6 +1268,7 @@ function readPersistedSidecars(
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
+  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
@@ -1195,24 +1288,15 @@ function readPersistedSidecars(
     cachedLoad.settled;
   if (!load || load.controller.signal.aborted) {
     const controller = new AbortController();
-    const read = async () => {
-      const readSignal = controller.signal;
-      readSignal.throwIfAborted();
-      const rows = new Map([[session.sessionId, { ...session }]]);
-      await enrichPromptContinuation(rows, service, archiveState, readSignal);
-      await enrichWorktreeSidecars(
-        rows,
+    const read = async () =>
+      enrichSingleRowSidecars(
+        session,
         service,
         archiveState,
-        readSignal,
+        controller.signal,
         isSessionRetirementFenced,
+        sharedGetRuntimeRoots,
       );
-      await enrichPrSidecars(rows, service, archiveState, readSignal);
-      await enrichArtifactSummaries(rows, service, archiveState, readSignal);
-      await enrichGoalSidecars(rows, service, archiveState, readSignal);
-      readSignal.throwIfAborted();
-      return rows.get(session.sessionId)!;
-    };
     const started: PersistedSidecarLoad = {
       controller,
       waiterCount: 0,
@@ -1265,6 +1349,7 @@ function readPersistedSidecars(
               archiveState,
               controller.signal,
               isSessionRetirementFenced,
+              sharedGetRuntimeRoots,
             );
             controller.signal.throwIfAborted();
             return rows.get(session.sessionId)!;
@@ -1300,9 +1385,19 @@ async function enrichCatalogPage(
 ): Promise<void> {
   const selectedIds = new Set(page.map((session) => session.sessionId));
   const detailsById = new Map<string, BridgeSessionSummary>();
+  const getRuntimeRoots = createRuntimeRootsLoader(service);
+  const persistedTargets: Array<{
+    sessionId: string;
+    stored: Readonly<BridgeSessionSummary>;
+  }> = [];
   for (const { sessionId } of page) {
     const stored = persistedById.get(sessionId);
-    if (stored) {
+    if (stored) persistedTargets.push({ sessionId, stored });
+  }
+  await runWithConcurrency(
+    persistedTargets,
+    PAGE_SIDECAR_CONCURRENCY,
+    async ({ sessionId, stored }) => {
       detailsById.set(
         sessionId,
         clonePersistedSummary(
@@ -1313,22 +1408,37 @@ async function enrichCatalogPage(
             signal,
             revalidateWorktree,
             isSessionRetirementFenced,
+            getRuntimeRoots,
           ),
         ),
       );
-    }
-  }
+    },
+    { signal },
+  );
   // Replay live merges on the enriched rows. The selected summaries keep
   // their organization, sort keys, and cursor identity.
+  const liveOnlyTargets: BridgeSessionSummary[] = [];
   for (const live of liveRows) {
     signal?.throwIfAborted();
     if (!selectedIds.has(live.sessionId)) continue;
     const stored = detailsById.get(live.sessionId);
-    detailsById.set(
-      live.sessionId,
-      stored
-        ? mergeLiveSessionSummary(stored, live)
-        : await liveOnlySummary(live, service, signal),
+    if (stored) {
+      detailsById.set(live.sessionId, mergeLiveSessionSummary(stored, live));
+    } else {
+      liveOnlyTargets.push(live);
+    }
+  }
+  if (liveOnlyTargets.length > 0) {
+    await runWithConcurrency(
+      liveOnlyTargets,
+      PAGE_SIDECAR_CONCURRENCY,
+      async (live) => {
+        detailsById.set(
+          live.sessionId,
+          await liveOnlySummary(live, service, signal),
+        );
+      },
+      { signal },
     );
   }
   signal?.throwIfAborted();
@@ -1409,7 +1519,7 @@ async function listAllPersistedSummaries(
   queryKind: 'organized' | 'metadata',
   signal?: AbortSignal,
 ): Promise<CachedCatalogSnapshot> {
-  const lookup = persistedSessionListCache.lookup(
+  const lookup = await persistedSessionListCache.lookup(
     { runtimeBaseDir, workspaceCwd, archiveState },
     (loadSignal) =>
       loadAllPersistedSummaries(sessionService, archiveState, loadSignal),
@@ -2191,7 +2301,6 @@ async function enrichPromptTimes(
   >,
   preferCache = false,
 ): Promise<void> {
-  let nextIndex = 0;
   const allowSidecarWrite =
     readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
   const promptReadOptions =
@@ -2202,31 +2311,29 @@ async function enrichPromptTimes(
           ...(!allowSidecarWrite ? { allowSidecarWrite: false } : {}),
         }
       : undefined;
-  await Promise.all(
-    Array.from({ length: Math.min(2, sessions.length) }, async () => {
-      while (nextIndex < sessions.length) {
+  await runWithConcurrency(
+    sessions,
+    PROMPT_TIME_ENRICH_CONCURRENCY,
+    async (session) => {
+      try {
+        session.lastUserPromptAt = await waitForQuestionTime(
+          promptReadOptions
+            ? service.getLastUserPromptAt(
+                session.sessionId,
+                archiveState,
+                promptReadOptions,
+              )
+            : service.getLastUserPromptAt(session.sessionId, archiveState),
+          readOptions.signal,
+        );
+      } catch {
+        // One unreadable transcript must not fail the page; abort still wins.
         readOptions.signal?.throwIfAborted();
-        const session = sessions[nextIndex++]!;
-        try {
-          session.lastUserPromptAt = await waitForQuestionTime(
-            promptReadOptions
-              ? service.getLastUserPromptAt(
-                  session.sessionId,
-                  archiveState,
-                  promptReadOptions,
-                )
-              : service.getLastUserPromptAt(session.sessionId, archiveState),
-            readOptions.signal,
-          );
-        } catch {
-          // One unreadable transcript must not fail the page; abort still wins.
-          readOptions.signal?.throwIfAborted();
-          session.lastUserPromptAt = undefined;
-        }
+        session.lastUserPromptAt = undefined;
       }
-    }),
+    },
+    { signal: readOptions.signal },
   );
-  readOptions.signal?.throwIfAborted();
 }
 
 async function listWorkspaceSessionsForResponseInRuntime(
@@ -2310,36 +2417,12 @@ async function listWorkspaceSessionsForResponseInRuntime(
     bySessionId.set(item.sessionId, toSummary(item));
   }
 
-  await enrichWorktreeSidecars(
+  await enrichPersistedSummariesSidecars(
     bySessionId,
     sessionService,
     archiveState,
     readOptions.signal,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
-  );
-  await enrichPrSidecars(
-    bySessionId,
-    sessionService,
-    archiveState,
-    readOptions.signal,
-  );
-  await enrichArtifactSummaries(
-    bySessionId,
-    sessionService,
-    archiveState,
-    readOptions.signal,
-  );
-  await enrichGoalSidecars(
-    bySessionId,
-    sessionService,
-    archiveState,
-    readOptions.signal,
-  );
-  await enrichPromptContinuation(
-    bySessionId,
-    sessionService,
-    archiveState,
-    readOptions.signal,
   );
   readOptions.signal?.throwIfAborted();
 
@@ -2516,36 +2599,12 @@ export async function searchWorkspaceSessionsForResponse(
           ),
         );
     }
-    await enrichWorktreeSidecars(
+    await enrichPersistedSummariesSidecars(
       bySessionId,
       sessionService,
       'active',
       readOptions.signal,
       readOptions.isSessionRetirementFenced,
-    );
-    await enrichPrSidecars(
-      bySessionId,
-      sessionService,
-      'active',
-      readOptions.signal,
-    );
-    await enrichArtifactSummaries(
-      bySessionId,
-      sessionService,
-      'active',
-      readOptions.signal,
-    );
-    await enrichGoalSidecars(
-      bySessionId,
-      sessionService,
-      'active',
-      readOptions.signal,
-    );
-    await enrichPromptContinuation(
-      bySessionId,
-      sessionService,
-      'active',
-      readOptions.signal,
     );
     readOptions.signal?.throwIfAborted();
     const results: SearchWorkspaceSessionsResult['results'] = [];

@@ -115,6 +115,11 @@ export interface AutofixPrState {
    * starts the same task again from it (`/autofix-pr resume`). Absent for
    * `--once`, which schedules nothing. */
   watch?: AutofixPrWatchOptions;
+  /** Watch settings preserved when `cleanup` ends a watch while keeping its
+   * worktree, without the ended `task` id, so restarting keeps the user's
+   * interval, reply/resolve opt-outs, and instructions. Cleared on the next
+   * `schedule`. */
+  lastWatch?: AutofixPrSavedWatchOptions;
   /** What rounds left for a person, newest last, for `status`. */
   needsHuman?: NeedsHumanItem[];
   /** The `needsHuman` lines a summary that reached the PR has reported, and
@@ -175,6 +180,9 @@ export interface AutofixPrWatchOptions {
    * session, one a later start replaced — answers stop. */
   task?: string;
 }
+
+/** Watch settings kept apart from any scheduled `task` id for restarts after `cleanup`. */
+export type AutofixPrSavedWatchOptions = Omit<AutofixPrWatchOptions, 'task'>;
 
 export interface NeedsHumanItem {
   /** The head the round answered it on. */
@@ -1108,6 +1116,9 @@ export function stateDefect(state: AutofixPrState): string | null {
   if (state.watch !== undefined && !isWatchOptions(state.watch)) {
     return 'watch';
   }
+  if (state.lastWatch !== undefined && !isSavedWatchOptions(state.lastWatch)) {
+    return 'lastWatch';
+  }
   if (
     state.needsHuman !== undefined &&
     !(
@@ -1204,6 +1215,14 @@ function isWatchOptions(value: unknown): value is AutofixPrWatchOptions {
   );
 }
 
+function isSavedWatchOptions(
+  value: unknown,
+): value is AutofixPrSavedWatchOptions {
+  return (
+    isWatchOptions(value) && (value as AutofixPrWatchOptions).task === undefined
+  );
+}
+
 function isNeedsHumanItem(value: unknown): value is NeedsHumanItem {
   const item = value as NeedsHumanItem | null;
   return (
@@ -1251,6 +1270,7 @@ export function readState(statePath: string): AutofixPrState | null {
   // rebuilt state and the next write is what the helpers wrote.
   const {
     watch,
+    lastWatch,
     ended,
     needsHuman,
     reportedNeedsHuman,
@@ -1275,6 +1295,18 @@ export function readState(statePath: string): AutofixPrState | null {
             ...(watch.resolve !== undefined ? { resolve: watch.resolve } : {}),
             instructions: watch.instructions,
             ...(watch.task !== undefined ? { task: watch.task } : {}),
+          },
+        }
+      : {}),
+    ...(lastWatch
+      ? {
+          lastWatch: {
+            every: lastWatch.every,
+            reply: lastWatch.reply,
+            ...(lastWatch.resolve !== undefined
+              ? { resolve: lastWatch.resolve }
+              : {}),
+            instructions: lastWatch.instructions,
           },
         }
       : {}),

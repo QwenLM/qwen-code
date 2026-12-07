@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.DispatchRuntime;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.PendingChild;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -146,6 +147,45 @@ class ChildResultRelayStoreTest {
         } catch (Exception error) {
             throw new IllegalStateException(error);
         }
+    }
+
+    @Test
+    void bootstrapFollowsTheCreationReceiptAcrossLaterChildTurns() {
+        String parent = boundParent();
+        String key = key(parent, "expert");
+        String child = state.insertChildSessionCommand(TENANT, parent, key, "digest", "expert", List.of(), null,
+                new StoreModels.SessionLineage(parent, parent, "expert", 1)).sessionId();
+        String prompt = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,status,"
+                        + "is_submission_attempted,harness_event_epoch,gmt_create,gmt_modified)"
+                        + " VALUES (?,?, 'task',?, '[]','d','RUNNING',TRUE,'epoch',1,2),"
+                        + " (?,?, 'later',?, '[]','d','RUNNING',TRUE,'epoch',3,4)",
+                TENANT, child, prompt, TENANT, child, UUID.randomUUID().toString());
+        assertThat(relayStore.bootstrapAdmission(TENANT, parent, "expert", key, child)).isNull();
+        assertThatThrownBy(() -> relayStore.bootstrapAdmission(TENANT, parent, "expert", "missing-key", child))
+                .isInstanceOf(IllegalStateException.class);
+        jdbc.update("UPDATE ma_request_receipt SET turn_id='task' WHERE tenant_id=? AND session_id=?"
+                + " AND namespace='SESSION_CREATE_ACTOR'", TENANT, child);
+        var admission = relayStore.bootstrapAdmission(TENANT, parent, "expert", key, child);
+        assertThat(admission.promptId()).isEqualTo(prompt);
+        assertThat(admission.soleTurn()).isFalse();
+        var runtime = new DispatchRuntime("shared", 7);
+        relayStore.recordDispatchRuntime(TENANT, child, prompt, admission.workspaceId(), admission.workspaceGeneration(), runtime);
+        jdbc.update("UPDATE ma_turn SET status='COMPLETED', completed_at=5 WHERE tenant_id=? AND session_id=? AND turn_id='task'",
+                TENANT, child);
+        relayStore.recordDispatchRuntime(TENANT, child, prompt, admission.workspaceId(), admission.workspaceGeneration(), runtime);
+        assertThat(relayStore.dispatchRuntime(TENANT, child, prompt)).isEqualTo(runtime);
+        assertThat(relayStore.dispatchRuntime(TENANT, parent, prompt)).isNull();
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt,
+                admission.workspaceId(), admission.workspaceGeneration(), new DispatchRuntime("shared", 8)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(admission.turn().turnId()).isEqualTo("task");
+        assertThat(admission.turn().dispatched()).isTrue();
+        assertThat(relayStore.latestTurn(TENANT, child).turnId()).isEqualTo("later");
+        assertThatThrownBy(() -> relayStore.bootstrapAdmission(TENANT, parent, "unrelated-run", key, child))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> relayStore.bootstrapAdmission(TENANT, parent, "expert", key, parent))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

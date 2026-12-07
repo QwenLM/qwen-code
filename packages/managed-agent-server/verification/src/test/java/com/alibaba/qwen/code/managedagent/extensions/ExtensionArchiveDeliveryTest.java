@@ -1,13 +1,16 @@
 package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.api.ManagedExtensionPackageController;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -50,6 +53,9 @@ class ExtensionArchiveDeliveryTest {
     private final RuntimeBindingRepository bindings = mock(RuntimeBindingRepository.class);
     private final RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
     private final ExtensionPackages packages = mock(ExtensionPackages.class);
+    private final SessionQueryStore sessions = mock(SessionQueryStore.class);
+    private final WorkspaceExecutionStore authority = mock(WorkspaceExecutionStore.class);
+    private final SessionRecord session = mock(SessionRecord.class);
 
     private void configurePreparation(String isolation) {
         doAnswer(call -> {
@@ -65,14 +71,16 @@ class ExtensionArchiveDeliveryTest {
                 shared ? RuntimeProviderKinds.EXTERNAL_WORKSPACE : RuntimeProviderKinds.LOCAL_PROCESS, "workspace"));
         when(binding.getLease()).thenReturn(new RuntimeLease("runtime", URI.create("http://localhost:1"), "token", "lease", 1));
         when(bindings.findById("binding")).thenReturn(binding);
-        var sessions = mock(SessionQueryStore.class);
-        var session = mock(SessionRecord.class);
+        when(session.tenantId()).thenReturn("tenant");
+        when(session.sessionId()).thenReturn("session");
         var context = mock(ContextBinding.class);
         when(context.getWorkspaceId()).thenReturn("workspace");
+        when(context.getWorkspaceGeneration()).thenReturn(1L);
         when(session.workspace()).thenReturn(context);
         when(session.toolProfile()).thenReturn("hosted-workspace-shell/1");
         when(sessions.requireSession("tenant", "session")).thenReturn(session);
-        var coordinator = new ManagedRuntimeCoordinator(null, sessions, null, null, null, null, bindings, transport);
+        var workspaces = new WorkspaceRuntimeResolver(sessions, authority, new ManagedAgentProperties());
+        var coordinator = new ManagedRuntimeCoordinator(null, sessions, workspaces, null, null, null, bindings, transport);
         coordinator.configureExtensions(packages);
     }
 
@@ -80,6 +88,52 @@ class ExtensionArchiveDeliveryTest {
         return preparation.get().prepare(binding, "session", Map.of("extensions", List.of(Map.of(
                 "extensionId", pin.extensionId(), "packageRevision", pin.packageRevision(), "packageDigest", pin.packageDigest()))))
                 .toCompletableFuture();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"workspace,true,true,true", "workspace,false,true,false", "workspace,true,false,false", "session,true,true,false"})
+    void workerPrepareUsesTheSavedPackageAdmissionAndSharedRegistration(String isolation, boolean admitted,
+            boolean registered, boolean expected) {
+        configurePreparation(isolation);
+        when(session.publicChildAgentsVersion()).thenReturn(1);
+        when(session.agentDefinitionDigest()).thenReturn("b".repeat(64));
+        when(sessions.hasExternalPackageChildAdmission("tenant", "session")).thenReturn(admitted);
+        when(authority.isExternalPackageWorkspace(session.workspace())).thenReturn(registered);
+        var result = preparation.get().prepare(binding, "session", Map.of("extensions", List.of(),
+                "externalPackageChildren", true, "externalPackageChildMcpServers", List.of("forged"))).toCompletableFuture();
+        if (admitted && !expected) {
+            assertThat(result).isCompletedExceptionally();
+            return;
+        }
+        var prepared = result.join();
+        assertThat(prepared).doesNotContainKey("externalPackageChildMcpServers");
+        if (expected) {
+            assertThat(prepared).containsEntry("externalPackageChildren", true);
+        } else {
+            assertThat(prepared).doesNotContainKey("externalPackageChildren");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void childPrepareReplacesForgedServerNamesWithThePinnedGrant(boolean granted) throws Exception {
+        configurePreparation("workspace");
+        when(session.publicChildAgentsVersion()).thenReturn(1);
+        when(session.agentDefinitionDigest()).thenReturn("b".repeat(64));
+        when(sessions.hasExternalPackageChildAdmission("tenant", "session")).thenReturn(true);
+        when(authority.isExternalPackageWorkspace(session.workspace())).thenReturn(true);
+        var selected = List.of(Map.<String, Object>of("extensionId", pin.extensionId(), "packageRevision", pin.packageRevision(),
+                "packageDigest", pin.packageDigest()));
+        List<String> saved = granted ? List.of("docs") : List.of();
+        when(sessions.externalPackageChildMcpServers(session, binding, selected)).thenReturn(java.util.Optional.of(saved));
+        when(packages.supportsSignedDownload()).thenReturn(true);
+        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(true));
+        var download = new ExtensionArchives.SignedDownload(URI.create("https://storage.example/archive"), 3);
+        when(packages.resolveExternalPin("tenant", "workspace", pin)).thenReturn(new ExtensionPackages.SignedPackage(descriptor, download, Map.of()));
+        when(transport.fetchExtensionPackage(binding, pin.packageDigest(), download)).thenReturn(CompletableFuture.completedFuture(Map.of()));
+        var prepared = preparation.get().prepare(binding, "session", Map.of("extensions", selected,
+                "externalPackageChildMcpServers", List.of("forged"))).toCompletableFuture().join();
+        assertThat(prepared).containsEntry("externalPackageChildMcpServers", saved);
     }
 
     @ParameterizedTest

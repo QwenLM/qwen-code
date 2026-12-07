@@ -314,8 +314,7 @@ public class ChildResultRelay {
             settleStopped(row, null, false, true, false, now);
             return true;
         }
-        ChildResultRelayStore.TurnLine turn = relayStore.latestTurn(
-                row.tenantId(), child);
+        ChildResultRelayStore.TurnLine turn = ChildDispatchEvidence.originalTurn(relayStore, row, child);
         if (turn == null) {
             throw new RelayRetry("child Session has no Turn yet");
         }
@@ -880,12 +879,8 @@ public class ChildResultRelay {
                     "creation answer lost", now + LEASE_MS, now);
             return;
         }
-        // The physical Runtime binding exists from the construction of the
-        // child's Hosted tool turn — a child that answers end-to-end in
-        // plain text holds one without ever acquiring a tool Session.
-        RuntimeBindingRecord binding = broker == null ? null
-                : broker.findLatestBindingByHarnessSession(row.tenantId(),
-                        row.childSessionId());
+        ChildDispatchEvidence evidence = dispatchEvidence(row, row.childSessionId(), false);
+        RuntimeBindingRecord binding = evidence.binding();
         if (binding == null) {
             // A binding that never appears is not always a wait: the child's
             // Session load can fail before it acquires a Runtime at all (a
@@ -901,14 +896,16 @@ public class ChildResultRelay {
             // `creation_failed` with the child's own committed evidence.
             // A live Turn (enqueued, or dispatched) is still a genuine wait:
             // only preAdmissionTerminal() may decide anything here.
-            ChildResultRelayStore.TurnLine childTurn = relayStore.latestTurn(
-                    row.tenantId(), row.childSessionId());
+            ChildResultRelayStore.TurnLine childTurn = evidence.turn();
             if (childTurn != null && childTurn.preAdmissionTerminal()) {
                 settleThenClassifyGaveUp(row, new RelayRetry(
                         "child Turn " + childTurn.status()
                                 + " before admission without a Runtime"
                                 + " binding: " + childTurn.errorCode()), now);
                 return;
+            }
+            if (childTurn != null && childTurn.completedAt() != null && childTurn.dispatched()) {
+                throw new RelayRetry("terminal child Turn has no answerable dispatch Runtime; reconciliation required");
             }
             throw new RelayRetry("child runtime binding is not visible yet");
         }
@@ -939,8 +936,7 @@ public class ChildResultRelay {
                     "creation answer lost", now + LEASE_MS, now);
             return;
         }
-        ChildResultRelayStore.TurnLine turn = relayStore.latestTurn(
-                row.tenantId(), row.childSessionId());
+        ChildResultRelayStore.TurnLine turn = ChildDispatchEvidence.originalTurn(relayStore, row, row.childSessionId());
         if (turn == null) {
             throw new RelayRetry("child Session has no Turn yet");
         }
@@ -1520,6 +1516,8 @@ public class ChildResultRelay {
             String child = row.childSessionId() != null ? row.childSessionId()
                     : relayStore.findLineageChild(row.tenantId(),
                             row.parentSessionId(), row.childRunId());
+            ChildResultRelayStore.TurnLine last = child == null ? null
+                    : ChildDispatchEvidence.originalTurn(relayStore, row, child);
             boolean started = reconcileAttach(row, child);
             // A no-child proof read before the create side resumed is only
             // pre-collapse evidence: a creation committing between that
@@ -1551,8 +1549,6 @@ public class ChildResultRelay {
             // its creation answer was lost — is discarded instead: the
             // hold a merge would owe leaves the row `creating`, so the
             // next scan re-enters this chain and never settles.
-            ChildResultRelayStore.TurnLine last = child == null ? null
-                    : relayStore.latestTurn(row.tenantId(), child);
             if (!childWorkspaceFinished(row, row.childSessionId() != null
                     && last != null && "COMPLETED".equals(last.status()))) {
                 awaitMerge(row, now);
@@ -1623,8 +1619,8 @@ public class ChildResultRelay {
             return false;
         }
         if ("intent".equals(execution)) {
-            ChildResultRelayStore.TurnLine childTurn = child == null ? null
-                    : relayStore.latestTurn(row.tenantId(), child);
+            ChildDispatchEvidence evidence = child == null ? null : dispatchEvidence(row, child, true);
+            ChildResultRelayStore.TurnLine childTurn = evidence == null ? null : evidence.turn();
             if (childTurn != null && !childTurn.dispatched()
                     && !childTurn.preAdmissionTerminal()) {
                 // The Turn is enqueued, not failed: a live Turn with an
@@ -1636,9 +1632,7 @@ public class ChildResultRelay {
                 throw new RelayRetry("child Turn admitted but its"
                         + " admission never landed yet");
             }
-            RuntimeBindingRecord binding = child == null ? null
-                    : broker.findLatestBindingByHarnessSessionAnyState(
-                            row.tenantId(), child);
+            RuntimeBindingRecord binding = evidence == null ? null : evidence.binding();
             if ((childTurn != null && childTurn.dispatched())
                     || binding != null) {
                 // Dispatch evidence of one honest kind or the other: the
@@ -1679,6 +1673,11 @@ public class ChildResultRelay {
         }
         // running_attached or past it: the record confirms alone.
         return true;
+    }
+
+    private ChildDispatchEvidence dispatchEvidence(RelayRow row, String child, boolean historical) {
+        return ChildDispatchEvidence.read(relayStore, broker, row.tenantId(), row.parentSessionId(),
+                row.childRunId(), row.creationKey(), child, historical);
     }
 
     private void attachReplay(RelayRow row, String child) {
