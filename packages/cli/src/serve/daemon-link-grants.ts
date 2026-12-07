@@ -40,7 +40,8 @@ interface GrantsFile {
   grants: DaemonLinkGrant[];
 }
 
-const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** A grant label or a link name: either can appear in permission rules. */
+export const DAEMON_LINK_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const WORKSPACE_ID = /^[0-9a-f]{16}$/;
 const LOCK_STALE_MS = 10_000;
@@ -118,7 +119,7 @@ function writeGrants(
   });
 }
 
-async function withGrantLock<T>(
+export async function withDaemonLinkFileLock<T>(
   filePath: string,
   update: (assertCanCommit: () => void) => Promise<T>,
 ): Promise<T> {
@@ -150,7 +151,7 @@ async function withGrantLock<T>(
     const current = fsSync.lstatSync(target, { throwIfNoEntry: false });
     if (!current) return;
     if (current.mtimeMs >= Date.now() - LOCK_STALE_MS) {
-      throw Object.assign(new Error('The daemon link grant lock is held.'), {
+      throw Object.assign(new Error('The daemon link file lock is held.'), {
         code: 'ELOCKED',
       });
     }
@@ -207,7 +208,7 @@ async function withGrantLock<T>(
         !sameLock()
       ) {
         throw new Error(
-          'The daemon link grant lock expired. Retry the command.',
+          'The daemon link file lock expired. Retry the command.',
         );
       }
     });
@@ -232,7 +233,7 @@ export async function createDaemonLinkGrant(
   label: string,
   workspaces: readonly string[] = [],
 ): Promise<{ grant: DaemonLinkGrant; secret: string }> {
-  if (!LABEL.test(label)) {
+  if (!DAEMON_LINK_LABEL.test(label)) {
     throw new Error(
       'A grant label is 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit.',
     );
@@ -246,7 +247,7 @@ export async function createDaemonLinkGrant(
     ...(scope.length > 0 ? { workspaces: scope } : {}),
     createdAt: new Date().toISOString(),
   };
-  await withGrantLock(filePath, async (assertCanCommit) => {
+  await withDaemonLinkFileLock(filePath, async (assertCanCommit) => {
     const grants = await readDaemonLinkGrants(filePath);
     if (grants.some((existing) => existing.label === label)) {
       throw new Error(
@@ -263,7 +264,7 @@ export async function revokeDaemonLinkGrant(
   filePath: string,
   label: string,
 ): Promise<boolean> {
-  return withGrantLock(filePath, async (assertCanCommit) => {
+  return withDaemonLinkFileLock(filePath, async (assertCanCommit) => {
     const grants = await readDaemonLinkGrants(filePath);
     const remaining = grants.filter((grant) => grant.label !== label);
     if (remaining.length === grants.length) return false;

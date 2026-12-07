@@ -22005,6 +22005,8 @@ export function App({
         messageListRef.current?.scrollToBottom('auto');
         return;
       }
+      // It runs on a linked daemon this page is not connected to.
+      if (task.kind === 'session' && task.daemonLink) return;
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
