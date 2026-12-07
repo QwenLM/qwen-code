@@ -111,7 +111,20 @@ describe('release-vscode-companion install retry', () => {
   );
   const installStep = (job) =>
     yml.jobs[job].steps.find((step) => step.name === 'Install Dependencies');
-  const installingJobs = ['prepare', 'build'];
+  // Derive the installing jobs from the command instead of hardcoding them: a
+  // new job that adds its own bare `corepack pnpm install` must redden here,
+  // not in a main-branch release run that loses `publish`. The sibling e2e
+  // suite derives and pins its install-job set the same way.
+  const installingJobs = Object.entries(yml.jobs)
+    .filter(([, job]) =>
+      (job.steps ?? []).some(
+        (step) =>
+          typeof step.run === 'string' &&
+          step.run.includes('corepack pnpm install'),
+      ),
+    )
+    .map(([jobName]) => jobName)
+    .sort();
 
   it('wraps both install steps in the bounded retry', () => {
     // Run 47863353815 lost the 0.29.6 publish to a single ConnectTimeoutError
@@ -120,6 +133,7 @@ describe('release-vscode-companion install retry', () => {
     // release one registry blip can sink. Fragment pins, matching
     // e2e-workflow.test.js: a formatting-only rewrite stays green, dropping the
     // loop, the backoff or the failure exit does not.
+    expect(installingJobs).toEqual(['build', 'prepare']);
     for (const job of installingJobs) {
       const step = installStep(job);
       expect(step, job).toBeDefined();
@@ -130,6 +144,7 @@ describe('release-vscode-companion install retry', () => {
       expect(step.run, job).toContain('if [[ "${attempt}" != "1" ]]; then');
       expect(step.run, job).toContain('echo "::warning::corepack pnpm install');
       expect(step.run, job).toContain('if [[ "${attempt}" == "3" ]]; then');
+      expect(step.run, job).toContain('break');
       expect(step.run, job).toContain('exit 1');
       expect(step.run, job).toContain('sleep $((attempt * 15))');
       // The defect is a bare install line outside the loop.
