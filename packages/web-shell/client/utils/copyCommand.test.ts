@@ -192,6 +192,30 @@ describe('copyFromLastAssistantMessage', () => {
     expect(result.status).toBe('info');
   });
 
+  it('copies the main reply, not an agent reply, when the ack folds', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+
+    const result = await copyFromLastAssistantMessage(
+      [
+        user('hello'),
+        assistant('The deliverable report.'),
+        {
+          id: 'agent-reply',
+          role: 'assistant',
+          content: 'AGENT WORKSPACE REPLY',
+          agentMessage: { kind: 'agent_message' },
+        },
+        shellMarker('task-1'),
+        taggedAck('ack-1'),
+      ],
+      '',
+      writeText,
+    );
+
+    expect(writeText).toHaveBeenCalledWith('The deliverable report.');
+    expect(result.status).toBe('info');
+  });
+
   it('copies the last fenced code block with /copy code', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     const content = [

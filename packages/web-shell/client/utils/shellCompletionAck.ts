@@ -139,7 +139,10 @@ export function isShellCompletionAckRow(
 /**
  * The nearest row before `end` that already stands as the turn's main
  * answer: an assistant reply with content, with no execution work or
- * marker between it and `end`. Raw machine notifications are never
+ * marker between it and `end`. A tagged reply below the substantive
+ * floor is bookkeeping, not a main answer, so it never licenses a later
+ * fold — otherwise the first shell's ack would stand as the turn's
+ * answer and license the second's. Raw machine notifications are never
  * accepted, in any consumer, so the fold license cannot differ between
  * the collapse path, the footer map, the timeline, and /copy.
  */
@@ -159,7 +162,11 @@ function findPriorAnswerRow(
       !hasLaterWork &&
       row.hasContent &&
       row.role === 'assistant' &&
-      !row.isAgentReply
+      !row.isAgentReply &&
+      !(
+        row.source === BACKGROUND_NOTIFICATION_RESPONSE &&
+        row.contentLength < SUBSTANTIVE_REPLY_MIN_LENGTH
+      )
     ) {
       return i;
     }
@@ -170,10 +177,10 @@ function findPriorAnswerRow(
 /**
  * True when every row in `from..to` is transparent to the fold. Before
  * the candidate (`after` false) any daemon bookkeeping row is
- * transparent; after it (`after` true) only the task-completed status
- * and a second reply this very rule folds are, while the raw result
- * notification vetoes. The recursion runs on strictly greater indexes,
- * so it terminates.
+ * transparent; after it (`after` true) only the task-completed status,
+ * a trailing local recap, and a second reply this very rule folds are,
+ * while the raw result notification vetoes. The recursion runs on
+ * strictly greater indexes, so it terminates.
  */
 function spanClear(
   rows: readonly ShellAckRow[],
@@ -188,6 +195,7 @@ function spanClear(
       row.role === 'thinking' ||
       row.markerKind !== undefined ||
       row.isTurnChrome ||
+      row.source === 'recap' ||
       (row.isCompletionRow && (!after || row.source !== RAW_NOTIFICATION))
     ) {
       continue;

@@ -378,6 +378,10 @@ function getLastAssistantOutput(messages: readonly Message[]): string | null {
         break;
       }
     }
+    // A workspace agent's reply is content of its own, never the turn's
+    // answer: the collapse path's deliverable rule excludes it, and /copy
+    // must not copy what the collapsed turn does not show.
+    if (rows[i]!.isAgentReply) continue;
     // The collapse path shows the turn's main answer, not a bookkeeping
     // reply to a background shell completion; /copy must agree with it.
     if (isShellCompletionAckRow(rows, i, turnStart, turnEnd)) {
