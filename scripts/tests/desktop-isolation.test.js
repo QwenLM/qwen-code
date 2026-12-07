@@ -384,8 +384,11 @@ describe('desktop rpm clean-container installation', () => {
       'dnf install -y --setopt=install_weak_deps=False /rpms/*.rpm',
     );
     expect(install.run).toContain('rpm -q qwen-code-desktop');
-    expect(install.run).toContain('ldd /usr/bin/qwen-code-desktop');
-    expect(install.run).toContain('grep -q "not found"');
+    expect(install.run).toContain('test -x /usr/bin/qwen-code-desktop');
+    expect(install.run).toContain(
+      'ldd_output="$(ldd /usr/bin/qwen-code-desktop 2>&1)" || { echo "::error::$ldd_output"; exit 1; }',
+    );
+    expect(install.run).toContain('echo "$ldd_output" | grep -q "not found"');
   });
 });
 
