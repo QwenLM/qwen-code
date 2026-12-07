@@ -210,10 +210,24 @@ To keep `GH_TOKEN`, state files, and logs off the untrusted execution host, run
   `docker wait` SSH session per slot;
 - falls back to a PID lockfile when `flock` is unavailable (such as on macOS).
 
-Configure SSH connection multiplexing (`ControlMaster auto`, `ControlPersist 60s`)
-in the control machine's `~/.ssh/config` for the execution host, and restrict
-network rules so the execution host cannot initiate connections back to the
-control machine.
+A control machine drives Docker entirely over SSH and therefore needs no Docker
+daemon: install only Node 22 and `gh`. The shipped
+`qwen-ephemeral-runner.service` unit carries `Requires=docker.service` and
+`After=docker.service` for the same-host deployment, so `systemctl enable --now`
+on a control machine fails because `docker.service` does not exist — run the
+manager directly there, or install a unit variant without those two lines.
+macOS ships no `flock`, so the manager uses the PID-lockfile fallback there.
+
+Configure SSH connection multiplexing in the control machine's `~/.ssh/config`
+for the execution host with a `ControlPath` (`ControlMaster auto`,
+`ControlPath ~/.ssh/cm-%C`, `ControlPersist 60s`): without a `ControlPath`
+OpenSSH opens a fresh connection per `docker` call rather than reusing a master
+socket. Multiplexing and the manager's hardcoded `-o BatchMode=yes` both need a
+passphrase-free key or a reachable agent, and `BatchMode` cannot prompt for a
+new host key, so populate the control machine's `known_hosts` for the execution
+host first (`ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts`, or
+`StrictHostKeyChecking accept-new` for that host). Restrict network rules so
+the execution host cannot initiate connections back to the control machine.
 
 If the host requires an HTTP proxy for external access (GitHub, npm, etc.),
 optionally add a `proxy` object to the config:

@@ -49,7 +49,8 @@
 管理程序按配置维护固定数量的槽位，每个槽位最多一个容器；杭州十槽位试验同时使用
 十个槽位，撰写时 hz4 部署维持三十个槽位（当前容量见下文更新）。不接 webhook、不自行调度 PR、不引入 Kubernetes 或数据库。
 GitHub 根据 runner 标签分配任务。每台 ECS 各运行一个管理程序，只连接本机
-Docker socket，使用独立的 `poolId` 和按主机配置的 `slots`。各主机共用调度
+Docker socket（或设置 `dockerHost` 时，从独立可信控制机经 SSH 连接远端执行机的
+Docker daemon），使用独立的 `poolId` 和按主机配置的 `slots`。各主机共用调度
 标签，无需中央管理器。显示名称使用 `ecs-qwen-<poolId>-<slot>-<suffix>`，槽位
 补齐两位并附八位十六进制后缀，例如 `ecs-qwen-hz4-ephemeral-01-1a2b3c4d`。
 每次注册都换新后缀，因此仍占用旧名称的残留注册不会以 HTTP 422 拒绝新注册；

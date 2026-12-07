@@ -59,8 +59,10 @@ Each container
 The manager keeps a configured number of slots, at most one container per slot.
 The Hangzhou trial ran ten slots at once; the hz4 deployment maintained thirty slots when this was written, and the capacity update below supersedes that count. It takes no webhook, schedules no PR
 itself, and introduces neither Kubernetes nor a database. GitHub assigns work by
-runner label. Each ECS runs its own manager against its local Docker socket,
-with a unique `poolId` and a per-host `slots` count. Hosts share the scheduling
+runner label. Each ECS runs its own manager against its local Docker socket —
+or, when `dockerHost` is set, against a remote execution host's Docker daemon
+over SSH from a separate trusted control machine — with a unique `poolId` and a
+per-host `slots` count. Hosts share the scheduling
 labels; no central manager is needed. Display names use
 `ecs-qwen-<poolId>-<slot>-<suffix>` with two-digit slots and an
 eight-hex-character suffix, for example `ecs-qwen-hz4-ephemeral-01-1a2b3c4d`.
