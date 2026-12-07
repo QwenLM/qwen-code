@@ -318,6 +318,10 @@ export function createJavaManagedAgentProvider(
       list: (sessionId, request) =>
         client.getSessionMcp(sessionId, request.signal),
     },
+    hooks: {
+      list: (sessionId, request) =>
+        client.getSessionHooks(sessionId, request.signal),
+    },
     clientFiles: {
       transport: () => client.clientFilesTransport(),
     },

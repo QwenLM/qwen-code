@@ -1832,6 +1832,60 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
+  it.each([false, true])(
+    'exposes Hooks only when the provider supports the selected row (supported=%s)',
+    async (supported) => {
+      const selected = summary('s1');
+      const other = summary('s2', { title: 'Background session' });
+      const list = vi.fn().mockResolvedValue({
+        object: 'agent.hook_catalog',
+        session_id: 's2',
+        catalogs: [],
+      });
+      provider = {
+        ...provider,
+        exportSnapshot: vi.fn(),
+        ...(supported ? { hooks: { list } } : {}),
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [selected, other],
+      });
+      mocks.client.getSession.mockResolvedValue(selected);
+      const slot = document.createElement('aside');
+      document.body.appendChild(slot);
+      try {
+        await render('s1', 'en', provider, slot);
+        await act(async () => {
+          slot
+            .querySelector<HTMLButtonElement>(
+              '[data-managed-session-id="s2"] button[aria-haspopup="menu"]',
+            )!
+            .dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+            );
+        });
+        const item = [
+          ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ].find((entry) => entry.textContent === 'Hooks');
+        expect(Boolean(item)).toBe(supported);
+        expect(list).not.toHaveBeenCalled();
+        if (item) {
+          await act(async () => item.click());
+          expect(list).toHaveBeenCalledWith(
+            's2',
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
+          );
+          expect(
+            document.querySelector('[role="dialog"]')?.textContent,
+          ).toContain('Hooks · Background session');
+          expect(onSelect).not.toHaveBeenCalled();
+        }
+      } finally {
+        slot.remove();
+      }
+    },
+  );
+
   it.each(['permission', 'provider', 'interactivity'] as const)(
     'hides sidebar Rename without %s',
     async (missing) => {

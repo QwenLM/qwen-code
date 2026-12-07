@@ -55,6 +55,7 @@ import {
   ManagedSessionActions,
   ManagedLifecycleConfirmation,
 } from './ManagedSessionActions';
+import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
 import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
@@ -621,6 +622,11 @@ function ManagedSessionsContent({
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
   }>();
+  const [hooksOwner, setHooksOwner] = useState<{
+    provider: ManagedAgentProvider;
+    session: ManagedAgentSessionSummary;
+  }>();
+  useEffect(() => setHooksOwner(undefined), [provider]);
   const [exporting, setExporting] = useState<Record<string, boolean>>({});
   const exports = useRef(new Map<string, AbortController>());
   useEffect(() => {
@@ -892,6 +898,9 @@ function ManagedSessionsContent({
         session.capabilities.canRename === true
           ? () => rename.open(session)
           : undefined
+      }
+      onHooks={
+        provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
       onExport={
         provider.exportSnapshot
@@ -2397,6 +2406,15 @@ function ManagedSessionsContent({
             lifecycle.start(confirmation.session, confirmation.action);
             setConfirmation(undefined);
           }}
+        />
+      )}
+      {hooksOwner?.provider === provider && provider.hooks && (
+        <ManagedSessionHooksDialog
+          key={hooksOwner.session.sessionId}
+          reader={provider.hooks}
+          session={hooksOwner.session}
+          clientId={clientId}
+          onClose={() => setHooksOwner(undefined)}
         />
       )}
       {rename.editor && (
