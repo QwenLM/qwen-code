@@ -235,8 +235,8 @@ function restoreReasoningDefaults(
   reasoning: Exclude<ContentGeneratorConfig['reasoning'], false | undefined>,
   capabilities: ResolvedReasoning | undefined,
   isOpenRouter: boolean,
-): boolean {
-  if (!capabilities) return false;
+): void {
+  if (!capabilities) return;
   let defaults: Record<string, unknown>;
   if (capabilities.profile) {
     defaults = profileReasoning(
@@ -250,7 +250,7 @@ function restoreReasoningDefaults(
       reasoning.effort,
       request['model'],
     );
-    if (!effort) return false;
+    if (!effort) return;
     defaults = isOpenRouter
       ? { reasoning: { ...reasoning, effort } }
       : { reasoning_effort: effort };
@@ -264,7 +264,6 @@ function restoreReasoningDefaults(
       ? nested['effort']
       : undefined;
   const hasNestedMaxTokens = isPositiveReasoningBudget(nested?.['max_tokens']);
-  let restored = false;
   for (const [field, value] of Object.entries(defaults)) {
     if (field === 'reasoning' && !isReasoningEffortPlaceholder(flatEffort)) {
       continue;
@@ -291,23 +290,15 @@ function restoreReasoningDefaults(
           const { effort: _effort, ...fallbackSiblings } = fallback;
           request[field] = { ...fallbackSiblings, ...nextCurrent };
         } else {
-          if ('effort' in fallback && !('effort' in nextCurrent)) {
-            restored = true;
-          }
           request[field] = { ...fallback, ...nextCurrent };
         }
       } else {
-        if (Object.keys(fallback).some((key) => !(key in current))) {
-          restored = true;
-        }
         request[field] = { ...fallback, ...current };
       }
     } else if (isReasoningEffortPlaceholder(request[field])) {
       request[field] = value;
-      restored = true;
     }
   }
-  return restored;
 }
 
 function applyConfiguredReasoningEffort(
