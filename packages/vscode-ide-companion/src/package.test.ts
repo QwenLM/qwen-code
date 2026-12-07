@@ -98,7 +98,12 @@ describe('package.json command metadata', () => {
     // are valid Traditional glyphs the zh-TW pack renders with a different
     // word.
     const HAN = /[㐀-鿿]/;
-    const TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS = new Set(['餐', '光', '抓', '身']);
+    const TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS = new Set([
+      '餐',
+      '光',
+      '抓',
+      '身',
+    ]);
 
     async function packCharacters(
       locale: 'zh' | 'zh-TW',
