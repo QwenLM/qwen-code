@@ -27,6 +27,10 @@ import {
   unescapeJsonString,
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
+import {
+  buildTranscriptSummaryFromRustData,
+  summarizeUsageTranscriptsWithRust,
+} from './usage-scanner.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1662,17 +1666,192 @@ async function rebuildFromSessionJsonl(
     replayCandidates.push({ filePath, stats, usedSupplementalExemption });
   }
 
-  // Phase 2 — summarize each candidate (replay-cache hit or selective scan)
-  // with bounded concurrency. Summaries are keyed by path so the dedup below
-  // can still walk them in directory order.
+  // Phase 2 — summarize each candidate (replay-cache hit, Rust batch fast-track,
+  // or selective JS scan) with bounded concurrency. Summaries are keyed by path
+  // so the dedup below can still walk them in directory order.
   const summarizedByPath = new Map<string, TranscriptSummary>();
+  const hardBoundedSessionIds = new Set<string>();
+  const collectHardBoundedIds = (
+    map: ReadonlyMap<string, unknown> | undefined,
+  ) => {
+    if (!map) return;
+    for (const key of map.keys()) {
+      const sep = key.indexOf('\0');
+      hardBoundedSessionIds.add(sep >= 0 ? key.slice(0, sep) : key);
+    }
+  };
+  collectHardBoundedIds(beforeMsBySession);
+  collectHardBoundedIds(futureOwnedRequestIdsBySession);
+  collectHardBoundedIds(futureWindowsBySession);
+  collectHardBoundedIds(replayBoundariesByCaller);
+
+  // Map each expected transcript path (`Storage(project)/chats/<sid>.jsonl`)
+  // to its unambiguous afterMs. Sessions that /cd into a worktree after starting
+  // in the main repo have an afterMs keyed by the worktree project, not the
+  // main-repo transcript's header cwd — keying by expected path ensures main-
+  // repo transcripts receive `undefined` (matching their header) on the first
+  // pass instead of mismatching and re-scanning in JS.
+  const afterMsByExpectedPath = new Map<string, number | null>();
+  if (afterMsBySession) {
+    for (const [key, val] of afterMsBySession) {
+      const sep = key.indexOf('\0');
+      if (sep < 1) continue;
+      const sid = key.slice(0, sep);
+      const project = key.slice(sep + 1);
+      if (!project) continue;
+      let expectedPath: string;
+      try {
+        expectedPath = path.join(
+          new Storage(project, replayCacheRoot).getProjectDir(),
+          'chats',
+          `${sid}.jsonl`,
+        );
+      } catch {
+        continue;
+      }
+      const existing = afterMsByExpectedPath.get(expectedPath);
+      if (existing === undefined) {
+        afterMsByExpectedPath.set(
+          expectedPath,
+          Number.isSafeInteger(val) ? val : null,
+        );
+      } else if (existing !== val) {
+        afterMsByExpectedPath.set(expectedPath, null);
+      }
+    }
+  }
+
+  const isReplayCacheHit = (
+    filePath: string,
+    stats: fs.Stats,
+    usedSupplementalExemption: boolean,
+    cached: ReplayCacheEntry | undefined,
+    projectKey: string | undefined,
+    beforeMs: number | undefined,
+    afterMs: number | undefined,
+    excludedRequestIdsKey: string | undefined,
+  ): boolean =>
+    Boolean(
+      cached &&
+        cached.projectKey === projectKey &&
+        cached.mtimeMs === stats.mtimeMs &&
+        cached.size === stats.size &&
+        cached.afterMs === afterMs &&
+        cached.excludedRequestIdsKey === excludedRequestIdsKey &&
+        cached.futureOwnedRequestIdsKey ===
+          cached.summarized?.futureOwnedRequestIdsKey &&
+        (!usedSupplementalExemption ||
+          supplementalTranscriptPaths?.get(filePath) === cached.projectKey) &&
+        (cached.beforeMs === beforeMs ||
+          (cached.beforeMs === undefined &&
+            beforeMs !== undefined &&
+            cached.summarized?.record?.transcriptRebuild === true &&
+            cached.summarized.hasUnreadableTime !== true &&
+            cached.summarized.maxObservedTime !== undefined &&
+            cached.summarized.maxObservedTime < beforeMs)),
+    );
+
+  const rustBatchCandidates: Array<{
+    filePath: string;
+    size: number;
+    afterMs?: number;
+  }> = [];
+  const rustSentAfterMsByPath = new Map<string, number | undefined>();
+  for (const {
+    filePath,
+    stats,
+    usedSupplementalExemption,
+  } of replayCandidates) {
+    const sessionId = path.basename(filePath, '.jsonl');
+    if (hardBoundedSessionIds.has(sessionId)) continue;
+    const expectedSupplementalKey = usedSupplementalExemption
+      ? supplementalTranscriptPaths?.get(filePath)
+      : undefined;
+    if (
+      expectedSupplementalKey !== undefined &&
+      (beforeMsBySession?.has(expectedSupplementalKey) ||
+        futureOwnedRequestIdsBySession?.has(expectedSupplementalKey) ||
+        futureWindowsBySession?.has(expectedSupplementalKey) ||
+        futureOwnerKeysBySession.has(expectedSupplementalKey))
+    ) {
+      continue;
+    }
+    const authorizedKeys = coveredTranscriptPathsBySession
+      .get(sessionId)
+      ?.has(filePath)
+      ? coveredProjectKeysBySession.get(sessionId)
+      : undefined;
+    const cached = cachedReplayFile(filePath, authorizedKeys);
+    const projectKey = cached?.projectKey;
+    const scopedBeforeMs = projectKey
+      ? beforeMsBySession?.get(projectKey)
+      : undefined;
+    const cachedProjectRoot = cached?.projectKey?.split('\0')[1];
+    const callerBeforeMs =
+      currentProjectRoot === undefined ||
+      cachedProjectRoot === currentProjectRoot
+        ? replayBoundariesByCaller?.get(sessionId)
+        : undefined;
+    const beforeMs =
+      callerBeforeMs === undefined
+        ? scopedBeforeMs
+        : scopedBeforeMs === undefined
+          ? callerBeforeMs
+          : Math.min(callerBeforeMs, scopedBeforeMs);
+    const afterMs = projectKey ? afterMsBySession?.get(projectKey) : undefined;
+    const excludedRequestIds = projectKey
+      ? knownRequestIdsBySession?.get(projectKey)
+      : undefined;
+    const excludedRequestIdsKey = excludedRequestIds
+      ? JSON.stringify([...excludedRequestIds].sort())
+      : undefined;
+    if (beforeMs !== undefined) continue;
+    if (
+      isReplayCacheHit(
+        filePath,
+        stats,
+        usedSupplementalExemption,
+        cached,
+        projectKey,
+        beforeMs,
+        afterMs,
+        excludedRequestIdsKey,
+      )
+    ) {
+      continue;
+    }
+    let candidateAfterMs: number | undefined;
+    if (afterMs !== undefined) {
+      if (!Number.isSafeInteger(afterMs)) continue;
+      candidateAfterMs = afterMs;
+    } else if (expectedSupplementalKey !== undefined) {
+      const suppAfterMs = afterMsBySession?.get(expectedSupplementalKey);
+      if (suppAfterMs !== undefined && !Number.isSafeInteger(suppAfterMs)) {
+        continue;
+      }
+      candidateAfterMs = suppAfterMs;
+    } else if (afterMsByExpectedPath.has(filePath)) {
+      const expected = afterMsByExpectedPath.get(filePath);
+      if (expected === null) continue;
+      candidateAfterMs = expected;
+    }
+    rustBatchCandidates.push({
+      filePath,
+      size: stats.size,
+      ...(candidateAfterMs !== undefined ? { afterMs: candidateAfterMs } : {}),
+    });
+    rustSentAfterMsByPath.set(filePath, candidateAfterMs);
+  }
+  const rustOutcomes =
+    await summarizeUsageTranscriptsWithRust(rustBatchCandidates);
+
   let cursor = 0;
   const worker = async (): Promise<void> => {
     while (cursor < replayCandidates.length) {
       const { filePath, stats, usedSupplementalExemption } =
         replayCandidates[cursor++]!;
       try {
-        let summarized: TranscriptSummary;
+        let summarized: TranscriptSummary = null;
         let rejectedSupplemental = false;
         const sessionId = path.basename(filePath, '.jsonl');
         const authorizedKeys = coveredTranscriptPathsBySession
@@ -1707,48 +1886,93 @@ async function rebuildFromSessionJsonl(
           ? JSON.stringify([...excludedRequestIds].sort())
           : undefined;
         if (
-          cached &&
-          cached.projectKey === projectKey &&
-          cached.mtimeMs === stats.mtimeMs &&
-          cached.size === stats.size &&
-          cached.afterMs === afterMs &&
-          cached.excludedRequestIdsKey === excludedRequestIdsKey &&
-          cached.futureOwnedRequestIdsKey ===
-            cached.summarized?.futureOwnedRequestIdsKey &&
-          (!usedSupplementalExemption ||
-            supplementalTranscriptPaths?.get(filePath) === cached.projectKey) &&
-          (cached.beforeMs === beforeMs ||
-            (cached.beforeMs === undefined &&
-              beforeMs !== undefined &&
-              cached.summarized?.record?.transcriptRebuild === true &&
-              cached.summarized.hasUnreadableTime !== true &&
-              cached.summarized.maxObservedTime !== undefined &&
-              cached.summarized.maxObservedTime < beforeMs))
-        ) {
-          summarized = cached.summarized;
-        } else {
-          const scopeArgs = {
-            beforeMsBySession,
-            afterMsBySession,
-            knownRequestIdsBySession,
-            callerBeforeMs: replayBoundariesByCaller?.get(sessionId),
-            callerProjectRoot: currentProjectRoot,
-            futureOwnedRequestIdsBySession,
-            futureOwnedRequestKeysBySession: futureOwnerKeysBySession,
-            futureWindowsBySession,
-            expectedSupplementalKey: usedSupplementalExemption
-              ? supplementalTranscriptPaths?.get(filePath)
-              : undefined,
-            rejectedSupplemental: false,
-          };
-          summarized = await summarizeTranscriptFile(
+          isReplayCacheHit(
             filePath,
+            stats,
+            usedSupplementalExemption,
+            cached,
+            projectKey,
             beforeMs,
             afterMs,
-            excludedRequestIds,
-            scopeArgs,
-          );
-          rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+            excludedRequestIdsKey,
+          )
+        ) {
+          summarized = cached!.summarized;
+        } else {
+          const rustOutcome = rustOutcomes?.get(filePath);
+          if (rustOutcome?.status === 'skip') {
+            continue;
+          }
+          let handledByRust = false;
+          if (rustOutcome?.status === 'empty') {
+            summarized = null;
+            handledByRust = true;
+          } else if (rustOutcome?.status === 'ok') {
+            const { data } = rustOutcome;
+            const resolvedProjectKey = `${data.sessionId}\0${data.cwd}`;
+            const expectedSupplementalKey = usedSupplementalExemption
+              ? supplementalTranscriptPaths?.get(filePath)
+              : undefined;
+            if (
+              expectedSupplementalKey !== undefined &&
+              expectedSupplementalKey !== resolvedProjectKey
+            ) {
+              rejectedSupplemental = true;
+              summarized = null;
+              handledByRust = true;
+            } else {
+              const headerCallerBounded =
+                (currentProjectRoot === undefined ||
+                  data.cwd === currentProjectRoot) &&
+                (replayBoundariesByCaller?.has(sessionId) ||
+                  replayBoundariesByCaller?.has(data.sessionId));
+              const headerHardBounded =
+                beforeMsBySession?.has(resolvedProjectKey) ||
+                futureOwnedRequestIdsBySession?.has(resolvedProjectKey) ||
+                futureWindowsBySession?.has(resolvedProjectKey) ||
+                futureOwnerKeysBySession.has(resolvedProjectKey) ||
+                headerCallerBounded;
+              const expectedAfterMs =
+                afterMsBySession?.get(resolvedProjectKey) ?? afterMs;
+              const sentAfterMs = rustSentAfterMsByPath.get(filePath);
+              if (!headerHardBounded && expectedAfterMs === sentAfterMs) {
+                const resolvedExcludedIds =
+                  knownRequestIdsBySession?.get(resolvedProjectKey) ??
+                  excludedRequestIds;
+                summarized = buildTranscriptSummaryFromRustData(
+                  data,
+                  resolvedProjectKey,
+                  expectedAfterMs,
+                  resolvedExcludedIds,
+                );
+                handledByRust = true;
+              }
+            }
+          }
+          if (!handledByRust) {
+            const scopeArgs = {
+              beforeMsBySession,
+              afterMsBySession,
+              knownRequestIdsBySession,
+              callerBeforeMs: replayBoundariesByCaller?.get(sessionId),
+              callerProjectRoot: currentProjectRoot,
+              futureOwnedRequestIdsBySession,
+              futureOwnedRequestKeysBySession: futureOwnerKeysBySession,
+              futureWindowsBySession,
+              expectedSupplementalKey: usedSupplementalExemption
+                ? supplementalTranscriptPaths?.get(filePath)
+                : undefined,
+              rejectedSupplemental: false,
+            };
+            summarized = await summarizeTranscriptFile(
+              filePath,
+              beforeMs,
+              afterMs,
+              excludedRequestIds,
+              scopeArgs,
+            );
+            rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+          }
         }
         if (nextCache && !rejectedSupplemental) {
           nextCache.set(filePath, {

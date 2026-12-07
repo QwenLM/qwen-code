@@ -82,7 +82,7 @@ import {
   LITE_READ_BUF_SIZE,
   extractLastJsonStringFields,
   isManagedExecutionTranscriptSync,
-  isManagedOwnerRecord,
+  isManagedFirstRecord,
   isManagedSessionTranscriptSync,
   managedSessionResourceRoot,
   readManagedSessionTitleInfoSync,
@@ -117,6 +117,10 @@ import {
   readSessionArchiveReadIdentity,
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
+import {
+  readSessionRestoreTranscript,
+  type SessionLoadOptions,
+} from './session-restore-transcript.js';
 import {
   moveSessionPrSidecar,
   readSessionPrsDetailed,
@@ -200,14 +204,6 @@ export {
 } from './session-resume-token-counts.js';
 
 const debugLogger = createDebugLogger('SESSION');
-
-function isManagedFirstRecord(record: ChatRecord): boolean {
-  // New Managed logs write the execution-engine marker before the header.
-  return (
-    record.subtype === 'managed_session_header_v1' ||
-    isManagedOwnerRecord(record)
-  );
-}
 
 export class BranchPointInvalidError extends Error {
   constructor(readonly recordId: string) {
@@ -2963,28 +2959,18 @@ export class SessionService {
       const initial = await handle.stat();
       if (!initial.isFile() || initial.size === 0) return null;
 
-      const fits = initial.size <= LITE_READ_BUF_SIZE * 2;
-      const headLength = fits ? initial.size : LITE_READ_BUF_SIZE;
-      const headRead = await handle.read(buffer, 0, headLength, 0);
-      signal?.throwIfAborted();
-      if (headRead.bytesRead !== headLength) return undefined;
-
-      const head = await readCatalogHeadWindow<ChatRecord>({
+      const head = await readCatalogHeadWindow(
         handle,
         filePath,
         buffer,
-        initialSize: initial.size,
-        fits,
-        headLength,
-        maxLines: MAX_PROMPT_SCAN_LINES,
-        chunkSize: LITE_READ_BUF_SIZE,
-        isManagedFirstRecord,
-        hasSufficientHead: (recs) => this.hasSufficientCatalogHead(recs),
+        initial.size,
+        MAX_PROMPT_SCAN_LINES,
+        (recs) => this.hasSufficientCatalogHead(recs),
         signal,
-      });
+      );
       if (head.status === 'empty') return null;
       if (head.status === 'fallback') return undefined;
-      const { records, headComplete, headTitleWindow } = head;
+      const { records, fits, headLength, headComplete, headTitleWindow } = head;
       const { sessionId, cwd } = records[0];
       if (
         !(await this.sessionBelongsToCurrentProject(sessionId, cwd, signal))
@@ -3967,23 +3953,6 @@ export class SessionService {
   }
 
   /**
-   * Reads all records from a session file.
-   */
-  private async readAllRecords(
-    filePath: string,
-    onIncompleteRead?: () => void,
-  ): Promise<ChatRecord[]> {
-    try {
-      return await jsonl.read<ChatRecord>(filePath, { onIncompleteRead });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        debugLogger.error('Error reading session file:', error);
-      }
-      return [];
-    }
-  }
-
-  /**
    * Reconstructs a linear conversation from tree-structured records.
    *
    * Delegates validation, parentUuid walking, and fragment aggregation to the
@@ -4019,8 +3988,9 @@ export class SessionService {
    */
   async loadSession(
     sessionId: string,
+    options: SessionLoadOptions = {},
   ): Promise<ResumedSessionData | undefined> {
-    return this.loadSessionFromState(sessionId, 'active');
+    return this.loadSessionFromState(sessionId, 'active', options);
   }
 
   private async readArtifactLibraryState(sessionId: string, forMove = false) {
@@ -4671,7 +4641,7 @@ export class SessionService {
    */
   async loadArchivedSession(
     sessionId: string,
-    options: { maxBytes: number },
+    options: SessionLoadOptions & { maxBytes: number },
   ): Promise<ResumedSessionData | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
@@ -4696,23 +4666,26 @@ export class SessionService {
       }
       return undefined;
     }
-    return this.loadSessionFromState(sessionId, 'archived', stats);
+    return this.loadSessionFromState(sessionId, 'archived', options, stats);
   }
 
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
+    { throwOnNonEnoentError }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
     const archiveReadIdentity =
-      state === 'active' ? readSessionArchiveReadIdentity(filePath) : undefined;
+      state === 'active'
+        ? readSessionArchiveReadIdentity(filePath, throwOnNonEnoentError)
+        : undefined;
     if (state === 'active' && !archiveReadIdentity) return undefined;
 
-    let sourceReadComplete = true;
-    const records = await this.readAllRecords(filePath, () => {
-      sourceReadComplete = false;
-    });
+    const { records, sourceReadComplete } = await readSessionRestoreTranscript(
+      filePath,
+      { throwOnNonEnoentError },
+    );
     if (records.length === 0) {
       return;
     }
@@ -4727,7 +4700,11 @@ export class SessionService {
       return;
     }
     if (archiveReadIdentity) {
-      assertSessionArchiveReadIdentity(filePath, archiveReadIdentity);
+      assertSessionArchiveReadIdentity(
+        filePath,
+        archiveReadIdentity,
+        throwOnNonEnoentError,
+      );
     }
 
     // Reconstruct linear history
