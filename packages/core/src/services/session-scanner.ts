@@ -94,6 +94,14 @@ function setTransientFailureState(
     }
     if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
       for (const [key, entry] of transientFailureStates) {
+        if (entry.probeOwner === undefined && entry.cooldownUntil === 0) {
+          transientFailureStates.delete(key);
+          break;
+        }
+      }
+    }
+    if (transientFailureStates.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+      for (const [key, entry] of transientFailureStates) {
         if (entry.probeOwner === undefined) {
           transientFailureStates.delete(key);
           break;
@@ -327,15 +335,21 @@ function runSessionScanner(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   signal?.throwIfAborted();
+  const subcommand = args[0] ?? '';
+  const targetDir = args[1] ? path.resolve(args[1]) : '';
   const stateKey = transientStateKey(binary, args);
   const existingState = transientFailureStates.get(stateKey);
   const observedEpoch = existingState?.epoch ?? 0;
   let probeToken: symbol | undefined;
   if (existingState) {
+    const now = Date.now();
     if (
       existingState.probeOwner !== undefined ||
-      existingState.cooldownUntil > Date.now()
+      existingState.cooldownUntil > now
     ) {
+      debugLogger.debug(
+        `session-scan cooldown short-circuit (${subcommand} ${targetDir}, ${existingState.probeOwner !== undefined ? 'probe in flight' : `${existingState.cooldownUntil - now}ms remaining`})`,
+      );
       return Promise.resolve(undefined);
     }
     if (existingState.cooldownUntil > 0) {
@@ -377,13 +391,12 @@ function runSessionScanner(
               deleteTransientStatesForBinary(binary);
             } else if (isTransientScanFailure(error)) {
               const cur = transientFailureStates.get(stateKey);
+              // Leave state ownership to a newer live probe if a stale
+              // pre-probe call finishes late.
               if (
-                cur?.probeOwner !== undefined &&
-                cur.probeOwner !== probeToken
+                cur?.probeOwner === undefined ||
+                cur.probeOwner === probeToken
               ) {
-                // Stale pre-probe call finishing late while a newer live probe
-                // owns recovery: leave state ownership to the live probe.
-              } else {
                 releaseProbe();
                 const latest = transientFailureStates.get(stateKey);
                 const consecutiveFailures =
@@ -403,7 +416,7 @@ function runSessionScanner(
                 });
                 if (shouldCooldown) {
                   debugLogger.debug(
-                    `session-scan cooldown armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
+                    `session-scan cooldown armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
                   );
                 }
               }
@@ -421,6 +434,9 @@ function runSessionScanner(
                 cooldownUntil: Date.now() + SCAN_TRANSIENT_COOLDOWN_MS,
                 epoch: (latest?.epoch ?? 0) + 1,
               });
+              debugLogger.debug(
+                `session-scan cooldown re-armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms (${subcommand} ${targetDir}) after unclassified probe failure (${String(code ?? error.signal ?? 'error')})`,
+              );
             }
             resolve(undefined);
             return;
@@ -429,6 +445,9 @@ function runSessionScanner(
           if (probeToken !== undefined) {
             if (cur?.probeOwner === probeToken) {
               transientFailureStates.delete(stateKey);
+              debugLogger.debug(
+                `session-scan cooldown cleared (${subcommand} ${targetDir}) after healthy probe`,
+              );
             }
           } else if (
             cur !== undefined &&
