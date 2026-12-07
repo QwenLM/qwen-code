@@ -1330,6 +1330,9 @@ export const ZH: Messages = {
   'composerMobile.collapseComposer': '收起输入框',
   'composerMobile.expandComposer': '展开输入框',
   'composerMobile.expandComposerWithDraft': '展开输入框（有未发送草稿）',
+  'composerMobile.expandComposerRunning': '展开输入框（正在生成回复）',
+  'composerMobile.expandComposerRunningWithDraft':
+    '展开输入框（正在生成回复，有未发送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',

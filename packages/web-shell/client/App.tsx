@@ -26115,6 +26115,15 @@ export function App({
     hasComposerText ||
     Boolean(hasComposerAttachments) ||
     queuedPrompts.length > 0;
+  const collapsedComposerRunning =
+    streamingState !== 'idle' || sessionHasActivePrompt;
+  const collapsedComposerExpandLabel = collapsedComposerRunning
+    ? hasComposerDraft
+      ? t('composerMobile.expandComposerRunningWithDraft')
+      : t('composerMobile.expandComposerRunning')
+    : hasComposerDraft
+      ? t('composerMobile.expandComposerWithDraft')
+      : t('composerMobile.expandComposer');
   useEffect(() => {
     expandMobileComposerIfCollapsed();
   }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
@@ -30297,42 +30306,21 @@ export function App({
                           className={styles.collapsedComposerBar}
                           data-web-shell-collapsed-composer-fab
                         >
-                          {(streamingState !== 'idle' ||
-                            sessionHasActivePrompt) && (
-                            <button
-                              type="button"
-                              className={`${styles.collapsedComposerButton} ${styles.collapsedComposerStopButton}`}
-                              disabled={
-                                isPreparingPrompt ||
-                                isStartingNewSessionSuggestion
-                              }
-                              aria-label={t('composerMobile.stop')}
-                              title={t('composerMobile.stop')}
-                              data-web-shell-collapsed-composer-stop
-                              onClick={handleCancel}
-                            >
-                              <span
-                                className={styles.collapsedComposerStopIcon}
-                                aria-hidden="true"
-                              />
-                            </button>
-                          )}
                           <button
                             type="button"
                             className={styles.collapsedComposerButton}
-                            aria-label={
-                              hasComposerDraft
-                                ? t('composerMobile.expandComposerWithDraft')
-                                : t('composerMobile.expandComposer')
-                            }
-                            title={
-                              hasComposerDraft
-                                ? t('composerMobile.expandComposerWithDraft')
-                                : t('composerMobile.expandComposer')
-                            }
+                            aria-label={collapsedComposerExpandLabel}
+                            title={collapsedComposerExpandLabel}
                             data-web-shell-collapsed-composer-expand
                             onClick={expandMobileComposerIfCollapsed}
                           >
+                            {collapsedComposerRunning && (
+                              <span
+                                className={styles.collapsedComposerRunningRing}
+                                data-web-shell-collapsed-composer-running-indicator
+                                aria-hidden="true"
+                              />
+                            )}
                             <PanelBottomOpenIcon
                               className={styles.collapsedComposerIcon}
                               aria-hidden="true"
