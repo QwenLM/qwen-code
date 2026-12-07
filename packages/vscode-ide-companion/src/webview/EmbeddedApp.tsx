@@ -709,7 +709,9 @@ export function EmbeddedApp() {
           query,
           { maxResults: 50, signal },
         );
-        return result.results.filter((match) => isVisibleSession(match.session));
+        return result.results.filter((match) =>
+          isVisibleSession(match.session),
+        );
       } catch (error) {
         if (signal.aborted) {
           // The query changed mid-flight; the abort is not a search failure.
