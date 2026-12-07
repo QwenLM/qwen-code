@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -29,6 +29,7 @@ import {
   sessionScannerPath,
   setSessionScannerExecFileForTesting,
   setSessionScannerSpawnForTesting,
+  verifyTranscriptPrefixWithRust,
   type SessionScannerExecFile,
   type SessionScannerSpawn,
 } from './session-scanner.js';
@@ -3107,6 +3108,550 @@ describe.runIf(hasLocalScanner)(
         );
         expect(outDup).toEqual([dupLine]);
       } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('emits single-pass linear SHA-256 and chunked hash metadata matching OpenSSL across multi-threaded boundaries and enforces trailer protocol errors', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-emit-hash-'));
+      try {
+        const filePath = path.join(tmpDir, 'multi-chunk.jsonl');
+        const lines: string[] = [];
+        for (let i = 0; i < 65; i += 1) {
+          const pad = i === 12 ? 'L'.repeat(80 * 1024) : 'P'.repeat(24 * 1024);
+          lines.push(
+            JSON.stringify({
+              uuid: `eh-${i}`,
+              parentUuid: i === 0 ? null : `eh-${i - 1}`,
+              sessionId: '11111111-2222-4333-8444-555555555555',
+              timestamp: '2026-12-06T00:00:00.000Z',
+              type: i === 0 ? 'user' : 'assistant',
+              toolCallResult: { big: pad },
+              message: {
+                role: i === 0 ? 'user' : 'model',
+                parts: [{ text: `line-${i}` }],
+              },
+            }),
+          );
+        }
+        const payload = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+        fs.writeFileSync(filePath, payload);
+        expect(payload.length).toBeGreaterThan(1024 * 1024);
+
+        const out1: string[] = [];
+        const meta1 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out1.push(`${offset}:${length}:${text}`);
+          },
+        );
+        const out4: string[] = [];
+        const meta4 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out4.push(`${offset}:${length}:${text}`);
+          },
+        );
+        expect(out4).toEqual(out1);
+        expect(meta4).toEqual(meta1);
+        expect(meta4?.hash?.sha256).toBe(
+          createHash('sha256').update(payload).digest('hex'),
+        );
+        expect(meta4?.hash?.chunkRoot).toMatch(/^[0-9a-f]{64}$/);
+        expect(meta4?.hash?.snapshotStable).toBe(true);
+
+        // Verify via verifyTranscriptPrefixWithRust (with >= 9 full 128 KiB chunks -> exercises AVX2 8-way + remainder + tail)
+        const verified = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          requireTrailingNewline: true,
+        });
+        expect(verified).toEqual({ matched: true });
+
+        // Mode B (--expected-sha256) parallel upgrade (--threads 4) must match --threads 1 and --emit-hash byte-for-byte
+        const upgrade1 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 1,
+        });
+        const upgrade4 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 4,
+        });
+        expect(upgrade4).toEqual(upgrade1);
+        expect(upgrade4?.matched).toBe(true);
+        expect(upgrade4?.chunkRoot).toBe(meta4!.hash!.chunkRoot);
+        expect(upgrade4?.linearMidstate).toBe(meta4!.hash!.linearMidstate);
+        expect(upgrade4?.tailMidstate).toBe(meta4!.hash!.tailMidstate);
+        expect(upgrade4?.fullChunkHashes).toBe(
+          meta4!.hash!.deltaFullChunkHashes,
+        );
+
+        // Single-bit tamper inside AVX2 group, remainder full chunk, and tail chunk must fail
+        for (const tamperOffset of [
+          0,
+          128 * 1024 * 7 + 33,
+          128 * 1024 * 8 + 11,
+          payload.length - 2,
+          payload.length - 1,
+        ]) {
+          const mutated = Buffer.from(payload);
+          mutated[tamperOffset] ^= 0x01;
+          const mutPath = path.join(tmpDir, `mut-${tamperOffset}.jsonl`);
+          fs.writeFileSync(mutPath, mutated);
+          const mutRes = await verifyTranscriptPrefixWithRust(mutPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          });
+          expect(mutRes).toEqual({ matched: false });
+        }
+
+        // LineTooLarge parity on multi-threaded --emit-hash vs --threads 1
+        let err1: number | undefined;
+        let err4: number | undefined;
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 1,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err1 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 4,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err4 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        expect(err1).toBeGreaterThan(70 * 1024);
+        expect(err4).toBe(err1);
+
+        // Symlink refusal in verify-prefix returns undefined cleanly
+        if (process.platform !== 'win32') {
+          const symPath = path.join(tmpDir, 'sym.jsonl');
+          fs.symlinkSync(filePath, symPath);
+          const symRes = await verifyTranscriptPrefixWithRust(symPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          });
+          expect(symRes).toBeUndefined();
+        }
+
+        // Protocol hardening: missing, duplicate, malformed, or trailing-data #hash trailers all fail closed
+        const mockTrailerCases = [
+          // Missing #hash when emitHash: true
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Unexpected #hash when emitHash: false
+          {
+            emitHash: false,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+            ],
+          },
+          // Record line appearing AFTER #hash trailer
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Missing required snapshotStable boolean
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+            ],
+          },
+          // Malformed #hash trailer (non-hex sha256)
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'Z'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+            ],
+          },
+        ];
+        for (const tc of mockTrailerCases) {
+          setSessionScannerSpawnForTesting((() => {
+            const proc = new EventEmitter() as EventEmitter & {
+              stdout: PassThrough;
+              stderr: PassThrough;
+              kill: () => boolean;
+              unref: () => void;
+            };
+            proc.stdout = new PassThrough();
+            proc.stderr = new PassThrough();
+            proc.kill = () => true;
+            proc.unref = () => {};
+            queueMicrotask(() => {
+              proc.stdout.end(`${tc.lines.join('\n')}\n`);
+              proc.stderr.end();
+              proc.emit('close', 0, null);
+            });
+            return proc;
+          }) as unknown as SessionScannerSpawn);
+          const badMeta = await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: 14,
+              maxLineBytes: 1024,
+              emitHash: tc.emitHash,
+            },
+            () => {},
+          );
+          expect(badMeta).toBeUndefined();
+        }
+        setSessionScannerSpawnForTesting(undefined);
+
+        // R1-2: --require-trailing-newline negative witness (no trailing newline -> matched:false; without flag -> matched:true)
+        const noNlBuf = payload.subarray(0, payload.length - 1);
+        const noNlPath = path.join(tmpDir, 'no-trailing-nl.jsonl');
+        fs.writeFileSync(noNlPath, noNlBuf);
+        const noNlMeta = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          () => {},
+        );
+        expect(noNlMeta?.endsWithNewline).toBe(false);
+        expect(
+          await verifyTranscriptPrefixWithRust(noNlPath, {
+            prefixSize: noNlBuf.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: noNlMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: false });
+        expect(
+          await verifyTranscriptPrefixWithRust(noNlPath, {
+            prefixSize: noNlBuf.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: noNlMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: false,
+          }),
+        ).toEqual({ matched: true });
+
+        // R1-21: Parallel --emit-hash (>=1 MiB, threads:4) without trailing newline must emit final_tail identically to threads:1
+        const noNlOut1: string[] = [];
+        const noNlOut4: string[] = [];
+        const noNlMeta1 = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            noNlOut1.push(`${offset}:${length}:${text}`);
+          },
+        );
+        const noNlMeta4 = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            noNlOut4.push(`${offset}:${length}:${text}`);
+          },
+        );
+        expect(noNlOut4).toEqual(noNlOut1);
+        expect(noNlOut4).toHaveLength(65);
+        expect(noNlOut4[noNlOut4.length - 1]).toContain('"eh-64"');
+        expect(noNlMeta4).toEqual(noNlMeta1);
+        expect(noNlMeta4?.endsWithNewline).toBe(false);
+
+        // R1-3: Production shape prefixSize < fileLen (tamper past prefixSize still matches; tamper inside fails)
+        const shortPrefixEnd = payload.indexOf('\n', 512 * 1024) + 1;
+        expect(shortPrefixEnd).toBeGreaterThan(512 * 1024);
+        expect(shortPrefixEnd).toBeLessThan(payload.length - 1024);
+        const shortMeta = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: shortPrefixEnd,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          () => {},
+        );
+        const tailMutated = Buffer.from(payload);
+        tailMutated[shortPrefixEnd + 10] ^= 0x01;
+        const tailMutPath = path.join(tmpDir, 'tail-mutated.jsonl');
+        fs.writeFileSync(tailMutPath, tailMutated);
+        expect(
+          await verifyTranscriptPrefixWithRust(tailMutPath, {
+            prefixSize: shortPrefixEnd,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: shortMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: true });
+        const insideMutated = Buffer.from(payload);
+        insideMutated[shortPrefixEnd - 10] ^= 0x01;
+        const insideMutPath = path.join(tmpDir, 'inside-mutated.jsonl');
+        fs.writeFileSync(insideMutPath, insideMutated);
+        expect(
+          await verifyTranscriptPrefixWithRust(insideMutPath, {
+            prefixSize: shortPrefixEnd,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: shortMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: false });
+
+        // R1-20: Mid-grid startOffset with initialTailMidstate must report identical LineTooLarge measuredBytes on threads 1 vs 4
+        const r20PrefixLen = 1000;
+        const r20Prefix = Buffer.alloc(r20PrefixLen, 0x61);
+        r20Prefix[r20PrefixLen - 1] = 0x0a;
+        const r20LongLine = Buffer.from(
+          `${JSON.stringify({ uuid: 'r20', text: 'R'.repeat(160 * 1024) })}\n`,
+          'utf8',
+        );
+        const r20Fill = Buffer.alloc(1100 * 1024, 0x62);
+        r20Fill[r20Fill.length - 1] = 0x0a;
+        const r20Path = path.join(tmpDir, 'r20-grid.jsonl');
+        const r20Buf = Buffer.concat([r20Prefix, r20LongLine, r20Fill]);
+        fs.writeFileSync(r20Path, r20Buf);
+        const r20BaseMeta = await forEachPrunedTranscriptLine(
+          r20Path,
+          {
+            startOffset: 0,
+            endOffset: r20PrefixLen,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 65536,
+          },
+          () => {},
+        );
+        let r20Err1: number | undefined;
+        let r20Err4: number | undefined;
+        try {
+          await forEachPrunedTranscriptLine(
+            r20Path,
+            {
+              startOffset: r20PrefixLen,
+              endOffset: r20Buf.length,
+              maxLineBytes: 70000,
+              threads: 1,
+              emitHash: true,
+              chunkSize: 65536,
+              initialLinearMidstate: r20BaseMeta!.hash!.linearMidstate,
+              initialTailMidstate: r20BaseMeta!.hash!.tailMidstate,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          r20Err1 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        try {
+          await forEachPrunedTranscriptLine(
+            r20Path,
+            {
+              startOffset: r20PrefixLen,
+              endOffset: r20Buf.length,
+              maxLineBytes: 70000,
+              threads: 4,
+              emitHash: true,
+              chunkSize: 65536,
+              initialLinearMidstate: r20BaseMeta!.hash!.linearMidstate,
+              initialTailMidstate: r20BaseMeta!.hash!.tailMidstate,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          r20Err4 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        expect(r20Err1).toBe(131072);
+        expect(r20Err4).toBe(r20Err1);
+
+        // R1-23, R1-24, R1-26: Direct helper CLI argument-validation contracts (clean exit 2, never panic, no cross-subcommand flag bleed)
+        const helperBin = resolveSessionScanner()!;
+        const r23Res = spawnSync(
+          helperBin,
+          [
+            'prune-transcript',
+            filePath,
+            '--start-offset',
+            '5',
+            '--chunk-size',
+            '0',
+            '--initial-tail-midstate',
+            `${'0'.repeat(64)}:5:${'00'.repeat(5)}`,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r23Res.status).toBe(2);
+        expect(r23Res.stderr).not.toContain('panicked');
+
+        const r24NoDigest = spawnSync(
+          helperBin,
+          ['verify-prefix', filePath, '--prefix-size', '64'],
+          { encoding: 'utf8' },
+        );
+        expect(r24NoDigest.status).toBe(2);
+        const r24BothDigests = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-chunk-root',
+            'a'.repeat(64),
+            '--expected-sha256',
+            'a'.repeat(64),
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r24BothDigests.status).toBe(2);
+        const r24BadHex = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-chunk-root',
+            'not-hex',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r24BadHex.status).toBe(2);
+
+        const r26WrongPruneFlag = spawnSync(
+          helperBin,
+          ['prune-transcript', filePath, '--expected-sha256', 'a'.repeat(64)],
+          { encoding: 'utf8' },
+        );
+        expect(r26WrongPruneFlag.status).toBe(2);
+        expect(r26WrongPruneFlag.stdout).toBe('');
+        const r26WrongVerifyFlag = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-sha256',
+            'a'.repeat(64),
+            '--emit-hash',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r26WrongVerifyFlag.status).toBe(2);
+        expect(r26WrongVerifyFlag.stdout).toBe('');
+
+        // R1-7: verifyTranscriptPrefixWithRust protocol-error fail-closed contract
+        const mockVerifyCases: Array<{
+          err: NodeJS.ErrnoException | null;
+          stdout: string;
+        }> = [
+          { err: null, stdout: '' },
+          { err: null, stdout: 'not-json' },
+          { err: null, stdout: '{"version":2,"matched":true}\n' },
+          {
+            err: null,
+            stdout:
+              '{"version":1,"matched":true,"linearMidstate":"0000000000000000000000000000000000000000000000000000000000000000:0:"}\n',
+          },
+          {
+            err: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+            stdout: '',
+          },
+        ];
+        for (const mc of mockVerifyCases) {
+          resetSessionScannerCacheForTesting();
+          setSessionScannerExecFileForTesting(((
+            _cmd: string,
+            _args: readonly string[],
+            _opts: unknown,
+            cb: (err: Error | null, stdout: string) => void,
+          ) => {
+            cb(mc.err, mc.stdout);
+          }) as unknown as SessionScannerExecFile);
+          const res = await verifyTranscriptPrefixWithRust(filePath, {
+            prefixSize: payload.length,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          });
+          expect(res).toBeUndefined();
+        }
+        resetSessionScannerCacheForTesting();
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
+        resetSessionScannerCacheForTesting();
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });

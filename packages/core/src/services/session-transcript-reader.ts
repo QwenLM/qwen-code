@@ -26,17 +26,23 @@ import { getHeapStatistics } from 'node:v8';
 import type { Content, Part } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
-import { RustTranscriptLineTooLargeError } from './session-scanner.js';
 import {
-  attachBackgroundPrefixSha256,
+  getRustTranscriptIndexMinBytes,
+  RustTranscriptLineTooLargeError,
+} from './session-scanner.js';
+import {
+  estimatePrefixHashMetadataBytes,
   PREFIX_SHA256_HEX_LENGTH,
   PREFIX_SHA256_PLACEHOLDER,
   recordIndexCacheAdmissionForTest as noteAdmission,
-  resolveIncrementalPrefixSha256,
+  TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
   updateHashFromRange,
   verifyByteIsNewline,
+  verifyIncrementalBasePrefix,
   verifyPrefixSha256,
+  type FinalizedPrefixHashState,
+  type VerifiedIncrementalPrefix,
 } from './session-transcript-prefix-hash.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -792,14 +798,12 @@ function recordRestoreSelectionAttributes(
 
 const indexCache = new Map<string, CacheEntry>();
 
-interface IncrementalIndexState {
+interface IncrementalIndexState extends FinalizedPrefixHashState {
   branchPointRecords: Map<string, BranchPointRecord>;
   executionEngine: SessionExecutionEngineAccumulatorSnapshot;
   firstRecordTimestamp?: string;
   rawStartTime?: string;
   loopEstimatedBytes: number;
-  prefixSha256: string;
-  prefixSha256Promise?: Promise<string>;
   endsWithNewline: boolean;
 }
 
@@ -2610,7 +2614,8 @@ function estimateIncrementalIndexStateBytes(
     estimateStringBytes(state.prefixSha256 || PREFIX_SHA256_PLACEHOLDER) +
     estimateStringBytes(state.firstRecordTimestamp) +
     estimateStringBytes(state.rawStartTime) +
-    estimateStringBytes(state.executionEngine.reason);
+    estimateStringBytes(state.executionEngine.reason) +
+    estimatePrefixHashMetadataBytes(state);
   for (const record of state.branchPointRecords.values()) {
     total += estimateBranchPointRecordBytes(record);
   }
@@ -3079,26 +3084,27 @@ async function buildIndex(params: {
   const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
   try {
     signal?.throwIfAborted();
-    let prefixHash: crypto.Hash | undefined;
+    let verifiedBase: VerifiedIncrementalPrefix | undefined;
     if (
       params.base &&
       params.base.index.snapshotSize > 0 &&
       params.base.index.snapshotSize < snapshotSize
     ) {
-      const expectedBaseSha256 = await resolveIncrementalPrefixSha256(
-        params.base.state,
-        signal,
-      );
+      const expectedBaseSha256 = params.base.state.prefixSha256;
       if (expectedBaseSha256.length === PREFIX_SHA256_HEX_LENGTH) {
         const verifyScheduler = new CooperativeReadScheduler();
-        prefixHash = await verifyPrefixSha256(
+        const deltaBytes = snapshotSize - params.base.index.snapshotSize;
+        verifiedBase = await verifyIncrementalBasePrefix({
           filePath,
-          params.base.index.snapshotSize,
-          expectedBaseSha256,
+          baseSize: params.base.index.snapshotSize,
+          expectedSha256: expectedBaseSha256,
+          linearMidstate: params.base.state.linearMidstate,
+          chunkState: params.base.state.chunkState,
+          preferMidstate: deltaBytes >= getRustTranscriptIndexMinBytes(),
           signal,
-          (bytes, s) => verifyScheduler.afterUnit(bytes, s),
-        );
-        if (prefixHash) {
+          afterChunk: (bytes, s) => verifyScheduler.afterUnit(bytes, s),
+        });
+        if (verifiedBase) {
           usedBase = params.base;
           scanStartOffset = usedBase.index.snapshotSize;
         }
@@ -3348,40 +3354,34 @@ async function buildIndex(params: {
       }
     };
 
-    let usedRustTrack = false;
-    let backgroundSha256Promise: Promise<string> | undefined;
+    let finalizedHash: FinalizedPrefixHashState | undefined;
     let rustMutatedAccumulators = false;
 
     try {
       const rustScheduler = new CooperativeReadScheduler();
-      const hashScheduler = new CooperativeReadScheduler();
       const rustResult = await tryRunRustTranscriptIndexPass({
         filePath,
-        fileIdentity,
         scanStartOffset,
         snapshotSize,
-        lastUpdated,
         maxLineBytes: getSessionTranscriptMaxLineBytes(),
-        prefixHash,
-        signal,
-        verifySnapshot: () =>
+        verifiedBase,
+        verifySnapshotStable: () =>
           hasSnapshotSignature(
             filePath,
             fileIdentity,
             snapshotSize,
             lastUpdated,
           ),
+        signal,
         afterUnit: (bytes, s) => rustScheduler.afterUnit(bytes, s),
-        afterHashChunk: (bytes) => hashScheduler.afterUnit(bytes),
         onLine: (text, offset, length) => {
           rustMutatedAccumulators = true;
           processTrimmedLine(text, offset, length);
         },
       });
       if (rustResult) {
-        usedRustTrack = true;
         lastByte = rustResult.endsWithNewline ? 0x0a : 0x00;
-        backgroundSha256Promise = rustResult.backgroundSha256Promise;
+        finalizedHash = rustResult;
         readStreamBytesHookForTest?.({
           filePath,
           startOffset: scanStartOffset,
@@ -3408,11 +3408,8 @@ async function buildIndex(params: {
       if (rustMutatedAccumulators) acc = createScanAccumulators();
     }
 
-    const snapshotHash = usedRustTrack
-      ? undefined
-      : (prefixHash ?? crypto.createHash('sha256'));
-
-    if (!usedRustTrack) {
+    if (!finalizedHash) {
+      const deltaHasher = new TranscriptDeltaHasher(verifiedBase);
       try {
         await forEachLineInSnapshot(
           filePath,
@@ -3426,7 +3423,7 @@ async function buildIndex(params: {
             signal,
             onRawChunk: (chunk) => {
               if (chunk.length > 0) {
-                snapshotHash!.update(chunk);
+                deltaHasher.update(chunk);
                 lastByte = chunk[chunk.length - 1]!;
               }
             },
@@ -3438,6 +3435,7 @@ async function buildIndex(params: {
         }
         throw error;
       }
+      finalizedHash = deltaHasher.finalize();
     }
 
     const {
@@ -3641,10 +3639,11 @@ async function buildIndex(params: {
       firstRecordTimestamp,
       rawStartTime,
       loopEstimatedBytes: estimatedIndexBytes,
-      prefixSha256: usedRustTrack ? '' : snapshotHash!.digest('hex'),
+      prefixSha256: finalizedHash.prefixSha256,
+      linearMidstate: finalizedHash.linearMidstate,
+      chunkState: finalizedHash.chunkState,
       endsWithNewline: lastByte === 0x0a,
     };
-    attachBackgroundPrefixSha256(incrementalState, backgroundSha256Promise);
     pendingIncrementalIndexStates.set(builtIndex, incrementalState);
   } finally {
     releaseBuild();
@@ -5151,7 +5150,7 @@ export class SessionTranscriptReader {
       const indexIncrementalState = incrementalIndexStates.get(index);
       const resolvedPrefixSha256 =
         !managed && indexIncrementalState
-          ? await resolveIncrementalPrefixSha256(indexIncrementalState, signal)
+          ? indexIncrementalState.prefixSha256
           : '';
       const prefixSha256 =
         resolvedPrefixSha256.length === PREFIX_SHA256_HEX_LENGTH
