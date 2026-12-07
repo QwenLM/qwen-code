@@ -16,6 +16,7 @@ const {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -3333,7 +3334,7 @@ describe('standalone release packaging', () => {
     // sync-release-to-oss.yml handles OSS sync triggered by release publish;
     // its job guard is pinned exactly in release-sdk-workflow.test.js.
     expect(ossWorkflow).toContain(
-      'npm run package:hosted-installation -- --out-dir dist/installation',
+      'node scripts/build-hosted-installation-assets.js --out-dir dist/installation',
     );
     // The prepare job verifies the downloaded directory; the sync job re-derives
     // the upload set from the authoritative SHA256SUMS on the GitHub Release, so
@@ -3368,6 +3369,9 @@ describe('standalone release packaging', () => {
     expect(syncJobSection).toContain("id-token: 'write'");
     expect(syncJobSection).not.toContain('pnpm install');
     expect(syncJobSection).not.toContain('npm ci');
+    expect(syncJobSection).toContain(
+      "name: 'Package Hosted Installation Assets'",
+    );
     // The STS session token must reach ossutil config, and the OIDC step must
     // run before the config step consumes its outputs.
     expect(syncJobSection).toContain('-t "${ALIBABA_CLOUD_SECURITY_TOKEN}"');
@@ -3382,6 +3386,9 @@ describe('standalone release packaging', () => {
     );
     expect(prepareJobSection).not.toContain("id-token: 'write'");
     expect(prepareJobSection).not.toContain("name: 'production-release'");
+    expect(prepareJobSection).not.toContain(
+      "name: 'Package Hosted Installation Assets'",
+    );
     expect(ossWorkflow).toContain(
       'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
     );
@@ -3533,7 +3540,7 @@ describe('standalone release packaging', () => {
   });
 
   itOnUnix(
-    'uploads exactly the GitHub Release asset set and rejects a tampered checksum list',
+    'uploads only archives matching the GitHub Release checksums',
     () => {
       const workflow = parse(
         readScript('.github/workflows/sync-release-to-oss.yml'),
@@ -3612,13 +3619,21 @@ printf '%s' "$RELEASE_CHECKSUMS" > "$dir/SHA256SUMS"
           .filter((arg) => arg.includes('dist/standalone/'));
         expect(uploaded.sort()).toEqual(
           [...assetNames, 'SHA256SUMS']
-            .map((name) => path.join(standaloneDir, name))
+            .map((name) => path.join(realpathSync(standaloneDir), name))
             .sort(),
         );
         expect(uploaded.join('\n')).not.toContain('extra-stray.bin');
 
-        // A tampered prepared checksum list must fail before the uploader runs.
         rmSync(path.join(tmpDir, 'asset-args'), { force: true });
+        const archive = path.join(standaloneDir, assetNames[0]);
+        writeFileSync(archive, 'modified archive\n');
+        const modified = run();
+        expect(modified.status).not.toBe(0);
+        expect(modified.stdout).toContain(`${assetNames[0]}: FAILED`);
+        expect(existsSync(path.join(tmpDir, 'asset-args'))).toBe(false);
+        writeFileSync(archive, `${assetNames[0]}\n`);
+
+        // A tampered prepared checksum list must also fail before upload.
         writeFileSync(
           path.join(standaloneDir, 'SHA256SUMS'),
           `${checksumContent}${'e'.repeat(64)}  extra-stray.bin\n`,

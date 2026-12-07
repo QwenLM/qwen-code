@@ -101,20 +101,11 @@ jobs:
         run: |-
           node scripts/verify-installation-release.js --dir dist/standalone ${PREVIEW_ARGS}
 
-      - name: 'Package Hosted Installation Assets'
-        if: |-
-          ${{ steps.meta.outputs.is_stable == 'true' }}
-        env:
-          RELEASE_TAG: '${{ env.RELEASE_TAG }}'
-        run: |-
-          RELEASE_VERSION="${RELEASE_TAG#v}"
-          npm run package:hosted-installation -- --out-dir dist/installation --version "${RELEASE_VERSION}"
-
       - name: 'Upload Prepared OSS Assets'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'prepared-oss-assets'
-          path: 'dist'
+          path: 'dist/standalone'
           retention-days: 1
           if-no-files-found: 'error'
 
@@ -140,6 +131,8 @@ jobs:
           ref: '${{ env.RELEASE_TAG }}'
           sparse-checkout: |-
             /package.json
+            scripts/build-hosted-installation-assets.js
+            scripts/installation/
             scripts/upload-aliyun-oss-assets.js
             scripts/release-script-utils.js
           sparse-checkout-cone-mode: false
@@ -149,7 +142,14 @@ jobs:
         uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
         with:
           name: 'prepared-oss-assets'
-          path: 'dist'
+          path: 'dist/standalone'
+
+      - name: 'Package Hosted Installation Assets'
+        if: |-
+          ${{ needs.prepare.outputs.is_stable == 'true' }}
+        run: |-
+          # Generate installers from the checked-out tag, not the prepared artifact.
+          node scripts/build-hosted-installation-assets.js --out-dir dist/installation --version "${RELEASE_TAG#v}"
 
       - name: 'Install ossutil'
         env:
@@ -249,6 +249,7 @@ jobs:
               exit 1
             }
           done
+          (cd "${standalone_root}" && sha256sum --check --strict "${authoritative_dir}/SHA256SUMS")
           node scripts/upload-aliyun-oss-assets.js \
             --bucket "${ALIYUN_OSS_BUCKET}" \
             --config "${RUNNER_TEMP}/.ossutilconfig" \
