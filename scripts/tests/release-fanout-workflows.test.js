@@ -126,6 +126,37 @@ describe('release-vscode-companion install retry', () => {
     .map(([jobName]) => jobName)
     .sort();
 
+  // The derivation above keys on the `corepack pnpm install` literal, so a
+  // second install step under another name (`cd … && corepack pnpm install`)
+  // or a `pnpm install` spelling without the `corepack` prefix slips past it.
+  // Fail closed on the mention instead, as the sibling e2e suite does
+  // (scripts/tests/e2e-workflow.test.js:2652-2681): every executable line
+  // mentioning `pnpm install` must open with one of the two retried lines
+  // pinned above; full-line `#` comments never execute, so they are excluded.
+  const retriedInstallLines = [
+    'if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then',
+    'echo "::warning::corepack pnpm install',
+  ];
+  const findUnretriedInstalls = (jobs) =>
+    Object.entries(jobs).flatMap(([jobName, job]) =>
+      (job.steps ?? [])
+        .filter(
+          (step) =>
+            typeof step.run === 'string' &&
+            step.run
+              .split('\n')
+              .filter((line) => !line.trimStart().startsWith('#'))
+              .some(
+                (line) =>
+                  line.includes('pnpm install') &&
+                  !retriedInstallLines.some((ok) =>
+                    line.trimStart().startsWith(ok),
+                  ),
+              ),
+        )
+        .map((step) => `${jobName}/${step.name ?? '(unnamed)'}`),
+    );
+
   it('wraps both install steps in the bounded retry', () => {
     // Run 47863353815 lost the 0.29.6 publish to a single ConnectTimeoutError
     // raised while corepack fetched pnpm itself (#19429). Both jobs install and
@@ -167,6 +198,98 @@ describe('release-vscode-companion install retry', () => {
       expect(shell, job).toBe('bash');
     }
   });
+
+  it('retries every pnpm install run body, whatever the step is named', () => {
+    // The `installingJobs` derivation and the fragment loop pin the two known
+    // install steps; only this command scan is fail-closed. A bare install
+    // hidden under another step name or spelled without `corepack` must redden
+    // here, not in a main-branch release run that loses `publish`.
+    expect(findUnretriedInstalls(yml.jobs)).toEqual([]);
+  });
+
+  it('flags an unretried install however shell spells it', () => {
+    const jobs = {
+      prepare: { steps: [installStep('prepare')] },
+      build: {
+        steps: [
+          installStep('prepare'),
+          {
+            name: 'Install integration dependencies',
+            run: 'cd integration-tests && corepack pnpm install --frozen-lockfile',
+          },
+        ],
+      },
+      extra: {
+        steps: [
+          {
+            name: 'Install dependencies',
+            run: 'pnpm install --frozen-lockfile',
+          },
+        ],
+      },
+    };
+    expect(findUnretriedInstalls(jobs)).toEqual([
+      'build/Install integration dependencies',
+      'extra/Install dependencies',
+    ]);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'retries a failed install and exits 1 only after the third attempt',
+    () => {
+      // The fragment pins are substring-only, so a `break` moved out of the
+      // `if corepack …` body (a plausible merge-conflict resolution) keeps
+      // them green while the retry silently becomes one attempt that exits 0.
+      // Executing the real loop body closes that gap, mirroring
+      // scripts/tests/sdk-java-workflow.test.js: `failures` is the first
+      // attempt that succeeds, so 1 = first-try success, 2 = one retry, and
+      // 4 = all three attempts fail.
+      const runInstall = (failures) =>
+        spawnSync(
+          'bash',
+          [
+            '--noprofile',
+            '--norc',
+            '-e',
+            '-o',
+            'pipefail',
+            '-c',
+            [
+              'attempts=0',
+              `corepack() {
+                attempts=$((attempts + 1))
+                echo "ATTEMPT $attempts"
+                if (( attempts < ${failures} )); then return 1; fi
+                return 0
+              }`,
+              'sleep() { echo "SLEEP $1"; }',
+              installStep('prepare').run,
+            ].join('\n'),
+          ],
+          { encoding: 'utf8' },
+        );
+
+      const absorbed = runInstall(2);
+      expect(absorbed.error).toBeUndefined();
+      expect(absorbed.status, absorbed.stderr).toBe(0);
+      expect(absorbed.stdout.match(/ATTEMPT/g)).toHaveLength(2);
+      expect(absorbed.stdout).toContain('SLEEP 15');
+      expect(absorbed.stdout).toContain('failed 1 time(s)');
+
+      const firstTry = runInstall(1);
+      expect(firstTry.status, firstTry.stderr).toBe(0);
+      expect(firstTry.stdout.match(/ATTEMPT/g)).toHaveLength(1);
+      expect(firstTry.stdout).not.toContain('::warning::');
+      expect(firstTry.stdout).not.toContain('SLEEP');
+
+      const exhausted = runInstall(4);
+      expect(exhausted.error).toBeUndefined();
+      expect(exhausted.status, exhausted.stderr).toBe(1);
+      expect(exhausted.stdout.match(/ATTEMPT/g)).toHaveLength(3);
+      expect(exhausted.stdout).toContain('SLEEP 30');
+      expect(exhausted.stdout).not.toContain('::warning::');
+    },
+  );
 });
 
 describe('reconcile-failure title matching', () => {
