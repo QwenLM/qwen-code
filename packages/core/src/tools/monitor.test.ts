@@ -752,6 +752,26 @@ describe('MonitorTool', () => {
       }
     };
 
+    it.each([
+      { platform: 'win32' as const, detached: false, windowsHide: true },
+      { platform: 'linux' as const, detached: true, windowsHide: false },
+      { platform: 'darwin' as const, detached: true, windowsHide: false },
+    ])('uses the expected spawn options on $platform', async (options) => {
+      const platformSpy = vi
+        .spyOn(process, 'platform', 'get')
+        .mockReturnValue(options.platform);
+      try {
+        await run('tail -f log');
+        expect(mockSpawn).toHaveBeenCalledOnce();
+        const spawnOptions = mockSpawn.mock.calls[0][2];
+        expect(spawnOptions.detached).toBe(options.detached);
+        expect(spawnOptions.windowsHide).toBe(options.windowsHide);
+      } finally {
+        settle(0);
+        platformSpy.mockRestore();
+      }
+    });
+
     it('spawns a process and returns monitor ID', async () => {
       const result = await runWithCodeModeFields(() =>
         run('tail -f /var/log/app.log', {

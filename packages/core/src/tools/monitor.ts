@@ -406,6 +406,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
           stdio: ['ignore', 'pipe', 'pipe'],
           // A detached cmd.exe can lose stdout/stderr from child executables.
           detached: process.platform !== 'win32',
+          windowsHide: process.platform === 'win32',
           env: {
             ...sanitizeChildEnv(process.env),
             QWEN_CODE: '1',
