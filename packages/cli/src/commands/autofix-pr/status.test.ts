@@ -917,4 +917,28 @@ describe('runStatus', () => {
       'it has uncommitted changes',
     );
   });
+
+  it('exposes lastWatch preserved by cleanup on an ended watch alongside watch: null', () => {
+    commitBase();
+    write(7, {
+      ended: { at: '2026-12-06T00:00:00.000Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      },
+    });
+    expect(runStatus({ pr: 7, work: false }).watches[0]).toMatchObject({
+      pr: 7,
+      watch: null,
+      ended: { at: '2026-12-06T00:00:00.000Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      },
+    });
+  });
 });

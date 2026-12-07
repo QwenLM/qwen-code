@@ -6,6 +6,7 @@
 
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { nativePlatformPackageName } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -202,31 +203,40 @@ async function smokeTest(prefix: string): Promise<void> {
 // metadata-only (chmod, never copies or replaces a binary), so it is also safe
 // on a version directory a live older session may still be importing.
 async function restoreVendoredRipgrepExecBits(prefix: string): Promise<void> {
-  const targets = [
-    { dir: path.join(packageDir(prefix), 'vendor', 'ripgrep'), binary: 'rg' },
-    {
-      dir: path.join(packageDir(prefix), 'vendor', 'session-scan'),
-      binary: 'qwen-session-scan',
-    },
+  const vendorRoots = [path.join(packageDir(prefix), 'vendor')];
+  const nativePkg = nativePlatformPackageName();
+  if (nativePkg) {
+    vendorRoots.push(
+      path.join(prefix, 'node_modules', nativePkg, 'vendor'),
+      path.join(packageDir(prefix), 'node_modules', nativePkg, 'vendor'),
+    );
+  }
+  const tools = [
+    { dir: 'ripgrep', binary: 'rg' },
+    { dir: 'session-scan', binary: 'qwen-session-scan' },
+    { dir: 'landlock-run', binary: 'qwen-landlock-run' },
   ];
-  for (const target of targets) {
-    let names: string[];
-    try {
-      names = await fsPromises.readdir(target.dir);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
+  for (const vendorRoot of vendorRoots) {
+    for (const tool of tools) {
+      const targetDir = path.join(vendorRoot, tool.dir);
+      let names: string[];
       try {
-        await fsPromises.chmod(
-          path.join(target.dir, name, target.binary),
-          0o755,
-        );
+        names = await fsPromises.readdir(targetDir);
       } catch {
-        // Expected wherever `name` is not a platform directory holding a unix
-        // binary (e.g. COPYING, src/, or x64-win32 .exe), and no other failure
-        // may block the update either — the runtime probe handles a still-broken
-        // binary.
+        continue;
+      }
+      for (const name of names) {
+        try {
+          await fsPromises.chmod(
+            path.join(targetDir, name, tool.binary),
+            0o755,
+          );
+        } catch {
+          // Expected wherever `name` is not a platform directory holding a unix
+          // binary (e.g. COPYING, src/, or x64-win32 .exe), and no other failure
+          // may block the update either — the runtime probe handles a still-broken
+          // binary.
+        }
       }
     }
   }

@@ -215,7 +215,8 @@ export function runSchedule(
     // Checked before anything is recorded: a task that cannot be made is
     // not one to start again.
     const task = scheduledTask(state, watch, inDaemonSession());
-    writeState(paths.statePath, { ...state, watch });
+    const { lastWatch: _replaced, ...restState } = state;
+    writeState(paths.statePath, { ...restState, watch });
     return { ...task, ...watch };
   });
 }
