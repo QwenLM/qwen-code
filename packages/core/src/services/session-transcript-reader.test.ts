@@ -210,6 +210,8 @@ import {
   encodeSessionTranscriptCursor,
   getSessionTranscriptBuildSemaphoreStatsForTest,
   getSessionTranscriptIndexCacheStatsForTest,
+  getSessionTranscriptPersistedIndexCacheDirForTest,
+  getSessionTranscriptPersistedIndexCachePathForTest,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
   isReplayTurnStartType,
@@ -227,6 +229,7 @@ import {
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptMaxLineBytesForTest,
   setSessionTranscriptMaxPromptTailRecordsForTest,
+  setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptIndexCacheMaxBytesForTest,
@@ -6592,6 +6595,236 @@ describe('SessionTranscriptReader', () => {
     } finally {
       await authority.close();
     }
+  });
+
+  it('reuses persisted transcript index across cold in-memory caches in both restore and turn-index/page directions', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords([
+      ...chain('hello', 'reply'),
+      record('u2', 'a1', 'second prompt'),
+      record('a2', 'u2', 'second answer'),
+    ]);
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    // Direction 1: turn-index builds and persists; fresh process (cleared
+    // in-memory cache) runs cold restore -> disk_hit with 0 extra builds.
+    const turns1 = await reader.readTurnIndexPage(sessionId);
+    expect(turns1.totalTurns).toBe(2);
+    expect(builds.count).toBe(1);
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    expect((await fs.stat(cacheFile)).size).toBeGreaterThan(0);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    const restoreFromDisk = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(builds.count).toBe(1);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+    expect(restoreFromDisk?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(restoreFromDisk?.replay?.records)).toEqual([
+      'u1',
+      'a1',
+      'u2',
+      'a2',
+    ]);
+
+    // Direction 2: delete persisted cache, cold restore builds and persists;
+    // fresh process runs turn-index, turn-hooks, and page reads -> 0 extra builds.
+    await fs.unlink(cacheFile);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    const coldRestore = await reader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(2);
+    expectRestoreAttribute('index_cache_state', 'miss');
+    expect(coldRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const turns2 = await reader.readTurnIndexPage(sessionId);
+    expect(turns2.totalTurns).toBe(2);
+    await reader.readTurnHooksPage(sessionId, 'legacy-record:u1');
+    const page2 = await reader.readPage(sessionId, { limit: 4 });
+    expect(uuids(page2.records)).toEqual(['u1', 'a1', 'u2', 'a2']);
+    expect(builds.count).toBe(2);
+
+    // Foreign validation still runs outside the cache on a disk_hit.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    await rejectsWith(
+      reader.readRestoreProjection(sessionId, NONE, {
+        validateFirstRecord: () => false,
+      }),
+      Unavailable,
+    );
+    expect(builds.count).toBe(2);
+  });
+
+  it('incrementally extends from persisted prefix cache across processes and falls back to full build on prefix tampering', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+
+    // Process A builds and persists (S1, T1) with prefixSha256.
+    await reader.readTurnIndexPage(sessionId);
+    expect(buildModes).toHaveLength(1);
+    expect(buildModes[0]).toMatchObject({ mode: 'full', startOffset: 0 });
+
+    // Append a turn and simulate Process B (empty in-memory cache).
+    await appendRecords(
+      filePath,
+      record('u2', 'a1', 'appended prompt'),
+      record('a2', 'u2', 'appended reply'),
+    );
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const restored = await reader.readRestoreProjection(sessionId, all(false));
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(restored?.replay?.records)).toEqual(['u1', 'a1', 'u2', 'a2']);
+    expect(buildModes).toHaveLength(2);
+    expect(buildModes[1]).toMatchObject({
+      filePath,
+      mode: 'incremental',
+      startOffset: initialSize,
+    });
+
+    // Process C sees the updated persisted cache (S2, T2) as an exact disk hit.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(2);
+    expect(buildModes).toHaveLength(2);
+
+    // In-place prefix rewrite + append in a fresh process must fail prefixSha256
+    // verification and fall back to a full rebuild from offset 0.
+    const raw = await fs.readFile(filePath, 'utf8');
+    const tampered = raw.replace('"text":"reply"', '"text":"TAMPR"');
+    expect(tampered).not.toBe(raw);
+    expect(Buffer.byteLength(tampered, 'utf8')).toBe(
+      Buffer.byteLength(raw, 'utf8'),
+    );
+    await fs.writeFile(filePath, tampered, 'utf8');
+    await appendRecords(filePath, record('u3', 'a2', 'after tamper'));
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const afterTamper = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(buildModes).toHaveLength(3);
+    expect(buildModes[2]).toMatchObject({
+      filePath,
+      mode: 'full',
+      startOffset: 0,
+    });
+    expect(
+      afterTamper?.replay?.records.find((r) => r.uuid === 'a1')?.message
+        ?.parts?.[0]?.text,
+    ).toBe('TAMPR');
+  });
+
+  it('reuses persisted physical index for Managed restore while keeping ownership and mid-flight guards', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const { file, authority, commit } = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed one' },
+      { uuid: 'a1', parent: 'u1', text: 'managed reply' },
+    ]);
+    try {
+      const reader = newReader();
+      const builds = countBuilds(file);
+      await reader.readPage(sessionId, { limit: 4 });
+      expect(builds.count).toBe(1);
+
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      mockAddDaemonRequestAttribute.mockClear();
+      const restored = await reader.readRestoreProjection(
+        sessionId,
+        all(false),
+      );
+      expect(builds.count).toBe(1);
+      expectRestoreAttribute('index_cache_state', 'disk_hit');
+      expect(uuids(restored?.replay?.records)).toEqual(['u1', 'a1']);
+
+      // Mid-flight commit on a disk_hit restore still fails closed.
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      mockAddDaemonRequestAttribute.mockClear();
+      await rejectsWith(
+        reader.readRestoreProjection(sessionId, all(false), {
+          validateFirstRecord: async () => {
+            await commit('u2', 'a1', 'late managed');
+            return true;
+          },
+        }),
+        Unavailable,
+      );
+      expect(builds.count).toBe(1);
+      expectRestoreAttribute('index_cache_state', 'disk_hit');
+    } finally {
+      await authority.close();
+    }
+  });
+
+  it('never reads, writes, or creates cache directories when allowPersistedIndexCache is false, and falls back on corrupt cache files', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const cacheDir =
+      getSessionTranscriptPersistedIndexCacheDirForTest(runtimeDir);
+    const untrustedReader = new SessionTranscriptReader(
+      workspaceDir,
+      undefined,
+      runtimeDir,
+      { allowPersistedIndexCache: false },
+    );
+    const builds = countBuilds(filePath);
+
+    await untrustedReader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+    await expect(fs.stat(cacheDir)).rejects.toThrow();
+
+    // Write a valid persisted cache via trusted reader, then verify untrusted
+    // reader ignores it on a cold memory cache.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const trustedReader = newReader();
+    await trustedReader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(2);
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    expect((await fs.stat(cacheFile)).isFile()).toBe(true);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    await untrustedReader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(3);
+
+    // Corrupt the cache file -> trusted reader silently falls back to buildIndex
+    // and heals the cache file on completion.
+    await fs.writeFile(cacheFile, '{corrupted', 'utf8');
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    await trustedReader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(4);
+    expectRestoreAttribute('index_cache_state', 'miss');
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    await trustedReader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(4);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+  });
+
+  it('skips persisting small transcripts below the default 1 MiB threshold', async () => {
+    const filePath = await writeRecords(chain('tiny', 'reply'));
+    const reader = newReader();
+    await reader.readRestoreProjection(sessionId, NONE);
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    await expect(fs.stat(cacheFile)).rejects.toThrow();
   });
 
   it('evicts the least-recently-used index after 32 cached sessions', async () => {
