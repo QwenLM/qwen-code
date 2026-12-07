@@ -7,6 +7,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Part } from '@google/genai';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -15,6 +16,11 @@ import {
   TELEMETRY_DELETION_FIELDS,
   type TelemetryDeletionIds,
 } from '../utils/message-group-deletion.js';
+import {
+  isSameProcess,
+  readPidNamespaceId,
+  readProcStartToken,
+} from '../utils/process-liveness.js';
 import type {
   TranscriptRecordInput,
   TranscriptRecordType,
@@ -156,11 +162,20 @@ export const PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 const HEADER_PEEK_BYTES = 16384;
 const STALE_TEMP_FILE_AGE_MS = 5 * 60 * 1000;
 const STALE_LOCK_FILE_AGE_MS = 30 * 1000;
+const LOCK_OWNER_GRACE_AGE_MS = 2 * 1000;
 const LOCK_ACQUIRE_TIMEOUT_MS = 250;
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE';
 const CACHE_SUBDIR = path.join('cache', 'transcript-index');
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+
+// Read fs.constants lazily at file-open time so test files that mock `node:fs`
+// without exporting `constants` do not throw when importing this module.
+function getOpenFlags(mode: 'read' | 'createExclusive'): number {
+  const c = fs.constants as Partial<typeof fs.constants> | undefined;
+  const nofollow = c?.O_NOFOLLOW ?? 0;
+  if (mode === 'read') return (c?.O_RDONLY ?? 0) | nofollow;
+  return (c?.O_CREAT ?? 0) | (c?.O_EXCL ?? 0) | (c?.O_WRONLY ?? 0) | nofollow;
+}
 
 const RECORD_TYPES: readonly TranscriptRecordType[] = [
   'user',
@@ -479,6 +494,45 @@ function parseHeaderLine(
   };
 }
 
+function canonicalHeaderPayload(fields: {
+  filePath: string;
+  fileIdentity: PersistedTranscriptFileIdentity;
+  snapshotSize: number;
+  lastUpdated: string;
+  estimatedIndexBytes: number;
+}): string {
+  return JSON.stringify({
+    v: PERSISTED_INDEX_CACHE_VERSION,
+    fp: fields.filePath,
+    id: [fields.fileIdentity.dev, fields.fileIdentity.ino],
+    sz: fields.snapshotSize,
+    lu: fields.lastUpdated,
+    est: fields.estimatedIndexBytes,
+  });
+}
+
+function computeEnvelopeIntegritySha256(
+  fields: {
+    filePath: string;
+    fileIdentity: PersistedTranscriptFileIdentity;
+    snapshotSize: number;
+    lastUpdated: string;
+    estimatedIndexBytes: number;
+  },
+  body: string | Buffer,
+): string {
+  const hash = crypto
+    .createHash('sha256')
+    .update(canonicalHeaderPayload(fields), 'utf8')
+    .update('\n', 'utf8');
+  if (typeof body === 'string') {
+    hash.update(body, 'utf8');
+  } else {
+    hash.update(body);
+  }
+  return hash.digest('hex');
+}
+
 export function serializePersistedTranscriptIndex(
   index: PersistedTranscriptIndex,
   incrementalState?: PersistedIncrementalIndexState,
@@ -616,10 +670,16 @@ export function serializePersistedTranscriptIndex(
     by,
     ...(inc ? { inc } : {}),
   });
-  const bodySha256 = crypto
-    .createHash('sha256')
-    .update(bodyJson, 'utf8')
-    .digest('hex');
+  const bodySha256 = computeEnvelopeIntegritySha256(
+    {
+      filePath: index.filePath,
+      fileIdentity: index.fileIdentity,
+      snapshotSize: index.snapshotSize,
+      lastUpdated: index.lastUpdated,
+      estimatedIndexBytes: est,
+    },
+    bodyJson,
+  );
   const headerJson = JSON.stringify({
     v: PERSISTED_INDEX_CACHE_VERSION,
     fp: index.filePath,
@@ -1095,10 +1155,7 @@ export function parsePersistedTranscriptIndex(
   let bodyLine = raw.slice(nl + 1);
   if (bodyLine.endsWith('\n')) bodyLine = bodyLine.slice(0, -1);
   if (bodyLine.length === 0) return undefined;
-  const actualSha256 = crypto
-    .createHash('sha256')
-    .update(bodyLine, 'utf8')
-    .digest('hex');
+  const actualSha256 = computeEnvelopeIntegritySha256(header, bodyLine);
   if (actualSha256 !== header.bodySha256) return undefined;
   return parsePersistedTranscriptIndexBody(bodyLine, header);
 }
@@ -1275,7 +1332,7 @@ export async function lookupPersistedTranscriptIndex(params: {
   const { maxFileBytes } = getEffectiveLimits();
   let fh: fsp.FileHandle | undefined;
   try {
-    fh = await fsp.open(cachePath, fs.constants.O_RDONLY | O_NOFOLLOW);
+    fh = await fsp.open(cachePath, getOpenFlags('read'));
     params.signal?.throwIfAborted();
     const st = await fh.stat();
     if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) {
@@ -1327,12 +1384,10 @@ export async function lookupPersistedTranscriptIndex(params: {
     params.signal?.throwIfAborted();
     if (!bodyBuf || bodyBuf.length === 0) return { kind: 'miss' };
 
-    // Verify full payload SHA-256 before trusting header.estimatedIndexBytes
-    // or allocating JS objects via JSON.parse.
-    const actualSha256 = crypto
-      .createHash('sha256')
-      .update(bodyBuf)
-      .digest('hex');
+    // Verify full envelope SHA-256 (canonical header fields + newline + body)
+    // before trusting header.estimatedIndexBytes or calling JSON.parse so a
+    // corrupted header.est fails closed to rebuild instead of returning 413.
+    const actualSha256 = computeEnvelopeIntegritySha256(header, bodyBuf);
     if (actualSha256 !== header.bodySha256) {
       debugLogger.debug(
         `persisted index cache integrity mismatch path=${cachePath}`,
@@ -1415,7 +1470,7 @@ export async function readPersistedTranscriptIndex(params: {
   const { maxFileBytes } = getEffectiveLimits();
   let fh: fsp.FileHandle | undefined;
   try {
-    fh = await fsp.open(cachePath, fs.constants.O_RDONLY | O_NOFOLLOW);
+    fh = await fsp.open(cachePath, getOpenFlags('read'));
     params.signal?.throwIfAborted();
     const st = await fh.stat();
     if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) {
@@ -1440,7 +1495,7 @@ async function readExistingCacheHeader(
   if (!(await isSafeRegularFileForRead(cachePath))) return undefined;
   let fh: fsp.FileHandle | undefined;
   try {
-    fh = await fsp.open(cachePath, fs.constants.O_RDONLY | O_NOFOLLOW);
+    fh = await fsp.open(cachePath, getOpenFlags('read'));
     const st = await fh.stat();
     if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) {
       return undefined;
@@ -1454,20 +1509,101 @@ async function readExistingCacheHeader(
   }
 }
 
+interface PublishLockOwnerRecord {
+  pid: number;
+  procStart: string | null;
+  pidNs: number | null;
+  host: string;
+}
+
+function buildPublishLockOwnerPayload(): string {
+  const record: PublishLockOwnerRecord = {
+    pid: process.pid,
+    procStart: readProcStartToken(process.pid),
+    pidNs: readPidNamespaceId(),
+    host: os.hostname(),
+  };
+  return `${JSON.stringify(record)}\n`;
+}
+
+function parsePublishLockOwner(
+  raw: string,
+): PublishLockOwnerRecord | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const obj = parsed as Record<string, unknown>;
+  const pid = obj['pid'];
+  const procStart = obj['procStart'];
+  const pidNs = obj['pidNs'];
+  const host = obj['host'];
+  if (
+    typeof pid !== 'number' ||
+    !Number.isInteger(pid) ||
+    pid <= 0 ||
+    (procStart !== null && typeof procStart !== 'string') ||
+    (pidNs !== null &&
+      (typeof pidNs !== 'number' || !Number.isInteger(pidNs) || pidNs < 0)) ||
+    typeof host !== 'string'
+  ) {
+    return undefined;
+  }
+  return { pid, procStart, pidNs, host };
+}
+
+/**
+ * Decides whether an existing publish `.lock` file may be reclaimed.
+ * Shared by both lock acquisition and cache-directory pruning so neither path
+ * ever reclaims a lock owned by a still-running process on the same host and
+ * PID namespace, even if that process paused longer than `STALE_LOCK_FILE_AGE_MS`.
+ */
+async function canReclaimPublishLock(
+  lockPath: string,
+  st: fs.Stats,
+  now: number,
+): Promise<boolean> {
+  const ageMs = now - st.mtimeMs;
+  if (ageMs < LOCK_OWNER_GRACE_AGE_MS) return false;
+  let fh: fsp.FileHandle | undefined;
+  let raw: string;
+  try {
+    fh = await fsp.open(lockPath, getOpenFlags('read'));
+    const fstat = await fh.stat();
+    if (!fstat.isFile() || fstat.size > 4096) return false;
+    raw = await fh.readFile({ encoding: 'utf8' });
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+  const owner = parsePublishLockOwner(raw.trim());
+  if (!owner) {
+    return ageMs > STALE_LOCK_FILE_AGE_MS;
+  }
+  const localHost = os.hostname();
+  const localPidNs = readPidNamespaceId();
+  const sameNamespace =
+    owner.host === localHost &&
+    (owner.pidNs === null || localPidNs === null || owner.pidNs === localPidNs);
+  if (sameNamespace) {
+    return !isSameProcess(owner.pid, owner.procStart);
+  }
+  return ageMs > STALE_LOCK_FILE_AGE_MS;
+}
+
 async function acquirePublishLock(lockPath: string): Promise<number | null> {
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
   while (true) {
     let fh: fsp.FileHandle | undefined;
     try {
-      fh = await fsp.open(
-        lockPath,
-        fs.constants.O_CREAT |
-          fs.constants.O_EXCL |
-          fs.constants.O_WRONLY |
-          O_NOFOLLOW,
-        0o600,
-      );
-      await fh.writeFile(`${process.pid}\n`, 'utf8');
+      fh = await fsp.open(lockPath, getOpenFlags('createExclusive'), 0o600);
+      await fh.writeFile(buildPublishLockOwnerPayload(), 'utf8');
       const st = await fh.stat();
       await fh.close();
       return st.ino;
@@ -1475,19 +1611,37 @@ async function acquirePublishLock(lockPath: string): Promise<number | null> {
       await fh?.close().catch(() => {});
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       if (code !== 'EEXIST') return null;
+      if (Date.now() >= deadline) return null;
+      let st: fs.Stats;
       try {
-        const st = await fsp.lstat(lockPath);
-        if (st.isSymbolicLink()) return null;
-        if (Date.now() - st.mtimeMs > STALE_LOCK_FILE_AGE_MS) {
-          await fsp.unlink(lockPath).catch(() => {});
-          continue;
-        }
-      } catch {
+        st = await fsp.lstat(lockPath);
+      } catch (lstatError) {
+        const lstatCode = (lstatError as NodeJS.ErrnoException | undefined)
+          ?.code;
+        if (lstatCode !== 'ENOENT') return null;
+        if (Date.now() >= deadline) return null;
         continue;
       }
-      if (Date.now() >= deadline) return null;
-      const delayMs = 5 + Math.floor(Math.random() * 15);
+      if (st.isSymbolicLink()) return null;
+      if (await canReclaimPublishLock(lockPath, st, Date.now())) {
+        try {
+          const current = await fsp.lstat(lockPath);
+          if (!current.isSymbolicLink() && current.ino === st.ino) {
+            await fsp.unlink(lockPath);
+          }
+        } catch (unlinkError) {
+          const unlinkCode = (unlinkError as NodeJS.ErrnoException | undefined)
+            ?.code;
+          if (unlinkCode !== 'ENOENT') return null;
+        }
+        if (Date.now() >= deadline) return null;
+        continue;
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return null;
+      const delayMs = Math.min(remainingMs, 5 + Math.floor(Math.random() * 15));
       await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      if (Date.now() >= deadline) return null;
     }
   }
 }
@@ -1532,8 +1686,15 @@ async function prunePersistedIndexCacheDir(
         continue;
       }
       if (name.endsWith('.lock')) {
-        if (now - st.mtimeMs > STALE_LOCK_FILE_AGE_MS) {
-          await fsp.unlink(fullPath).catch(() => {});
+        if (await canReclaimPublishLock(fullPath, st, now)) {
+          try {
+            const current = await fsp.lstat(fullPath);
+            if (!current.isSymbolicLink() && current.ino === st.ino) {
+              await fsp.unlink(fullPath);
+            }
+          } catch {
+            // Best-effort cleanup.
+          }
         }
         continue;
       }
@@ -1606,14 +1767,7 @@ export async function writePersistedTranscriptIndex(params: {
   let fh: fsp.FileHandle | undefined;
   let lockIno: number | null = null;
   try {
-    fh = await fsp.open(
-      tmpPath,
-      fs.constants.O_CREAT |
-        fs.constants.O_EXCL |
-        fs.constants.O_WRONLY |
-        O_NOFOLLOW,
-      0o600,
-    );
+    fh = await fsp.open(tmpPath, getOpenFlags('createExclusive'), 0o600);
     await fh.writeFile(serialized, 'utf8');
     await fh.close();
     fh = undefined;
@@ -1638,10 +1792,13 @@ export async function writePersistedTranscriptIndex(params: {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;
     }
+    const liveLastUpdated = new Date(liveStats.mtimeMs).toISOString();
     if (
       liveStats.dev !== params.index.fileIdentity.dev ||
       liveStats.ino !== params.index.fileIdentity.ino ||
-      liveStats.size < params.index.snapshotSize
+      liveStats.size < params.index.snapshotSize ||
+      (liveStats.size === params.index.snapshotSize &&
+        liveLastUpdated !== params.index.lastUpdated)
     ) {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;

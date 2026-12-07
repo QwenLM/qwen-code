@@ -65,12 +65,12 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
   - 独立存放于 `chats/` 之外，确保不干扰会话目录扫描、归档、删除与导出。
   - 自动遵循 `QWEN_RUNTIME_DIR` / `runtimeBaseDir`，天然隔离单测与多运行实例。
 - **文件名与 v2 两行信封格式**：`<sha256(filePath)>.v2.json`（文件权限 `0o600`）。每个转录路径仅占一个文件；追加与重写通过临时文件 + 每目标 `.lock` 互斥锁 + 原子 `rename` 原地替换。文件内容为 2 行 NDJSON 信封：
-  - 第 1 行（头信息，`< 8 KiB`）：`{"v":2,"fp":...,"id":[dev,ino],"sz":...,"lu":...,"est":...,"sha256":"<64-hex>"}`，支持只读头部快速跳过，无需读入或解析正文。
-  - 第 2 行（正文）：紧凑 JSON，包含与第 1 行对齐的头字段、物理索引元数据及可选单向 `prefixSha256` 增量状态（绝不落盘 `linearMidstate` 或 `chunkState`，避免未满 64 字节块的尾缓冲泄露最多 63 字节原始转录正文）。`header.sha256` 覆盖第 2 行完整 UTF-8 字节，即使将有效枚举值篡改为另一有效值也会立即 fail-closed。
+  - 第 1 行（头信息，`< 16 KiB`）：`{"v":2,"fp":...,"id":[dev,ino],"sz":...,"lu":...,"est":...,"sha256":"<64-hex>"}`，支持只读头部快速跳过，无需读入或解析正文。
+  - 第 2 行（正文）：紧凑 JSON，包含与第 1 行对齐的头字段、物理索引元数据及可选单向 `prefixSha256` 增量状态（绝不落盘 `linearMidstate` 或 `chunkState`，避免未满 64 字节块的尾缓冲泄露最多 63 字节原始转录正文）。`header.sha256` 同时覆盖规范未签名头字段（`v`、`fp`、`id`、`sz`、`lu`、`est`）+ `\n` + 第 2 行完整 UTF-8 字节，无论单独篡改头部 `est` 还是将第 2 行有效枚举值篡改为另一有效值都会验签失败并安全回退重建。
 - **阈值与上限**：
   - `PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024`（1 MiB）：小于 1 MiB 的转录跳过磁盘缓存读写。
   - `PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024`（32 MiB）：单缓存文件读写上限。
-  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` 与 `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024`（128 MiB）：缓存目录全局容量上限，写入后按最旧 `mtimeMs` 淘汰（同时清理 5 分钟前的残留 `.tmp-*`、30 秒前的陈旧 `.lock` 与遗留 `.v1.json` 文件）。
+  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` 与 `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024`（128 MiB）：缓存目录全局容量上限，写入后按最旧 `mtimeMs` 淘汰（同时清理 5 分钟前的残留 `.tmp-*`、通过共用存活检测确认已退出属主的陈旧 `.lock` 与遗留 `.v1.json` 文件）。
 - **总开关**：`QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE=1` 可同时关闭持久化读取与写入（与 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` 保持一致）。
 
 ### `getCachedIndex` 中的查询、准入与持久化流程
@@ -78,23 +78,23 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 1. **进程内内存查询（保持不变）**：精确命中内存 `indexCache` 立即返回（`onCacheState('hit')`）；命中在途共享任务则挂载复用（`onCacheState('pending')`）。
 2. **在 `createSharedAbortableTask` 内执行磁盘探测**（同进程并发请求合并为单次磁盘读取）：
    - 当 `allowPersistedIndexCache === true`、`snapshotSize >= minSnapshotBytes` 且未关闭总开关时：
-     - 获取进程级 `transcriptBuildSemaphore` 保护磁盘读取与反序列化（在 `finally` 中释放后再调用 `buildIndex`，防止 `maxConcurrentTranscriptBuilds = 1` 时自死锁），并通过与 `buildIndex` 共享的 `computeIndexHeapBudgets()` 计算本进程堆预算。
-     - 经 `lstat` 符号链接检查后以 `O_RDONLY | O_NOFOLLOW` 打开 `<cacheDir>/<sha256(filePath)>.v2.json`，校验其为普通文件且体积 `<= 32 MiB`，并仅读取第 1 行文件头（`<= 8 KiB`）。
+     - 获取单个 `transcriptBuildSemaphore` 许可并使其连续覆盖磁盘查找、前缀解码及随后的 `buildIndex` 增量构建（通过 `heldPermit` 交给 `buildIndex` 在完成构建后释放，使 `maxConcurrentTranscriptBuilds = 1` 既不自死锁也不会让排队的多个增量会话在内存中叠加保留多份已解码前缀），并通过与 `buildIndex` 共享的 `computeIndexHeapBudgets()` 计算本进程堆预算。
+     - 经 `lstat` 符号链接检查后以惰性求值的 `O_RDONLY | O_NOFOLLOW` 打开 `<cacheDir>/<sha256(filePath)>.v2.json`，校验其为普通文件且体积 `<= 32 MiB`，并仅读取第 1 行文件头（`<= 16 KiB`）。
      - **文件头快速短路**：若 `(filePath, dev, ino)` 不匹配，或磁盘快照既不是 `(snapshotSize, lastUpdated)` 精确命中、也不比进程内已有内存基线更长（`header.sz <= minPrefixSize`），立即关闭 fd 跳过正文读取与 `JSON.parse`（消除同进程追加时的无效解码）。
-     - **读前与解析前堆预算闸门**：读入第 2 行前若 OS 实测 `st.size > maxHeapGrowthBytes`，立即抛出 `SessionTranscriptTooLargeError`（`dimension: 'index'`）；否则读入第 2 行并先校验整行 SHA-256 与 `header.sha256` 一致（保证 `header.est` 真实可信，损坏文件回退重建而非误拒），再在调用 `JSON.parse(bodyLine)` **之前**校验 `header.est` 不超过 `maxIndexBuildBytes` 与 `maxHeapGrowthBytes`；还原后再以 `estimateIndexCacheBytes(index)` 与实测 `heapUsed` 增量复验。
+     - **读前与解析前堆预算闸门**：读入第 2 行前若 OS 实测 `st.size > maxHeapGrowthBytes`，立即抛出 `SessionTranscriptTooLargeError`（`dimension: 'index'`）；否则读入第 2 行并先校验完整信封 SHA-256（`canonicalHeader + "\n" + bodyLine`）与 `header.sha256` 一致（保证头部 `est` 损坏时回退 `buildIndex` 重建自愈而非误报 413），再在调用 `JSON.parse(bodyLine)` **之前**校验 `Math.max(header.est, st.size)` 不超过 `maxIndexBuildBytes` 与 `maxHeapGrowthBytes`；还原后再以 `estimateIndexCacheBytes(index)` 与实测 `heapUsed` 增量复验。
      - **精确命中**（`sameFileIdentity && disk.snapshotSize === snapshotSize && disk.lastUpdated === lastUpdated`）：
        - 调用 `verifiedSnapshotSize(..., allowAppend = true)` 复验活文件状态（与 `buildIndex` 完成后采用同一 fail-closed 守卫）。
        - 上报 `onCacheState('disk_hit')`。
        - 若存在合法 `IncrementalIndexState`，写入 `pendingIncrementalIndexStates`，随后复用既有内存 `indexCache` 准入流程（`resolveAdmissionSizeAndIncrementalState`、按类字节预算、先验后逐回收、`pruneCache()`）。
        - 直接返回还原后的 `TranscriptIndex`，**0 次 `buildIndex` 扫描**。
      - **可增量扩展前缀命中**（无内存基线或 `disk.snapshotSize > inMemoryBase.snapshotSize`，`fileIdentity.ino !== 0`、`sameFileIdentity`、`disk.snapshotSize < snapshotSize`、`disk.incrementalState?.endsWithNewline === true` 且具备合法 64 位十六进制 `prefixSha256`）：
-       - 以磁盘还原的 `TranscriptIndex`（含 `prefixSha256` 增量状态）作为 `buildIndex` 的 `base`。
-       - 上报 `onCacheState('miss')` 并运行 `buildIndex({ ..., base })`，校验 `[0 .. base.snapshotSize)` 前缀摘要后再仅扫描 `[base.snapshotSize .. snapshotSize)`。
-   - 未命中（或磁盘缓存关闭 / 低于阈值）时：上报 `onCacheState('miss')` 并运行 `buildIndex({ ..., base })`。
+       - 在同一持有的信号量许可下，以磁盘还原的 `TranscriptIndex`（含 `prefixSha256` 增量状态）作为 `buildIndex` 的 `base`。
+       - 上报 `onCacheState('miss')` 并运行 `buildIndex({ ..., base, heldPermit })`，校验 `[0 .. base.snapshotSize)` 前缀摘要后再仅扫描 `[base.snapshotSize .. snapshotSize)`。
+   - 未命中（或磁盘缓存关闭 / 低于阈值）时：上报 `onCacheState('miss')` 并运行 `buildIndex({ ..., base, heldPermit })`。
 3. **`buildIndex` 校验通过后持久化**：
    - 仅当 `allowPersistedIndexCache === true`、`verifiedSize !== undefined`、`value.projectedRecords === undefined`、`value.snapshotSize >= minSnapshotBytes` 且未关闭总开关时执行。
    - 由于 `#19325` 已在 `buildIndex` 内单遍内联产出 `finalizedHash.prefixSha256`，完整缓存条目（含 `prefixSha256` 与 `est = estimateIndexCacheBytes(value)`、不含中间状态尾缓冲）在锁外写入临时文件，并在 **`getCachedIndex` 返回前**原子发布（1–9 ms），消除子进程 `POST /session/:id/load` 返回后父 daemon 紧随其后的 HTTP 读取撞上落盘竞态窗口的问题。
-   - **跨进程互斥锁单调发布**：以 `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`（权限 `0o600`、30 秒陈旧锁回收、250 ms 有界退避）获取 `${targetPath}.lock`，在锁内重新 `stat` 活转录文件获取当前 `(dev, ino, size)` 并读取目标缓存文件头，若同 inode 已存在严格更大的有效快照（`existing.sz > candidate.sz && liveStats.size >= existing.sz`）则跳过替换；若活文件真实发生截短（`liveStats.size < existing.sz`）则允许用新快照替换不可达的旧大快照。释放锁后再执行尽力而为的目录裁剪；任何磁盘写、锁或裁剪错误均非致命，仅记 debug 日志。
+   - **跨进程互斥锁单调发布**：以 `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`（权限 `0o600`，写入 `{ pid, procStart, pidNs, host }`，严格受 250 ms 重试截止时间约束且遇到持续 `lstat`/`unlink` 错误立即放弃）获取 `${targetPath}.lock`；获取锁与目录清理共用 `canReclaimPublishLock`，对同主机同 PID 命名空间内仍存活进程持有的锁（`isSameProcess`）绝不按 mtime 回收。锁内重新 `stat` 活转录文件校验 `(dev, ino)`、`liveStats.size >= candidate.sz`，并在等长（`liveStats.size === candidate.sz`）时额外核对 `liveLastUpdated === candidate.lastUpdated` 以防等长重写后旧快照覆盖新索引；随后读取目标文件头，若同 inode 已存在严格更大的有效快照（`existing.sz > candidate.sz && liveStats.size >= existing.sz`）则跳过替换，若活文件真实截短（`liveStats.size < existing.sz`）则允许用新快照替换不可达大快照。校验 `lstat().ino === ownedIno` 释放锁后再执行尽力而为的目录裁剪；任何磁盘写、锁或裁剪错误均非致命，仅记 debug 日志。
 
 ### 安全与故障边界不变量
 

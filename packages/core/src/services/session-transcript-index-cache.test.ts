@@ -428,6 +428,194 @@ describe('session-transcript-index-cache', () => {
     expect(afterTrunc?.index.snapshotSize).toBe(stTrunc.size);
   });
 
+  it('refuses stale older publish after an equal-length same-inode rewrite with newer mtime', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const filePath = path.join(tmpDir, 'equal-len.jsonl');
+    const s1 = await createBackingFile(filePath, 4111, 'ORIGINAL_TAIL_1111');
+    const idxOld = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+
+    let releaseOlder!: () => void;
+    const olderPaused = new Promise<void>((resolve) => {
+      releaseOlder = resolve;
+    });
+    let olderAtBarrier!: () => void;
+    const reachedBarrier = new Promise<void>((resolve) => {
+      olderAtBarrier = resolve;
+    });
+    setPersistedTranscriptIndexBeforePublishLockHookForTest(
+      async (_fp, size) => {
+        if (size === s1.size && !releaseOlderCalled) {
+          releaseOlderCalled = true;
+          olderAtBarrier();
+          await olderPaused;
+        }
+      },
+    );
+    let releaseOlderCalled = false;
+
+    const writeOlder = writePersistedTranscriptIndex({
+      runtimeBaseDir,
+      index: idxOld,
+      estimatedIndexBytes: 20000,
+    });
+    await reachedBarrier;
+
+    // Equal-length in-place rewrite on the same inode with a newer mtime.
+    const s2 = await createBackingFile(filePath, 4111, 'MODIFIED_TAIL_2222');
+    const newerDate = new Date(Date.parse(s1.lastUpdated) + 5000);
+    await fs.utimes(filePath, newerDate, newerDate);
+    const st2 = await fs.stat(filePath);
+    const newerIso = new Date(st2.mtimeMs).toISOString();
+    expect(st2.ino).toBe(s1.ino);
+    expect(st2.size).toBe(s1.size);
+    expect(newerIso).not.toBe(s1.lastUpdated);
+
+    const idxNew = makeSampleIndex(filePath, {
+      fileIdentity: { dev: st2.dev, ino: st2.ino },
+      snapshotSize: st2.size,
+      lastUpdated: newerIso,
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxNew,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+
+    // Older writer resumes: equal size with stale lastUpdated must be rejected.
+    releaseOlder();
+    expect(await writeOlder).toBe(false);
+    const persisted = await readPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath,
+    });
+    expect(persisted?.index.lastUpdated).toBe(newerIso);
+    void s2;
+  });
+
+  it('never reclaims an aged publish lock owned by a live process and bounds retry on unlinkable stale locks', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const filePath = path.join(tmpDir, 'live-lock.jsonl');
+    const s = await createBackingFile(filePath, 4111);
+    const idx = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s.dev, ino: s.ino },
+      snapshotSize: s.size,
+      lastUpdated: s.lastUpdated,
+    });
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+    const targetPath = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      filePath,
+    );
+    const lockPath = `${targetPath}.lock`;
+
+    // Lock owned by this live process, artificially aged > 10 minutes.
+    await fs.writeFile(
+      lockPath,
+      `${JSON.stringify({ pid: process.pid, procStart: null, pidNs: null, host: os.hostname() })}\n`,
+      'utf8',
+    );
+    const longAgo = new Date(Date.now() - 10 * 60 * 1000);
+    await fs.utimes(lockPath, longAgo, longAgo);
+
+    const t0 = Date.now();
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+    // Bounded by LOCK_ACQUIRE_TIMEOUT_MS (250 ms) — never hangs.
+    expect(Date.now() - t0).toBeLessThan(2000);
+    // Live owner's lock must still exist untouched.
+    expect((await fs.stat(lockPath)).isFile()).toBe(true);
+
+    // Prune triggered by another session must also spare the live owner's aged lock.
+    const otherFile = path.join(tmpDir, 'other-prune.jsonl');
+    const so = await createBackingFile(otherFile, 4111);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: makeSampleIndex(otherFile, {
+          fileIdentity: { dev: so.dev, ino: so.ino },
+          snapshotSize: so.size,
+          lastUpdated: so.lastUpdated,
+        }),
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect((await fs.stat(lockPath)).isFile()).toBe(true);
+
+    // Replace with a provably dead PID (aged > grace window): reclaimed cleanly.
+    await fs.writeFile(
+      lockPath,
+      `${JSON.stringify({ pid: 99999999, procStart: null, pidNs: null, host: os.hostname() })}\n`,
+      'utf8',
+    );
+    await fs.utimes(lockPath, longAgo, longAgo);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+  });
+
+  it('rejects header-only est corruption via envelope SHA-256 instead of returning budget_exceeded', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const filePath = path.join(tmpDir, 'corrupt-est.jsonl');
+    const s = await createBackingFile(filePath, 4111);
+    const idx = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s.dev, ino: s.ino },
+      snapshotSize: s.size,
+      lastUpdated: s.lastUpdated,
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+
+    const cacheFile = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      filePath,
+    );
+    const [headerLine, bodyLine] = (await fs.readFile(cacheFile, 'utf8'))
+      .trimEnd()
+      .split('\n');
+    const corruptedHeader = JSON.parse(headerLine!) as Record<string, unknown>;
+    corruptedHeader['est'] = 999_999_999;
+    await fs.writeFile(
+      cacheFile,
+      `${JSON.stringify(corruptedHeader)}\n${bodyLine}\n`,
+      'utf8',
+    );
+
+    const result = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath,
+      fileIdentity: idx.fileIdentity,
+      snapshotSize: idx.snapshotSize,
+      lastUpdated: idx.lastUpdated,
+      heapBudget: {
+        maxIndexBuildBytes: 64 * 1024,
+        maxHeapGrowthBytes: 64 * 1024,
+        transientHeapPressure: true,
+      },
+    });
+    expect(result).toEqual({ kind: 'miss' });
+  });
+
   it('short-circuits body decode via header peek when in-memory prefix is already equal or newer', async () => {
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
     const filePath = path.join(tmpDir, 'session.jsonl');

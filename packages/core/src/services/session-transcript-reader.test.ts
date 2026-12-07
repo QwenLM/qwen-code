@@ -6956,6 +6956,89 @@ describe('SessionTranscriptReader', () => {
     expect(bodyDecodes).toBe(0);
   });
 
+  it('rebuilds and self-heals instead of throwing 413 when header est is corrupted independently of body', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+    await reader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const [headerLine, bodyLine] = (await fs.readFile(cacheFile, 'utf8'))
+      .trimEnd()
+      .split('\n');
+    const badHeader = JSON.parse(headerLine!) as Record<string, unknown>;
+    badHeader['est'] = 999_999_999;
+    await fs.writeFile(
+      cacheFile,
+      `${JSON.stringify(badHeader)}\n${bodyLine}\n`,
+      'utf8',
+    );
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const restored = await reader.readRestoreProjection(sessionId, NONE);
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(builds.count).toBe(2);
+
+    // Self-healed cache hits on next cold memory read.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(1);
+    expect(builds.count).toBe(2);
+  });
+
+  it('holds one build semaphore permit across disk prefix decode and incremental build so queued sessions do not stack prefixes', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const reader = newReader();
+    const sids = [
+      '11111111-1111-4111-8111-000000000001',
+      '11111111-1111-4111-8111-000000000002',
+      '11111111-1111-4111-8111-000000000003',
+    ];
+    const files: string[] = [];
+    for (const sid of sids) {
+      const fp = await writeRecords(
+        linear('r-', 0, 10, null, (i) => `turn ${i}`, sid),
+        sid,
+      );
+      files.push(fp);
+      await reader.readTurnIndexPage(sid);
+    }
+
+    // Append a new turn to all 3 sessions and clear in-memory cache so all 3
+    // must decode their disk prefix and extend incrementally.
+    for (let i = 0; i < sids.length; i++) {
+      await appendRecords(
+        files[i]!,
+        record(`app-${i}`, 'r-10', 'appended prompt', sids[i]!),
+      );
+    }
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptMaxConcurrentBuildsForTest(1);
+
+    let bodyDecodes = 0;
+    let decodesAtFirstBuildComplete = -1;
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(() => {
+      bodyDecodes += 1;
+    });
+    setSessionTranscriptIndexBuildModeHookForTest((e) => {
+      if (decodesAtFirstBuildComplete === -1) {
+        expect(e.mode).toBe('incremental');
+        decodesAtFirstBuildComplete = bodyDecodes;
+      }
+    });
+
+    await Promise.all(sids.map((sid) => reader.readTurnIndexPage(sid)));
+    // Only the active session's prefix was decoded before the first incremental
+    // build finished (queued sessions waited behind the single semaphore slot).
+    expect(decodesAtFirstBuildComplete).toBe(1);
+    expect(bodyDecodes).toBe(3);
+  });
+
   it('evicts the least-recently-used index after 32 cached sessions', async () => {
     const reader = newReader();
     for (let index = 0; index < 33; index++) {

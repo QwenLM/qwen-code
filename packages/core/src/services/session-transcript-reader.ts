@@ -3082,6 +3082,7 @@ async function buildIndex(params: {
   lastUpdated: string;
   signal?: AbortSignal;
   base?: { index: TranscriptIndex; state: IncrementalIndexState };
+  heldPermit?: { release: () => void };
 }): Promise<TranscriptIndex> {
   const { filePath, fileIdentity, snapshotSize, lastUpdated, signal } = params;
   signal?.throwIfAborted();
@@ -3104,7 +3105,9 @@ async function buildIndex(params: {
     | undefined;
   let scanStartOffset = 0;
 
-  const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
+  const releaseBuild = params.heldPermit
+    ? params.heldPermit.release
+    : await transcriptBuildSemaphore.acquire(signal);
   try {
     signal?.throwIfAborted();
     let verifiedBase: VerifiedIncrementalPrefix | undefined;
@@ -3681,14 +3684,21 @@ async function getCachedIndex(params: {
         params.runtimeBaseDir !== undefined &&
         params.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
         !isPersistedTranscriptIndexCacheDisabled();
-      let diskLookup: Awaited<
-        ReturnType<typeof lookupPersistedTranscriptIndex>
-      > = { kind: 'miss' };
-      if (diskEligible) {
-        const sessionIdForError = path.basename(params.filePath, '.jsonl');
-        const releaseDiskLoad =
-          await transcriptBuildSemaphore.acquire(taskSignal);
-        try {
+      let value: TranscriptIndex;
+      let hydratedFromDisk = false;
+      let releasePermit: (() => void) | undefined;
+      const releaseOnce = () => {
+        const fn = releasePermit;
+        releasePermit = undefined;
+        fn?.();
+      };
+      try {
+        let diskLookup: Awaited<
+          ReturnType<typeof lookupPersistedTranscriptIndex>
+        > = { kind: 'miss' };
+        if (diskEligible) {
+          const sessionIdForError = path.basename(params.filePath, '.jsonl');
+          releasePermit = await transcriptBuildSemaphore.acquire(taskSignal);
           const budgets = computeIndexHeapBudgets();
           diskLookup = await lookupPersistedTranscriptIndex({
             runtimeBaseDir: params.runtimeBaseDir!,
@@ -3730,37 +3740,39 @@ async function getCachedIndex(params: {
               budgets,
             );
           }
-        } finally {
-          releaseDiskLoad();
         }
-      }
-      let value: TranscriptIndex;
-      let hydratedFromDisk = false;
-      if (diskLookup.kind === 'exact') {
-        value = diskLookup.hydrated.index;
-        if (diskLookup.hydrated.incrementalState) {
-          pendingIncrementalIndexStates.set(
-            value,
-            diskLookup.hydrated.incrementalState,
-          );
+        if (diskLookup.kind === 'exact') {
+          value = diskLookup.hydrated.index;
+          if (diskLookup.hydrated.incrementalState) {
+            pendingIncrementalIndexStates.set(
+              value,
+              diskLookup.hydrated.incrementalState,
+            );
+          }
+          hydratedFromDisk = true;
+          releaseOnce();
+          debugLogger.debug(`index disk cache hit ${key}`);
+          params.onCacheState?.('disk_hit');
+        } else {
+          const effectiveBase =
+            diskLookup.kind === 'prefix' ? diskLookup.base : base;
+          if (diskLookup.kind === 'prefix') {
+            debugLogger.debug(
+              `index disk cache prefix base ${key} baseSize=${diskLookup.base.index.snapshotSize}`,
+            );
+          }
+          params.onCacheState?.('miss');
+          // Carry the same permit through prefix decode + buildIndex so queued
+          // incremental requests do not accumulate decoded prefixes in memory.
+          value = await buildIndex({
+            ...params,
+            signal: taskSignal,
+            base: effectiveBase,
+            ...(releasePermit ? { heldPermit: { release: releaseOnce } } : {}),
+          });
         }
-        hydratedFromDisk = true;
-        debugLogger.debug(`index disk cache hit ${key}`);
-        params.onCacheState?.('disk_hit');
-      } else {
-        const effectiveBase =
-          diskLookup.kind === 'prefix' ? diskLookup.base : base;
-        if (diskLookup.kind === 'prefix') {
-          debugLogger.debug(
-            `index disk cache prefix base ${key} baseSize=${diskLookup.base.index.snapshotSize}`,
-          );
-        }
-        params.onCacheState?.('miss');
-        value = await buildIndex({
-          ...params,
-          signal: taskSignal,
-          base: effectiveBase,
-        });
+      } finally {
+        releaseOnce();
       }
       // A build can complete after the file was rewritten or replaced under it
       // (equal-size mtime move, identity change, truncation). Re-verify the
