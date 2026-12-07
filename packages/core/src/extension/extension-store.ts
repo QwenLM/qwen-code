@@ -592,7 +592,7 @@ function serializeSnapshot(
 ): PersistedExtensionStoreSnapshot {
   const extensions: Record<string, ExtensionPolicy> = {};
   const versionedExtensions: Record<string, ExtensionPolicy> = {};
-  // Older readers reject same-name entries in extensions but preserve unknown
+  // Older writers reject same-name entries in extensions but preserve unknown
   // top-level fields when committing updates.
   for (const [id, policy] of Object.entries(snapshot.extensions)) {
     (policy.versionSlot ? versionedExtensions : extensions)[id] = policy;
