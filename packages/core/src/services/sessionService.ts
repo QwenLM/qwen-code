@@ -3887,7 +3887,7 @@ export class SessionService {
     const chatsDir = this.getChatsDirForState(archiveState);
     let fileNames: string[];
     try {
-      fileNames = fs.readdirSync(chatsDir);
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
