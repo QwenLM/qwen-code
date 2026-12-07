@@ -316,6 +316,13 @@ vi.mock('./btw-generation.js', async (importOriginal) => ({
 }));
 
 // Mock core dependencies
+const mockGetScopedEnvContents = vi.hoisted(() =>
+  vi.fn().mockResolvedValue({}),
+);
+vi.mock('@qwen-code/qwen-code-core/extension/extensionSettings.js', () => ({
+  ExtensionSettingScope: { USER: 'user', WORKSPACE: 'workspace' },
+  getScopedEnvContents: mockGetScopedEnvContents,
+}));
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>().then(
     (core) => ({
@@ -752,7 +759,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     USER: 'user',
     WORKSPACE: 'workspace',
   },
-  getScopedEnvContents: vi.fn().mockResolvedValue({}),
+  getScopedEnvContents: mockGetScopedEnvContents,
   updateSetting: vi.fn().mockResolvedValue(undefined),
   HookEventName: {
     PreToolUse: 'PreToolUse',
