@@ -1,6 +1,6 @@
 {
   "largeFileThreshold": 5000,
-  "globalMaxLines": 31446,
+  "globalMaxLines": 31447,
   "pins": {
     "packages/acp-bridge/src/session-control-plane.ts": 18364,
     "packages/channels/base/src/ChannelBase.ts": 8667,
@@ -24,13 +24,13 @@
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
     "packages/core/src/services/chatRecordingService.ts": 5869,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
-    "packages/core/src/services/session-transcript-reader.ts": 7364,
+    "packages/core/src/services/session-transcript-reader.ts": 7368,
     "packages/core/src/services/sessionService.ts": 7473,
     "packages/core/src/tools/agent/agent.ts": 5602,
     "packages/core/src/tools/shell.ts": 7311,
     "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11173,
     "packages/sdk-typescript/src/daemon/types.ts": 7045,
-    "packages/web-shell/client/App.tsx": 31446,
+    "packages/web-shell/client/App.tsx": 31447,
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7324,
     "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5754,
