@@ -189,4 +189,30 @@ describe('extension-version-key', () => {
     );
     expect(linkSlot).toBe(`link-feature-branch-${id1.slice(0, 8)}`);
   });
+
+  it('falls back to the full id when a suffixed candidate is already occupied', () => {
+    const id = 'b'.repeat(64);
+    const occupied = `link-feature-branch-${id.slice(0, 8)}`;
+    expect(
+      formatVersionSlot(
+        { version: '1.0.0' },
+        { type: 'link', source: '/tmp/feature-branch' },
+        id,
+        new Set([occupied]),
+      ),
+    ).toBe(`link-feature-branch-${id}`);
+  });
+
+  it('falls back to the full id when both readable candidates are occupied', () => {
+    const id = 'c'.repeat(64);
+    const shortId = id.slice(0, 8);
+    expect(
+      formatVersionSlot(
+        { version: '2.0.0' },
+        { type: 'npm', source: '@acme/demo', releaseTag: '2.0.0' },
+        id,
+        new Set(['2.0.0', `2.0.0-${shortId}`]),
+      ),
+    ).toBe(`2.0.0-${id}`);
+  });
 });

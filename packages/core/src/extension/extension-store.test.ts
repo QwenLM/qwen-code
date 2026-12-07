@@ -1468,6 +1468,45 @@ describe('ExtensionStore', () => {
     ).toBe(destinationDirectory);
   });
 
+  it('allocates a unique slot when a distinct identity already occupies the prepared slot', async () => {
+    const store = makeStore();
+    const first = { id: 'a'.repeat(64), name: 'demo' };
+    const second = { id: 'b'.repeat(64), name: 'demo' };
+    const workspace = workspacePath('a');
+    const versionSlot = '2.0.0';
+    // Both identities were prepared concurrently against an empty snapshot, so
+    // both selected the same readable slot.
+    const firstSnapshot = await install(store, first, {
+      versionSlot,
+      destinationDirectory: store.resolveVersionedDirectory(
+        first.name,
+        versionSlot,
+      ),
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+    expect(firstSnapshot.extensions[first.id]?.versionSlot).toBe(versionSlot);
+
+    const secondSnapshot = await install(store, second, {
+      versionSlot,
+      destinationDirectory: store.resolveVersionedDirectory(
+        second.name,
+        versionSlot,
+      ),
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+    expect(secondSnapshot.extensions[second.id]?.versionSlot).toBe(
+      `${versionSlot}-${second.id.slice(0, 8)}`,
+    );
+    expect(
+      store.resolveArtifactDirectory(secondSnapshot.extensions[second.id]!),
+    ).toBe(
+      store.resolveVersionedDirectory(
+        second.name,
+        `${versionSlot}-${second.id.slice(0, 8)}`,
+      ),
+    );
+  });
+
   it('preserves other workspaces bindings when setActivationScope binds a shared slot and restores primary on clear', async () => {
     const store = makeStore();
     const primary = { id: 'a'.repeat(64), name: 'demo' };

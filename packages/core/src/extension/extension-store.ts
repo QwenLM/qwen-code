@@ -445,6 +445,40 @@ export function isExtensionVersionSlot(value: unknown): value is string {
   );
 }
 
+/**
+ * Allocates a version slot for `name` that no other identity in `snapshot`
+ * already claims. The prepared `requestedSlot` is preferred; on collision it
+ * is disambiguated with the identity's short id, then its full id, so two
+ * distinct identities prepared concurrently can never resolve to the same
+ * directory.
+ */
+function allocateUniqueVersionSlot(
+  snapshot: ExtensionStoreSnapshot,
+  name: string,
+  requestedSlot: string,
+  extensionId: string,
+): string {
+  const occupied = new Set<string>();
+  const lowerName = name.toLowerCase();
+  for (const [id, policy] of Object.entries(snapshot.extensions)) {
+    if (
+      id !== extensionId &&
+      policy.versionSlot &&
+      policy.name.toLowerCase() === lowerName
+    ) {
+      occupied.add(policy.versionSlot.toLowerCase());
+    }
+  }
+  if (!occupied.has(requestedSlot.toLowerCase())) {
+    return requestedSlot;
+  }
+  const withShortId = `${requestedSlot}-${extensionId.slice(0, 8)}`;
+  if (!occupied.has(withShortId.toLowerCase())) {
+    return withShortId;
+  }
+  return `${requestedSlot}-${extensionId}`;
+}
+
 function assertIdentity(identity: ExtensionIdentity): void {
   if (!/^[a-f0-9]{64}$/.test(identity.id)) {
     throw new Error(`Invalid extension id "${identity.id}".`);
@@ -1427,6 +1461,7 @@ export class ExtensionStore {
         input.idempotent === true &&
         !!currentPolicy &&
         !currentPolicy.declarationOnly;
+      let versionSlot = input.versionSlot;
       let destinationDirectory =
         (input.operation !== 'install' || reusableExistingPolicy) &&
         currentPolicy
@@ -1440,7 +1475,7 @@ export class ExtensionStore {
         destinationDirectory = input.destinationDirectory;
       }
       this.assertArtifactDestination(destinationDirectory);
-      const destinationExists = await this.pathExists(destinationDirectory);
+      let destinationExists = await this.pathExists(destinationDirectory);
       const isIdempotentReuse =
         input.operation === 'install' &&
         input.idempotent === true &&
@@ -1452,9 +1487,25 @@ export class ExtensionStore {
         destinationExists &&
         !isIdempotentReuse
       ) {
-        throw new ExtensionConflictError(
-          `Extension "${input.identity.name}" is installed.`,
+        if (versionSlot === undefined) {
+          throw new ExtensionConflictError(
+            `Extension "${input.identity.name}" is installed.`,
+          );
+        }
+        // A distinct identity already occupies this readable slot (e.g. two
+        // sources of the same name and version were prepared concurrently).
+        // Allocate a unique slot under the store lock instead of rejecting.
+        versionSlot = allocateUniqueVersionSlot(
+          snapshot,
+          input.identity.name,
+          versionSlot,
+          input.identity.id,
         );
+        destinationDirectory = this.resolveVersionedDirectory(
+          input.identity.name,
+          versionSlot,
+        );
+        destinationExists = await this.pathExists(destinationDirectory);
       }
       if (input.operation === 'update' && !destinationExists) {
         throw new ExtensionConflictError(
@@ -1502,7 +1553,7 @@ export class ExtensionStore {
       const allowCoexistence =
         input.operation !== 'uninstall' &&
         nameConflict?.[1].name === input.identity.name &&
-        (input.versionSlot !== undefined ||
+        (versionSlot !== undefined ||
           nameConflict?.[1].versionSlot !== undefined);
       const currentPolicyIsAdoptable =
         input.operation === 'install' &&
@@ -1566,7 +1617,7 @@ export class ExtensionStore {
 
       const targetSnapshot = structuredClone(snapshot);
       if (input.operation === 'install') {
-        const declarationEntry = input.versionSlot
+        const declarationEntry = versionSlot
           ? undefined
           : currentPolicyIsAdoptable
             ? ([input.identity.id, currentPolicy] as const)
@@ -1585,7 +1636,7 @@ export class ExtensionStore {
           targetSnapshot.extensions[input.identity.id] = policy;
         } else {
           const initial = input.initialActivation!;
-          const rules = input.versionSlot
+          const rules = versionSlot
             ? []
             : findLegacyRules(
                 snapshot.legacyProjectionRemainder ?? {},
@@ -1593,7 +1644,7 @@ export class ExtensionStore {
               );
           targetSnapshot.extensions[input.identity.id] = {
             name: input.identity.name,
-            ...(input.versionSlot ? { versionSlot: input.versionSlot } : {}),
+            ...(versionSlot ? { versionSlot } : {}),
             artifactGeneration: targetSnapshot.generation + 1,
             defaultActivation:
               initial.scope === 'user' ? 'enabled' : 'disabled',

@@ -207,16 +207,24 @@ export function formatVersionSlot(
     );
   }
 
-  const candidate =
+  const suffixedByDefault =
     installMetadata.type === 'link' ||
     installMetadata.type === 'local' ||
     installMetadata.type === 'archive-url' ||
-    installMetadata.type === 'snapshot'
-      ? `${baseLabel}-${shortId}`
-      : baseLabel;
+    installMetadata.type === 'snapshot';
 
+  const candidate = suffixedByDefault ? `${baseLabel}-${shortId}` : baseLabel;
   if (!occupiedSlotsByOtherIds.has(candidate.toLowerCase())) {
     return candidate;
   }
-  return `${baseLabel}-${shortId}`;
+  const shortFallback = `${baseLabel}-${shortId}`;
+  if (
+    shortFallback.toLowerCase() !== candidate.toLowerCase() &&
+    !occupiedSlotsByOtherIds.has(shortFallback.toLowerCase())
+  ) {
+    return shortFallback;
+  }
+  // The full identity id is unique per install source, so this last-resort
+  // fallback cannot collide with another identity of the same name.
+  return `${baseLabel}-${extensionId}`;
 }
