@@ -91,6 +91,43 @@ describe('package.json command metadata', () => {
     }
   });
 
+  it('keeps Simplified-only glyphs out of the Traditional catalog', async () => {
+    // Same oracle as src/webview/strings.test.ts and web-shell's
+    // client/test/zh-tw-glyphs.ts: a Han glyph the Simplified CLI pack uses
+    // and the Traditional pack never uses is Simplified-only. The exclusions
+    // are valid Traditional glyphs the zh-TW pack renders with a different
+    // word.
+    const HAN = /[㐀-鿿]/;
+    const TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS = new Set(['餐', '光', '抓', '身']);
+
+    async function packCharacters(
+      locale: 'zh' | 'zh-TW',
+    ): Promise<Set<string>> {
+      const url = new URL(
+        `../../cli/src/i18n/locales/${locale}.js`,
+        import.meta.url,
+      ).href;
+      const { default: pack } = (await import(url)) as {
+        default: Record<string, string | string[]>;
+      };
+      const text = Object.values(pack).flat().join('');
+      return new Set([...text].filter((char) => HAN.test(char)));
+    }
+
+    const simplified = await packCharacters('zh');
+    const traditional = await packCharacters('zh-TW');
+    const simplifiedOnly = [...simplified].filter(
+      (char) =>
+        !traditional.has(char) &&
+        !TRADITIONAL_GLYPHS_THE_CLI_PACK_OMITS.has(char),
+    );
+    const glyphs = new RegExp(`[${simplifiedOnly.join('')}]`);
+
+    expect(
+      Object.values(readCatalog('../package.nls.zh-tw.json')).join(''),
+    ).not.toMatch(glyphs);
+  });
+
   it('keeps the Activity Bar chat entry visible without runtime context', () => {
     const manifest = readManifest();
 
