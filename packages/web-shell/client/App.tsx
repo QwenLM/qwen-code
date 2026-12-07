@@ -29769,7 +29769,7 @@ export function App({
                       markdown/tool-headers/thinking the same way the single-
                       session chat does (todo contexts stay chat-only — they
                       belong to the outer session, not the panes). */}
-                  <WebShellCustomizationProvider value={mainChatCustomization}>
+                  <WebShellCustomizationProvider value={customization}>
                     <McpAppVisibilityContext.Provider value={!activePanel && !artifactPanelFullscreen}>
                       <SplitView
                         showResponseTokensPerSecond={showResponseTokensPerSecond}
