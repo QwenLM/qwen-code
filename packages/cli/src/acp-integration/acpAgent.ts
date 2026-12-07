@@ -5229,7 +5229,9 @@ class QwenAgent implements Agent {
     if (opts?.onlyIfUnheld) {
       const holds = session.collectActiveWorkHolds({
         includeScheduledTasks: true,
-        ignoreRunningBackgroundShells: opts.allowShellOnlyHolds === true,
+        ...(opts.allowShellOnlyHolds === true
+          ? { ignoreRunningBackgroundShells: true }
+          : {}),
       });
       if (holds.length > 0) {
         cancelClose();
@@ -5249,7 +5251,9 @@ class QwenAgent implements Agent {
         );
         const holds = session.collectActiveWorkHolds({
           includeScheduledTasks: true,
-          ignoreRunningBackgroundShells: opts.allowShellOnlyHolds === true,
+          ...(opts.allowShellOnlyHolds === true
+            ? { ignoreRunningBackgroundShells: true }
+            : {}),
         });
         if (holds.length > 0) {
           return { closed: false, holds };
@@ -5341,7 +5345,9 @@ class QwenAgent implements Agent {
           if (opts?.onlyIfUnheld) {
             const holds = session.collectActiveWorkHolds({
               includeScheduledTasks: true,
-              ignoreRunningBackgroundShells: opts.allowShellOnlyHolds === true,
+              ...(opts.allowShellOnlyHolds === true
+                ? { ignoreRunningBackgroundShells: true }
+                : {}),
             });
             if (holds.length > 0) {
               return { closed: false, holds };

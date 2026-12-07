@@ -3907,10 +3907,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     } as unknown as AgentSideConnection);
 
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-    const sessionConfig = lastSessionMock!.getConfig() as unknown as {
-      getChatRecordingService: () => typeof mockRecorder;
-      shutdown: () => Promise<void>;
-    };
+    const sessionConfig = (
+      lastSessionMock as unknown as {
+        getConfig(): {
+          getChatRecordingService: () => typeof mockRecorder;
+          shutdown: () => Promise<void>;
+        };
+      }
+    ).getConfig();
     sessionConfig.getChatRecordingService = vi
       .fn()
       .mockReturnValue(mockRecorder);

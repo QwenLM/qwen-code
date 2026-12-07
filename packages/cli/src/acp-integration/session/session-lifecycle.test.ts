@@ -2099,17 +2099,13 @@ describe('Session', () => {
       ).toEqual([]);
 
       let releaseNotification!: () => void;
-      vi.mocked(mockChat.sendMessageStream).mockImplementationOnce(
-        async () => ({
-          [Symbol.asyncIterator]: () => ({
-            next: async () => {
-              await new Promise<void>((resolve) => {
-                releaseNotification = resolve;
-              });
-              return { done: true as const, value: undefined };
-            },
-          }),
-        }),
+      vi.mocked(mockChat.sendMessageStream).mockImplementationOnce(async () =>
+        (async function* () {
+          await new Promise<void>((resolve) => {
+            releaseNotification = resolve;
+          });
+          yield* [] as never[];
+        })(),
       );
       const onShellNotification = mockBackgroundShellRegistry
         .setNotificationCallback.mock.calls[0]?.[0] as
