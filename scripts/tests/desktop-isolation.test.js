@@ -320,11 +320,18 @@ describe('desktop rpm clean-container installation', () => {
     expect(release.jobs.publish.needs).toContain('verify_rpm_install');
 
     const legs = verify.strategy.matrix.include.map(
-      ({ target, artifact, image, enable_crb: enableCrb }) => ({
+      ({
+        target,
+        artifact,
+        image,
+        enable_crb: enableCrb,
+        enable_epel: enableEpel,
+      }) => ({
         target,
         artifact,
         image,
         enableCrb,
+        enableEpel,
       }),
     );
     expect(legs).toEqual([
@@ -334,6 +341,7 @@ describe('desktop rpm clean-container installation', () => {
         image:
           'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88',
         enableCrb: 'false',
+        enableEpel: 'false',
       },
       {
         target: 'CentOS Stream 10',
@@ -341,8 +349,15 @@ describe('desktop rpm clean-container installation', () => {
         image:
           'quay.io/centos/centos@sha256:7425e78c14220527a40d90423349b45de4eeec3edfa42e02c96b2aabbd71f37e',
         enableCrb: 'true',
+        enableEpel: 'true',
       },
     ]);
+    expect(verify.env).toEqual({
+      EPEL_RPM_URL:
+        'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm',
+      EPEL_RPM_SHA256:
+        'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0',
+    });
 
     const download = verify.steps.find((step) =>
       step.uses?.startsWith('actions/download-artifact@'),
@@ -360,6 +375,10 @@ describe('desktop rpm clean-container installation', () => {
       "mapfile -t rpms < <(find rpm -maxdepth 1 -type f -name '*.rpm' -print)",
     );
     expect(install.run).toContain('docker run --rm');
+    expect(install.run).toContain('--env ENABLE_EPEL=');
+    expect(install.run).toContain(
+      'echo "$EPEL_RPM_SHA256  /tmp/epel-release.rpm" | sha256sum -c -',
+    );
     expect(install.run).toContain('dnf config-manager --set-enabled crb');
     expect(install.run).toContain(
       'dnf install -y --setopt=install_weak_deps=False /rpms/*.rpm',
