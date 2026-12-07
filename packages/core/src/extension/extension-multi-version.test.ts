@@ -426,6 +426,70 @@ describe('single-store multi-version extensions', () => {
     }
   });
 
+  it('derives distinct user-scope keys for same-named extensions from different install sources', async () => {
+    const { sourcesDir, wsA, wsB, makeManager } = await setupHarness();
+    const settings = [
+      {
+        name: 'API Token',
+        description: 'Secret token',
+        envVar: 'API_TOKEN',
+        sensitive: true,
+      },
+    ];
+    const sourceA = await createLocalExtensionSource(
+      path.join(sourcesDir, 'a'),
+      'secret-ext',
+      '1.0.0',
+      { settings },
+    );
+    const sourceB = await createLocalExtensionSource(
+      path.join(sourcesDir, 'b'),
+      'secret-ext',
+      '2.0.0',
+      { settings },
+    );
+    const mgrA = await makeManager(wsA);
+    const mgrB = await makeManager(wsB);
+    const installedA = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: sourceA,
+    });
+    const installedB = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'local',
+      source: sourceB,
+    });
+
+    const optsA = mgrA.getExtensionSettingsPathOptions(installedA, wsA);
+    const optsB = mgrB.getExtensionSettingsPathOptions(installedB, wsB);
+    expect(optsA.userSettingsKey).toBeDefined();
+    expect(optsA.userSettingsKey).not.toBe(optsB.userSettingsKey);
+
+    await updateSetting(
+      installedA.config,
+      installedA.id,
+      'API_TOKEN',
+      async () => 'secret-a',
+      ExtensionSettingScope.USER,
+      optsA,
+    );
+    expect(
+      await getScopedEnvContents(
+        installedB.config,
+        installedB.id,
+        ExtensionSettingScope.USER,
+        optsB,
+      ),
+    ).toEqual({});
+    expect(
+      await getScopedEnvContents(
+        installedA.config,
+        installedA.id,
+        ExtensionSettingScope.USER,
+        optsA,
+      ),
+    ).toEqual({ API_TOKEN: 'secret-a' });
+  });
+
   it('rejects an unqualified uninstall from a workspace that selected neither version', async () => {
     const { sourcesDir, wsA, wsB, wsC, makeManager } = await setupHarness();
     const first = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
