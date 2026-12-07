@@ -19,7 +19,7 @@
     "dist:mac:no-publish": "npm run build && electron-builder --config electron-builder.yml --mac --publish never && node scripts/create-release-manifest.mjs"
   },
   "dependencies": {
-    "ws": "^8.19.0"
+    "ws": "^8.23.0"
   },
   "overrides": {
     "minimatch@9 || 10": "11.0.8"
