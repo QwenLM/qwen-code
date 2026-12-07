@@ -55,6 +55,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -845,8 +846,11 @@ public class ManagedAcpController {
                     requireReadable(tenant, sessionId);
                     long strideBase = Math.max(lastSentId / SESSION_STRIDE,
                             Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;
-                    long errId = Math.min(Math.max(lastSentId + 1L, strideBase + ERROR_SLOT_START),
-                            strideBase + ERROR_SLOT_MAX);
+                    long errId = Math.max(lastSentId + 1L, strideBase + ERROR_SLOT_START);
+                    if (errId > strideBase + ERROR_SLOT_MAX) {
+                        store.closeSessionStream(connHash, sessionId, gen);
+                        return;
+                    }
                     JsonNode frame = promptErrorFrame(binding);
                     // Transition to DONE before flushing so an immediate follow-up session/prompt does not race 409.
                     if (!store.completePromptError(connHash, sessionId, gen, binding.promptKey(), errId)) {
@@ -888,9 +892,12 @@ public class ManagedAcpController {
                     idleWaitMs = activePollMs;
                 }
                 long batchStartId = lastSentId;
-                List<ControlRequest> assignedSessionReplies = page.data().isEmpty()
+                List<ControlRequest> sessionRequestRows = page.data().isEmpty()
+                        ? null
+                        : store.listSessionRequests(connHash, sessionId, lastSentId);
+                List<ControlRequest> assignedSessionReplies = sessionRequestRows == null
                         ? List.of()
-                        : assignedSessionReplies(connHash, sessionId, lastSentId);
+                        : assignedSessionReplies(sessionRequestRows, lastSentId);
                 int assignedIndex = 0;
                 for (PublicEvent event : page.data()) {
                     long seq = event.sequence();
@@ -952,8 +959,16 @@ public class ManagedAcpController {
                 if (!page.hasMore()) {
                     long beforeSynthetic = lastSentId;
                     SessionRequestDrain drainedRequests = deliverSessionRequests(
-                            tenant, connHash, sessionId, gen, binding, eventCursor, lastSentId, output);
+                            tenant, connHash, sessionId, gen, binding, eventCursor, lastSentId,
+                            sessionRequestRows, output);
                     lastSentId = drainedRequests.lastSentId();
+                    if (drainedRequests.overflowed()) {
+                        if (lastSentId > beforeSynthetic) {
+                            store.recordSessionEmittedId(connHash, sessionId, gen, lastSentId);
+                        }
+                        store.closeSessionStream(connHash, sessionId, gen);
+                        return;
+                    }
                     long afterErrorReplay = maybeReplayCompletedPromptError(tenant, sessionId, binding,
                             lastSentId, Long.MAX_VALUE, output);
                     if (afterErrorReplay > lastSentId) {
@@ -977,8 +992,14 @@ public class ManagedAcpController {
                             if (!drained.terminalEmitted()) {
                                 long strideBase = Math.max(lastSentId / SESSION_STRIDE,
                                         Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;
-                                long termId = Math.min(Math.max(lastSentId + 1L, strideBase + ADOPTED_TERMINAL_SLOT),
-                                        strideBase + ERROR_SLOT_MAX);
+                                long termId = Math.max(lastSentId + 1L, strideBase + ADOPTED_TERMINAL_SLOT);
+                                if (termId > strideBase + ERROR_SLOT_MAX) {
+                                    if (lastSentId > beforeDrain) {
+                                        store.recordSessionEmittedId(connHash, sessionId, gen, lastSentId);
+                                    }
+                                    store.closeSessionStream(connHash, sessionId, gen);
+                                    return;
+                                }
                                 requireReadable(tenant, sessionId);
                                 emitTerminal(connection, sessionId, binding, settled, termId, output);
                                 lastSentId = Math.max(lastSentId, termId);
@@ -1577,8 +1598,7 @@ public class ManagedAcpController {
                 : emitEventFrames(tenant, sessionId, event.sequence(), frames, lastSentId, output);
     }
 
-    private List<ControlRequest> assignedSessionReplies(String connHash, String sessionId, long lastSentId) {
-        List<ControlRequest> rows = store.listSessionRequests(connHash, sessionId, lastSentId);
+    private static List<ControlRequest> assignedSessionReplies(List<ControlRequest> rows, long lastSentId) {
         List<ControlRequest> assigned = new ArrayList<>();
         for (ControlRequest row : rows) {
             if (row.emittedEventId() != null && row.emittedEventId() > lastSentId) {
@@ -1590,9 +1610,12 @@ public class ManagedAcpController {
     }
 
     private SessionRequestDrain deliverSessionRequests(TenantContext tenant, String connHash, String sessionId,
-            long gen, SessionBinding binding, long eventCursor, long lastSentId, OutputStream output)
+            long gen, SessionBinding binding, long eventCursor, long lastSentId,
+            List<ControlRequest> prefetchedRows, OutputStream output)
             throws IOException {
-        List<ControlRequest> rows = store.listSessionRequests(connHash, sessionId, lastSentId);
+        List<ControlRequest> rows = prefetchedRows != null
+                ? prefetchedRows
+                : store.listSessionRequests(connHash, sessionId, lastSentId);
         long current = lastSentId;
         boolean waitingPending = false;
         for (ControlRequest row : rows) {
@@ -1618,15 +1641,17 @@ public class ManagedAcpController {
             requireReadable(tenant, sessionId);
             long strideBase = Math.max(current / SESSION_STRIDE,
                     Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;
-            long replyId = Math.min(Math.max(current + 1L, strideBase + ERROR_SLOT_START),
-                    strideBase + ERROR_SLOT_MAX);
+            long replyId = Math.max(current + 1L, strideBase + ERROR_SLOT_START);
+            if (replyId > strideBase + ERROR_SLOT_MAX) {
+                return new SessionRequestDrain(current, false, true);
+            }
             if (!store.assignSessionRequestEventId(connHash, sessionId, gen, row.id(), replyId)) {
                 break;
             }
             writeSseFrame(output, replyId, controlReplyFrame(row));
             current = Math.max(current, replyId);
         }
-        return new SessionRequestDrain(current, waitingPending);
+        return new SessionRequestDrain(current, waitingPending, false);
     }
 
     private static InputBlock toInputBlock(JsonNode block) {
@@ -1664,17 +1689,30 @@ public class ManagedAcpController {
         if (StringUtils.isBlank(uri)) {
             return "context.txt";
         }
-        String trimmed = uri;
-        int queryIdx = trimmed.indexOf('?');
-        if (queryIdx >= 0) {
-            trimmed = trimmed.substring(0, queryIdx);
+        String path;
+        try {
+            URI parsed = URI.create(uri.trim());
+            if (parsed.isOpaque()) {
+                return "context.txt";
+            }
+            path = parsed.getPath();
+        } catch (IllegalArgumentException invalid) {
+            String trimmed = uri.trim();
+            int queryIdx = trimmed.indexOf('?');
+            if (queryIdx >= 0) {
+                trimmed = trimmed.substring(0, queryIdx);
+            }
+            int hashIdx = trimmed.indexOf('#');
+            if (hashIdx >= 0) {
+                trimmed = trimmed.substring(0, hashIdx);
+            }
+            path = trimmed;
         }
-        int hashIdx = trimmed.indexOf('#');
-        if (hashIdx >= 0) {
-            trimmed = trimmed.substring(0, hashIdx);
+        if (StringUtils.isBlank(path)) {
+            return "context.txt";
         }
-        int slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-        String segment = slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+        int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        String segment = slash >= 0 ? path.substring(slash + 1) : path;
         segment = segment.replaceAll("[/\\\\\\p{Cc}]", "").trim();
         if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
             return "context.txt";
@@ -1818,7 +1856,7 @@ public class ManagedAcpController {
         JsonNode execute(String requestKey) throws IOException;
     }
 
-    private record SessionRequestDrain(long lastSentId, boolean waitingPending) {
+    private record SessionRequestDrain(long lastSentId, boolean waitingPending, boolean overflowed) {
     }
 
     private static final class LocalSignal {

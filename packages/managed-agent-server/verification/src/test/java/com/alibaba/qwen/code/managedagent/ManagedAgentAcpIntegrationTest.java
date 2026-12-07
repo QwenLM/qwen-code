@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
@@ -1453,7 +1454,9 @@ class ManagedAgentAcpIntegrationTest {
                    {"id":"q1","prompt":"Pick a DB","multiple":false,
                     "options":[{"id":"pg","label":"PostgreSQL","description":"Relational"}]},
                    {"id":"q2","prompt":"Pick features","multiple":true,
-                    "options":[{"id":"api","label":"API","description":"HTTP API"}]}
+                    "options":[
+                      {"id":"api","label":"API, v2","description":"HTTP API"},
+                      {"id":"cli","label":"CLI","description":"Command line"}]}
                  ]}
                 """);
         when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
@@ -1484,14 +1487,15 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(promptReq.at("/params/toolCall/_meta/qwenInteractionKind").asText())
                         .isEqualTo("user_question");
                 assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions")).hasSize(2);
+                assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions/0").has("header")).isFalse();
                 assertThat(promptReq.at("/params/options/0/optionId").asText()).isEqualTo("proceed_once");
                 assertThat(promptReq.at("/params/options/1/optionId").asText()).isEqualTo("cancel");
 
-                // Reply with Daemon map-format answers.
+                // Reply with Daemon 0-based answerKey map including a comma-containing multi-select label.
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":%s,"result":{
                          "outcome":{"outcome":"selected","optionId":"proceed_once"},
-                         "answers":{"q1":"PostgreSQL","q2":"API, Custom note"}}}
+                         "answers":{"0":"PostgreSQL","1":"API, v2, Custom note"}}}
                         """.formatted(promptReq.path("id")), 202);
                 JsonNode completed = next(output);
                 assertThat(completed.at("/result/stopReason").asText()).isEqualTo("end_turn");
@@ -1563,6 +1567,207 @@ class ManagedAgentAcpIntegrationTest {
         } finally {
             close(connection);
         }
+    }
+
+    @Test
+    void pairedToolCallAndResultPreserveOriginalIdentityAndAdoptPendingQuestionAction() throws Exception {
+        String readCallItemId = EventIdentity.toolCallItemId(TURN, "call-read");
+        JsonNode readPerm = json.readTree("""
+                {"actionId":"act-read","turnId":"turn-1","state":"requested","kind":"permission",
+                 "functionCallId":"call-read","toolName":"read_file","inputRevision":1,"policyRevision":"policy-r",
+                 "options":[{"id":"allow","label":"Allow"}]}
+                """);
+        when(actions.get(TENANT, ACTOR, SESSION, "act-read", true)).thenReturn(readPerm);
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(inv -> {
+            events.add(event(1, TURN, "item.tool_call.updated", readCallItemId,
+                    Map.of("name", "read_file", "title", "Read App.java", "status", "in_progress"), false));
+            events.add(event(2, null, "action.updated", null,
+                    Map.of("actionId", "act-read", "state", "requested"), false));
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("act-read"), anyString(), eq("permission"),
+                any(), eq("policy-r"), eq("allow"))).thenAnswer(inv -> {
+                    // Published tool results hardcode name=run_shell_command without a title; update must not clobber.
+                    events.add(event(3, TURN, "item.tool_result.updated", readCallItemId,
+                            Map.of("name", "run_shell_command", "status", "completed",
+                                    "result", Map.of("preview", Map.of("text", "class App {}", "truncated", false))),
+                            false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                JsonNode callFrame = next(output);
+                JsonNode permFrame = next(output);
+                assertThat(callFrame.at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+                assertThat(callFrame.at("/params/update/toolCallId").asText()).isEqualTo(readCallItemId);
+                assertThat(callFrame.at("/params/update/kind").asText()).isEqualTo("read");
+                assertThat(callFrame.at("/params/update/title").asText()).isEqualTo("Read App.java");
+                assertThat(permFrame.path("method").asText()).isEqualTo("session/request_permission");
+                assertThat(permFrame.at("/params/toolCall/toolCallId").asText()).isEqualTo(readCallItemId);
+
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":%s,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+                        """.formatted(permFrame.path("id")), 202);
+                JsonNode resultFrame = next(output);
+                assertThat(resultFrame.at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call_update");
+                assertThat(resultFrame.at("/params/update/toolCallId").asText()).isEqualTo(readCallItemId);
+                assertThat(resultFrame.at("/params/update/status").asText()).isEqualTo("completed");
+                assertThat(resultFrame.at("/params/update").has("title")).isFalse();
+                assertThat(resultFrame.at("/params/update").has("kind")).isFalse();
+                assertThat(resultFrame.at("/params/update").has("_meta")).isFalse();
+                assertThat(resultFrame.at("/params/update/content/0/content/text").asText()).isEqualTo("class App {}");
+                assertThat(next(output).at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+        } finally {
+            close(connection);
+        }
+
+        // Adopt a pending question Action carrying a real questions array on session/load.
+        PublicSession stored = mock(PublicSession.class);
+        when(stored.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(stored);
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 10L));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(
+                        new PublicTurn("turn-q-adopt", "agent.turn", SESSION, "in-q", "running", 1L, null, null)),
+                        false, null));
+        JsonNode adoptedQuestion = json.readTree("""
+                {"actionId":"q-adopt-1","turnId":"turn-q-adopt","state":"requested","kind":"question",
+                 "functionCallId":"call-qa","toolName":"ask_user_question","inputRevision":1,"policyRevision":"policy-qa",
+                 "questions":[{"id":"q1","prompt":"Confirm deploy?","multiple":false,
+                   "options":[{"id":"yes","label":"Yes","description":"Proceed"}]}]}
+                """);
+        when(actions.listWebShell(TENANT, ACTOR, SESSION, null, 32))
+                .thenReturn(new WebShellPage<>(List.of(adoptedQuestion), null, false));
+        when(actions.get(TENANT, ACTOR, SESSION, "q-adopt-1", true)).thenReturn(adoptedQuestion);
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("q-adopt-1"), anyString(), eq("question"),
+                any(), eq("policy-qa"), isNull(), any(), eq(false))).thenAnswer(inv -> {
+                    events.add(event(11, "turn-q-adopt", "turn.completed", null,
+                            Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        String adoptConn = initializeWithNotices();
+        try (BufferedReader control = stream(adoptConn, null)) {
+            post(adoptConn, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/load","params":{
+                     "sessionId":"s1","cwd":"/workspaces/ws","mcpServers":[]}}
+                    """, 202);
+            assertThat(next(control).at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
+            try (BufferedReader output = stream(adoptConn, SESSION)) {
+                JsonNode qTool = next(output);
+                JsonNode qReq = next(output);
+                assertThat(qTool.at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+                assertThat(qReq.at("/params/toolCall/_meta/qwenInteractionKind").asText()).isEqualTo("user_question");
+                post(adoptConn, SESSION, """
+                        {"jsonrpc":"2.0","id":%s,"result":{
+                         "outcome":{"outcome":"selected","optionId":"proceed_once"},
+                         "answers":{"0":"Yes"}}}
+                        """.formatted(qReq.path("id")), 202);
+                JsonNode settled = next(output);
+                assertThat(settled.at("/params/update/_meta/qwen/adoptedTurnSettled/status").asText())
+                        .isEqualTo("completed");
+            }
+        } finally {
+            close(adoptConn);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void sessionNewArmsConfigGatingResourceUrisAndIdleSlotOverflowFailClosed() throws Exception {
+        // Unsupported approval omits mode option; unselected model omits currentValue/currentModelId.
+        var unsupportedApproval = new WebShellSessionApproval("default", 0L, List.of("default"),
+                false, false, true, false, false, null);
+        var unselectedModels = new WebShellSessionModels(
+                List.of(new WebShellModelOption("model-a", "Model A"),
+                        new WebShellModelOption("model-b", "Model B")),
+                new WebShellModelSelection(null, 0L), true);
+        when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
+                isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws", ".")),
+                eq("auto-edit"), isNull(), isNull(), isNull()))
+                .thenReturn(new CommandAdmission("s-auto", null, "active", false));
+        when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
+                isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws", ".")),
+                isNull(), isNull(), isNull(), eq("model-b")))
+                .thenReturn(new CommandAdmission(SESSION, null, "active", false));
+        when(sessions.queryWebShellSessionApproval(TENANT, ACTOR, "s-auto")).thenReturn(unsupportedApproval);
+        when(sessions.queryWebShellSessionModels(TENANT, ACTOR, "s-auto")).thenReturn(unselectedModels);
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(inv -> {
+            events.add(event(1, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            // Non-plan approvalMode pass-through + capability gating assertions.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/new","params":{
+                     "cwd":"/workspaces/ws","mcpServers":[],"approvalMode":"auto-edit"}}
+                    """, 202);
+            JsonNode autoCreated = next(control);
+            assertThat(autoCreated.at("/result/sessionId").asText()).isEqualTo("s-auto");
+            assertThat(autoCreated.at("/result").has("modes")).isFalse();
+            assertThat(autoCreated.at("/result/configOptions")).hasSize(1);
+            assertThat(autoCreated.at("/result/configOptions/0/id").asText()).isEqualTo("model");
+            assertThat(autoCreated.at("/result/configOptions/0").has("currentValue")).isFalse();
+            assertThat(autoCreated.at("/result/models").has("currentModelId")).isFalse();
+            assertThat(autoCreated.at("/result/models/availableModels")).hasSize(2);
+
+            // Model-only session/new arm.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":3,"method":"session/new","params":{
+                     "cwd":"/workspaces/ws","mcpServers":[],"modelId":"model-b"}}
+                    """, 202);
+            assertThat(next(control).at("/result/sessionId").asText()).isEqualTo(SESSION);
+
+            // Percent-encoded and data URIs derive clean attachment names without double-encoding.
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s1","prompt":[
+                          {"type":"resource","resource":{"uri":"https://example.com/files/Q3%20Summary.pdf",
+                            "mimeType":"text/plain","text":"Quarterly summary"}},
+                          {"type":"resource","resource":{"uri":"data:text/plain;base64,aGVsbG8=",
+                            "mimeType":"text/plain","text":"Inline note"}}]}}
+                        """, 202);
+                assertThat(next(output).at("/result/stopReason").asText()).isEqualTo("end_turn");
+
+                // 33 sequential idle session/cancel RPCs occupy slots 167..199 without collision; 34th fails closed.
+                for (int index = 0; index < 33; index++) {
+                    int rpcId = 100 + index;
+                    post(connection, SESSION, """
+                            {"jsonrpc":"2.0","id":%d,"method":"session/cancel","params":{"sessionId":"s1"}}
+                            """.formatted(rpcId), 202);
+                    SseFrame frame = nextEvent(output);
+                    assertThat(frame.id()).isEqualTo(String.valueOf(167 + index));
+                    assertThat(frame.payload().path("id").asInt()).isEqualTo(rpcId);
+                }
+            }
+            // Last-Event-ID=198 replays slot 199, then the 34th idle request fails closed instead of reusing 199.
+            try (BufferedReader resumed = stream(connection, SESSION, "198")) {
+                SseFrame replayed = nextEvent(resumed);
+                assertThat(replayed.id()).isEqualTo("199");
+                assertThat(replayed.payload().path("id").asInt()).isEqualTo(132);
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":133,"method":"session/cancel","params":{"sessionId":"s1"}}
+                        """, 202);
+                assertThatThrownBy(() -> nextEvent(resumed))
+                        .hasRootCauseMessage("ACP stream ended before the next frame.");
+            }
+        } finally {
+            close(connection);
+        }
+        ArgumentCaptor<List<InputBlock>> captor = ArgumentCaptor.forClass(List.class);
+        verify(sessions).submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), captor.capture());
+        assertThat(captor.getValue()).containsExactly(
+                new InputBlock("input_file", "Quarterly summary", "text/plain", null, "Q3 Summary.pdf"),
+                new InputBlock("input_file", "Inline note", "text/plain", null, "context.txt"));
     }
 
     private JsonNode permissionNode(String actionId, String callId) throws IOException {

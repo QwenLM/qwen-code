@@ -91,9 +91,12 @@ final class ManagedAcpFrames {
                 String qId = question.path("id").asText();
                 ObjectNode entry = questions.addObject()
                         .put("id", qId)
-                        .put("header", qId)
                         .put("question", question.path("prompt").asText())
                         .put("multiSelect", question.path("multiple").asBoolean());
+                String header = question.path("header").asText("");
+                if (!header.isBlank()) {
+                    entry.put("header", header);
+                }
                 ArrayNode choices = entry.putArray("options");
                 for (JsonNode choice : question.path("options")) {
                     choices.addObject()
@@ -159,7 +162,8 @@ final class ManagedAcpFrames {
 
     static ArrayNode configOptions(WebShellSessionApproval approval, WebShellSessionModels models) {
         ArrayNode result = array();
-        if (approval != null && (StringUtils.isNotBlank(approval.approvalMode()) || approval.planMode())) {
+        if (approval != null && approval.supported()
+                && (StringUtils.isNotBlank(approval.approvalMode()) || approval.planMode())) {
             String currentMode = approval.planMode() ? "plan" : approval.approvalMode();
             Set<String> available = new LinkedHashSet<>();
             if (approval.planModeSupported() || approval.planMode()) {
@@ -192,40 +196,37 @@ final class ManagedAcpFrames {
                 }
             }
         }
-        if (models != null) {
+        if (models != null && models.supported()) {
             String selected = models.modelSelection() == null ? null : models.modelSelection().modelId();
-            boolean hasList = models.supported() && models.models() != null && !models.models().isEmpty();
-            String currentModel = StringUtils.isNotBlank(selected)
-                    ? selected
-                    : (hasList ? models.models().getFirst().modelId() : null);
-            if (StringUtils.isNotBlank(currentModel) && (hasList || StringUtils.isNotBlank(selected))) {
+            List<WebShellModelOption> catalog = models.models() == null ? List.of() : models.models();
+            if (!catalog.isEmpty() || StringUtils.isNotBlank(selected)) {
                 ObjectNode modelOpt = result.addObject()
                         .put("id", "model")
                         .put("name", "Model")
                         .put("description", "AI model to use")
                         .put("category", "model")
-                        .put("type", "select")
-                        .put("currentValue", currentModel);
-                ArrayNode choices = modelOpt.putArray("options");
-                boolean includesCurrent = false;
-                if (hasList) {
-                    for (WebShellModelOption option : models.models()) {
-                        if (option == null || StringUtils.isBlank(option.modelId())) {
-                            continue;
-                        }
-                        if (currentModel.equals(option.modelId())) {
-                            includesCurrent = true;
-                        }
-                        choices.addObject()
-                                .put("value", option.modelId())
-                                .put("name", StringUtils.isNotBlank(option.label()) ? option.label() : option.modelId())
-                                .put("description", "");
-                    }
+                        .put("type", "select");
+                if (StringUtils.isNotBlank(selected)) {
+                    modelOpt.put("currentValue", selected);
                 }
-                if (!includesCurrent) {
+                ArrayNode choices = modelOpt.putArray("options");
+                boolean includesSelected = false;
+                for (WebShellModelOption option : catalog) {
+                    if (option == null || StringUtils.isBlank(option.modelId())) {
+                        continue;
+                    }
+                    if (selected != null && selected.equals(option.modelId())) {
+                        includesSelected = true;
+                    }
                     choices.addObject()
-                            .put("value", currentModel)
-                            .put("name", currentModel)
+                            .put("value", option.modelId())
+                            .put("name", StringUtils.isNotBlank(option.label()) ? option.label() : option.modelId())
+                            .put("description", "");
+                }
+                if (StringUtils.isNotBlank(selected) && !includesSelected) {
+                    choices.addObject()
+                            .put("value", selected)
+                            .put("name", selected)
                             .put("description", "");
                 }
             }
@@ -241,8 +242,10 @@ final class ManagedAcpFrames {
         for (JsonNode option : configOptions) {
             String category = option.path("category").asText();
             if ("model".equals(category)) {
-                ObjectNode modelState = target.putObject("models")
-                        .put("currentModelId", option.path("currentValue").asText());
+                ObjectNode modelState = target.putObject("models");
+                if (option.path("currentValue").isTextual() && !option.path("currentValue").asText().isBlank()) {
+                    modelState.put("currentModelId", option.path("currentValue").asText());
+                }
                 ArrayNode available = modelState.putArray("availableModels");
                 for (JsonNode choice : option.path("options")) {
                     available.addObject().put("id", choice.path("value").asText());
@@ -343,9 +346,16 @@ final class ManagedAcpFrames {
                             ? "agent_thought_chunk" : "agent_message_chunk", event.itemId(), text));
                 }
             }
-            case "item.tool_call.updated", "item.tool_result.updated" -> {
+            case "item.tool_call.updated" -> {
                 if (event.itemId() != null) {
-                    tool(sessionId, event.itemId(), event.data(), event.data().get("status"), seenTools, mapper, send);
+                    tool(sessionId, event.itemId(), event.data(), event.data().get("status"),
+                            false, seenTools, mapper, send);
+                }
+            }
+            case "item.tool_result.updated" -> {
+                if (event.itemId() != null) {
+                    tool(sessionId, event.itemId(), event.data(), event.data().get("status"),
+                            true, seenTools, mapper, send);
                 }
             }
             case "environment.provisioning", "environment.ready" -> {
@@ -363,7 +373,7 @@ final class ManagedAcpFrames {
 
     static void item(PublicItem item, Set<String> seenTools, ObjectMapper mapper, Consumer<JsonNode> send) {
         if ("tool_call".equals(item.type())) {
-            tool(item.sessionId(), item.id(), item.attributes(), item.status(), seenTools, mapper, send);
+            tool(item.sessionId(), item.id(), item.attributes(), item.status(), false, seenTools, mapper, send);
             return;
         }
         for (var part : item.content()) {
@@ -414,9 +424,13 @@ final class ManagedAcpFrames {
     }
 
     private static void tool(String sessionId, String toolId, Map<String, Object> data, Object rawStatus,
-            Set<String> seenTools, ObjectMapper mapper, Consumer<JsonNode> send) {
-        String toolName = data != null && data.get("name") instanceof String name && !name.isBlank() ? name : null;
-        String resolvedTitle = title(data);
+            boolean resultEvent, Set<String> seenTools, ObjectMapper mapper, Consumer<JsonNode> send) {
+        boolean alreadySeen = seenTools.contains(toolId);
+        String explicitTitle = data != null && data.get("title") instanceof String t && !t.isBlank() ? t : null;
+        String rawName = data != null && data.get("name") instanceof String name && !name.isBlank() ? name : null;
+        // Published tool results hardcode a generic tool name without a title; keep the original call's identity.
+        String toolName = resultEvent && alreadySeen ? null : rawName;
+        String resolvedTitle = alreadySeen ? explicitTitle : title(data);
         ArrayNode content = previewContent(data);
         tool(sessionId, toolId, resolvedTitle, toolName, status(rawStatus), content, seenTools, send);
         if (data != null && data.get("todoSnapshot") instanceof String snapshot) {
@@ -584,11 +598,14 @@ final class ManagedAcpFrames {
             return null;
         }
         List<JsonNode> mapped = new ArrayList<>();
-        for (JsonNode question : questions) {
+        for (int index = 0; index < questions.size(); index++) {
+            JsonNode question = questions.get(index);
             String qId = question.path("id").asText();
             String prompt = question.path("prompt").asText();
+            String indexKey = String.valueOf(index);
             boolean multiple = question.path("multiple").asBoolean();
-            JsonNode value = rawAnswers.has(qId) ? rawAnswers.get(qId) : rawAnswers.get(prompt);
+            JsonNode value = rawAnswers.has(indexKey) ? rawAnswers.get(indexKey)
+                    : rawAnswers.has(qId) ? rawAnswers.get(qId) : rawAnswers.get(prompt);
             if (value == null || !value.isTextual() || StringUtils.isBlank(value.asText())) {
                 return null;
             }
@@ -598,31 +615,8 @@ final class ManagedAcpFrames {
             if (exactMatch != null) {
                 answer.putArray("optionIds").add(exactMatch);
             } else if (multiple) {
-                Set<String> matchedIds = new LinkedHashSet<>();
-                List<String> customParts = new ArrayList<>();
-                for (String token : text.split(",")) {
-                    String trimmed = token.trim();
-                    if (trimmed.isEmpty()) {
-                        continue;
-                    }
-                    String optId = matchOptionId(question.path("options"), trimmed);
-                    if (optId != null) {
-                        matchedIds.add(optId);
-                    } else {
-                        customParts.add(trimmed);
-                    }
-                }
-                if (matchedIds.isEmpty() && customParts.isEmpty()) {
+                if (!populateMultipleAnswer(answer, question.path("options"), text)) {
                     return null;
-                }
-                if (!matchedIds.isEmpty()) {
-                    ArrayNode ids = answer.putArray("optionIds");
-                    for (String matchedId : matchedIds) {
-                        ids.add(matchedId);
-                    }
-                }
-                if (!customParts.isEmpty()) {
-                    answer.put("text", String.join(", ", customParts));
                 }
             } else {
                 answer.put("text", text);
@@ -630,6 +624,85 @@ final class ManagedAcpFrames {
             mapped.add(answer);
         }
         return mapped;
+    }
+
+    private static boolean populateMultipleAnswer(ObjectNode answer, JsonNode options, String text) {
+        List<OptionToken> candidates = new ArrayList<>();
+        for (JsonNode option : options) {
+            String id = option.path("id").asText();
+            String label = option.path("label").asText();
+            if (!label.isEmpty()) {
+                candidates.add(new OptionToken(label, id));
+            }
+            if (!id.isEmpty() && !id.equals(label)) {
+                candidates.add(new OptionToken(id, id));
+            }
+        }
+        candidates.sort((left, right) -> Integer.compare(right.key().length(), left.key().length()));
+        Set<String> matchedIds = new LinkedHashSet<>();
+        List<String> customParts = new ArrayList<>();
+        int pos = 0;
+        int len = text.length();
+        while (pos < len) {
+            while (pos < len && (text.charAt(pos) == ',' || Character.isWhitespace(text.charAt(pos)))) {
+                pos++;
+            }
+            if (pos >= len) {
+                break;
+            }
+            OptionToken matched = matchAt(text, pos, candidates);
+            if (matched != null) {
+                matchedIds.add(matched.optionId());
+                pos += matched.key().length();
+                while (pos < len && Character.isWhitespace(text.charAt(pos))) {
+                    pos++;
+                }
+                if (pos < len && text.charAt(pos) == ',') {
+                    pos++;
+                }
+            } else {
+                int comma = text.indexOf(',', pos);
+                String part = (comma < 0 ? text.substring(pos) : text.substring(pos, comma)).trim();
+                if (!part.isEmpty()) {
+                    customParts.add(part);
+                }
+                pos = comma < 0 ? len : comma + 1;
+            }
+        }
+        if (matchedIds.isEmpty() && customParts.isEmpty()) {
+            return false;
+        }
+        if (!matchedIds.isEmpty()) {
+            ArrayNode ids = answer.putArray("optionIds");
+            for (String matchedId : matchedIds) {
+                ids.add(matchedId);
+            }
+        }
+        if (!customParts.isEmpty()) {
+            answer.put("text", String.join(", ", customParts));
+        }
+        return true;
+    }
+
+    private static OptionToken matchAt(String text, int offset, List<OptionToken> candidates) {
+        int len = text.length();
+        for (OptionToken token : candidates) {
+            String key = token.key();
+            if (!text.startsWith(key, offset)) {
+                continue;
+            }
+            int after = offset + key.length();
+            while (after < len && Character.isWhitespace(text.charAt(after))) {
+                after++;
+            }
+            if (after == len || text.charAt(after) == ',') {
+                return token;
+            }
+        }
+        return null;
+    }
+
+    private record OptionToken(String key, String optionId) {
     }
 
     private static String matchOptionId(JsonNode options, String candidate) {

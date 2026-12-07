@@ -370,6 +370,9 @@ public final class ManagedAcpStore {
                         + " stream_lease_until = NULL, adopt_turn_id = NULL, gmt_modified = " + NOW
                         + " WHERE connection_hash = ? AND session_id = ?",
                 connectionHash, sessionId);
+        jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ? AND stream_scope = 'SESSION'"
+                        + " AND session_id = ?",
+                connectionHash, sessionId);
     }
 
     void recordSessionEmittedId(String connectionHash, String sessionId, long generation, long emittedId) {
@@ -421,7 +424,10 @@ public final class ManagedAcpStore {
         SessionBinding current = existing.getFirst();
         if (current.streamClosedAt() != null) {
             requireSessionSpace(connectionHash);
-            return jdbc.update("UPDATE ma_acp_session_binding SET stream_gen = 0, stream_lease_until = NULL,"
+            Long maxStaleId = jdbc.queryForObject("SELECT MAX(id) FROM ma_acp_control_request"
+                            + " WHERE connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?",
+                    Long.class, connectionHash, sessionId);
+            boolean reopened = jdbc.update("UPDATE ma_acp_session_binding SET stream_gen = 0, stream_lease_until = NULL,"
                             + " stream_closed_at = NULL, stream_floor_seq = ?, last_emitted_id = 0,"
                             + " adopt_turn_id = ?, adopt_cursor = ?, adopt_actions_json = NULL,"
                             + " prompt_rpc_id_json = NULL, prompt_turn_id = NULL, prompt_key = NULL,"
@@ -431,6 +437,12 @@ public final class ManagedAcpStore {
                             + " gmt_modified = " + NOW
                             + " WHERE connection_hash = ? AND session_id = ? AND stream_closed_at IS NOT NULL",
                     floorSeq, adoptTurnId, adoptCursor, connectionHash, sessionId) == 1;
+            if (reopened && maxStaleId != null) {
+                jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ? AND stream_scope = 'SESSION'"
+                                + " AND session_id = ? AND id <= ?",
+                        connectionHash, sessionId, maxStaleId);
+            }
+            return reopened;
         }
         if (adoptTurnId != null && isDetachedIdle(current)) {
             requireSessionSpace(connectionHash);
@@ -534,13 +546,17 @@ public final class ManagedAcpStore {
 
     boolean assignSessionRequestEventId(String connectionHash, String sessionId, long generation,
             long id, long eventId) {
-        return jdbc.update("UPDATE ma_acp_control_request SET emitted_event_id = ?, gmt_modified = " + NOW
-                        + " WHERE id = ? AND connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?"
-                        + " AND state IN ('COMPLETED', 'FAILED') AND emitted_event_id IS NULL"
-                        + " AND EXISTS (SELECT 1 FROM ma_acp_session_binding b"
-                        + " WHERE b.connection_hash = ? AND b.session_id = ? AND b.stream_gen = ?"
-                        + " AND b.stream_closed_at IS NULL)",
-                eventId, id, connectionHash, sessionId, connectionHash, sessionId, generation) == 1;
+        try {
+            return jdbc.update("UPDATE ma_acp_control_request SET emitted_event_id = ?, gmt_modified = " + NOW
+                            + " WHERE id = ? AND connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?"
+                            + " AND state IN ('COMPLETED', 'FAILED') AND emitted_event_id IS NULL"
+                            + " AND EXISTS (SELECT 1 FROM ma_acp_session_binding b"
+                            + " WHERE b.connection_hash = ? AND b.session_id = ? AND b.stream_gen = ?"
+                            + " AND b.stream_closed_at IS NULL)",
+                    eventId, id, connectionHash, sessionId, connectionHash, sessionId, generation) == 1;
+        } catch (DuplicateKeyException duplicate) {
+            return false;
+        }
     }
 
     List<ControlRequest> listControlRequestsFrom(String connectionHash, long minRowId) {
@@ -879,6 +895,13 @@ public final class ManagedAcpStore {
                             + " AND state IN ('COMPLETED', 'FAILED') AND emitted_event_id IS NOT NULL AND id < ?",
                     connectionHash, keepMinId);
         }
+        jdbc.update("DELETE FROM ma_acp_control_request WHERE connection_hash = ? AND stream_scope = 'SESSION'"
+                        + " AND state IN ('COMPLETED', 'FAILED')"
+                        + " AND EXISTS (SELECT 1 FROM ma_acp_session_binding b"
+                        + " WHERE b.connection_hash = ma_acp_control_request.connection_hash"
+                        + " AND b.session_id = ma_acp_control_request.session_id"
+                        + " AND b.stream_closed_at IS NOT NULL)",
+                connectionHash);
     }
 
     private void requireUniquePendingRpcId(String connectionHash, String rpcIdJson) {

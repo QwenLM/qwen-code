@@ -48,8 +48,8 @@ P0 在保持无状态多副本 SQL 架构和既有租户/Actor/Workspace 授权�
 - **会话流（`GET /acp` 同时带 `Acp-Connection-Id` 与 `Acp-Session-Id`）**：
   - 公开事件（`ma_public_event`）占用 `sequence * 100 + slot`：`slot 0` 为主帧（文本/思考/工具调用/模式更新/配置更新/标题更新/Prompt 终态回复），`slot 1` 为同一事件伴随的次帧（首次 `tool_call` 后的 `session/request_permission`、`todo_write` 后的 `plan`，或 `current_mode_update` 后的 `config_option_update`）。
   - 接管活跃 Turn 的既有待决 Action 占用 `[2..65]`；接管终态兜底帧占用 `[66]`。
-  - 会话流合成 RPC 回复（Prompt 同步错误及 `stream_scope = 'SESSION'` 的 `session/set_config_option`、`session/set_mode`、`session/set_model`、请求形态 `session/cancel`）在 `max(lastSentId / 100, eventCursor, streamFloorSeq) * 100` 的 `[67..99]` 槽位中单调分配。
-  - `SESSION` 记录通过 CAS 持久化 `emitted_event_id` 后，携带 `Last-Event-ID` 重连会按序补发 `emitted_event_id > lastSentId` 的记录。
+  - 会话流合成 RPC 回复（Prompt 同步错误及 `stream_scope = 'SESSION'` 的 `session/set_config_option`、`session/set_mode`、`session/set_model`、请求形态 `session/cancel`）在 `max(lastSentId / 100, eventCursor, streamFloorSeq) * 100` 的 `[67..99]` 槽位中严格递增分配，并对 `emitted_event_id` 施加唯一性守卫；若在下一条已提交事件推进 `eventCursor` 之前累积超过 33 条合成帧，则 fail-closed 关闭会话流而不发出碰撞 ID（客户端可通过 `session/resume` 恢复）。
+  - `SESSION` 记录通过 CAS 持久化 `emitted_event_id` 后，携带 `Last-Event-ID` 重连会按序补发 `emitted_event_id > lastSentId` 的记录；关闭或重开会话绑定时会回收该会话的 `SESSION` 记录，避免已关闭会话耗尽共享的 `MAX_CONTROL_REQUESTS = 256` 配额。
   - 由于 `SESSION` 请求存放在 `ma_acp_control_request` 而非 `ma_acp_session_binding.prompt_*` 单槽位，配置/模式/模型切换及请求形态取消不会与运行中的 `session/prompt` 冲突，并继续遵循 `AgentSessionPolicies` 的在线切换规则。
 
 ## 3. 方法与协议映射细节
@@ -62,29 +62,29 @@ P0 在保持无状态多副本 SQL 架构和既有租户/Actor/Workspace 授权�
   - 当 `planModeSupported == true` 时可选列表前置 `"plan"`，其后为 `availableApprovalModes`。
   - 设置为 `"plan"` 时调用 `changeWebShellSessionApproval(..., currentApprovalMode, expectedRevision, Boolean.TRUE)`。
   - 设置为 `default`/`auto`/`auto-edit`/`yolo` 时调用 `changeWebShellSessionApproval(..., mode, expectedRevision, currentPlanMode ? Boolean.FALSE : null)`；当原本就不处于 Plan 模式时传入 `null`，以保留运行中 Turn 的在线审批切换能力（`AgentSessionPolicies.requirePolicyChange`）。
-- ACP 从 `queryWebShellSessionModels` 暴露 `model` 配置项（`category: "model"`），并通过 `changeWebShellSessionModel(..., modelId, expectedRevision)` 切换。
-- `session/new`、`session/load`、`session/resume` 在可查询时附带 `configOptions`、`models`（`{ currentModelId, availableModels: [{ id }] }`）及 `modes`（`{ currentModeId, availableModes: [{ id }] }`）。
+- 仅当 `approval.supported() == true` 时暴露 `mode` 配置项，仅当 `models.supported() == true` 时从 `queryWebShellSessionModels` 暴露 `model` 配置项（未选择模型时不伪造目录首项作为 `currentValue`/`currentModelId`），通过 `changeWebShellSessionModel(..., modelId, expectedRevision)` 切换。
+- `session/new`、`session/load`、`session/resume` 在会话支持且可查询时附带 `configOptions`、`models`（`{ currentModelId?, availableModels: [{ id }] }`）及 `modes`（`{ currentModeId, availableModes: [{ id }] }`）。
 
 ### 3.2 `session/list`、`session/resume` 与 `session/close`
 
-- `session/list`：校验可选参数 `cwd`（`/workspaces/<workspaceId>[/rel]`）、`cursor`、`archiveState`（`active`/`archived`/`all`）、`titleQuery` 与 `_meta.size`（`1..100`，默认 `20`），调用 `ManagedAgentService.listPublicSessions`，按需过滤 `cwd` 并返回 ISO-8601 时间戳格式的 `{ sessions, nextCursor? }`。
-- `session/resume`：校验 `sessionId`、`cwd`、`mcpServers: []`，验证会话可读性与工作区匹配，不调用 `listPublicItems` 回放历史，直接从当前 `lastEventId` 绑定并接管活跃 Turn，返回 `{ sessionId, configOptions?, models?, modes?, _meta? }`。
+- `session/list`：校验可选参数 `cwd`（`/workspaces/<workspaceId>[/rel]`）、`cursor`、`archiveState`（`active`/`archived`/`all`）、`titleQuery` 与 `_meta.size`（`1..100`，默认 `20`），调用 `ManagedAgentService.listPublicSessions`。携带 `cwd` 过滤时单次最多扫描 4 页底层分页（因此 `sessions` 为空但 `nextCursor` 非空时客户端应继续翻页）。返回含 ISO-8601 时间戳的 `{ sessions: [{ sessionId, cwd, workspaceCwd, title?, displayName?, createdAt, updatedAt, hasActivePrompt, isArchived }], nextCursor? }`。
+- `session/resume`：校验 `sessionId`、`cwd`、`mcpServers: []`，验证会话可读性与工作区匹配，不调用 `listPublicItems` 回放历史，直接从当前 `lastEventId` 绑定并接管活跃 Turn，返回 `{ sessionId, configOptions?, models?, modes?, _meta?: { qwen: { activeTurn: true } } }`。
 - `session/close`：校验 `sessionId` 已绑定到当前连接，使用控制请求确定性 `requestKey` 调用 `SessionLifecycleService.admitPublic(..., OperationKind.CLOSE)`，并在 SQL 中将对应绑定标记为终态关闭，促使任意副本上的会话流退出，回复 `{}`。
 
 ### 3.3 多模态 `session/prompt`
 
 - `text`：`{ type: "text", text }` -> `InputBlock("input_text", text)`。
 - `image`：`{ type: "image", data, mimeType }` -> `InputBlock("input_image", null, mimeType, data, null)`。
-- `resource`：`{ type: "resource", resource: { uri, text, mimeType? } }` -> `InputBlock("input_file", text, mimeType ?? "text/plain", null, derivedName)`（`derivedName` 取自 `uri` 末段清洗后的文件名，默认 `"context.txt"`）。
+- `resource`：`{ type: "resource", resource: { uri, text, mimeType? } }` -> `InputBlock("input_file", text, mimeType ?? "text/plain", null, derivedName)`（`derivedName` 取自解码后的 URI 末段清洗文件名，空值或 opaque URI 默认 `"context.txt"`）。说明：`embeddedContext: true` 覆盖 `ManagedInputAttachments` 支持的文本资源，二进制 blob 资源仍返回 `400`。
 - 大小限制、UTF-8/NUL 检查、MIME 白名单及图片魔数校验全部继续由 `ManagedInputAttachments` 统一执行。
 
 ### 3.4 基于 `session/request_permission` 的 `question` Action
 
 - 当 `requested` 状态的 Action 满足 `kind == "permission"`，或 `kind == "question"` 且包含非空 `questions` 数组时，由 ACP 下发。
-- `ManagedAcpFrames.permission` 统一附带 `_meta.qwen.requestId = actionId`；对于 `"question"`，填充 `toolCall._meta.qwenInteractionKind = "user_question"`、`toolCall._meta.qwenQuestions`（含 `id`、`header`、`question`、`multiSelect`、`options`），选项为 `proceed_once`（`Submit`/`allow_once`）与 `cancel`（`Cancel`/`reject_once`）。
+- `ManagedAcpFrames.permission` 统一附带 `_meta.qwen.requestId = actionId`；对于 `"question"`，填充 `toolCall._meta.qwenInteractionKind = "user_question"`、`toolCall._meta.qwenQuestions`（含 `id`、源数据携带时透传的可选 `header`、`question`、`multiSelect`、`options: [{ id, label, description }]`），选项为 `proceed_once`（`Submit`/`allow_once`）与 `cancel`（`Cancel`/`reject_once`）。
 - 收到客户端回复时：
   - `error`、`outcome: "cancelled"` 或 `optionId: "cancel"` 走与权限取消一致的 Turn 取消路径。
-  - `outcome: "selected"` 且 `optionId: "proceed_once"` 时读取 `result.answers`：数组形态直接透传给 `ManagedActionService.respond(..., "question", ...)`；Daemon 的键值映射形态按 `action.questions` 转换为规范的 `[{ questionId, optionIds?, text? }]` 后提交。
+  - `outcome: "selected"` 且 `optionId: "proceed_once"` 时读取 `result.answers`：数组形态（支持 `questionId`/`optionIds` 及 `question_id`/`option_ids` snake_case 别名）直接透传给 `ManagedActionService.respond(..., "question", ...)`；Daemon 键值映射形态（优先按 0-based `answerKey` 索引、回退 `questionId`/`prompt`，并支持含逗号多选标签匹配）转换为规范的 `[{ questionId, optionIds?, text? }]` 后提交。
 - 跨副本去重复用 `prompt_answered_actions_json` CAS，若 `actions.respond` 拒绝则回滚已答记录。
 
 ## 4. 风险与约束

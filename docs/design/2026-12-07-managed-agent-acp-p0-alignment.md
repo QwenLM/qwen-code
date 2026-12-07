@@ -48,8 +48,8 @@ Per `packages/managed-agent-server/AGENTS.md`, the V1 schema baseline is edited 
 - **Session stream (`GET /acp` with `Acp-Connection-Id` + `Acp-Session-Id`)**:
   - Public events (`ma_public_event`) occupy `sequence * 100 + slot` where `slot 0` is the primary frame (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`/`tool_call_update`, `current_mode_update`, `config_option_update`, `session_info_update`, or terminal prompt reply) and `slot 1` is the secondary frame emitted for the same event (`session/request_permission` after initial `tool_call`, `plan` after `todo_write` `tool_call_update`, or `config_option_update` after `current_mode_update`).
   - Adopted Turn pre-existing actions occupy `[2..65]`; adopted Turn terminal fallback occupies `[66]`.
-  - Synthetic session-stream RPC replies (prompt errors and `stream_scope = 'SESSION'` replies for `session/set_config_option`, `session/set_mode`, `session/set_model`, and request-form `session/cancel`) allocate monotonically within `[67..99]` of `max(lastSentId / 100, eventCursor, streamFloorSeq) * 100`.
-  - Once a `SESSION`-scoped row receives its CAS-persisted `emitted_event_id`, reconnects with `Last-Event-ID` replay all rows with `emitted_event_id > lastSentId` before advancing into later events.
+  - Synthetic session-stream RPC replies (prompt errors and `stream_scope = 'SESSION'` replies for `session/set_config_option`, `session/set_mode`, `session/set_model`, and request-form `session/cancel`) allocate strictly increasing IDs within `[67..99]` of `max(lastSentId / 100, eventCursor, streamFloorSeq) * 100`, with a uniqueness guard on `emitted_event_id`. If more than 33 synthetic frames accumulate before the next committed event advances `eventCursor`, the Session stream fails closed rather than emitting a colliding ID (clients recover cleanly via `session/resume`).
+  - Once a `SESSION`-scoped row receives its CAS-persisted `emitted_event_id`, reconnects with `Last-Event-ID` replay all rows with `emitted_event_id > lastSentId` before advancing into later events. Closing or reopening a Session binding reclaims its `SESSION`-scoped rows so closed sessions cannot consume the shared `MAX_CONTROL_REQUESTS = 256` budget.
   - Because `SESSION`-scoped requests live in `ma_acp_control_request` rather than the single `ma_acp_session_binding.prompt_*` slot, `session/set_config_option`, `session/set_mode`, `session/set_model`, and request-form `session/cancel` never collide with an in-flight `session/prompt` (and still enforce MA's `AgentSessionPolicies` live-change rules).
 
 ## 3. Method and Mapping Details
@@ -62,12 +62,12 @@ Per `packages/managed-agent-server/AGENTS.md`, the V1 schema baseline is edited 
   - Available modes prepend `"plan"` when `planModeSupported == true`, followed by `availableApprovalModes`.
   - Setting ACP mode to `"plan"` calls `changeWebShellSessionApproval(..., currentApprovalMode, expectedRevision, Boolean.TRUE)`.
   - Setting ACP mode to `default`/`auto`/`auto-edit`/`yolo` calls `changeWebShellSessionApproval(..., mode, expectedRevision, currentPlanMode ? Boolean.FALSE : null)`. Passing `null` when `planMode` is already `false` preserves live approval changes while a Turn is active (`AgentSessionPolicies.requirePolicyChange`).
-- ACP exposes `model` (category `model`) from `queryWebShellSessionModels` and switches it via `changeWebShellSessionModel(..., modelId, expectedRevision)`.
-- `session/new`, `session/load`, and `session/resume` include `configOptions`, `models` (`{ currentModelId, availableModels: [{ id }] }`), and `modes` (`{ currentModeId, availableModes: [{ id }] }`) whenever queryable for the Session.
+- ACP exposes `mode` (category `mode`) only when `approval.supported() == true`, and exposes `model` (category `model`) only when `models.supported() == true` (leaving `currentValue`/`currentModelId` unset until a model is actually selected rather than inventing catalog entry 0).
+- `session/new`, `session/load`, and `session/resume` include `configOptions`, `models` (`{ currentModelId?, availableModels: [{ id }] }`), and `modes` (`{ currentModeId, availableModes: [{ id }] }`) whenever supported and queryable for the Session.
 
 ### 3.2 `session/list`, `session/resume`, and `session/close`
 
-- `session/list`: validates optional `cwd` (`/workspaces/<workspaceId>[/rel]`), `cursor`, `archiveState` (`active`/`archived`/`all`), `titleQuery`, and `_meta.size` (`1..100`, default `20`); calls `ManagedAgentService.listPublicSessions`. Filters by `cwd` when supplied. Returns `{ sessions: [{ sessionId, cwd, workspaceCwd, title?, displayName?, createdAt, updatedAt, hasActivePrompt, isArchived }], nextCursor? }` with ISO-8601 timestamps.
+- `session/list`: validates optional `cwd` (`/workspaces/<workspaceId>[/rel]`), `cursor`, `archiveState` (`active`/`archived`/`all`), `titleQuery`, and `_meta.size` (`1..100`, default `20`); calls `ManagedAgentService.listPublicSessions`. When `cwd` is supplied, scans up to 4 backend pages per call (so callers must continue following a non-null `nextCursor` even if `sessions` is empty for that window). Returns `{ sessions: [{ sessionId, cwd, workspaceCwd, title?, displayName?, createdAt, updatedAt, hasActivePrompt, isArchived }], nextCursor? }` with ISO-8601 timestamps.
 - `session/resume`: validates `sessionId`, `cwd`, and `mcpServers: []`, checks Session readability and workspace match, binds the Session from its current `lastEventId` without calling `listPublicItems`, adopts any active Turn, and returns `{ sessionId, configOptions?, models?, modes?, _meta?: { qwen: { activeTurn: true } } }`.
 - `session/close`: requires `sessionId` bound to the current connection, admits `OperationKind.CLOSE` via `SessionLifecycleService.admitPublic` using the control reservation's deterministic `requestKey`, marks the binding terminally closed in SQL so any active Session SSE writer exits, and replies `{}`.
 
@@ -75,7 +75,7 @@ Per `packages/managed-agent-server/AGENTS.md`, the V1 schema baseline is edited 
 
 - `text`: `{ type: "text", text }` -> `InputBlock("input_text", text)`.
 - `image`: `{ type: "image", data, mimeType }` -> `InputBlock("input_image", null, mimeType, data, null)`.
-- `resource`: `{ type: "resource", resource: { uri, text, mimeType? } }` -> `InputBlock("input_file", text, mimeType ?? "text/plain", null, derivedName)` where `derivedName` is the sanitized last segment of `uri` (default `"context.txt"`).
+- `resource`: `{ type: "resource", resource: { uri, text, mimeType? } }` -> `InputBlock("input_file", text, mimeType ?? "text/plain", null, derivedName)` where `derivedName` is the sanitized last decoded URI path segment (default `"context.txt"` for blank/opaque URIs). Note: `embeddedContext: true` covers text resources supported by `ManagedInputAttachments` (binary blob resources remain rejected with `400`).
 - All attachment limits, UTF-8/NUL checks, MIME allowlists, and image magic-byte checks remain owned by MA's `ManagedInputAttachments`.
 
 ### 3.4 `question` Actions over `session/request_permission`
@@ -83,12 +83,12 @@ Per `packages/managed-agent-server/AGENTS.md`, the V1 schema baseline is edited 
 - A requested Action belongs to ACP when `kind` is `"permission"`, or `kind` is `"question"` with a non-empty `questions` array.
 - `ManagedAcpFrames.permission` emits:
   - `_meta.qwen.requestId = actionId` for both kinds.
-  - For `"question"`: `toolCall._meta.qwenInteractionKind = "user_question"`, `toolCall._meta.qwenQuestions` (preserving `id`, `header`, `question`, `multiSelect`, and `options: [{ id, label, description }]`), and `options = [{ optionId: "proceed_once", name: "Submit", kind: "allow_once" }, { optionId: "cancel", name: "Cancel", kind: "reject_once" }]`.
+  - For `"question"`: `toolCall._meta.qwenInteractionKind = "user_question"`, `toolCall._meta.qwenQuestions` (preserving `id`, optional `header` when present on the stored question, `question`, `multiSelect`, and `options: [{ id, label, description }]`), and `options = [{ optionId: "proceed_once", name: "Submit", kind: "allow_once" }, { optionId: "cancel", name: "Cancel", kind: "reject_once" }]`.
 - On client reply:
   - `error`, `outcome: "cancelled"`, or `optionId: "cancel"` cancels the active Turn.
   - `outcome: "selected"` with `optionId: "proceed_once"` extracts `result.answers`:
     - Array shape (`[{ questionId, optionIds?, text? }]` or snake_case `question_id`/`option_ids`) is forwarded to `ManagedActionService.respond(..., "question", ..., answers, false)`.
-    - Map shape (`{ "<questionId or prompt>": "<label(s) or custom text>" }`, matching Daemon) is mapped against `action.questions` into canonical `[{ questionId, optionIds?, text? }]` before calling `ManagedActionService.respond`.
+    - Map shape (`{ "<0-based answerKey index, questionId, or prompt>": "<label(s) or custom text>" }`, matching Daemon) is mapped against `action.questions` into canonical `[{ questionId, optionIds?, text? }]` (with comma-safe multi-select option matching) before calling `ManagedActionService.respond`.
 - Deduplication across replicas reuses `prompt_answered_actions_json` CAS and rolls back if `actions.respond` rejects.
 
 ## 4. Risks and Constraints

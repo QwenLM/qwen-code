@@ -431,8 +431,13 @@ class ManagedAcpStoreTest {
                 .isFalse();
         assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 67L)).isTrue();
         assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 68L)).isFalse();
-        assertThat(store.listSessionRequests(hash, "s1", 66L)).hasSize(1);
-        assertThat(store.listSessionRequests(hash, "s1", 67L)).isEmpty();
+        // A second settled SESSION request cannot be assigned an already-used emitted_event_id.
+        var dupReq = store.reserveSessionPending(hash, "13", "session/cancel", "s1");
+        assertThat(store.completeControlRequest(dupReq.id(), "s1", "{}")).isTrue();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), dupReq.id(), 67L)).isFalse();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), dupReq.id(), 68L)).isTrue();
+        assertThat(store.listSessionRequests(hash, "s1", 66L)).hasSize(2);
+        assertThat(store.listSessionRequests(hash, "s1", 68L)).isEmpty();
         assertThat(store.completeControlRequest(controlReq.id(), null, "{\"sessions\":[]}")).isTrue();
         store.recordControlEmittedId(hash, control.generation(),
                 controlReq.id() * ManagedAcpStore.CONTROL_STRIDE + ManagedAcpStore.CONTROL_REPLY_SLOT);
@@ -447,9 +452,12 @@ class ManagedAcpStoreTest {
                 "SELECT COUNT(*) FROM ma_acp_control_request WHERE connection_hash = ?", Long.class, hash);
         assertThat(remaining).isLessThan((long) ManagedAcpStore.MAX_CONTROL_REQUESTS);
 
-        // closeSessionBinding terminates the session stream regardless of writer generation.
+        // closeSessionBinding terminates the session stream and reclaims pending/undelivered SESSION rows.
+        var stranded = store.reserveSessionPending(hash, "999", "session/set_mode", "s1");
         assertThat(store.isSessionWriterActive(hash, "s1", stream.generation())).isTrue();
         store.closeSessionBinding(hash, "s1");
+        assertThat(store.completeControlRequest(stranded.id(), "s1", "{}")).isFalse();
+        assertThat(store.listSessionRequests(hash, "s1", 0L)).isEmpty();
         assertThat(store.isSessionWriterActive(hash, "s1", stream.generation())).isFalse();
         assertThatThrownBy(() -> store.openSessionStream(tenant, id, "s1", null, 0L))
                 .isInstanceOf(ManagedAgentException.class)
