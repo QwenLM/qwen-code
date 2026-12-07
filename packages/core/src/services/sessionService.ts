@@ -6,6 +6,7 @@
 
 import {
   getRustSessionScanMinFiles,
+  readCatalogHeadWindow,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
   type RustCatalogEntry,
@@ -2972,41 +2973,22 @@ export class SessionService {
       signal?.throwIfAborted();
       if (headRead.bytesRead !== headLength) return undefined;
 
-      const head = buffer.toString(
-        'utf8',
-        0,
-        Math.min(headLength, LITE_READ_BUF_SIZE),
-      );
-      const headComplete = initial.size <= LITE_READ_BUF_SIZE;
-      const headRecords = headComplete
-        ? head
-        : head.slice(
-            0,
-            Math.max(head.lastIndexOf('\n'), head.lastIndexOf('\r')) + 1,
-          );
-      const records: ChatRecord[] = [];
-      for (const line of headRecords.split(/\r\n|[\r\n]/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
-          trimmed,
-          filePath,
-        );
-        if (!parsed.complete || parsed.records.length !== 1) return undefined;
-        if (records.length === 0 && isManagedFirstRecord(parsed.records[0])) {
-          return undefined;
-        }
-        records.push(parsed.records[0]);
-        if (records.length === MAX_PROMPT_SCAN_LINES) break;
-      }
-      if (
-        !headComplete &&
-        records.length < MAX_PROMPT_SCAN_LINES &&
-        !this.hasSufficientCatalogHead(records)
-      ) {
-        return undefined;
-      }
-      if (records.length === 0) return null;
+      const head = await readCatalogHeadWindow<ChatRecord>({
+        handle,
+        filePath,
+        buffer,
+        initialSize: initial.size,
+        fits,
+        headLength,
+        maxLines: MAX_PROMPT_SCAN_LINES,
+        chunkSize: LITE_READ_BUF_SIZE,
+        isManagedFirstRecord,
+        hasSufficientHead: (recs) => this.hasSufficientCatalogHead(recs),
+        signal,
+      });
+      if (head.status === 'empty') return null;
+      if (head.status === 'fallback') return undefined;
+      const { records, headComplete, headTitleWindow } = head;
       const { sessionId, cwd } = records[0];
       if (
         !(await this.sessionBelongsToCurrentProject(sessionId, cwd, signal))
@@ -3069,7 +3051,7 @@ export class SessionService {
       );
       if (title['customTitle'] === undefined && !headComplete) {
         title = extractLastJsonStringFields(
-          head.slice(0, head.lastIndexOf('\n') + 1),
+          headTitleWindow,
           'customTitle',
           titleFields,
           titleLine,
@@ -3909,7 +3891,7 @@ export class SessionService {
     const chatsDir = this.getChatsDirForState(archiveState);
     let fileNames: string[];
     try {
-      fileNames = fs.readdirSync(chatsDir);
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;

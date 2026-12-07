@@ -4637,9 +4637,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         this: PersistedSessionListCache,
         ...args: Parameters<typeof originalLookup>
       ) {
-        const lookup = originalLookup.apply(this, args);
-        lookupStatuses.push(lookup.status);
-        return lookup;
+        const lookupPromise = originalLookup.apply(this, args);
+        void lookupPromise.then(
+          (lookup) => {
+            lookupStatuses.push(lookup.status);
+          },
+          () => {},
+        );
+        return lookupPromise;
       });
 
     try {
