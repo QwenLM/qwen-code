@@ -3335,15 +3335,14 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain(
       'npm run package:hosted-installation -- --out-dir dist/installation',
     );
-    expect(ossWorkflow).toContain('--list-release-asset-paths');
-    // The list pass verifies the directory (silently) before printing paths, so
-    // it must be the only verification invocation in the prepare job.
-    expect(ossWorkflow).not.toContain(
-      'npm run verify:installation-release -- --dir dist/standalone',
-    );
+    // The prepare job verifies the downloaded directory; the sync job re-derives
+    // the upload set from the authoritative SHA256SUMS on the GitHub Release, so
+    // no prepare-produced manifest crosses the artifact boundary.
     expect(ossWorkflow).toContain(
-      'node scripts/verify-installation-release.js --dir dist/standalone --list-release-asset-paths ${PREVIEW_ARGS} > dist/release-assets.txt',
+      'node scripts/verify-installation-release.js --dir dist/standalone ${PREVIEW_ARGS}',
     );
+    expect(ossWorkflow).not.toContain('--list-release-asset-paths');
+    expect(ossWorkflow).not.toContain('dist/release-assets.txt');
     expect(ossWorkflow).toContain('if [ -f pnpm-lock.yaml ]');
     expect(ossWorkflow).toContain('corepack pnpm install --frozen-lockfile');
     expect(ossWorkflow).toContain('npm ci --no-audit --progress=false');
@@ -3441,13 +3440,21 @@ describe('standalone release packaging', () => {
     const syncStep = ossWorkflow.slice(syncStepIndex, verifyStepIndex);
     expect(syncStep).not.toContain('dist/installation/');
     expect(syncStep).not.toContain('installation/install-qwen-standalone.sh');
-    // The manifest crosses the prepare→sync artifact boundary, so the
-    // privileged job must reject any path that resolves outside dist/standalone.
+    // The prepared assets cross the untrusted prepare→sync artifact boundary, so
+    // the privileged job re-derives the upload set from the authoritative
+    // SHA256SUMS on the GitHub Release and requires the prepared copy to match
+    // it byte-for-byte, instead of trusting a prepare-produced manifest.
     expect(syncStep).toContain(
-      'mapfile -t release_assets < dist/release-assets.txt',
+      'gh release download "${RELEASE_TAG}" --dir "${authoritative_dir}" --pattern \'SHA256SUMS\'',
+    );
+    expect(syncStep).toContain(
+      'cmp -s "dist/standalone/SHA256SUMS" "${authoritative_dir}/SHA256SUMS"',
     );
     expect(syncStep).toContain('standalone_root="$(realpath dist/standalone)"');
-    expect(syncStep).toContain('manifest entry escapes dist/standalone');
+    expect(syncStep).toContain(
+      'release_assets+=( "${standalone_root}/SHA256SUMS" )',
+    );
+    expect(syncStep).not.toContain('mapfile -t release_assets');
     const syncHostedStep = ossWorkflow.slice(
       syncHostedStepIndex,
       verifyHostedStepIndex,
@@ -3481,7 +3488,7 @@ describe('standalone release packaging', () => {
     // The published HTTPS base must be exercised without a redirect or a
     // plain-http fallback, matching the installers that hardcode that URL.
     expect(ossWorkflow).toContain(
-      "curl -fsSL --proto '=https' --max-redirs 0 --connect-timeout 15 --max-time 300 \"${base_url}/SHA256SUMS\"",
+      'curl -fsSL --proto \'=https\' --max-redirs 0 --connect-timeout 15 --max-time 300 "${base_url}/SHA256SUMS"',
     );
     expect(ossWorkflow).toContain(
       'cmp -s "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS"',
@@ -3524,6 +3531,109 @@ describe('standalone release packaging', () => {
       '(cd "${hosted_tmp_dir}/global" && sha256sum -c SHA256SUMS)',
     );
   });
+
+  itOnUnix(
+    'uploads exactly the GitHub Release asset set and rejects a tampered checksum list',
+    () => {
+      const workflow = parse(
+        readScript('.github/workflows/sync-release-to-oss.yml'),
+      );
+      const syncStep = workflow.jobs.sync.steps.find(
+        (step) => step.name === 'Sync Release Assets to Aliyun OSS',
+      ).run;
+
+      const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-oss-sync-'));
+      const bin = path.join(tmpDir, 'bin');
+      mkdirSync(bin, { recursive: true });
+      const standaloneDir = path.join(tmpDir, 'dist', 'standalone');
+      mkdirSync(standaloneDir, { recursive: true });
+
+      const assetNames = [
+        'qwen-code-linux-x64.tar.gz',
+        'qwen-code-darwin-x64.tar.gz',
+      ];
+      const checksumContent = `${assetNames
+        .map((name) => {
+          writeFileSync(path.join(standaloneDir, name), `${name}\n`);
+          const hash = crypto
+            .createHash('sha256')
+            .update(`${name}\n`)
+            .digest('hex');
+          return `${hash}  ${name}`;
+        })
+        .join('\n')}\n`;
+      writeFileSync(path.join(standaloneDir, 'SHA256SUMS'), checksumContent);
+      // A stray file the untrusted prepare job wrote outside the checksum list.
+      writeFileSync(path.join(standaloneDir, 'extra-stray.bin'), 'stray\n');
+
+      const gh = path.join(bin, 'gh');
+      writeFileSync(
+        gh,
+        `#!/bin/sh
+dir=''
+prev=''
+for arg in "$@"; do
+  if [ "$prev" = "--dir" ]; then dir="$arg"; fi
+  prev="$arg"
+done
+printf '%s' "$RELEASE_CHECKSUMS" > "$dir/SHA256SUMS"
+`,
+        { mode: 0o755 },
+      );
+      const node = path.join(bin, 'node');
+      writeFileSync(node, `#!/bin/sh\nprintf '%s\\n' "$@" >> "$ASSET_ARGS"\n`, {
+        mode: 0o755,
+      });
+
+      const env = {
+        HOME: tmpDir,
+        BASH_ENV: '/dev/null',
+        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        RUNNER_TEMP: tmpDir,
+        RELEASE_TAG: 'v0.1.11',
+        ALIYUN_OSS_BUCKET: 'release-bucket',
+        GITHUB_TOKEN: 'fixture-token',
+        RELEASE_CHECKSUMS: checksumContent,
+        ASSET_ARGS: path.join(tmpDir, 'asset-args'),
+      };
+      const run = () =>
+        spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', syncStep], {
+          cwd: tmpDir,
+          env: { ...process.env, ...env },
+          encoding: 'utf8',
+        });
+
+      try {
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        const uploaded = readFileSync(path.join(tmpDir, 'asset-args'), 'utf8')
+          .trim()
+          .split('\n')
+          .filter((arg) => arg.includes('dist/standalone/'));
+        expect(uploaded.sort()).toEqual(
+          [...assetNames, 'SHA256SUMS']
+            .map((name) => path.join(standaloneDir, name))
+            .sort(),
+        );
+        expect(uploaded.join('\n')).not.toContain('extra-stray.bin');
+
+        // A tampered prepared checksum list must fail before the uploader runs.
+        rmSync(path.join(tmpDir, 'asset-args'), { force: true });
+        writeFileSync(
+          path.join(standaloneDir, 'SHA256SUMS'),
+          `${checksumContent}${'e'.repeat(64)}  extra-stray.bin\n`,
+        );
+        const tampered = run();
+        expect(tampered.status).not.toBe(0);
+        expect(tampered.stderr).toContain(
+          'prepared SHA256SUMS does not match the GitHub Release SHA256SUMS',
+        );
+        expect(existsSync(path.join(tmpDir, 'asset-args'))).toBe(false);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('automatically publishes the VSCode companion after stable CLI releases', () => {
     const workflow = readScript(

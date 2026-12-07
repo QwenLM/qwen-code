@@ -99,9 +99,7 @@ jobs:
         env:
           PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'
         run: |-
-          # The --list-release-asset-paths pass verifies the directory (silently)
-          # before printing paths, so this single invocation is the verification.
-          node scripts/verify-installation-release.js --dir dist/standalone --list-release-asset-paths ${PREVIEW_ARGS} > dist/release-assets.txt
+          node scripts/verify-installation-release.js --dir dist/standalone ${PREVIEW_ARGS}
 
       - name: 'Package Hosted Installation Assets'
         if: |-
@@ -211,25 +209,45 @@ jobs:
         env:
           ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
+          GITHUB_TOKEN: '${{ github.token }}'
         run: |-
           set -euo pipefail
 
-          mapfile -t release_assets < dist/release-assets.txt
-          # The manifest is produced by the untrusted prepare job and crosses
-          # the artifact boundary, so this privileged job must not trust its
-          # paths: reject any entry that does not resolve inside dist/standalone
-          # before handing it to the uploader.
+          # The prepared assets cross the untrusted prepare→sync artifact
+          # boundary, so this privileged job re-derives the upload set from the
+          # authoritative SHA256SUMS published on the GitHub Release and requires
+          # the prepared copy to match it byte-for-byte. The upload is therefore
+          # exactly the verified release assets and nothing else: an extra file
+          # inside dist/standalone, or a tampered checksum list, is not uploaded.
+          authoritative_dir="$(mktemp -d)"
+          trap 'rm -rf "${authoritative_dir}"' EXIT
+          gh release download "${RELEASE_TAG}" --dir "${authoritative_dir}" --pattern 'SHA256SUMS'
+          cmp -s "dist/standalone/SHA256SUMS" "${authoritative_dir}/SHA256SUMS" || {
+            echo "::error::prepared SHA256SUMS does not match the GitHub Release SHA256SUMS" >&2
+            exit 1
+          }
+
           standalone_root="$(realpath dist/standalone)"
-          for asset in "${release_assets[@]}"; do
+          release_assets=()
+          while read -r _ asset; do
             [[ -n "${asset}" ]] || continue
+            release_assets+=( "${standalone_root}/${asset}" )
+          done < "${authoritative_dir}/SHA256SUMS"
+          release_assets+=( "${standalone_root}/SHA256SUMS" )
+
+          for asset in "${release_assets[@]}"; do
             resolved="$(realpath "${asset}")"
             case "${resolved}" in
               "${standalone_root}/"*) ;;
               *)
-                echo "::error::manifest entry escapes dist/standalone: ${asset}" >&2
+                echo "::error::release asset escapes dist/standalone: ${asset}" >&2
                 exit 1
                 ;;
             esac
+            [[ -f "${resolved}" ]] || {
+              echo "::error::release asset is not a regular file: ${asset}" >&2
+              exit 1
+            }
           done
           node scripts/upload-aliyun-oss-assets.js \
             --bucket "${ALIYUN_OSS_BUCKET}" \
