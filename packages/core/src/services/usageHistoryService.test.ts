@@ -890,7 +890,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       { ...runRec(sessionId, 200, start, start + 60_000), project },
     ]);
     const projectsDir = path.join(process.env['QWEN_HOME']!, 'projects');
-    const directorySpy = vi.spyOn(fs, 'readdirSync');
+    const directorySpy = vi.spyOn(fs.promises, 'readdir');
     const openSpy = vi.spyOn(fs.promises, 'open');
     try {
       for (let i = 0; i < 2; i++) {
@@ -953,7 +953,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
     });
     seedPersisted(fixtures.map(({ record }) => record));
     const projectsDir = path.join(process.env['QWEN_HOME']!, 'projects');
-    const directorySpy = vi.spyOn(fs, 'readdirSync');
+    const directorySpy = vi.spyOn(fs.promises, 'readdir');
     const openSpy = vi.spyOn(fs.promises, 'open');
     const selectedPaths = new Set(fixtures.map(({ filePath }) => filePath));
     try {
@@ -1027,7 +1027,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       },
     ]);
     const projectsDir = path.join(process.env['QWEN_HOME']!, 'projects');
-    const directorySpy = vi.spyOn(fs, 'readdirSync');
+    const directorySpy = vi.spyOn(fs.promises, 'readdir');
     const openSpy = vi.spyOn(fs.promises, 'open');
     const selectedPaths = new Set([resolvedFile, unmappedFile]);
     try {
@@ -1080,7 +1080,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
     });
     seedPersisted(records.map(({ record }) => record));
     const projectsDir = path.join(process.env['QWEN_HOME']!, 'projects');
-    const directorySpy = vi.spyOn(fs, 'readdirSync');
+    const directorySpy = vi.spyOn(fs.promises, 'readdir');
     try {
       const result = await loadUsageHistory();
       expect(totalTokensOf(aggregateUsage(result, 'all'))).toBe(3400);
@@ -1195,7 +1195,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         timestamp: Date.parse('2026-06-11T00:02:00.000Z'),
       },
     ]);
-    const statSpy = vi.spyOn(fs, 'statSync');
+    const statSpy = vi.spyOn(fs.promises, 'stat');
     const openSpy = vi.spyOn(fs.promises, 'open');
     try {
       const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
@@ -4829,7 +4829,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       opened.push(String(p));
       return originalOpen(p, flags as number, mode);
     }) as typeof fs.promises.open);
-    const directorySpy = vi.spyOn(fs, 'readdirSync');
+    const directorySpy = vi.spyOn(fs.promises, 'readdir');
     try {
       await loadUsageHistory();
       expect(
@@ -7047,9 +7047,9 @@ describe('loadUsageHistoryWithLive — replay cache + selective scan', () => {
   it.skipIf(process.platform === 'win32')(
     'settles and skips a FIFO swapped in after the Phase-1 stat',
     async () => {
-      // A real transcript plus a real FIFO. statSync is fooled into reporting
-      // the FIFO as a regular file (Phase 1), so only the fd-level recheck in
-      // summarizeTranscriptFile can reject it. O_NONBLOCK keeps the open from
+      // A real transcript plus a real FIFO. The Phase-1 async stat is fooled
+      // into reporting the FIFO as a regular file, so only the fd-level recheck
+      // in summarizeTranscriptFile can reject it. O_NONBLOCK keeps the open from
       // blocking (a writerless FIFO then reads as an empty stream), so the
       // settle alone does not witness the recheck; the isFile() check is what
       // refuses a non-regular file, and only its throw logs the message below.
@@ -7057,19 +7057,19 @@ describe('loadUsageHistoryWithLive — replay cache + selective scan', () => {
       const fifoPath = path.join(path.dirname(real), 'sess-fifo.jsonl');
       const mkfifo = spawnSync('mkfifo', [fifoPath]);
       expect(mkfifo.status).toBe(0);
-      const origStat = fs.statSync;
-      const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((
+      const origStat = fs.promises.stat;
+      const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
         p: fs.PathLike,
       ) => {
         if (String(p) === fifoPath) {
-          return {
+          return Promise.resolve({
             isFile: () => true,
             mtimeMs: Date.now(),
             size: 100,
-          } as unknown as fs.Stats;
+          } as unknown as fs.Stats);
         }
         return origStat(p);
-      }) as typeof fs.statSync);
+      }) as typeof fs.promises.stat);
       debugMock.mockClear();
       try {
         const merged = await loadUsageHistoryWithLive();
