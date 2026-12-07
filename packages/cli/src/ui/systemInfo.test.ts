@@ -10,6 +10,7 @@ import {
   getExtendedSystemInfo,
   getGitVersion,
   getNpmVersion,
+  probeNpmVersion,
   getSandboxEnv,
   getIdeClientName,
 } from './systemInfo.js';
@@ -485,6 +486,219 @@ describe('systemInfo', () => {
         throw err;
       }) as unknown as typeof child_process.execFile);
       expect(await getGitVersion()).toBe('unknown');
+    });
+
+    it('should trigger Windows fallback on EINVAL and avoid redundant probe on win32 whitespace stdout (R2-3)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const nodeDir = makeTempDir();
+      createFile(path.join(nodeDir, 'npm.cmd'));
+      const npmCli = path.join(
+        nodeDir,
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      createFile(npmCli);
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(nodeDir, 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, PATH: nodeDir };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        _options: object,
+        callback: ExecFileCb,
+      ) => {
+        if (file === 'npm') {
+          const err = new Error('spawn npm EINVAL') as NodeJS.ErrnoException;
+          err.code = 'EINVAL';
+          callback(err, '', '');
+        } else if (file === process.execPath && args[0] === npmCli) {
+          callback(null, '11.3.0\n', '');
+        } else {
+          callback(new Error('unexpected call'), '', '');
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      expect(await getNpmVersion()).toBe('11.3.0');
+      expect(mockedExecFile).toHaveBeenCalledTimes(2);
+
+      // Whitespace-only stdout on win32 succeeded (no errorCode), so fallback must not spawn.
+      mockedExecFile.mockClear();
+      setExecFileStdout('   \r\n\t ');
+      expect(await getNpmVersion()).toBe('unknown');
+      expect(mockedExecFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('should subtract elapsed time for the Windows fallback timeout and abort when budget is exhausted (R2-2)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const nodeDir = makeTempDir();
+      createFile(path.join(nodeDir, 'npm.cmd'));
+      const npmCli = path.join(
+        nodeDir,
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      createFile(npmCli);
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(nodeDir, 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, PATH: nodeDir };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      const observedTimeouts: Array<number | undefined> = [];
+      let nowMs = 1_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      try {
+        mockedExecFile.mockImplementation(((
+          file: string,
+          args: readonly string[],
+          options: { timeout?: number },
+          callback: ExecFileCb,
+        ) => {
+          observedTimeouts.push(options.timeout);
+          if (file === 'npm') {
+            nowMs += 1_200;
+            const err = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+            err.code = 'ENOENT';
+            callback(err, '', '');
+          } else if (file === process.execPath && args[0] === npmCli) {
+            callback(null, '11.4.0\n', '');
+          } else {
+            callback(new Error('unexpected call'), '', '');
+          }
+          return {};
+        }) as unknown as typeof child_process.execFile);
+
+        expect(await getNpmVersion()).toBe('11.4.0');
+        expect(observedTimeouts).toEqual([5_000, 3_800]);
+
+        // Exhausted budget (>= 5000ms) must return ETIMEDOUT without spawning fallback.
+        mockedExecFile.mockClear();
+        observedTimeouts.length = 0;
+        nowMs = 10_000;
+        mockedExecFile.mockImplementation(((
+          file: string,
+          _args: readonly string[],
+          options: { timeout?: number },
+          callback: ExecFileCb,
+        ) => {
+          observedTimeouts.push(options.timeout);
+          if (file === 'npm') {
+            nowMs += 5_000;
+            const err = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+            err.code = 'ENOENT';
+            callback(err, '', '');
+          } else {
+            callback(new Error('fallback should not run'), '', '');
+          }
+          return {};
+        }) as unknown as typeof child_process.execFile);
+
+        expect(await probeNpmVersion()).toEqual({
+          version: 'unknown',
+          errorCode: 'ETIMEDOUT',
+        });
+        expect(mockedExecFile).toHaveBeenCalledTimes(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('should skip non-existent or self-entrypoint npm_execpath and fall back to PATH (R2-4)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const nodeDir = makeTempDir();
+      createFile(path.join(nodeDir, 'npm.cmd'));
+      const pathNpmCli = path.join(
+        nodeDir,
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      createFile(pathNpmCli);
+      const missingNpmCli = path.join(makeTempDir(), 'npm-cli.js');
+      const selfNpmCli = path.join(makeTempDir(), 'npm-cli.js');
+      createFile(selfNpmCli);
+
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(makeTempDir(), 'node.exe'),
+        configurable: true,
+      });
+
+      const originalArgv1 = process.argv[1];
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        _options: object,
+        callback: ExecFileCb,
+      ) => {
+        if (file === 'npm') {
+          const err = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          callback(err, '', '');
+        } else if (file === process.execPath && args[0] === pathNpmCli) {
+          callback(null, '11.5.0\n', '');
+        } else if (file === process.execPath && args[0] === missingNpmCli) {
+          callback(null, '99.0.0\n', '');
+        } else if (file === process.execPath && args[0] === selfNpmCli) {
+          callback(null, '88.0.0\n', '');
+        } else {
+          callback(new Error('unexpected call'), '', '');
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      try {
+        // 1. Stale/non-existent npm_execpath must be skipped in favor of PATH.
+        process.env = {
+          ...originalEnv,
+          PATH: nodeDir,
+          npm_execpath: missingNpmCli,
+        };
+        delete process.env['Path'];
+        expect(await getNpmVersion()).toBe('11.5.0');
+
+        // 2. npm_execpath matching process.argv[1] must be skipped in favor of PATH.
+        process.argv[1] = selfNpmCli;
+        process.env['npm_execpath'] = selfNpmCli;
+        expect(await getNpmVersion()).toBe('11.5.0');
+      } finally {
+        process.argv[1] = originalArgv1;
+      }
+    });
+
+    it('should report resolutionFailed when Windows fallback cannot find npm-cli.js (R2-1)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const shimOnlyDir = makeTempDir();
+      createFile(path.join(shimOnlyDir, 'npm.cmd'));
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(makeTempDir(), 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, PATH: shimOnlyDir };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      const enoent = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+      enoent.code = 'ENOENT';
+      setExecFileError(enoent);
+
+      expect(await probeNpmVersion()).toEqual({
+        version: 'unknown',
+        errorCode: 'ENOENT',
+        resolutionFailed: true,
+      });
     });
   });
 

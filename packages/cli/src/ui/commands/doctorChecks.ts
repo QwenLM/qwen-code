@@ -6,7 +6,7 @@
 
 import process from 'node:process';
 import os from 'node:os';
-import { getNpmVersion, getGitVersion } from '../systemInfo.js';
+import { probeNpmVersion, getGitVersion } from '../systemInfo.js';
 import { validateAuthMethod } from '../../config/auth.js';
 import {
   findProviderByCredentials,
@@ -44,8 +44,43 @@ function checkNodeVersion(): DoctorCheckResult {
 }
 
 async function checkNpmVersion(): Promise<DoctorCheckResult> {
-  const version = await getNpmVersion();
-  if (version === 'unknown') {
+  const probe = await probeNpmVersion();
+  if (probe.version === 'unknown') {
+    if (probe.errorCode === 'ETIMEDOUT') {
+      return {
+        category: t('System'),
+        name: t('npm version'),
+        status: 'warn',
+        message: t('timed out'),
+        detail: t(
+          'npm version probe timed out. npm may be installed, but took too long to respond.',
+        ),
+      };
+    }
+    if (probe.resolutionFailed) {
+      return {
+        category: t('System'),
+        name: t('npm version'),
+        status: 'warn',
+        message: t('unresolved'),
+        detail: t(
+          'Could not locate npm-cli.js on Windows (error: {{code}}). Ensure Node.js/npm is properly installed.',
+          { code: probe.errorCode ?? 'unknown' },
+        ),
+      };
+    }
+    if (probe.errorCode && probe.errorCode !== 'ENOENT') {
+      return {
+        category: t('System'),
+        name: t('npm version'),
+        status: 'warn',
+        message: t('probe failed'),
+        detail: t(
+          'Failed to probe npm version ({{code}}). Some features may not work.',
+          { code: probe.errorCode },
+        ),
+      };
+    }
     return {
       category: t('System'),
       name: t('npm version'),
@@ -58,7 +93,7 @@ async function checkNpmVersion(): Promise<DoctorCheckResult> {
     category: t('System'),
     name: t('npm version'),
     status: 'pass',
-    message: version,
+    message: probe.version,
   };
 }
 

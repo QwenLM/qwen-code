@@ -211,12 +211,18 @@ function resolveWindowsNpmCliPath(): string | null {
   return null;
 }
 
+export interface NpmVersionProbeResult {
+  version: string;
+  errorCode?: string;
+  resolutionFailed?: boolean;
+}
+
 /**
- * Gets the NPM version, handling cases where npm might not be available.
- * Returns 'unknown' if npm command fails, is not found, or exceeds the
- * version-probe timeout.
+ * Probes the NPM version and returns structured failure diagnostics so callers
+ * like `/doctor` can distinguish not-found (`ENOENT`), timeout (`ETIMEDOUT`),
+ * Windows `npm-cli.js` resolution failure, and other probe errors.
  */
-export async function getNpmVersion(): Promise<string> {
+export async function probeNpmVersion(): Promise<NpmVersionProbeResult> {
   const startedAt = Date.now();
   const direct = await probeVersion('npm');
   if (
@@ -224,23 +230,35 @@ export async function getNpmVersion(): Promise<string> {
     process.platform !== 'win32' ||
     (direct.errorCode !== 'ENOENT' && direct.errorCode !== 'EINVAL')
   ) {
-    return direct.version;
+    return direct;
   }
   const remainingTimeoutMs =
     VERSION_PROBE_TIMEOUT_MS - (Date.now() - startedAt);
   if (remainingTimeoutMs <= 0) {
-    return 'unknown';
+    return { version: 'unknown', errorCode: 'ETIMEDOUT' };
   }
   const npmCliPath = resolveWindowsNpmCliPath();
   if (!npmCliPath) {
-    return 'unknown';
+    return {
+      version: 'unknown',
+      errorCode: direct.errorCode,
+      resolutionFailed: true,
+    };
   }
-  const fallback = await probeVersion(
+  return probeVersion(
     process.execPath,
     [npmCliPath, '--version'],
     remainingTimeoutMs,
   );
-  return fallback.version;
+}
+
+/**
+ * Gets the NPM version, handling cases where npm might not be available.
+ * Returns 'unknown' if npm command fails, is not found, or exceeds the
+ * version-probe timeout.
+ */
+export async function getNpmVersion(): Promise<string> {
+  return (await probeNpmVersion()).version;
 }
 
 /**
