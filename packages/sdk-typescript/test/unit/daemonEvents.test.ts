@@ -2411,6 +2411,48 @@ describe('PR 21 — auth device-flow events', () => {
       },
     );
 
+    it('approval_mode_changed: ignores events targeting another session when sessionId is known', () => {
+      const initial = createDaemonSessionViewState({
+        sessionId: 'sess-b',
+        approvalMode: 'plan',
+        planExecutionMode: 'default',
+      });
+      const ignored = reduceDaemonSessionEvent(initial, {
+        id: 10,
+        v: 1,
+        type: 'approval_mode_changed',
+        originatorClientId: 'client-A',
+        data: {
+          sessionId: 'sess-a',
+          previous: 'default',
+          next: 'yolo',
+          persisted: true,
+        },
+      });
+      expect(ignored.lastEventId).toBe(10);
+      expect(ignored.approvalMode).toBe('plan');
+      expect(ignored.planExecutionMode).toBe('default');
+      expect(ignored.approvalModeChangedCount).toBe(0);
+      expect(ignored.lastApprovalModeChange).toBeUndefined();
+
+      const applied = reduceDaemonSessionEvent(ignored, {
+        id: 11,
+        v: 1,
+        type: 'approval_mode_changed',
+        originatorClientId: 'client-B',
+        data: {
+          sessionId: 'sess-b',
+          previous: 'plan',
+          next: 'auto-edit',
+          persisted: false,
+        },
+      });
+      expect(applied.lastEventId).toBe(11);
+      expect(applied.approvalMode).toBe('auto-edit');
+      expect(applied.planExecutionMode).toBeUndefined();
+      expect(applied.approvalModeChangedCount).toBe(1);
+    });
+
     it('approval_mode_changed: increments counter, copies envelope originator', () => {
       const next = reduceDaemonSessionEvent(createDaemonSessionViewState(), {
         id: 5,

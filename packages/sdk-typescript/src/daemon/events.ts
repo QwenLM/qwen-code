@@ -2290,6 +2290,13 @@ export function reduceDaemonSessionEvent(
     // populate, but the field exists on the Data interfaces) and falls
     // back to the envelope.
     case 'approval_mode_changed':
+      if (
+        base.sessionId &&
+        event.data.sessionId &&
+        event.data.sessionId !== base.sessionId
+      ) {
+        return base;
+      }
       return {
         ...base,
         approvalMode: event.data.next,
