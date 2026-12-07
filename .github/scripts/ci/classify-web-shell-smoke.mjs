@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+
+// Paths that can affect either Playwright suite inside `web_shell_e2e_smoke`:
+// - `packages/web-shell/**` + its workspace dependencies and `cli/src/serve/`
+//   (imported by `client/e2e/utils/generatedUiSandbox.ts` and daemon contracts)
+// - `integration-tests/chat-transcript-document.test.ts` + its export/template
+//   dependencies (`packages/web-templates/`, `packages/cli/src/ui/utils/export/`)
+// - Root workspace/dependency/tsconfig and workflow/classifier files.
+const WEB_SHELL_SMOKE_PREFIXES = [
+  'packages/web-shell/',
+  'packages/web-templates/',
+  'packages/acp-bridge/',
+  'packages/sdk-typescript/',
+  'packages/channels/',
+  'packages/cli/src/serve/',
+  'packages/cli/src/ui/utils/export/',
+  'integration-tests/fixtures/chat-transcript-contract/',
+];
+
+const WEB_SHELL_SMOKE_EXACT_FILES = new Set([
+  'integration-tests/chat-transcript-document.test.ts',
+  'integration-tests/document-export-budget.ts',
+  'integration-tests/published-renderer-assets.ts',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  '.pnpmfile.mjs',
+  '.github/workflows/ci.yml',
+  '.github/scripts/ci/classify-pr-profile.sh',
+  '.github/scripts/ci/classify-web-shell-smoke.mjs',
+]);
+
+function matchesWebShellSmoke(file) {
+  const normalized = file.replace(/\\/g, '/');
+  if (WEB_SHELL_SMOKE_EXACT_FILES.has(normalized)) return true;
+  if (/^tsconfig(?:\.[^/]+)?\.json$/.test(normalized)) return true;
+  return WEB_SHELL_SMOKE_PREFIXES.some((prefix) =>
+    normalized.startsWith(prefix),
+  );
+}
+
+function entryTriggersWebShellSmoke(entry) {
+  if (typeof entry === 'string') return matchesWebShellSmoke(entry);
+  const filename = entry?.filename;
+  if (!filename) return true;
+  if (matchesWebShellSmoke(filename)) return true;
+  if (entry.status === 'renamed') {
+    if (!entry.previous_filename) return true;
+    return matchesWebShellSmoke(entry.previous_filename);
+  }
+  return false;
+}
+
+export function classifyChangedFiles(files) {
+  const changedFiles = files.filter(Boolean);
+  if (changedFiles.length === 0) return 'true';
+  return changedFiles.some(entryTriggersWebShellSmoke) ? 'true' : 'false';
+}
+
+function parseChangedFiles(text) {
+  return text
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return line;
+      }
+    });
+}
+
+function main() {
+  const filePath = process.argv[2];
+  if (!filePath) {
+    console.log('true');
+    return;
+  }
+
+  try {
+    const files = parseChangedFiles(readFileSync(filePath, 'utf8'));
+    console.log(classifyChangedFiles(files));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`::warning::Failed to read changed files: ${message}`);
+    console.log('true');
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main();
+}

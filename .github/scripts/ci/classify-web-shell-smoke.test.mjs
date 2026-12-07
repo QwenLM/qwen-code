@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { classifyChangedFiles } from './classify-web-shell-smoke.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(HERE, 'classify-web-shell-smoke.mjs');
+
+describe('classify-web-shell-smoke', () => {
+  it('triggers on web-shell, workspace dependencies, serve, transcript export, and root/CI files', () => {
+    const triggers = [
+      'packages/web-shell/client/App.tsx',
+      'packages/web-templates/src/index.ts',
+      'packages/acp-bridge/src/index.ts',
+      'packages/sdk-typescript/src/client.ts',
+      'packages/channels/github/src/index.ts',
+      'packages/cli/src/serve/mcp-app-sandbox.ts',
+      'packages/cli/src/ui/utils/export/formatters/html.ts',
+      'integration-tests/chat-transcript-document.test.ts',
+      'integration-tests/document-export-budget.ts',
+      'integration-tests/published-renderer-assets.ts',
+      'integration-tests/fixtures/chat-transcript-contract/v1/sample.json',
+      'package.json',
+      'pnpm-lock.yaml',
+      'pnpm-workspace.yaml',
+      '.pnpmfile.mjs',
+      'tsconfig.json',
+      'tsconfig.base.json',
+      '.github/workflows/ci.yml',
+      '.github/scripts/ci/classify-pr-profile.sh',
+      '.github/scripts/ci/classify-web-shell-smoke.mjs',
+    ];
+    for (const file of triggers) {
+      assert.equal(classifyChangedFiles([file]), 'true', file);
+    }
+  });
+
+  it('skips for unrelated packages, CLI TUI/core changes, scripts, and docs', () => {
+    const skips = [
+      'packages/core/src/core/client.ts',
+      'packages/cli/src/ui/components/InputPrompt.tsx',
+      'packages/cli/src/commands/review.ts',
+      'packages/vscode-ide-companion/src/extension.ts',
+      'packages/chrome-extension/src/background/service-worker.ts',
+      'packages/qwen-live/src/orchestrator/live-session.ts',
+      'scripts/lint.js',
+      '.github/scripts/check-disk-floor.sh',
+      'docs/users/features/headless.md',
+    ];
+    assert.equal(classifyChangedFiles(skips), 'false');
+  });
+
+  it('triggers when any file in a mixed PR matches', () => {
+    assert.equal(
+      classifyChangedFiles([
+        'packages/core/src/core/client.ts',
+        'packages/web-shell/client/App.tsx',
+      ]),
+      'true',
+    );
+  });
+
+  it('checks previous_filename on renames and fails open on empty or malformed entries', () => {
+    assert.equal(classifyChangedFiles([]), 'true');
+    assert.equal(classifyChangedFiles([{}]), 'true');
+    assert.equal(
+      classifyChangedFiles([
+        {
+          filename: 'packages/core/src/moved.ts',
+          status: 'renamed',
+          previous_filename: 'packages/web-shell/client/old.ts',
+        },
+      ]),
+      'true',
+    );
+    assert.equal(
+      classifyChangedFiles([
+        {
+          filename: 'packages/core/src/moved.ts',
+          status: 'renamed',
+        },
+      ]),
+      'true',
+    );
+    assert.equal(
+      classifyChangedFiles([
+        {
+          filename: 'packages/core/src/new.ts',
+          status: 'renamed',
+          previous_filename: 'packages/core/src/old.ts',
+        },
+      ]),
+      'false',
+    );
+  });
+
+  it('runs as a CLI against a JSONL changed-files listing and fails open without input', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'classify-web-shell-smoke-'));
+    try {
+      const listPath = join(dir, 'files.jsonl');
+      writeFileSync(
+        listPath,
+        `${JSON.stringify({ filename: 'packages/core/src/a.ts', status: 'modified' })}\n`,
+      );
+      assert.equal(
+        execFileSync(process.execPath, [SCRIPT, listPath], {
+          encoding: 'utf8',
+        }).trim(),
+        'false',
+      );
+      assert.equal(
+        execFileSync(process.execPath, [SCRIPT], { encoding: 'utf8' }).trim(),
+        'true',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

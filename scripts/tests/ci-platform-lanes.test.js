@@ -714,6 +714,10 @@ const gateRunsOn = (cond, event, results = {}) => {
     // re-derive this helper's verdict before adding such a gate.
     [/needs\.classify_pr\.outputs\.skip_ci/g, '"false"'],
     [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
+    [
+      /needs\.classify_pr\.outputs\.web_shell_smoke/g,
+      JSON.stringify(results.web_shell_smoke ?? 'true'),
+    ],
     // One rule per result term: an earlier constant would consume the term
     // before `results` could override it. `?? 'success'` is a normal run.
     [
@@ -755,6 +759,13 @@ it('defers PR browser smoke until every required check passes', () => {
   const noIntegration = { integration_no_ak_result: 'skipped' };
   expect(gateRunsOn(smoke, 'pull_request', noIntegration)).toBe(false);
   expect(gateRunsOn(smoke, 'workflow_dispatch', noIntegration)).toBe(true);
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: 'false' })).toBe(
+    false,
+  );
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: '' })).toBe(true);
+  expect(
+    gateRunsOn(smoke, 'workflow_dispatch', { web_shell_smoke: 'false' }),
+  ).toBe(true);
 });
 
 it('reports the browser smoke result only when the shards ran', () => {
