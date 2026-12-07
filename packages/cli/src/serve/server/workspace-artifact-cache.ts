@@ -20,6 +20,7 @@ import {
   type BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   readPersistedWorkspaceArtifactLibrary,
   readPersistedWorkspaceSessionMetadata,
@@ -173,6 +174,7 @@ export class WorkspaceArtifactCache {
         writableEnded?: boolean;
         destroyed?: boolean;
       };
+      canPrefetchSession?: (sessionId: string) => boolean;
     } = {},
   ): Promise<T> {
     if (
@@ -200,32 +202,41 @@ export class WorkspaceArtifactCache {
     const batchSignal = closeController?.signal;
 
     try {
-      const liveIds = new Set(
-        this.runtime.bridge
-          .listWorkspaceSessions(this.runtime.workspaceCwd)
-          .map((item) => item.sessionId.toLowerCase()),
-      );
-      const coldIds = sessionIds.filter(
-        (sessionId) => !liveIds.has(sessionId.toLowerCase()),
-      );
-      if (coldIds.length === 0) return await fn();
+      const eligibleIds = options.canPrefetchSession
+        ? sessionIds.filter(options.canPrefetchSession)
+        : (() => {
+            const liveIds = new Set(
+              this.runtime.bridge
+                .listWorkspaceSessions(this.runtime.workspaceCwd)
+                .map((item) => item.sessionId.toLowerCase()),
+            );
+            return sessionIds.filter(
+              (sessionId) => !liveIds.has(sessionId.toLowerCase()),
+            );
+          })();
+      if (eligibleIds.length === 0) return await fn();
 
+      const service = createWorkspaceRuntimeSessionService(this.runtime);
       const candidates = await collectArtifactScanBatchCandidates(
-        this.directories[0]!,
-        coldIds,
-        {
-          shouldSkipSession: async (sessionId) => {
-            const cached = this.entries.get(sessionId);
-            if (cached?.kind !== 'cold') return false;
+        eligibleIds,
+        async (sessionId) => {
+          const cached = this.entries.get(sessionId);
+          if (cached?.kind === 'cold') {
             try {
-              return (
+              if (
                 cached.fingerprint ===
                 (await this.readSessionFingerprint(sessionId))
-              );
+              ) {
+                return undefined;
+              }
             } catch {
-              return true;
+              return undefined;
             }
-          },
+          }
+          return await service.resolveArtifactScanCandidate(sessionId);
+        },
+        {
+          ...(batchSignal ? { signal: batchSignal } : {}),
         },
       );
       const batch = startArtifactScanBatch(candidates, {

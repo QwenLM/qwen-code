@@ -23,6 +23,7 @@ import {
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
 import {
+  ARTIFACT_SCAN_CANDIDATE_CONCURRENCY,
   RUST_ARTIFACT_SCAN_DEFAULT_MIN_BYTES,
   RUST_ARTIFACT_SCAN_DEFAULT_MIN_FILES,
   collectArtifactScanBatchCandidates,
@@ -801,13 +802,281 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
       // Consumed slot is immediately evicted (re-reading returns undefined).
       expect(await batch!.lookup.get(identities[0]!, limits)).toBeUndefined();
 
+      // Exact 2x ceiling (4096 B) admits only identities[0] (~2.9 KiB); all
+      // remaining 3 entries exceed 4096 B and must be dropped to undefined.
       const remaining = await Promise.all(
         identities.slice(1).map((id) => batch!.lookup.get(id, limits)),
       );
-      expect(remaining.some((entry) => entry === undefined)).toBe(true);
+      expect(remaining).toEqual([undefined, undefined, undefined]);
     } finally {
       batch!.dispose();
     }
+  });
+
+  it('frees retained bytes upon interleaved consumption so subsequent near-cap results are admitted', async () => {
+    const fakeBin = path.join(tempDir, 'fake-helper-interleaved');
+    await fs.writeFile(fakeBin, '');
+    process.env['QWEN_SESSION_SCAN_BIN'] = fakeBin;
+    process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
+    // Per-file cap = 2048 -> batch aggregate ceiling = 4096 bytes.
+    setArtifactLibraryMaxRetainedEstimateBytesForTest(2048);
+
+    const identities: PrefetchedArtifactScanIdentity[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const sid = randomUUID();
+      const fp = path.join(tempDir, `interleave-${i}-${sid}.jsonl`);
+      await fs.writeFile(fp, '{"u":1}\n');
+      const st = await fs.lstat(fp);
+      identities.push({
+        filePath: fp,
+        expectedSessionId: sid,
+        size: st.size,
+        dev: st.dev,
+        ino: st.ino,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+      });
+    }
+
+    let childRef: ReturnType<typeof makeFakeChild> | undefined;
+    let stdinEnded!: () => void;
+    const stdinReady = new Promise<void>((resolve) => {
+      stdinEnded = resolve;
+    });
+    setSessionArtifactScanSpawnForTesting((() => {
+      childRef = makeFakeChild();
+      childRef.stdin.resume();
+      childRef.stdin.on('end', () => {
+        childRef!.stdout.write('{"version":1,"type":"header"}\n');
+        stdinEnded();
+      });
+      return childRef;
+    }) as unknown as typeof spawn);
+
+    const makeNearCapLine = (identity: PrefetchedArtifactScanIdentity) =>
+      JSON.stringify({
+        type: 'result',
+        key: identity.filePath,
+        status: 'ok',
+        firstCwd: tempDir,
+        firstVersion: '0.29.5',
+        artifactParentUuid: 'u1',
+        artifactRecords: [
+          makeArtifactEventRecord(identity.expectedSessionId, tempDir, {
+            uuid: 'art-near-cap',
+            parentUuid: 'u1',
+            sequence: 1,
+            workspacePath: 'near-cap.md',
+            title: 't'.repeat(600),
+          }),
+        ],
+      }) + '\n';
+
+    const batch = startArtifactScanBatch(identities);
+    expect(batch).toBeDefined();
+    await stdinReady;
+    const limits = { maxLineBytes: 32 * 1024 * 1024, maxRetainedBytes: 2048 };
+    try {
+      // Emit only result[0] (~2.9 KiB < 4096 B), consume it to free its bytes,
+      // then emit result[1] (~2.9 KiB). Without release-on-consume, live bytes
+      // would stay at ~2.9 KiB and result[1] (~5.8 KiB total) would be dropped.
+      childRef!.stdout.write(makeNearCapLine(identities[0]!));
+      const first = await batch!.lookup.get(identities[0]!, limits);
+      expect(first?.status).toBe('ok');
+
+      childRef!.stdout.write(makeNearCapLine(identities[1]!));
+      childRef!.stdout.end('{"type":"done"}\n');
+      childRef!.exitCode = 0;
+      childRef!.emit('close', 0, null);
+
+      const second = await batch!.lookup.get(identities[1]!, limits);
+      expect(second?.status).toBe('ok');
+    } finally {
+      batch!.dispose();
+    }
+  });
+
+  it('accounts for metadata on empty-artifact ok results under the batch aggregate ceiling', async () => {
+    const fakeBin = path.join(tempDir, 'fake-helper-empty-meta-cap');
+    await fs.writeFile(fakeBin, '');
+    process.env['QWEN_SESSION_SCAN_BIN'] = fakeBin;
+    process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
+    // Per-file cap = 1024 -> batch aggregate ceiling = 2048 bytes.
+    setArtifactLibraryMaxRetainedEstimateBytesForTest(1024);
+
+    const identities: PrefetchedArtifactScanIdentity[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const sid = randomUUID();
+      const fp = path.join(tempDir, `meta-empty-${i}-${sid}.jsonl`);
+      await fs.writeFile(fp, '{"u":1}\n');
+      const st = await fs.lstat(fp);
+      identities.push({
+        filePath: fp,
+        expectedSessionId: sid,
+        size: st.size,
+        dev: st.dev,
+        ino: st.ino,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+      });
+    }
+
+    let streamFinished!: () => void;
+    const streamDone = new Promise<void>((resolve) => {
+      streamFinished = resolve;
+    });
+    setSessionArtifactScanSpawnForTesting((() => {
+      const child = makeFakeChild();
+      child.stdin.resume();
+      child.stdin.on('end', () => {
+        child.stdout.write('{"version":1,"type":"header"}\n');
+        // Each empty-artifact result line is ~450 chars -> ~1156 B estimate.
+        // Under a 2048 B aggregate cap, only result[0] fits; results[1..5]
+        // must drop to undefined even though artifactRecords is [].
+        for (const id of identities) {
+          child.stdout.write(
+            JSON.stringify({
+              type: 'result',
+              key: id.filePath,
+              status: 'ok',
+              firstCwd: tempDir,
+              firstVersion: 'v'.repeat(180),
+              artifactParentUuid: 'p'.repeat(180),
+              artifactRecords: [],
+            }) + '\n',
+          );
+        }
+        child.stdout.end('{"type":"done"}\n');
+        child.exitCode = 0;
+        child.emit('close', 0, null);
+        streamFinished();
+      });
+      return child;
+    }) as unknown as typeof spawn);
+
+    const batch = startArtifactScanBatch(identities);
+    expect(batch).toBeDefined();
+    await streamDone;
+    const limits = { maxLineBytes: 32 * 1024 * 1024, maxRetainedBytes: 1024 };
+    try {
+      const hits = await Promise.all(
+        identities.map((id) => batch!.lookup.get(id, limits)),
+      );
+      expect(hits[0]?.status).toBe('ok');
+      expect(hits.slice(1)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      batch!.dispose();
+    }
+  });
+
+  it('bounds candidate inspection concurrency and stops dispatching further checks after abort', async () => {
+    const ids = Array.from({ length: 24 }, () => randomUUID());
+
+    // 1. Bounded concurrency <= ARTIFACT_SCAN_CANDIDATE_CONCURRENCY (8) across 24 IDs.
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolved = await collectArtifactScanBatchCandidates(
+      ids,
+      async (sid) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight -= 1;
+        return {
+          filePath: path.join(tempDir, `${sid}.jsonl`),
+          expectedSessionId: sid,
+          size: 100,
+          dev: 1,
+          ino: 1,
+          mtimeMs: 1,
+          ctimeMs: 1,
+        };
+      },
+    );
+    expect(resolved).toHaveLength(24);
+    expect(maxInFlight).toBeLessThanOrEqual(
+      ARTIFACT_SCAN_CANDIDATE_CONCURRENCY,
+    );
+
+    // 2. Aborting mid-collection stops submitting remaining session IDs.
+    const abortController = new AbortController();
+    let invoked = 0;
+    const aborted = await collectArtifactScanBatchCandidates(
+      ids,
+      async (sid) => {
+        invoked += 1;
+        if (invoked === 2) {
+          abortController.abort();
+        }
+        await new Promise((r) => setTimeout(r, 5));
+        return {
+          filePath: path.join(tempDir, `${sid}.jsonl`),
+          expectedSessionId: sid,
+          size: 100,
+          dev: 1,
+          ino: 1,
+          mtimeMs: 1,
+          ctimeMs: 1,
+        };
+      },
+      { signal: abortController.signal },
+    );
+    expect(aborted).toEqual([]);
+    expect(invoked).toBeLessThan(ids.length);
+  });
+
+  it('excludes foreign-workspace transcripts sharing the same sanitized chats directory before prefetch', async () => {
+    const wsA = path.join(tempDir, 'shared_ws');
+    const wsB = path.join(tempDir, 'shared-ws');
+    const rt = path.join(tempDir, 'shared-rt');
+    await fs.mkdir(wsA);
+    await fs.mkdir(wsB);
+    const storageA = new Storage(wsA, rt);
+    const storageB = new Storage(wsB, rt);
+    // Confirm both workspaces collide onto the exact same sanitized chats dir.
+    expect(storageA.getProjectDir()).toBe(storageB.getProjectDir());
+    const sharedChats = path.join(storageA.getProjectDir(), 'chats');
+    await fs.mkdir(sharedChats, { recursive: true });
+
+    const idA = randomUUID();
+    const idB = randomUUID();
+    await fs.writeFile(
+      path.join(sharedChats, `${idA}.jsonl`),
+      JSON.stringify({
+        uuid: 'uA',
+        parentUuid: null,
+        sessionId: idA,
+        cwd: wsA,
+        timestamp: STAMP,
+        version: '0.29.5',
+        type: 'user',
+      }) + '\n',
+    );
+    await fs.writeFile(
+      path.join(sharedChats, `${idB}.jsonl`),
+      JSON.stringify({
+        uuid: 'uB',
+        parentUuid: null,
+        sessionId: idB,
+        cwd: wsB,
+        timestamp: STAMP,
+        version: '0.29.5',
+        type: 'user',
+      }) + '\n',
+    );
+
+    const serviceA = new SessionService(wsA, { runtimeBaseDir: rt });
+    const candidates = await collectArtifactScanBatchCandidates(
+      [idA, idB],
+      (sid) => serviceA.resolveArtifactScanCandidate(sid),
+    );
+    expect(candidates.map((c) => c.expectedSessionId)).toEqual([idA]);
   });
 
   it('exercises both service-level changed arms: throws on real post-lstat mutation and falls back to JS on transient mismatch', async () => {
@@ -1998,11 +2267,11 @@ describe.skipIf(!hasRealBinary)(
 
       // Rust batch with low threshold + tight shared budget to also exercise
       // multi-worker deferral in cmd_scan_artifacts while fitting all 10 small
-      // results under the 2x TS aggregate retention cap.
+      // results (including empty-artifact metadata) under the 2x TS ceiling.
       delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
       process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
       process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = String(100 * 1024 * 1024);
-      setArtifactLibraryMaxRetainedEstimateBytesForTest(8192);
+      setArtifactLibraryMaxRetainedEstimateBytesForTest(16384);
 
       let spawnCount = 0;
       setSessionArtifactScanSpawnForTesting(((
@@ -2012,9 +2281,8 @@ describe.skipIf(!hasRealBinary)(
         return spawn(...args);
       }) as typeof spawn);
 
-      const candidates = await collectArtifactScanBatchCandidates(
-        chatsDir,
-        ids,
+      const candidates = await collectArtifactScanBatchCandidates(ids, (sid) =>
+        service.resolveArtifactScanCandidate(sid),
       );
       const batch = startArtifactScanBatch(candidates);
       expect(batch).toBeDefined();

@@ -9734,7 +9734,13 @@ export function registerSessionRoutes(
                   );
                   if (rejected?.status === 'rejected') throw rejected.reason;
                 },
-                { cancelOnClose: res },
+                {
+                  cancelOnClose: res,
+                  canPrefetchSession: (sessionId) =>
+                    !isInternalWorkspaceRuntime(runtime) &&
+                    workspaceRegistry.resolveLiveSessionOwner(sessionId)
+                      .kind === 'not_found',
+                },
               );
               if (res.destroyed || stream?.closed) return;
               assertOpen?.();

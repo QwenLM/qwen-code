@@ -18,6 +18,7 @@ import {
   scanArtifactLibraryRecordsDualTrack,
   setArtifactLibraryMaxRetainedEstimateBytesForTest,
   setArtifactLibraryRetainedRecordsHookForTest,
+  type PrefetchedArtifactScanIdentity,
 } from './session-artifact-scanner.js';
 import {
   restoreSessionSources,
@@ -4137,6 +4138,40 @@ export class SessionService {
       journalWarnings,
       // Parenting to side records would hide this removal on conversation replay.
       artifactParentUuid: messages.at(-1)?.uuid ?? null,
+    };
+  }
+
+  async resolveArtifactScanCandidate(
+    sessionId: string,
+  ): Promise<PrefetchedArtifactScanIdentity | undefined> {
+    let physical: MaintainableSessionSnapshot;
+    try {
+      physical = await this.resolveMaintainableSessionSnapshot(sessionId);
+    } catch {
+      return undefined;
+    }
+    if (
+      !physical.location ||
+      physical.location === 'conflict' ||
+      physical.identities.length !== 1
+    ) {
+      return undefined;
+    }
+    const identity = physical.identities[0]!;
+    if (
+      identity.size <= 0 ||
+      identity.size > SESSION_TRANSCRIPT_MAX_INDEX_BYTES
+    ) {
+      return undefined;
+    }
+    return {
+      filePath: identity.filePath,
+      expectedSessionId: sessionId,
+      size: identity.size,
+      dev: identity.dev,
+      ino: identity.ino,
+      mtimeMs: identity.mtimeMs,
+      ctimeMs: identity.ctimeMs,
     };
   }
 

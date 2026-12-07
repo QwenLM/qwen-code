@@ -406,6 +406,99 @@ describe('artifact library session metadata', () => {
         expect(disconnectBatch[2]?.artifacts.map((a) => a.id)).toEqual([
           thirdArtifactId,
         ]);
+
+        // Ownership isolation: two workspaces whose sanitizeCwd collides onto
+        // the same chats directory + a session owned live by another workspace.
+        // Only Workspace A's owned cold transcripts may be sent to the helper.
+        const collideRoot = await fs.mkdtemp(
+          path.join(os.tmpdir(), 'qwen-collide-art-'),
+        );
+        try {
+          const wsA = path.join(collideRoot, 'proj_one');
+          const wsB = path.join(collideRoot, 'proj-one');
+          await fs.mkdir(wsA);
+          await fs.mkdir(wsB);
+          const storageA = new Storage(wsA, runtime.sessionRuntimeBaseDir);
+          const storageB = new Storage(wsB, runtime.sessionRuntimeBaseDir);
+          expect(storageA.getProjectDir()).toBe(storageB.getProjectDir());
+          const sharedChats = path.join(storageA.getProjectDir(), 'chats');
+          await fs.mkdir(sharedChats, { recursive: true });
+
+          const ownedA1 = '550e8400-e29b-41d4-a716-446655440101';
+          const ownedA2 = '550e8400-e29b-41d4-a716-446655440102';
+          const foreignB = '550e8400-e29b-41d4-a716-446655440103';
+          const liveOtherWs = '550e8400-e29b-41d4-a716-446655440104';
+          const writeTranscript = (sid: string, cwdVal: string) =>
+            fs.writeFile(
+              path.join(sharedChats, `${sid}.jsonl`),
+              JSON.stringify({
+                uuid: `u-${sid}`,
+                parentUuid: null,
+                sessionId: sid,
+                cwd: cwdVal,
+                timestamp: createdAt,
+                version: '0.29.5',
+                type: 'user',
+                message: { role: 'user', parts: [{ text: sid }] },
+              }) + '\n',
+            );
+          await Promise.all([
+            writeTranscript(ownedA1, wsA),
+            writeTranscript(ownedA2, wsA),
+            writeTranscript(foreignB, wsB),
+            writeTranscript(liveOtherWs, wsA),
+          ]);
+
+          const runtimeA = {
+            ...runtime,
+            workspaceCwd: wsA,
+            bridge: {
+              ...runtime.bridge,
+              listWorkspaceSessions: vi.fn(() => []),
+              getSessionSummary: vi.fn((sid: string) => {
+                throw new SessionNotFoundError(sid);
+              }),
+            },
+          } as unknown as WorkspaceRuntime;
+
+          const sentSessionIds: string[] = [];
+          setSessionArtifactScanSpawnForTesting(((
+            ...args: Parameters<typeof spawn>
+          ) => {
+            const realChild = spawn(...args);
+            const stdin = realChild.stdin!;
+            const origEnd = stdin.end.bind(stdin);
+            stdin.end = ((chunk?: unknown, ...rest: unknown[]) => {
+              if (typeof chunk === 'string') {
+                for (const line of chunk.trim().split('\n')) {
+                  if (!line) continue;
+                  const parsed = JSON.parse(line) as {
+                    expectedSessionId: string;
+                  };
+                  sentSessionIds.push(parsed.expectedSessionId);
+                }
+              }
+              return (origEnd as (...a: unknown[]) => unknown)(chunk, ...rest);
+            }) as typeof stdin.end;
+            return realChild;
+          }) as typeof spawn);
+
+          const cacheA = new WorkspaceArtifactCache(runtimeA);
+          const queryIds = [ownedA1, ownedA2, foreignB, liveOtherWs];
+          await cacheA.runBatchRead(
+            queryIds,
+            () =>
+              Promise.all([ownedA1, ownedA2].map((sid) => cacheA.read(sid))),
+            {
+              canPrefetchSession: (sid) => sid !== liveOtherWs,
+            },
+          );
+          expect(sentSessionIds.sort()).toEqual([ownedA1, ownedA2].sort());
+          expect(sentSessionIds).not.toContain(foreignB);
+          expect(sentSessionIds).not.toContain(liveOtherWs);
+        } finally {
+          await fs.rm(collideRoot, { recursive: true, force: true });
+        }
       } finally {
         resetSessionArtifactScannerForTesting();
         if (savedMinFiles === undefined)

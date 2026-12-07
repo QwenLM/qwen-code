@@ -7,7 +7,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
@@ -29,6 +28,7 @@ const debugLogger = createDebugLogger('SESSION_ARTIFACT_SCAN');
 export const ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES = 128 * 1024 * 1024;
 export const RUST_ARTIFACT_SCAN_DEFAULT_MIN_BYTES = 1024 * 1024;
 export const RUST_ARTIFACT_SCAN_DEFAULT_MIN_FILES = 8;
+export const ARTIFACT_SCAN_CANDIDATE_CONCURRENCY = 8;
 
 const ARTIFACT_SCAN_IDLE_TIMEOUT_MS = 30_000;
 const MIN_STDOUT_LINE_CAP_BYTES = 16 * 1024 * 1024;
@@ -735,10 +735,11 @@ export function startArtifactScanBatch(
     if (!slot || slot.settled) return;
     slot.settled = true;
     if (value !== undefined) {
+      // Account for full returned JSON line length on every `ok` result,
+      // including metadata-only (`firstCwd`, `firstVersion`,
+      // `artifactParentUuid`) entries with empty `artifactRecords`.
       const estimatedBytes =
-        value.status === 'ok' && value.artifactRecords.length > 0
-          ? 256 + rawLineChars * 2
-          : 256;
+        value.status === 'ok' ? 256 + rawLineChars * 2 : 256;
       if (liveRetainedBytes + estimatedBytes > maxBatchRetainedBytes) {
         // Aggregate batch heap ceiling reached: drop this payload so the worker
         // falls back lazily under ARTIFACT_LIBRARY_CONCURRENCY instead of
@@ -821,29 +822,16 @@ export function startArtifactScanBatch(
   return { lookup, dispose };
 }
 
-async function lstatOrUndefined(
-  filePath: string,
-): Promise<fs.Stats | undefined> {
-  try {
-    return await fs.promises.lstat(filePath);
-  } catch {
-    return undefined;
-  }
-}
-
 export async function collectArtifactScanBatchCandidates(
-  chatsDir: string,
   sessionIds: readonly string[],
+  resolveCandidate: (
+    sessionId: string,
+  ) => Promise<PrefetchedArtifactScanIdentity | undefined>,
   options: {
-    shouldSkipSession?: (
-      sessionId: string,
-      activeStat: fs.Stats | undefined,
-      archivedStat: fs.Stats | undefined,
-    ) => Promise<boolean> | boolean;
+    signal?: AbortSignal;
   } = {},
 ): Promise<PrefetchedArtifactScanIdentity[]> {
-  if (sessionIds.length === 0) return [];
-  const archiveDir = path.join(chatsDir, 'archive');
+  if (sessionIds.length === 0 || options.signal?.aborted) return [];
   const uniqueIds: string[] = [];
   const seen = new Set<string>();
   for (const sessionId of sessionIds) {
@@ -854,51 +842,26 @@ export async function collectArtifactScanBatchCandidates(
   }
   if (uniqueIds.length === 0) return [];
 
-  const inspected = await Promise.all(
-    uniqueIds.map(async (sessionId) => {
-      const activePath = path.join(chatsDir, `${sessionId}.jsonl`);
-      const archivedPath = path.join(archiveDir, `${sessionId}.jsonl`);
-      const [activeStat, archivedStat] = await Promise.all([
-        lstatOrUndefined(activePath),
-        lstatOrUndefined(archivedPath),
-      ]);
-      // Skip absent or conflicting active+archived sessions; the authoritative
-      // per-session path reports the exact not-found or conflict error.
-      if ((!activeStat && !archivedStat) || (activeStat && archivedStat)) {
-        return undefined;
-      }
-      const filePath = activeStat ? activePath : archivedPath;
-      const stats = (activeStat ?? archivedStat)!;
-      if (
-        stats.isSymbolicLink() ||
-        !stats.isFile() ||
-        stats.size <= 0 ||
-        stats.size > SESSION_TRANSCRIPT_MAX_INDEX_BYTES ||
-        !hasVerifiableInode(stats.ino)
-      ) {
-        return undefined;
-      }
-      if (
-        options.shouldSkipSession &&
-        (await options.shouldSkipSession(sessionId, activeStat, archivedStat))
-      ) {
-        return undefined;
-      }
-      return {
-        filePath,
-        expectedSessionId: sessionId,
-        size: stats.size,
-        dev: stats.dev,
-        ino: stats.ino,
-        mtimeMs: stats.mtimeMs,
-        ctimeMs: stats.ctimeMs,
-      } satisfies PrefetchedArtifactScanIdentity;
-    }),
+  const workerCount = Math.min(
+    ARTIFACT_SCAN_CANDIDATE_CONCURRENCY,
+    uniqueIds.length,
   );
+  const candidates: PrefetchedArtifactScanIdentity[] = [];
+  let nextIndex = 0;
 
-  return inspected.filter(
-    (entry): entry is PrefetchedArtifactScanIdentity => entry !== undefined,
-  );
+  const worker = async () => {
+    while (!options.signal?.aborted && nextIndex < uniqueIds.length) {
+      const sessionId = uniqueIds[nextIndex++]!;
+      const candidate = await resolveCandidate(sessionId);
+      if (options.signal?.aborted) return;
+      if (candidate) {
+        candidates.push(candidate);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, worker));
+  return options.signal?.aborted ? [] : candidates;
 }
 
 // ---------- Dual-track single-session reader (Rust fast track + JS fallback) ----------
