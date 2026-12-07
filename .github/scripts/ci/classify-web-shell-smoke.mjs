@@ -73,9 +73,8 @@ function entryTriggersWebShellSmoke(entry) {
 }
 
 export function classifyChangedFiles(files) {
-  const changedFiles = files.filter(Boolean);
-  if (changedFiles.length === 0) return 'true';
-  return changedFiles.some(entryTriggersWebShellSmoke) ? 'true' : 'false';
+  if (files.length === 0) return 'true';
+  return files.some(entryTriggersWebShellSmoke) ? 'true' : 'false';
 }
 
 function parseChangedFiles(text) {
@@ -83,15 +82,22 @@ function parseChangedFiles(text) {
     .split(/\r?\n/)
     .filter(Boolean)
     .map((line) => {
+      let entry;
       try {
-        return JSON.parse(line);
+        entry = JSON.parse(line);
       } catch {
-        // The producer emits one JSON object per line; a non-JSON line is
-        // malformed input. Return a filename-less entry so the classifier
-        // fails open instead of treating the raw text as a path that would
-        // silently classify as a skip.
+        entry = null;
+      }
+      // The producer emits one `{filename, status, ...}` object per line. A
+      // line that is not valid JSON, or that parses to a non-object shape
+      // (null, a string, a number, an array), is malformed input. Return a
+      // filename-less entry so the classifier fails open instead of treating
+      // the raw value as a path or silently dropping it (either would let a
+      // mixed listing classify as a skip).
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
         return {};
       }
+      return entry;
     });
 }
 

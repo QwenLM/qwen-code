@@ -157,6 +157,35 @@ describe('classify-web-shell-smoke', () => {
     }
   });
 
+  it('fails open when a valid entry is mixed with a malformed null entry', () => {
+    assert.equal(
+      classifyChangedFiles([
+        { filename: 'packages/core/src/a.ts', status: 'modified' },
+        null,
+      ]),
+      'true',
+    );
+  });
+
+  it('fails open when a changed-files line parses to a non-object value', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'classify-web-shell-smoke-'));
+    try {
+      const listPath = join(dir, 'files.jsonl');
+      writeFileSync(
+        listPath,
+        `${JSON.stringify({ filename: 'packages/core/src/a.ts', status: 'modified' })}\nnull\n`,
+      );
+      assert.equal(
+        execFileSync(process.execPath, [SCRIPT, listPath], {
+          encoding: 'utf8',
+        }).trim(),
+        'true',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('classifies object-form entries, the real producer shape', () => {
     assert.equal(
       classifyChangedFiles([
