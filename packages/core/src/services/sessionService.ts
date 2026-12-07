@@ -5,6 +5,7 @@
  */
 
 import {
+  CATALOG_HEAD_WINDOW_BUF_SIZE,
   getRustSessionScanMinFiles,
   readCatalogHeadWindow,
   scanCatalogWithRust,
@@ -3243,7 +3244,7 @@ export class SessionService {
     // that's ~1.3MB churn per /resume open. The helper reuses this
     // same scratch buffer for its bounded tail and head-window reads.
     const catalogBuffer = forCatalog
-      ? Buffer.alloc(LITE_READ_BUF_SIZE * 2)
+      ? Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE)
       : undefined;
     const tailBuffer =
       catalogBuffer?.subarray(0, LITE_READ_BUF_SIZE) ??

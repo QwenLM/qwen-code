@@ -27,6 +27,7 @@ const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
+export const CATALOG_HEAD_WINDOW_BUF_SIZE = LITE_READ_BUF_SIZE * 2;
 /**
  * Maximum head bytes scanned on the fast path before escalating to the legacy
  * fallback reader. Hitting this 1 MiB cap intentionally discards the partial
@@ -1170,14 +1171,19 @@ function findLastLineBreakByte(buffer: Buffer, length: number): number {
 }
 
 /**
- * Reads and parses the initial 64 KiB head window (or up to 128 KiB in one
- * combined read when the file fits) of a catalog transcript and, when line 0
- * already parsed cleanly but early large snapshots (such as
- * `attribution_snapshot` or `memory_catalog_snapshot`) pushed the first
- * `maxLines` past 64 KiB before early-complete metadata was resolved,
- * continues reading forward on the already-open handle up to
- * {@link MAX_CATALOG_HEAD_BYTES} (1 MiB) until `maxLines` or EOF is reached,
- * emitting `fallback` if that cap is hit before `maxLines` or EOF.
+ * Reads and parses the initial 64 KiB head window (or up to
+ * {@link CATALOG_HEAD_WINDOW_BUF_SIZE} = 128 KiB in one combined read when the
+ * file fits) of a catalog transcript and, when line 0 already parsed cleanly
+ * but early large snapshots (such as `attribution_snapshot` or
+ * `memory_catalog_snapshot`) pushed the first `maxLines` past 64 KiB before
+ * early-complete metadata was resolved, continues reading forward on the
+ * already-open handle up to {@link MAX_CATALOG_HEAD_BYTES} (1 MiB) until
+ * `maxLines` or EOF is reached, emitting `fallback` if that cap is hit before
+ * `maxLines` or EOF.
+ *
+ * Caller must supply a `buffer` of at least
+ * {@link CATALOG_HEAD_WINDOW_BUF_SIZE} bytes; throws {@link RangeError}
+ * otherwise.
  *
  * Mirrors `scan_one_catalog_entry` in `qwen-session-scan.rs` so the JS and
  * Rust tracks stay identical on both metadata and fallback counts.
@@ -1191,7 +1197,12 @@ export async function readCatalogHeadWindow(
   hasSufficientHead: (records: ChatRecord[]) => boolean,
   signal?: AbortSignal,
 ): Promise<CatalogHeadWindowResult> {
-  const fits = initialSize <= LITE_READ_BUF_SIZE * 2;
+  if (buffer.length < CATALOG_HEAD_WINDOW_BUF_SIZE) {
+    throw new RangeError(
+      `readCatalogHeadWindow requires a buffer of at least ${CATALOG_HEAD_WINDOW_BUF_SIZE} bytes (got ${buffer.length})`,
+    );
+  }
+  const fits = initialSize <= CATALOG_HEAD_WINDOW_BUF_SIZE;
   const headLength = fits ? initialSize : LITE_READ_BUF_SIZE;
   const headRead = await handle.read(buffer, 0, headLength, 0);
   signal?.throwIfAborted();
