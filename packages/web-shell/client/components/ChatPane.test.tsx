@@ -24,11 +24,22 @@ import {
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
+import { useDaemonFollowupSuggestion as useRealFollowup } from '../daemon/useDaemonFollowupSuggestion.js';
+import type { DaemonPromptSettledEvent } from '../daemon/session/types.js';
+import {
+  clearSidechannelFollowupSuggestion,
+  publishSidechannelFollowupSuggestion,
+} from '../daemon/followupSidechannel.js';
 import {
   WebShellCustomizationProvider,
   type WebShellComposerToolbarRenderInfo,
   type WebShellCustomization,
 } from '../customization';
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+} from './autofixPr/AutofixPrContext';
+import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -71,6 +82,12 @@ let renderRealChatEditor: boolean;
 let renderRealAskUserQuestion: boolean;
 const transcriptScrollToBottom = vi.fn();
 let latestFollowupAccept: ((suggestion: string) => void) | undefined;
+let renderRealFollowup: boolean;
+let settleFollowup: ((event: DaemonPromptSettledEvent) => void) | undefined;
+const followupStore = {
+  subscribe: () => () => {},
+  getSnapshot: () => ({}),
+};
 let latestMonitorDetailsOnOpen:
   | ((tool: {
       callId: string;
@@ -172,6 +189,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => daemonActions,
   useConnection: () => connectionState,
   useDaemonFollowupSuggestion: (options: any) => {
+    // `renderRealFollowup` is set before render() and reset in beforeEach, so a
+    // mounted tree never switches between the real hook and the stub.
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    if (renderRealFollowup) return useRealFollowup(options);
     latestFollowupAccept = options?.onAccept;
     return {
       followupState: { suggestion: 'next idea', isVisible: true },
@@ -208,6 +229,20 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspaceEventSignals: () => ({ artifactsVersion: 0 }),
   useDaemonSessionOwnerGuard: () => ownerGuard,
 }));
+
+vi.mock(
+  '../daemon/session/DaemonSessionProvider.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../daemon/session/DaemonSessionProvider.js')
+    >()),
+    useDaemonConnection: () => connectionState,
+    useDaemonTranscriptStore: () => followupStore,
+    useDaemonPromptSettled: (listener: typeof settleFollowup) => {
+      settleFollowup = listener;
+    },
+  }),
+);
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
@@ -398,6 +433,9 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         {
           containerRef: { current: null },
           viewRef: { current: null },
+          selectFollowupChip: (text: string, commitAccepted: () => void) =>
+            args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
+            false,
           handle: new Proxy({ hasAttachments: () => false }, fallback),
           searchState: new Proxy(
             {
@@ -420,6 +458,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           currentMode: 'default',
           showShortcutHints: false,
           disabled: false,
+          submitBlocked: false,
           followupState: { isVisible: false, suggestion: '' },
           slashMenu: null,
           atMenu: null,
@@ -614,6 +653,8 @@ beforeEach(() => {
   latestToolApprovalProps = undefined;
   latestAskUserQuestionProps = undefined;
   renderRealChatEditor = false;
+  renderRealFollowup = false;
+  settleFollowup = undefined;
   renderRealAskUserQuestion = false;
   transcriptScrollToBottom.mockClear();
   sessionHasActivePromptValue = false;
@@ -675,6 +716,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearSidechannelFollowupSuggestion();
   container?.remove();
   root = null;
   container = null;
@@ -3564,6 +3606,78 @@ describe('ChatPane', () => {
     expect(insertText).toHaveBeenCalledWith('test suggestion');
   });
 
+  it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
+    renderRealFollowup = true;
+    renderRealChatEditor = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'admitted-turn';
+    messagesState = [
+      {
+        id: 'answer',
+        role: 'assistant',
+        content: 'Ready',
+        promptId,
+      },
+    ];
+    const chips = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      );
+    const settlement: DaemonPromptSettledEvent = {
+      sessionId,
+      promptId,
+      outcome: 'completed',
+      stopReason: 'end_turn',
+    };
+    render();
+    act(() => settleFollowup?.({ ...settlement, replay: true }));
+    expect(chips()).toHaveLength(0);
+    act(() => settleFollowup?.(settlement));
+    expect(chips()).toHaveLength(0);
+
+    const pushRanked = () =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        promptId: 'history-turn',
+        daemonPromptId: promptId,
+        suggestion: 'Ghost text',
+        suggestions: [
+          'Show totals',
+          'Cafe\u0301   details',
+          'Café details',
+          'Compare costs',
+          'Extra ignored',
+        ],
+      });
+    act(pushRanked);
+    expect(chips().map((chip) => chip.textContent)).toEqual([
+      'Show totals',
+      'Cafe\u0301   details',
+      'Compare costs',
+    ]);
+    sendPrompt.mockImplementationOnce(async (_text, options) => {
+      options?.onAdmitted?.();
+      return {};
+    });
+    await act(async () => {
+      const chosen = chips()[2];
+      chosen.click();
+      chosen.click();
+    });
+    expect(sendPrompt).toHaveBeenCalledOnce();
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'Compare costs',
+      expect.objectContaining({ submittedPrompt: 'Compare costs' }),
+    );
+    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('images');
+    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('files');
+    expect(insertText).not.toHaveBeenCalled();
+    act(pushRanked);
+    expect(chips()).toHaveLength(0);
+  });
+
   it('surfaces a connection-loss banner when the pane connection drops', () => {
     connectionState.error = 'socket closed';
     render();
@@ -5693,6 +5807,132 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         });
         expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
         expect(enqueuePrompt).toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe('header SessionDetailsTooltip autofix action', () => {
+    it('dispatches in-session --in-place --watch using paneWorkspaceCwd fallback when sessionSummary omits workspaceCwd, and stays read-only for standalone sessions', async () => {
+      vi.useFakeTimers();
+      try {
+        const startInSession = vi.fn().mockResolvedValue(undefined);
+        const startInNewSession = vi.fn().mockResolvedValue(undefined);
+        const lists = new Map([['', { available: true, watches: [] }]]);
+        const autofixCtx: AutofixPrContextValue = {
+          watchIndex: indexAutofixPrWatches(
+            lists,
+            new Map([['', '/work/second']]),
+          ),
+          lists,
+          error: null,
+          loaded: true,
+          reload: vi.fn().mockResolvedValue(undefined),
+          getWatchListForWorkspace: (cwd) =>
+            cwd === '/work/second' ? lists.get('') : undefined,
+          canStartInWorkspace: (cwd) => cwd === '/work/second',
+          startInNewSession,
+          startInSession,
+          openWatch: vi.fn().mockResolvedValue(undefined),
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+
+        act(() => {
+          root!.render(
+            <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+              <I18nProvider language="en">
+                <AutofixPrContext.Provider value={autofixCtx}>
+                  <ChatPane
+                    title="Header PR"
+                    workspaceCwd="/work/second"
+                    sessionSummary={{
+                      sessionId: 'pane-sess-1',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      prs: [
+                        {
+                          number: 77,
+                          url: 'https://github.com/o/r/pull/77',
+                          state: 'open',
+                        },
+                      ],
+                    }}
+                  />
+                </AutofixPrContext.Provider>
+              </I18nProvider>
+            </WebShellCustomizationProvider>,
+          );
+        });
+
+        const anchor = container.querySelector<HTMLElement>(
+          '[data-slot="popover-anchor"]',
+        )!;
+        act(() => {
+          anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+          vi.advanceTimersByTime(300);
+        });
+
+        const btn = document.querySelector<HTMLButtonElement>(
+          '[data-testid="autofix-pr-action"]',
+        );
+        expect(btn?.textContent).toBe('Autofix');
+        await act(async () => {
+          btn!.click();
+          await Promise.resolve();
+        });
+        expect(startInSession).toHaveBeenCalledWith({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
+          sessionId: 'pane-sess-1',
+          workspaceCwd: '/work/second',
+        });
+        expect(startInNewSession).not.toHaveBeenCalled();
+
+        // Standalone panes keep SessionDetailsTooltip read-only and do not leak
+        // paneWorkspaceCwd into the session details.
+        connectionState.sessionContext = { kind: 'standalone' };
+        act(() => {
+          root!.render(
+            <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+              <I18nProvider language="en">
+                <AutofixPrContext.Provider value={autofixCtx}>
+                  <ChatPane
+                    title="Standalone PR"
+                    workspaceCwd="/internal/conversations"
+                    sessionSummary={{
+                      sessionId: 'pane-standalone-1',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      prs: [
+                        {
+                          number: 77,
+                          url: 'https://github.com/o/r/pull/77',
+                          state: 'open',
+                        },
+                      ],
+                    }}
+                  />
+                </AutofixPrContext.Provider>
+              </I18nProvider>
+            </WebShellCustomizationProvider>,
+          );
+        });
+        const standaloneAnchor = container.querySelector<HTMLElement>(
+          '[data-slot="popover-anchor"]',
+        )!;
+        act(() => {
+          standaloneAnchor.dispatchEvent(
+            new Event('pointerover', { bubbles: true }),
+          );
+          vi.advanceTimersByTime(300);
+        });
+        expect(
+          document.querySelector('[data-testid="autofix-pr-action"]'),
+        ).toBeNull();
+        expect(
+          document.querySelector('[role="dialog"]')?.textContent,
+        ).not.toContain('/internal/conversations');
+      } finally {
+        vi.useRealTimers();
       }
     });
   });

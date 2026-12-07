@@ -723,6 +723,9 @@ export class AgentCore {
         generationConfig,
         startHistory,
       );
+      if (this.promptConfig.renderedSystemPrompt !== undefined) {
+        chat.scopeInheritedSystemInstructionToModel();
+      }
       if (options?.interactive) {
         chat.enableManualPlanExitNotices();
       }
@@ -836,17 +839,6 @@ export class AgentCore {
             !this.isToolDisallowedByAgentConfig(name, toolRegistry) &&
             this.isToolExecutionAllowed(name),
         );
-      if (
-        allowedNames.some(
-          (name) => getToolExposure(name) === 'code-mode-callable',
-        ) &&
-        toolRegistry.getTool(ToolNames.TOOL_SEARCH) &&
-        !allowedNames.includes(ToolNames.TOOL_SEARCH) &&
-        !isExcluded(ToolNames.TOOL_SEARCH) &&
-        this.isToolExecutionAllowed(ToolNames.TOOL_SEARCH)
-      ) {
-        allowedNames.push(ToolNames.TOOL_SEARCH);
-      }
       this.codeModeAllowedToolNames = Object.freeze(
         allowedNames.filter(
           (name) => getToolExposure(name) === 'code-mode-callable',
@@ -2531,30 +2523,17 @@ export class AgentCore {
     if (this.isToolDisallowedByAgentConfig(toolName)) {
       return false;
     }
+    if (this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly) {
+      const exposure = getToolExposure(toolName);
+      if (exposure === 'hidden') return false;
+      if (exposure === 'exec') return true;
+    }
     if (this.executionAllowedTools === undefined) {
-      // Code mode declares exec unconditionally (getCodeModeFunctionDeclarations
-      // keeps exposure 'exec' regardless of the allowed set), and prepareTools
-      // adds tool_search beside it, so a finite configured list that omits
-      // them must not refuse the tools the model was shown — the same
-      // carve-out the executionAllowedTools branch applies below. Both
-      // gateways apply the agent's scoped nested-tool allowlist themselves.
-      if (
-        (toolName === ToolNames.EXEC || toolName === ToolNames.TOOL_SEARCH) &&
-        this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
-      ) {
-        return true;
-      }
       const configuredAllowlist = this.getConfiguredToolExecutionAllowlist();
       return (
         configuredAllowlist === undefined ||
         configuredAllowlist.includes(toolName)
       );
-    }
-    if (
-      (toolName === ToolNames.EXEC || toolName === ToolNames.TOOL_SEARCH) &&
-      this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
-    ) {
-      return true;
     }
     if (
       this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly &&
@@ -3541,7 +3520,7 @@ export class AgentCore {
       ...(toolCallArgumentsWereIncomplete(fc)
         ? { hadIncompleteArguments: true }
         : {}),
-      ...((toolName === ToolNames.EXEC || toolName === ToolNames.TOOL_SEARCH) &&
+      ...(toolName === ToolNames.EXEC &&
       this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
         ? {
             codeModeAllowedToolNames: this.codeModeAllowedToolNames ?? [],

@@ -71,6 +71,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // sub-session of the open session, in its workspace or another one.
   session_sub_session_send: { since: 'v1' },
   session_prompt: { since: 'v1' },
+  session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },
   // `POST /session/:id/feedback` records a per-turn satisfied/not-satisfied
   // mark into the owning session's telemetry pipeline (`user_feedback`).
@@ -184,6 +185,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `/autofix-pr` watches of a workspace's clone, as `qwen autofix-pr status`
   // lists them.
   autofix_pr_watches: { since: 'v1' },
+  // `POST /autofix-pr/watches`: read-only batch watch listing across multiple
+  // registered workspaces, deduplicating shared git clones per request.
+  autofix_pr_watches_batch: { since: 'v1' },
   session_monitor_tool_correlation: { since: 'v1' },
   session_stats: { since: 'v1' },
   session_lsp: { since: 'v1' },
@@ -192,6 +196,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_close: { since: 'v1' },
   session_archive: { since: 'v1' },
   session_archive_idle_guard: { since: 'v1' },
+  session_delete_idle_guard: { since: 'v1' },
   session_storage_conflict_repair: { since: 'v1' },
   session_metadata: { since: 'v1' },
   session_organization: { since: 'v1' },
@@ -511,6 +516,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // direct workspace notifications. Presence describes the route/event
   // contract; current worker availability is reported per delivery.
   channel_delivery: { since: 'v1' },
+  // Scheduled-task CRUD accepts a list of destinations, one per Channel instance.
+  scheduled_task_multi_delivery: { since: 'v1' },
   // Daemon supports reloading its daemon-managed channel worker via
   // `POST /workspace/channel/reload`. The worker is stopped and relaunched;
   // on relaunch it re-reads settings.json (channels / proxy / per-channel

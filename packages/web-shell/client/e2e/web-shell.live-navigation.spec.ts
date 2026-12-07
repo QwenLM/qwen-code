@@ -167,8 +167,7 @@ test('Live combines existing settings, voice entry and history without starting 
   await expect(
     page.locator('[data-web-shell-sidebar-section="home"]'),
   ).toBeVisible();
-  await rail.getByRole('button', { name: 'More', exact: true }).click();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await rail.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(panel.getByRole('button', { name: /Experimental/ })).toHaveCount(
     0,
   );
@@ -193,7 +192,6 @@ test('Live keeps legacy settings in hosts without its rail entry and Back in nar
     if (query.includes('single')) {
       await submitLocalCommand(page, '/settings');
     } else {
-      await page.getByRole('button', { name: 'More', exact: true }).click();
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
     }
     await page.getByRole('button', { name: /Experimental/ }).click();

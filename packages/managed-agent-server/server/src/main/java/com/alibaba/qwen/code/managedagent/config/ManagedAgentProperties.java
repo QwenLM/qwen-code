@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
@@ -31,7 +32,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -55,7 +55,8 @@ public class ManagedAgentProperties
     @Getter(AccessLevel.NONE)
     private static final Set<String> STRICT_HARNESS_KEYS = Set.of("QWEN_SERVER_TOKEN",
             "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", "QWEN_MANAGED_RUNTIME_BROKER_URL",
-            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN");
+            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN", "QWEN_HOSTED_HARNESS_INSTANCE_ID",
+            "QWEN_MANAGED_HARNESS_WORK_URL");
     // `-` stays last, where it is literal inside the character class.
     private static final String CREDENTIAL_PUNCTUATION = "._:/+=-";
     private static final Pattern PLAIN_CREDENTIAL =
@@ -63,6 +64,8 @@ public class ManagedAgentProperties
     // A URL may also bracket an IPv6 literal; both readers take `[` and `]`
     // literally in a value.
     private static final String BROKER_URL_KEY = "QWEN_MANAGED_RUNTIME_BROKER_URL";
+    @Getter(AccessLevel.NONE)
+    private static final Set<String> URL_HARNESS_KEYS = Set.of(BROKER_URL_KEY, "QWEN_MANAGED_HARNESS_WORK_URL");
     private static final Pattern PLAIN_URL =
             Pattern.compile("[A-Za-z0-9\\[\\]" + CREDENTIAL_PUNCTUATION + "]*");
 
@@ -279,7 +282,7 @@ public class ManagedAgentProperties
             }
             // Both readers take these characters literally anywhere in a
             // value; a shell gives others, such as `;`, `&` or `~`, meaning.
-            boolean url = BROKER_URL_KEY.equals(key);
+            boolean url = URL_HARNESS_KEYS.contains(key);
             if (strict && !(url ? PLAIN_URL : PLAIN_CREDENTIAL).matcher(value).matches()) {
                 throw unsupportedCredentialLine(file, index, "a character other than letters, digits"
                         + (url ? ", `[`, `]`" : "") + " and `" + CREDENTIAL_PUNCTUATION + "` in " + key);
@@ -366,10 +369,12 @@ public class ManagedAgentProperties
                 : environment.getProperty("server.port", Integer.class, 8080);
         String address = internal ? internalServer.getAddress()
                 : environment.getProperty("server.address", "");
-        // The internal listener is always plaintext; a TLS public listener
-        // needs a URL whose certificate the Harness accepts.
-        if (port <= 0 || !internal
-                && Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null))) {
+        // A TLS listener refuses plaintext; its URL must name a host the
+        // certificate covers.
+        boolean tls = internal
+                ? internalServer.isTlsEnabled()
+                : Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null));
+        if (port <= 0 || tls) {
             return "";
         }
         return switch (address) {
@@ -400,6 +405,7 @@ public class ManagedAgentProperties
         }
         runtimeBroker.getRetention().validate();
         runtimeBroker.getMcpParking().validate();
+        extensions.validate();
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -711,14 +717,11 @@ public class ManagedAgentProperties
     @Setter
     public static class Harness
             implements ManagedAgentSettings.Harness {
-        private final HarnessPool pool = new HarnessPool();
-
         private boolean enabled;
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
         private boolean externalWorkspaceShellEnabled;
         private boolean workspaceChildAgentsEnabled = true;
-        private String baseUrl = "http://127.0.0.1:4170";
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";
@@ -744,29 +747,12 @@ public class ManagedAgentProperties
          */
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration turnDeadline = Duration.ofMinutes(30);
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessPool
-            implements ManagedAgentSettings
-                    .HarnessPool {
-        private boolean enabled;
-        private String discovery = "static";
-        private List<HarnessInstance> instances = new ArrayList<>();
-        private String keyStoreFile = "";
-        private String keyStorePasswordFile = "";
-        private String trustStoreFile = "";
-        private String trustStorePasswordFile = "";
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessInstance
-            implements ManagedAgentSettings
-                    .HarnessInstance {
-        private String instanceId = "";
-        private String baseUrl = "";
+        /**
+         * Maximum time an accepted Turn waits for a Hosted Harness poller to
+         * claim its Session before failing closed.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration claimDeadline = Duration.ofSeconds(120);
     }
 
     @Getter
@@ -821,12 +807,24 @@ public class ManagedAgentProperties
     public static class InternalServer {
         private int port;
         private String address = "127.0.0.1";
+        private final InternalSsl ssl = new InternalSsl();
 
         // A blank value comes from an unset template variable; both the
         // startup guard and the connector must read it as the default.
         public String getAddress() {
             return StringUtils.isBlank(address) ? "127.0.0.1"
                     : address;
+        }
+
+        public boolean isTlsEnabled() {
+            return StringUtils.isNotBlank(ssl.getBundle());
+        }
+
+        @Getter
+        @Setter
+        public static class InternalSsl {
+            private String bundle = "";
+            private String clientAuth = "none";
         }
     }
 
@@ -907,10 +905,67 @@ public class ManagedAgentProperties
         private boolean enabled;
         private boolean selfServiceEnabled;
         private boolean runtimeSkillImportEnabled;
+        private boolean skillAllowedToolsEnabled;
         private String artifactDirectory = "";
         private List<String> allowedActors = List.of();
+        private List<String> skillGrantAllowedActors = List.of();
+        private List<String> skillGrantAllowedSources = List.of();
+        private List<String> skillGrantAllowedRules = List.of();
+        private List<String> skillGrantDeniedRules = List.of();
+        private boolean mcpTrustEnabled;
+        private List<String> mcpTrustAllowedActors = List.of();
+        private List<String> mcpTrustAllowedSources = List.of();
+        private List<String> mcpTrustAllowedServers = List.of();
+        private boolean subagentApprovalModeEnabled;
+        private List<String> subagentApprovalModeAllowedActors = List.of();
+        private List<String> subagentApprovalModeAllowedSources = List.of();
+        private String subagentApprovalModeMax = "default";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
+
+        public void setSkillGrantAllowedActors(List<String> value) { skillGrantAllowedActors = List.copyOf(value); }
+
+        public void setSkillGrantAllowedSources(List<String> value) { skillGrantAllowedSources = List.copyOf(value); }
+
+        public void setSkillGrantAllowedRules(List<String> value) { skillGrantAllowedRules = List.copyOf(value); }
+
+        public void setSkillGrantDeniedRules(List<String> value) { skillGrantDeniedRules = List.copyOf(value); }
+
+        public void setMcpTrustAllowedActors(List<String> value) { mcpTrustAllowedActors = List.copyOf(value); }
+
+        public void setMcpTrustAllowedSources(List<String> value) { mcpTrustAllowedSources = List.copyOf(value); }
+
+        public void setMcpTrustAllowedServers(List<String> value) { mcpTrustAllowedServers = List.copyOf(value); }
+
+        public void setSubagentApprovalModeAllowedActors(List<String> value) {
+            subagentApprovalModeAllowedActors = List.copyOf(value);
+        }
+
+        public void setSubagentApprovalModeAllowedSources(List<String> value) {
+            subagentApprovalModeAllowedSources = List.copyOf(value);
+        }
+
+        public void validate() {
+            var rules = new SdkHarnessRules();
+            for (String rule : skillGrantAllowedRules) {
+                if (!"*".equals(rule) && !rules.validPermissionRule(rule)) {
+                    throw new IllegalStateException(
+                            "Invalid qwen.managed-agent.extensions.skill-grant-allowed-rules entry: " + rule);
+                }
+            }
+            for (String rule : skillGrantDeniedRules) {
+                if (!rules.validPermissionRule(rule)) {
+                    throw new IllegalStateException(
+                            "Invalid qwen.managed-agent.extensions.skill-grant-denied-rules entry: " + rule);
+                }
+            }
+            if (subagentApprovalModeMax == null
+                    || !Set.of("default", "auto-edit", "yolo").contains(subagentApprovalModeMax)) {
+                throw new IllegalStateException(
+                        "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
+                                + subagentApprovalModeMax);
+            }
+        }
     }
 
     @Getter

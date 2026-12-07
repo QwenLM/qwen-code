@@ -169,6 +169,7 @@ import {
   getFileChangesByTurn,
   getScheduledTasksByTurn,
 } from './artifacts/turnOutputSelectors';
+import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import styles from './ChatPane.module.css';
@@ -721,8 +722,10 @@ export function ChatPane({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
+    messages,
     onAccept: (suggestion) => {
       editorRef.current?.insertText(suggestion);
     },
@@ -1502,8 +1505,11 @@ export function ChatPane({
               notifyFirstPromptAdmitted,
               text,
             );
-      if (queued !== false && catalogOwnerCwd) {
-        sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+      if (queued !== false) {
+        clearFollowup();
+        if (catalogOwnerCwd) {
+          sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+        }
       }
       return queued;
     },
@@ -2214,6 +2220,13 @@ export function ChatPane({
             <SessionDetailsTooltip
               session={{
                 ...sessionSummary,
+                ...(connection.sessionContext?.kind !== 'standalone'
+                  ? {
+                      workspaceCwd:
+                        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+                        nonEmptyCwd(paneWorkspaceCwd),
+                    }
+                  : {}),
                 hasActivePrompt: sessionHasActivePrompt,
               }}
               label={headerLabel}
@@ -2589,6 +2602,7 @@ export function ChatPane({
                       followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
+                      followupSuggestions,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,

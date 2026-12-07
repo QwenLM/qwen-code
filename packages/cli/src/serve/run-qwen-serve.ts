@@ -10,7 +10,12 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
-import { X509Certificate, createHash, timingSafeEqual } from 'node:crypto';
+import {
+  X509Certificate,
+  createHash,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
@@ -31,7 +36,10 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '../utils/channel-locale.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
-import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
+import {
+  isHostedHarnessPullMode,
+  validateHostedHarnessProfile,
+} from './hosted-harness-profile.js';
 import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from './hosted-harness-contract.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
@@ -215,6 +223,8 @@ import type { PermissionPolicy } from '@qwen-code/acp-bridge';
 import type {
   ChannelDeliveryHandler,
   ChannelDeliveryHostResult,
+  ChannelDeliverySingleHostResult,
+  ChannelDeliveryTarget,
   CurrentSessionScheduledTaskCreateHandler,
   ExternalToolGuardHandler,
 } from '@qwen-code/acp-bridge/bridgeOptions';
@@ -260,6 +270,7 @@ import { ChannelWebhookEnqueueError } from './channel-webhook-ipc.js';
 import {
   ChannelDeliveryError,
   isChannelDeliveryError,
+  type ChannelDeliveryErrorCode,
 } from '../runtime/channel-delivery-ipc.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import {
@@ -341,9 +352,7 @@ function deepestErrorMessage(err: unknown): string {
   return deepest.message;
 }
 
-function channelDeliveryPublicError(
-  code: Extract<ChannelDeliveryHostResult, { status: 'failed' }>['code'],
-): string {
+function channelDeliveryPublicError(code: ChannelDeliveryErrorCode): string {
   switch (code) {
     case 'channel_worker_unavailable':
       return 'Channel worker is unavailable.';
@@ -372,11 +381,14 @@ export function createBoundChannelDeliveryHandler(
   },
 ): ChannelDeliveryHandler {
   return async (info): Promise<ChannelDeliveryHostResult> => {
+    const authorized = authorizations.consume(boundWorkspace, info);
     const failed = (
-      code: Extract<ChannelDeliveryHostResult, { status: 'failed' }>['code'],
+      deliveryId: string,
+      code: ChannelDeliveryErrorCode,
       error: string,
+      target?: ChannelDeliveryTarget,
       diagnostic?: unknown,
-    ): ChannelDeliveryHostResult => {
+    ): ChannelDeliverySingleHostResult => {
       writeDaemonLifecycleBestEffort(() => {
         if (!daemonLog) return;
         let diagnosticText: string | undefined;
@@ -390,7 +402,7 @@ export function createBoundChannelDeliveryHandler(
             512,
             diagnosticRedaction,
           );
-          const targetId = normalizeWorkerDiagnostic(info.target.id);
+          const targetId = normalizeWorkerDiagnostic(target?.id ?? '');
           diagnosticText = sanitizeLogText(
             targetId.length > 0
               ? sanitized.replaceAll(targetId, '<redacted>')
@@ -400,45 +412,84 @@ export function createBoundChannelDeliveryHandler(
         }
         daemonLog.warn('channel delivery failed', {
           sessionId: info.sessionId,
-          deliveryId: info.deliveryId,
+          deliveryId,
           source: info.source,
-          channelName: info.target.channelName,
+          ...(target ? { channelName: target.channelName } : {}),
+          ...(authorized && info.source === 'scheduled'
+            ? { taskId: info.taskId, firedAt: info.firedAt }
+            : {}),
           code,
           ...(diagnosticText ? { diagnostic: diagnosticText } : {}),
         });
       });
       return { status: 'failed', code, error };
     };
-    if (!authorizations.consume(boundWorkspace, info)) {
+    if (!authorized) {
       return failed(
+        info.deliveryId,
         'channel_delivery_invalid',
         'Channel delivery is not authorized.',
+        'targets' in info ? undefined : info.target,
       );
     }
-    if (info.text.trim().length === 0) {
-      return { status: 'skipped' };
-    }
-    const manager = getManager();
-    if (!manager) {
-      return failed(
-        'channel_worker_unavailable',
-        'Channel worker is not running.',
-      );
-    }
-    try {
-      await manager.deliverChannelMessage(boundWorkspace, {
-        deliveryId: info.deliveryId,
-        channelName: info.target.channelName,
-        target: { type: info.target.type, id: info.target.id },
-        text: info.text,
-      });
-      return { status: 'delivered' };
-    } catch (err) {
-      if (isChannelDeliveryError(err)) {
-        return failed(err.code, channelDeliveryPublicError(err.code), err);
+
+    const empty = info.text.trim().length === 0;
+    const deliver = async (
+      deliveryId: string,
+      target: ChannelDeliveryTarget,
+    ): Promise<ChannelDeliverySingleHostResult> => {
+      if (empty) return { status: 'skipped' };
+
+      try {
+        const manager = getManager();
+        if (!manager) {
+          return failed(
+            deliveryId,
+            'channel_worker_unavailable',
+            'Channel worker is not running.',
+            target,
+          );
+        }
+        await manager.deliverChannelMessage(boundWorkspace, {
+          deliveryId,
+          channelName: target.channelName,
+          target: { type: target.type, id: target.id },
+          text: info.text,
+        });
+        return { status: 'delivered' };
+      } catch (err) {
+        return isChannelDeliveryError(err)
+          ? failed(
+              deliveryId,
+              err.code,
+              channelDeliveryPublicError(err.code),
+              target,
+              err,
+            )
+          : failed(
+              deliveryId,
+              'channel_delivery_failed',
+              'Channel delivery failed.',
+              target,
+              err,
+            );
       }
-      return failed('channel_delivery_failed', 'Channel delivery failed.', err);
+    };
+
+    if ('targets' in info) {
+      const results = [];
+      // Reuse one slot in the workspace worker for this scheduled fire.
+      for (const target of info.targets) {
+        const deliveryId = randomUUID();
+        results.push({
+          deliveryId,
+          channelName: target.channelName,
+          ...(await deliver(deliveryId, target)),
+        });
+      }
+      return { status: 'batch', results };
     }
+    return deliver(info.deliveryId, info.target);
   };
 }
 
@@ -3589,9 +3640,10 @@ async function runQwenServeImpl(
     'serve / ACP / web terminals',
   );
 
+  const hostedHarnessPullMode = isHostedHarnessPullMode(optsIn);
   const { token, generated: generatedToken } = resolveRemoteServeToken(
     optsIn.token,
-    isLoopbackBind(optsIn.hostname),
+    hostedHarnessPullMode || isLoopbackBind(optsIn.hostname),
   );
   const hostedHarnessCapabilityDigest =
     optsIn.hostedHarnessCapabilityDigest ??
@@ -3698,19 +3750,24 @@ async function runQwenServeImpl(
   // An empty --hostname (an unset variable in an alias or compose file) makes
   // Node bind every interface; treat it as operator error rather than an
   // intentional wildcard, so a config mistake can never silently produce a
-  // remote-listening daemon.
-  if (!optsIn.hostname.trim()) {
+  // remote-listening daemon. Pull-mode Hosted Harness never binds a socket.
+  if (!hostedHarnessPullMode && !optsIn.hostname.trim()) {
     throw new Error(
       'Invalid --hostname: empty value binds every interface. Pass an ' +
         'explicit address (e.g. --hostname 0.0.0.0) or omit the flag.',
     );
   }
 
-  const bindHostname =
-    optsIn.hostname.toLowerCase() === 'localhost'
+  const bindHostname = hostedHarnessPullMode
+    ? '127.0.0.1'
+    : optsIn.hostname.toLowerCase() === 'localhost'
       ? (await (deps.bindHostnameLookup ?? lookup)(optsIn.hostname)).address
       : optsIn.hostname;
-  if (optsIn.profile === 'hosted-harness' && !isLoopbackAddress(bindHostname)) {
+  if (
+    !hostedHarnessPullMode &&
+    optsIn.profile === 'hosted-harness' &&
+    !isLoopbackAddress(bindHostname)
+  ) {
     throw new Error(
       '--profile hosted-harness resolved outside the loopback interface.',
     );
@@ -3769,6 +3826,7 @@ async function runQwenServeImpl(
   // resolved below.
   const opts: ServeOptions = {
     ...optsIn,
+    ...(hostedHarnessPullMode ? { port: 0 } : {}),
     eventRingMaxBytes,
     hostname: bindHostname,
     requireAuth:
@@ -7981,6 +8039,9 @@ async function runQwenServeImpl(
           let createPrWatchDeps:
             | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
             | undefined;
+          let releaseOwnedPrWatchSync:
+            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatchSync
+            | undefined;
           let readHostedGithubChannels:
             | (() => ReadonlyArray<
                 import('./server/pr-watch-config.js').HostedGithubChannel
@@ -8017,15 +8078,14 @@ async function runQwenServeImpl(
             }
             prWatchBuildResolved = true;
             prWatchHostsSignature = signature;
-            // createPrWatchDeps returns undefined when the subscription has
-            // no event; deps presence is the single gate both the tick and
-            // the on-demand drain read, so an operator who configures nothing
-            // gets no view, no watch file and no ownership claim.
+            // Observation backs the Web Shell badge even with no prompt
+            // subscription; drainEnabled independently gates prompt delivery.
             const subscription = resolvePrWatchSubscription(
               sessionPrWatchConfig,
               channels,
               (message) => daemonLog.warn(message),
             );
+            const previousWatchDir = prWatchDeps?.watch.watchDir;
             prWatchDeps = createPrWatchDeps({
               ...prWatchSources,
               subscription,
@@ -8035,19 +8095,32 @@ async function runQwenServeImpl(
               // them different locks for the same files.
               ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
             });
+            if (
+              previousWatchDir &&
+              previousWatchDir !== prWatchDeps.watch.watchDir
+            ) {
+              releaseOwnedPrWatchSync?.(previousWatchDir);
+            }
             return prWatchDeps;
           };
           void (async () => {
             try {
-              const [depsMod, webhookRuntime, settingsRuntime, configMod] =
-                await Promise.all([
-                  import('./server/pr-watch-deps.js'),
-                  loadChannelWebhookConfigRuntime(),
-                  loadSettingsRuntimeModules(),
-                  import('./server/pr-watch-config.js'),
-                ]);
+              const [
+                depsMod,
+                storeMod,
+                webhookRuntime,
+                settingsRuntime,
+                configMod,
+              ] = await Promise.all([
+                import('./server/pr-watch-deps.js'),
+                import('./server/pr-watch-store.js'),
+                loadChannelWebhookConfigRuntime(),
+                loadSettingsRuntimeModules(),
+                import('./server/pr-watch-config.js'),
+              ]);
               if (refreshGeneration !== sessionPrRefreshGeneration) return;
               createPrWatchDeps = depsMod.createPrWatchDeps;
+              releaseOwnedPrWatchSync = storeMod.releaseOwnedPrWatchSync;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
               prWatchChannelsSignature = configMod.prWatchChannelsSignature;
               const resolveChannelWatchHost =
@@ -8205,8 +8278,8 @@ async function runQwenServeImpl(
                   warnPrWatchWithoutTimer = undefined;
                   return;
                 }
-                if (!deps) {
-                  // No subscription yet. The alias needs the worker's
+                if (!deps?.drainEnabled) {
+                  // No prompt subscription yet. The alias needs the worker's
                   // committed groups, which land after listen; keep the check
                   // armed for that callback instead of consuming it here.
                   if ((channelWorkspaceGroups?.length ?? 0) > 0) {
@@ -8234,9 +8307,8 @@ async function runQwenServeImpl(
           })();
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
-            // The coordinator lives on the serve app (createServeApp below),
-            // which is built after this timer starts; read it per tick like
-            // the metrics sampler reads `acpHandle`.
+            daemonLog,
+            // Coordinator lives on the serve app built below; read per tick.
             getArchiveCoordinator: () =>
               (
                 app.locals as {
@@ -8244,7 +8316,10 @@ async function runQwenServeImpl(
                 }
               ).sessionArchiveCoordinator,
             getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
-            getPrDrainDeps: () => resolvePrWatchDeps()?.drain,
+            getPrDrainDeps: () => {
+              const watchDeps = resolvePrWatchDeps();
+              return watchDeps?.drainEnabled ? watchDeps.drain : undefined;
+            },
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
@@ -9418,6 +9493,7 @@ async function runQwenServeImpl(
       serveAppLifecycle,
       liveDiscoveryStableBaseDir,
       workspaceRegistry,
+      subSessionWorkspaces,
       getSessionBridges: () => runtimeBridges,
       createWorkspaceRuntime: createDynamicWorkspaceRuntime,
       ...(workspaceTrustHotReloadAvailable
@@ -9506,6 +9582,7 @@ async function runQwenServeImpl(
         },
       }),
       getMetricsSeries: () => metricsRing.snapshot(),
+      getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??
@@ -9521,8 +9598,8 @@ async function runQwenServeImpl(
             },
           }
         : {}),
-      recordDaemonRequest: (durationMs, statusCode) =>
-        metricsRing.recordRequest(durationMs, statusCode),
+      recordDaemonRequest: (durationMs, statusCode, route) =>
+        metricsRing.recordRequest(durationMs, statusCode, route),
       workspace: workspaceService,
       // Reverse tool channel (#5626): the SAME registry wired into `bridge` above,
       // so the WS provider and the child-answering bridge share one sender map.
@@ -10228,15 +10305,21 @@ async function runQwenServeImpl(
       // daemon. NaN / negative are rejected upstream so
       // they never reach here.
       const cap = opts.maxConnections ?? 256;
-      if (cap > 0 && Number.isFinite(cap)) {
+      if (!hostedHarnessPullMode && cap > 0 && Number.isFinite(cap)) {
         server.maxConnections = cap;
       }
       // else: leave unset (Node's default = unlimited at this layer).
-      const addr = server.address();
-      actualPort = typeof addr === 'object' && addr ? addr.port : opts.port;
+      const addr = hostedHarnessPullMode ? null : server.address();
+      actualPort = hostedHarnessPullMode
+        ? 0
+        : typeof addr === 'object' && addr
+          ? addr.port
+          : opts.port;
       daemonLog.setPort(actualPort);
       const scheme = tlsOptions ? 'https' : 'http';
-      const url = `${scheme}://${formatHostForUrl(optsIn.hostname)}:${actualPort}`;
+      const url = hostedHarnessPullMode
+        ? ''
+        : `${scheme}://${formatHostForUrl(optsIn.hostname)}:${actualPort}`;
       const liveRuntimeBaseDir = path.dirname(daemonLogBaseDir);
       const liveDiscoveryOwners: Array<{
         runtimeBaseDir: string;
@@ -11322,6 +11405,12 @@ async function runQwenServeImpl(
               initiallyMountedSessionMaintenance?.sealMaintenanceAndWait?.();
             const initialConversationActivityWait =
               initiallyMountedConversationActivity?.sealAndWait?.();
+            const initiallyMountedHostedHarnessDrain = initiallyMountedApp
+              ?.locals?.['drainHostedHarness'] as
+              | (() => Promise<void>)
+              | undefined;
+            const initialHostedHarnessDrain =
+              initiallyMountedHostedHarnessDrain?.();
             let processRegistryShutdown: Promise<Error | undefined> | undefined;
             const startProcessRegistryShutdown = () => {
               processRegistryShutdown ??= managedProcessRegistry
@@ -11518,6 +11607,16 @@ async function runQwenServeImpl(
                   );
                 });
                 beginRuntimeCoordinatorDrains(appForCleanup);
+                await initialHostedHarnessDrain;
+                const mountedHostedHarnessDrain = appForCleanup?.locals?.[
+                  'drainHostedHarness'
+                ] as (() => Promise<void>) | undefined;
+                if (
+                  mountedHostedHarnessDrain !==
+                  initiallyMountedHostedHarnessDrain
+                ) {
+                  await mountedHostedHarnessDrain?.();
+                }
                 startProcessRegistryShutdown();
                 disposeRuntimeAppResources(appForCleanup);
                 disposeDaemonEventLoopMonitor();
@@ -11700,166 +11799,181 @@ async function runQwenServeImpl(
           );
         }
       }
-      writeStdoutLine(
-        `qwen serve listening on ${url} (mode=${opts.mode}, ` +
-          `workspace=${boundWorkspace})`,
-      );
-      try {
-        const discoveryLogPath = daemonLog.getLogPath();
-        discoveryRecordPath = writeDaemonDiscovery({
-          v: DAEMON_DISCOVERY_VERSION,
-          pid: process.pid,
-          port: actualPort,
-          hostname: opts.hostname,
-          url: daemonDiscoveryUrl(url),
-          workspaces: workspaceInputs.map((workspace) => workspace.cwd),
-          startupWorkspaces: workspaceInputs
-            .filter((workspace) => !workspace.removable)
-            .map((workspace) => workspace.cwd),
-          primaryWorkspace: boundWorkspace,
-          conversationsDir: liveConversationWorkspace.rootPath,
-          startedAt: new Date().toISOString(),
-          auth: token ? 'bearer' : 'none',
-          ...(generatedToken ? { tokenGenerated: true } : {}),
-          web: opts.serveWebShell !== false,
-          requireAuth: opts.requireAuth === true,
-          ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
-          pidNamespace: currentPidNamespace(),
-        });
-        process.once('exit', removeDiscoveryRecord);
-      } catch (err) {
-        writeStderrLine(
-          `qwen serve: could not write the daemon discovery record: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
+      if (hostedHarnessPullMode) {
+        writeStdoutLine(
+          `qwen serve running in pull-only hosted-harness mode ` +
+            `(instance=${process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] ?? 'unknown'}, ` +
+            `workspace=${boundWorkspace})`,
         );
-      }
-      // The quickstart block keys off the address the socket actually bound:
-      // a DNS name that resolves to loopback binds loopback only, so its
-      // addresses and QR would be undialable from anywhere else, while a
-      // generated bearer is still printed because it is the operator's only
-      // way in.
-      const boundAddress =
-        typeof addr === 'object' && addr ? addr.address : opts.hostname;
-      // The settings source is resolved here rather than in the yargs
-      // command layer so the serve fast path (which never runs that
-      // handler) honors serve.tokenQr identically. An explicit flag
-      // (either polarity) wins over the setting; the setting applies
-      // only when the flag was omitted.
-      const settingTokenQr = bootSettings?.serve?.tokenQr;
-      if (
-        opts.tokenQr === undefined &&
-        settingTokenQr !== undefined &&
-        typeof settingTokenQr !== 'boolean'
-      ) {
-        // Validated here rather than in the shared settings reader:
-        // throwing there would discard the whole summary — policy.* and
-        // serve.channels with it, silently downgrading permission
-        // mediation to its default — because of a display knob. Name the
-        // field and its type, never the value: a malformed value may be a
-        // literal token pasted into the setting, and a `${VAR}` placeholder
-        // outside INTERNAL_SECRET_ENV_VARS is substituted before it reaches
-        // here — echoing either would re-publish a live bearer into
-        // captured stderr on every boot.
         writeStderrLine(
-          `qwen serve: serve.tokenQr must be a boolean; ignoring a ${typeof settingTokenQr} value.`,
+          `qwen serve: bound to workspace ${JSON.stringify(boundWorkspace)}`,
         );
-      }
-      // A workspace settings file may carry serve.tokenQr, but only
-      // operator-owned scopes may set it. The interactive CLI warns about
-      // the drop via getSettingsWarnings; the serve fast path has no
-      // LoadedSettings, so the one path that reads the key names it itself.
-      for (const ignoredKey of bootSettings?.ignoredWorkspaceKeys ?? []) {
         writeStderrLine(
-          `qwen serve: ${ignoredKey} in workspace settings ` +
-            `(${path.join(boundWorkspace, '.qwen', 'settings.json')}) is ` +
-            'ignored; it is honored from user, system, and system-defaults ' +
-            'scopes only.',
+          `qwen serve: startup timing: processToListenMs=${startup.processToListenMs} ` +
+            `runQwenServeToListenMs=${startup.runQwenServeToListenMs}`,
         );
-      }
-      // One resolved posture, not a requested/vetoed boolean pair whose two
-      // falses mean opposite things: the veto is derived from the flag
-      // alone, so a settings-level `false` only declines the opt-in and
-      // leaves the default policy suppression in charge.
-      const tokenQrMode =
-        opts.tokenQr === false
-          ? ('veto' as const)
-          : opts.tokenQr === true || settingTokenQr === true
-            ? ('force' as const)
-            : ('policy' as const);
-      // Name why a requested QR cannot print instead of discarding the
-      // request silently — the same silent-no-op shape this flag exists to
-      // remove. Outside the `if (token)` block on purpose: a loopback bind
-      // with no bearer is the commonest inert case, and it must be reported
-      // too.
-      const tokenQrNoEffect = tokenQrNoEffectReason({
-        requested: tokenQrMode === 'force',
-        webShellMounted,
-        boundAddress,
-        generated: generatedToken,
-      });
-      if (tokenQrNoEffect) writeStderrLine(tokenQrNoEffect);
-      if (token) {
-        void printRemoteQuickstart({
-          bind: opts.hostname,
-          boundAddress,
-          port: actualPort,
-          tls: Boolean(tlsOptions),
-          token,
-          generated: generatedToken,
-          web: webShellMounted,
-          tokenQrMode,
-        });
-      }
-      // Operator log on stderr too (systemd/docker/k8s default
-      // captures only stderr for service diagnostics, and the
-      // workspace= breadcrumb is the single piece of information
-      // operators need most when triaging migration issues —
-      // "did the daemon bind to the right workspace?"). The stdout
-      // line above stays put so integration tests + scripts that
-      // parse stdout for the listening URL keep working;
-      // `JSON.stringify(boundWorkspace)` quotes the value
-      // symmetrically with the workspace_mismatch log (defends
-      // against control-char log injection if `boundWorkspace`
-      // somehow contained one — operator-controlled today, but
-      // cheap defense-in-depth).
-      writeStderrLine(
-        `qwen serve: bound to workspace ${JSON.stringify(boundWorkspace)}`,
-      );
-      writeStderrLine(
-        `qwen serve: startup timing: processToListenMs=${startup.processToListenMs} ` +
-          `runQwenServeToListenMs=${startup.runQwenServeToListenMs}`,
-      );
-      if (!token) {
-        writeStderrLine(
-          `qwen serve: trusted loopback mode; local callers have full API ` +
-            `access without bearer authentication, including code execution ` +
-            `as the daemon user. Use --require-auth with ` +
-            `${QWEN_SERVER_TOKEN_ENV} on shared or untrusted hosts.`,
+      } else {
+        writeStdoutLine(
+          `qwen serve listening on ${url} (mode=${opts.mode}, ` +
+            `workspace=${boundWorkspace})`,
         );
-        if (opts.clientMcpOverWs === true) {
+        try {
+          const discoveryLogPath = daemonLog.getLogPath();
+          discoveryRecordPath = writeDaemonDiscovery({
+            v: DAEMON_DISCOVERY_VERSION,
+            pid: process.pid,
+            port: actualPort,
+            hostname: opts.hostname,
+            url: daemonDiscoveryUrl(url),
+            workspaces: workspaceInputs.map((workspace) => workspace.cwd),
+            startupWorkspaces: workspaceInputs
+              .filter((workspace) => !workspace.removable)
+              .map((workspace) => workspace.cwd),
+            primaryWorkspace: boundWorkspace,
+            conversationsDir: liveConversationWorkspace.rootPath,
+            startedAt: new Date().toISOString(),
+            auth: token ? 'bearer' : 'none',
+            ...(generatedToken ? { tokenGenerated: true } : {}),
+            web: opts.serveWebShell !== false,
+            requireAuth: opts.requireAuth === true,
+            ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
+            pidNamespace: currentPidNamespace(),
+          });
+          process.once('exit', removeDiscoveryRecord);
+        } catch (err) {
           writeStderrLine(
-            `qwen serve: client-hosted MCP tools are accepted over the WebSocket without auth. ` +
-              `Set ${QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV}=0 to disable.`,
+            `qwen serve: could not write the daemon discovery record: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
           );
         }
-      } else if (opts.requireAuth) {
-        // The boot check above guarantees `token` is set whenever
-        // `--require-auth` is on, so this branch only fires alongside
-        // a successfully-authenticated daemon. The log line lets
-        // operators confirm the hardening is active without parsing
-        // `/capabilities` (and is a useful breadcrumb when triaging
-        // "why is loopback returning 401" tickets).
+        // The quickstart block keys off the address the socket actually bound:
+        // a DNS name that resolves to loopback binds loopback only, so its
+        // addresses and QR would be undialable from anywhere else, while a
+        // generated bearer is still printed because it is the operator's only
+        // way in.
+        const boundAddress =
+          typeof addr === 'object' && addr ? addr.address : opts.hostname;
+        // The settings source is resolved here rather than in the yargs
+        // command layer so the serve fast path (which never runs that
+        // handler) honors serve.tokenQr identically. An explicit flag
+        // (either polarity) wins over the setting; the setting applies
+        // only when the flag was omitted.
+        const settingTokenQr = bootSettings?.serve?.tokenQr;
+        if (
+          opts.tokenQr === undefined &&
+          settingTokenQr !== undefined &&
+          typeof settingTokenQr !== 'boolean'
+        ) {
+          // Validated here rather than in the shared settings reader:
+          // throwing there would discard the whole summary — policy.* and
+          // serve.channels with it, silently downgrading permission
+          // mediation to its default — because of a display knob. Name the
+          // field and its type, never the value: a malformed value may be a
+          // literal token pasted into the setting, and a `${VAR}` placeholder
+          // outside INTERNAL_SECRET_ENV_VARS is substituted before it reaches
+          // here — echoing either would re-publish a live bearer into
+          // captured stderr on every boot.
+          writeStderrLine(
+            `qwen serve: serve.tokenQr must be a boolean; ignoring a ${typeof settingTokenQr} value.`,
+          );
+        }
+        // A workspace settings file may carry serve.tokenQr, but only
+        // operator-owned scopes may set it. The interactive CLI warns about
+        // the drop via getSettingsWarnings; the serve fast path has no
+        // LoadedSettings, so the one path that reads the key names it itself.
+        for (const ignoredKey of bootSettings?.ignoredWorkspaceKeys ?? []) {
+          writeStderrLine(
+            `qwen serve: ${ignoredKey} in workspace settings ` +
+              `(${path.join(boundWorkspace, '.qwen', 'settings.json')}) is ` +
+              'ignored; it is honored from user, system, and system-defaults ' +
+              'scopes only.',
+          );
+        }
+        // One resolved posture, not a requested/vetoed boolean pair whose two
+        // falses mean opposite things: the veto is derived from the flag
+        // alone, so a settings-level `false` only declines the opt-in and
+        // leaves the default policy suppression in charge.
+        const tokenQrMode =
+          opts.tokenQr === false
+            ? ('veto' as const)
+            : opts.tokenQr === true || settingTokenQr === true
+              ? ('force' as const)
+              : ('policy' as const);
+        // Name why a requested QR cannot print instead of discarding the
+        // request silently — the same silent-no-op shape this flag exists to
+        // remove. Outside the `if (token)` block on purpose: a loopback bind
+        // with no bearer is the commonest inert case, and it must be reported
+        // too.
+        const tokenQrNoEffect = tokenQrNoEffectReason({
+          requested: tokenQrMode === 'force',
+          webShellMounted,
+          boundAddress,
+          generated: generatedToken,
+        });
+        if (tokenQrNoEffect) writeStderrLine(tokenQrNoEffect);
+        if (token) {
+          void printRemoteQuickstart({
+            bind: opts.hostname,
+            boundAddress,
+            port: actualPort,
+            tls: Boolean(tlsOptions),
+            token,
+            generated: generatedToken,
+            web: webShellMounted,
+            tokenQrMode,
+          });
+        }
+        // Operator log on stderr too (systemd/docker/k8s default
+        // captures only stderr for service diagnostics, and the
+        // workspace= breadcrumb is the single piece of information
+        // operators need most when triaging migration issues —
+        // "did the daemon bind to the right workspace?"). The stdout
+        // line above stays put so integration tests + scripts that
+        // parse stdout for the listening URL keep working;
+        // `JSON.stringify(boundWorkspace)` quotes the value
+        // symmetrically with the workspace_mismatch log (defends
+        // against control-char log injection if `boundWorkspace`
+        // somehow contained one — operator-controlled today, but
+        // cheap defense-in-depth).
         writeStderrLine(
-          'qwen serve: --require-auth enabled (bearer token mandatory ' +
-            'on every route, including loopback /health).',
+          `qwen serve: bound to workspace ${JSON.stringify(boundWorkspace)}`,
+        );
+        writeStderrLine(
+          `qwen serve: startup timing: processToListenMs=${startup.processToListenMs} ` +
+            `runQwenServeToListenMs=${startup.runQwenServeToListenMs}`,
+        );
+        if (!token) {
+          writeStderrLine(
+            `qwen serve: trusted loopback mode; local callers have full API ` +
+              `access without bearer authentication, including code execution ` +
+              `as the daemon user. Use --require-auth with ` +
+              `${QWEN_SERVER_TOKEN_ENV} on shared or untrusted hosts.`,
+          );
+          if (opts.clientMcpOverWs === true) {
+            writeStderrLine(
+              `qwen serve: client-hosted MCP tools are accepted over the WebSocket without auth. ` +
+                `Set ${QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV}=0 to disable.`,
+            );
+          }
+        } else if (opts.requireAuth) {
+          // The boot check above guarantees `token` is set whenever
+          // `--require-auth` is on, so this branch only fires alongside
+          // a successfully-authenticated daemon. The log line lets
+          // operators confirm the hardening is active without parsing
+          // `/capabilities` (and is a useful breadcrumb when triaging
+          // "why is loopback returning 401" tickets).
+          writeStderrLine(
+            'qwen serve: --require-auth enabled (bearer token mandatory ' +
+              'on every route, including loopback /health).',
+          );
+        }
+        writeStderrLine(
+          `qwen serve: manage this daemon with \`qwen daemon status\`, ` +
+            `\`qwen daemon logs --port ${actualPort} --follow\`, or ` +
+            `\`qwen daemon stop --port ${actualPort}\`.`,
         );
       }
-      writeStderrLine(
-        `qwen serve: manage this daemon with \`qwen daemon status\`, ` +
-          `\`qwen daemon logs --port ${actualPort} --follow\`, or ` +
-          `\`qwen daemon stop --port ${actualPort}\`.`,
-      );
 
       if (deps.installSignalHandlers !== false) {
         process.on('SIGINT', onSignal);
@@ -11979,23 +12093,30 @@ async function runQwenServeImpl(
     } else {
       server = deps.httpServerFactory?.(app) ?? createServer(app);
     }
-    // TCP keepalive on every accepted socket; the LAN listeners register
-    // the same helper. Boundary with the SSE writer-stall reaper: see
-    // socket-keepalive.ts.
-    enableSocketKeepalive(server);
-    serveAppLifecycle.bindServer(server, {
-      startupReady: serveAppStartupReady,
-      drainHost: () => {
-        if (closeHost) return closeHost();
-        if (!server.listening) return Promise.resolve();
-        return new Promise<void>((resolve, rejectClose) => {
-          server.close((error) => {
-            if (error) rejectClose(error);
-            else resolve();
+    if (hostedHarnessPullMode) {
+      serveAppLifecycle.bindListenerless({
+        startupReady: serveAppStartupReady,
+        drainHost: () => (closeHost ? closeHost() : Promise.resolve()),
+      });
+    } else {
+      // TCP keepalive on every accepted socket; the LAN listeners register
+      // the same helper. Boundary with the SSE writer-stall reaper: see
+      // socket-keepalive.ts.
+      enableSocketKeepalive(server);
+      serveAppLifecycle.bindServer(server, {
+        startupReady: serveAppStartupReady,
+        drainHost: () => {
+          if (closeHost) return closeHost();
+          if (!server.listening) return Promise.resolve();
+          return new Promise<void>((resolve, rejectClose) => {
+            server.close((error) => {
+              if (error) rejectClose(error);
+              else resolve();
+            });
           });
-        });
-      },
-    });
+        },
+      });
+    }
 
     // A deferred boot (deferRuntimeUntilFirstHealth) listens before the
     // runtime app — and its ACP WebSocket transport — exists. With no
@@ -12142,7 +12263,9 @@ async function runQwenServeImpl(
       // deferred runtime up, same as the delegating app's start-on-request.
       if (!runtimeStartupSettled) startRuntimeForRequest?.();
     };
-    server.on('upgrade', preTransportUpgradeGuard);
+    if (!hostedHarnessPullMode) {
+      server.on('upgrade', preTransportUpgradeGuard);
+    }
     drainPreTransportUpgrades = () => {
       preTransportUpgradeGateClosed = true;
       const queued = preTransportUpgrades.splice(0);
@@ -12302,6 +12425,10 @@ async function runQwenServeImpl(
       }
     };
 
-    tryListen(opts.port, 0);
+    if (hostedHarnessPullMode) {
+      onListening();
+    } else {
+      tryListen(opts.port, 0);
+    }
   });
 }

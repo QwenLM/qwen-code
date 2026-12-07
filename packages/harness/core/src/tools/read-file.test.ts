@@ -1430,6 +1430,18 @@ describe('ReadFileTool', () => {
       expect(result.returnDisplay).toBe('');
     });
 
+    it('reports an empty range past a nonempty one-line file', async () => {
+      const filePath = path.join(tempRootDir, 'one.txt');
+      await fsp.writeFile(filePath, 'one');
+      const result = await tool
+        .build({ file_path: filePath, offset: 2, limit: 1 })
+        .execute(abortSignal);
+      expect(result.llmContent).toContain(
+        'shorter than the provided offset (2)',
+      );
+      expect(result.returnDisplay).toBe('Read 0 lines');
+    });
+
     it('should support offset and limit for text files', async () => {
       const filePath = path.join(tempRootDir, 'paginated.txt');
       const lines = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`);

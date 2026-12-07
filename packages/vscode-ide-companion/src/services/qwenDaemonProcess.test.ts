@@ -8,8 +8,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
 
 const spawnMock = vi.hoisted(() => vi.fn());
+const getCliNodeExecutableMock = vi.hoisted(() =>
+  vi.fn(() => process.execPath),
+);
 
 vi.mock('node:child_process', () => ({ spawn: spawnMock }));
+vi.mock('../utils/nodeRuntime.js', () => ({
+  getCliNodeExecutable: getCliNodeExecutableMock,
+}));
 
 import { QwenDaemonProcess } from './qwenDaemonProcess.js';
 
@@ -218,5 +224,22 @@ describe('QwenDaemonProcess exit notification', () => {
     // data handlers attached would retain every byte in the extension host.
     expect(childA.listenerCount('stdout:data')).toBe(0);
     expect(childA.listenerCount('stderr:data')).toBe(0);
+  });
+});
+
+describe('QwenDaemonProcess runtime selection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('spawns the daemon with the resolved Node runtime', async () => {
+    getCliNodeExecutableMock.mockReturnValueOnce('/usr/bin/node');
+    const child = createFakeChild();
+    spawnMock.mockReturnValueOnce(child.process);
+
+    const daemon = new QwenDaemonProcess();
+    await settle(daemon, child, '/workspace-a', 4101);
+
+    expect(spawnMock.mock.calls.at(-1)?.[0]).toBe('/usr/bin/node');
   });
 });

@@ -31,6 +31,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLos
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.LifecycleClaim;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
@@ -46,8 +47,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 
-import javax.net.ssl.SSLContext;
-
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -58,10 +57,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -92,9 +93,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private final boolean childWorkspaces;
     private final boolean childSnapshots;
     private volatile HostedHarnessClient client;
-    private HarnessDiscovery.Endpoint poolEndpoint;
+    private String holderInstanceId;
     private String poolBootId;
-    private SSLContext sslContext;
     private final ThreadLocal<PoolCall> poolCall = new ThreadLocal<>();
 
     record PoolCall(String tenantId, String sessionId, HostedHarnessPlacement placement, String writerToken,
@@ -104,11 +104,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
-    void configurePool(HarnessDiscovery.Endpoint endpoint, HostedHarnessClient negotiated,
-            SSLContext tls, ManagedSessionSkills skills) {
-        this.poolEndpoint = endpoint;
+    void configureHolder(String instanceId, HostedHarnessClient negotiated, ManagedSessionSkills skills) {
+        this.holderInstanceId = instanceId;
         this.poolBootId = negotiated.capabilities().getBootId();
-        this.sslContext = tls;
         this.sessionSkills = skills;
         negotiated.onAttachmentRetirement(this::retireNotifiedAttachment);
         this.client = negotiated;
@@ -139,12 +137,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private PoolCall placementCall(String tenantId, String sessionId) {
-        if (poolEndpoint == null) {
+        if (holderInstanceId == null) {
             return null;
         }
         PoolCall call = poolCall.get();
         if (call == null || !tenantId.equals(call.tenantId()) || !sessionId.equals(call.sessionId())
-                || !poolEndpoint.instanceId().equals(call.placement().getInstanceId())
+                || !holderInstanceId.equals(call.placement().getInstanceId())
                 || !poolBootId.equals(call.placement().getBootId())) {
             throw new IllegalStateException("Harness operation has no matching placement");
         }
@@ -212,14 +210,17 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
-    private void removeAttachment(AttachmentKey key, HarnessSessionRef ref) {
+    private boolean removeAttachment(AttachmentKey key, HarnessSessionRef ref) {
+        boolean[] removed = {false};
         attachments.computeIfPresent(key, (ignored, held) -> {
             if (held != ref) {
                 return held;
             }
             pendingRecovery.remove(key);
+            removed[0] = true;
             return null;
         });
+        return removed[0];
     }
 
     private void completeRecovery(AttachmentKey key, HarnessSessionRef ref) {
@@ -359,22 +360,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             throw new IllegalStateException("Enabled Hosted Harness requires"
                     + " token and capability digest");
         }
-        URI baseUri = URI.create(this.properties.getBaseUrl());
-        String scheme = baseUri.getScheme();
-        if (scheme == null
-                || !(scheme.equalsIgnoreCase("http")
-                        || scheme.equalsIgnoreCase("https"))
-                || baseUri.getHost() == null
-                || baseUri.getUserInfo() != null
-                || baseUri.getQuery() != null
-                || baseUri.getFragment() != null) {
-            // The credentials, query, and fragment clauses mirror the client
-            // builder's rules: "localhost:4170" parses as an opaque URI and
-            // the rest would only fail at the first RPC, so reject them
-            // while the service is starting.
-            throw new IllegalStateException("Enabled Hosted Harness requires"
-                    + " an absolute http(s) base URL");
-        }
         // The load timeout is operator-settable, so a bad value must fail
         // here: the client builder rejects it, and failing lazily inside
         // client() would surface as an endless transient retry that logs
@@ -489,12 +474,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public JsonNode settleLifecycle(
             StoreModels.OperationRecord operation) {
-        try {
-            return doSettleLifecycle(operation, "effects");
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return doSettleLifecycle(operation, "effects");
     }
 
     private JsonNode doSettleLifecycle(
@@ -568,16 +548,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public void runLifecycleChildOperation(StoreModels.OperationRecord operation,
             Map<String, Object> body) {
-        try {
-            SessionRecord session = sessions.requireSession(operation.tenantId(), operation.sessionId());
-            if (operation.lifecycleProtocolVersion() != 2) {
-                requireShellApproval(session);
-            }
-            client().runChildOperation(lifecycleAttachment(operation, session), body);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
+        SessionRecord session = sessions.requireSession(operation.tenantId(), operation.sessionId());
+        if (operation.lifecycleProtocolVersion() != 2) {
+            requireShellApproval(session);
         }
+        client().runChildOperation(lifecycleAttachment(operation, session), body);
     }
 
     @Override
@@ -591,22 +566,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private void runResourcePhase(StoreModels.OperationRecord operation, String phase) {
-        try {
-            doSettleLifecycle(operation, phase);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        doSettleLifecycle(operation, phase);
     }
 
     @Override
     public void detachLifecycle(StoreModels.OperationRecord operation) {
-        try {
-            doDetachLifecycle(operation);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        doDetachLifecycle(operation);
     }
 
     private void doDetachLifecycle(StoreModels.OperationRecord operation) {
@@ -654,9 +619,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             // bare 409 still means "the Harness already holds the Session"
             // for the attachment fallbacks.
             throw recoveryDecline(error);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
         }
     }
 
@@ -703,6 +665,37 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         return withAttachmentLock(attachmentKey(tenantId, sessionId), () ->
                 createOrLoadAttachment(tenantId, sessionId, loadExisting,
                         passiveManagedRuntimeRecovery, actionResponse, mcpManagementOnly));
+    }
+
+    /**
+     * Whether this Harness has the features that opening the Session needs or, for the claim of a lifecycle
+     * operation, that loading the Session for it needs.
+     */
+    boolean serves(String tenantId, String sessionId, LifecycleClaim lifecycle) {
+        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()
+                || session.modelConfigDigest() != null && !supportsModelConfiguration()
+                || session.memoryStoreId() != null && !supportsPersonalMemory()
+                || sessionSkills != null
+                        && (!supportsSessionSkills() && sessionSkills.snapshot(tenantId, sessionId) != null
+                                || !supportsSessionExtensions() && initialSelection(session) != null)) {
+            return false;
+        }
+        try {
+            mcpServers(session, compiledDefinition(session));
+            if (lifecycle == null) {
+                requireApprovalSelectionSupport(session);
+                return true;
+            }
+        } catch (IllegalStateException unsupported) {
+            return false;
+        }
+        if (session.workspace() == null) {
+            return true;
+        }
+        String profile = session.toolProfile();
+        return lifecycle.protocolVersion() == 2 ? client().capabilities().getLifecycleV2Profiles().contains(profile)
+                : !WorkspaceToolProfiles.isExternal(profile) || supportsSavedLifecycle(profile);
     }
 
     /** The body {@link #recoverForWake} would post, for a work-pull claimer to run instead. */
@@ -830,19 +823,16 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public Admission submit(String tenantId, String sessionId,
             String promptId,
             List<Map<String, Object>> input, String payloadDigest) {
-        return submit(tenantId, sessionId, promptId, input, payloadDigest, null);
+        return doSubmit(tenantId, sessionId, promptId, input, payloadDigest, null);
     }
 
+    /** The pool keeps a leased prompt queued on its channel; this client sends it as it comes. */
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
-        try {
-            return doSubmit(tenantId, sessionId, promptId, input,
-                    payloadDigest, ingestTurnId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
+        return doSubmit(tenantId, sessionId, promptId, input,
+                payloadDigest, ingestTurnId);
     }
 
     private boolean feature(HarnessFeature feature) {
@@ -912,38 +902,23 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> mcpManagement(String tenantId, String sessionId) {
-        try {
-            requireReadyForNewWork(tenantId, sessionId, false);
-            HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, true);
-            return client().mcpManagement(ref);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenantId, sessionId, false);
+        HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, true);
+        return client().mcpManagement(ref);
     }
 
     @Override
     public Map<String, Object> manageMcp(String tenantId, String sessionId, Map<String, Object> command) {
-        try {
-            requireReadyForNewWork(tenantId, sessionId, false);
-            HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, true);
-            return client().manageMcp(ref, command);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenantId, sessionId, false);
+        HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, true);
+        return client().manageMcp(ref, command);
     }
 
     @Override
     public Map<String, Object> mcpManagementOperation(String tenantId, String sessionId, String operationId) {
-        try {
-            requireReadyForNewWork(tenantId, sessionId, false);
-            HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, false);
-            return client().mcpManagementOperation(ref, operationId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenantId, sessionId, false);
+        HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, false);
+        return client().mcpManagementOperation(ref, operationId);
     }
 
     @Override
@@ -976,19 +951,29 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> clientFilesOperation(String tenantId, String sessionId, Map<String, Object> body) {
-        try {
-            requireReadyForNewWork(tenantId, sessionId, false);
-            HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, true);
-            return client().clientFilesOperation(ref, body);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenantId, sessionId, false);
+        HarnessSessionRef ref = mcpManagementAttachment(tenantId, sessionId, true);
+        return client().clientFilesOperation(ref, body);
     }
 
     @Override
     public boolean supportsSessionExtensions() {
         return sessionStore.isEnabled() && feature(HarnessFeature.SESSION_EXTENSIONS);
+    }
+
+    @Override
+    public boolean supportsSkillAllowedTools() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
     }
 
     @Override
@@ -998,35 +983,30 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public PreparedPackage preparePackage(Map<String, Object> metadata, InputStream source) {
+        HostedHarnessClient owner = client();
+        Map<String, Object> descriptor = owner.prepareManagedPackage(metadata, source);
+        Map<String, Object> scope = new LinkedHashMap<>(metadata);
+        scope.remove("input");
+        Map<String, Object> preparationScope = Map.copyOf(scope);
+        String preparationId = (String) descriptor.get("preparationId");
         try {
-            HostedHarnessClient owner = client();
-            Map<String, Object> descriptor = owner.prepareManagedPackage(metadata, source);
-            Map<String, Object> scope = new LinkedHashMap<>(metadata);
-            scope.remove("input");
-            Map<String, Object> preparationScope = Map.copyOf(scope);
-            String preparationId = (String) descriptor.get("preparationId");
-            try {
-                return new PreparedPackage(descriptor, new FilterInputStream(
-                        owner.managedPackageArchive(preparationId, preparationScope)) {
-                    private final AtomicBoolean closed = new AtomicBoolean();
+            return new PreparedPackage(descriptor, new FilterInputStream(
+                    owner.managedPackageArchive(preparationId, preparationScope)) {
+                private final AtomicBoolean closed = new AtomicBoolean();
 
-                    @Override
-                    public void close() throws IOException {
-                        if (closed.compareAndSet(false, true)) {
-                            try {
-                                super.close();
-                            } finally {
-                                releasePreparation(owner, preparationId, preparationScope);
-                            }
+                @Override
+                public void close() throws IOException {
+                    if (closed.compareAndSet(false, true)) {
+                        try {
+                            super.close();
+                        } finally {
+                            releasePreparation(owner, preparationId, preparationScope);
                         }
                     }
-                });
-            } catch (RuntimeException error) {
-                releasePreparation(owner, preparationId, preparationScope);
-                throw error;
-            }
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
+                }
+            });
+        } catch (RuntimeException error) {
+            releasePreparation(owner, preparationId, preparationScope);
             throw error;
         }
     }
@@ -1051,22 +1031,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> inspectPackage(Map<String, Object> metadata, InputStream source) {
-        try {
-            return client().inspectManagedPackage(metadata, source);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return client().inspectManagedPackage(metadata, source);
     }
 
     @Override
     public Map<String, Object> previewPackage(Map<String, Object> metadata, InputStream source) {
-        try {
-            return client().previewManagedPackage(metadata, source);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return client().previewManagedPackage(metadata, source);
     }
 
     @Override
@@ -1076,65 +1046,40 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> runtimeSkillCandidates(String tenant, String session) {
-        try {
-            requireReadyForNewWork(tenant, session, false);
-            HarnessSessionRef ref = mcpManagementAttachment(tenant, session, false);
-            return client().runtimeSkillCandidates(ref);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenant, session, false);
+        HarnessSessionRef ref = mcpManagementAttachment(tenant, session, false);
+        return client().runtimeSkillCandidates(ref);
     }
 
     @Override
     public Map<String, Object> runtimeSkillSnapshot(String tenant, String session, Map<String, Object> request) {
-        try {
-            requireReadyForNewWork(tenant, session, false);
-            HarnessSessionRef ref = mcpManagementAttachment(tenant, session, false);
-            return client().runtimeSkillSnapshot(ref, request);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenant, session, false);
+        HarnessSessionRef ref = mcpManagementAttachment(tenant, session, false);
+        return client().runtimeSkillSnapshot(ref, request);
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public Map<String, Object> runtimeSkillArchive(String tenant, String session, Map<String, Object> request) {
-        try {
-            requireReadyForNewWork(tenant, session, false);
-            Map<String, Object> owner = (Map<String, Object>) request.get("owner");
-            HarnessSessionRef ref = mcpManagementAttachment(tenant, session, false);
-            return client().runtimeSkillArchive(ref, (String) request.get("operationId"),
-                    (String) request.get("preparationId"), (String) owner.get("bindingId"), (String) owner.get("generation"),
-                    ((Number) request.get("offset")).longValue());
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenant, session, false);
+        Map<String, Object> owner = (Map<String, Object>) request.get("owner");
+        HarnessSessionRef ref = mcpManagementAttachment(tenant, session, false);
+        return client().runtimeSkillArchive(ref, (String) request.get("operationId"),
+                (String) request.get("preparationId"), (String) owner.get("bindingId"), (String) owner.get("generation"),
+                ((Number) request.get("offset")).longValue());
     }
 
     @Override
     public Map<String, Object> applyExtensions(String tenantId, String sessionId, Map<String, Object> command) {
-        try {
-            requireReadyForNewWork(tenantId, sessionId, false);
-            HarnessSessionRef ref = extensionAttachment(tenantId, sessionId);
-            return client().applyExtensions(ref, command);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenantId, sessionId, false);
+        HarnessSessionRef ref = extensionAttachment(tenantId, sessionId);
+        return client().applyExtensions(ref, command);
     }
 
     @Override
     public Map<String, Object> continueExtensionOperation(String tenantId, String sessionId, String operationId, boolean recoverPrevious) {
-        try {
-            HarnessSessionRef ref = extensionAttachment(tenantId, sessionId);
-            return client().continueExtensionOperation(ref, operationId, recoverPrevious);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        HarnessSessionRef ref = extensionAttachment(tenantId, sessionId);
+        return client().continueExtensionOperation(ref, operationId, recoverPrevious);
     }
 
     private HarnessSessionRef extensionAttachment(String tenantId, String sessionId) {
@@ -1209,6 +1154,22 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public void cancelSideQuery(String tenantId, String sessionId, String queryId,
+            String instanceId, String bootId, Map<String, Object> claim) {
+        if (!supportsSideQueries()) {
+            return;
+        }
+        var selected = client();
+        var capabilities = selected.capabilities();
+        String targetInstance = capabilities.getInstanceId() == null
+                ? capabilities.getBootId() : capabilities.getInstanceId();
+        if (!Objects.equals(instanceId, targetInstance) || !Objects.equals(bootId, capabilities.getBootId())) {
+            return;
+        }
+        selected.cancelSideQuery(queryId, claim);
+    }
+
+    @Override
     public boolean supportsContextCompression() {
         return feature(HarnessFeature.CONTEXT_COMPRESSION);
     }
@@ -1226,12 +1187,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     "Hosted context compression is unavailable.");
         }
         return () -> {
-            try {
-                return preparedClient.compressContext(ref, body);
-            } catch (HostedHarnessGenerationException error) {
-                adoptGeneration(error);
-                throw error;
-            }
+            return preparedClient.compressContext(ref, body);
         };
     }
 
@@ -1244,14 +1200,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public Map<String, Object> readContextCompression(String tenantId, String sessionId,
             String operationId) {
-        try {
-            reattachTakenOver(tenantId, sessionId);
-            HarnessSessionRef ref = attachment(tenantId, sessionId, true);
-            return client().readContextCompression(ref, operationId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        reattachTakenOver(tenantId, sessionId);
+        HarnessSessionRef ref = attachment(tenantId, sessionId, true);
+        return client().readContextCompression(ref, operationId);
     }
 
     @Override
@@ -1315,23 +1266,42 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (ingestTurnId != null) {
             builder.eventIngest(ingestTurnId);
         }
-        PromptReceipt receipt = turnAdmission(tenantId, sessionId, ref,
-                attached -> client().submitTurn(builder.session(attached).build()));
+        PromptReceipt receipt = turnAdmission(tenantId, sessionId, ref, attached -> {
+            SubmitHarnessTurn request = builder.session(attached).build();
+            retireSettledPrompt(tenantId, sessionId, attached.getHarnessSessionId(), promptId);
+            return client().submitTurn(request);
+        });
         return new Admission(receipt.getLastEventId(),
                 receipt.getEventEpoch());
+    }
+
+    // Event ingest may record a Turn's terminal event on another control-plane instance, so this client still
+    // holds that prompt's marker and would probe the Harness before the next prompt. A terminal event the Harness
+    // journal produced for the prompt proves what the probe would.
+    private void retireSettledPrompt(String tenantId, String sessionId, String harnessSessionId,
+            String promptId) {
+        HostedHarnessClient current = client();
+        String previous = current.activePromptId(harnessSessionId);
+        if (previous != null && !previous.equalsIgnoreCase(promptId)
+                && sessions.isHarnessSettledPrompt(tenantId, sessionId, previous)) {
+            current.observeTerminal(harnessSessionId, previous);
+        }
+    }
+
+    @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        HostedHarnessClient current = client;
+        if (current != null) {
+            current.observeTerminal(sessionId, promptId);
+        }
     }
 
     @Override
     public Admission continueManagedRuntime(String tenantId,
             String sessionId, String promptId, String checkpointId,
             String activationId) {
-        try {
-            return doContinueManagedRuntime(tenantId, sessionId, promptId,
-                    checkpointId, activationId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return doContinueManagedRuntime(tenantId, sessionId, promptId,
+                checkpointId, activationId);
     }
 
     private Admission doContinueManagedRuntime(String tenantId,
@@ -1354,13 +1324,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public Admission cancelManagedRuntime(String tenantId, String sessionId,
             String promptId, String checkpointId, String activationId) {
-        try {
-            return doCancelManagedRuntime(tenantId, sessionId, promptId,
-                    checkpointId, activationId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return doCancelManagedRuntime(tenantId, sessionId, promptId,
+                checkpointId, activationId);
     }
 
     private Admission doCancelManagedRuntime(String tenantId,
@@ -1390,12 +1355,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public SourceStream stream(String tenantId, String sessionId,
             long lastEventId,
             String eventEpoch) {
-        try {
-            return doStream(tenantId, sessionId, lastEventId, eventEpoch);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return doStream(tenantId, sessionId, lastEventId, eventEpoch);
     }
 
     private SourceStream doStream(String tenantId, String sessionId,
@@ -1420,20 +1380,31 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
-        // Like an observed stream, a push follows the attachment that admitted the Turn and never loads one.
+        HostedHarnessClient source = client();
+        if (!holderBootId.equals(source.capabilities().getBootId())) {
+            throw new IllegalStateException("Original Harness generation is unavailable");
+        }
         HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
-        if (ref == null) {
+        if (ref != null) {
+            try {
+                source.pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+                return;
+            } catch (DaemonHttpException error) {
+                if (!evictVanished(tenantId, sessionId, ref, error)) {
+                    throw error;
+                }
+            }
+        }
+        if (deadlineNanos - System.nanoTime() <= 0) {
+            throw new IllegalStateException("The Turn's dispatch deadline has passed");
+        }
+        if (placementCall(tenantId, sessionId) == null) {
             throw new IllegalStateException("Original Harness attachment is unavailable");
         }
-        try {
-            client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        source.pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
     }
 
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
@@ -1485,12 +1456,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             String sessionId,
             String actionId,
             JsonNode response) {
-        try {
-            doResolveAction(tenantId, sessionId, actionId, response);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        doResolveAction(tenantId, sessionId, actionId, response);
     }
 
     private void doResolveAction(
@@ -1547,12 +1513,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public void cancel(String tenantId, String sessionId) {
-        try {
-            doCancel(tenantId, sessionId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        doCancel(tenantId, sessionId);
     }
 
     private void doCancel(String tenantId, String sessionId) {
@@ -1568,35 +1529,20 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public void cancelOriginalTurn(String tenantId, String sessionId, String promptId) {
-        try {
-            requireTargetedCancellation(promptId);
-            HarnessSessionRef ref = cancellationAttachment(tenantId, sessionId, promptId);
-            client().cancelTurn(ref, promptId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireTargetedCancellation(promptId);
+        HarnessSessionRef ref = cancellationAttachment(tenantId, sessionId, promptId);
+        client().cancelTurn(ref, promptId);
     }
 
     @Override
     public void rename(String tenantId, String sessionId, String title) {
-        try {
-            doRename(tenantId, sessionId, title);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        doRename(tenantId, sessionId, title);
     }
 
     @Override
     public void rename(String tenantId, String sessionId, String title, long revision) {
-        try {
-            HarnessSessionRef ref = attachment(tenantId, sessionId, false);
-            client().updateSessionTitle(ref, title, revision);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        HarnessSessionRef ref = attachment(tenantId, sessionId, false);
+        client().updateSessionTitle(ref, title, revision);
     }
 
     private void doRename(String tenantId, String sessionId, String title) {
@@ -1607,94 +1553,79 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public Map<String, Object> runAutomationOperation(String tenantId,
             String sessionId, Map<String, Object> body) {
-        try {
-            if ("cancel_run".equals(body.get("kind"))) {
-                HarnessSessionRef ref = committedStopAttachment(tenantId, sessionId, false);
-                return client().runAutomationOperation(ref, body);
-            }
-            // Automation operations drive new work (a fire admits an input
-            // and wakes a turn), so a cached attachment is no admission:
-            // the Workspace checks submit and continueManagedRuntime run
-            // apply to every relay.
-            requireReadyForNewWork(tenantId, sessionId, false);
-            // Resolve the attachment BEFORE fetching the client: the
-            // resolution may block on a create/load round trip, and an
-            // adoption closing the captured client during that window
-            // would strand this call on a dead instance instead of the
-            // rebuilt one (the ordering doContinueManagedRuntime follows).
-            return withAttachment(tenantId, sessionId, () -> {
-                reattachTakenOver(tenantId, sessionId);
-                return automationAttachment(tenantId, sessionId);
-            }, ref -> client().runAutomationOperation(ref, body));
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
+        if ("cancel_run".equals(body.get("kind"))) {
+            HarnessSessionRef ref = committedStopAttachment(tenantId, sessionId, false);
+            return client().runAutomationOperation(ref, body);
         }
+        // Automation operations drive new work (a fire admits an input
+        // and wakes a turn), so a cached attachment is no admission:
+        // the Workspace checks submit and continueManagedRuntime run
+        // apply to every relay.
+        requireReadyForNewWork(tenantId, sessionId, false);
+        // Resolve the attachment BEFORE fetching the client: the
+        // resolution may block on a create/load round trip, and an
+        // adoption closing the captured client during that window
+        // would strand this call on a dead instance instead of the
+        // rebuilt one (the ordering doContinueManagedRuntime follows).
+        return withAttachment(tenantId, sessionId, () -> {
+            reattachTakenOver(tenantId, sessionId);
+            return automationAttachment(tenantId, sessionId);
+        }, ref -> client().runAutomationOperation(ref, body));
     }
 
     @Override
     public void runChildOperation(String tenantId, String sessionId,
             Map<String, Object> body) {
-        try {
-            // Same ordering as the automation relay: the attachment
-            // resolves first, the client reads after it.
-            Supplier<HarnessSessionRef> resolve = () -> {
-                if (!attachments.containsKey(attachmentKey(tenantId, sessionId))
-                        && sessions.requireSession(tenantId, sessionId)
-                                .harnessBootId() != null) {
-                    // Relay writes reattach the original Session without
-                    // driving the parent's parked Turn.
-                    createOrLoad(tenantId, sessionId, true, true);
-                }
-                return attachment(tenantId, sessionId, true);
-            };
-            if ("cancel".equals(body.get("kind")) || "close_scope".equals(body.get("kind"))) {
-                HarnessSessionRef ref = resolve.get();
-                client().runChildOperation(ref, body);
-                return;
+        // Same ordering as the automation relay: the attachment
+        // resolves first, the client reads after it.
+        Supplier<HarnessSessionRef> resolve = () -> {
+            if (!attachments.containsKey(attachmentKey(tenantId, sessionId))
+                    && sessions.requireSession(tenantId, sessionId)
+                            .harnessBootId() != null) {
+                // Relay writes reattach the original Session without
+                // driving the parent's parked Turn.
+                createOrLoad(tenantId, sessionId, true, true);
             }
-            withAttachment(tenantId, sessionId, resolve, ref -> {
-                client().runChildOperation(ref, body);
-                return null;
-            });
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
+            return attachment(tenantId, sessionId, true);
+        };
+        if ("cancel".equals(body.get("kind")) || "close_scope".equals(body.get("kind"))) {
+            HarnessSessionRef ref = resolve.get();
+            client().runChildOperation(ref, body);
+            return;
         }
+        withAttachment(tenantId, sessionId, resolve, ref -> {
+            client().runChildOperation(ref, body);
+            return null;
+        });
     }
 
     @Override
     public Map<String, Object> runMessageOperation(String tenantId,
             String sessionId, Map<String, Object> body) {
-        try {
-            // A receipt admits an input and wakes a turn in its target, and
-            // the consume reconciliation reloads a Session whose wake pump
-            // then runs the waiting input: both drive new work, so they take
-            // the automation relay's Workspace checks. The sender's own
-            // steps are journal writes, and H4e-b3's command verbs (a body
-            // naming commandId) commit no input and never start work, so
-            // they keep the same journal admission as the sender's steps
-            // without the Workspace view. Every verb re-attaches a Session
-            // a prior control-plane process attached, since the relay's
-            // ledger outlives that process.
-            Object kind = body.get("kind");
-            if ("stop".equals(kind)) {
-                // Resolve the attachment before fetching the client: the
-                // load can adopt a new generation, which closes the old one.
-                HarnessSessionRef ref = messageStopAttachment(tenantId, sessionId);
-                return client().runMessageOperation(ref, body);
-            }
-            if ("receive".equals(kind) || "consume".equals(kind)) {
-                requireReadyForNewWork(tenantId, sessionId, false);
-            }
-            return withAttachment(tenantId, sessionId, () -> {
-                reattachTakenOver(tenantId, sessionId);
-                return attachment(tenantId, sessionId, true);
-            }, ref -> client().runMessageOperation(ref, body));
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
+        // A receipt admits an input and wakes a turn in its target, and
+        // the consume reconciliation reloads a Session whose wake pump
+        // then runs the waiting input: both drive new work, so they take
+        // the automation relay's Workspace checks. The sender's own
+        // steps are journal writes, and H4e-b3's command verbs (a body
+        // naming commandId) commit no input and never start work, so
+        // they keep the same journal admission as the sender's steps
+        // without the Workspace view. Every verb re-attaches a Session
+        // a prior control-plane process attached, since the relay's
+        // ledger outlives that process.
+        Object kind = body.get("kind");
+        if ("stop".equals(kind)) {
+            // Resolve the attachment before fetching the client: the
+            // load can adopt a new generation, which closes the old one.
+            HarnessSessionRef ref = messageStopAttachment(tenantId, sessionId);
+            return client().runMessageOperation(ref, body);
         }
+        if ("receive".equals(kind) || "consume".equals(kind)) {
+            requireReadyForNewWork(tenantId, sessionId, false);
+        }
+        return withAttachment(tenantId, sessionId, () -> {
+            reattachTakenOver(tenantId, sessionId);
+            return attachment(tenantId, sessionId, true);
+        }, ref -> client().runMessageOperation(ref, body));
     }
 
     /**
@@ -1783,28 +1714,18 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public Map<String, Object> runChannelOperation(String tenantId,
             String sessionId, Map<String, Object> body) {
-        try {
-            requireReadyForNewWork(tenantId, sessionId, false);
-            if ("cancel_delivery".equals(body.get("kind"))) {
-                HarnessSessionRef ref = channelAttachment(tenantId, sessionId);
-                return client().runChannelOperation(ref, body);
-            }
-            return withAttachment(tenantId, sessionId, () -> channelAttachment(tenantId, sessionId),
-                    ref -> client().runChannelOperation(ref, body));
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
+        requireReadyForNewWork(tenantId, sessionId, false);
+        if ("cancel_delivery".equals(body.get("kind"))) {
+            HarnessSessionRef ref = channelAttachment(tenantId, sessionId);
+            return client().runChannelOperation(ref, body);
         }
+        return withAttachment(tenantId, sessionId, () -> channelAttachment(tenantId, sessionId),
+                ref -> client().runChannelOperation(ref, body));
     }
 
     @Override
     public String closeSession(String tenantId, String sessionId) {
-        try {
-            return doCloseSession(tenantId, sessionId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return doCloseSession(tenantId, sessionId);
     }
 
     @Override
@@ -1822,61 +1743,51 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public void recoverForWake(String tenantId, String sessionId) {
-        try {
-            requireReadyForNewWork(tenantId, sessionId, false);
-            // Passive load always makes a round trip, even with a cached ref, and never
-            // drives an unrelated foreground Turn. The loaded wake pump owns its inputs.
-            doCreateOrLoad(tenantId, sessionId, true, true, false);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        requireReadyForNewWork(tenantId, sessionId, false);
+        // Passive load always makes a round trip, even with a cached ref, and never
+        // drives an unrelated foreground Turn. The loaded wake pump owns its inputs.
+        doCreateOrLoad(tenantId, sessionId, true, true, false);
     }
 
     @Override
     public boolean activateForWake(String tenantId, String sessionId) {
-        try {
-            AttachmentKey key = attachmentKey(tenantId, sessionId);
-            HarnessSessionRef observed = attachments.get(key);
-            if (observed != null) {
-                // The caller reaches this verb only when the SQL wake fence
-                // shows no live writer, so a reference cached here is stale:
-                // a suspended Session's sealed writer leaves one behind
-                // until its owning path repairs it, and reporting "already
-                // attached" would strand the wake on the slow SQL scan.
-                // Remove exactly the observed reference and its marker; a
-                // concurrent load that published a newer attachment keeps
-                // it, and the recheck below then reports it attached. The
-                // management cache is published separately (a management-only
-                // load returns before the attachments publish), so its entries
-                // never alias the reference observed above: evict its own
-                // observed reference under the same per-key identity rule.
-                HarnessSessionRef observedManagement = mcpManagementAttachments.get(key);
-                removeAttachment(key, observed);
-                if (observedManagement != null) {
-                    mcpManagementAttachments.remove(key, observedManagement);
-                }
-                if (attachments.containsKey(key)) {
-                    return false;
-                }
+        AttachmentKey key = attachmentKey(tenantId, sessionId);
+        HarnessSessionRef observed = attachments.get(key);
+        if (observed != null) {
+            // The caller reaches this verb only when the SQL wake fence
+            // shows no live writer, so a reference cached here is stale:
+            // a suspended Session's sealed writer leaves one behind
+            // until its owning path repairs it, and reporting "already
+            // attached" would strand the wake on the slow SQL scan.
+            // Remove exactly the observed reference and its marker; a
+            // concurrent load that published a newer attachment keeps
+            // it, and the recheck below then reports it attached. The
+            // management cache is published separately (a management-only
+            // load returns before the attachments publish), so its entries
+            // never alias the reference observed above: evict its own
+            // observed reference under the same per-key identity rule.
+            HarnessSessionRef observedManagement = mcpManagementAttachments.get(key);
+            removeAttachment(key, observed);
+            if (observedManagement != null) {
+                mcpManagementAttachments.remove(key, observedManagement);
             }
-            // The relay verbs' new-work order: the Workspace checks, then a
-            // Session a prior control-plane process attached re-attaches
-            // through the takeover load, then the attachment itself.
-            requireReadyForNewWork(tenantId, sessionId, false);
-            reattachTakenOver(tenantId, sessionId);
-            attachment(tenantId, sessionId, true);
-            return true;
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
+            if (attachments.containsKey(key)) {
+                return false;
+            }
         }
+        // The relay verbs' new-work order: the Workspace checks, then a
+        // Session a prior control-plane process attached re-attaches
+        // through the takeover load, then the attachment itself.
+        requireReadyForNewWork(tenantId, sessionId, false);
+        reattachTakenOver(tenantId, sessionId);
+        attachment(tenantId, sessionId, true);
+        return true;
     }
 
     @Override
     public List<AttachedSession> attachedSessions() {
         return attachments.keySet().stream()
-                .map(key -> poolEndpoint == null
+                .map(key -> holderInstanceId == null
                         ? new AttachedSession(key.tenantId(), key.sessionId())
                         : new AttachedSession(key.tenantId(), key.sessionId(),
                                 writerIdentity(), key.placementEpoch()))
@@ -2213,9 +2124,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     cancellation);
         } catch (DaemonHttpException error) {
             throw recoveryDecline(error);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
         }
     }
 
@@ -2238,9 +2146,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             return doRecoverManagedCancellation(tenantId, sessionId, promptId);
         } catch (DaemonHttpException error) {
             throw recoveryDecline(error);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
         }
     }
 
@@ -2271,9 +2176,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             return loadCancellationTakeover(session, promptId);
         } catch (DaemonHttpException error) {
             throw recoveryDecline(error);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
         }
     }
 
@@ -2302,12 +2204,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 || workspaceExecution == null || !workspaceExecution.isExternal(session.workspace())) {
             return null;
         }
-        try {
-            return recoveryEvidence(client().getUnattachedStatus(session.sessionId(), promptId));
-        } catch (HostedHarnessGenerationException stale) {
-            adoptGeneration(stale);
-            throw stale;
-        }
+        return recoveryEvidence(client().getUnattachedStatus(session.sessionId(), promptId));
     }
 
     private static RecoveryStatus recoveryEvidence(HarnessSessionStatus status) {
@@ -2326,12 +2223,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     @Override
     public boolean recheckRecoveryCleanup(String tenantId, String sessionId, String promptId) {
-        try {
-            return doRecheckRecoveryCleanup(tenantId, sessionId, promptId);
-        } catch (HostedHarnessGenerationException error) {
-            adoptGeneration(error);
-            throw error;
-        }
+        return doRecheckRecoveryCleanup(tenantId, sessionId, promptId);
     }
 
     private boolean doRecheckRecoveryCleanup(String tenantId, String sessionId, String promptId) {
@@ -2530,7 +2422,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private void requireShellApproval(SessionRecord session) {
         if (session.workspace() != null
-                && (WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                && (WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())
                         || WorkspaceToolProfiles.isExternalShell(session.toolProfile()))
                 && (actions == null || !WorkspaceToolProfiles.supportsApprovalMode(
                         actions.approvalMode(session.tenantId(), session.sessionId())))) {
@@ -2640,7 +2532,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             var capabilities = client().capabilities();
             boolean advertised = HarnessFeature.PUBLIC_CHILD_AGENTS.in(capabilities.getFeatures())
                     && capabilities.getLifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
-            if (poolEndpoint == null && !advertised) {
+            if (holderInstanceId == null && !advertised) {
                 return new HostedHarnessRecoveryDeclinedException(
                         HostedHarnessRecoveryDeclinedException.REASON_PUBLIC_CHILD_UNSUPPORTED);
             }
@@ -2696,6 +2588,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private boolean foregroundOnly(SessionRecord session) {
+        if (WorkspaceToolProfiles.CONFINED_SHELL.equals(session.toolProfile())) {
+            return true;
+        }
         // D5′: an admitted public child Session (persisted version 1) keeps its
         // background surface on SSH — roots and depth-1 children alike. The
         // worker refuses a version-1 attach that carries foregroundOnly:true,
@@ -2840,122 +2735,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private HostedHarnessClient client() {
+        if (closed) {
+            throw new IllegalStateException("Hosted Harness connector is closed");
+        }
         HostedHarnessClient current = client;
-        if (current != null) {
-            return current;
+        if (current == null) {
+            throw new IllegalStateException("Hosted Harness connector has no configured holder client");
         }
-        // A ReentrantLock, not a monitor: the first build blocks on the
-        // capabilities round trip, and callers waiting to enter a monitor
-        // pin their virtual-thread carriers on JDK 21 while AQS waiters
-        // unmount. Failing before construction still matters: building here
-        // starts executors and a heartbeat that nothing would ever close
-        // once close() has run.
-        clientLock.lock();
-        try {
-            if (closed) {
-                throw new IllegalStateException(
-                        "Hosted Harness connector is closed");
-            }
-            current = client;
-            if (current == null) {
-                current = createClient();
-                client = current;
-            }
-            return current;
-        } finally {
-            clientLock.unlock();
-        }
-    }
-
-    // Package-private so the adoption race test substitutes the
-    // replacement instead of standing up a live /capabilities call.
-    HostedHarnessClient createClient() {
-        HostedHarnessClient created = HostedHarnessClient.builder()
-                .baseUri(poolEndpoint == null ? URI.create(properties.getBaseUrl()) : poolEndpoint.baseUri())
-                .sslContext(sslContext)
-                .bearerToken(properties.getToken())
-                .capabilityDigest(properties.getCapabilityDigest())
-                .connectTimeout(properties.getConnectTimeout())
-                .requestTimeout(properties.getRequestTimeout())
-                .loadTimeout(properties.getLoadTimeout())
-                .heartbeatInterval(properties.getHeartbeatInterval())
-                .build();
-        created.onAttachmentRetirement(this::retireNotifiedAttachment);
-        if (poolEndpoint != null && (!poolBootId.equals(created.capabilities().getBootId())
-                || !poolEndpoint.instanceId().equals(created.capabilities().getInstanceId()))) {
-            created.close();
-            throw new IllegalStateException("Assigned Harness incarnation changed");
-        }
-        return created;
-    }
-
-    /**
-     * G3: instead of pinning every bound Session to one dead Harness
-     * process, a live control plane adopts the next generation. The next
-     * {@link #client()} call renegotiates, so a capability change fails
-     * closed at the boundary instead of masking it. The clientLock only
-     * guards the client handoff and never wraps the map churn (a
-     * {@code ConcurrentHashMap.computeIfAbsent} bin lock is held across an
-     * in-flight load, so clearing maps under the lock would invert the
-     * lock order and could deadlock). {@link #client()} builds the
-     * replacement under the same lock, so a renegotiation blocks other
-     * Sessions' attaches for at most its connect + request timeouts —
-     * bounded, unlike the in-flight load it replaced.
-     * <p>
-     * Cached Attachments re-mint on demand, and both branches evict by
-     * boot identity rather than by clearing: only entries
-     * minted under the boot now serving stay, so a stale ref cannot
-     * retry-loop on itself, entries a concurrent rebuild already minted
-     * survive, and Sessions the live client still heartbeats keep working.
-     * Recovery markers follow their attachment, because a marker outliving
-     * an evicted attachment is what makes the recovery path hand out a
-     * null report.
-     */
-    private void adoptGeneration(HostedHarnessGenerationException error) {
-        if (poolEndpoint != null) {
-            return;
-        }
-        HostedHarnessClient stale = null;
-        boolean dropped = false;
-        // client() and close() hand the client over under the same lock, so
-        // an adoption and a close never both take and close one client.
-        clientLock.lock();
-        try {
-            HostedHarnessClient current = client;
-            if (current == null) {
-                return;
-            }
-            if (!error.getActualBootId().equals(
-                    current.capabilities().getBootId())) {
-                client = null;
-                stale = current;
-                dropped = true;
-            }
-        } finally {
-            clientLock.unlock();
-        }
-        // No map work under the clientLock: a computeIfAbsent bin lock is
-        // held across an in-flight load elsewhere, so touching either map
-        // while holding it inverts the lock order. Evicting by boot
-        // identity instead of clearing also keeps whatever a concurrent
-        // rebuild already minted under the generation now serving, and
-        // dropping the markers of evicted entries keeps the two maps in
-        // agreement (a marker outliving its attachment is what made the
-        // recovery path hand out a null report).
-        String liveBootId = error.getActualBootId();
-        attachments.forEach((key, ref) -> {
-            if (!liveBootId.equals(ref.getHarnessBootId())) {
-                removeAttachment(key, ref);
-            }
-        });
-        mcpManagementAttachments.forEach((key, ref) -> {
-            if (!liveBootId.equals(ref.getHarnessBootId())) {
-                mcpManagementAttachments.remove(key, ref);
-            }
-        });
-        if (dropped) {
-            stale.close();
-        }
+        return current;
     }
 
     private static DaemonApprovalMode parseApprovalMode(String value) {
@@ -2971,11 +2758,36 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
+    Map<AttachmentKey, CachedAttachmentRefs> snapshotCachedAttachments() {
+        Map<AttachmentKey, CachedAttachmentRefs> snapshot = new LinkedHashMap<>();
+        attachments.forEach((key, ref) -> snapshot.put(key, new CachedAttachmentRefs(ref, null)));
+        mcpManagementAttachments.forEach((key, ref) -> snapshot.merge(
+                key,
+                new CachedAttachmentRefs(null, ref),
+                (existing, added) -> new CachedAttachmentRefs(existing.attachment(), added.management())));
+        return snapshot;
+    }
+
+    void evictCachedAttachment(AttachmentKey key, CachedAttachmentRefs expected) {
+        HostedHarnessClient current = this.client;
+        if (expected.attachment() != null && removeAttachment(key, expected.attachment()) && current != null) {
+            current.retireAttachment(expected.attachment());
+        }
+        if (expected.management() != null
+                && mcpManagementAttachments.remove(key, expected.management())
+                && current != null) {
+            current.retireAttachment(expected.management());
+        }
+    }
+
     private static final class AttachmentLock {
         private final ReentrantLock lock = new ReentrantLock();
         private int holders;
     }
 
-    private record AttachmentKey(String tenantId, String sessionId, long placementEpoch) {
+    record CachedAttachmentRefs(HarnessSessionRef attachment, HarnessSessionRef management) {
+    }
+
+    record AttachmentKey(String tenantId, String sessionId, long placementEpoch) {
     }
 }
