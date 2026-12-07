@@ -257,6 +257,268 @@ describe('session-scanner helper resolution', () => {
       }
     },
   );
+
+  it('cools down after repeated timeout/SIGTERM kills, prevents probe stampede, and recovers after cooldown', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-cooldown-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T06:00:00.000Z'));
+    try {
+      const okStdout = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      type Mode = 'sigterm' | 'ok' | 'pending-ok';
+      let mode: Mode = 'sigterm';
+      let calls = 0;
+      let finishPending: (() => void) | undefined;
+
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        opts: { signal?: AbortSignal },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        calls += 1;
+        if (mode === 'sigterm') {
+          const err = Object.assign(new Error('Command timed out'), {
+            killed: true,
+            signal: 'SIGTERM',
+            code: null,
+          });
+          cb(err, '');
+        } else if (mode === 'ok') {
+          cb(null, okStdout);
+        } else {
+          finishPending = () => {
+            if (opts?.signal?.aborted) {
+              cb(
+                Object.assign(new Error('aborted'), {
+                  killed: true,
+                  signal: 'SIGTERM',
+                  code: 'ABORT_ERR',
+                }),
+                '',
+              );
+              return;
+            }
+            cb(null, okStdout);
+          };
+        }
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // 1st transient failure does not arm cooldown; a following success resets count.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(1);
+      mode = 'ok';
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(2);
+
+      // Two consecutive SIGTERM failures arm the 60s cooldown.
+      mode = 'sigterm';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // Calls during cooldown short-circuit without spawning the helper.
+      vi.advanceTimersByTime(30_000);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // Caller-aborted signals still reject during cooldown.
+      const aborted = new AbortController();
+      const abortReason = new Error('aborted-during-cooldown');
+      aborted.abort(abortReason);
+      await expect(
+        scanCatalogWithRust(dir, { binaryPath: bin, signal: aborted.signal }),
+      ).rejects.toBe(abortReason);
+      expect(calls).toBe(4);
+
+      // After cooldown expires, one probe runs; if it fails again, cooldown re-arms immediately.
+      vi.advanceTimersByTime(30_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
+
+      // After next cooldown expires, if the single probe is aborted mid-flight
+      // by its caller, `probing` must clear so the next caller can still probe.
+      vi.advanceTimersByTime(60_001);
+      mode = 'pending-ok';
+      const probeAbort = new AbortController();
+      const probeAbortReason = new Error('probe-aborted-mid-flight');
+      const abortedProbe = scanCatalogWithRust(dir, {
+        binaryPath: bin,
+        signal: probeAbort.signal,
+      });
+      expect(calls).toBe(6);
+      probeAbort.abort(probeAbortReason);
+      finishPending?.();
+      await expect(abortedProbe).rejects.toBe(probeAbortReason);
+
+      // Next caller starts a fresh single probe (no stampede), and its success
+      // clears the cooldown completely.
+      const probePromise = scanCatalogWithRust(dir, { binaryPath: bin });
+      const concurrentDuringProbe = await scanCatalogWithRust(dir, {
+        binaryPath: bin,
+      });
+      expect(concurrentDuringProbe).toBeUndefined();
+      expect(calls).toBe(7);
+
+      finishPending?.();
+      expect(await probePromise).toEqual({ truncated: false, entries: [] });
+
+      mode = 'ok';
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(8);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('cools down on repeated ENOBUFS/maxBuffer failures while SessionService falls back seamlessly to JS', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-enobufs-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const service = new SessionService(dir, {
+      runtimeBaseDir: path.join(dir, '.qwen'),
+    });
+    const sessionId = '44444444-4444-4444-8444-444444444401';
+    const transcript = service.getSessionTranscriptPath(sessionId);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(
+      transcript,
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-07T06:00:00.000Z',
+        type: 'user',
+        cwd: dir,
+        message: { role: 'user', parts: [{ text: 'ENOBUFS fallback check' }] },
+      }) + '\n',
+    );
+
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+
+    let calls = 0;
+    const errorCodes = ['ENOBUFS', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'];
+    const fakeExecFile = ((
+      _file: string,
+      _args: readonly string[],
+      _opts: unknown,
+      cb: (error: Error | null, stdout: string) => void,
+    ) => {
+      const code = errorCodes[calls] ?? 'ENOBUFS';
+      calls += 1;
+      const err = Object.assign(new Error(`stdout overflow: ${code}`), {
+        code,
+      });
+      cb(err, '');
+      return undefined as never;
+    }) as unknown as SessionScannerExecFile;
+
+    setSessionScannerExecFileForTesting(fakeExecFile);
+    try {
+      const first = await service.listSessions({ forCatalog: true });
+      const second = await service.listSessions({ forCatalog: true });
+      const third = await service.listSessions({ forCatalog: true });
+
+      expect(calls).toBe(2);
+      for (const res of [first, second, third]) {
+        expect(res.items).toHaveLength(1);
+        expect(res.items[0]).toMatchObject({
+          sessionId,
+          prompt: 'ENOBUFS fallback check',
+        });
+      }
+    } finally {
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not arm transient cooldown on caller-initiated AbortSignal cancellations', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-abort-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    let calls = 0;
+    const fakeExecFile = ((
+      _file: string,
+      _args: readonly string[],
+      opts: { signal?: AbortSignal },
+      cb: (error: Error | null, stdout: string) => void,
+    ) => {
+      calls += 1;
+      if (opts?.signal) {
+        const onAbort = () => {
+          const err = Object.assign(new Error('aborted'), {
+            killed: true,
+            signal: 'SIGTERM',
+            code: 'ABORT_ERR',
+          });
+          cb(err, '');
+        };
+        opts.signal.addEventListener('abort', onAbort, { once: true });
+      } else {
+        cb(null, JSON.stringify({ version: 1, truncated: false, entries: [] }));
+      }
+      return undefined as never;
+    }) as unknown as SessionScannerExecFile;
+
+    setSessionScannerExecFileForTesting(fakeExecFile);
+    try {
+      for (let i = 0; i < 3; i++) {
+        const ac = new AbortController();
+        const reason = new Error(`cancel-${i}`);
+        const p = scanCatalogWithRust(dir, {
+          binaryPath: bin,
+          signal: ac.signal,
+        });
+        ac.abort(reason);
+        await expect(p).rejects.toBe(reason);
+      }
+      expect(calls).toBe(3);
+      // Next un-aborted call must still run the helper (no cooldown armed).
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(4);
+    } finally {
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe.skipIf(!hasLocalScanner)(

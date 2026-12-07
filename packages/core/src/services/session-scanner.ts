@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ExecFileException } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, statSync } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
@@ -37,6 +37,8 @@ const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
+const SCAN_TRANSIENT_FAILURE_THRESHOLD = 2;
+const SCAN_TRANSIENT_COOLDOWN_MS = 60_000;
 const PRUNE_IDLE_TIMEOUT_MS = 30_000;
 const PRUNE_MS_PER_MIB = 2_000;
 const PRUNE_MAX_TIMEOUT_MS = 15 * 60_000;
@@ -53,6 +55,14 @@ const SUPPORTED_TARGETS: Record<string, string> = {
 };
 
 const failedBinaryPaths = new Set<string>();
+
+interface TransientFailureState {
+  consecutiveFailures: number;
+  cooldownUntil: number;
+  probing: boolean;
+}
+
+const transientFailureStates = new Map<string, TransientFailureState>();
 
 export type SessionScannerExecFile = typeof execFile;
 let execFileImpl: SessionScannerExecFile = execFile;
@@ -133,6 +143,7 @@ export interface RustProjectIdScanOptions {
 
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryPaths.clear();
+  transientFailureStates.clear();
   execFileImpl = execFile;
   spawnImpl = spawn;
 }
@@ -246,48 +257,97 @@ export function resolveSessionScanner(
   return resolved;
 }
 
+function isTransientScanFailure(error: ExecFileException): boolean {
+  if (error.killed || error.signal) {
+    return true;
+  }
+  const code = (error as NodeJS.ErrnoException).code as
+    | string
+    | number
+    | undefined;
+  return (
+    code === 'ENOBUFS' ||
+    code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+    code === 'ETIMEDOUT'
+  );
+}
+
 function runSessionScanner(
   binary: string,
   args: string[],
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   signal?.throwIfAborted();
+  const existingState = transientFailureStates.get(binary);
+  let isProbe = false;
+  if (existingState) {
+    if (existingState.probing || existingState.cooldownUntil > Date.now()) {
+      return Promise.resolve(undefined);
+    }
+    if (existingState.cooldownUntil > 0) {
+      existingState.probing = true;
+      isProbe = true;
+    }
+  }
+  const clearProbe = () => {
+    if (!isProbe) return;
+    const current = transientFailureStates.get(binary);
+    if (current) current.probing = false;
+  };
   return new Promise((resolve, reject) => {
-    execFileImpl(
-      binary,
-      args,
-      {
-        encoding: 'utf8',
-        maxBuffer: MAX_SCAN_STDOUT_BYTES,
-        timeout: SCAN_TIMEOUT_MS,
-        signal,
-      },
-      (error, stdout) => {
-        if (error) {
+    try {
+      execFileImpl(
+        binary,
+        args,
+        {
+          encoding: 'utf8',
+          maxBuffer: MAX_SCAN_STDOUT_BYTES,
+          timeout: SCAN_TIMEOUT_MS,
+          signal,
+        },
+        (error, stdout) => {
+          clearProbe();
           if (signal?.aborted) {
             reject(signal.reason);
             return;
           }
-          const code = (error as NodeJS.ErrnoException).code as
-            | string
-            | number
-            | undefined;
-          if (
-            code === 'ENOENT' ||
-            code === 'EACCES' ||
-            code === 'ENOEXEC' ||
-            code === 'EPERM' ||
-            code === 126 ||
-            code === 127
-          ) {
-            failedBinaryPaths.add(binary);
+          if (error) {
+            const code = (error as NodeJS.ErrnoException).code as
+              | string
+              | number
+              | undefined;
+            if (isPermanentSpawnErrorCode(code)) {
+              failedBinaryPaths.add(binary);
+              transientFailureStates.delete(binary);
+            } else if (isTransientScanFailure(error)) {
+              const prev = transientFailureStates.get(binary);
+              const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+              const cooldownUntil =
+                consecutiveFailures >= SCAN_TRANSIENT_FAILURE_THRESHOLD
+                  ? Date.now() + SCAN_TRANSIENT_COOLDOWN_MS
+                  : 0;
+              transientFailureStates.set(binary, {
+                consecutiveFailures,
+                cooldownUntil,
+                probing: false,
+              });
+              if (cooldownUntil > 0) {
+                debugLogger.debug(
+                  `session-scan cooldown armed for ${SCAN_TRANSIENT_COOLDOWN_MS}ms after ${consecutiveFailures} consecutive transient failures (${String(code ?? error.signal ?? 'killed')})`,
+                );
+              }
+            }
+            resolve(undefined);
+            return;
           }
-          resolve(undefined);
-          return;
-        }
-        resolve(stdout);
-      },
-    );
+          transientFailureStates.delete(binary);
+          resolve(stdout);
+        },
+      );
+    } catch (err) {
+      clearProbe();
+      reject(err);
+    }
   });
 }
 
