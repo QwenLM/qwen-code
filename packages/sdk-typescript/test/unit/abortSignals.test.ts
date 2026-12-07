@@ -63,7 +63,7 @@ describe('composeAbortSignals manual fallback', () => {
     expect(composed.reason).toBe(reason);
   });
 
-  it('propagates the aborting input\'s reason verbatim (not just DOMException)', () => {
+  it("propagates the aborting input's reason verbatim (not just DOMException)", () => {
     hideNativeAny();
     const a = new AbortController();
     const b = new AbortController();
