@@ -2,7 +2,7 @@
 
 [English](2026-12-07-rust-artifact-scanner.md) | [简体中文](2026-12-07-rust-artifact-scanner.zh-CN.md)
 
-- **状态：** PR #19318 实现中（issue #19308；`x64-linux` 与 `riscv64-linux` 二进制已按合并后源码 SHA-256 `30f319575705` 本地重建，`arm64-linux` 与 `arm64-darwin` 待通过 `.github/workflows/verify-session-scan-helper.yml` 同步）
+- **状态：** 已在 PR #19318 实现（issue #19308；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均已同步至合并后源码 SHA-256 `30f319575705` 并由 `.github/workflows/verify-session-scan-helper.yml` 校验）
 - **日期：** 2026-12-07
 - **关联 PR / Issue：** Issue #19308；复用并扩展 PR #19011（`scan-catalog`）、PR #19163（`prune-transcript`）、PR #19167（`search-sessions`）的 `qwen-session-scan` 双轨基础设施以及 PR #19268 的按平台原生二进制分发体系
 
@@ -99,7 +99,7 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 
 ## 约束与风险
 
-- **跨平台预编译二进制同步：** `x64-linux` 与 `riscv64-linux` 已按合并后源码 SHA-256 `30f319575705` 本地重建；`arm64-linux` 与 `arm64-darwin` 二进制在 PR 合入前从 `.github/workflows/verify-session-scan-helper.yml` CI 产物同步。
+- **跨平台预编译二进制同步：** 全部四个平台二进制（`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin`）均已同步对齐合并后 `qwen-session-scan.rs` SHA-256 `30f319575705`（其中 `arm64-linux` 与 `arm64-darwin` 同步自 `.github/workflows/verify-session-scan-helper.yml` run `47752764938`）。
 - **与 `transcript-records.ts` 的 subtype 同步约束：** `ARTIFACT_RECORD_SUBTYPES`、`MANAGED_SESSION_RECORD_SUBTYPES` 与 `NON_CONVERSATION_RECORD_SUBTYPES` 已由 `packages/core/src/utils/transcript-records.ts` 导出，并由 `session-artifact-scanner.test.ts` 的表驱动双轨等价单测逐项枚举验证；未来新增 subtype 若未同步更新 Rust `ArtifactRecordRole`，该单测会立即失败。
 - **多产物会话的 stdout 缓冲：** 单文件返回的产物记录受 `maxRetainedEstimateBytes`（默认 `128 MiB`）与 TS 单行缓冲上限双重约束；异常大输出行会终止子进程并 fail-closed 回退至 JS。
 
@@ -110,4 +110,4 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 - [x] CLI 单测（`workspace-artifact-cache.test.ts`、`session-artifact-library.test.ts`、`routes/session-artifact-library.test.ts`、`process-env-guard.test.ts`）全部通过，含单次 spawn 冷批扫、热缓存跳过及 `cancelOnClose` 断开取消零二次 spawn 断言。
 - [x] 本机真实语料 100 个最大冷会话（`2.54 GiB`）与 202 个混合活跃/归档会话 A/B 深度等价校验通过，并在本地用 `QWEN_ARTIFACT_SCAN_MIN_BYTES=0` 与 `QWEN_DISABLE_RUST_ARTIFACT_SCAN=1` 双模式实跑通过 `session-artifact-library.test.ts`（38 用例）。
 - [x] `.github/workflows/verify-session-scan-helper.yml` 已补充 `scan-artifacts` 跨平台自检（批扫、活跃链、`session_artifact_snapshot`、畸形/symlink/FIFO 回退、`--max-line-bytes` 与 `--max-retained-bytes`）并同步 `.github/workflows/.size-baseline`。
-- [ ] `arm64-linux` 与 `arm64-darwin` 二进制从 CI `Verify Session Scan helper` 产物同步至合并后源码 SHA-256 `30f319575705`。
+- [x] `arm64-linux` 与 `arm64-darwin` 二进制已从 CI `Verify Session Scan helper` run `47752764938` 产物（`16030688028` / `16031346481`）同步并核验对齐合并后源码 SHA-256 `30f319575705`。
