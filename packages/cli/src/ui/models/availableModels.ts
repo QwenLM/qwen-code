@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  AuthType,
-  type Config,
-  type AvailableModel as CoreAvailableModel,
-  QWEN_OAUTH_MODELS,
+import type {
+  Config,
+  AvailableModel as CoreAvailableModel,
 } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { QWEN_OAUTH_MODELS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { t } from '../../i18n/index.js';
 
 export type AvailableModel = {

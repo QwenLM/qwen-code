@@ -21,7 +21,10 @@
  *  - theme selection (useThemeCommand parity).
  */
 
-import { buildModelIdContext } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import {
+  buildModelIdContext,
+  resolveModelId,
+} from '@qwen-code/qwen-code-core/utils/modelId.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import {
@@ -34,29 +37,34 @@ import {
 } from '../../config/advisor-model.js';
 import process from 'node:process';
 import { EventEmitter } from 'node:events';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import {
-  AuthType,
-  checkForExtensionUpdate,
   ExtensionUpdateState,
+  SettingScope as CoreSettingScope,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
   getMCPServerStatus,
-  isGatedMcpScope,
-  isImageCapable,
-  isImageGenerationCapable,
-  logModelSlashCommand,
-  matchesAnyServerPattern,
-  MCPOAuthProvider,
-  MCPOAuthTokenStorage,
-  mcpServerRequiresOAuth,
   MCPServerStatus,
-  ModelSlashCommandEvent,
+  removeMCPServerStatus,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  isGatedMcpScope,
+  matchesAnyServerPattern,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
+import { logModelSlashCommand } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  MCPOAuthProvider,
   OAUTH_AUTH_URL_EVENT,
   OAUTH_DISPLAY_MESSAGE_EVENT,
-  parseVisionModelSetting,
-  redactUrlCredentials,
-  removeMCPServerStatus,
-  resolveModelId,
-  SettingScope as CoreSettingScope,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { ModelSlashCommandEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import type {
   Config,
   ContentGeneratorConfig,

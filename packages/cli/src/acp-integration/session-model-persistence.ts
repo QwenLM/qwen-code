@@ -4,15 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  AuthType,
-  buildRuntimeSnapshotId,
-  createDebugLogger,
-  stripRuntimeSnapshotPrefix,
-  type Config,
-  type SessionModelRecordPayload,
-  type SessionRestoreProjection,
+import type {
+  Config,
+  SessionModelRecordPayload,
+  SessionRestoreProjection,
 } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import {
+  buildRuntimeSnapshotId,
+  stripRuntimeSnapshotPrefix,
+} from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';

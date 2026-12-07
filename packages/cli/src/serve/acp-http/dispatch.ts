@@ -12,32 +12,40 @@ import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import type {
+  ApprovalMode,
+  SessionGroupColor,
+  SessionGroupPresetColor,
+  SessionArchiveState,
+  SubagentLevel,
+} from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
-  APPROVAL_MODES,
-  type ApprovalMode,
-  BTW_MAX_INPUT_LENGTH,
-  createDebugLogger,
   GROUP_COLOR_OPTIONS,
-  Storage,
-  SessionService,
   SessionOrganizationError,
+} from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  SessionService,
   SessionIdCaseConflictError,
-  SESSION_WRITER_RPC_CODES,
-  type SessionGroupColor,
-  type SessionGroupPresetColor,
-  BuiltinAgentRegistry,
-  SubagentError,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SESSION_WRITER_RPC_CODES } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { BuiltinAgentRegistry } from '@qwen-code/qwen-code-core/subagents/builtin-agents.js';
+import { SubagentError } from '@qwen-code/qwen-code-core/subagents/types.js';
+import {
   WorkspaceMemoryFileTooLargeError,
   WorkspaceMemoryWriteTimeoutError,
   writeWorkspaceContextFile,
+} from '@qwen-code/qwen-code-core/memory/writeContextFile.js';
+import {
   readSessionPrs,
   toSessionPrInfo,
   upsertSessionPr,
   isSessionPrRole,
-  type SessionArchiveState,
-  type SubagentLevel,
-  IMAGE_CAPABILITY,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { IMAGE_CAPABILITY } from '@qwen-code/qwen-code-core/services/visionBridge/image-capability.js';
 // Import the permission error classes from the same module REST's
 // `sendPermissionVoteError` uses, so `instanceof` matches the class the bridge
 // actually throws (the core re-export is a distinct identity at runtime).
