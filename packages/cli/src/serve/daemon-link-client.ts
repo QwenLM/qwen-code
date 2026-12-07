@@ -364,8 +364,8 @@ export async function streamLinkedLaunch(
     sent = true;
     if (!response.ok) {
       const { status } = response;
-      if (status === 502 || status === 504) {
-        // A gateway response does not tell us whether the target got the POST.
+      if (status === 408 || status === 502 || status === 504) {
+        // A proxy can return these errors after it forwards the POST.
         await response.body?.cancel().catch(() => undefined);
         throw lost(true, `HTTP ${status}`);
       }

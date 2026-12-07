@@ -310,6 +310,7 @@ describe('following a launch on a linked daemon', () => {
   });
 
   it.each([
+    ['HTTP 408', 408, 'Request Timeout'],
     ['HTTP 502', 502, 'Upstream failure'],
     ['HTTP 503', 503, 'Upstream failure'],
     [
