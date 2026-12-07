@@ -2412,7 +2412,11 @@ function testUpdaterMirrorConfiguration() {
     /const UPDATE_FEED_URLS: \[&str; 2\] = \[\s*"https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/desktop\/latest\/desktop-latest\.json",\s*"https:\/\/github\.com\/QwenLM\/qwen-code\/releases\/download\/desktop-latest\/desktop-latest\.json",\s*\];/,
   );
   assert.match(main, /async fn check_update_feeds<T, F, Fut>\(/);
-  assert.match(main, /check_update_feeds\(&UPDATE_FEED_URLS,/);
+  assert.match(
+    main,
+    /resolve_update_endpoints\(configured_updater_endpoints\(&app\)\)/,
+  );
+  assert.match(main, /check_update_feeds\(&endpoint_refs,/);
   assert.match(main, /for endpoint in endpoints \{/);
   assert.match(main, /\.endpoints\(vec!\[endpoint\]\)/);
   assert.match(main, /Ok\(Some\(update\)\) => return Ok\(Some\(update\)\)/);

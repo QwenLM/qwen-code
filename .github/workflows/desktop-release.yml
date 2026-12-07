@@ -1010,6 +1010,10 @@ jobs:
               fi
               dnf install -y --setopt=install_weak_deps=False /rpms/*.rpm
               rpm -q qwen-code-desktop
+              if ldd /usr/bin/qwen-code-desktop 2>&1 | grep -q "not found"; then
+                echo "::error::qwen-code-desktop links a shared library missing from its RPM dependencies"
+                exit 1
+              fi
             '
 
   publish:

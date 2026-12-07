@@ -29,9 +29,6 @@ const syncWorkflow = readFileSync(
   '.github/workflows/sync-desktop-to-oss.yml',
   'utf8',
 );
-const tauriConfig = JSON.parse(
-  readFileSync('packages/desktop/src-tauri/tauri.conf.json', 'utf8'),
-);
 const hasJq = (() => {
   try {
     execFileSync('jq', ['--version'], { stdio: 'ignore' });
@@ -720,8 +717,12 @@ describe('Desktop OSS mirror workflow', () => {
   });
 
   it('keeps the workflow default aligned with the shipped updater endpoint', () => {
-    const firstEndpoint = tauriConfig.plugins.updater.endpoints[0];
-    expect(syncWorkflow).toContain(new URL(firstEndpoint).origin);
+    const main = readFileSync('packages/desktop/src-tauri/src/main.rs', 'utf8');
+    const feeds = main.match(
+      /const UPDATE_FEED_URLS: \[&str; 2\] = \[\s*"([^"]+)"/,
+    );
+    expect(feeds).not.toBeNull();
+    expect(syncWorkflow).toContain(new URL(feeds[1]).origin);
   });
 
   it('admits the release path in the reusable sync job gate', () => {
