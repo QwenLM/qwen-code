@@ -1264,6 +1264,8 @@ export function registerSessionRoutes(
       const reader = new SessionTranscriptReader(
         runtime.workspaceCwd,
         readerCodec,
+        undefined,
+        { allowPersistedIndexCache: runtime.trusted },
       );
       const getLivePromptState = (): {
         live: boolean;
@@ -8482,6 +8484,8 @@ export function registerSessionRoutes(
               const reader = new SessionTranscriptReader(
                 runtime.workspaceCwd,
                 codec,
+                undefined,
+                { allowPersistedIndexCache: runtime.trusted },
               );
               const hasActivePrompt = () => {
                 try {
@@ -8655,6 +8659,8 @@ export function registerSessionRoutes(
                   const page = await new SessionTranscriptReader(
                     runtime.workspaceCwd,
                     getTranscriptCursorCodec(runtime),
+                    undefined,
+                    { allowPersistedIndexCache: runtime.trusted },
                   ).readTurnHooksPage(sessionId, promptId, {
                     ...(snapshot !== undefined ? { snapshot } : {}),
                     ...(start !== undefined ? { start } : {}),
@@ -8779,6 +8785,9 @@ export function registerSessionRoutes(
               try {
                 const page = await new SessionTranscriptReader(
                   runtime.workspaceCwd,
+                  undefined,
+                  undefined,
+                  { allowPersistedIndexCache: runtime.trusted },
                 ).readTurnIndexPage(sessionId, {
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
@@ -8894,6 +8903,8 @@ export function registerSessionRoutes(
                 const page = await new SessionTranscriptReader(
                   runtime.workspaceCwd,
                   getTranscriptCursorCodec(runtime),
+                  undefined,
+                  { allowPersistedIndexCache: runtime.trusted },
                 ).readTurnIndexPage(sessionId, {
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
