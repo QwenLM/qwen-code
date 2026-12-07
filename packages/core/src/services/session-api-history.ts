@@ -363,6 +363,23 @@ function isSystemNotificationRecord(record: ChatRecord): boolean {
   );
 }
 
+export function getBackgroundNotificationReplayTaskId(
+  record: ChatRecord,
+): string | undefined {
+  const taskId =
+    record.type === 'system' &&
+    record.subtype === 'background_notification_delivery'
+      ? (record.systemPayload as BackgroundNotificationDeliveryRecordPayload)
+          ?.taskId
+      : record.type === 'user' &&
+          record.subtype === 'notification' &&
+          record.notificationAwaitingDelivery
+        ? (record.systemPayload as NotificationRecordPayload)?.backgroundTask
+            ?.taskId
+        : undefined;
+  return typeof taskId === 'string' && taskId ? taskId : undefined;
+}
+
 export class SessionApiHistoryAccumulator {
   private history: Content[] = [];
   /**
@@ -376,10 +393,14 @@ export class SessionApiHistoryAccumulator {
    * can never drift out of alignment.
    */
   private systemNotificationFlags: boolean[] = [];
-  private pendingBackgroundNotifications = new Set<string>();
+  private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
+
+  constructor(
+    private readonly options: { recoverPendingNotifications?: boolean } = {},
+  ) {}
 
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
@@ -388,11 +409,8 @@ export class SessionApiHistoryAccumulator {
     }
     if (record.type === 'system') {
       if (record.subtype === 'background_notification_delivery') {
-        const payload = record.systemPayload as
-          | BackgroundNotificationDeliveryRecordPayload
-          | undefined;
-        if (payload?.taskId)
-          this.pendingBackgroundNotifications.delete(payload.taskId);
+        const taskId = getBackgroundNotificationReplayTaskId(record);
+        if (taskId) this.pendingBackgroundNotifications.delete(taskId);
         return;
       }
       if (record.subtype === 'permission_context_snapshot') {
@@ -469,7 +487,6 @@ export class SessionApiHistoryAccumulator {
       if (!isApiHistoryCompressionCandidate(record)) return;
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
-      this.pendingBackgroundNotifications.clear();
       const directoryContextIndices = new Set(
         Array.isArray(payload.directoryContextIndices)
           ? payload.directoryContextIndices
@@ -496,6 +513,20 @@ export class SessionApiHistoryAccumulator {
             )
           : [],
       );
+      // Pending notices were saved before admission, so the live snapshot
+      // omits them. Reopening must recover them because the live queue is gone.
+      if (!this.options.recoverPendingNotifications)
+        this.pendingBackgroundNotifications.clear();
+      for (const notification of this.pendingBackgroundNotifications.values()) {
+        appendApiHistoryRecord(
+          this.history,
+          notification,
+          this.completedToolCallIds,
+        );
+        this.systemNotificationFlags.push(
+          isSystemNotificationRecord(notification),
+        );
+      }
       this.lastMaterialRecord = undefined;
       return;
     }
@@ -508,11 +539,8 @@ export class SessionApiHistoryAccumulator {
     }
     if (!record.message || record.subtype === 'realtime_message') return;
     if (record.notificationAwaitingDelivery) {
-      const payload = record.systemPayload as
-        | NotificationRecordPayload
-        | undefined;
-      const taskId = payload?.backgroundTask?.taskId;
-      if (taskId) this.pendingBackgroundNotifications.add(taskId);
+      const taskId = getBackgroundNotificationReplayTaskId(record);
+      if (taskId) this.pendingBackgroundNotifications.set(taskId, record);
     }
     for (const part of record.message.parts ?? []) {
       if (part.functionCall?.id) {
@@ -549,7 +577,7 @@ export class SessionApiHistoryAccumulator {
   }
 
   getPendingBackgroundNotificationTaskIds(): string[] {
-    return [...this.pendingBackgroundNotifications];
+    return [...this.pendingBackgroundNotifications.keys()];
   }
 
   finish(options: BuildApiHistoryOptions = {}): Content[] {

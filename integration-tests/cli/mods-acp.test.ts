@@ -64,6 +64,10 @@ const cases = [
     scenario: 'notification-restore',
   },
   {
+    name: 'reads a recovered notice once across reopens after compression',
+    scenario: 'compressed-notification-restore',
+  },
+  {
     name: 'excludes a completed ACP /docs with a stored text attachment',
     scenario: 'docs',
   },
@@ -89,6 +93,9 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
   });
 
   async function runScenario(scenario: (typeof cases)[number]['scenario']) {
+    const restoreNotification =
+      scenario === 'notification-restore' ||
+      scenario === 'compressed-notification-restore';
     scratch = mkdtempSync(join(tmpdir(), 'qwen-mods-acp-'));
     const workspace = join(scratch, 'workspace');
     const home = join(scratch, 'home');
@@ -161,7 +168,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
           $.ui.log('prompts ' + (await $.session.messages())
             .filter((row) => row.role === 'user' && !row.toolResults)
             .map((row) => row.text).join(' | '));
-          if (${scenario === 'notification-restore'} && e.answer !== 'Answer 1') {
+          if (${restoreNotification} && e.answer !== 'Answer 1') {
             const rows = await $.session.messages({ last: 100 });
             const anchor = rows.find((row) => row.role === 'assistant' && row.text === 'Answer 1');
             const page = await $.session.messages({ after: anchor.uuid });
@@ -275,7 +282,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
       ...((scenario === 'docs' ||
         scenario === 'goal-status' ||
-        scenario === 'notification-restore') && {
+        restoreNotification) && {
         QWEN_DISABLE_AUTO_TITLE: '1',
       }),
       QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
@@ -473,7 +480,7 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
         );
         return;
       }
-      if (scenario === 'notification-restore') {
+      if (restoreNotification) {
         expect((await promptFirst('Before reload')).stopReason, stderr).toBe(
           'end_turn',
         );
@@ -491,10 +498,11 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
           readFileSync(transcript, 'utf8').trimEnd().split('\n').at(-1)!,
         ) as { uuid: string };
         const notification = 'The fixture background task finished.';
+        const noticeUuid = randomUUID();
         appendFileSync(
           transcript,
           JSON.stringify({
-            uuid: randomUUID(),
+            uuid: noticeUuid,
             parentUuid: previous.uuid,
             sessionId: first.sessionId,
             timestamp: new Date().toISOString(),
@@ -514,6 +522,31 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
             },
           }) + '\n',
         );
+        if (scenario === 'compressed-notification-restore') {
+          appendFileSync(
+            transcript,
+            JSON.stringify({
+              uuid: randomUUID(),
+              parentUuid: noticeUuid,
+              sessionId: first.sessionId,
+              timestamp: new Date().toISOString(),
+              cwd: workspace,
+              type: 'system',
+              subtype: 'chat_compression',
+              systemPayload: {
+                info: {
+                  compressionStatus: 1,
+                  originalTokenCount: 100,
+                  newTokenCount: 20,
+                },
+                compressedHistory: [
+                  { role: 'user', parts: [{ text: 'Conversation summary.' }] },
+                  { role: 'model', parts: [{ text: 'Understood.' }] },
+                ],
+              },
+            }) + '\n',
+          );
+        }
 
         const expectedPage = [notification];
         for (const turn of [2, 3]) {
@@ -535,7 +568,10 @@ describe.each([false, true])('Mods in an ACP session (shared=%s)', (shared) => {
                 .join('\n'),
             )
             .find((value) => value.includes(prompt));
-          expect(modelText).toContain(notification);
+          expect(modelText?.split(notification)).toHaveLength(2);
+          if (scenario === 'compressed-notification-restore') {
+            expect(modelText).toContain('Conversation summary.');
+          }
           expectedPage.push(prompt, `Answer ${turn}`);
           const reopenedPage = () =>
             logs

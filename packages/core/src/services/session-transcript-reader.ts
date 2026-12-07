@@ -79,6 +79,7 @@ import {
   type UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import {
+  getBackgroundNotificationReplayTaskId,
   isApiHistoryCompressionCandidate,
   SessionApiHistoryAccumulator,
 } from './session-api-history.js';
@@ -435,7 +436,9 @@ function buildManagedSessionRestoreProjection(
 ): SessionRestoreProjection {
   validateRestoreReplaySelection(input.replay);
   const records = [...input.records];
-  const apiHistory = new SessionApiHistoryAccumulator();
+  const apiHistory = new SessionApiHistoryAccumulator({
+    recoverPendingNotifications: true,
+  });
   const resumeTokenCounts = new ResumeTokenCountsAccumulator();
   const turnState = new SessionTurnStateAccumulator(input.sessionId);
   const fileHistory = new SessionFileHistoryAccumulator();
@@ -632,6 +635,7 @@ interface UuidIndexEntry {
   inherited: boolean;
   sideTaskSource: boolean;
   apiHistoryCompressionCandidate: boolean;
+  backgroundNotificationReplayTaskId?: string;
   resumeTokenCountsCandidate: boolean;
   attributionSnapshotCandidate: boolean;
   uiTelemetryCandidate: boolean;
@@ -2211,6 +2215,7 @@ function estimateUuidIndexEntryBytes(
     estimateStringBytes(entry.navigationKind) +
     estimateStringBytes(entry.turnResultPromptId) +
     estimateStringBytes(entry.daemonPromptId) +
+    estimateStringBytes(entry.backgroundNotificationReplayTaskId) +
     estimateStringBytes(entry.turnHint.turnParentUuid) +
     estimateStringBytes(entry.turnHint.turnPromptId) +
     estimateStringBytes(entry.turnHint.turnDaemonPromptId) +
@@ -3034,6 +3039,8 @@ function newIndexEntry(
       isObjectRecord(record.systemPayload) &&
       record.systemPayload['sourceType'] === 'side_task',
     apiHistoryCompressionCandidate: isApiHistoryCompressionCandidate(record),
+    backgroundNotificationReplayTaskId:
+      getBackgroundNotificationReplayTaskId(record),
     resumeTokenCountsCandidate: isResumeTokenCountsCandidate(record),
     attributionSnapshotCandidate: isAttributionSnapshotCandidate(record),
     uiTelemetryCandidate: isRestoreUiTelemetryCandidate(record),
@@ -5985,9 +5992,18 @@ export class SessionTranscriptReader {
         compressionPosition = position;
       }
     }
+    const pendingBeforeCompression = new Map<string, string>();
     for (let position = 0; position < index.runtimeUuids.length; position++) {
       const uuid = index.runtimeUuids[position]!;
       const entry = index.byUuid.get(uuid);
+      const taskId = entry?.backgroundNotificationReplayTaskId;
+      if (position < compressionPosition && taskId) {
+        if (entry?.subtype === 'background_notification_delivery') {
+          pendingBeforeCompression.delete(taskId);
+        } else {
+          pendingBeforeCompression.set(taskId, uuid);
+        }
+      }
       if (
         position === compressionPosition ||
         ((entry?.type !== 'system' ||
@@ -6001,6 +6017,7 @@ export class SessionTranscriptReader {
         modelSet.add(uuid);
       }
     }
+    for (const uuid of pendingBeforeCompression.values()) modelSet.add(uuid);
     addDaemonRequestAttribute(
       'qwen-code.daemon.session_restore.compression_selected',
       compressionPosition >= 0,
@@ -6097,7 +6114,9 @@ export class SessionTranscriptReader {
         lastAssistantUuid,
       ].filter((uuid): uuid is string => uuid !== undefined),
     );
-    const apiHistory = new SessionApiHistoryAccumulator();
+    const apiHistory = new SessionApiHistoryAccumulator({
+      recoverPendingNotifications: true,
+    });
     const resumeTokenCounts = new ResumeTokenCountsAccumulator();
     const turnState = new SessionTurnStateAccumulator(sessionId);
     for (const uuid of index.runtimeUuids) {
