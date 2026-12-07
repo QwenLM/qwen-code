@@ -211,11 +211,11 @@ To keep `GH_TOKEN`, state files, and logs off the untrusted execution host, run
 - falls back to a PID lockfile when `flock` is unavailable (such as on macOS).
 
 A control machine drives Docker entirely over SSH and therefore needs no Docker
-daemon: install only Node 22 and `gh`. The shipped
-`qwen-ephemeral-runner.service` unit carries `Requires=docker.service` and
-`After=docker.service` for the same-host deployment, so `systemctl enable --now`
-on a control machine fails because `docker.service` does not exist — run the
-manager directly there, or install a unit variant without those two lines.
+daemon: install Node 22, `gh`, the Docker CLI (client only), and an OpenSSH
+client. The shipped `qwen-ephemeral-runner.service` unit carries
+`Requires=docker.service` and `After=docker.service` for the same-host
+deployment, so `systemctl enable --now` on a control machine fails because
+`docker.service` does not exist — run the manager directly there.
 macOS ships no `flock`, so the manager uses the PID-lockfile fallback there.
 
 Configure SSH connection multiplexing in the control machine's `~/.ssh/config`
