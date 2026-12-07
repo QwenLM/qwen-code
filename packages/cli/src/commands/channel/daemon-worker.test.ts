@@ -248,11 +248,15 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
   getChannelMemoryRevision: mockGetChannelMemoryRevision,
   listChannelMemoryEntries: mockListChannelMemoryEntries,
   nextFireTime: mockNextFireTime,
-  parseCron: mockParseCron,
   readChannelMemory: mockReadChannelMemory,
   recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries: mockRemoveChannelMemoryEntries,
   updateChannelMemoryEntry: mockUpdateChannelMemoryEntry,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/utils/cronParser.js', () => ({
+  nextFireTime: mockNextFireTime,
+  parseCron: mockParseCron,
 }));
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
@@ -1234,7 +1238,7 @@ describe('runChannelDaemonWorker', () => {
         createForTarget: unknown;
         listForTarget: unknown;
         disable: unknown;
-        validateCron: unknown;
+        validateCron: (cron: string) => void;
         nextFireTime: unknown;
       };
     };
@@ -1247,6 +1251,13 @@ describe('runChannelDaemonWorker', () => {
       validateCron: expect.any(Function),
       nextFireTime: expect.any(Function),
     });
+    const cronExpression = '0 0 * * *';
+    channelOptions.loopController?.validateCron(cronExpression);
+    expect(mockParseCron).toHaveBeenCalledWith(cronExpression);
+    expect(mockNextFireTime).toHaveBeenCalledWith(
+      cronExpression,
+      expect.any(Date),
+    );
     const schedulerOptions = mockChannelLoopScheduler.mock.calls[0]![0] as {
       store: unknown;
       channels: Map<string, unknown>;

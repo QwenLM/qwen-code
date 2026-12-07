@@ -986,7 +986,15 @@ describe('startCommand.handler', () => {
     const options = mockCreateChannel.mock.calls[0]?.[3] as
       | ChannelBaseOptions
       | undefined;
-    expect(() => options?.loopController?.validateCron('0 0 31 2 *')).toThrow();
+    const impossibleCron = '0 0 31 2 *';
+    expect(() => options?.loopController?.validateCron(impossibleCron)).toThrow(
+      'No next fire time',
+    );
+    expect(mockParseCron).toHaveBeenCalledWith(impossibleCron);
+    expect(mockNextFireTime).toHaveBeenCalledWith(
+      impossibleCron,
+      expect.any(Date),
+    );
   });
 
   it('does not expose channel loops when cron is disabled', async () => {
