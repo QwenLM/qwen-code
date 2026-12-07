@@ -32,6 +32,7 @@ import {
   ToolErrorType,
 } from '@qwen-code/qwen-code-core';
 import type { ResolvedGeneratorForModel } from '@qwen-code/qwen-code-core/core/baseLlmClient.js';
+import { QUEUED_TOOL_CANCELLATION_MESSAGE } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ProjectMemoryOwner } from '@qwen-code/qwen-code-core/memory/paths.js';
 import * as path from 'node:path';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -342,7 +343,7 @@ export function useReactToolScheduler(
       const isQueuedCancellation = (error: unknown) =>
         signal.aborted &&
         error instanceof Error &&
-        error.message === 'Tool call cancelled while in queue.';
+        error.message === QUEUED_TOOL_CANCELLATION_MESSAGE;
       const completeAsCancelled = async () => {
         if (sessionSignal?.aborted) {
           abandonBatchCompletion();
