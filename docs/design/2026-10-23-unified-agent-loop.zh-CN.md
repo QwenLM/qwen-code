@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324）。
+- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324）。headless 已删除它的当前 loop（第 5 步）。
 - **日期**：2026-10-23，基于 upstream `779a4d5d0d`。
 - **相关**：
   - 跟踪 issue #15327，剩余步骤、灰度和能力台账的跟踪 issue #17045，以及承载其留出工作的后续 issue #17284；
@@ -616,7 +616,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 
 `integration-tests/fake-openai-server.ts` 已经会记录每个请求体。
 
-**运行方式。** 对拍测试把每个脚本化场景在同一入口上跑两次：一次强制关闭共享 loop，一次强制开启——ACP 与 TUI 套件按臂把 `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` 设为 `0` 和 `1`，headless 套件按臂强制设置——因此某个入口的默认值开启后，off 臂不会跑到新路径上。比较两样东西：
+**运行方式。** 对拍测试把每个脚本化场景在同一入口上跑两次：一次强制关闭共享 loop，一次强制开启——ACP 与 TUI 套件按臂把 `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` 设为 `0` 和 `1`，headless 套件的当前 loop 已删除，改为比较内核关闭和开启——因此某个入口的默认值开启后，off 臂不会跑到新路径上。比较两样东西：
 
 - 模型看到的请求序列，比较前去掉时间戳、日期提醒、各类 id 和耗时；
 - 入口的输出：headless 是 stream-json 帧；ACP 是 `session/update` 通知和每个 prompt 的停止原因，但不含按自己时机到达的 `available_commands_update`。
@@ -649,7 +649,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 - 在一次响应中，子代理在一次读取之外调用了它不能使用的工具（PR 5b）；
 - 模型失败的子代理。
 
-从 PR 5c 起，每个子代理场景还会在开启 `experimental.eventBusAgentLoop` 时运行，并且必须与共享 loop 上的运行一致。现在每个 headless 场景都会这样运行：两个设置都开启的运行必须与共享 loop 上的运行一致，事件总线适配器的调试标记必须为主会话的每一轮记下一次 `runAgentLoop` 调用；不开内核的两次运行不能有这条标记。
+从 PR 5c 起，每个子代理场景还会在开启 `experimental.eventBusAgentLoop` 时运行，并且必须与共享 loop 上的运行一致。现在每个 headless 场景都会这样运行：两个设置都开启的运行必须与共享 loop 上的运行一致，事件总线适配器的调试标记必须为主会话的每一轮记下一次 `runAgentLoop` 调用；不开内核的那次运行不能有这条标记。headless 删除当前 loop 后，套件不再在关闭共享 loop 时运行场景，所以子代理场景也不再比较 AgentCore 的当前 loop。
 
 **ACP 场景**（`integration-tests/cli/acp-agent-loop-parity.test.ts`）：
 

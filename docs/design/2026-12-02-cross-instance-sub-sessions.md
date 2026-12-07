@@ -277,7 +277,8 @@ person may still be answering B's approval.
 #### Links
 
 `qwen daemon link add <name> <url> [--allow-http]` reads the secret from
-standard input and writes `~/.qwen/daemon-links.json` (mode 0600), and
+standard input, never from a terminal, so it is neither typed nor echoed. It
+writes `~/.qwen/daemon-links.json` (mode 0600), and
 `qwen daemon link remove <name>` deletes the entry. The model can name only
 these links. A requires HTTPS off loopback by default. A loopback HTTP
 endpoint can be used for a local tunnel. For a trusted network, the operator
@@ -359,8 +360,10 @@ id and generation, and the child session id. Two daemons can read the same
 workspace transcript. The session UUID identifies that transcript, while the
 generation identifies the registered runtime that accepted the launch.
 
-PR② returns remote rows only to clients that request support for them.
-Its chip shows the link name and status. Tool results and completion text
+PR② returns remote rows only to clients that request support for them,
+with `includeRemoteSubSessions=true` on the session's task list. A row whose
+final status is unknown after lost contact carries `lostContact`. Its chip
+shows the link name and status. Tool results and completion text
 display the link name and session id as plain text. PR③ can emit
 `qwen-remote-session://` links carrying the same binding. Older clients
 recognize only `qwen-session://` and cannot open a remote link locally.
@@ -394,9 +397,10 @@ recognize only `qwen-session://` and cannot open a remote link locally.
 0. **First-turn launches in the chip, same daemon:** #18943, PR #18974 (merged).
    It is useful on its own, and steps 1 and 2 rely on it for `first-turn`
    records.
-1. **PR① B.** Grants and their commands, the two routes, caps by grant, the
-   parent marker and the source label. It can be checked with `curl` against
-   one daemon, including through the Remote Access listener.
+1. **PR① B:** PR #19017 (merged). Grants and their commands, the two
+   routes, caps by grant, the parent marker and the source label. It can be
+   checked with `curl` against one daemon, including through the Remote
+   Access listener.
 2. **PR② A.**
    - Links and their commands, the `daemon` parameter with its rules and
      approval text, and asynchronous resolution.
