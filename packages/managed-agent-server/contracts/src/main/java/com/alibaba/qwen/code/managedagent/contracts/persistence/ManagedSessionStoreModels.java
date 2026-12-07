@@ -89,6 +89,7 @@ public final class ManagedSessionStoreModels {
             case "managed-input" -> MAX_ATTACHMENT_INPUT_BYTES;
             case "managed-agent-skills" -> MAX_AGENT_SKILLS_BYTES;
             case "hosted-model-request" -> MAX_MODEL_REQUEST_BYTES;
+            case ManagedHookInputChunks.PART, ManagedHookInputChunks.CHUNKS -> ManagedHookInputChunks.PART_BYTES;
             default -> MAX_INLINE_RESOURCE_BYTES;
         };
     }

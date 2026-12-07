@@ -41,8 +41,11 @@ import {
   hostedConfigScopedOwnerId,
   hostedHookOccurrenceId,
   isHostedConfigScopedOwner,
+  readHostedHookInput,
+  readHostedHookPlan,
   semanticInputDigest,
   type HostedToolInputOrder,
+  type HostedPromptHookRunner,
 } from './hosted-hook-session.js';
 import { ManagedHookRuntime } from './managed-hook-runtime.js';
 import { HostedMcpSession } from './hosted-mcp-session.js';
@@ -1026,6 +1029,111 @@ it('passes committed effective inputs to sequential hooks and preserves aliases'
   expect(
     requests.filter((request) => request.kind === 'hook-execute'),
   ).toHaveLength(2);
+});
+
+it('restores a chunked sequential effective input and dispatches its saved intent exactly once', async () => {
+  enforceHostedResourceLimit();
+  const original = '文档🙂\n'.repeat(9000) + '原始结尾';
+  const context = '追加内容🌍'.repeat(100) + '追加结尾';
+  const messages = [{ role: 'user', parts: [{ text: '历史'.repeat(12000) }] }];
+  catalog = {
+    ...catalog,
+    hooks: ['first', 'second'].map((hookId) => ({
+      ...catalog.hooks[0],
+      eventName: HookEventName.UserPromptSubmit,
+      hookId,
+      sequential: true,
+      config: { type: HookType.Function },
+    })),
+  };
+  hooks.setMessagesProvider(() => messages);
+  execute = async (operation) => ({
+    success: true,
+    outcome: 'success',
+    duration: 0,
+    ...(operation.hookId === 'first'
+      ? { output: { hookSpecificOutput: { additionalContext: context } } }
+      : {}),
+  });
+  const commit = session.authority.commitExtensionRecord.bind(session.authority);
+  const crash = vi
+    .spyOn(session.authority, 'commitExtensionRecord')
+    .mockImplementation(async (command, request, actor) => {
+      const record = request.record as {
+        hookId?: string;
+        run: { execution: string };
+      };
+      if (record.hookId === 'second' && record.run.execution === 'dispatch_started')
+        throw new Error('crash before chunked input dispatch');
+      return commit(command, request, actor);
+    });
+  const fire = (owner: HostedHookSession, prompt = original) =>
+    owner.fire(HookEventName.UserPromptSubmit, 'chunked-sequential', { prompt }, signal());
+  await expect(fire(hooks)).rejects.toThrow('crash before chunked input dispatch');
+  crash.mockRestore();
+  await reopenSession();
+  const records = session.authority
+    .extensionRecordsInDomain('hook_execution')
+    .map(({ record }) => parseHookExecution(record));
+  const marker = records.find((record) => record.hookId === '__plan__')!;
+  const second = records.find((record) => record.hookId === 'second')!;
+  const storedPlan = JSON.parse(
+    (await session.resources.read(marker.planRef)).toString(),
+  );
+  expect(storedPlan).not.toHaveProperty('input');
+  expect(storedPlan.inputRef).toEqual(marker.inputRef);
+  expect(marker.inputRef.kind).toBe('managed-hook-input-chunks');
+  expect(second.inputRef.kind).toBe('managed-hook-input-chunks');
+  expect((await readHostedHookPlan(session, marker)).input).toMatchObject({
+    prompt: original,
+  });
+  expect(await readHostedHookInput(session, second.inputRef)).toMatchObject({
+    prompt: `${original}\n\n${context}`,
+  });
+  const restored = new HostedHookSession(options, session, pin);
+  const output = await fire(restored);
+  expect(await fire(restored)).toEqual(output);
+  await expect(fire(restored, original + 'changed')).rejects.toBeInstanceOf(
+    HostedHookInputConflictError,
+  );
+  const dispatched = requests.filter((operation) => operation.kind === 'hook-execute');
+  expect(dispatched.map(({ hookId }) => hookId)).toEqual(['first', 'second']);
+  expect(dispatched[0].input).toMatchObject({ prompt: original, messages });
+  expect(dispatched[1].input).toMatchObject({
+    prompt: `${original}\n\n${context}`,
+    messages,
+  });
+});
+
+it('externalizes a fitting input when the combined Hook plan exceeds one resource', async () => {
+  enforceHostedResourceLimit();
+  const config = {
+    type: HookType.Prompt as const,
+    prompt: 'x'.repeat(35 * 1024),
+  };
+  catalog = { ...catalog, hooks: [{ ...catalog.hooks[0], config }] };
+  const fields = { tool_input: { text: '文'.repeat(12000) } };
+  const runner = vi.fn<HostedPromptHookRunner>().mockResolvedValue({
+    hookConfig: config,
+    eventName: HookEventName.PreToolUse,
+    success: true,
+    outcome: 'success',
+    duration: 0,
+  });
+  await hooks.fire(HookEventName.PreToolUse, 'ref-plan', fields, signal(), runner);
+  const marker = parseHookExecution(
+    session.authority.extensionRecord(
+      'hook_execution',
+      hostedHookOccurrenceId(HookEventName.PreToolUse, 'ref-plan'),
+    )!.record,
+  );
+  const storedPlan = JSON.parse(
+    (await session.resources.read(marker.planRef)).toString(),
+  );
+  expect(storedPlan).not.toHaveProperty('input');
+  expect(storedPlan.inputRef).toEqual(marker.inputRef);
+  expect(marker.inputRef.kind).toBe('managed-hook-input');
+  expect(runner.mock.calls[0][2]).toMatchObject(fields);
 });
 
 it('rejects malformed or unpinned catalog requests', () => {
@@ -3394,6 +3502,29 @@ it.each([8 * 1024 * 1024 - 256, 8 * 1024 * 1024 + 1])(
   },
 );
 
+it('refuses the combined input and messages budget before publishing chunks', async () => {
+  catalog = {
+    ...catalog,
+    hooks: [{ ...catalog.hooks[0], config: { type: HookType.Function } }],
+  };
+  hooks.setMessagesProvider(() => [{ text: 'x'.repeat(4 * 1024 * 1024) }]);
+  const publish = vi.spyOn(session.resources, 'publish');
+  const fields = {
+    tool_name: 'read_file',
+    tool_input: { text: '文'.repeat(1400000) },
+  };
+  const output = await hooks.fire(HookEventName.PreToolUse, 'combined', fields, signal());
+  expect(output).toMatchObject({
+    decision: 'block',
+    reason: expect.stringContaining('8 MiB'),
+  });
+  expect((await savedPlan('combined')).refusedInputDigest).toBe(
+    semanticInputDigest(fields),
+  );
+  expect(publish.mock.calls.some(([kind]) => kind.endsWith('-part'))).toBe(false);
+  expect(requests.some((request) => request.kind === 'hook-execute')).toBe(false);
+});
+
 it.each([false, true])(
   'settles a real oversized Hook result with the saved fail policy (closed: %s)',
   async (failClosed) => {
@@ -3669,7 +3800,7 @@ it.each(['input', 'plan'] as const)(
           onceKey: 'available',
           config:
             limit === 'plan'
-              ? { type: HookType.Prompt, prompt: 'x'.repeat(35 * 1024) }
+              ? { type: HookType.Prompt, prompt: 'x'.repeat(61 * 1024) }
               : original.config,
         },
       ],
@@ -3677,7 +3808,7 @@ it.each(['input', 'plan'] as const)(
     const fields = {
       tool_name: 'write_file',
       tool_input: {
-        text: 'x'.repeat((limit === 'input' ? 70 : 35) * 1024),
+        text: 'x'.repeat(limit === 'input' ? 8 * 1024 * 1024 + 1 : 1024),
         file: 'a',
       },
     };
@@ -3963,7 +4094,7 @@ it.each([false, true])(
     const firing = hooks.fire(
       HookEventName.UserPromptSubmit,
       'large-sequential',
-      { prompt: 'original' },
+      { prompt: 'x'.repeat(4 * 1024 * 1024 - 160 * 1024) },
       signal(),
     );
     if (lost) {
@@ -3978,7 +4109,7 @@ it.each([false, true])(
       await restored.fire(
         HookEventName.UserPromptSubmit,
         'large-sequential',
-        { prompt: 'original' },
+        { prompt: 'x'.repeat(4 * 1024 * 1024 - 160 * 1024) },
         signal(),
       ),
     ).toMatchObject({ continue: false, decision: 'block' });

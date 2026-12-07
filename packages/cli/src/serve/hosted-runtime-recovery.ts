@@ -76,6 +76,8 @@ import {
   HOSTED_TOOL_INPUT_ORDER,
   hostedHookOccurrenceId,
   HostedHookRecoveryRequiredError,
+  readHostedHookInput,
+  readHostedHookPlan,
   recordedToolHookFields,
   type HostedHookSession,
 } from './hosted-hook-session.js';
@@ -1423,15 +1425,7 @@ async function hostedSkillResponse(
       record.eventName !== HookEventName.PreToolUse
     )
       throw new HostedHookRecoveryRequiredError();
-    const plan = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(
-        await session.resources.read(record.planRef),
-      ),
-    ) as {
-      input: Record<string, unknown>;
-      refusedInputDigest?: unknown;
-      toolInputOrder?: unknown;
-    };
+    const plan = await readHostedHookPlan(session, record);
     // A Skill's PreToolUse runs on the model's input in either order, but a
     // plan from an unknown order is no evidence of what it decided.
     if (
@@ -1464,16 +1458,7 @@ async function hostedSkillResponse(
       )
         throw new HostedHookRecoveryRequiredError();
     } else {
-      const original = JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(
-          await session.resources.read(record.inputRef),
-        ),
-      ) as {
-        tool_name?: string;
-        tool_use_id?: string;
-        prompt_id?: string;
-        tool_input?: unknown;
-      };
+      const original = await readHostedHookInput(session, record.inputRef);
       if (
         original.tool_name !== 'skill' ||
         original.tool_use_id !== callId ||

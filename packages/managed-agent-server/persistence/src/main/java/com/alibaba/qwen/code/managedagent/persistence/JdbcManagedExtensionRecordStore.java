@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtension
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords.InvalidRecordException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHistoryMaintenanceRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHookInputChunks;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedMcpRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
@@ -1192,8 +1193,33 @@ public class JdbcManagedExtensionRecordStore
         }
         if (domain.equals("hook_execution")) {
             StoredResource plan = resources.apply(record.get("planRef").get("resourceId").textValue());
+            JsonNode executionInput = record.get("inputRef");
+            boolean typedInput = ManagedHookInputChunks.isInputKind(executionInput.get("kind").textValue());
+            if (typedInput) {
+                try {
+                    ManagedHookInputChunks.validate(executionInput, resources);
+                } catch (InvalidRecordException error) {
+                    throw rejected(error.getMessage());
+                }
+            }
             if (plan.kind().equals("managed-hook-plan")) {
-                JsonNode messagesRef = readBody(plan).get("messagesRef");
+                JsonNode planBody = readBody(plan);
+                try {
+                    JsonNode planInput = ManagedHookInputChunks.planInputRef(planBody);
+                    if (planInput != null) {
+                        require(typedInput, "The Hook execution must reference a Hook input.");
+                        if (record.get("ordinal").longValue() == 0) {
+                            require(planInput.equals(executionInput),
+                                    "The Hook plan input must match its execution marker input.");
+                        }
+                        if (!planInput.equals(executionInput)) {
+                            ManagedHookInputChunks.validate(planInput, resources);
+                        }
+                    }
+                } catch (InvalidRecordException error) {
+                    throw rejected(error.getMessage());
+                }
+                JsonNode messagesRef = planBody.get("messagesRef");
                 if (messagesRef != null && !messagesRef.isNull()) {
                     try {
                         ManagedExtensionRecords.durableRef(messagesRef, "plan.messagesRef");

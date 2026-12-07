@@ -46,6 +46,13 @@ import type {
   HookRegistration,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
 import { MANAGED_HOOK_MAX_REQUEST_BYTES } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import {
+  MANAGED_HOOK_INPUT_CHUNKS_KIND,
+  MANAGED_HOOK_INPUT_PART_KIND,
+  MANAGED_HOOK_INPUT_PART_BYTES,
+  managedHookPlanInputRef,
+  readManagedHookInput,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-input-chunks.js';
 import type {
   ManagedHookCatalog,
   ManagedHookCatalogPin,
@@ -98,6 +105,43 @@ interface HookPlan {
   readonly messagesRef?: ManagedSessionDurableRef;
   readonly refusedInputDigest?: string;
   readonly toolInputOrder?: HostedToolInputOrder;
+}
+
+type HookPlanMetadata = Omit<HookPlan, 'input'>;
+type RestoredHookInput = HookInput & Record<string, unknown>;
+type RestoredHookPlan = HookPlanMetadata & { readonly input: RestoredHookInput };
+
+export async function readHostedHookInput(
+  session: ManagedSession,
+  ref: ManagedSessionDurableRef,
+): Promise<RestoredHookInput> {
+  const bytes = await readManagedHookInput(
+    (part) => session.resources.read(part),
+    ref,
+  );
+  const input: unknown = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+  );
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new Error('Invalid Hook input.');
+  return input as RestoredHookInput;
+}
+
+export async function readHostedHookPlan(
+  session: ManagedSession,
+  record: Pick<HookExecution, 'planRef' | 'inputRef' | 'ordinal'>,
+): Promise<RestoredHookPlan> {
+  const saved = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(
+      await session.resources.read(record.planRef),
+    ),
+  ) as RestoredHookPlan & { inputRef?: ManagedSessionDurableRef };
+  const inputRef = managedHookPlanInputRef(saved);
+  if (!inputRef) return saved;
+  if (record.ordinal === 0 && !isDeepStrictEqual(inputRef, record.inputRef))
+    throw new Error('Hook execution plan input conflict.');
+  const { inputRef: _, ...metadata } = saved;
+  return { ...metadata, input: await readHostedHookInput(session, inputRef) };
 }
 
 function isSynchronousCommand(hook: ManagedHookDescriptor): boolean {
@@ -191,6 +235,21 @@ export function isHostedConfigScopedOwner(runtimeSessionId: string): boolean {
 
 function exceedsHookResourceLimit(value: unknown): boolean {
   return Buffer.byteLength(JSON.stringify(value)) > 60 * 1024;
+}
+
+// The aggregate transaction and control budget includes both input and any
+// messages snapshot. Leave room for manifests, plan, grants and record closure.
+const HOOK_DATA_BUDGET = MANAGED_HOOK_MAX_REQUEST_BYTES - 256 * 1024;
+
+function exceedsSequentialInputBudget(
+  original: HookInput,
+  effective: HookInput,
+  planBytes: number,
+): boolean {
+  return (
+    !isDeepStrictEqual(original, effective) &&
+    planBytes + Buffer.byteLength(JSON.stringify(effective)) > HOOK_DATA_BUDGET
+  );
 }
 
 function byteLimitOutput(event: HookEventName): HookOutput {
@@ -945,7 +1004,7 @@ export class HostedHookSession {
       const planId = record.planRef.resourceId;
       let cached = this.stopPlans.get(planId);
       if (!cached) {
-        const plan = await this.read<HookPlan>(record.planRef);
+        const plan = await readHostedHookPlan(this.session, record);
         cached = {
           promptId: plan.input.prompt_id,
           commandOrdinals: synchronousCommandOrdinals(plan),
@@ -993,8 +1052,11 @@ export class HostedHookSession {
         return false;
     }
     const hooks = saved
-      ? (await this.read<HookPlan>(parseHookExecution(saved.record).planRef))
-          .hooks
+      ? (
+          await this.read<HookPlanMetadata>(
+            parseHookExecution(saved.record).planRef,
+          )
+        ).hooks
       : this.catalog!.hooks.filter((hook) => hook.eventName === event);
     return hooks.some((hook) => hook.config.type === HookType.Prompt);
   }
@@ -1178,7 +1240,7 @@ export class HostedHookSession {
     let plan: HookPlan;
     if (previous) {
       marker = parseHookExecution(previous.record);
-      plan = await this.read<HookPlan>(marker.planRef);
+      plan = await readHostedHookPlan(this.session, marker);
       if (
         (!plannedFor(plan, fields) &&
           !(earlier && plannedFor(plan, earlier))) ||
@@ -1278,9 +1340,15 @@ export class HostedHookSession {
         sequential: hooks.some((hook) => hook.sequential),
         ...(toolInputOrder ? { toolInputOrder } : {}),
       };
-      let messagesLimitExceeded = false;
+      const inputBytes = Buffer.from(JSON.stringify(input));
+      let messagesBytes: Buffer | undefined;
+      // An over-budget occurrence keeps only the semantic input digest. A
+      // physically large input, by contrast, can be saved without truncation.
+      let inputLimitExceeded =
+        inputBytes.length > HOOK_DATA_BUDGET ||
+        exceedsHookResourceLimit({ ...plan, input: undefined });
       if (
-        !exceedsHookResourceLimit(plan) &&
+        !inputLimitExceeded &&
         hooks.some((hook) => hook.config.type === HookType.Function)
       ) {
         const messages =
@@ -1294,17 +1362,32 @@ export class HostedHookSession {
               ? [record.message]
               : [],
           );
-        const bytes = Buffer.from(JSON.stringify(messages));
-        // Reserve space for the plan, input, chunk manifest and record closure.
-        messagesLimitExceeded =
-          bytes.length > MANAGED_HOOK_MAX_REQUEST_BYTES - 256 * 1024;
-        if (!messagesLimitExceeded)
+        messagesBytes = Buffer.from(JSON.stringify(messages));
+        inputLimitExceeded =
+          inputBytes.length + messagesBytes.length > HOOK_DATA_BUDGET;
+      }
+      let inputRef: ManagedSessionDurableRef | undefined;
+      let planRef: ManagedSessionDurableRef | undefined;
+      if (!inputLimitExceeded) {
+        if (messagesBytes)
           plan = {
             ...plan,
-            messagesRef: await this.publishMessages(bytes),
+            messagesRef: await this.publishMessages(messagesBytes),
           };
+        if (
+          inputBytes.length > MANAGED_HOOK_INPUT_PART_BYTES ||
+          exceedsHookResourceLimit(plan)
+        ) {
+          inputRef = await this.publishInput(inputBytes);
+          const { input: _, ...metadata } = plan;
+          const storedPlan = { ...metadata, inputRef };
+          inputLimitExceeded = exceedsHookResourceLimit(storedPlan);
+          if (!inputLimitExceeded)
+            planRef = await this.publish('managed-hook-plan', storedPlan);
+        }
       }
-      if (messagesLimitExceeded || exceedsHookResourceLimit(plan)) {
+      if (inputLimitExceeded) {
+        inputRef = undefined;
         plan = {
           registrationId: plan.registrationId,
           refusedInputDigest: semanticInputDigest(input),
@@ -1324,7 +1407,7 @@ export class HostedHookSession {
           ...(toolInputOrder ? { toolInputOrder } : {}),
         };
       }
-      const planRef = await this.publish('managed-hook-plan', plan);
+      planRef ??= await this.publish('managed-hook-plan', plan);
       marker = {
         hookExecutionId: occurrenceId,
         occurrenceId,
@@ -1334,7 +1417,13 @@ export class HostedHookSession {
         ordinal: 0,
         hookId: '__plan__',
         planRef,
-        inputRef: await this.publish('managed-hook-input', plan.input),
+        inputRef:
+          inputRef ??
+          await this.publishInput(
+            inputLimitExceeded
+              ? Buffer.from(JSON.stringify(plan.input))
+              : inputBytes,
+          ),
         resultRef: null,
         onceKey: null,
         cancelRequested: false,
@@ -1351,10 +1440,9 @@ export class HostedHookSession {
       await this.commit('hook_execution', occurrenceId, marker);
     }
     const results: HookExecutionResult[] = [];
-    let effectiveInput: HookInput = {
-      ...structuredClone(plan.input),
-    };
+    let effectiveInput = plan.input;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
+    const planBytes = plan.sequential ? await this.planDataBytes(plan) : 0;
     const execute = async (
       hook: ManagedHookDescriptor,
       index: number,
@@ -1364,6 +1452,7 @@ export class HostedHookSession {
         hook,
         index + 1,
         plan.sequential ? effectiveInput : plan.input,
+        plan.input,
         signal,
         prompt,
       );
@@ -1371,7 +1460,7 @@ export class HostedHookSession {
     };
     if (plan.sequential) {
       for (const [index, hook] of plan.hooks.entries()) {
-        if (exceedsHookResourceLimit(effectiveInput)) {
+        if (exceedsSequentialInputBudget(plan.input, effectiveInput, planBytes)) {
           inputLimitExceeded = true;
           break;
         }
@@ -1419,6 +1508,7 @@ export class HostedHookSession {
     hook: ManagedHookDescriptor,
     ordinal: number,
     input: HookInput,
+    originalInput: HookInput,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
   ): Promise<ManagedHookResult> {
@@ -1441,7 +1531,9 @@ export class HostedHookSession {
           hookExecutionId: id,
           ordinal,
           hookId: hook.hookId,
-          inputRef: await this.publish('managed-hook-input', input),
+          inputRef: isDeepStrictEqual(input, originalInput)
+            ? marker.inputRef
+            : await this.publishInput(Buffer.from(JSON.stringify(input))),
           resultRef: null,
           onceKey: hook.onceKey,
           run: {
@@ -1533,7 +1625,10 @@ export class HostedHookSession {
         )
           return cancelBeforeDispatch();
         if (hook.config.type === HookType.Prompt) {
-          const originalInput = await this.read<HookInput>(record.inputRef);
+          const originalInput = await readHostedHookInput(
+            this.session,
+            record.inputRef,
+          );
           const result = await prompt!(
             hook.config,
             marker.eventName as HookEventName,
@@ -1559,8 +1654,11 @@ export class HostedHookSession {
             },
           };
         } else {
-          const originalInput = await this.read<HookInput>(record.inputRef);
-          const plan = await this.read<HookPlan>(record.planRef);
+          const originalInput = await readHostedHookInput(
+            this.session,
+            record.inputRef,
+          );
+          const plan = await this.read<HookPlanMetadata>(record.planRef);
           const messages =
             hook.config.type === HookType.Function && plan.messagesRef
               ? await this.readMessages(plan.messagesRef)
@@ -1736,7 +1834,7 @@ export class HostedHookSession {
       )!.record,
     );
     if (saved.resultRef) return this.read<ManagedHookResult>(saved.resultRef);
-    const plan = await this.read<HookPlan>(record.planRef);
+    const plan = await this.read<HookPlanMetadata>(record.planRef);
     const hook = plan.hooks[record.ordinal - 1];
     if (hook?.hookId !== record.hookId)
       throw new Error('Hook execution plan conflict.');
@@ -2024,13 +2122,17 @@ export class HostedHookSession {
   private async settleSavedMarker(
     record: HookExecution,
   ): Promise<HookExecution> {
-    const plan = await this.read<HookPlan>(record.planRef);
+    const plan = await readHostedHookPlan(this.session, record);
     const results: HookExecutionResult[] = [];
     const event = record.eventName as HookEventName;
     let effectiveInput = plan.input;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
+    const planBytes = plan.sequential ? await this.planDataBytes(plan) : 0;
     for (const [index, hook] of plan.hooks.entries()) {
-      if (plan.sequential && exceedsHookResourceLimit(effectiveInput)) {
+      if (
+        plan.sequential &&
+        exceedsSequentialInputBudget(plan.input, effectiveInput, planBytes)
+      ) {
         inputLimitExceeded = true;
         break;
       }
@@ -2321,20 +2423,56 @@ export class HostedHookSession {
       Buffer.from(JSON.stringify(value)),
     );
   }
-  private async publishMessages(
+  private publishInput(bytes: Buffer): Promise<ManagedSessionDurableRef> {
+    return this.publishChunkedBytes(
+      bytes,
+      'managed-hook-input',
+      MANAGED_HOOK_INPUT_CHUNKS_KIND,
+      MANAGED_HOOK_INPUT_PART_KIND,
+    );
+  }
+
+  private publishMessages(bytes: Buffer): Promise<ManagedSessionDurableRef> {
+    return this.publishChunkedBytes(
+      bytes,
+      'managed-hook-messages',
+      'managed-hook-message-chunks',
+      'managed-hook-message-part',
+    );
+  }
+
+  private async publishChunkedBytes(
     bytes: Buffer,
+    directKind: string,
+    manifestKind: string,
+    partKind: string,
   ): Promise<ManagedSessionDurableRef> {
-    if (bytes.length <= 60 * 1024)
-      return this.session.resources.publish('managed-hook-messages', bytes);
+    if (bytes.length <= MANAGED_HOOK_INPUT_PART_BYTES)
+      return this.session.resources.publish(directKind, bytes);
     const parts: ManagedSessionDurableRef[] = [];
-    for (let offset = 0; offset < bytes.length; offset += 60 * 1024)
+    for (
+      let offset = 0;
+      offset < bytes.length;
+      offset += MANAGED_HOOK_INPUT_PART_BYTES
+    )
       parts.push(
         await this.session.resources.publish(
-          'managed-hook-message-part',
-          bytes.subarray(offset, offset + 60 * 1024),
+          partKind,
+          bytes.subarray(offset, offset + MANAGED_HOOK_INPUT_PART_BYTES),
         ),
       );
-    return this.publish('managed-hook-message-chunks', { parts });
+    return this.publish(manifestKind, { parts });
+  }
+
+  private async planDataBytes(plan: HookPlan): Promise<number> {
+    const inputBytes = Buffer.byteLength(JSON.stringify(plan.input));
+    if (!plan.messagesRef) return inputBytes;
+    if (plan.messagesRef.kind !== 'managed-hook-message-chunks')
+      return inputBytes + plan.messagesRef.byteLength;
+    const { parts } = await this.read<{ parts: ManagedSessionDurableRef[] }>(
+      plan.messagesRef,
+    );
+    return inputBytes + parts.reduce((sum, part) => sum + part.byteLength, 0);
   }
   private async readMessages(ref: ManagedSessionDurableRef): Promise<unknown> {
     if (ref.kind !== 'managed-hook-message-chunks') return this.read(ref);

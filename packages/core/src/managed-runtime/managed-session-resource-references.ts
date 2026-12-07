@@ -26,6 +26,11 @@ import {
   parseHostedRecoveryResource,
 } from './hosted-recovery-records.js';
 import {
+  MANAGED_HOOK_INPUT_CHUNKS_KIND,
+  managedHookInputChunkParts,
+  managedHookPlanInputRef,
+} from './managed-hook-input-chunks.js';
+import {
   MANAGED_MESSAGE_CHUNKS_KIND,
   managedMessageChunkParts,
 } from './managed-message-chunks.js';
@@ -165,6 +170,8 @@ export function managedSessionNestedResourceRefs(
 ): ManagedSessionDurableRef[] {
   if (ref.kind === MANAGED_MESSAGE_CHUNKS_KIND)
     return managedMessageChunkParts(ref.kind, bytes);
+  if (ref.kind === MANAGED_HOOK_INPUT_CHUNKS_KIND)
+    return managedHookInputChunkParts(ref, bytes);
   if (ref.kind === CHECKPOINT_HISTORY_KIND)
     return refsAtPaths(checkpointHistoryPage(bytes), [
       'previous',
@@ -223,6 +230,15 @@ export function managedSessionNestedResourceRefs(
     bytes.toString('utf8'),
     bytes.length,
   );
+  if (
+    ref.kind === 'managed-hook-plan' &&
+    record &&
+    typeof record === 'object' &&
+    'inputRef' in record
+  ) {
+    const inputRef = managedHookPlanInputRef(record);
+    return [...refsAtPaths(record, paths), ...(inputRef ? [inputRef] : [])];
+  }
   return refsAtPaths(record, [
     ...paths,
     ...(domain ? ['previousRecordRef'] : []),

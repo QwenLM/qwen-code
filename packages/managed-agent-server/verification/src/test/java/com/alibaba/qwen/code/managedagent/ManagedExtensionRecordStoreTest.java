@@ -2351,6 +2351,100 @@ class ManagedExtensionRecordStoreTest {
                 "extension-writer-token-0123456789").bytes()).isEqualTo("[]".getBytes(StandardCharsets.UTF_8));
     }
 
+    @Test
+    void commitsChunkedHookInputAndRejectsInvalidClosures() throws Exception {
+        String sessionId = UUID.randomUUID().toString();
+        ExtensionRecordJournal journal = journal(sessionId);
+        JsonNode templates = ManagedHookRecordContractTest.fixtures().get("templates");
+        CommitResource catalog = hookResource("hook-data", "hook-data", "{}".getBytes(StandardCharsets.UTF_8));
+        ObjectNode registration = templates.get("hook_registration").deepCopy();
+        registration.set("catalogRef", hookRef(catalog));
+        for (String status : List.of("admitted", "running", "settled")) {
+            registration.withObject("/run").put("state", status);
+            commitDomain(journal, "register-" + status, "hook_registration", registration, List.of(catalog));
+        }
+        long resourcesBefore = rows("ma_resource", sessionId);
+        byte[] input = ("{\"tool_response\":\"" + "😀".repeat(20_000) + "\"}")
+                .getBytes(StandardCharsets.UTF_8);
+        CommitResource first = hookResource("input-part-1", "managed-hook-input-part",
+                Arrays.copyOfRange(input, 0, 60 * 1024));
+        CommitResource second = hookResource("input-part-2", "managed-hook-input-part",
+                Arrays.copyOfRange(input, 60 * 1024, input.length));
+        ObjectNode manifestBody = JsonNodeFactory.instance.objectNode();
+        manifestBody.putArray("parts").add(hookRef(first)).add(hookRef(second));
+        CommitResource manifest = hookResource("input-manifest", "managed-hook-input-chunks",
+                ExtensionRecordJournal.bytes(manifestBody));
+        ObjectNode planBody = JsonNodeFactory.instance.objectNode();
+        planBody.set("inputRef", hookRef(manifest));
+        CommitResource plan = hookResource("plan", "managed-hook-plan", ExtensionRecordJournal.bytes(planBody));
+        ObjectNode execution = templates.get("hook_execution").deepCopy();
+        execution.put("hookId", "__plan__").putNull("onceKey");
+        execution.set("planRef", hookRef(plan));
+        execution.set("inputRef", hookRef(manifest));
+        for (List<CommitResource> incomplete : List.of(List.of(plan, first, second), List.of(plan, manifest, first))) {
+            assertThatThrownBy(() -> journal.commit(journal.requestDomain("missing-input", "hook_execution",
+                    execution, incomplete, 1000))).isInstanceOf(ManagedAgentException.class);
+        }
+        for (String invalid : List.of("digest", "kind", "version", "order", "aggregate")) {
+            ObjectNode badManifestBody = manifestBody.deepCopy();
+            ObjectNode part = badManifestBody.get("parts").get(0).deepCopy();
+            switch (invalid) {
+                case "digest" -> part.put("digest", "c".repeat(64));
+                case "kind" -> part.put("kind", "managed-hook-message-part");
+                case "version" -> part.put("schemaVersion", 2);
+                case "order" -> badManifestBody.putArray("parts").add(hookRef(second)).add(hookRef(first));
+                case "aggregate" -> {
+                    var badParts = badManifestBody.putArray("parts");
+                    for (int index = 0; index < 137; index++) {
+                        badParts.add(hookRef(first));
+                    }
+                }
+                default -> throw new AssertionError(invalid);
+            }
+            if (List.of("digest", "kind", "version").contains(invalid)) {
+                badManifestBody.putArray("parts").add(part).add(hookRef(second));
+            }
+            CommitResource badManifest = hookResource("input-manifest", "managed-hook-input-chunks",
+                    ExtensionRecordJournal.bytes(badManifestBody));
+            ObjectNode badPlanBody = planBody.deepCopy();
+            badPlanBody.set("inputRef", hookRef(badManifest));
+            CommitResource badPlan = hookResource("plan", "managed-hook-plan", ExtensionRecordJournal.bytes(badPlanBody));
+            ObjectNode badExecution = execution.deepCopy();
+            badExecution.set("planRef", hookRef(badPlan));
+            badExecution.set("inputRef", hookRef(badManifest));
+            assertThatThrownBy(() -> journal.commit(journal.requestDomain("invalid-" + invalid, "hook_execution",
+                    badExecution, List.of(badPlan, badManifest, first, second), 1000)))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+        CommitResource small = hookResource("small-input", "managed-hook-input", "{}".getBytes(StandardCharsets.UTF_8));
+        ObjectNode mismatched = execution.deepCopy();
+        mismatched.set("inputRef", hookRef(small));
+        assertThatThrownBy(() -> journal.commit(journal.requestDomain("mismatched-input", "hook_execution",
+                mismatched, List.of(plan, manifest, first, second, small), 1000)))
+                .isInstanceOf(ManagedAgentException.class).hasMessageContaining("must match");
+        assertThat(revisions(sessionId)).isEqualTo(3);
+        assertThat(rows("ma_resource", sessionId)).isEqualTo(resourcesBefore);
+        commitDomain(journal, "input-valid", "hook_execution", execution, List.of(plan, manifest, first, second));
+        ByteArrayOutputStream restored = new ByteArrayOutputStream();
+        for (CommitResource part : List.of(first, second)) {
+            restored.write(sessionStore.readResource(TENANT, WORKSPACE, sessionId, part.resourceId(),
+                    "extension-writer-token-0123456789").bytes());
+        }
+        assertThat(restored.toByteArray()).isEqualTo(input);
+        assertThat(new JdbcManagedExtensionRecordStore(jdbc, state).listRecords(TENANT, sessionId, "hook_execution"))
+                .extracting(JsonNode::toString).containsExactly(execution.toString());
+
+        ObjectNode smallPlanBody = JsonNodeFactory.instance.objectNode();
+        smallPlanBody.set("inputRef", hookRef(small));
+        CommitResource smallPlan = hookResource("small-plan", "managed-hook-plan", ExtensionRecordJournal.bytes(smallPlanBody));
+        ObjectNode smallExecution = execution.deepCopy();
+        smallExecution.put("hookExecutionId", "small").put("occurrenceId", "small");
+        smallExecution.withObject("/run").put("effectId", "small");
+        smallExecution.set("planRef", hookRef(smallPlan));
+        smallExecution.set("inputRef", hookRef(small));
+        commitDomain(journal, "small-valid", "hook_execution", smallExecution, List.of(smallPlan, small));
+    }
+
     static CommitResource hookResource(String id, String kind, byte[] bytes) {
         return new CommitResource(id, kind, 1, bytes.length, ExtensionRecordJournal.sha256(bytes),
                 Base64.getEncoder().encodeToString(bytes));

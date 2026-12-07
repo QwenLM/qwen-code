@@ -83,10 +83,17 @@ Only matching function plans store messages; large snapshots use immutable
 60 KiB parts. The full control envelope is bounded at 8 MiB and checked before
 network dispatch, without truncating messages or inventing an unknown outcome.
 Snapshots, plans and reference metadata also share the Session Store’s existing
-8 MiB transaction budget. Snapshot admission reserves 256 KiB for the plan, input,
-chunk manifest and record closure; oversized snapshots become bounded stops before
-publication. The commit includes the entire snapshot reference
-closure; the Store rejects a missing manifest or part atomically.
+8 MiB transaction budget. Small Hook inputs remain inline in the plan; when the
+plan would exceed 60 KiB, it instead names the same `inputRef` as its occurrence
+marker. An input larger than 60 KiB uses a `managed-hook-input-chunks` manifest
+of ordered `managed-hook-input-part` references. Each immutable part is at
+most 60 KiB; the original UTF-8 bytes are reassembled before decoding. Hook
+inputs and function messages have separate typed manifests and parts, and share
+the existing aggregate budget with plan and record metadata. Admission reserves
+space for the complete resource closure; oversized occurrences become bounded
+stops before publication. The commit closes over each manifest and its parts;
+the Store rejects missing or mismatched references atomically. Legacy inline
+plans remain readable without changes to the Hook execution record version.
 
 The manifest is an explicit deployment catalog. It does not import the Harness
 host's ambient user/project settings or arbitrary client callbacks. Source

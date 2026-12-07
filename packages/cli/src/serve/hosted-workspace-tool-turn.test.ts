@@ -996,6 +996,63 @@ it('recovers the original Skill body after the assistant commits but its result 
   expect(evidence.observations[0].skill?.pin).toMatch(/^[0-9a-f]{64}$/);
 });
 
+it('delivers a large multilingual Skill response intact to PostToolUse and PostToolBatch and replays the saved Hooks', async () => {
+  const body = 'BEGIN_SKILL\n' + '多语言文档🌍\n'.repeat(3300) + 'END_SKILL';
+  const skills = new HostedSkillCatalog([
+    { name: 'review', description: 'review', body, model_invocable: true },
+  ]);
+  const { create, seen } = durableHooks({
+    [HookEventName.PostToolUse]: () => undefined,
+    [HookEventName.PostToolBatch]: () => undefined,
+  });
+  const remote = createHttpManagedSessionStores({
+    baseUrl: 'http://127.0.0.1:1',
+    sessionKey: session.authority.sessionHeader.sessionKey,
+    writerId: 'test',
+  });
+  const publish = session.resources.publish.bind(session.resources);
+  vi.spyOn(session.resources, 'publish').mockImplementation(
+    async (kind, bytes) => {
+      if (kind.startsWith('managed-hook-')) {
+        expect(bytes.length).toBeLessThanOrEqual(60 * 1024);
+        await remote.resourceStore.publish(kind, bytes);
+      }
+      return publish(kind, bytes);
+    },
+  );
+  turn = createTurn(false, { mode: 'yolo' }, create(), skills);
+  const call = { ...calls[0], name: 'skill', args: { skill: 'review' } };
+  const signal = new AbortController().signal;
+  const responses = await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
+    'model',
+    signal,
+  );
+  const response = responses[0].functionResponse?.response;
+  expect(response?.['output']).toBe(skills.response(call.args));
+  expect(String(response?.['output'])).toContain(body);
+  expect(Buffer.byteLength(JSON.stringify(response))).toBeGreaterThan(60 * 1024);
+  expect(turn.hookStopReason).toBeUndefined();
+  expect(seen.map(({ event }) => event)).toEqual([
+    HookEventName.PostToolUse,
+    HookEventName.PostToolBatch,
+  ]);
+  expect(seen[0].input['tool_response']).toEqual(response);
+  expect(seen[1].input['tool_calls']).toEqual([
+    expect.objectContaining({ tool_response: response }),
+  ]);
+  const history = await session.sink.project();
+  const restored = createTurn(false, { mode: 'yolo' }, create(), skills);
+  expect(await restored.resumeHookResults(responses, 'model', signal)).toEqual(
+    responses,
+  );
+  expect(restored.hookStopReason).toBeUndefined();
+  expect(seen).toHaveLength(2);
+  expect(await session.sink.project()).toEqual(history);
+  expect(broker.execute).not.toHaveBeenCalled();
+});
+
 it('preserves a mixed-batch Skill refusal when its result was not committed', async () => {
   const skills = publishedSkills();
   const originalCommit = commit;
@@ -8539,7 +8596,13 @@ it.each<{
                     async: false,
                     failClosed: true,
                     onceKey: null,
-                    config: { type: 'command' as const },
+                    config: {
+                      type:
+                        cancelledSizePlan &&
+                        eventName === HookEventName.PermissionRequest
+                          ? ('function' as const)
+                          : ('command' as const),
+                    },
                   };
                   return bounded && event === HookEventName.PermissionRequest
                     ? [{ ...hook, hookId: `${eventName}:metadata` }, hook]
@@ -8662,15 +8725,7 @@ it.each<{
     };
     const batch = denySibling
       ? [{ ...shellCall, callId: 'denied-sibling' }, shellCall]
-      : [
-          shellCall,
-          cancelledSizePlan
-            ? {
-                ...calls[1],
-                args: { ...calls[1].args, new_string: 'x'.repeat(60 * 1024) },
-              }
-            : calls[1],
-        ];
+      : [shellCall, calls[1]];
     if (unstartedSibling || cancelledSizePlan) {
       await hooks.ensureReady();
       const sibling = batch[1];
@@ -8709,6 +8764,9 @@ it.each<{
               tool_input: sibling.args,
               tool_use_id: sibling.callId,
               prompt_id: 'prompt',
+              ...(cancelledSizePlan
+                ? { messages: [{ text: 'x'.repeat(8 * 1024 * 1024 + 1) }] }
+                : {}),
             },
             new AbortController().signal,
             undefined,
@@ -9926,7 +9984,7 @@ it.each([
   [true, 0],
   [true, 8 * 1024 * 1024 + 1],
 ] as const)(
-  'stops oversized Hook data and recovers physical receipts (matching hook: %s, snapshot bytes: %s)',
+  'recovers physical receipts with chunked Hook data or refuses over-budget snapshots (matching hook: %s, snapshot bytes: %s)',
   async (matchingHook, snapshotBytes) => {
     const remote = createHttpManagedSessionStores({
       baseUrl: 'http://127.0.0.1:1',
@@ -10006,7 +10064,8 @@ it.each([
     });
     turn = createTurn(false, { mode: 'yolo' }, createHooks());
     await turn.execute(calls, parts, 'model', new AbortController().signal);
-    expect(turn.hookStopReason).toContain('60 KiB');
+    if (snapshotBytes) expect(turn.hookStopReason).toContain('8 MiB');
+    else expect(turn.hookStopReason).toBeUndefined();
     const saved = await checkpoint();
     const history = await session.sink.project();
     const responses = history
@@ -10044,18 +10103,27 @@ it.each([
         new AbortController().signal,
       ),
     ).toEqual(responses);
-    expect(restored.hookStopReason).toContain('60 KiB');
+    if (snapshotBytes) expect(restored.hookStopReason).toContain('8 MiB');
+    else expect(restored.hookStopReason).toBeUndefined();
     expect(saved.tools!.items).toEqual([
       expect.objectContaining({ state: 'settled', consumed: false }),
       expect.objectContaining({ state: 'settled', consumed: false }),
     ]);
+    // Successful Hooks leave the results available to the model; only a
+    // stopped turn settles them without consuming them.
+    if (!snapshotBytes) await restored.consumeResults();
     await restored.finish();
     expect((await checkpoint()).continuation.phase).toBe('turn_settled');
-    expect((await checkpoint()).tools!.items).toEqual(saved.tools!.items);
+    expect((await checkpoint()).tools!.items).toEqual(
+      snapshotBytes
+        ? saved.tools!.items
+        : saved.tools!.items.map((item) => ({ ...item, consumed: true })),
+    );
     expect(await session.sink.project()).toEqual(history);
     expect(broker.execute).toHaveBeenCalledTimes(2);
     expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual([
       'hook-catalog',
+      ...(matchingHook && !snapshotBytes ? ['hook-execute'] : []),
     ]);
   },
 );

@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHostedRecoveryRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHookInputChunks;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
@@ -209,7 +210,14 @@ final class JournalCommit {
         }
         var applied = extensionRecords.apply(tenantId, request.workspaceId(), sessionId,
                 request.firstSequence(), request.eventCount(),
-                validated.recordBytes(), records, reader, now.getTime());
+                validated.recordBytes(), records, id -> {
+                    StoredResource stored = reader.apply(id);
+                    if (ManagedHookInputChunks.CHUNKS.equals(stored.kind())
+                            || ManagedHookInputChunks.PART.equals(stored.kind())) {
+                        return closureReader.apply(id);
+                    }
+                    return stored;
+                }, now.getTime());
         var receiptEvents = applied.receipts();
         if (actions != null) {
             actions.apply(
