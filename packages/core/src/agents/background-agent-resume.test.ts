@@ -334,7 +334,6 @@ describe('BackgroundAgentResumeService', () => {
       getToolRegistry: () => stubToolRegistry,
       createToolRegistry: vi.fn().mockResolvedValue(overrideToolRegistry),
       getPermissionManager: () => permissionManager,
-      isUnifiedAgentLoopEnabled: () => true,
       isEventBusAgentLoopEnabled: () => true,
       getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
       getToolOutputBatchBudget: () => Number.POSITIVE_INFINITY,
