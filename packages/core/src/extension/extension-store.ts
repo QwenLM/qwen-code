@@ -63,6 +63,10 @@ export interface ExtensionStoreSnapshot {
   extensions: Record<string, ExtensionPolicy>;
 }
 
+interface PersistedExtensionStoreSnapshot extends ExtensionStoreSnapshot {
+  versionedExtensions?: Record<string, ExtensionPolicy>;
+}
+
 export interface ExtensionStoreBatchMutationOutcome {
   snapshot: ExtensionStoreSnapshot;
   updated: boolean;
@@ -583,6 +587,21 @@ function getPolicyActivation(
   };
 }
 
+function serializeSnapshot(
+  snapshot: ExtensionStoreSnapshot,
+): PersistedExtensionStoreSnapshot {
+  const extensions: Record<string, ExtensionPolicy> = {};
+  const versionedExtensions: Record<string, ExtensionPolicy> = {};
+  // Older readers reject same-name entries in extensions but preserve unknown
+  // top-level fields when committing updates.
+  for (const [id, policy] of Object.entries(snapshot.extensions)) {
+    (policy.versionSlot ? versionedExtensions : extensions)[id] = policy;
+  }
+  return Object.keys(versionedExtensions).length > 0
+    ? { ...snapshot, extensions, versionedExtensions }
+    : snapshot;
+}
+
 function parseState(
   content: string,
   statePath: string,
@@ -596,7 +615,9 @@ function parseState(
       { cause: error },
     );
   }
-  const candidate = value as Partial<ExtensionStoreSnapshot> | null;
+  const candidate = value as Partial<PersistedExtensionStoreSnapshot> | null;
+  const extensions = candidate?.extensions;
+  const versionedExtensions = candidate?.versionedExtensions;
   const validPolicy = (extensionId: string, policy: unknown): boolean => {
     if (
       !/^[a-f0-9]{64}$/.test(extensionId) ||
@@ -662,18 +683,32 @@ function parseState(
     !/^[a-f0-9]{64}$/.test(candidate.legacyProjectionHash) ||
     (candidate.legacyProjectionRemainder !== undefined &&
       !validLegacyProjection(candidate.legacyProjectionRemainder)) ||
-    !candidate.extensions ||
-    Array.isArray(candidate.extensions) ||
-    typeof candidate.extensions !== 'object' ||
-    !Object.entries(candidate.extensions).every(([id, policy]) =>
+    !extensions ||
+    Array.isArray(extensions) ||
+    typeof extensions !== 'object' ||
+    !Object.entries(extensions).every(([id, policy]) =>
       validPolicy(id, policy),
-    )
+    ) ||
+    (versionedExtensions !== undefined &&
+      (!versionedExtensions ||
+        Array.isArray(versionedExtensions) ||
+        typeof versionedExtensions !== 'object' ||
+        !Object.entries(versionedExtensions).every(
+          ([id, policy]) =>
+            !Object.hasOwn(extensions, id) &&
+            validPolicy(id, policy) &&
+            policy.versionSlot !== undefined,
+        )))
   ) {
     throw new ExtensionStoreCorruptError(
       `Extension store state has an invalid schema at ${statePath}.`,
     );
   }
-  return value as ExtensionStoreSnapshot;
+  const { versionedExtensions: versions, ...snapshot } =
+    value as PersistedExtensionStoreSnapshot;
+  return versions
+    ? { ...snapshot, extensions: { ...snapshot.extensions, ...versions } }
+    : snapshot;
 }
 
 export class ExtensionStore {
@@ -1625,11 +1660,7 @@ export class ExtensionStore {
         targetGeneration: targetSnapshot.generation,
         targetSnapshot,
       };
-      await atomicWriteJSON(journalPath, journal, {
-        mode: 0o600,
-        forceMode: true,
-        noFollow: true,
-      });
+      await this.writeJournalUnlocked(journalPath, journal);
 
       // One allowance per transaction: a transient hold spends it once, so the
       // store lock is not held longer for a tree with many held entries.
@@ -1646,11 +1677,7 @@ export class ExtensionStore {
               throw error;
             }
             journal.swapStrategy = 'copy';
-            await atomicWriteJSON(journalPath, journal, {
-              mode: 0o600,
-              forceMode: true,
-              noFollow: true,
-            });
+            await this.writeJournalUnlocked(journalPath, journal);
             if (
               !realPathWithin(destinationDirectory, this.extensionsDir) &&
               !realPathWithin(destinationDirectory, this.versionsDir)
@@ -1720,21 +1747,13 @@ export class ExtensionStore {
           );
         }
         journal.phase = 'artifact_swapped';
-        await atomicWriteJSON(journalPath, journal, {
-          mode: 0o600,
-          forceMode: true,
-          noFollow: true,
-        });
+        await this.writeJournalUnlocked(journalPath, journal);
 
         await this.writeSnapshotUnlocked(targetSnapshot);
         stateCommitted = true;
         journal.phase = 'state_committed';
         try {
-          await atomicWriteJSON(journalPath, journal, {
-            mode: 0o600,
-            forceMode: true,
-            noFollow: true,
-          });
+          await this.writeJournalUnlocked(journalPath, journal);
         } catch {
           // The snapshot generation is enough for recovery to recognize the
           // commit even if this advisory phase update could not be persisted.
@@ -2493,15 +2512,15 @@ export class ExtensionStore {
         await fsp.readFile(this.statePath, 'utf8'),
         this.statePath,
       );
-      await atomicWriteJSON(this.previousStatePath, previous, {
-        mode: 0o600,
-        forceMode: true,
-        noFollow: true,
-      });
+      await atomicWriteJSON(
+        this.previousStatePath,
+        serializeSnapshot(previous),
+        { mode: 0o600, forceMode: true, noFollow: true },
+      );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    await atomicWriteJSON(this.statePath, snapshot, {
+    await atomicWriteJSON(this.statePath, serializeSnapshot(snapshot), {
       mode: 0o600,
       forceMode: true,
       noFollow: true,
@@ -2663,6 +2682,17 @@ export class ExtensionStore {
     }
   }
 
+  private writeJournalUnlocked(
+    journalPath: string,
+    journal: ExtensionTransactionJournal,
+  ): Promise<void> {
+    return atomicWriteJSON(
+      journalPath,
+      { ...journal, targetSnapshot: serializeSnapshot(journal.targetSnapshot) },
+      { mode: 0o600, forceMode: true, noFollow: true },
+    );
+  }
+
   /** Pending transactions in replay order, shared by recovery and the commit
    *  guard: newest transaction first. The ordering key must be one a pass
    *  cannot move itself - marking a journal rewrites its mtime - so the
@@ -2699,11 +2729,7 @@ export class ExtensionStore {
         orderMs = Math.floor(Number(stats.mtimeMs));
         journal.orderMs = orderMs;
         try {
-          await atomicWriteJSON(journalPath, journal, {
-            mode: 0o600,
-            forceMode: true,
-            noFollow: true,
-          });
+          await this.writeJournalUnlocked(journalPath, journal);
         } catch (error: unknown) {
           debugLogger.warn(
             'extension transaction order key not persisted:',
@@ -2955,17 +2981,13 @@ export class ExtensionStore {
     const rollbackHeld =
       pendingStep === 'rollback' ? reason === 'held' : undefined;
     try {
-      await atomicWriteJSON(
-        journalPath,
-        {
-          ...journal,
-          rollbackBlocked,
-          cleanupPending,
-          rollbackRetryAt,
-          rollbackHeld,
-        },
-        { mode: 0o600, forceMode: true, noFollow: true },
-      );
+      await this.writeJournalUnlocked(journalPath, {
+        ...journal,
+        rollbackBlocked,
+        cleanupPending,
+        rollbackRetryAt,
+        rollbackHeld,
+      });
     } catch (writeError) {
       debugLogger.warn(
         'extension transaction marker not persisted:',
@@ -3081,7 +3103,7 @@ export class ExtensionStore {
         ...latest.snapshot,
         generation: latest.recoveryGeneration,
       };
-      await atomicWriteJSON(this.statePath, recovered, {
+      await atomicWriteJSON(this.statePath, serializeSnapshot(recovered), {
         mode: 0o600,
         forceMode: true,
         noFollow: true,

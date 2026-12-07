@@ -1379,6 +1379,41 @@ describe('ExtensionStore', () => {
     ).toBe('disabled');
   });
 
+  it('persists version slots outside the legacy extension map without losing workspace selection', async () => {
+    const primary = { id: 'a'.repeat(64), name: 'demo' };
+    const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const workspace = workspacePath('a');
+    const store = makeStore();
+    const initial = await store.ensureInitialized([primary, slot]);
+    const snapshot = await store.setWorkspaceActivation(
+      slot,
+      workspace,
+      'enabled',
+    );
+
+    const persisted = JSON.parse(await fsp.readFile(statePath, 'utf8'));
+    expect(persisted.extensions).toEqual({
+      [primary.id]: snapshot.extensions[primary.id],
+    });
+    expect(persisted.versionedExtensions).toEqual({
+      [slot.id]: snapshot.extensions[slot.id],
+    });
+    const previous = JSON.parse(
+      await fsp.readFile(path.join(storeDir, 'state.previous.json'), 'utf8'),
+    );
+    expect(previous.extensions).toEqual({
+      [primary.id]: initial.extensions[primary.id],
+    });
+    expect(previous.versionedExtensions).toEqual({
+      [slot.id]: initial.extensions[slot.id],
+    });
+    const reopened = await makeStore().readSnapshot();
+    expect(reopened.extensions).toEqual(snapshot.extensions);
+    expect(
+      store.getWorkspaceExtensionId(reopened, primary.name, workspace),
+    ).toBe(slot.id);
+  });
+
   it('keeps the slot path and workspace activation when installing a declared id', async () => {
     const store = makeStore();
     const identity = { id: 'a'.repeat(64), name: 'demo' };
