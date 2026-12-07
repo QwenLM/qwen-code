@@ -8450,6 +8450,7 @@ class QwenAgent implements Agent {
     strict: boolean,
     mergedSettings: unknown,
     mergedSettingsCwd: string | undefined,
+    mergedSettingsTrusted = true,
   ): void {
     const sharedDeltas =
       typeof before === 'function'
@@ -8485,9 +8486,12 @@ class QwenAgent implements Agent {
         const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
         const canonicalSessionWorkspace =
           this.canonicalWorkspacePath(sessionWorkspace);
-        const workspaceTrusted = Boolean(
-          sessionConfig.isTrustedFolder?.() ?? false,
-        );
+        const explicitTrust = sessionConfig.isTrustedFolder?.();
+        const workspaceTrusted = Boolean(explicitTrust ?? false);
+        const needsOwnSnapshot =
+          canonicalSessionWorkspace !== canonicalMergedSettingsCwd ||
+          (explicitTrust !== undefined &&
+            explicitTrust !== mergedSettingsTrusted);
         const foreignKey = foreignKeyFor(
           canonicalSessionWorkspace,
           workspaceTrusted,
@@ -8495,7 +8499,7 @@ class QwenAgent implements Agent {
         if (
           (settingScope === SettingScope.Workspace &&
             canonicalSessionWorkspace !== canonicalSettingsCwd) ||
-          canonicalSessionWorkspace === canonicalMergedSettingsCwd ||
+          !needsOwnSnapshot ||
           !sessionConfig.getPermissionManager?.() ||
           foreignMergedByWorkspace.has(foreignKey)
         ) {
@@ -8543,11 +8547,12 @@ class QwenAgent implements Agent {
             : (sharedDeltas ?? []);
         if (sessionDeltas.length === 0) continue;
 
-        const isForeignWorkspace =
-          canonicalSessionWorkspace !== canonicalMergedSettingsCwd;
-        const workspaceTrusted = Boolean(
-          sessionConfig.isTrustedFolder?.() ?? false,
-        );
+        const explicitTrust = sessionConfig.isTrustedFolder?.();
+        const workspaceTrusted = Boolean(explicitTrust ?? false);
+        const needsOwnSnapshot =
+          canonicalSessionWorkspace !== canonicalMergedSettingsCwd ||
+          (explicitTrust !== undefined &&
+            explicitTrust !== mergedSettingsTrusted);
         const foreignKey = foreignKeyFor(
           canonicalSessionWorkspace,
           workspaceTrusted,
@@ -8555,22 +8560,23 @@ class QwenAgent implements Agent {
         const bareOrSafeMode = Boolean(
           sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
         );
-        const snapshotFailedForForeign =
-          isForeignWorkspace &&
+        const snapshotFailedForSession =
+          needsOwnSnapshot &&
           !bareOrSafeMode &&
           failedForeignSnapshots.has(foreignKey);
-        const sessionMergedSettings = isForeignWorkspace
+        const sessionMergedSettings = needsOwnSnapshot
           ? foreignMergedByWorkspace.get(foreignKey)
           : mergedSettings;
+        const skipWorkspaceAdditions =
+          settingScope === SettingScope.Workspace && explicitTrust === false;
 
         for (const { ruleType, removed, added } of sessionDeltas) {
           if (removed.length > 0) {
-            if (snapshotFailedForForeign && ruleType !== 'allow') {
+            if (snapshotFailedForSession && ruleType !== 'allow') {
               // Fail closed: keep active restrictive rules (deny/ask) when a
-              // foreign workspace's settings snapshot could not be read
-              // (user/system layers still enforce deny/ask even for untrusted
-              // folders). `allow` removals still proceed in the tightening
-              // direction.
+              // session's settings snapshot could not be read (user/system
+              // layers still enforce deny/ask even for untrusted folders).
+              // `allow` removals still proceed in the tightening direction.
             } else {
               const nonPermissionRetained = readNonPermissionRuleProviders(
                 sessionMergedSettings,
@@ -8598,8 +8604,10 @@ class QwenAgent implements Agent {
               }
             }
           }
-          for (const rule of added) {
-            pm.addPersistentRule(rule, ruleType);
+          if (!skipWorkspaceAdditions) {
+            for (const rule of added) {
+              pm.addPersistentRule(rule, ruleType);
+            }
           }
         }
       } catch (error) {
@@ -12298,6 +12306,7 @@ class QwenAgent implements Agent {
               let after: PermissionRuleSet;
               let mergedSettings: unknown;
               let mergedSettingsCwd: string | undefined;
+              let mergedSettingsTrusted = true;
 
               if (reloadCurrentSettings) {
                 before = readPermissionRuleSet(
@@ -12322,15 +12331,19 @@ class QwenAgent implements Agent {
                 ) {
                   mergedSettings = this.settings.merged;
                   mergedSettingsCwd = changeCwd;
+                  mergedSettingsTrusted = this.settings.isTrusted !== false;
                 } else {
                   const workspaceTrusted =
                     this.isWorkspaceTrustedForSessions(canonicalChangeCwd);
                   try {
-                    mergedSettings = readSettingsSnapshot(changeCwd, {
+                    const changeSnapshot = readSettingsSnapshot(changeCwd, {
                       environment: process.env,
                       workspaceTrusted,
-                    }).merged;
+                    });
+                    mergedSettings = changeSnapshot.merged;
                     mergedSettingsCwd = changeCwd;
+                    mergedSettingsTrusted =
+                      workspaceTrusted && changeSnapshot.isTrusted !== false;
                   } catch (error) {
                     debugLogger.warn(
                       `Failed to snapshot settings for ${changeCwd} during workspaceChange; falling back to per-session snapshots: ${
@@ -12367,6 +12380,8 @@ class QwenAgent implements Agent {
                 );
                 mergedSettings = changeSnapshot.merged;
                 mergedSettingsCwd = changeCwd;
+                mergedSettingsTrusted =
+                  workspaceTrusted && changeSnapshot.isTrusted !== false;
               }
 
               this.syncLivePermissionManagers(
@@ -12377,6 +12392,7 @@ class QwenAgent implements Agent {
                 true,
                 mergedSettings,
                 mergedSettingsCwd,
+                mergedSettingsTrusted,
               );
               break;
             }
@@ -16977,6 +16993,7 @@ class QwenAgent implements Agent {
           false,
           settings.merged,
           settingsCwd,
+          settings.isTrusted !== false,
         );
         return buildPermissionSettings(settings) as unknown as Record<
           string,

@@ -27287,6 +27287,285 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('workspaceChange permissions reload skips workspace-scope additions for an untrusted session in a mixed-trust workspace', async () => {
+    const rootA = '/work/project-a';
+    const worktreeB = '/work/project-a/.qwen/worktrees/slug-b';
+
+    const settingsA = makeCoreSettings();
+    (settingsA as unknown as { workspace: { path: string } }).workspace.path =
+      `${rootA}/.qwen/settings.json`;
+    const trustedSettingsB = makeCoreSettings();
+    (
+      trustedSettingsB as unknown as { workspace: { path: string } }
+    ).workspace.path = `${worktreeB}/.qwen/settings.json`;
+    trustedSettingsB.setValue(SettingScope.Workspace, 'permissions.allow', [
+      'Bash(python:*)',
+    ]);
+    const untrustedSettingsB = makeCoreSettings();
+    (
+      untrustedSettingsB as unknown as {
+        isTrusted: boolean;
+        workspace: { path: string };
+      }
+    ).isTrusted = false;
+    (
+      untrustedSettingsB as unknown as { workspace: { path: string } }
+    ).workspace.path = `${worktreeB}/.qwen/settings.json`;
+
+    vi.mocked(readSettingsSnapshot).mockImplementation(
+      (cwd: string, opts?: { workspaceTrusted?: boolean }) => {
+        if (cwd === worktreeB) {
+          return opts?.workspaceTrusted === false
+            ? untrustedSettingsB
+            : trustedSettingsB;
+        }
+        return settingsA;
+      },
+    );
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const makePm = (allowRules: string[]) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => allowRules,
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        getCoreTools: () => undefined,
+        getProjectRoot: () => worktreeB,
+        getCwd: () => worktreeB,
+        getApprovalMode: () => 'default',
+      } as unknown as ConstructorParameters<
+        (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+      >[0]);
+      pm.initialize();
+      return pm;
+    };
+    const pmTrusted = makePm([]);
+    const pmUntrusted = makePm([]);
+
+    const agentPromise = runAcpAgent(
+      {
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(rootA),
+      } as unknown as Config,
+      settingsA,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    const sessions = (agent as unknown as { sessions: Map<string, unknown> })
+      .sessions;
+    sessions.set('trusted-x', {
+      getId: () => 'trusted-x',
+      isIdle: () => true,
+      cancelPendingPrompt: vi.fn(),
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(worktreeB),
+        storage: { getProjectRoot: () => worktreeB },
+        isTrustedFolder: () => true,
+        getPermissionManager: () => pmTrusted,
+      }),
+    });
+    sessions.set('untrusted-y', {
+      getId: () => 'untrusted-y',
+      isIdle: () => true,
+      cancelPendingPrompt: vi.fn(),
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(worktreeB),
+        storage: { getProjectRoot: () => worktreeB },
+        isTrustedFolder: () => false,
+        getPermissionManager: () => pmUntrusted,
+      }),
+    });
+
+    try {
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+        v: 1,
+        revision: 1,
+        kind: 'permissions',
+        tightening: true,
+        cwd: worktreeB,
+        scope: 'workspace',
+      });
+
+      expect(
+        await pmTrusted.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('allow');
+      expect(
+        await pmUntrusted.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('ask');
+    } finally {
+      vi.mocked(readSettingsSnapshot).mockImplementation((cwd: string) =>
+        loadSettings(cwd),
+      );
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('workspaceChange permissions reload purges revoked user allow rule from untrusted session in a mixed-trust workspace even when workspace layer grants it', async () => {
+    const worktreeB = '/work/project-a/.qwen/worktrees/slug-b';
+    let userRules = ['Bash(git push:*)'];
+    const trustedSettingsB = {
+      isTrusted: true,
+      get user() {
+        return {
+          settings: { permissions: { allow: userRules, ask: [], deny: [] } },
+          path: '/tmp/user.json',
+        };
+      },
+      get workspace() {
+        return {
+          settings: {
+            permissions: { allow: ['Bash(git push:*)'], ask: [], deny: [] },
+          },
+          path: `${worktreeB}/.qwen/settings.json`,
+        };
+      },
+      get merged() {
+        return {
+          permissions: {
+            allow: [...userRules, 'Bash(git push:*)'],
+            ask: [],
+            deny: [],
+          },
+        };
+      },
+      reloadScopesFromDiskAtomically: vi.fn(() => {
+        userRules = [];
+        return true;
+      }),
+      getSystemHooks: vi.fn().mockReturnValue(undefined),
+      getUserHooks: vi.fn().mockReturnValue({}),
+      getProjectHooks: vi.fn().mockReturnValue({}),
+    } as unknown as LoadedSettings;
+
+    const untrustedSettingsB = makeCoreSettings();
+    (
+      untrustedSettingsB as unknown as {
+        isTrusted: boolean;
+        workspace: { path: string };
+      }
+    ).isTrusted = false;
+    (
+      untrustedSettingsB as unknown as { workspace: { path: string } }
+    ).workspace.path = `${worktreeB}/.qwen/settings.json`;
+
+    vi.mocked(readSettingsSnapshot).mockImplementation(
+      (cwd: string, opts?: { workspaceTrusted?: boolean }) => {
+        if (cwd === worktreeB && opts?.workspaceTrusted === false) {
+          return untrustedSettingsB;
+        }
+        return trustedSettingsB;
+      },
+    );
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const makePm = (allowRules: string[]) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => allowRules,
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        getCoreTools: () => undefined,
+        getProjectRoot: () => worktreeB,
+        getCwd: () => worktreeB,
+        getApprovalMode: () => 'default',
+      } as unknown as ConstructorParameters<
+        (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+      >[0]);
+      pm.initialize();
+      return pm;
+    };
+    const pmTrusted = makePm(['Bash(git push:*)', 'Bash(git push:*)']);
+    const pmUntrusted = makePm(['Bash(git push:*)']);
+
+    const agentPromise = runAcpAgent(
+      {
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(worktreeB),
+      } as unknown as Config,
+      trustedSettingsB,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    const sessions = (agent as unknown as { sessions: Map<string, unknown> })
+      .sessions;
+    sessions.set('trusted-x', {
+      getId: () => 'trusted-x',
+      isIdle: () => true,
+      cancelPendingPrompt: vi.fn(),
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(worktreeB),
+        storage: { getProjectRoot: () => worktreeB },
+        isTrustedFolder: () => true,
+        getPermissionManager: () => pmTrusted,
+      }),
+    });
+    sessions.set('untrusted-y', {
+      getId: () => 'untrusted-y',
+      isIdle: () => true,
+      cancelPendingPrompt: vi.fn(),
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(worktreeB),
+        storage: { getProjectRoot: () => worktreeB },
+        isTrustedFolder: () => false,
+        getPermissionManager: () => pmUntrusted,
+      }),
+    });
+
+    try {
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+        v: 1,
+        revision: 1,
+        kind: 'permissions',
+        tightening: true,
+        cwd: worktreeB,
+        scope: 'user',
+      });
+
+      expect(
+        await pmTrusted.evaluate({
+          toolName: 'run_shell_command',
+          command: 'git push origin main',
+        }),
+      ).toBe('allow');
+      expect(
+        await pmUntrusted.evaluate({
+          toolName: 'run_shell_command',
+          command: 'git push origin main',
+        }),
+      ).toBe('ask');
+    } finally {
+      vi.mocked(readSettingsSnapshot).mockImplementation((cwd: string) =>
+        loadSettings(cwd),
+      );
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/permissions/setRules does not rewrite malformed or unversioned foreign workspace settings.json files', async () => {
     const root = await realFsPromises.mkdtemp(
       path.join(os.tmpdir(), 'acp-r6-foreign-snapshot-'),
