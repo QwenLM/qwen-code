@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EXPORT_TRANSCRIPT_LIMITS_V1,
   assertExportTranscriptDocumentV1,
   assertExportTranscriptDocumentV2,
   classifyPermissionResolutionForExport,
+  createExportTranscriptDocumentForHtmlAsync,
   createExportTranscriptDocumentV1,
   createExportTranscriptDocumentV2,
 } from './export-transcript-document.js';
@@ -3056,5 +3057,88 @@ describe('ExportTranscriptDocumentV1', () => {
         exportedAt: 'not-a-date',
       }),
     ).toThrowError('invalid_exported_at');
+  });
+
+  it('redacts percent-encoded home paths that carry no literal home/Users token', () => {
+    for (const encoded of [
+      'C%3A%5C%55sers%5C%61lice%5Cfile.txt',
+      '%2F%68ome%2Falice%2Fprivate.txt',
+    ]) {
+      const raw = `see ${encoded} now`;
+      const document = createExportTranscriptDocumentV2(
+        [
+          record('u-enc-home', null, {
+            message: { role: 'user', parts: [{ text: raw }] },
+          }),
+        ],
+        sessionData,
+        EXPORT_OPTIONS,
+      );
+      const user = document.blocks.find((block) => block.kind === 'user');
+      expect(user?.text).toContain('[home]');
+      expect(user?.text).not.toContain('alice');
+      expect(() =>
+        assertExportTranscriptDocumentV2({
+          ...document,
+          blocks: [{ ...user!, text: raw }],
+        }),
+      ).toThrowError('home_path_forbidden');
+    }
+  });
+
+  it('does not admit a text-budget-truncated block into the verified-clean markdown cache', () => {
+    // The budget fallback constant must only be cached for a block whose own
+    // processed text equals it. A block truncated TO the constant while carrying
+    // blockquoted fences (rich-task count far past the ceiling) must not poison
+    // the cache entry that a verbatim-constant block legitimately owns.
+    const budgetConstant = '[content omitted: export text budget exceeded]';
+    const fences = Array.from(
+      { length: 1_500 },
+      () => `> \`\`\`ts\n> ${'x'.repeat(300)}\n> \`\`\``,
+    ).join('\n');
+    const records = [
+      record('y-constant', null, {
+        message: { role: 'user', parts: [{ text: budgetConstant }] },
+      }),
+      record('x-truncated', 'y-constant', {
+        message: { role: 'user', parts: [{ text: fences }] },
+      }),
+    ];
+    expect(() =>
+      createExportTranscriptDocumentV2(records, sessionData, EXPORT_OPTIONS),
+    ).not.toThrow();
+  });
+
+  it('yields to the event loop during async validation of a raster-heavy document', async () => {
+    // Valid base64 (no interior `=`) carrying the PNG signature, large enough
+    // that the per-entry byte-count regex exceeds the 12 ms slice budget.
+    const big = `iVBORw0KGgo${'A'.repeat(7 * 1024 * 1024 + 1)}`;
+    const rasterRecords = [
+      record('raster-1', null, {
+        message: {
+          role: 'user',
+          parts: [{ inlineData: { mimeType: 'image/png', data: big } }],
+        },
+      }),
+      record('raster-2', 'raster-1', {
+        message: {
+          role: 'user',
+          parts: [{ inlineData: { mimeType: 'image/png', data: big } }],
+        },
+      }),
+    ];
+    const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+    try {
+      const fitted = await createExportTranscriptDocumentForHtmlAsync(
+        rasterRecords,
+        sessionData,
+        EXPORT_OPTIONS,
+        2,
+      );
+      expect(fitted.document.blocks.length).toBeGreaterThan(0);
+      expect(immediateSpy).toHaveBeenCalled();
+    } finally {
+      immediateSpy.mockRestore();
+    }
   });
 });

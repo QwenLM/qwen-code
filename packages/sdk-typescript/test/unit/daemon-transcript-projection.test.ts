@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   projectChatRecordsToDaemonTranscript,
   projectChatRecordsToDaemonTranscriptAsync,
@@ -817,5 +817,30 @@ describe('projectChatRecordsToDaemonTranscript', () => {
     await expect(
       projectChatRecordsToDaemonTranscriptAsync([], { maxBlocks: 0 }),
     ).rejects.toMatchObject({ code: 'invalid_max_blocks' });
+  });
+
+  it('yields to the event loop during async projection of a large history', async () => {
+    const records: Array<Record<string, unknown>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 600; i += 1) {
+      const id = `yield-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: `prompt ${i}` }] },
+        }),
+      );
+      parentUuid = id;
+    }
+    const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+    try {
+      const projection = await projectChatRecordsToDaemonTranscriptAsync(
+        records,
+        { maxBlocks: 1_000 },
+      );
+      expect(projection.blocks.length).toBeGreaterThan(0);
+      expect(immediateSpy).toHaveBeenCalled();
+    } finally {
+      immediateSpy.mockRestore();
+    }
   });
 });

@@ -118,6 +118,38 @@ describe('SchemaValidator', () => {
     expect(SchemaValidator.validateStrict(schemaA, { count: 3 })).toBeNull();
   });
 
+  it('compiles a strict schema once per schema object, not once per call', async () => {
+    // eslint-disable-next-line import/no-internal-modules
+    const Ajv2020Pkg = (await import('ajv/dist/2020.js')).default;
+    const Ajv2020Class = ((Ajv2020Pkg as unknown as { default?: unknown })
+      .default || Ajv2020Pkg) as {
+      prototype: { compile: (...args: unknown[]) => unknown };
+    };
+    const compileSpy = vi.spyOn(Ajv2020Class.prototype, 'compile');
+    const schema = {
+      $schema: DRAFT_2020,
+      $id: `https://example.invalid/${probe('strict-compile-count')}`,
+      type: 'object',
+      additionalProperties: false,
+      required: ['n'],
+      properties: { n: { type: 'integer' } },
+    };
+    const other = {
+      ...schema,
+      $id: `https://example.invalid/${probe('strict-compile-count-other')}`,
+    };
+    try {
+      const before = compileSpy.mock.calls.length;
+      expect(SchemaValidator.validateStrict(schema, { n: 1 })).toBeNull();
+      expect(SchemaValidator.validateStrict(schema, { n: 2 })).toBeNull();
+      expect(compileSpy.mock.calls.length - before).toBe(1);
+      expect(SchemaValidator.validateStrict(other, { n: 3 })).toBeNull();
+      expect(compileSpy.mock.calls.length - before).toBe(2);
+    } finally {
+      compileSpy.mockRestore();
+    }
+  });
+
   it('should allow any params if schema is undefined', () => {
     expect(SchemaValidator.validate(undefined, { foo: 'bar' })).toBeNull();
   });

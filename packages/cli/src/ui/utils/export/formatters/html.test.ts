@@ -734,4 +734,51 @@ describe('HTML export formatter', () => {
       }),
     ).toThrow('invalid_markdown_url');
   });
+
+  it('keeps sync/async envelope fitting byte-identical and yields on an over-budget export', async () => {
+    // Escape-dense text (`<` inflates 6x under script-data escaping) pushes the
+    // serialized envelope past maxEnvelopeBytes so the binary-search fit runs.
+    const overRecords = Array.from({ length: 60 }, (_, index) => ({
+      uuid: `over-${index}`,
+      parentUuid: index === 0 ? null : `over-${index - 1}`,
+      sessionId: 'session-secret',
+      timestamp: '2026-08-16T00:00:00.000Z',
+      cwd: '/home/alice/project',
+      type: 'user',
+      message: { role: 'user', parts: [{ text: '<'.repeat(100_000) }] },
+    }));
+    const extractPayload = (html: string): string => {
+      const match = html.match(
+        /<script[^>]*id="transcript-document"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(match?.[1]).toBeTruthy();
+      return match![1]!;
+    };
+    const maxEnvelopeBytes =
+      exportTranscriptDocument.EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes;
+
+    const syncHtml = toHtml(sessionData, overRecords);
+    const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+    let asyncHtml: string;
+    let yielded = false;
+    try {
+      asyncHtml = await toHtmlAsync(sessionData, overRecords);
+      yielded = immediateSpy.mock.calls.length > 0;
+    } finally {
+      immediateSpy.mockRestore();
+    }
+    // The async pipeline must yield to the event loop while fitting/slicing.
+    expect(yielded).toBe(true);
+
+    const syncPayload = extractPayload(syncHtml);
+    const asyncPayload = extractPayload(asyncHtml);
+    expect(asyncPayload).toBe(syncPayload);
+    const syncDoc = JSON.parse(syncPayload);
+    expect(JSON.parse(asyncPayload)).toEqual(syncDoc);
+    expect(syncDoc.metadata.truncated).toBe(true);
+    expect(syncDoc.metadata.complete).toBe(false);
+    expect(Buffer.byteLength(asyncPayload, 'utf8')).toBeLessThanOrEqual(
+      maxEnvelopeBytes,
+    );
+  }, 60_000);
 });

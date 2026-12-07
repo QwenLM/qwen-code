@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   countRichMarkdownTasks,
+  parseMarkdown,
   sanitizeAndTransformMarkdownDocument,
   sanitizeMarkdownDocument,
   transformRichMarkdownTasks,
@@ -287,5 +288,83 @@ describe('markdown document policy', () => {
       'contact [link omitted] now',
     );
     expect(emailPolicy.onUrlChange).toHaveBeenCalledWith('url_rejected');
+  });
+
+  it('sanitizes an angle autolink whose only trigger is the angle arm', () => {
+    const activePolicy = policy();
+    expect(
+      sanitizeMarkdownDocument('see <javascript:alert(1)> here', activePolicy),
+    ).toBe('see [link omitted] here');
+    expect(activePolicy.onUrlChange).toHaveBeenCalledWith('url_rejected');
+  });
+
+  it.each([
+    ['angle-autolink prefilter (R1-8)', `<${'a:'.repeat(16_000)}]`, 2_000],
+    ['email-autolink prefilter (R1-1)', `${'a'.repeat(64_000)} @x`, 2_000],
+  ])('keeps the %s linear on adversarial runs', (_name, input, bound) => {
+    const activePolicy = policy();
+    const startedAt = performance.now();
+    sanitizeMarkdownDocument(input, activePolicy);
+    expect(performance.now() - startedAt).toBeLessThan(bound);
+  });
+
+  it('fails closed at the container-depth bound without parsing (R1-14)', () => {
+    const activePolicy = policy();
+    const startedAt = performance.now();
+    expect(
+      sanitizeMarkdownDocument(`${'- '.repeat(4_000)}a]`, activePolicy),
+    ).toBe('[markdown omitted: complexity limit exceeded]');
+    expect(performance.now() - startedAt).toBeLessThan(250);
+    expect(activePolicy.onComplexityLimit).toHaveBeenCalledOnce();
+  });
+
+  it('exempts thematic-break lines from the container-depth fail-closed guard', () => {
+    for (const line of ['- '.repeat(300), '* '.repeat(300), '_'.repeat(300)]) {
+      const activePolicy = policy();
+      expect(sanitizeMarkdownDocument(line, activePolicy)).toBe(line);
+      expect(activePolicy.onComplexityLimit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('skips the parser for a marker-free in-budget document (R1-18)', () => {
+    // A single long line ending in `]` trips the navigable gate but has no
+    // sanitize target and a tiny AST bound, so the fast path must return it
+    // unchanged without a remark parse. Removing the fast path forces a full
+    // parse of the 250 KB paragraph and reds the time bound.
+    const input = `${'x'.repeat(250_000)}]`;
+    const activePolicy = policy();
+    const startedAt = performance.now();
+    expect(sanitizeMarkdownDocument(input, activePolicy)).toBe(input);
+    expect(performance.now() - startedAt).toBeLessThan(300);
+    expect(activePolicy.onComplexityLimit).not.toHaveBeenCalled();
+  });
+
+  it('never accepts a document on the fast path that the real tree budget rejects', () => {
+    // Soundness differential for the bound-gated fast path: each corpus is
+    // navigable (trailing `]`) but carries no sanitize target, so it reaches the
+    // `isAstGuaranteedWithinBudget` skip. Whenever that skip returns the input
+    // unchanged, an independent remark parse must also be within budget.
+    const corpora: string[] = [];
+    for (const n of [1, 50, 120, 200, 250, 254, 255, 256, 260, 300]) {
+      corpora.push(`${'- '.repeat(n)}x]`);
+      corpora.push(`${'> '.repeat(Math.min(n, 200))}x]`);
+      corpora.push(`${'a*'.repeat(n)}x]`);
+      corpora.push(`${'  '.repeat(Math.min(n, 200))}- x]`);
+    }
+    for (let cells = 1; cells <= 40; cells += 1) {
+      corpora.push(
+        `| ${Array.from({ length: cells }, () => 'c').join(' | ')} | x] |`,
+      );
+    }
+    for (const input of corpora) {
+      const activePolicy = policy();
+      const result = sanitizeMarkdownDocument(input, activePolicy);
+      if (
+        result === input &&
+        !activePolicy.onComplexityLimit.mock.calls.length
+      ) {
+        expect(parseMarkdown(input)).toBeDefined();
+      }
+    }
   });
 });

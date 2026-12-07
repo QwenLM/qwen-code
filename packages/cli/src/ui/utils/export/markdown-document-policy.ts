@@ -54,11 +54,16 @@ const markdownParser = unified()
   .use(remarkMath);
 
 const MARKDOWN_HTML_IMAGE_PATTERN = /<img\b/i;
-const MARKDOWN_ANGLE_AUTOLINK_PATTERN = /<[^\s<>]*[:@][^\s<>]*>/;
+// Excluding `:`/`@` from the leading class keeps this a linear-time superset of
+// angle-autolink shapes: the first class stops at the first delimiter instead of
+// backtracking over every candidate on a long whitespace-free token.
+const MARKDOWN_ANGLE_AUTOLINK_PATTERN = /<[^\s<>:@]*[:@][^\s<>]*>/;
 const MARKDOWN_URL_LITERAL_PATTERN = /www\.|(?:https?|mailto|xmpp):/i;
 // Match every domain shape `micromark-extension-gfm-autolink-literal` accepts,
-// including domains that start with `.` (e.g. `a@.b`).
-const MARKDOWN_EMAIL_AUTOLINK_PATTERN = /[-.\w+]+@[-\w.]*\.[-\w]+/;
+// including domains that start with `.` (e.g. `a@.b`). The lookbehind anchors the
+// local part to a run boundary so a long alphanumeric run before a non-email `@`
+// cannot make `.test` re-scan the tail from every offset (quadratic).
+const MARKDOWN_EMAIL_AUTOLINK_PATTERN = /(?<![-.\w+])[-.\w+]+@[-.\w.]*\.[-\w]+/;
 
 function mayContainNavigableMarkdown(value: string): boolean {
   return (
@@ -224,6 +229,22 @@ function scanMarkdownSourceBudget(value: string): {
       Math.floor(leadingIndent / 2) * 2 +
       containerMarkers * 2;
     if (lineBlockDepth > maxBlockDepth) maxBlockDepth = lineBlockDepth;
+    // A single line nesting more list containers than the AST depth ceiling would
+    // otherwise reach the full remark parse only to be rejected afterwards, blocking
+    // the event loop for seconds. Fail closed at the cheap bound instead. Thematic
+    // breaks (`- - -`, `***`) are exempt: they parse to a shallow node despite many
+    // marker characters.
+    if (
+      containerMarkers * 2 > MAX_MARKDOWN_AST_DEPTH &&
+      htmlBlockDepth === undefined &&
+      !isThematicBreakLine(contentLine)
+    ) {
+      return {
+        withinBudget: false,
+        astNodeUpperBound,
+        astDepthUpperBound: Number.POSITIVE_INFINITY,
+      };
+    }
 
     let escaped = false;
     for (let i = 0; i < contentLine.length; i += 1) {
@@ -298,6 +319,10 @@ function startsConservativeHtmlBlock(line: string): boolean {
   return /^ {0,3}<(?:\/?[A-Za-z][A-Za-z0-9-]*(?:\s|\/?>|$)|!--|\?|!\[CDATA\[|![A-Z])/.test(
     line,
   );
+}
+
+function isThematicBreakLine(line: string): boolean {
+  return /^(?:-{3,}|_{3,}|\*{3,})$/.test(line.replace(/[ \t]/g, ''));
 }
 
 export function walkMarkdown(
@@ -503,6 +528,11 @@ function sanitizeMarkdownAst(
   };
 }
 
+/**
+ * @internal Reference oracle for tests only. Production export paths use
+ * {@link sanitizeAndTransformMarkdownDocument} / {@link validateMarkdownDocument};
+ * do not add new production callers of this single-pass sanitizer.
+ */
 export function sanitizeMarkdownDocument(
   value: string,
   policy: MarkdownDocumentPolicy,
@@ -749,6 +779,10 @@ export function validateMarkdownDocument(
   return { text, richTasks };
 }
 
+/**
+ * @internal Reference oracle for tests only. Production export paths use
+ * {@link sanitizeAndTransformMarkdownDocument}; do not add new production callers.
+ */
 export function transformRichMarkdownTasks(
   value: string,
   keepTask: (language: string) => boolean,
@@ -763,6 +797,10 @@ export function transformRichMarkdownTasks(
   return transformRichTasksOnAst(value, root, keepTask).text;
 }
 
+/**
+ * @internal Reference oracle for tests only. Production export paths use
+ * {@link validateMarkdownDocument}; do not add new production callers.
+ */
 export function countRichMarkdownTasks(value: string): number {
   if (!mayContainFencedCode(value)) return 0;
   const root = parseMarkdown(value);
