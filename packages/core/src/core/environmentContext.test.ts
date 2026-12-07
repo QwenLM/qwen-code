@@ -28,7 +28,7 @@ import {
   RETAINED_COMPACTION_TAIL_REMINDER,
   isSkillListingReminder,
   isSystemReminderContent,
-  omitBundledGeneratedUiSkill,
+  projectBundledGeneratedUiSkill,
   stripSystemReminderBlocks,
   stripStartupContext,
   wrapSystemReminder,
@@ -1634,10 +1634,13 @@ describe('changed capability reminders', () => {
   });
 });
 
-describe('omitBundledGeneratedUiSkill', () => {
-  it.each(['', ' (bundled)'])(
-    'filters the bundled skill with a %j suffix',
-    (suffix) => {
+describe('projectBundledGeneratedUiSkill', () => {
+  it.each([
+    { format: 'current', suffix: '' },
+    { format: 'legacy', suffix: ' (bundled)' },
+  ])(
+    'projects $format startup history according to the generated-UI setting',
+    async ({ suffix }) => {
       const bundled: AvailableSkillEntry = {
         name: 'generated-ui',
         description: 'Render cards <with controls>',
@@ -1651,19 +1654,45 @@ describe('omitBundledGeneratedUiSkill', () => {
         },
         { name: 'reports', description: 'Build reports', level: 'bundled' },
       ];
-      const description = `Render cards &lt;with controls&gt;${suffix}\n</description>`;
-      const original = {
-        text: buildChangedSkillsReminder([bundled, ...remaining], [])!.replace(
-          'Render cards &lt;with controls&gt;\n</description>',
-          description,
-        ),
-      };
-
-      expect(original.text).toContain(description);
-      expect(isSkillListingReminder(original.text)).toBe(true);
-      expect(omitBundledGeneratedUiSkill(original)).toEqual({
-        text: buildChangedSkillsReminder(remaining, []),
+      const getSkillManager = vi.fn().mockReturnValue({});
+      const getBundledGeneratedUiStatus = vi.fn().mockReturnValue({
+        enabled: false,
       });
+      const config = {
+        getSkillManager,
+        getBundledGeneratedUiStatus,
+        getBundledGeneratedUiSkillsDir: () => '/bundled',
+      } as unknown as Config;
+      const renderStartup = async (entries: AvailableSkillEntry[]) => {
+        vi.mocked(collectAvailableSkillEntries).mockResolvedValueOnce({
+          availableSkills: [],
+          pendingConditionalSkillNames: new Set(),
+          modelInvocableCommands: [],
+          entries,
+        });
+        const { reminder } = (await buildAvailableSkillsReminder(config))!;
+        return reminder.replaceAll(
+          /\n<\/description>(?=\n<location>\nbundled\n)/g,
+          `${suffix}\n</description>`,
+        );
+      };
+      const stored = await renderStartup([bundled, ...remaining]);
+      const filtered = await renderStartup(remaining);
+      const history = [userText(stored), userText('Resume work')];
+
+      expect(stored).toContain(
+        `Render cards &lt;with controls&gt;${suffix}\n</description>`,
+      );
+      expect(isSkillListingReminder(stored)).toBe(true);
+      expect(projectBundledGeneratedUiSkill(history, config)).toEqual([
+        userText(filtered),
+        userText('Resume work'),
+      ]);
+
+      getSkillManager.mockClear();
+      getBundledGeneratedUiStatus.mockReturnValue({ enabled: true });
+      expect(projectBundledGeneratedUiSkill(history, config)).toBe(history);
+      expect(getSkillManager).not.toHaveBeenCalled();
     },
   );
 });

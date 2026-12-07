@@ -319,6 +319,8 @@ export function isSkillListingReminder(text: string): boolean {
   return openers.some((opener) => text.startsWith(`${open}${opener}`));
 }
 
+// Match the name and location so the same pattern handles histories whose
+// descriptions still end in " (bundled)".
 const BUNDLED_GENERATED_UI_SKILL_ENTRY = new RegExp(
   `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n</skill>\n`,
 );
