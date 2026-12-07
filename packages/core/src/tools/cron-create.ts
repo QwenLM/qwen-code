@@ -31,7 +31,7 @@ import {
   getCommandRoot,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
-import { extractPermissionRules } from '../utils/shellAstParser.js';
+import { extractCommandRules } from '../utils/shellAstParser.js';
 
 /** "1 day" / "7 days" / "0.5 days". Callers handle the Infinity case. */
 function formatDays(days: number): string {
@@ -96,9 +96,7 @@ class CronCreateInvocation extends BaseToolInvocation<
    * root and `Monitor(...)` rules — so that "always allow" saves a rule that
    * also lets the scheduler run it after a restart. The command shown is the
    * string the scheduler persists and runs, not Monitor's re-spelled spawn
-   * command. A gate no rule can describe (see `rulesCannotDescribe`) gets
-   * none, so it runs unattended only where it was confirmed. Without a
-   * gate the generic info dialog stands.
+   * command. Without a gate the generic info dialog stands.
    */
   override async getConfirmationDetails(
     abortSignal: AbortSignal,
@@ -106,15 +104,17 @@ class CronCreateInvocation extends BaseToolInvocation<
     const gate = this.params.gate?.trim();
     if (!gate) return super.getConfirmationDetails(abortSignal);
     const normalized = normalizeMonitorCommand(gate);
-    let rules: string[] | undefined = [];
+    let permissionRules: string[] = [];
     try {
-      rules = await extractPermissionRules(normalized.safetyCommand);
+      permissionRules = [
+        ...new Set(await extractCommandRules(normalized.safetyCommand)),
+      ].map((rule) => `Monitor(${rule})`);
     } catch {
       // Conservative fallback below: a rule for the whole command.
     }
-    // `undefined` (no rule can describe the gate) keeps no rule at all.
-    if (rules?.length === 0) rules = [normalized.safetyCommand];
-    const permissionRules = (rules ?? []).map((rule) => `Monitor(${rule})`);
+    if (permissionRules.length === 0) {
+      permissionRules = [`Monitor(${normalized.safetyCommand})`];
+    }
     const details: ToolExecuteConfirmationDetails = {
       type: 'exec',
       title: 'Schedule a gated task',

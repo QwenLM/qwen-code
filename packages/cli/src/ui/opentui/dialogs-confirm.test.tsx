@@ -197,18 +197,6 @@ describe('buildConfirmationPrompt', () => {
     expect(labels).toContain('Always allow for this user');
   });
 
-  it('drops the always-allow rows when the rule list is empty', () => {
-    // An empty rule list persists nothing, so "always" would only allow once.
-    const values = buildConfirmationPrompt(
-      { ...execDetails(), permissionRules: [] },
-      true,
-    ).options.map((o) => o.value);
-    expect(values).toEqual([
-      ToolConfirmationOutcome.ProceedOnce,
-      ToolConfirmationOutcome.Cancel,
-    ]);
-  });
-
   it('drops the always-allow rows in an untrusted folder', () => {
     // Granting a durable rule for a workspace the user has not trusted is not
     // a decision the dialog may offer — ink gates these the same way.

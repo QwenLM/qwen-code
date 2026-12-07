@@ -637,19 +637,6 @@ describe('SshExecutionEnvironment', () => {
     });
   });
 
-  it.each([
-    // A redirection holds `push origin main`, so the rule would be `git`.
-    'git < /dev/null push origin main',
-    // The heredoc body would become a command of its own: `rm *`.
-    'cat <<EOF > out.txt\nrm -rf build\nEOF',
-  ])('offers no rule for %j, which no rule can describe', async (command) => {
-    const { id } = await prepare(ToolNames.SHELL, { command });
-    expect(await environment.confirmation(id, signal)).toMatchObject({
-      type: 'exec',
-      permissionRules: [],
-    });
-  });
-
   it('offers reusable per-command rules and retains both shell and SSH warnings', async () => {
     const { id } = await prepare(ToolNames.SHELL, {
       command: 'npm install && npm run build',

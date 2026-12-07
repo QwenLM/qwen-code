@@ -100,26 +100,6 @@ describe('permissionUtils', () => {
       );
     });
 
-    it('offers no always-allow for an exec call with no rule to save', () => {
-      // An empty rule list persists nothing, so "always" would only allow once.
-      const options = toPermissionOptions({
-        type: 'exec',
-        title: 'Confirm Shell Command',
-        command: 'git < /dev/null push origin main',
-        rootCommand: 'git',
-        permissionRules: [],
-        onConfirm: async () => undefined,
-      });
-
-      expect(options.map((option) => option.kind)).not.toContain(
-        'allow_always',
-      );
-      expect(options.map((option) => option.optionId)).toEqual([
-        ToolConfirmationOutcome.ProceedOnce,
-        ToolConfirmationOutcome.Cancel,
-      ]);
-    });
-
     it('offers switch-to-Default before Reject and hides persistent choices', () => {
       const options = toPermissionOptions({
         type: 'exec',

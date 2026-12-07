@@ -6500,20 +6500,6 @@ describe('ShellTool', () => {
       expect(details.permissionRules).toEqual(['Bash(git commit *)']);
     });
 
-    it.each([
-      // Built from the argument list, the rule would be `Bash(git)`.
-      'git < /dev/null push origin main',
-      // Split at line breaks, the body would yield `Bash(rm *)`.
-      'cat <<EOF > out.txt\nrm -rf build\nEOF',
-      'cat <<EOF | tee out.txt\nhi\nEOF',
-    ])(
-      'offers no always-allow rule for %j, which a rule cannot describe',
-      async (command) => {
-        const details = await detailsOf(build(command));
-        expect(details.permissionRules).toEqual([]);
-      },
-    );
-
     it('should pass the invocation directory to permission-manager command checks', async () => {
       const pm = {
         isCommandAllowed: vi.fn().mockResolvedValue('ask'),

@@ -55,7 +55,7 @@ import {
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
 import {
-  extractPermissionRules,
+  extractCommandRules,
   isShellCommandReadOnlyASTInDirectory,
 } from '../utils/shellAstParser.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -271,14 +271,16 @@ class MonitorToolInvocation extends BaseToolInvocation<
       ),
     ];
 
-    // As in the shell tool, a command no rule can describe gets none.
     let permissionRules: string[] = [];
     try {
-      const rules = await extractPermissionRules(
-        normalized.safetyCommand,
-        effectiveSubCommands,
+      const allRules: string[] = [];
+      for (const sub of effectiveSubCommands) {
+        const rules = await extractCommandRules(sub);
+        allRules.push(...rules);
+      }
+      permissionRules = [...new Set(allRules)].map(
+        (rule) => `Monitor(${rule})`,
       );
-      permissionRules = (rules ?? []).map((rule) => `Monitor(${rule})`);
     } catch (e) {
       debugLogger.warn('Failed to extract monitor command rules:', e);
       permissionRules = [`Monitor(${normalized.safetyCommand})`];

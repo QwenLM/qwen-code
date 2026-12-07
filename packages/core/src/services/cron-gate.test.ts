@@ -474,16 +474,6 @@ describe('createCronGateRunner', () => {
       });
     });
 
-    it('names no rule for a gate no rule can describe', async () => {
-      // `Monitor(git)` would allow every git command run by monitor or a gate.
-      const result = await createCronGateRunner(makeConfig())(
-        'git < /dev/null push origin main',
-        { signal: signal(), approvedInProcess: false },
-      );
-      expect(result).toMatchObject({ kind: 'blocked', undescribable: true });
-      expect(result).not.toHaveProperty('rule');
-    });
-
     it('runs in default mode when the gate was confirmed in this process', async () => {
       expect((await run(makeConfig(), true)).kind).toBe('output');
     });
@@ -624,17 +614,6 @@ describe('gate fire text', () => {
     });
     expect(/[\uD800-\uDFFF]/u.test(short)).toBe(false);
     expect(short).toContain('<gate-stderr>\n rate limited\n</gate-stderr>');
-  });
-
-  it('tells a gate no rule can describe to move into a script', () => {
-    const text = buildGateBlockedNotice(job, {
-      kind: 'blocked',
-      reason: 'it has not been approved to run unattended in this session',
-      undescribable: true,
-    });
-    expect(text).toContain('No permission rule can describe this command');
-    expect(text).toContain('put it in a script');
-    expect(text).not.toContain('add the permission rule');
   });
 
   it('describes a blocked gate with the rule that would unblock it', () => {

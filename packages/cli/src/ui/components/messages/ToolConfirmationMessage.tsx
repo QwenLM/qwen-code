@@ -23,10 +23,7 @@ import type {
 import type { EditorType } from '@qwen-code/qwen-code-core/utils/editor.js';
 import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
 import { buildHumanReadableRuleLabel } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
-import {
-  hasNoRuleToSave,
-  ToolConfirmationOutcome,
-} from '@qwen-code/qwen-code-core/tools/tools.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { isEditorAvailable } from '@qwen-code/qwen-code-core/utils/editor.js';
 import type { RadioSelectItem } from '../shared/RadioButtonSelect.js';
 import { RadioButtonSelect } from '../shared/RadioButtonSelect.js';
@@ -69,9 +66,8 @@ export const ToolConfirmationMessage: React.FC<
     autoModeFallback?.reason === 'classifier_unavailable' ||
     autoModeFallback?.reason === 'consecutive_unavailable';
   const hidesAlwaysAllow =
-    ('hideAlwaysAllow' in confirmationDetails &&
-      confirmationDetails.hideAlwaysAllow === true) ||
-    hasNoRuleToSave(confirmationDetails);
+    'hideAlwaysAllow' in confirmationDetails &&
+    confirmationDetails.hideAlwaysAllow === true;
 
   // An open right-click context menu owns the keyboard while it is up. The
   // dispatch in KeypressContext is a broadcast that discards return values,
@@ -419,7 +415,7 @@ export const ToolConfirmationMessage: React.FC<
       value: ToolConfirmationOutcome.ProceedOnce,
       key: 'Yes, allow once',
     });
-    if (isTrustedFolder && !hidesAlwaysAllow) {
+    if (isTrustedFolder && !confirmationDetails.hideAlwaysAllow) {
       const friendlyLabel = executionProps.permissionRules?.length
         ? ` ${buildHumanReadableRuleLabel(executionProps.permissionRules)}`
         : '';
@@ -781,7 +777,7 @@ export const ToolConfirmationMessage: React.FC<
                 },
               ]
             : []),
-          ...(isTrustedFolder && !hidesAlwaysAllow
+          ...(isTrustedFolder && !confirmationDetails.hideAlwaysAllow
             ? [
                 {
                   key: 'proceed-always',
