@@ -31,7 +31,11 @@ import { composeAbortSignals } from './abortSignals.js';
  * first {@link setSseBudgetFocus} call (the web shell's split-view
  * focus hook). A non-browser host process (serve-bridge, adaptors)
  * never sets a focus and must not be throttled — the connection-pool
- * limit the cap protects does not exist outside a browser.
+ * limit the cap protects does not exist outside a browser. While
+ * dormant every stream is still GRANTED, but holders are recorded from
+ * the first stream: activation adopts what is already open and demotes
+ * the surplus to catch-up, so a layout restored with 5-6 panes does
+ * not keep saturating the pool after the first focus event.
  */
 export const DEFAULT_MAX_LIVE_SSE_STREAMS = 4;
 
@@ -72,6 +76,12 @@ export interface SseCatchUpCursor {
 interface SseBudgetHolder {
   readonly key: string;
   readonly sessionId: string;
+  /**
+   * Stable subscriber identity (the view that owns this subscription),
+   * or undefined for callers that do not provide one. Used to order
+   * same-session takeovers deterministically (see `acquire`).
+   */
+  readonly subscriberId?: string;
   /** Last activity (acquire / touch); the LRU ordering key. */
   lastActiveAt: number;
   /** Abort controller of the holder's live SSE request. */
@@ -99,9 +109,11 @@ export class SseBudgetRegistry {
   private cycling = false;
   private readonly holders = new Map<string, SseBudgetHolder>();
   /**
-   * Key → timestamp until which a subscription demoted by a
-   * same-session takeover may not take that session's slot back
-   * (see `acquire`).
+   * Session id → timestamp until which a same-session takeover is
+   * suspended (see `acquire`). Keyed by SESSION, not by the demoted
+   * holder's disposable key: a demoted view reconnects under a fresh
+   * key, so a per-key cooldown would never be seen, and teardown must
+   * not clear it.
    */
   private readonly sameSessionCooldownUntil = new Map<string, number>();
 
@@ -111,9 +123,32 @@ export class SseBudgetRegistry {
   }
 
   setFocus(sessionId: string | null): void {
-    // The first focus hook call activates the (dormant) module
-    // singleton: from then on the split-view panes share the cap.
-    this.active = true;
+    if (!this.active) {
+      this.active = true;
+      // Activate: adopt what is already open. Holders recorded while
+      // dormant that exceed the cap are demoted LRU-first with an
+      // AbortError, so they fall into catch-up instead of staying live
+      // outside the budget for the rest of the context's life.
+      const surplus = this.holders.size - this.max;
+      if (surplus > 0) {
+        const newestFirst = [...this.holders.values()].sort(
+          (a, b) => b.lastActiveAt - a.lastActiveAt,
+        );
+        for (const holder of newestFirst.slice(this.max)) {
+          try {
+            holder.controller.abort(
+              new DOMException(
+                'demoted: budget activated over capacity',
+                'AbortError',
+              ),
+            );
+          } catch {
+            /* holder already gone */
+          }
+          this.holders.delete(holder.key);
+        }
+      }
+    }
     this.focus = sessionId;
   }
 
@@ -126,16 +161,20 @@ export class SseBudgetRegistry {
    * Try to take a live-stream slot for `sessionId` under `key`.
    *
    *   - A dormant registry (no focus has ever been set in this
-   *     context) grants everything without tracking: the pool limit
-   *     the cap protects does not exist outside a browser.
+   *     context) grants everything and records the holder, but never
+   *     denies, evicts, or takes slots over: the pool limit the cap
+   *     protects does not exist outside a browser, and activation
+   *     (`setFocus`) adopts the recorded holders.
    *   - The same key is always allowed (the slot is touched, not
    *     re-taken).
    *   - At most one live holder per session: a session rendered in
    *     two mounted views at once (main view + split pane) keeps a
    *     single live stream. A new subscription for an already-held
    *     session takes the slot over — the previous holder is demoted
-   *     to catch-up — unless it is still inside the same-session
-   *     cooldown from its own recent demotion.
+   *     to catch-up — when its {@link SseBudgetHolder.subscriberId}
+   *     is lower than the holder's (a deterministic, reconnect-stable
+   *     priority), or when neither side carries an identity (then the
+   *     session cooldown is the brake).
    *   - A slot is granted while fewer than `max` are held.
    *   - A focused session may evict the least-recently active
    *     NON-focused holder (its live request is aborted with an
@@ -149,26 +188,49 @@ export class SseBudgetRegistry {
     sessionId: string,
     focused: boolean,
     controller: AbortController,
+    subscriberId?: string,
   ): boolean {
-    if (!this.active) {
-      return true;
-    }
     const existing = this.holders.get(key);
     if (existing) {
       existing.lastActiveAt = Date.now();
       return true;
     }
+    if (!this.active) {
+      // Grant and record: the cap is not enforced while dormant, but
+      // the holder is tracked so activation can adopt it (see
+      // `setFocus`).
+      this.holders.set(key, {
+        key,
+        sessionId,
+        subscriberId,
+        lastActiveAt: Date.now(),
+        controller,
+      });
+      return true;
+    }
     // Same-session dedupe: the other view of this session already
-    // holds the live stream. Take it over unless this subscription was
-    // just demoted for it (the cooldown stops the two views trading
-    // the slot on every catch-up probe).
+    // holds the live stream. Take it over when this subscription has
+    // priority (see the doc) — with stable identities the loser never
+    // trades back, and without them the session cooldown stops the
+    // two views trading the slot on every catch-up probe.
     const now = Date.now();
     const sameSession = [...this.holders.values()].find(
       (holder) => holder.sessionId === sessionId,
     );
     if (sameSession) {
-      const cooldownUntil = this.sameSessionCooldownUntil.get(key) ?? 0;
+      const hasStableIdentity =
+        sameSession.subscriberId !== undefined && subscriberId !== undefined;
+      const cooldownUntil = this.sameSessionCooldownUntil.get(sessionId) ?? 0;
       if (now < cooldownUntil) {
+        return false;
+      }
+      if (cooldownUntil !== 0) {
+        this.sameSessionCooldownUntil.delete(sessionId);
+      }
+      const incomingWins = hasStableIdentity
+        ? subscriberId < sameSession.subscriberId!
+        : true;
+      if (!incomingWins) {
         return false;
       }
       try {
@@ -179,15 +241,18 @@ export class SseBudgetRegistry {
         /* holder already gone */
       }
       this.holders.delete(sameSession.key);
-      this.sameSessionCooldownUntil.set(
-        sameSession.key,
-        now + SAME_SESSION_DEDUPE_COOLDOWN_MS,
-      );
+      if (!hasStableIdentity) {
+        this.sameSessionCooldownUntil.set(
+          sessionId,
+          now + SAME_SESSION_DEDUPE_COOLDOWN_MS,
+        );
+      }
     }
     if (this.holders.size < this.max) {
       this.holders.set(key, {
         key,
         sessionId,
+        subscriberId,
         lastActiveAt: now,
         controller,
       });
@@ -217,6 +282,7 @@ export class SseBudgetRegistry {
     this.holders.set(key, {
       key,
       sessionId,
+      subscriberId,
       lastActiveAt: Date.now(),
       controller,
     });
@@ -231,10 +297,14 @@ export class SseBudgetRegistry {
     }
   }
 
-  /** Give the slot back (subscription teardown). */
+  /**
+   * Give the slot back (subscription teardown). The session cooldown
+   * survives teardown on purpose: a demoted view reconnects under a
+   * fresh key, and clearing the brake here is what let the two views
+   * of one session trade the slot on every reconnect.
+   */
   release(key: string): void {
     this.holders.delete(key);
-    this.sameSessionCooldownUntil.delete(key);
   }
 
   /**

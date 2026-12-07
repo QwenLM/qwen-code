@@ -158,24 +158,45 @@ export class RestSseTransport implements DaemonTransport {
       // cursor — until a slot frees up. Consumers dedupe by event id,
       // so replayed frames are idempotent. The focused pane has
       // priority over the least-recently active background holder.
+      //
+      // A host whose path to the daemon cannot carry Last-Event-ID
+      // end-to-end (a cross-origin proxy that strips the header) opts
+      // out with `replayAvailable: false`: the daemon would read a
+      // cursorless catch-up as a fresh live-only subscription, and a
+      // pane parked in catch-up would lose every event emitted between
+      // cycles. Such subscriptions stay continuous instead.
+      const replayAvailable = opts.replayAvailable !== false;
       const catchUpCursor: SseCatchUpCursor = { value: opts.lastEventId };
+      let demoted = false;
       for (;;) {
         if (fetchSignal.aborted) return;
+        if (!replayAvailable) break;
         const focused = budget.focus === null || budget.focus === sessionId;
-        if (budget.acquire(budgetKey, sessionId, focused, requestCtrl)) {
+        if (
+          budget.acquire(
+            budgetKey,
+            sessionId,
+            focused,
+            requestCtrl,
+            opts.subscriberId,
+          )
+        ) {
           break;
         }
+        demoted = true;
         if (!budget.startCycle()) {
           // Another subscription is catching up: wait a beat and
           // probe again.
           await budget.wait(SSE_CATCH_UP_RETRY_DELAY_MS, fetchSignal);
           continue;
         }
-        // The cycle lock bounds the replay request, not the
-        // consumer's drain: it is released as soon as the first frame
-        // is flowing, so a slow consumer (a pane rendering a long
-        // replay) cannot hold up every other over-budget pane.
-        let firstFrame = true;
+        // The cycle lock is held until the replay response closes —
+        // the catchUp generator's own finally aborts the per-cycle
+        // controller and cancels the body — so a second over-budget
+        // pane cannot open a request while this one's body is still
+        // open. The body is wall-clock bounded by the frame window
+        // regardless of consumer pacing, so a paused consumer cannot
+        // hold the lock (and the pool) past that deadline.
         try {
           for await (const event of budget.catchUp(
             this._fetch,
@@ -185,10 +206,6 @@ export class RestSseTransport implements DaemonTransport {
             catchUpCursor,
             (epoch) => opts.onEpoch?.(epoch),
           )) {
-            if (firstFrame) {
-              firstFrame = false;
-              budget.endCycle();
-            }
             // A catch-up cycle's own replay boundary is not a live
             // replay boundary: forwarding it makes the consumer treat
             // every catch-up cycle as a reconnect (a turn-index REST
@@ -212,16 +229,21 @@ export class RestSseTransport implements DaemonTransport {
           }
           throw error;
         } finally {
-          if (firstFrame) budget.endCycle();
+          budget.endCycle();
         }
         await budget.wait(SSE_CATCH_UP_RETRY_DELAY_MS, fetchSignal);
       }
-      // The live connection resumes from the furthest id the catch-up
-      // cycles delivered (or the caller's own cursor when there was no
-      // catch-up, in which case this only re-asserts the header set
-      // above).
-      if (catchUpCursor.value !== undefined) {
-        headers['Last-Event-ID'] = String(catchUpCursor.value);
+      // A demoted subscription resumes from the furthest id its
+      // catch-up cycles delivered. A cursorless promotion sends
+      // `Last-Event-ID: 0` on purpose: a missing header makes the
+      // daemon open a live-only stream, which would drop every event
+      // emitted between the last catch-up cycle and the live
+      // handshake — the one reconnect-shaped refresh is the accepted
+      // cost of resuming from the ring start. A never-demoted
+      // subscription keeps the headers set above (a caller cursor or
+      // no header at all).
+      if (demoted) {
+        headers['Last-Event-ID'] = String(catchUpCursor.value ?? 0);
       }
 
       // Connect-phase timeout (request → headers received). The SSE

@@ -1091,6 +1091,19 @@ export interface SubscribeOptions {
   onSseStreamAccepted?: (streamId: string | undefined) => void;
   /** Called when the subscription is ready to receive session events. */
   onEventStreamReady?: () => void;
+  /**
+   * Stable identity of this subscriber across reconnects, forwarded to
+   * the REST/SSE transport for same-session slot-priority ordering.
+   * See `DaemonTransportSubscribeOptions.subscriberId`.
+   */
+  subscriberId?: string;
+  /**
+   * Whether the request path to the daemon carries `Last-Event-ID`
+   * end-to-end; `false` keeps the subscription continuous instead of
+   * parking it in catch-up cycles. See
+   * `DaemonTransportSubscribeOptions.replayAvailable`.
+   */
+  replayAvailable?: boolean;
 }
 
 export class DaemonClient {
@@ -7941,6 +7954,8 @@ export class DaemonClient {
       previousSseStreamId: opts.previousSseStreamId,
       onSseStreamAccepted: opts.onSseStreamAccepted,
       onEventStreamReady: opts.onEventStreamReady,
+      subscriberId: opts.subscriberId,
+      replayAvailable: opts.replayAvailable,
       signal: opts.signal,
       connectTimeoutMs: this.fetchTimeoutMs || undefined,
     });

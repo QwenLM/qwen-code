@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RestSseTransport } from '../../src/daemon/RestSseTransport.js';
 import {
   SSE_CATCH_UP_RETRY_DELAY_MS,
+  getSseBudgetRegistry,
   resetSseBudgetRegistry,
   setSseBudgetFocus,
 } from '../../src/daemon/SseBudget.js';
@@ -220,26 +221,36 @@ describe('RestSseTransport SSE budget', () => {
 
     // E (no cursor): catch-up cycle — a cursorless catch-up sends
     // Last-Event-ID 0, so the fake daemon replays the whole ring
-    // (ids 1..12); E consumes them and parks on the retry wait at the
-    // (swallowed) boundary. The connection is the temporary one.
+    // (ids 1..12). The cycle lock is held until E's replay body
+    // closes: the consumer pulls the (swallowed) boundary through,
+    // the next (empty) cycle ends, and E parks on the retry wait.
     const itE = transport.subscribeEvents('E');
     await pump(itE, 12);
+    void itE.next();
+    await drain();
 
-    // The cycle lock is released at E's first frame (it bounds the
-    // replay request, not the consumer's drain), so F starts its own
-    // cycle right away. That is the only overlap possible — a third
-    // over-budget pane finds F's cycle in flight and only waits — so
-    // the open-connection peak is 4 live + 2 temporary = the pool cap.
+    // F can start its own cycle only after E's body closed, so the
+    // open set is the 4 live panes plus F's temporary catch-up — the
+    // pre-fix shape (6 live streams) is impossible.
     const itF = transport.subscribeEvents('F');
     const rF = await itF.next();
     expect(rF.done).toBe(false);
     expect(rF.value?.id).toBe(1);
     await drain();
 
-    for (const id of ['A', 'B', 'C', 'D', 'E', 'F']) {
-      expect(connsFor(connections, id).every((c) => c.closed)).toBe(false);
+    for (const id of ['A', 'B', 'C', 'D', 'F']) {
+      expect(connsFor(connections, id).some((c) => !c.closed)).toBe(true);
     }
-    expect(openConns(connections)).toHaveLength(6);
+    // E parked in catch-up: its temporaries close between cycles.
+    const open = openConns(connections)
+      .map((c) => c.sessionId)
+      .sort();
+    expect(open).toEqual(['A', 'B', 'C', 'D', 'F']);
+    // Live (cursorless) streams never exceed the cap.
+    const live = openConns(connections).filter(
+      (c) => c.lastEventId === undefined,
+    );
+    expect(live).toHaveLength(4);
   });
 });
 
@@ -346,6 +357,51 @@ describe('RestSseTransport SSE budget focus eviction', () => {
       vi.useRealTimers();
     }
   });
+
+  it('the idle pane is the eviction victim, and teardown releases every slot', async () => {
+    // Frames, not acquire order, decide the victim: a pane that keeps
+    // delivering survives, an idle one does not even when it was
+    // acquired later. And a completed subscription must not leave its
+    // slot behind, or the registry latches full after four streams.
+    vi.useFakeTimers();
+    try {
+      setSseBudgetFocus('E');
+      const { fetch, connections } = makeFakeDaemon();
+      const transport = new RestSseTransport('http://daemon', undefined, fetch);
+      const itA = transport.subscribeEvents('A');
+      const itB = transport.subscribeEvents('B');
+      const itC = transport.subscribeEvents('C');
+      const itD = transport.subscribeEvents('D');
+      await pump(itA, 1);
+      await pump(itB, 1);
+      await pump(itC, 1);
+      await pump(itD, 1);
+
+      // A keeps delivering frames (B does not): B is the idle pane.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pump(itA, 2);
+
+      const itE = transport.subscribeEvents('E');
+      const rE = await itE.next();
+      expect(rE.done).toBe(false);
+
+      // B's live request is aborted and its connection closed; A's
+      // stays open.
+      const rB = await itB.next();
+      expect(rB.done).toBe(true);
+      expect(connsFor(connections, 'B')[0].closed).toBe(true);
+      expect(connsFor(connections, 'A')[0].closed).toBe(false);
+
+      // Every subscription completes: the registry holds no live
+      // holders afterwards.
+      for (const it of [itA, itC, itD, itE]) {
+        await it.return();
+      }
+      expect(getSseBudgetRegistry().holderCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -407,6 +463,79 @@ describe('RestSseTransport SSE budget promotion', () => {
       void itE.next();
       await vi.advanceTimersByTimeAsync(0);
       expect(eConns[1].closed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a cursorless promotion resumes live with Last-Event-ID 0 (not a missing header)', async () => {
+    // A pane with no cursor over an EMPTY ring: the catch-up replays
+    // nothing, the cursor never advances, and the promoted live
+    // request must still send Last-Event-ID 0 — a missing header makes
+    // the daemon open a live-only stream, dropping every event emitted
+    // between the last catch-up cycle and the live handshake.
+    vi.useFakeTimers();
+    try {
+      setSseBudgetFocus(null);
+      let released = false;
+      const emptyRing = (): Response =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ v: 1, type: 'replay_complete', data: { replayedCount: 0 } })}\n\n`,
+                ),
+              );
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        );
+      const { fetch, connections } = makeFakeDaemon({
+        override: (sessionId) =>
+          sessionId === 'E' && !released ? emptyRing() : undefined,
+      });
+      const transport = new RestSseTransport('http://daemon', undefined, fetch);
+      const itA = transport.subscribeEvents('A');
+      const itB = transport.subscribeEvents('B');
+      const itC = transport.subscribeEvents('C');
+      const itD = transport.subscribeEvents('D');
+      await pump(itA, 1);
+      await pump(itB, 1);
+      await pump(itC, 1);
+      await pump(itD, 1);
+
+      // E's catch-up against the empty ring yields only the boundary;
+      // the request still carried Last-Event-ID 0 (a missing header
+      // would replay nothing even when the ring is full).
+      const itE = transport.subscribeEvents('E');
+      const eNext = itE.next(); // boundary swallowed; E parks on the wait
+      await vi.advanceTimersByTimeAsync(2 * SSE_CATCH_UP_RETRY_DELAY_MS);
+      expect(connsFor(connections, 'E')[0].lastEventId).toBe(0);
+      expect(connsFor(connections, 'E')[0].closed).toBe(true);
+
+      // A slot frees: the promoted LIVE request carries the same
+      // cursor-0 header, and delivery resumes from the ring start.
+      released = true;
+      await itA.return();
+      const rE = await Promise.race([
+        eNext,
+        vi
+          .advanceTimersByTimeAsync(3 * SSE_CATCH_UP_RETRY_DELAY_MS)
+          .then(() => 'TIMEOUT' as const),
+      ]);
+      expect(rE).not.toBe('TIMEOUT');
+      expect((rE as IteratorResult<DaemonEvent>).done).toBe(false);
+      expect((rE as IteratorResult<DaemonEvent>).value?.id).toBe(1);
+
+      const eConns = connsFor(connections, 'E');
+      expect(eConns).toHaveLength(3);
+      expect(eConns[0].lastEventId).toBe(0);
+      expect(eConns[0].closed).toBe(true);
+      expect(eConns[1].lastEventId).toBe(0);
+      expect(eConns[1].closed).toBe(true);
+      expect(eConns[2].lastEventId).toBe(0);
+      expect(eConns[2].closed).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -550,7 +679,10 @@ describe('RestSseTransport SSE budget retries and boundaries', () => {
     }
   });
 
-  it('a slow consumer does not block the next pane from catching up', async () => {
+  it('a second catch-up cannot open while the first replay body is still open', async () => {
+    // The cycle slot is occupied until the replay response CLOSES, not
+    // until the first frame flows: with four live streams already open,
+    // two overlapping replay requests would fill the 6-connection pool.
     vi.useFakeTimers();
     try {
       setSseBudgetFocus(null);
@@ -561,22 +693,32 @@ describe('RestSseTransport SSE budget retries and boundaries', () => {
       );
       for (const gen of gens) await pump(gen, 1);
 
-      // E catches up, but its consumer never drains past the first frame.
+      // E catches up, but its consumer pauses after the first frame:
+      // the replay body stays open and the cycle lock is held with it.
       const itE = transport.subscribeEvents('E', { lastEventId: 5 });
       const rE = await itE.next();
       expect(rE.value?.id).toBe(6);
 
-      // F proceeds immediately — the cycle lock is released as soon as
-      // E's first frame is yielded, not when E drains the replay — and
-      // runs its own cycle.
-      const itF = transport.subscribeEvents('F', { lastEventId: 5 });
-      const nextF = itF.next();
-      const rF = await Promise.race([
-        nextF,
-        vi.advanceTimersByTimeAsync(12_000).then(() => 'TIMEOUT' as const),
+      // F probes every retry delay; while E's body is open it must
+      // never open its own replay connection.
+      const rF = transport.subscribeEvents('F', { lastEventId: 5 }).next();
+      await vi.advanceTimersByTimeAsync(2 * SSE_CATCH_UP_RETRY_DELAY_MS);
+      expect(connsFor(connections, 'F')).toHaveLength(0);
+
+      // E's consumer resumes and drains the replay through its
+      // (swallowed) boundary: the body closes and the lock frees...
+      await pump(itE, 6); // ids 7..12
+      // ...the boundary pull closes E's body and parks E on the wait.
+      void itE.next();
+      // ...and F's next probe opens its own cycle.
+      const fRes = await Promise.race([
+        rF,
+        vi
+          .advanceTimersByTimeAsync(3 * SSE_CATCH_UP_RETRY_DELAY_MS)
+          .then(() => 'TIMEOUT' as const),
       ]);
-      expect(rF).not.toBe('TIMEOUT');
-      expect((rF as IteratorResult<DaemonEvent>).value?.id).toBe(6);
+      expect(fRes).not.toBe('TIMEOUT');
+      expect((fRes as IteratorResult<DaemonEvent>).value?.id).toBe(6);
       expect(connsFor(connections, 'F')[0].lastEventId).toBe(5);
     } finally {
       vi.useRealTimers();
@@ -619,5 +761,100 @@ describe('RestSseTransport SSE budget same-session takeover', () => {
       .map((c) => c.sessionId)
       .sort();
     expect(open).toEqual(['P1', 'P2', 'P3', 'S']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Activation adoption + replay opt-out
+// ---------------------------------------------------------------------------
+
+describe('RestSseTransport SSE budget activation and opt-out', () => {
+  it('streams opened before the first focus hook are adopted when the cap activates', async () => {
+    // No focus hook yet: the module registry is dormant, so every
+    // stream is granted. Five panes boot (a restored split layout) and
+    // saturate the very pool the cap exists to protect...
+    const { fetch, connections } = makeFakeDaemon();
+    const transport = new RestSseTransport('http://daemon', undefined, fetch);
+    const gens = ['A', 'B', 'C', 'D', 'E'].map((id) =>
+      transport.subscribeEvents(id),
+    );
+    for (const gen of gens) await pump(gen, 1);
+    expect(openConns(connections)).toHaveLength(5);
+
+    // ...until the first in-pane click activates the cap. A is the
+    // least-recently active holder, so its stream is demoted: the
+    // generator ends cleanly (the provider reconnects), and the
+    // reconnect lands in catch-up, not in a 5th live stream.
+    setSseBudgetFocus(null);
+    const rA = await gens[0].next();
+    expect(rA.done).toBe(true);
+    await drain();
+
+    const itA2 = transport.subscribeEvents('A');
+    const rA2 = await itA2.next();
+    expect(rA2.done).toBe(false);
+    expect(rA2.value?.id).toBe(1);
+    await drain();
+
+    // Four live streams stay open; A's temporary catch-up rides the
+    // pool with them (5 open connections, 4 live).
+    const open = openConns(connections)
+      .map((c) => c.sessionId)
+      .sort();
+    expect(open).toEqual(['A', 'B', 'C', 'D', 'E']);
+    const live = openConns(connections).filter(
+      (c) => c.lastEventId === undefined,
+    );
+    expect(live).toHaveLength(4);
+  });
+
+  it('a host without end-to-end replay stays on a continuous live stream (opt-out)', async () => {
+    // A cross-origin proxy that cannot carry Last-Event-ID: the daemon
+    // would read a cursorless catch-up as a fresh live-only
+    // subscription, so an over-budget pane parked in catch-up would
+    // lose every event emitted between cycles. Such a host opts out
+    // with replayAvailable: false and keeps one continuous stream.
+    setSseBudgetFocus(null);
+    const { fetch: daemonFetch, connections } = makeFakeDaemon();
+    const proxyFetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const headers = new Headers(init?.headers);
+      headers.delete('last-event-id');
+      return daemonFetch(input, { ...init, headers });
+    }) as typeof globalThis.fetch;
+    const transport = new RestSseTransport('http://daemon', undefined, proxyFetch);
+
+    const gens = ['A', 'B', 'C', 'D'].map((id) =>
+      transport.subscribeEvents(id),
+    );
+    for (const gen of gens) await pump(gen, 1);
+
+    // The 5th pane over the cap breaks straight to a live connection
+    // instead of catch-up cycles...
+    const itE = transport.subscribeEvents('E', { replayAvailable: false });
+    const rE = await itE.next();
+    expect(rE.done).toBe(false);
+    expect(rE.value?.id).toBe(1);
+    const eConns = connsFor(connections, 'E');
+    expect(eConns).toHaveLength(1);
+    // ...the proxy stripped the cursor, so the daemon sees live-only,
+    // and the pane is not tracked as a budget holder at all.
+    expect(eConns[0].lastEventId).toBeUndefined();
+    expect(eConns[0].closed).toBe(false);
+    expect(getSseBudgetRegistry().holderCount).toBe(4);
+
+    // The late live frame (id 13) is emitted while a catch-up-parked
+    // pane would be in its retry gap — E is live, so it arrives.
+    await pump(itE, 11); // ids 2..12
+    const late = await Promise.race([
+      itE.next(),
+      new Promise<'timeout'>((resolve) =>
+        setTimeout(() => resolve('timeout'), 2_000),
+      ),
+    ]);
+    expect(late).not.toBe('timeout');
+    expect((late as IteratorResult<DaemonEvent>).value?.id).toBe(13);
   });
 });

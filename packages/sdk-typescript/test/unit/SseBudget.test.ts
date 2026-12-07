@@ -367,26 +367,50 @@ describe('per-context registry singleton', () => {
   });
 
   it('module registry is dormant until the first focus call', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
     const reg = getSseBudgetRegistry();
     expect(reg.active).toBe(false);
-    const ctrl = new AbortController();
-    // Dormant: no tracking, no cap — a host without a split-view focus
-    // concept (serve-bridge, adaptors) must never be throttled.
+    // Dormant: every stream is granted AND recorded — activation adopts
+    // what is already open (see the module doc), so a restored split
+    // layout does not keep saturating the pool after the first focus.
+    const ctrls = Array.from({ length: 5 }, () => new AbortController());
     for (let i = 0; i < 5; i++) {
-      expect(reg.acquire(`d${i}`, `ds${i}`, false, ctrl)).toBe(true);
+      vi.setSystemTime(new Date(1_000 + i));
+      expect(reg.acquire(`d${i}`, `ds${i}`, false, ctrls[i])).toBe(true);
     }
-    expect(reg.holderCount).toBe(0);
+    expect(reg.holderCount).toBe(5);
+    // No cap while dormant either: a 6th stream is still granted.
+    vi.setSystemTime(new Date(2_000));
+    const ctrl6 = new AbortController();
+    expect(reg.acquire('d5', 'ds5', false, ctrl6)).toBe(true);
+    expect(reg.holderCount).toBe(6);
 
-    // The first focus hook activates the cap.
-    reg.setFocus('s1');
+    // The first focus hook activates the cap and adopts the recorded
+    // holders: the surplus beyond the cap is demoted LRU-first, with
+    // the AbortError the transport treats as a clean end.
+    reg.setFocus('ds0');
     expect(reg.active).toBe(true);
-    for (let i = 0; i < 4; i++) {
-      expect(reg.acquire(`a${i}`, `as${i}`, false, ctrl)).toBe(true);
-    }
-    expect(reg.acquire('a4', 'as4', false, ctrl)).toBe(false);
-    reg.release('a0');
-    expect(reg.acquire('a4', 'as4', false, ctrl)).toBe(true);
     expect(reg.holderCount).toBe(4);
+    // The two oldest holders (d0, d1) are the surplus; the fresher
+    // ones keep their slots.
+    for (let i = 0; i <= 1; i++) {
+      expect(ctrls[i].signal.aborted).toBe(true);
+      const reason = ctrls[i].signal.reason as DOMException;
+      expect(reason.name).toBe('AbortError');
+      expect(reason.message).toContain('demoted');
+    }
+    for (let i = 2; i <= 4; i++) {
+      expect(ctrls[i].signal.aborted).toBe(false);
+    }
+    expect(ctrl6.signal.aborted).toBe(false);
+
+    // The cap now applies to new sessions too.
+    expect(reg.acquire('n1', 'ns1', false, new AbortController())).toBe(false);
+    reg.release('d2');
+    expect(reg.acquire('n1', 'ns1', false, new AbortController())).toBe(true);
+    expect(reg.holderCount).toBe(4);
+    vi.useRealTimers();
   });
 });
 
@@ -774,7 +798,7 @@ describe('SseBudgetRegistry same-session takeover', () => {
     expect(reg.acquire('p5', 's5', false, new AbortController())).toBe(false);
   });
 
-  it('the per-key cooldown stops two views trading the slot', () => {
+  it('the session cooldown stops two identity-less views trading the slot', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000_000));
     try {
@@ -789,7 +813,7 @@ describe('SseBudgetRegistry same-session takeover', () => {
       expect(reg.acquire('pane', 'S', false, paneCtrl)).toBe(true);
       expect(mainCtrl.signal.aborted).toBe(true);
 
-      // main's immediate re-acquire: its key is cooling down, so it
+      // main's immediate re-acquire: the SESSION is cooling down, so it
       // must not take the slot back (the two views would otherwise
       // trade it on every 2.5 s catch-up probe).
       expect(reg.acquire('main', 'S', false, new AbortController())).toBe(
@@ -804,5 +828,72 @@ describe('SseBudgetRegistry same-session takeover', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('the session cooldown still denies a reconnect under a fresh key', () => {
+    // The demoted view's transport tears down (releasing its key) and
+    // reconnects as a fresh subscription: a per-key cooldown would never
+    // be seen by the fresh key, so the brake is keyed by session.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000_000));
+    try {
+      const reg = new SseBudgetRegistry(1);
+      const mainCtrl = new AbortController();
+      reg.acquire('main-1', 'S', false, mainCtrl);
+      const paneCtrl = new AbortController();
+      expect(reg.acquire('pane-1', 'S', false, paneCtrl)).toBe(true);
+      expect(mainCtrl.signal.aborted).toBe(true);
+
+      // Main's transport tears down and reconnects under a fresh key:
+      // while the pane holds the slot, the session cooldown denies it.
+      reg.release('main-1');
+      expect(reg.acquire('main-2', 'S', false, new AbortController())).toBe(
+        false,
+      );
+      expect(paneCtrl.signal.aborted).toBe(false);
+
+      // Once the pane tears down, main is the only view left and takes
+      // the slot freely.
+      reg.release('pane-1');
+      expect(reg.acquire('main-2', 'S', false, new AbortController())).toBe(
+        true,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stable subscriber identities decide the takeover (no cooldown needed)', () => {
+    const reg = new SseBudgetRegistry(1);
+    const paneCtrl = new AbortController();
+    expect(reg.acquire('pane-1', 'S', false, paneCtrl, 'pane:S')).toBe(true);
+    // Main's id sorts below the pane's: main takes the slot over, and no
+    // cooldown is armed — the identities, not the clock, decide.
+    const mainCtrl = new AbortController();
+    expect(reg.acquire('main-1', 'S', false, mainCtrl, 'main')).toBe(true);
+    expect(paneCtrl.signal.aborted).toBe(true);
+
+    // The demoted pane reconnects under a fresh key: its identity still
+    // loses to main's, so it is denied on every probe — the views can
+    // never trade the slot back and forth.
+    expect(
+      reg.acquire('pane-2', 'S', false, new AbortController(), 'pane:S'),
+    ).toBe(false);
+    expect(
+      reg.acquire('pane-3', 'S', false, new AbortController(), 'pane:S'),
+    ).toBe(false);
+    expect(mainCtrl.signal.aborted).toBe(false);
+
+    // A duplicate of main's own subscription (a transport re-created
+    // before the old one tore down) does not evict the live one…
+    expect(
+      reg.acquire('main-2', 'S', false, new AbortController(), 'main'),
+    ).toBe(false);
+    // …and when the live holder tears down, the same identity retakes
+    // the slot freely.
+    reg.release('main-1');
+    expect(
+      reg.acquire('main-2', 'S', false, new AbortController(), 'main'),
+    ).toBe(true);
   });
 });

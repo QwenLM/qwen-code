@@ -63,6 +63,25 @@ export interface DaemonTransportSubscribeOptions {
   onSseStreamAccepted?: (streamId: string | undefined) => void;
   /** Called when the subscription is ready to receive session events. */
   onEventStreamReady?: () => void;
+  /**
+   * Stable identity of this subscriber across reconnects (the view that
+   * owns the subscription, e.g. the main session view vs a split pane).
+   * REST/SSE uses it to order same-session slot takeovers
+   * deterministically (the lower id keeps the slot), so two views of one
+   * session cannot trade the live stream on every reconnect. Ignored by
+   * ACP transports.
+   */
+  subscriberId?: string;
+  /**
+   * Whether the request path to the daemon carries `Last-Event-ID`
+   * end-to-end. Defaults to true. A host whose proxy cannot forward the
+   * header (e.g. a cross-origin preflight that strips it) must pass
+   * `false`: the daemon reads a cursorless replay request as a fresh
+   * live-only subscription, so the REST transport skips the catch-up
+   * parking and keeps the subscription continuous instead of losing
+   * every event emitted between cycles. Ignored by ACP transports.
+   */
+  replayAvailable?: boolean;
   /** Aborts the subscription cleanly. */
   signal?: AbortSignal;
   /**
