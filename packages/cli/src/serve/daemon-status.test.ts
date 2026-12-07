@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { RequestHandler } from 'express';
+import type { Application, Request, RequestHandler, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { warnIfNativeSessionScannerUnavailable } from './core-runtime.js';
+import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 import type {
   AcpHttpConnectionDiagnostic,
   AcpHttpHandle,
@@ -58,6 +61,7 @@ const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe('buildDaemonStatusResponse', () => {
@@ -2813,5 +2817,104 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       makeOptions({ writerIdleTimeoutMs: 0 }),
     );
     expect(disabled.limits.writerIdleTimeoutMs).toBeNull();
+  });
+
+  it('includes runtime.nativeScanner when supplied and omits it otherwise', async () => {
+    const omitted = await buildDaemonStatusResponse('summary', makeOptions());
+    expect(omitted.runtime.nativeScanner).toBeUndefined();
+
+    const degraded = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        supportedPlatform: true,
+        expectedPackage: '@qwen-code/native-linux-x64',
+      }),
+    });
+    expect(degraded.runtime.nativeScanner).toEqual({
+      available: false,
+      disabled: false,
+      supportedPlatform: true,
+      expectedPackage: '@qwen-code/native-linux-x64',
+    });
+  });
+
+  it('wires runtime.nativeScanner through /daemon/status without leaking host paths', async () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/home/qwen-session-scan');
+
+    let routeHandler:
+      | ((req: Request, res: Response) => Promise<void>)
+      | undefined;
+    const app = {
+      get: (_path: string, handler: typeof routeHandler) => {
+        routeHandler = handler;
+      },
+    } as unknown as Application;
+    const base = makeOptions();
+    registerDaemonStatusRoutes(app, {
+      opts: base.opts,
+      boundWorkspace: base.boundWorkspace,
+      bridge: base.bridge,
+      workspaceRegistry: {
+        list: () => [],
+        listAll: () => [],
+      } as unknown as WorkspaceRegistry,
+      workspace: base.workspace,
+      getAcpHandle: () => undefined,
+      getRateLimiter: () => undefined,
+      getRestSseActive: base.getRestSseActive,
+      getStreamOccupancy: base.getStreamOccupancy,
+      currentServeFeatures: () => [],
+      getSupportedDeviceFlowProviders: () => [],
+      deviceFlowRegistry: base.deviceFlowRegistry,
+      sessionShellCommandEnabled: false,
+    });
+
+    let statusCode = 0;
+    let payload: Record<string, unknown> | undefined;
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(body: Record<string, unknown>) {
+        payload = body;
+        return this;
+      },
+    } as unknown as Response;
+
+    await routeHandler!({ query: {} } as unknown as Request, res);
+    expect(statusCode).toBe(200);
+    const nativeScanner = (payload?.['runtime'] as Record<string, unknown>)?.[
+      'nativeScanner'
+    ] as Record<string, unknown>;
+    expect(nativeScanner).toMatchObject({
+      available: false,
+      disabled: false,
+    });
+    expect(nativeScanner).not.toHaveProperty('expectedPath');
+    expect(nativeScanner).not.toHaveProperty('resolvedPath');
+  });
+
+  it('warns at daemon startup only when native session-scan is unexpectedly unavailable', () => {
+    const warn = vi.fn();
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
+
+    warnIfNativeSessionScannerUnavailable({ warn });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      'native session-scan helper unavailable; falling back to JS scanners',
+      expect.objectContaining({
+        expectedPath: '/nonexistent/qwen-session-scan',
+      }),
+    );
+
+    warn.mockClear();
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    warnIfNativeSessionScannerUnavailable({ warn });
+    expect(warn).not.toHaveBeenCalled();
   });
 });

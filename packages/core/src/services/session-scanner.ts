@@ -13,7 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
-import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
+import {
+  nativePlatformPackageName,
+  resolveNativePlatformBinary,
+} from '../utils/native-platform-package.js';
 import {
   LITE_READ_BUF_SIZE,
   isManagedFirstRecord,
@@ -94,6 +97,16 @@ const SUPPORTED_TARGETS: Record<string, string> = {
   'arm64-darwin': 'qwen-session-scan',
   'x64-win32': 'qwen-session-scan.exe',
 };
+
+// Mirrors scripts/release-packages.mjs `requiredTools` for `session-scan`:
+// darwin-x64 and win32-x64 ship ripgrep only, so missing session-scan there is
+// expected rather than a degraded installation.
+const PREBUILT_SESSION_SCAN_TARGETS = new Set([
+  'x64-linux',
+  'arm64-linux',
+  'riscv64-linux',
+  'arm64-darwin',
+]);
 
 const failedBinaryPaths = new Set<string>();
 
@@ -351,6 +364,57 @@ export function resolveSessionScanner(
     }
   }
   return resolved;
+}
+
+export interface SessionScannerHealth {
+  available: boolean;
+  disabled: boolean;
+  supportedPlatform: boolean;
+  expectedPackage?: string;
+  expectedPath?: string;
+  resolvedPath?: string;
+}
+
+export function inspectSessionScannerHealth(
+  platform = process.platform,
+  arch = process.arch,
+): SessionScannerHealth {
+  const targetKey = `${arch}-${platform}`;
+  const defaultPath = sessionScannerPath(platform, arch);
+  const supportedPlatform = PREBUILT_SESSION_SCAN_TARGETS.has(targetKey);
+  const expectedPackage = supportedPlatform
+    ? nativePlatformPackageName(platform, arch)
+    : undefined;
+  const disabled = isRustSessionScanDisabled();
+  const isCurrentPlatform =
+    platform === process.platform && arch === process.arch;
+  const envOverride = isCurrentPlatform
+    ? process.env['QWEN_SESSION_SCAN_BIN']?.trim() || undefined
+    : undefined;
+  const expectedPath =
+    envOverride ?? (supportedPlatform ? defaultPath : undefined);
+  if (disabled) {
+    return {
+      available: false,
+      disabled: true,
+      supportedPlatform,
+      ...(expectedPackage ? { expectedPackage } : {}),
+      ...(expectedPath ? { expectedPath } : {}),
+    };
+  }
+  const resolvedPath = isCurrentPlatform
+    ? resolveSessionScanner()
+    : defaultPath
+      ? resolveSessionScanner(defaultPath)
+      : undefined;
+  return {
+    available: resolvedPath !== undefined,
+    disabled: false,
+    supportedPlatform,
+    ...(expectedPackage ? { expectedPackage } : {}),
+    ...(expectedPath ? { expectedPath } : {}),
+    ...(resolvedPath ? { resolvedPath } : {}),
+  };
 }
 
 function isTransientScanFailure(error: ExecFileException): boolean {

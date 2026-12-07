@@ -18,6 +18,7 @@ import {
   forEachPrunedTranscriptLine,
   getRustSessionScanMinFiles,
   getRustTranscriptIndexMinBytes,
+  inspectSessionScannerHealth,
   isRustSessionScanDisabled,
   isRustTranscriptIndexDisabled,
   resetSessionScannerCacheForTesting,
@@ -160,6 +161,49 @@ describe('session-scanner helper resolution', () => {
         binaryPath: '/nonexistent/qwen-session-scan',
       }),
     ).toBeUndefined();
+  });
+
+  it('reports native session-scan health for available, missing, disabled, and unsupported states', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
+    const missing = inspectSessionScannerHealth();
+    expect(missing.available).toBe(false);
+    expect(missing.disabled).toBe(false);
+    expect(missing.expectedPath).toBe('/nonexistent/qwen-session-scan');
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    const disabled = inspectSessionScannerHealth();
+    expect(disabled.available).toBe(false);
+    expect(disabled.disabled).toBe(true);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+    const unsupported = inspectSessionScannerHealth('freebsd', 'x64');
+    expect(unsupported).toEqual({
+      available: false,
+      disabled: false,
+      supportedPlatform: false,
+    });
+    for (const [plat, arch] of [
+      ['win32', 'x64'],
+      ['darwin', 'x64'],
+    ] as const) {
+      const noPrebuilt = inspectSessionScannerHealth(plat, arch);
+      expect(noPrebuilt).toMatchObject({
+        disabled: false,
+        supportedPlatform: false,
+      });
+      expect(noPrebuilt.expectedPackage).toBeUndefined();
+      expect(noPrebuilt.expectedPath).toBeUndefined();
+    }
+
+    if (hasLocalScanner) {
+      const available = inspectSessionScannerHealth();
+      expect(available.available).toBe(true);
+      expect(available.disabled).toBe(false);
+      expect(available.supportedPlatform).toBe(true);
+      expect(available.resolvedPath).toBeDefined();
+    }
   });
 
   it('pins Linux x86_64, aarch64, and riscv64 O_NOFOLLOW literals in session-scan source', () => {

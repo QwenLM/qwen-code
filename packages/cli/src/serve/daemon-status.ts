@@ -164,6 +164,14 @@ export interface BuildDaemonStatusOptions {
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
+  getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+}
+
+export interface DaemonStatusNativeScanner {
+  available: boolean;
+  disabled: boolean;
+  supportedPlatform: boolean;
+  expectedPackage?: string;
 }
 
 interface DaemonStatusSection<T> {
@@ -431,6 +439,7 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
    * Rolling per-interval activity series backing the Daemon Status charts
@@ -1218,6 +1227,9 @@ export async function buildDaemonStatusResponse(
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
+        : {}),
+      ...(input.getNativeScannerHealth
+        ? { nativeScanner: input.getNativeScannerHealth() }
         : {}),
       process: process.memoryUsage(),
     },
