@@ -1218,6 +1218,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerMobile.collapseComposer': '收起輸入框',
   'composerMobile.expandComposer': '展開輸入框',
   'composerMobile.expandComposerWithDraft': '展開輸入框（有未傳送草稿）',
+  'composerMobile.expandComposerRunning': '展開輸入框（正在產生回覆）',
+  'composerMobile.expandComposerRunningWithDraft':
+    '展開輸入框（正在產生回覆，有未傳送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',
