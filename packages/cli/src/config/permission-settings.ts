@@ -160,6 +160,15 @@ export function buildPermissionSettings(
   };
 }
 
+export function normalizePermissionRuleList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+    : [];
+}
+
 /**
  * Reads persistent allow/deny rules still granted outside `settings.permissions.*`
  * (legacy `settings.tools.allowed` / `settings.tools.exclude` when neither bare
@@ -182,21 +191,14 @@ export function readNonPermissionRuleProviders(
           }
         ).tools
       : undefined;
-  const toNormalizedRules = (value: unknown): string[] =>
-    Array.isArray(value)
-      ? value
-          .filter((item): item is string => typeof item === 'string')
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0)
-      : [];
   return {
     allow: new Set([
-      ...toNormalizedRules(tools?.allowed),
-      ...toNormalizedRules(options?.argvAllowedTools),
+      ...normalizePermissionRuleList(tools?.allowed),
+      ...normalizePermissionRuleList(options?.argvAllowedTools),
     ]),
     deny: new Set([
-      ...toNormalizedRules(tools?.exclude),
-      ...toNormalizedRules(options?.argvExcludeTools),
+      ...normalizePermissionRuleList(tools?.exclude),
+      ...normalizePermissionRuleList(options?.argvExcludeTools),
     ]),
   };
 }

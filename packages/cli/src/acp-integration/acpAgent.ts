@@ -318,6 +318,7 @@ import {
   normalizePermissionRules,
   PermissionRulesValidationError,
   PERMISSION_RULE_TYPES,
+  normalizePermissionRuleList,
   readNonPermissionRuleProviders,
   readPermissionRuleSet,
   type PermissionRuleSet,
@@ -8344,16 +8345,13 @@ class QwenAgent implements Agent {
     after: PermissionRuleSet,
     settingScope: SettingScope,
     settingsCwd: string,
-    strict = false,
-    mergedSettings: unknown = this.settings.merged,
-    mergedSettingsCwd: string = this.config.getTargetDir(),
+    strict: boolean,
+    mergedSettings: unknown,
+    mergedSettingsCwd: string,
   ): void {
-    const normalizeList = (rules: readonly string[]): string[] =>
-      rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0);
-
     const deltas = PERMISSION_RULE_TYPES.map((ruleType) => {
-      const beforeNormalized = normalizeList(before[ruleType]);
-      const afterNormalized = normalizeList(after[ruleType]);
+      const beforeNormalized = normalizePermissionRuleList(before[ruleType]);
+      const afterNormalized = normalizePermissionRuleList(after[ruleType]);
       const oldRules = new Set(beforeNormalized);
       const newRules = new Set(afterNormalized);
       return {
@@ -8456,9 +8454,11 @@ class QwenAgent implements Agent {
               !bareOrSafeMode &&
               workspaceTrusted &&
               failedForeignSnapshots.has(foreignKey);
-            if (snapshotFailedForTrustedForeign && ruleType === 'deny') {
-              // Fail closed: keep active deny rules when a trusted foreign
-              // workspace's settings snapshot could not be read.
+            if (snapshotFailedForTrustedForeign && ruleType !== 'allow') {
+              // Fail closed: keep active restrictive rules (deny/ask) when a
+              // trusted foreign workspace's settings snapshot could not be
+              // read. `allow` removals still proceed in the tightening
+              // direction.
             } else {
               const sessionMergedSettings = isForeignWorkspace
                 ? foreignMergedByWorkspace.get(foreignKey)
@@ -8471,18 +8471,17 @@ class QwenAgent implements Agent {
                   argvExcludeTools: this.argv.excludeTools,
                 },
               )[ruleType];
-              const foreignPermissionRetained =
-                !bareOrSafeMode && isForeignWorkspace
-                  ? new Set(
-                      normalizeList(
-                        readPermissionRuleSet(sessionMergedSettings)[ruleType],
-                      ),
-                    )
-                  : undefined;
+              const permissionRetained = !bareOrSafeMode
+                ? new Set(
+                    normalizePermissionRuleList(
+                      readPermissionRuleSet(sessionMergedSettings)[ruleType],
+                    ),
+                  )
+                : undefined;
               for (const rule of removed) {
                 if (
                   nonPermissionRetained?.has(rule) ||
-                  foreignPermissionRetained?.has(rule)
+                  permissionRetained?.has(rule)
                 ) {
                   continue;
                 }
@@ -12164,11 +12163,22 @@ class QwenAgent implements Agent {
           }
           switch (kind) {
             case 'permissions': {
-              // The live manager holds the scopes' rules merged, without
-              // provenance, so diff the effective set: a rule another scope
-              // still provides must never be removed. The workspace filter
-              // stays on the apply.
-              const before = readPermissionRuleSet(this.settings.merged);
+              const scope =
+                params['scope'] === 'user'
+                  ? SettingScope.User
+                  : SettingScope.Workspace;
+              // Diff the changed scope so a revocation duplicated by this
+              // workspace's other scope still propagates to foreign sessions;
+              // per-session retention in `syncLivePermissionManagers` keeps
+              // rules still granted by any remaining scope or legacy provider.
+              const readChangedScope = (s: LoadedSettings): unknown => {
+                const layer =
+                  scope === SettingScope.Workspace ? s.workspace : s.user;
+                return layer ? layer.settings : s.merged;
+              };
+              const before = readPermissionRuleSet(
+                readChangedScope(this.settings),
+              );
               if (
                 !this.settings.reloadScopesFromDiskAtomically([
                   SettingScope.User,
@@ -12179,16 +12189,18 @@ class QwenAgent implements Agent {
                   'The permission rules could not be reloaded for a workspace change.',
                 );
               }
-              const scope =
-                params['scope'] === 'user'
-                  ? SettingScope.User
-                  : SettingScope.Workspace;
+              const after = readPermissionRuleSet(
+                readChangedScope(this.settings),
+              );
+              const changeSettings = this.loadRequestSettings(changeCwd);
               this.syncLivePermissionManagers(
                 before,
-                readPermissionRuleSet(this.settings.merged),
+                after,
                 scope,
                 changeCwd,
                 true,
+                changeSettings.merged,
+                changeCwd,
               );
               break;
             }
@@ -16751,14 +16763,14 @@ class QwenAgent implements Agent {
 
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
         const settings = this.loadPermissionSettings(settingsCwd);
-        const before = readPermissionRuleSet(settings.merged);
         const settingScope =
           scope === 'workspace' ? SettingScope.Workspace : SettingScope.User;
         const scopeSettings =
           scope === 'workspace'
             ? settings.workspace.settings
             : settings.user.settings;
-        const existingRules = readPermissionRuleSet(scopeSettings)[ruleType];
+        const before = readPermissionRuleSet(scopeSettings);
+        const existingRules = before[ruleType];
         let rules: string[];
         try {
           rules = normalizePermissionRules(params['rules'], {
@@ -16772,11 +16784,15 @@ class QwenAgent implements Agent {
         }
 
         settings.setValue(settingScope, `permissions.${ruleType}`, rules);
-        // `setValue` already recomputed the in-memory merged view, so read the
-        // "after" state from the same instance instead of reloading from disk
-        // (avoids redundant I/O and a concurrency window where another handler
-        // could mutate settings between the two loads).
-        const after = readPermissionRuleSet(settings.merged);
+        // `setValue` already recomputed the in-memory scope and merged views,
+        // so read the "after" state from the same instance instead of reloading
+        // from disk (avoids redundant I/O and a concurrency window where
+        // another handler could mutate settings between the two loads).
+        const afterScopeSettings =
+          scope === 'workspace'
+            ? settings.workspace.settings
+            : settings.user.settings;
+        const after = readPermissionRuleSet(afterScopeSettings);
         this.syncLivePermissionManagers(
           before,
           after,
