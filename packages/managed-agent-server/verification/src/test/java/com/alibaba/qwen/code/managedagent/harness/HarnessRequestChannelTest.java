@@ -377,6 +377,27 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void aLeasedExchangeEndsUndeliveredBeforeItsRenewalWindowOnceItsHolderStopsBeingLive() throws Exception {
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var pending = channel.whileLeased(() -> true,
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(700);
+        assertThat(pending).isNotDone();
+
+        long lapsedAt = System.nanoTime();
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = " + ManagedSchemaTime.SQL_NOW + " - 1");
+        // Half-timeout renewal would not fire until 5 s; ownership-loss wakeup closes well ahead of it.
+        assertThatThrownBy(() -> pending.get(3, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(HttpTimeoutException.class);
+        assertThat(System.nanoTime() - lapsedAt).isLessThan(TimeUnit.SECONDS.toNanos(3));
+        String id = jdbc.queryForObject("SELECT request_id FROM ma_harness_request", String.class);
+        assertThat(requests.find(TENANT, id)).isEqualTo(new Outcome(State.EXPIRED, false, null));
+        assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).isEmpty();
+    }
+
+    @Test
     void anExchangeDeliveredToADeadHolderEndsAtItsReplyDeadlineHoweverLateTheCallerSeesTheDelivery() throws Exception {
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
                 .timeout(Duration.ofSeconds(3)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();

@@ -292,8 +292,9 @@ final class HarnessRequestChannel extends HttpClient {
                     return new Wait(closed == null ? GONE : closed, true, null);
                 }
                 long wait = renewing ? Math.min(remaining, deadline - timeoutNanos / 2 - now) : remaining;
-                signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
-                checkHolder = true;
+                boolean woken = signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
+                // Negotiation polls in-memory capabilities every 100 ms; skip per-recheck holder reads unless woken.
+                checkHolder = woken || !negotiation;
             }
         } catch (InterruptedException interrupted) {
             requests.close(tenant, requestId);

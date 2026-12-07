@@ -40,16 +40,16 @@ pull 模式下，Session 的每一次 Java 到 Harness 的交换都是 `ma_harne
 
 ## 3. 设计决策
 
-| 决策            | 选择                                                                                                                  | 理由                                                                                                                                   |
-| --------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| 存储超时        | 新增可空列 `ma_harness_request.timeout_millis`，由 `enqueue` 为 Session 请求项写入                                    | 下发与续期都需要调用方的超时；一旦截止时间被移动，`deadline - gmt_create` 就不再等于超时。                                             |
-| 应答窗口        | `deliver` 在把请求项改为 `DELIVERED` 的同一次比较并交换中设置 `deadline = now + timeout_millis`                       | 持有者的应答时间从它收到请求项时开始。下发出去的请求项，以及 poll 的 `RequestItem.deadline` 和 A2 的跳过规则，都带着重启后的截止时间。 |
+| 决策            | 选择                                                                                                                  | 理由                                                                                                                                                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 存储超时        | 新增可空列 `ma_harness_request.timeout_millis`，由 `enqueue` 为 Session 请求项写入                                    | 下发与续期都需要调用方的超时；一旦截止时间被移动，`deadline - gmt_create` 就不再等于超时。                                                                                                                                                                   |
+| 应答窗口        | `deliver` 在把请求项改为 `DELIVERED` 的同一次比较并交换中设置 `deadline = now + timeout_millis`                       | 持有者的应答时间从它收到请求项时开始。下发出去的请求项，以及 poll 的 `RequestItem.deadline` 和 A2 的跳过规则，都带着重启后的截止时间。                                                                                                                       |
 | 等待的调用方    | 维护一个永不早于存储值的本地截止时间，在看到请求项已下发时改用存储值，并在 SQL 确认持有者失去有效所有权后立即结束等待 | 调用方每次唤醒（至少每 5 s）本来就会读取请求项，`HolderWaits` 每 500 ms 批量查询一次打开中 Session 项的 `findLivePullHeld`。存活持有者保留完整的应答窗口；一旦其认领预留或写入租约过期，提前关闭即可让调用方重试并记录继任者认领需求，而不再硬等满截止时间。 |
-| 排队上限        | 除 Turn 提交外，所有交换保持不变（`enqueue + timeout`）                                                               | `TaskCancelCoordinator` 等调用方按固定次数的交换做预算；排队中的交换不应活得比调用方的需要更久。                                       |
-| Turn 提交       | 当 `dispatchLeased` 成立时，调用方在剩余不足一半时把待下发请求项的排队上限按超时重启                                  | 持有租约的派发器是唯一会派发该 Turn 的一方；过期只会把 prompt 挪到队尾。租约失去后续期即停止。                                         |
-| 租约传递        | `HarnessConnector.submit` 的 ingest 重载新增 `BooleanSupplier dispatchLeased`；`HarnessCoordinator` 传入 `!leaseLost` | 租约在协调器里，队列在连接池的通道里。ingest 重载只有一个真正的实现，即连接池。                                                        |
-| 硬截止时间      | 事件推送交接（`beforeDeadline`）仍在 Turn 的派发截止时间结束                                                          | 交接给持有者的是固定时长的租约；重启后的应答窗口不能越过它。                                                                           |
-| 无 Session 工作 | `timeout_millis` 保持 NULL，截止时间停在入队时的值                                                                    | `LinkedPackagePreparation` 已自行限定认领与应答等待，并且该截止时间还限定了其签名链接的有效期。                                        |
+| 排队上限        | 除 Turn 提交外，所有交换保持不变（`enqueue + timeout`）                                                               | `TaskCancelCoordinator` 等调用方按固定次数的交换做预算；排队中的交换不应活得比调用方的需要更久。                                                                                                                                                             |
+| Turn 提交       | 当 `dispatchLeased` 成立时，调用方在剩余不足一半时把待下发请求项的排队上限按超时重启                                  | 持有租约的派发器是唯一会派发该 Turn 的一方；过期只会把 prompt 挪到队尾。租约失去后续期即停止。                                                                                                                                                               |
+| 租约传递        | `HarnessConnector.submit` 的 ingest 重载新增 `BooleanSupplier dispatchLeased`；`HarnessCoordinator` 传入 `!leaseLost` | 租约在协调器里，队列在连接池的通道里。ingest 重载只有一个真正的实现，即连接池。                                                                                                                                                                              |
+| 硬截止时间      | 事件推送交接（`beforeDeadline`）仍在 Turn 的派发截止时间结束                                                          | 交接给持有者的是固定时长的租约；重启后的应答窗口不能越过它。                                                                                                                                                                                                 |
+| 无 Session 工作 | `timeout_millis` 保持 NULL，截止时间停在入队时的值                                                                    | `LinkedPackagePreparation` 已自行限定认领与应答等待，并且该截止时间还限定了其签名链接的有效期。                                                                                                                                                              |
 
 ## 4. 设计
 
@@ -92,34 +92,34 @@ pull 模式下，Session 的每一次 Java 到 Harness 的交换都是 `ma_harne
 
 ## 5. 改动
 
-| 范围                      | 改动                                                                                                                             |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Schema（V1，原地修改）    | `ma_harness_request.timeout_millis BIGINT UNSIGNED`（可空），位于 `deadline` 之后                                                |
-| `HarnessRequestStore`     | 说明各阶段的截止时间；新增 `extendQueued(tenant, requestId)` 与 `remainingMillis(tenant, requestId)`                             |
-| `JdbcHarnessRequestStore` | `enqueue` 写入 `timeout_millis`；`deliver` 重启截止时间；`extendQueued`                                                          |
-| `HolderWaits`             | 新增绑定 Session 的 `item(tenant, requestId, sessionId)`，每 500 ms 通过 `findLivePullHeld` 唤醒持有者已失效的打开中 Session 等待方 |
+| 范围                      | 改动                                                                                                                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Schema（V1，原地修改）    | `ma_harness_request.timeout_millis BIGINT UNSIGNED`（可空），位于 `deadline` 之后                                                             |
+| `HarnessRequestStore`     | 说明各阶段的截止时间；新增 `extendQueued(tenant, requestId)` 与 `remainingMillis(tenant, requestId)`                                          |
+| `JdbcHarnessRequestStore` | `enqueue` 写入 `timeout_millis`；`deliver` 重启截止时间；`extendQueued`                                                                       |
+| `HolderWaits`             | 新增绑定 Session 的 `item(tenant, requestId, sessionId)`，每 500 ms 通过 `findLivePullHeld` 唤醒持有者已失效的打开中 Session 等待方           |
 | `HarnessRequestChannel`   | `whileLeased(BooleanSupplier, Supplier)`；`await` 跟随截止时间（§4.2），在 SQL 确认持有者失权后立即关闭打开项，并仍在派发截止时间停止事件推送 |
-| `HarnessConnector`        | ingest `submit` 重载新增 `BooleanSupplier dispatchLeased`                                                                        |
-| 连接器                    | `SdkHarnessBoundary` 转发它；`HarnessPoolConnector` 在 `whileLeased` 下执行提交；`QwenHostedHarnessConnector` 接收该参数但不使用 |
-| `HarnessCoordinator`      | ingest 提交时传入 `() -> !leaseLost.get()`                                                                                       |
-| Harness、协议、SDK        | 无                                                                                                                               |
+| `HarnessConnector`        | ingest `submit` 重载新增 `BooleanSupplier dispatchLeased`                                                                                     |
+| 连接器                    | `SdkHarnessBoundary` 转发它；`HarnessPoolConnector` 在 `whileLeased` 下执行提交；`QwenHostedHarnessConnector` 接收该参数但不使用              |
+| `HarnessCoordinator`      | ingest 提交时传入 `() -> !leaseLost.get()`                                                                                                    |
+| Harness、协议、SDK        | 无                                                                                                                                            |
 
 ## 6. 故障与竞态语义
 
-| 情形                                 | 结果                                                                                                                                                             |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 请求项在排队耗掉大部分超时后才被下发 | 持有者仍有完整的超时时间，其应答能够落地。                                                                                                                       |
-| 下发与续期竞争                       | 两者都是对 `PENDING` 的比较并交换，只有一方成功。续期在先，随后下发自己会再重启；下发在先，续期被拒绝。                                                          |
-| 下发与调用方关闭竞争                 | 不变：`close` 在两种状态下都会使请求项过期，并报告是否有 poll 收到过它。                                                                                         |
-| Takeover                             | 不变：旧 epoch 的所有请求项无论截止时间如何都过期；未下发的返回 `harness_placement_changed`，已下发的为未知。                                                    |
-| poll 在应答发出前结束（`undeliver`） | 请求项以下发时的截止时间回到 `PENDING`；持有租约的调用方继续续期它，下一次 poll 下发它，并再次重启截止时间。                                                     |
-| 应答晚于重启后的截止时间             | 与现在相同，以 `409 harness_request_not_open` 拒绝；调用方报告未知结果。                                                                                         |
-| prompt 排队期间持有者死亡            | 持有者的写入租约或认领预留过期后，`HolderWaits` 在 500 ms 内唤醒调用方，`await` 立即关闭这个未下发的请求项并报告未知结果。派发器重试时再次选择该 Session，从而记录继任者认领所需的需求。 |
+| 情形                                 | 结果                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 请求项在排队耗掉大部分超时后才被下发 | 持有者仍有完整的超时时间，其应答能够落地。                                                                                                                                                                                                                                                                                           |
+| 下发与续期竞争                       | 两者都是对 `PENDING` 的比较并交换，只有一方成功。续期在先，随后下发自己会再重启；下发在先，续期被拒绝。                                                                                                                                                                                                                              |
+| 下发与调用方关闭竞争                 | 不变：`close` 在两种状态下都会使请求项过期，并报告是否有 poll 收到过它。                                                                                                                                                                                                                                                             |
+| Takeover                             | 不变：旧 epoch 的所有请求项无论截止时间如何都过期；未下发的返回 `harness_placement_changed`，已下发的为未知。                                                                                                                                                                                                                        |
+| poll 在应答发出前结束（`undeliver`） | 请求项以下发时的截止时间回到 `PENDING`；持有租约的调用方继续续期它，下一次 poll 下发它，并再次重启截止时间。                                                                                                                                                                                                                         |
+| 应答晚于重启后的截止时间             | 与现在相同，以 `409 harness_request_not_open` 拒绝；调用方报告未知结果。                                                                                                                                                                                                                                                             |
+| prompt 排队期间持有者死亡            | 持有者的写入租约或认领预留过期后，`HolderWaits` 在 500 ms 内唤醒调用方，`await` 立即关闭这个未下发的请求项并报告未知结果。派发器重试时再次选择该 Session，从而记录继任者认领所需的需求。                                                                                                                                             |
 | 已死持有者仍打开的 poll 取走请求项   | 请求项算作已下发，不再续期。旧持有者写入租约仍有效期间，调用方按存储的应答截止时间等待；一旦 SQL 显示旧持有者失去有效所有权，`HolderWaits` 在 500 ms 内唤醒调用方，`await` 关闭请求项（除非应答已先于 `close` 落地，后续迟到应答均以 `409 harness_request_not_open` 拒绝），派发器随后用同一个 `promptId` 重试并触发继任认领与接管。 |
-| 存活的慢持有者在截止时间前应答       | 其写入租约保持有效，`HolderWaits` 不会提前唤醒，`await` 等到存储截止时间为止；应答可正常落地（存活持有者在截止时间后到达的迟到 202 仍保留既有 B1 ingest 认领路径）。 |
-| prompt 排队期间租约失去              | 续期停止，请求项在一个超时之内过期，`requireLease` 结束派发。                                                                                                    |
-| prompt 排队期间 Java 实例停止        | 请求项在最后一次续期后的一个超时之内过期。若其他实例先认领了该 Turn（这需要超时长于租约减去续期间隔），它可能再次把同一个 prompt 入队；Harness 从回放中应答。    |
-| 时钟                                 | 存储的截止时间使用数据库时间。调用方使用自己的单调时钟，且从不早于存储值。A2 跳过规则的时钟偏差与现在相同。                                                      |
+| 存活的慢持有者在截止时间前应答       | 其写入租约保持有效，`HolderWaits` 不会提前唤醒，`await` 等到存储截止时间为止；应答可正常落地（存活持有者在截止时间后到达的迟到 202 仍保留既有 B1 ingest 认领路径）。                                                                                                                                                                 |
+| prompt 排队期间租约失去              | 续期停止，请求项在一个超时之内过期，`requireLease` 结束派发。                                                                                                                                                                                                                                                                        |
+| prompt 排队期间 Java 实例停止        | 请求项在最后一次续期后的一个超时之内过期。若其他实例先认领了该 Turn（这需要超时长于租约减去续期间隔），它可能再次把同一个 prompt 入队；Harness 从回放中应答。                                                                                                                                                                        |
+| 时钟                                 | 存储的截止时间使用数据库时间。调用方使用自己的单调时钟，且从不早于存储值。A2 跳过规则的时钟偏差与现在相同。                                                                                                                                                                                                                          |
 
 ## 7. 兼容性与发布
 

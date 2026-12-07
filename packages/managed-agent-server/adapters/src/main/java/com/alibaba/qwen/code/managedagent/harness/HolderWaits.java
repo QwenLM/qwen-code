@@ -85,31 +85,37 @@ final class HolderWaits implements AutoCloseable {
         try {
             HarnessRequestStore store = requests.get();
             if (store != null && !items.isEmpty()) {
-                var snapshot = Map.copyOf(items);
-                Set<HarnessRequestStore.Key> keys = new HashSet<>(snapshot.size());
-                snapshot.values().forEach(item -> keys.add(item.key()));
-                Set<HarnessRequestStore.Key> open = store.findOpen(keys);
-                Set<SessionKey> openSessions = null;
-                boolean checkLiveness = System.nanoTime() - lastLivenessCheck >= LIVENESS_NANOS;
-                for (var entry : snapshot.entrySet()) {
-                    if (!open.contains(entry.getValue().key())) {
-                        entry.getKey().wake();
-                    } else if (checkLiveness && entry.getValue().session() != null) {
-                        if (openSessions == null) {
-                            openSessions = new HashSet<>();
+                Set<HarnessRequestStore.Key> keys = new HashSet<>(items.size());
+                items.values().forEach(item -> keys.add(item.key()));
+                if (!keys.isEmpty()) {
+                    Set<HarnessRequestStore.Key> open = store.findOpen(keys);
+                    Set<SessionKey> openSessions = null;
+                    boolean checkLiveness = System.nanoTime() - lastLivenessCheck >= LIVENESS_NANOS;
+                    for (var entry : items.entrySet()) {
+                        Item item = entry.getValue();
+                        if (!keys.contains(item.key())) {
+                            continue;
                         }
-                        openSessions.add(entry.getValue().session());
+                        if (!open.contains(item.key())) {
+                            entry.getKey().wake();
+                        } else if (checkLiveness && item.session() != null) {
+                            if (openSessions == null) {
+                                openSessions = new HashSet<>();
+                            }
+                            openSessions.add(item.session());
+                        }
                     }
-                }
-                if (openSessions != null) {
-                    Set<SessionKey> live = placements.findLivePullHeld(openSessions);
-                    lastLivenessCheck = System.nanoTime();
-                    snapshot.forEach((signal, item) -> {
-                        if (item.session() != null && open.contains(item.key())
-                                && !live.contains(item.session())) {
-                            signal.wake();
+                    if (openSessions != null) {
+                        Set<SessionKey> live = placements.findLivePullHeld(openSessions);
+                        lastLivenessCheck = System.nanoTime();
+                        for (var entry : items.entrySet()) {
+                            Item item = entry.getValue();
+                            if (item.session() != null && openSessions.contains(item.session())
+                                    && open.contains(item.key()) && !live.contains(item.session())) {
+                                entry.getKey().wake();
+                            }
                         }
-                    });
+                    }
                 }
             }
             if (!claims.isEmpty()) {
@@ -141,11 +147,13 @@ final class HolderWaits implements AutoCloseable {
             this.registry = registry;
         }
 
-        /** Waits for a wake, at most {@code nanos} and never longer than the safety interval. */
-        void await(long nanos) throws InterruptedException {
+        /** Waits for a wake, at most {@code nanos} and never longer than the safety interval; true if woken. */
+        boolean await(long nanos) throws InterruptedException {
             if (wakes.tryAcquire(Math.min(Math.max(nanos, 0), SAFETY_NANOS), TimeUnit.NANOSECONDS)) {
                 wakes.drainPermits();
+                return true;
             }
+            return false;
         }
 
         private void wake() {
