@@ -2395,6 +2395,15 @@ function testUpdaterMirrorConfiguration() {
     undefined,
     'Updater feeds must have one source of truth in the client code.',
   );
+  assert.equal(
+    typeof tauriConfig.plugins?.updater?.pubkey,
+    'string',
+    'The updater signature trust anchor must remain configured.',
+  );
+  assert.ok(
+    (tauriConfig.plugins?.updater?.pubkey ?? '').length > 0,
+    'The updater pubkey must be non-empty.',
+  );
   const main = fs.readFileSync(
     path.join(packageDir, 'src-tauri', 'src', 'main.rs'),
     'utf8',

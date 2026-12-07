@@ -1011,8 +1011,8 @@ where
     let mut successful_check = false;
     let mut errors = Vec::new();
     // Tauri stops at the first valid manifest, even when that feed has no
-    // update. Check each feed independently so a stale mirror cannot mask a
-    // newer GitHub release.
+    // update. Check each feed independently: a feed reporting no update no
+    // longer ends the search, and the first feed that offers an update wins.
     for endpoint in endpoints {
         match check(endpoint).await {
             Ok(Some(update)) => return Ok(Some(update)),
