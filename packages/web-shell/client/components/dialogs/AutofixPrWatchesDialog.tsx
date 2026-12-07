@@ -13,6 +13,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { isTaggedAbortError } from '../../utils/scheduledTaskManualRun';
 import {
   autofixPrWatchesKey,
   useAutofixPrWatches,
@@ -123,7 +124,7 @@ export function AutofixPrWatchesDialog({
   const sharedReload = sharedWatches?.reload;
   useEffect(() => {
     if (sharedReload) {
-      void sharedReload();
+      void sharedReload({ skipIfHidden: true });
     }
   }, [sharedReload]);
   const { lists, error, loaded } = sharedWatches ?? localWatches;
@@ -213,13 +214,20 @@ export function AutofixPrWatchesDialog({
     workspaceIds,
   ]);
 
-  const unreadable = useMemo(
-    () =>
-      workspaceIds.flatMap(
-        (id) => lists.get(autofixPrWatchesKey(id))?.unreadable ?? [],
-      ),
-    [lists, workspaceIds],
-  );
+  const unreadable = useMemo(() => {
+    const seenClones = new Set<string>();
+    const out: Array<{ pr: number; error: string }> = [];
+    for (const id of workspaceIds) {
+      const key = autofixPrWatchesKey(id);
+      const list = lists.get(key);
+      if (!list?.unreadable?.length) continue;
+      const cloneId = list.root ?? key;
+      if (seenClones.has(cloneId)) continue;
+      seenClones.add(cloneId);
+      out.push(...list.unreadable);
+    }
+    return out;
+  }, [lists, workspaceIds]);
 
   const [busyRow, setBusyRow] = useState<{
     key: string;
@@ -246,7 +254,17 @@ export function AutofixPrWatchesDialog({
       try {
         await work();
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
+        // Nothing tagged ever reached the daemon, so a dropped, replaced or
+        // refused row action is reported rather than looking like it worked.
+        // Only an untagged abort (a cleared session) stays silent.
+        const tagged = isTaggedAbortError(err);
+        if (
+          !tagged &&
+          err instanceof DOMException &&
+          err.name === 'AbortError'
+        ) {
+          return;
+        }
         onError(err, fallbackError);
       } finally {
         if (mountedRef.current) setBusyRow(null);

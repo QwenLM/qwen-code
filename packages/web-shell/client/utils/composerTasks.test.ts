@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
+} from '@qwen-code/sdk/daemon';
 import { getTranslator } from '../i18n';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
   getComposerTaskChipGroups,
+  getRemoteRunChipTasks,
   isComposerTask,
 } from './composerTasks';
 
@@ -104,6 +108,41 @@ describe('isComposerTask', () => {
     };
     expect(isComposerTask(historical)).toBe(false);
     expect(isComposerTask({ ...historical, isHistorical: false })).toBe(true);
+  });
+});
+
+describe('getRemoteRunChipTasks', () => {
+  it('shows live managed-host frames, including unclaimed runs, under their run IDs', () => {
+    const frame: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'chat',
+      runId: 'run-1',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      status: 'running',
+      activityAt: 100,
+      executionMode: 'managed-host',
+    };
+    const tasks = getRemoteRunChipTasks([
+      frame,
+      { ...frame, runId: 'run-2', status: 'queued', queuePosition: 2 },
+      { ...frame, runId: 'run-3', status: 'awaiting_approval' },
+      { ...frame, runId: 'local', executionMode: undefined },
+      { ...frame, runId: 'done', status: 'completed', recorded: false },
+      { ...frame, runId: 'failed', status: 'failed' },
+      { ...frame, runId: 'cancelled', status: 'cancelled' },
+      { ...frame, runId: 'offline', status: 'offline', retryable: true },
+    ]);
+
+    expect(tasks).toEqual([
+      { kind: 'remote-run', id: 'run-1', label: 'Reviewer', status: 'running' },
+      { kind: 'remote-run', id: 'run-2', label: 'Reviewer', status: 'queued' },
+      {
+        kind: 'remote-run',
+        id: 'run-3',
+        label: 'Reviewer',
+        status: 'awaiting_approval',
+      },
+    ]);
   });
 });
 
@@ -253,6 +292,26 @@ describe('buildTaskExplainQuestion', () => {
     expect(question).toContain('Elapsed: 1m 5s');
     expect(question).toContain('Command: npm run dev');
     expect(question).toContain('Working directory: /workspace');
+  });
+
+  it('does not repeat a described shell label alongside Description', () => {
+    const question = buildTaskExplainQuestion(
+      {
+        ...shellTask,
+        label: 'Capture review-pr completion (stage 20)',
+        description: 'Capture review-pr completion (stage 20)',
+        command: 'sleep 590 && gh run view',
+      },
+      en,
+    );
+    expect(question).not.toContain('Label:');
+    const matches =
+      question.match(/Capture review-pr completion \(stage 20\)/g) ?? [];
+    expect(matches).toHaveLength(1);
+    expect(question).toContain(
+      'Description: Capture review-pr completion (stage 20)',
+    );
+    expect(question).toContain('Command: sleep 590 && gh run view');
   });
 
   it('carries the agent prompt and only the last five activities', () => {
@@ -414,7 +473,7 @@ describe('buildTaskExplainQuestion', () => {
     // budget after every per-field excerpt has been applied.
     const overhead = en('tasks.explain.question', { facts: '' }).length;
     const scaffold =
-      'Kind: shell\nLabel: task\nStatus: running\nElapsed: 1m 5s\n' +
+      'Kind: shell\nStatus: running\nElapsed: 1m 5s\n' +
       'Description: task\nCommand: npm run dev\nWorking directory: ';
     const budget = 4096 - overhead;
     const question = buildTaskExplainQuestion(

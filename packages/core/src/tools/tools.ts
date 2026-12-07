@@ -7,6 +7,10 @@
 import type { ToolOutputSize } from './tool-output-size.js';
 import type { ApprovalMode } from '../config/approval-mode.js';
 import type { SubscriptionQuotaDisplay } from '../utils/subscription-quota.js';
+import type {
+  CodeModeData,
+  ProjectShellReceipt,
+} from '../code-mode/tool-call-runtime.js';
 import type { ShellResultDisplay } from '../utils/shell-result.js';
 import type { FunctionDeclaration, Part, PartListUnion } from '@google/genai';
 import { ToolErrorType } from './tool-error.js';
@@ -121,8 +125,14 @@ export interface ToolInvocation<
     shellExecutionConfig?: ShellExecutionConfig,
   ): Promise<TResult>;
 
+  /** Measured duration of work that is not recorded elsewhere. */
+  getAttributedDurationMs?(): number | undefined;
+
   /** Release prepared resources when the scheduler finalizes the call. */
   release?(): Promise<void>;
+
+  /** Original model input for a wrapped shell result, never execution input. */
+  setOriginalShellCommand?(command: string | null): void;
 }
 
 /**
@@ -313,6 +323,15 @@ export abstract class DeclarativeTool<
   TResult extends ToolResult,
 > implements ToolBuilder<TParams, TResult>
 {
+  declare readonly codeModeResultSignature?: string;
+  declare readonly codeModeResultKind?:
+    | 'paths'
+    | 'entries'
+    | 'matches'
+    | 'shell';
+  // Show the first line of the description before the model searches for this tool.
+  declare readonly alwaysListsWhenToUse?: boolean;
+
   constructor(
     readonly name: string,
     readonly displayName: string,
@@ -598,6 +617,9 @@ export interface ToolArtifact {
 }
 
 export interface ToolResult {
+  codeModeData?: CodeModeData;
+  /** In-process projection used only after a nested shell call settles. */
+  projectCodeModeShell?: ProjectShellReceipt;
   /** Numeric size before a producer reduces its semantic result. */
   rawOutputSize?: ToolOutputSize | null;
   /**

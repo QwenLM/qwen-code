@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RELEASE_TAG/RELEASE_VERSION/NPM_TAG/IS_DRY_RUN/labels/*_RESULT etc. are injected by the invoking steps' env blocks in release.yml (and the chrome-extension/vscode-companion release workflows); GITHUB_OUTPUT/GITHUB_REPOSITORY/GITHUB_SERVER_URL/RUNNER_TEMP are runner-provided.
 # Fail closed like the sibling runners in this directory. Without pipefail a
 # connection-level `gh` failure inside a `gh ... | jq ...` substitution reads as
 # an empty result (jq exits 0 on empty input), which sent notify-failure down
@@ -112,11 +113,15 @@ case "${step}" in
 
   pack-build)
     build_paths=('dist' 'packages/web-templates/src/generated')
+    if [[ -d 'dist-native' ]]; then
+      build_paths+=('dist-native')
+    fi
+    base_path_count=${#build_paths[@]}
     while IFS= read -r -d '' path; do
       build_paths+=("${path}")
     done < <(find packages integrations -type d -name node_modules -prune -o -type d -name dist -prune -print0)
     printf '%s\n' "${build_paths[@]}"
-    [[ ${#build_paths[@]} -gt 2 ]] || {
+    [[ ${#build_paths[@]} -gt ${base_path_count} ]] || {
       echo "::error::Pack Build Outputs found no build outputs beyond the hardcoded paths."
       exit 1
     }
@@ -292,7 +297,48 @@ case "${step}" in
         exit "${guard_status}"
       fi
       echo "Pushing release branch to remote..."
-      git push --set-upstream origin "${release_branch_name}" --follow-tags
+      # Best-effort mitigation for transient GitHub pre-receive workflow-check
+      # timeouts on a version-only release commit (`! [remote rejected]` with
+      # "Unable to determine if workflow can be created or updated due to
+      # timeout; `workflows` scope may be required.", seen in runs 46111541566
+      # and 46663399850). Four attempts with 60s / 180s / 360s backoff give a
+      # 10-minute bounded window (well under publish's 90-minute timeout);
+      # multi-hour outages still fail closed with git's original exit code.
+      # Retry only that exact timeout signature (never permission refusals or
+      # non-fast-forward rejections). Because `RELEASE_TAG` is created in a
+      # later step and `--force` is never used, a retry cannot overwrite a
+      # branch or break the resume path above.
+      push_log="$(mktemp)"
+      trap 'rm -f "${push_log:-}"' EXIT
+      push_delays=(0 60 180 360)
+      for attempt in 1 2 3 4; do
+        : > "${push_log}"
+        push_status=0
+        git push --set-upstream origin "${release_branch_name}" --follow-tags 2>&1 | tee "${push_log}" >&2 || {
+          pipe_statuses=("${PIPESTATUS[@]}")
+          push_status="${pipe_statuses[0]}"
+          if [[ "${pipe_statuses[1]:-0}" -ne 0 ]]; then
+            echo "::warning::push log capture failed; continuing on git's exit status (${push_status})"
+          fi
+        }
+        push_output="$(cat "${push_log}")"
+        if [[ "${push_status}" -eq 0 ]]; then
+          break
+        fi
+        if [[ "${push_output}" != *"remote rejected"* ]] ||
+          [[ "${push_output}" != *"Unable to determine if workflow can be created or updated due to timeout"* ]]; then
+          break
+        fi
+        if [[ "${attempt}" -lt 4 ]]; then
+          retry_delay="${push_delays[${attempt}]}"
+          echo "::warning::Release branch push rejected by GitHub workflow-check timeout (attempt ${attempt} of 4); retrying in ${retry_delay}s..."
+          sleep "${retry_delay}"
+        fi
+      done
+      rm -f "${push_log}"
+      if [[ "${push_status}" -ne 0 ]]; then
+        exit "${push_status}"
+      fi
     else
       echo "Dry run enabled. Skipping push."
     fi
@@ -322,6 +368,7 @@ case "${step}" in
     ;;
 
   publish-packages)
+    native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids dist/package.json --verify-dir dist-native)"
     package_names="$(node "$(dirname "$0")/../../scripts/release-packages.mjs")"
     publish_args=(--access public "--tag=${NPM_TAG}" --no-git-checks --provenance)
     while IFS= read -r name; do
@@ -332,6 +379,12 @@ case "${step}" in
       publish_args+=(--dry-run --force)
     fi
     corepack pnpm -r publish "${publish_args[@]}"
+    if [[ -n "${native_ids}" ]]; then
+      while IFS= read -r native_id; do
+        [[ -n "${native_id}" ]] || continue
+        publish_package "dist-native/${native_id}"
+      done <<< "${native_ids}"
+    fi
     publish_package 'dist'
     ;;
 

@@ -829,7 +829,12 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': 'Code Mode Only (Experimental)',
+  'Tool Mode': 'Tool Mode',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.',
+  Direct: 'Direct',
+  'Code Mode': 'Code Mode',
+  'Persistent REPL': 'Persistent REPL',
   'Mods (Experimental)': 'Mods (Experimental)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.',
@@ -1186,7 +1191,7 @@ export default {
   'Manage Qwen Code hooks': 'Manage Qwen Code hooks',
   'List all configured hooks': 'List all configured hooks',
   'No hooks were loaded.': 'No hooks were loaded.',
-  'skipped (unsupported args)': 'skipped (unsupported args)',
+  'skipped (invalid args)': 'skipped (invalid args)',
   // Hooks - Dialog
   Hooks: 'Hooks',
   'A hook stopped the turn: {{reason}}': 'A hook stopped the turn: {{reason}}',
@@ -1705,6 +1710,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.',
   'Voice Model': 'Voice Model',
+  'No voice detected. Please start speaking':
+    'No voice detected. Please start speaking',
   'Selected compaction model is unavailable.':
     'Selected compaction model is unavailable.',
   'Selected voice model is unavailable.':
@@ -1966,10 +1973,6 @@ export default {
     'Press any key to return to authentication type selection.',
   'Waiting for Qwen OAuth authentication...':
     'Waiting for Qwen OAuth authentication...',
-  'Authentication timed out. Please try again.':
-    'Authentication timed out. Please try again.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Waiting for auth... (Press ESC or CTRL+C to cancel)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':

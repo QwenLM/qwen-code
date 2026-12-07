@@ -42,6 +42,7 @@ export { buildSkillLlmContent } from './skill-utils.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  AutofixPrActivationError,
   ReviewWorkflowActivationError,
   collectAvailableSkillEntries,
   clearCollectedSkillEntriesCache,
@@ -64,20 +65,17 @@ const SKILL_TOOL_DESCRIPTION = `Execute a skill within the main conversation
 When users ask you to perform tasks, check if any of the available skills can help complete the task more effectively. Skills provide specialized capabilities and domain knowledge.
 
 How to invoke:
-- Use this tool with the skill name only (no arguments)
+- Pass only the skill name, with optional \`args\` for model-invocable commands.
 - Name the skill exactly as it appears in the available-skills listing; do not shorten or guess a spelling.
 - Examples:
   - \`skill: "pdf"\` - invoke the pdf skill
-  - \`skill: "xlsx"\` - invoke the xlsx skill
   - \`skill: "ms-office-suite:pdf"\` - invoke the pdf skill owned by the ms-office-suite extension
   - \`skill: "mcp-prompt", args: "topic"\` - invoke a model-invocable command with arguments
 
 Important:
 - Available skills are listed in <system-reminder> messages in the conversation; only use skills listed there.
 - A skill provided by an extension is registered as \`<extensionName>:<skillName>\` (e.g. \`ms-office-suite:pdf\`), so two extensions offering the same authored name are two different skills. Personal, project, and bundled skills keep the single name their author wrote and are never prefixed.
-- When a skill is relevant, you must invoke this tool IMMEDIATELY as your first action
-- NEVER just announce or mention a skill in your text response without actually calling this tool
-- This is a BLOCKING REQUIREMENT: invoke the relevant Skill tool BEFORE generating any other response about the task
+- When a listed skill is relevant, invoke it as your first action, before replying.
 - Do not invoke a skill that is already running
 - Do not use this tool for built-in CLI commands (like /help, /clear, etc.)
 - When executing scripts or loading referenced files, ALWAYS resolve absolute paths from skill's base directory. Examples:
@@ -244,7 +242,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           !skill ||
           !this.config.isSkillEnabled(skill) ||
           loaded?.content !==
-            buildSkillLlmContent(path.dirname(skill.filePath), skill.body)
+            buildSkillLlmContent(
+              path.dirname(skill.filePath),
+              skill.body,
+              skill,
+              this.config,
+            )
         ) {
           this.loadedSkillNames.delete(name);
           this.loadedSkillContentByName.delete(name);
@@ -512,6 +515,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
             buildSkillLlmContent(
               path.dirname(turnSkill.filePath),
               turnSkill.body,
+              turnSkill,
+              this.config,
             )
           );
         }
@@ -580,6 +585,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       const output = buildSkillLlmContent(
         path.dirname(skill.filePath),
         skill.body,
+        skill,
+        this.config,
       );
       skillByName.set(skill.name, { name: skill.name, output, config: skill });
     }
@@ -732,11 +739,21 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     try {
       await applySkillSideEffects(this.config, skill);
     } catch (error) {
-      if (!(error instanceof ReviewWorkflowActivationError)) throw error;
-      debugLogger.warn(
-        `Review workflow activation failed while restoring skill "${skill.name}" on resume:`,
-        error,
-      );
+      if (error instanceof ReviewWorkflowActivationError) {
+        debugLogger.warn(
+          `Review workflow activation failed while restoring skill "${skill.name}" on resume:`,
+          error,
+        );
+        return;
+      }
+      if (error instanceof AutofixPrActivationError) {
+        debugLogger.warn(
+          `autofix_pr tool activation failed while restoring skill "${skill.name}" on resume:`,
+          error,
+        );
+        return;
+      }
+      throw error;
     }
   }
 
@@ -1058,12 +1075,18 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         await this.applySideEffects(skill);
       } catch (error) {
         if (
-          !(error instanceof ReviewWorkflowActivationError) ||
-          !this.isSkillLoaded(this.params.skill)
+          error instanceof ReviewWorkflowActivationError &&
+          this.isSkillLoaded(this.params.skill)
         ) {
+          activationWarning = ` Warning: review workflow activation failed (${error.message}); workflow dispatch may be unavailable.`;
+        } else if (
+          error instanceof AutofixPrActivationError &&
+          this.isSkillLoaded(this.params.skill)
+        ) {
+          activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
+        } else {
           throw error;
         }
-        activationWarning = ` Warning: review workflow activation failed (${error.message}); workflow dispatch may be unavailable.`;
       }
       nestedSignal?.throwIfAborted();
 
@@ -1085,7 +1108,12 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       }
 
       const baseDir = path.dirname(skill.filePath);
-      const llmContent = buildSkillLlmContent(baseDir, skill.body);
+      const llmContent = buildSkillLlmContent(
+        baseDir,
+        skill.body,
+        skill,
+        this.config,
+      );
       this.onSkillLoaded(this.params.skill, llmContent, skill);
 
       if (!this.getPinnedSkill) void this.recordAutoSkillUsageBestEffort(skill);

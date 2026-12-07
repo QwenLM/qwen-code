@@ -7,7 +7,7 @@
 
 `/verify-pr` 执行 PR 的代码并报告实际发生了什么。它此前只在有人开口时才跑：一条 `@qwen-code /verify` 评论，或者 PR 上一条搭车启动该车道的 `/triage` 评论。维护者推了一个修复，就得再开口一次，而 PR 上那份报告描述的是一个已经不存在的 head。
 
-workflow 里写明了它为什么不自动，理由是 **agent 预算，不是容量**：一轮最多 120 分钟模型时间，而每个 `synchronize` 都会花掉一份，包括只改一个错别字的那些。
+workflow 里写明了它为什么不自动，理由是 **agent 预算，不是容量**：一轮最多 260 分钟模型时间（本车道设计时为 120，权衡逻辑不变），而每个 `synchronize` 都会花掉一份，包括只改一个错别字的那些。
 
 两件事改变了这个权衡：
 
@@ -108,7 +108,7 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 - **单点变异**：只把权限臂改回 `exit 0` + `verdict=skipped`，被 `expected +0 not to be +0` 击杀——该臂见证的是基础设施路由本身，而不是搭同一条测试里更早断言的便车。
 - **第二轮与第三轮变异**，每条都被专属断言击杀：去掉规则 1 的 `VERIFY_RESULT=success` → `skipped: expected '' to contain 'POST'`；回退到 `565fa64b` 或去掉 closed-PR 守卫的 `OWN_LOOKUP_OK` → `closed auto=true {"STUB_FAIL_LIST":"1"}: expected '' to contain 'POST'`；把静默条件从 `$OWN_RUNNING != true` 改回 `-z "$OWN_ID"` → `expected 'PATCH …' to be ''`（attempt 1 真实的 flaky 警告被 attempt 2 排队取消覆写）；去掉 `OWN_FLAKY` 保护 → `expected 'PATCH …' to contain 'POST'`；去掉 `FLAKE_VERDICT != flaky` → `expected '' to contain 'POST'`；把 `skipped`/`n/a` 提前到归属查询之前 → `skipped {"STUB_FAIL_LIST":"1"}: expected '' to contain 'POST'`（并有专属臂断言残留 `running` 在 `success + skipped/n/a` 时会被 PATCH 收尾）。另有对照臂：别的轮次的 `running` 评论、以及已确认无评论的已关闭 PR。
 - **第四轮变异**（「旧 `running`、新终态」选型顺序）：回退到 `9e9cfc48`（平铺 `last`）被 `plain-notice/cancel-no-head: expected '' to contain 'PATCH'` 击杀；把 `map(select(.running)) | last` 改成 `first` 被 `expected 'PATCH …/555' to contain '/issues/comments/557'` 击杀（中间夹着终态评论的双 `running` 必须选最新的 `running`）。
-- `node scripts/lint.js --actionlint`：exit 0。`check-workflow-size.sh` 与 `check-ci-budget.mjs` 均通过（没有新增 job，没有改 timeout）。
+- `node scripts/lint.js --actionlint`：exit 0。`check-workflow-size.sh` 与 `check-ci-budget.mjs` 均通过：没有新增 job；关闭时清扫的超时从 **5 分钟上调到 20 分钟**，`.ci-budget` 条目同步改为 `1 20 0`（覆盖多条在飞轮次顺序清扫、单轮卡死/限流约 100–140 秒加上回执收尾），`.size-baseline` 按实测文件大小重定。
 - `scripts/tests/qwen-runner-checkout-workflow.test.js`：26 通过。它的池派生现在从 `.github/actionlint.yaml` 读标签清单，而不是匹配某一个池的名字，所以 `verify` 迁池后仍被覆盖，未来新增的池也会自动加入。
 - `.github/scripts/qwen-triage-workflow.test.mjs`：**498 通过、42 失败——与基线提交在本机的结果逐条相同**（那 42 条是抖动门 harness，需要 macOS scripts 车道没有的 GNU 工具）。零新增失败。该套件里重新推导了两条钉扎：
   - 缓存 version 钉扎，与 vitest 那条同一个不变量；
@@ -122,7 +122,9 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 - 循环的可信反馈扫描按 bot 登录名排除评论。verify 报告由 `qwen-code-review-bot` 发出（在该账号于 PR #18614 上的报告评论上实测），正是它过滤的 `REVIEW_BOT`。注意 `<!-- qwen-triage:verify -->` 这个 marker **不**匹配它的 `qwen-triage `（以空格结尾）模式——起作用的是登录名过滤器，所以一旦发布身份变更，每份报告都会变成「可信人类反馈」。
 - `ci-flaky-rerun.mjs` 只针对 `Qwen Code CI`。
 - `qwen-triage-finalize.yml` 的 `workflow_run` 触发清单不含 `Qwen Triage`。
-- **`qwen-verify-cancel-on-close.yml`**（`pull_request_target: closed`，持 `actions: write`）读取本 workflow 产出的两样东西。Source 1 用 run 的 `display_title` 去匹配完整的 `run-name` 形状 `Qwen Triage — PR/Issue #N`，所以改动该模板——哪怕只是在 `#` 后多插一个空格——都会让排队中的轮次对清扫不可见。Source 2 读 bot 自有评论头部的 `verify-state=running` / `verify-run=` 行，用的是与发布器相同的「标记只算第一个空行之前的行」文法，所以重排该头部会让 comment run 的取消失效。它的测试把 `Resolve PR` 真实发出的正文喂进消费方自己的过滤器，并钉住 `run-name` 的组合方式，因此这两处绑定都会显式报错而不是静默失效。
+- **`qwen-verify-cancel-on-close.yml`**（`pull_request_target: closed`，持 `actions: write`；另有一个收尾 step 用评审 bot 的 PAT 运行）读取本 workflow 产出的两样东西，**并写第三样**：只要本轮**已终止**，它就替换该轮的 `running` 回执——无论是被本清扫取消（这也会取消 `publish-verify`），还是早已被其它方式置为 `completed`（手工取消、runner 死掉、上一轮清扫中途挂掉）。它绝不触碰仍在运行的轮次的回执，因为那个标记是 Source 2 唯一的归属键。该收尾 step 是同一套 header 文法的第三个解析者。Source 1 用 run 的 `display_title` 去匹配完整的 `run-name` 形状 `Qwen Triage — PR/Issue #N`，所以改动该模板——哪怕只是在 `#` 后多插一个空格——都会让排队中的轮次对清扫不可见。Source 2 读 bot 自有评论头部的 `verify-state=running` / `verify-run=` 行，用的是与发布器相同的「标记只算第一个空行之前的行」文法，所以重排该头部会让 comment run 的取消失效。它的测试把 `Resolve PR` 真实发出的正文喂进消费方自己的过滤器，并钉住 `run-name` 的组合方式，因此这两处绑定都会显式报错而不是静默失效。
+
+Source 1 刻意不再提供 legacy 兜底：`pull_requests[].number` 或相同 `head_branch` 不能区分同一 head 上的两个 PR——数组可能同时含两者，也可能在关闭后变空。因此没有 pin 的旧 `run-name` 轮次只准自然结束，绝不为了清扫而冒险取消另一个 PR 的活轮次。清扫与收尾遇到操作失败（列举/inspect、终止未确认、回执读不到、活轮/重跑仍阻塞收尾、PATCH 失败）时必须非零退出，不再假绿；非 verify 或关闭后新建轮次的跳过、已确认的 PR 重开、以及无 running 回执（尚未启动或已被发布器先行收尾）的轮次都不是失败。Step 1 轮询截止时仍未确认终止的已尝试取消 run 也会写入 `FINALIZE_IDS`：由 Step 2 自身的 `run_now == completed` 复核为晚落地的取消收尾，同时继续保护真正仍在运行的轮次。收尾与 Resolve PR、publisher 使用**同一个 `CI_BOT_PAT`**，每次 PATCH 前同时重读实时回执头部、该 run id 仍为 `completed`、以及 PR 仍为 `closed`。重试阶梯有界、严格校验 `gh api` 真实退出码（不吞掉非 2xx 打到 stdout 的错误正文）、限流走独立退避时长，读写均适用。检入的测试套件用有状态 fake `gh` 原样执行两个 `run:` 块，显式断言预期退出码、逐 run 调用轨迹、重复回执、重开、客户端报错后已终止、轮询后晚落地取消、重跑变活以及内嵌对照臂；并另行通过离线对抗变异逐点验证全部守卫。
 
 因此那条状态评论的注册是**强制**的，不再是 best-effort：`Resolve PR` 对 POST/PATCH 重试三次并要求成功，随后要求注册后的状态复查**确认 `OPEN`**（与清扫之间的 Dekker 互锁）。「已落库但客户端报错」的 POST 会被认领而非重发，因为发布器只终结同一 run id 中最新的那条 `running` 评论。三次 API 失败、或状态读不到，都**不写 verdict** 并以非零退出，让 `publish-verify` 发出基础设施通知；只有**确认**的非 `OPEN` 才算 `verdict=skipped` 的判定。解析不到 bot 登录名时无从认领，因此根本不重试 POST。
 

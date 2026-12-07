@@ -15,6 +15,7 @@ import {
   setupHostedTextSession,
   state,
   store,
+  wakeDeps,
 } from './hosted-harness-session.test-helper.js';
 import {
   sleep,
@@ -25,10 +26,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { type Server } from 'node:http';
 import supertest from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { HostedMcpSession } from './hosted-mcp-session.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
+import { HostedContextCompression } from './hosted-context-compression.js';
 
 // Phase 1 of the stateless Hosted Harness design: an idle Session drains
 // its non-terminal owners and seals its writer, and the next load cold-opens
@@ -697,9 +700,9 @@ describe('idle suspension', () => {
     const freeSlots = () =>
       (
         server as Server & {
-          harnessRegistration: { freeColdOpenSlots: () => number };
+          harnessRegistration: { freeClaimSlots: () => number };
         }
-      ).harnessRegistration.freeColdOpenSlots();
+      ).harnessRegistration.freeClaimSlots();
     expect(freeSlots()).toBe(1);
     let release!: () => void;
     const stall = new Promise<void>((resolve) => {
@@ -753,9 +756,9 @@ describe('idle suspension', () => {
     const freeSlots = () =>
       (
         server as Server & {
-          harnessRegistration: { freeColdOpenSlots: () => number };
+          harnessRegistration: { freeClaimSlots: () => number };
         }
-      ).harnessRegistration.freeColdOpenSlots();
+      ).harnessRegistration.freeClaimSlots();
     expect(freeSlots()).toBe(1);
     await headers(
       supertest(server).post('/internal/hosted-harness/v1/instance:drain'),
@@ -763,6 +766,152 @@ describe('idle suspension', () => {
       .send({ operationId: randomUUID(), expectedBootId: BOOT_ID })
       .expect(202);
     expect(freeSlots()).toBe(0);
+  });
+
+  it('counts opening and resident Sessions against the resident limit for claims only', async () => {
+    const server = await app(false, undefined, true, { maxSessions: 1 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    expect(freeSlots()).toBe(1);
+    let release!: () => void;
+    const stall = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let stalled = false;
+    state.appendFault = async (_journal, _records, _append) => {
+      if (!stalled) {
+        stalled = true;
+        await stall;
+      }
+      return false;
+    };
+    const creating = headers(supertest(server).post('/session'))
+      .send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+      })
+      .then((response) => response);
+    await vi.waitFor(
+      async () => {
+        expect(stalled).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    expect(freeSlots()).toBe(0);
+    release();
+    expect((await creating).status).toBe(200);
+    expect(freeSlots()).toBe(0);
+    const pushed = await headers(supertest(server).post('/session')).send({
+      sessionId: '44444444-4444-4444-8444-444444444444',
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(pushed.status).toBe(200);
+    expect(freeSlots()).toBe(0);
+  });
+
+  const turnSlotsOf =
+    (server: Server) =>
+    (...delivering: string[]): number | undefined =>
+      (
+        server as Server & {
+          harnessRegistration: {
+            freeTurnSlots: (
+              delivering: ReadonlySet<string>,
+            ) => number | undefined;
+          };
+        }
+      ).harnessRegistration.freeTurnSlots(new Set(delivering));
+
+  it('counts running Turns and delivered prompts against the Turn limit', async () => {
+    const server = await app(false, undefined, true, { maxTurns: 2 });
+    const turnSlots = turnSlotsOf(server);
+    const clientId = await createIdleSession(server);
+    expect(turnSlots()).toBe(2);
+    expect(turnSlots('other')).toBe(1);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    state.model.mockImplementationOnce(async () => {
+      await held;
+      return { text: 'done', model: 'test-model' };
+    });
+    const prompt = [{ type: 'text', text: 'hold the Turn' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    // A running Turn and a prompt delivered for its Session count once.
+    expect(turnSlots()).toBe(1);
+    expect(turnSlots(SESSION_ID)).toBe(1);
+    expect(turnSlots('other')).toBe(0);
+    release();
+    await vi.waitFor(() => expect(turnSlots()).toBe(2), {
+      timeout: settleTimeoutMs(),
+    });
+  });
+
+  it('counts a Session whose recovered Turn waits to be driven, whatever the case Java names it in', async () => {
+    const server = await app(false, undefined, true, { maxTurns: 2 });
+    const turnSlots = turnSlotsOf(server);
+    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await headers(supertest(server).post('/session'))
+      .send({ sessionId, sessionScope: 'thread', managedSessionStore: store() })
+      .expect(200);
+    expect(turnSlots()).toBe(2);
+    (
+      wakeDeps.last as { session: { recoveredTurn?: string } }
+    ).session.recoveredTurn = randomUUID();
+    expect(turnSlots()).toBe(1);
+    // A prompt delivered for it counts once, though Java may name it in another case.
+    expect(turnSlots(sessionId.toUpperCase())).toBe(1);
+  });
+
+  it('reports no Turn slots to hold prompts for without a limit or while draining', async () => {
+    expect(turnSlotsOf(await app(false, 'pod-a'))()).toBeUndefined();
+    const server = await app(false, 'pod-b', true, { maxTurns: 1 });
+    expect(turnSlotsOf(server)()).toBe(1);
+    await headers(
+      supertest(server).post('/internal/hosted-harness/v1/instance:drain'),
+    )
+      .send({ operationId: randomUUID(), expectedBootId: BOOT_ID })
+      .expect(202);
+    expect(turnSlotsOf(server)()).toBeUndefined();
+  });
+
+  it('counts a Session only once while its open finishes', async () => {
+    const server = await app(false, undefined, true, { maxSessions: 2 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    const original = HostedContextCompression.prototype.resume;
+    let duringOpen: number | undefined;
+    const resume = vi
+      .spyOn(HostedContextCompression.prototype, 'resume')
+      .mockImplementation(function (this: HostedContextCompression) {
+        duringOpen = freeSlots();
+        original.call(this);
+      });
+    try {
+      await createIdleSession(server);
+      expect(duringOpen).toBe(1);
+    } finally {
+      resume.mockRestore();
+    }
+    expect(freeSlots()).toBe(1);
   });
 
   it('a cap-refused create publishes nothing and leaves no opening debt', async () => {
@@ -888,5 +1037,58 @@ describe('idle suspension', () => {
     expect(busy.status).toBe(409);
     expect(busy.body.code).toBe('hosted_ownership_release_busy');
     release();
+  });
+
+  it('stopWriterRenewal stops both writer and activation lease renewals', async () => {
+    const renewActivation = vi.spyOn(
+      LocalManagedSessionAuthority.prototype,
+      'renewActivation',
+    );
+    const server = await app(false, 'pod-a', true);
+    try {
+      const created = await headers(supertest(server).post('/session')).send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: {
+          ...store(),
+          leaseDurationMs: 1_200,
+          writerToken: 'a'.repeat(32),
+        },
+        harnessPlacement: {
+          instanceId: 'pod-a',
+          bootId: BOOT_ID,
+          placementEpoch: 1,
+        },
+      });
+      expect(created.status).toBe(200);
+      await vi.waitFor(() => expect(renewActivation).toHaveBeenCalled(), {
+        timeout: 3_000,
+      });
+      await expect(
+        renewActivation.mock.results[0]!.value,
+      ).resolves.toBeDefined();
+      await Promise.allSettled(
+        renewActivation.mock.results.map((result) => result.value),
+      );
+      const registration = (
+        server as Server & {
+          harnessRegistration?: { stopWriterRenewal: (id: string) => void };
+        }
+      ).harnessRegistration!;
+      // Match owns()'s case-insensitive lookup and stop both periodic loops.
+      registration.stopWriterRenewal(SESSION_ID.toUpperCase());
+      expect(state.writerRenewalStops).toBe(1);
+      await Promise.allSettled(
+        renewActivation.mock.results.map((result) => result.value),
+      );
+      const callsAfterStop = renewActivation.mock.calls.length;
+      await sleep(1_000);
+      expect(renewActivation).toHaveBeenCalledTimes(callsAfterStop);
+      expect(statsOf(server).cleanSuspensions).toBe(0);
+      expect(statsOf(server).blockedTeardowns).toBe(0);
+      await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+    } finally {
+      renewActivation.mockRestore();
+    }
   });
 });

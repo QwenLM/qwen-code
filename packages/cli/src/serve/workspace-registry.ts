@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
+  getProjectKey,
   realpathNearestExisting,
-  sanitizeCwd,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   SessionNotFoundError,
@@ -104,12 +105,17 @@ function sameRuntimeDirectory(left: string, right: string): boolean {
 }
 
 function workspaceMemoryKey(workspaceCwd: string): string {
-  const encoded = sanitizeCwd(workspaceCwd);
-  // A case-insensitive macOS volume can alias keys before either exists.
-  return process.platform === 'darwin' ? encoded.toLowerCase() : encoded;
+  // Must mirror the project-memory directory name (see `getProjectKey`). The
+  // key is case-sensitive except on win32, so two spellings of one directory
+  // on a case-insensitive macOS volume register as separate workspaces with
+  // separate memory roots. Folding case here would not make their hashes
+  // match, and folding it into the key itself would orphan every directory
+  // this version writes.
+  return getProjectKey(workspaceCwd);
 }
 
 export interface WorkspaceGenerationGuard {
+  readonly id?: string;
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;
@@ -118,6 +124,7 @@ export interface WorkspaceGenerationGuard {
 export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
   let closed = false;
   return {
+    id: randomUUID(),
     get closed() {
       return closed;
     },

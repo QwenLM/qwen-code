@@ -1627,7 +1627,17 @@ describe('runPrepare (real git)', () => {
     runPrepare({ pr: 7, repo: 'o/r' });
     const paths = autofixPrPaths(clone, 7);
     const ended = { at: '2026-10-25T00:00:00.000Z', reason: 'kept' };
-    writeState(paths.statePath, { ...readState(paths.statePath)!, ended });
+    const lastWatch = {
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    };
+    writeState(paths.statePath, {
+      ...readState(paths.statePath)!,
+      ended,
+      lastWatch,
+    });
     run(clone, 'worktree', 'remove', '--force', paths.worktreePath);
     runPrepare({ pr: 7, repo: 'o/r' });
     expect(lastReport()).toMatchObject({
@@ -1636,6 +1646,7 @@ describe('runPrepare (real git)', () => {
       wasEnded: ended,
     });
     expect(readState(paths.statePath)!.ended).toBeUndefined();
+    expect(readState(paths.statePath)!.lastWatch).toEqual(lastWatch);
   });
 
   it('takes over a watch whose worktree was removed only once the PR passed its checks', () => {
@@ -1827,6 +1838,28 @@ describe('runPrepare (real git)', () => {
         /already has a watch/,
       );
       expect(readState(statePath())!.inPlace).toBeUndefined();
+    });
+
+    it('leaves a worktree watch restartable in its own mode, which the session menu relies on', () => {
+      // The Web Shell session menu restarts an ended watch with the mode it was
+      // started in. Forcing --in-place here dead-ends on "cleanup first" and
+      // discards the state; the classic retry must stay recoverable instead.
+      runPrepare({ pr: 7, repo: 'o/r' });
+      const recordedWorktree = readState(statePath())!.worktreePath;
+      expect(() => runPrepare({ pr: 7, repo: 'o/r', inPlace: true })).toThrow(
+        /already has a watch/,
+      );
+      // Not merely "no cleanup in the message": the classic retry must go all the
+      // way to the gh calls and re-record the worktree watch — runPrepare is void,
+      // so success means no throw plus these side effects. gh is shared with the
+      // first call, so assert a DELTA: it counts only what the retry itself did.
+      const ghCallsBeforeRetry = mocks.gh.mock.calls.length;
+      runPrepare({ pr: 7, repo: 'o/r' });
+      expect(mocks.gh.mock.calls.length).toBeGreaterThan(ghCallsBeforeRetry);
+      expect(existsSync(statePath())).toBe(true);
+      const classic = readState(statePath())!;
+      expect(classic.inPlace).toBeUndefined();
+      expect(classic.worktreePath).toBe(recordedWorktree);
     });
 
     it('classic prepare refuses an in-place state', () => {

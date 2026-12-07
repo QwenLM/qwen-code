@@ -543,6 +543,9 @@ export class NonSSEResponseError extends Error {
  */
 const PROVIDER_OUTPUT_BUDGET_KEYS = ['max_completion_tokens', 'max_new_tokens'];
 
+/** Output tokens a capped subscription thinking_budget leaves for the answer. */
+const SUBSCRIPTION_ANSWER_TOKENS = 8192;
+
 function hasProviderOutputBudgetKey(samplingParams: {
   [key: string]: unknown;
 }): boolean {
@@ -1849,6 +1852,7 @@ export class ContentGenerationPipeline {
 
     // The subscription gateway uses budget fields, including after the generic
     // Qwen disable path above has selected a chat-template switch.
+    let injectedThinkingBudget = false;
     if (
       this.contentGeneratorConfig.authType === 'qwen-subscription' &&
       (reasoningDisabled || effectiveReasoning !== undefined)
@@ -1872,6 +1876,7 @@ export class ContentGenerationPipeline {
         effectiveReasoning.effort &&
         typed['thinking_budget'] === undefined
       ) {
+        injectedThinkingBudget = true;
         // qwen4-max's thinking_budget ladder differs from qwen3.8: the server
         // maps 1-4096->low, 4097-131072->high, 131073-262144->xhigh. Scoped to
         // qwen4-max so other qwen4* and qwen3.8 subscription models keep their
@@ -1946,6 +1951,39 @@ export class ContentGenerationPipeline {
       }
       delete typed['max_output_tokens'];
     }
+    // From qwen4 on, max_tokens caps thinking plus answer and the gateway
+    // rejects a thinking_budget above it (400). The window clamp can push
+    // max_tokens below the ladder budget before compaction runs (#17258), so
+    // fit the injected budget under the final output cap, keeping room for
+    // the answer.
+    const outputBudget = getWireOutputBudget(providerRequest);
+    const injectedBudget = typed['thinking_budget'];
+    if (
+      injectedThinkingBudget &&
+      model.startsWith('qwen4') &&
+      typeof injectedBudget === 'number' &&
+      outputBudget !== undefined
+    ) {
+      const answerRoom = Math.min(
+        SUBSCRIPTION_ANSWER_TOKENS,
+        Math.floor(outputBudget / 2),
+      );
+      typed['thinking_budget'] = Math.min(
+        injectedBudget,
+        outputBudget - answerRoom,
+      );
+    }
+    // An empty generated object can mark thinking as enabled internally. Any
+    // provider-specific enable flag has been encoded by this point.
+    const wireReasoning = asObject(typed['reasoning']);
+    if (
+      wireReasoning &&
+      Object.keys(wireReasoning).length === 0 &&
+      this.contentGeneratorConfig.samplingParams?.['reasoning'] === undefined &&
+      this.contentGeneratorConfig.extra_body?.['reasoning'] === undefined
+    ) {
+      delete typed['reasoning'];
+    }
     return providerRequest;
   }
 
@@ -1981,7 +2019,8 @@ export class ContentGenerationPipeline {
   private requiresThinking(model: string): boolean {
     const normalizedModel = model.toLowerCase();
     return (
-      this.requiredThinkingModels.has(normalizedModel) ||
+      (retryContext.getStore()?.requiredThinking !== 'preserve-disable' &&
+        this.requiredThinkingModels.has(normalizedModel)) ||
       (this.contentGeneratorConfig.thinkingMandatory === true &&
         normalizedModel ===
           (this.contentGeneratorConfig.model ?? '').toLowerCase())
@@ -2202,15 +2241,14 @@ export class ContentGenerationPipeline {
       // matching; never throws, so awaiting cannot mask the original error,
       // and it must complete before a fast retry can race the file write.
       await this.invalidateOmniOssCacheOnError(openaiRequest, error);
-      if (retryContext.getStore()?.singleAttempt) {
-        return await this.handleError(error, context, request);
-      }
+      const retry = retryContext.getStore();
       const model = context.model.toLowerCase();
       const wireRequest = openaiRequest as Record<string, unknown> | undefined;
       const chatTemplateKwargs = wireRequest?.['chat_template_kwargs'] as
         | Record<string, unknown>
         | undefined;
       if (
+        (!retry?.singleAttempt || retry.requiredThinking === 'retry') &&
         (wireRequest?.['enable_thinking'] === false ||
           chatTemplateKwargs?.['enable_thinking'] === false ||
           // The tier-native family's disable shape (reasoning_effort:
@@ -2230,6 +2268,9 @@ export class ContentGenerationPipeline {
         } catch (retryError) {
           return await this.handleError(retryError, context, request);
         }
+      }
+      if (retry?.singleAttempt) {
+        return await this.handleError(error, context, request);
       }
       // A 400 on a request that actually carries inline media can be the
       // route rejecting the media shape (inline data-URL image, the
@@ -2377,6 +2418,11 @@ export class ContentGenerationPipeline {
         providerOverrides.toolResultContentFormat ??
         this.contentGeneratorConfig.toolResultContentFormat ??
         'parts',
+      useAudioDataUri:
+        providerOverrides.useAudioDataUri ??
+        DashScopeOpenAICompatibleProvider.isDashScopeProvider(
+          this.contentGeneratorConfig,
+        ),
       ...(toolCallParser ? { toolCallParser } : {}),
       ...(responseParsingOptions ? { responseParsingOptions } : {}),
       ...(taggedThinkingParser ? { taggedThinkingParser } : {}),

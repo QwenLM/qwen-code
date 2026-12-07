@@ -23,7 +23,10 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
-import { registerSessionPrBindingsRoutes } from './session-pr-bindings.js';
+import {
+  hydrateSessionPrsForStatus,
+  registerSessionPrBindingsRoutes,
+} from './session-pr-bindings.js';
 
 const watchMocks = vi.hoisted(() => ({
   collectActivePrWatches: vi.fn(),
@@ -236,6 +239,7 @@ function makeEntry(
 function appHarness(opts: {
   entries: WorkspaceEntry[];
   registryError?: Error;
+  daemonLog?: { warn: ReturnType<typeof vi.fn> };
 }) {
   const app = express();
   const sendBridgeError = vi.fn(
@@ -251,6 +255,7 @@ function appHarness(opts: {
       },
     } as never,
     sendBridgeError: sendBridgeError as never,
+    daemonLog: opts.daemonLog as never,
   });
   return { app, sendBridgeError };
 }
@@ -1192,5 +1197,88 @@ describe('GET /sessions/pr-bindings', () => {
 
     expect(body.partial).toBe(false);
     expect(body.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+  });
+
+  it('keeps bindings complete and emits one deduped daemonLog warning on malformed derived snapshots', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    const prPath = await seedBinding(cwd, SESSION_A, []);
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 19134,
+            url: 'https://github.com/acme/widgets/pull/19134',
+            createdAt: '2026-12-03T22:06:28.323Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const daemonLog = { warn: vi.fn() };
+    const { app } = appHarness({
+      entries: [makeEntry(makeRuntime(cwd))],
+      daemonLog,
+    });
+
+    const first = await request(app).get('/sessions/pr-bindings');
+    const second = await request(app).get('/sessions/pr-bindings');
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect((first.body as BindingsBody).partial).toBe(false);
+    expect((first.body as BindingsBody).bindings[0]?.prs[0]?.number).toBe(
+      19134,
+    );
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_A, dropped: '#19134 (issues)' },
+    );
+    // The durable marker is sidecar bookkeeping, never a published field.
+    expect(JSON.stringify(first.body)).not.toContain('issuesDropped');
+
+    // The status surface reads the same file, so it must share the dedupe
+    // identity with the scan rather than warn a second time for it.
+    await hydrateSessionPrsForStatus(prPath, SESSION_A, {}, daemonLog as never);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+
+    const entryOf = (extra: Record<string, unknown>) =>
+      JSON.stringify({
+        prs: [
+          {
+            number: 19134,
+            url: 'https://github.com/acme/widgets/pull/19134',
+            createdAt: '2026-12-03T22:06:28.323Z',
+            state: 'open',
+            ...extra,
+          },
+        ],
+      });
+
+    // A clean read re-arms the session: healing then re-breaking the same
+    // shape must warn again rather than stay silent for the daemon's life.
+    await fsp.writeFile(prPath, entryOf({}), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    await fsp.writeFile(prPath, entryOf({ issues: [19110] }), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+
+    // A different dropped shape is new information and warns immediately.
+    await fsp.writeFile(
+      prPath,
+      entryOf({ activity: { observedAt: 'not-a-time' } }),
+      'utf-8',
+    );
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(3);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_A, dropped: '#19134 (activity)' },
+    );
   });
 });

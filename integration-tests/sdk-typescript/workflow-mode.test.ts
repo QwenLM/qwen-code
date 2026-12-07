@@ -40,10 +40,7 @@ function currentText(body: Record<string, unknown>, marker: string): string {
     .join('\n');
 }
 
-describe.each([
-  { loop: 'legacy', shared: false },
-  { loop: 'shared', shared: true },
-])('DW04: native SDK session Workflow mode ($loop)', ({ shared }) => {
+describe('DW04: native SDK session Workflow mode', () => {
   let helper: SDKTestHelper;
   let server: FakeOpenAIServer;
   let cwd: string;
@@ -57,7 +54,7 @@ describe.each([
       JSON.stringify({
         security: { auth: { selectedType: 'openai' } },
         tools: { workflowsEnabled: true },
-        experimental: { unifiedAgentLoop: shared, eventBusAgentLoop: false },
+        experimental: { eventBusAgentLoop: false },
         memory: {
           enableManagedAutoMemory: false,
           enableManagedAutoDream: false,
@@ -91,11 +88,11 @@ describe.each([
       QWEN_CODE_SYSTEM_SETTINGS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_DISABLE_WORKFLOWS: '0',
-      // Arm-dependent: an unconditional '0' would force the shared arm onto
-      // the legacy loop now that the env override beats the setting.
-      QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
-      // Both arms stay off the kernel, so the shared arm runs the shared
-      // loop's procedural path even where the kernel is on by default.
+      // CI's current leg sets this to '0'; headless ignores it, but agents the
+      // session spawns would inherit it.
+      QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '1',
+      // The session stays off the kernel, so it runs the shared loop's
+      // procedural path even where the kernel is on by default.
       QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: '0',
       QWEN_DEBUG_LOG_FILE: '1',
       QWEN_CODE_DISABLE_CRON: '1',
@@ -179,12 +176,10 @@ describe.each([
         (text) => !text.includes("The user's message includes the"),
       ),
     ).toBe(true);
-    // The arm label must be real: the shared arm runs the shared loop, the
-    // legacy arm never calls runModelRound.
-    expect(sharedLoopRoundCount(join(home, 'runtime')) > 0).toBe(shared);
+    expect(sharedLoopRoundCount(join(home, 'runtime'))).toBeGreaterThan(0);
     expect([
       ...new Set(headlessLoopPaths(readDebugLogs(join(home, 'runtime')))),
-    ]).toEqual([shared ? 'shared' : 'legacy']);
+    ]).toEqual(['shared']);
   }, 120_000);
 
   it('honors explicit initial false over saved on and preserves it on the next resume', async () => {

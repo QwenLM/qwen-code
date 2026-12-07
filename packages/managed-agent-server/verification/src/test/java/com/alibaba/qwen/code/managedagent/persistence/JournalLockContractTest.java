@@ -123,6 +123,53 @@ class JournalLockContractTest {
         trace.assertOneTransaction(TENANT, SESSION);
     }
 
+    private List<String> commitStatements() {
+        trace.clear();
+        proxy.commit(TENANT, SESSION, TOKEN, genesis());
+        return trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+    }
+
+    @Test
+    void commitReadsItsSessionRootAndHeadOnce() {
+        var statements = commitStatements();
+        assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
+        assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+    }
+
+    @Test
+    void commitRegistersARootNoWriterRegistered() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET is_publication_retention_registered = 0 WHERE tenant_id = ?", TENANT);
+        commitStatements();
+        trace.assertRootBeforeHead(TENANT, SESSION);
+        assertThat(jdbc.queryForObject("SELECT is_publication_retention_registered FROM ma_session WHERE tenant_id = ?",
+                Integer.class, TENANT)).isEqualTo(1);
+    }
+
+    @Test
+    void commitRefusesARetiredSession() {
+        new ManagedSchemaJdbcTemplate(trace).update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(() -> proxy.commit(TENANT, SESSION, TOKEN, genesis()))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
+    }
+
+    @Test
+    void commitRefusesNewWorkWhileTheHeadNamesALifecycleOperation() {
+        proxy.commit(TENANT, SESSION, TOKEN, genesis());
+        new ManagedSchemaJdbcTemplate(trace).update("UPDATE ma_session_head SET operation_id = 'close' WHERE tenant_id = ?", TENANT);
+        byte[] records = ("{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"input.accepted\"}}\n"
+                + "{\"subtype\":\"managed_session_commit_v1\"}\n").getBytes(StandardCharsets.UTF_8);
+        String digest = DigestUtils.sha256Hex(records);
+        var turn = new CommitTransactionRequest("workspace", "writer", 1, 1, 0, "turn", "turn.submit", "turn", digest,
+                1, 1, 1, digest, null, digest, 0, null, 2, Base64.getEncoder().encodeToString(records), digest, List.of());
+        assertThatThrownBy(() -> proxy.commit(TENANT, SESSION, TOKEN, turn))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_admission_closed"));
+    }
+
     @Test
     void ordinaryReplayReturnsBeforeLockingTheHead() {
         proxy.commit(TENANT, SESSION, TOKEN, genesis());
@@ -220,7 +267,8 @@ class JournalLockContractTest {
     }
 
     private long roots() {
-        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")).count();
+        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")
+                || event.sql().contains("is_publication_retention_registered, retired_at from ma_session ")).count();
     }
 
     private long heads() {

@@ -8,6 +8,7 @@ import { randomUUID } from '../utils/random-uuid.js';
 import { useWorkspaceFileChanges } from './artifacts/useWorkspaceFileChanges';
 import { useModelRefresh } from '../hooks/useModelRefresh';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
+import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from '../hooks/useCapacityRecovery';
 import {
@@ -107,6 +108,10 @@ import { invokeSlashCommandHandler } from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
+  canRunDirectPrCommand,
+  dispatchDirectPrCommand,
+} from '../utils/pr-command';
+import {
   useContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
@@ -164,6 +169,7 @@ import {
   getFileChangesByTurn,
   getScheduledTasksByTurn,
 } from './artifacts/turnOutputSelectors';
+import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import styles from './ChatPane.module.css';
@@ -702,13 +708,24 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  // A late cancel settlement must not report on an unmounted pane, mirroring
+  // ChatSurface's mountedRef guard (the session owner alone stays current).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const transcriptViewportRef = useRef<MessageListHandle>(null);
   const {
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
+    messages,
     onAccept: (suggestion) => {
       editorRef.current?.insertText(suggestion);
     },
@@ -1181,6 +1198,71 @@ export function ChatPane({
           return true;
         }
       }
+      const prCommandMatch = !planOperation
+        ? trimmed.match(/^\/pr(?:\s+(.*))?$/s)
+        : null;
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
+        canRunDirectPrCommand({
+          sessionContextKind: connectionRef.current.sessionContext?.kind,
+          workspaceCwd: connectionRef.current.workspaceCwd,
+          commands: connectionRef.current.commands,
+        })
+      ) {
+        if (
+          shouldBlockComposerSubmit({
+            connectionStatus: connectionRef.current.status,
+            hasSession: Boolean(connectionRef.current.sessionId),
+          })
+        ) {
+          return false;
+        }
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('prCommand.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        const targetSessionId = connectionRef.current.sessionId;
+        const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
+        if (!targetSessionId || !targetWorkspaceCwd) return false;
+        const owner = sessionOwnerGuard.capture();
+        void dispatchDirectPrCommand({
+          inputText: text,
+          rawArgs: prCommandMatch[1] ?? '',
+          echoInput:
+            streamingStateRef.current === 'idle' &&
+            !sessionHasActivePromptRef.current,
+          store,
+          isOwnerCurrent: () => owner.isCurrent(),
+          sessionId: targetSessionId,
+          clientId: connectionRef.current.clientId,
+          workspaceCwd: targetWorkspaceCwd,
+          client: workspace.client,
+          capabilities: workspace.capabilities,
+          t,
+          onBoundPrs: () => {
+            sessionCatalogController.invalidateWorkspace(
+              catalogOwnerCwd ?? targetWorkspaceCwd,
+            );
+          },
+          dispatchStatus: (message, localCommandId) => {
+            store.dispatch([
+              {
+                type: 'status',
+                promptId: localCommandId,
+                text: message,
+                clearActiveText: false,
+              },
+            ]);
+          },
+        });
+        return true;
+      }
       if (!planOperation && /^\/goal(?:\s|$)/i.test(trimmed)) {
         // The same guard App.tsx applies before any slash handling: a control
         // that cannot reach the daemon must leave the text in the composer
@@ -1423,8 +1505,11 @@ export function ChatPane({
               notifyFirstPromptAdmitted,
               text,
             );
-      if (queued !== false && catalogOwnerCwd) {
-        sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+      if (queued !== false) {
+        clearFollowup();
+        if (catalogOwnerCwd) {
+          sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+        }
       }
       return queued;
     },
@@ -1452,6 +1537,8 @@ export function ChatPane({
       store,
       t,
       updateFailedPrompt,
+      workspace.capabilities,
+      workspace.client,
     ],
   );
 
@@ -1700,6 +1787,32 @@ export function ChatPane({
     submitPermission: submitPanePermission,
   });
 
+  // The status-line stop settles like the composer stop: through the
+  // controller (so the turn enters its cancelling phase) and through the same
+  // failure sink, keeping the pending cancel queue paired 1:1. A settlement is
+  // suppressed only when the pane unmounted or the session owner changed —
+  // both reset the failure queue, so nothing is left stranded for a later stop.
+  // A pane has no live turn id (its composer submits via actions.sendPrompt,
+  // not the controller's submit queue), so a late failure cannot be attributed
+  // to a specific turn here; that mirrors the composer path's limitation.
+  const handleStatusLineCancel = useCallback(() => {
+    const owner = sessionOwnerGuard.capture();
+    void surfaceController
+      .cancel()
+      .then((result) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        if (result.admission !== 'accepted') {
+          const message = t('chat.stopNotConfirmed');
+          handleSurfaceError(new Error(message), message);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!mountedRef.current || !owner.isCurrent()) return;
+        const message = t('chat.stopNotConfirmed');
+        handleSurfaceError(new Error(message, { cause }), message);
+      });
+  }, [surfaceController, sessionOwnerGuard, handleSurfaceError, t]);
+
   const reviewSourceRef = useRef({ messages, artifactsByTurn });
   reviewSourceRef.current = { messages, artifactsByTurn };
   const handleRightPanelOpen = useCallback(
@@ -1801,7 +1914,7 @@ export function ChatPane({
           })
           .catch((error: unknown) => {
             if (previewSessionIdRef.current !== sessionId) return;
-            reportError(error, 'Failed to preview attachment');
+            reportError(error, t('files.previewAttachmentFailed'));
           });
         return;
       }
@@ -1813,6 +1926,7 @@ export function ChatPane({
       handleRightPanelOpen,
       paneWorkspaceCwd,
       reportError,
+      t,
     ],
   );
 
@@ -1977,7 +2091,7 @@ export function ChatPane({
     (value: ReasoningSelection) =>
       actions
         .setReasoningEffort(value, {
-          persist: connection.sessionContext?.kind !== 'standalone',
+          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),
@@ -2106,6 +2220,13 @@ export function ChatPane({
             <SessionDetailsTooltip
               session={{
                 ...sessionSummary,
+                ...(connection.sessionContext?.kind !== 'standalone'
+                  ? {
+                      workspaceCwd:
+                        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+                        nonEmptyCwd(paneWorkspaceCwd),
+                    }
+                  : {}),
                 hasActivePrompt: sessionHasActivePrompt,
               }}
               label={headerLabel}
@@ -2355,6 +2476,21 @@ export function ChatPane({
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
+                          onCancel={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  handleStatusLineCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>. Skip
+                                  // coarse pointers: focusing would pop the soft
+                                  // keyboard the user just dismissed by tapping.
+                                  if (!isCoarsePointerDevice()) {
+                                    editorRef.current?.focus();
+                                  }
+                                }
+                          }
                           backgroundLabel={
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind
@@ -2466,6 +2602,7 @@ export function ChatPane({
                       followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
+                      followupSuggestions,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,

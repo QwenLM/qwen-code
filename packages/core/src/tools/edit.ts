@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
@@ -1078,6 +1079,12 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       }
 
       return {
+        ...codeModeFields(() => ({
+          created: editData.isNewFile,
+          ...(!editData.isNewFile && { replacements: editData.occurrences }),
+          ...(editData.recoveredFromStale && { recoveredFromStale: true }),
+          ...(this.params.modified_by_user && { modifiedByUser: true }),
+        })),
         llmContent: llmSuccessMessageParts.join(' '),
         returnDisplay: displayResult,
         ...(artifact ? { artifacts: [artifact] } : {}),
@@ -1125,20 +1132,17 @@ export class EditTool
   implements ModifiableDeclarativeTool<EditToolParams>
 {
   static readonly Name = ToolNames.EDIT;
+  override readonly codeModeResultSignature =
+    'created?: boolean; replacements?: number; recoveredFromStale?: boolean; modifiedByUser?: boolean';
   constructor(private readonly config: Config) {
     super(
       EditTool.Name,
       ToolDisplayNames.EDIT,
-      `Replaces text within a file. By default, replaces a single occurrence. Set \`replace_all\` to true when you intend to modify every instance of \`old_string\`. This tool requires providing significant context around the change to ensure precise targeting. Always use the ${ReadFileTool.Name} tool to examine the file's current content before attempting a text replacement.
+      `Replaces exact text in a file. Read the file's current contents with ${ReadFileTool.Name} before replacing text. Use an absolute path and pass literal old and new text, preserving whitespace and indentation.
 
-The user has the ability to modify the \`new_string\` content. If modified, this will be stated in the response.
+By default, include enough context for one exact match. No match is an error. Multiple matches are an error unless \`replace_all\` is true, which replaces every occurrence.
 
-Expectation for required parameters:
-1. \`file_path\` MUST be an absolute path; otherwise an error will be thrown.
-2. \`old_string\` MUST be the exact literal text to replace (including all whitespace, indentation, newlines, and surrounding code etc.).
-3. \`new_string\` MUST be the exact literal text to replace \`old_string\` with (also including all whitespace, indentation, newlines, and surrounding code etc.). Ensure the resulting code is correct and idiomatic.
-4. NEVER escape \`old_string\` or \`new_string\`, that would break the exact literal text requirement.
-**Important:** If ANY of the above are not satisfied, the tool will fail. CRITICAL for \`old_string\`: Must uniquely identify the single instance to change. Include enough context to uniquely identify the target, matching whitespace and indentation precisely. If this string matches multiple locations, or does not match exactly, the tool will fail.`,
+The user may modify \`new_string\`. The response reports any such change.`,
       Kind.Edit,
       {
         properties: {

@@ -452,6 +452,11 @@ scans are accepted as-is.
 
 1. With no setting and no alias, the daemon runs no view, writes no watch file
    and claims no ownership; the adapter's state detection is gone.
+   **Superseded by
+   [Web Shell session PR attention signals](2026-12-01-web-shell-pr-attention-signals.md)
+   §1:** with no events subscribed the daemon still runs UI observation (views,
+   watch files and ownership) in its workspace-scoped `pr-watch-ui/<hash>`
+   directory to feed the session-list badges; only prompt delivery stays off.
 2. With `events` set, a bound session receives each subscribed transition once,
    and an unsubscribed type is never recorded or delivered by **either**
    producer.

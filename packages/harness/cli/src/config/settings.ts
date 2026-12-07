@@ -38,6 +38,7 @@ import {
   ENV_SHELL_PREFIX_COMPAT,
   ENV_GIT_BASH_PATH,
   ENV_BASH_PATH,
+  ENV_INTEGRATION_ID,
   ENV_AGENT_SDK_ENTRYPOINT,
   normalizePath,
   runLogger,
@@ -469,6 +470,7 @@ export function loadEnvironment(
           const processOnlyKey =
             process.platform === 'win32' ? key.toUpperCase() : key;
           if (
+            processOnlyKey === ENV_INTEGRATION_ID ||
             processOnlyKey === ENV_AGENT_SDK_ENTRYPOINT ||
             productProcessOnlyEnvironmentVariables.has(processOnlyKey)
           ) {
@@ -842,9 +844,9 @@ export function loadFlagSettings(
 /**
  * Product-side deprecated-settings migration seam.
  *
- * The open-source CLI ships no migration; products install their migrator
- * through the Settings host context (`onResolved`) and delegate here, keeping
- * the startup side effect explicit at the call sites.
+ * The base CLI product ships no migration; commercial products install their
+ * migrator through the Settings host context (`onResolved`) and delegate here,
+ * keeping the startup side effect explicit at the call sites.
  *
  * @returns false when nothing was migrated.
  */

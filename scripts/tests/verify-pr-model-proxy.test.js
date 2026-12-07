@@ -751,6 +751,7 @@ describe('local container recipe pins', () => {
     const { parseShellCommand } = await import(
       '@qwen-code/qwen-code-core/utils/shellAstParser.js'
     );
+    expect(skill).toContain('node <trusted-clone>/scripts/verify-pr-clone.mjs');
     expect(skill).toContain(
       'cd <pr-clone> && node <trusted-clone>/scripts/verify-pr-prepare.mjs',
     );
@@ -995,6 +996,14 @@ describe('local container recipe pins', () => {
         .replaceAll('<round-id>', 'roundId')
         .replaceAll('pr<n>', 'prN')
         .replaceAll('<owner>/<repo>', 'owner/repo');
+      if (kind === 'clone') {
+        const match = text.match(
+          exact(
+            String.raw` <n> --repo (${repo}) --dest (${pathValue}) --force`,
+          ),
+        );
+        return match !== null && match[2] === '<pr-clone>';
+      }
       if (kind === 'prepare') {
         return (
           validCoordinate(text) ||
@@ -1037,6 +1046,16 @@ describe('local container recipe pins', () => {
       }
       if (kind === 'model-proxy') {
         return exact(String.raw` --listen ${value}`).test(text);
+      }
+      if (kind === 'assets') {
+        // `node <trusted-clone>/scripts/verify-pr-assets.mjs` — the local
+        // publish entry point added with #18778 (publish verify screenshots to
+        // the bot assets repository). Its parseArgs takes exactly these two
+        // coordinates, the reviewed repo, a per-round prefix, and the evidence
+        // files as positionals, so the documented call is pinned to that shape.
+        return exact(
+          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file.png> \.\.\.`,
+        ).test(text);
       }
       if (kind === 'credential-scan') return text === '/work';
       if (kind === 'watch-state') {
@@ -2867,13 +2886,19 @@ describe('local container recipe pins', () => {
         'rm -rf',
         'container=<name>',
         'cwd=<pr-clone>',
+        "devices['iPhone 13']",
+        'env(safe-area-inset-*)',
+        'grep: /@smoke/',
         'HARNESS_TURN_DEADLINE=600000',
         'href=""',
+        '*.mobile.spec.ts',
         'modelRequestsInFlightAtAbort=1',
         'QWEN_SANDBOX_IMAGE=ghcr.io/qwenlm/qwen-code:<label>',
         'QWEN_SANDBOX_IMAGE_TAG=<label>',
+        'QWEN_VERIFY_CHROMIUM=1',
         'QWEN_VERIFY_CREDENTIAL_FREE=1',
         'QWEN_VERIFY_JAVA=1',
+        'QWEN_VERIFY_WEBKIT=1',
         'qwen --version',
         'qwencode=<n>',
         'ref=refs/heads/<branch>',
@@ -2898,6 +2923,7 @@ describe('local container recipe pins', () => {
         '~/.config/gcloud',
         '~/.config/qwen-verify/review-openai-key',
         '~/.cache/qwen-verify/pr<n>/pr.json',
+        '~/.cache/qwen-verify/repo-cache/',
         '~/.local/share/qwen-verify/vm/',
         '/var/lib/qwen-verify/vm/',
       ]);
@@ -6797,6 +6823,16 @@ describe('local container recipe pins', () => {
             const helper = (family) =>
               typeof modulePath === 'string' &&
               modulePath.endsWith(`verify-pr-${family}.mjs`);
+            if (
+              [
+                '<owner/repo',
+                '> --prefix verify/pr<n>/<unique-round-id>',
+                '<evidence-file.png',
+                '> ...',
+              ].includes(raw) &&
+              helper('assets')
+            )
+              return true;
             if (raw === '2>/dev/null') {
               return name === 'kill' || modulePath === '-e';
             }
@@ -7623,13 +7659,15 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 29 &&
+        calls.length === 31 &&
+        families.filter((family) => family === 'clone').length === 1 &&
         families.filter((family) => family === 'prepare').length === 4 &&
         families.filter((family) => family === 'check').length === 5 &&
         families.filter((family) => family === 'guard').length === 3 &&
         families.filter((family) => family === 'watch-state').length === 12 &&
         families.filter((family) => family === 'watch-gate').length === 3 &&
         families.filter((family) => family === 'model-proxy').length === 1 &&
+        families.filter((family) => family === 'assets').length === 1 &&
         families.filter((family) => family === 'credential-scan').length ===
           1 &&
         actions.filter((action) => action === 'start').length === 5 &&
@@ -7638,9 +7676,75 @@ describe('local container recipe pins', () => {
       );
     };
     expect(await onlyDocumentedPrepareCalls(skill)).toBe(true);
+    for (const [label, mutated] of [
+      [
+        'assets publication escapes its per-round prefix',
+        skill.replace(
+          '--prefix verify/pr<n>/<unique-round-id>',
+          '--prefix ../escape',
+        ),
+      ],
+      [
+        'assets publication accepts a non-PNG evidence file',
+        skill.replace('<evidence-file.png>', '<secret.txt>'),
+      ],
+      [
+        'assets publication accepts zero evidence files',
+        skill.replace('  <evidence-file.png> ...', ''),
+      ],
+      [
+        'assets publication accepts nine evidence files',
+        skill.replace(
+          '<evidence-file.png> ...',
+          Array.from(
+            { length: 9 },
+            (_, index) => `<evidence-${index}.png>`,
+          ).join(' '),
+        ),
+      ],
+      [
+        'standalone endpoint-less gh api --input - block is rejected',
+        `${skill}\n\n\`\`\`bash\ngh api --input -\n\`\`\`\n`,
+      ],
+    ]) {
+      expect(mutated, label).not.toBe(skill);
+      expect(await onlyDocumentedPrepareCalls(mutated), label).toBe(false);
+    }
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
+      [
+        'clone helper run from untrusted PR clone',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <pr-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+        ),
+      ],
+      [
+        'clone helper escapes --dest via parent traversal',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ../escape --force',
+        ),
+      ],
+      [
+        'clone helper retargets --dest onto host guard state',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ~/.cache/qwen-verify-guard/pr<n>/<round-id> --force',
+        ),
+      ],
+      [
+        'clone helper omits --force required for re-runs',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone>',
+        ),
+      ],
+      [
+        'assets call with a filename in place of the literal ellipsis',
+        skill.replace('<evidence-file.png> ...', '<evidence-file.png> abc'),
+      ],
       [
         'guard start from untrusted PR clone',
         skill.replace(
@@ -9929,10 +10033,10 @@ describe('local container recipe pins', () => {
       'capture malformed duplicate and out-of-root arguments',
     );
     expect(skill).not.toMatch(
-      /node <pr-clone>\/scripts\/verify-pr-(prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)/,
+      /node <pr-clone>\/scripts\/verify-pr-(clone|prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)/,
     );
     expect(skill).not.toMatch(
-      /node scripts\/verify-pr-(prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)\.mjs/,
+      /node scripts\/verify-pr-(clone|prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)\.mjs/,
     );
     for (const [index, option, value, expected] of [
       [0, '--context', '<../forged.json>', false],
