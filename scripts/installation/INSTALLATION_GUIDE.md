@@ -90,6 +90,18 @@ Aliyun RAM role without static AccessKeys):
 - `ALIYUN_OIDC_PROVIDER_ARN`
 - `ALIYUN_OSS_ROLE_ARN`
 
+The Aliyun RAM role trust policy must accept the GitHub OIDC issuer
+`https://token.actions.githubusercontent.com` with audience `sts.aliyuncs.com`
+and the subject `repo:QwenLM/qwen-code:environment:production-release`; the
+release sync workflows request a token with exactly that audience, and a
+mismatch fails the sync before any upload.
+
+The previous static `ALIYUN_OSS_ACCESS_KEY_ID` /
+`ALIYUN_OSS_ACCESS_KEY_SECRET` secrets are no longer read by the release sync
+workflows. Revoke the `production-release` environment secrets once a
+post-merge OIDC sync has published successfully; keep the repository-level
+pair while the PR preview (web-shell visuals) publisher still reads it.
+
 The workflow defaults to the production OSS bucket and Hangzhou endpoint. Set
 these GitHub Actions variables only when the bucket, endpoint, or public base
 URL changes:

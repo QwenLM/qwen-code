@@ -24,7 +24,6 @@ jobs:
       contents: 'read'
     outputs:
       is_stable: '${{ steps.meta.outputs.is_stable }}'
-      preview_args: '${{ steps.flavor.outputs.preview_args }}'
 
     env:
       RELEASE_TAG: '${{ github.event.release.tag_name || inputs.tag }}'
@@ -100,7 +99,8 @@ jobs:
         env:
           PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'
         run: |-
-          npm run verify:installation-release -- --dir dist/standalone ${PREVIEW_ARGS}
+          # The --list-release-asset-paths pass verifies the directory (silently)
+          # before printing paths, so this single invocation is the verification.
           node scripts/verify-installation-release.js --dir dist/standalone --list-release-asset-paths ${PREVIEW_ARGS} > dist/release-assets.txt
 
       - name: 'Package Hosted Installation Assets'
@@ -215,6 +215,22 @@ jobs:
           set -euo pipefail
 
           mapfile -t release_assets < dist/release-assets.txt
+          # The manifest is produced by the untrusted prepare job and crosses
+          # the artifact boundary, so this privileged job must not trust its
+          # paths: reject any entry that does not resolve inside dist/standalone
+          # before handing it to the uploader.
+          standalone_root="$(realpath dist/standalone)"
+          for asset in "${release_assets[@]}"; do
+            [[ -n "${asset}" ]] || continue
+            resolved="$(realpath "${asset}")"
+            case "${resolved}" in
+              "${standalone_root}/"*) ;;
+              *)
+                echo "::error::manifest entry escapes dist/standalone: ${asset}" >&2
+                exit 1
+                ;;
+            esac
+          done
           node scripts/upload-aliyun-oss-assets.js \
             --bucket "${ALIYUN_OSS_BUCKET}" \
             --config "${RUNNER_TEMP}/.ossutilconfig" \
@@ -231,7 +247,7 @@ jobs:
           release_tmp_dir="$(mktemp -d)"
           trap 'rm -rf "${release_tmp_dir}"' EXIT
           base_url="${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"
-          curl -fsSL --connect-timeout 15 --max-time 300 "${base_url}/SHA256SUMS" -o "${release_tmp_dir}/SHA256SUMS"
+          curl -fsSL --proto '=https' --max-redirs 0 --connect-timeout 15 --max-time 300 "${base_url}/SHA256SUMS" -o "${release_tmp_dir}/SHA256SUMS"
           cmp -s "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS" || {
             echo "::error::Aliyun OSS SHA256SUMS does not match local dist/standalone/SHA256SUMS"
             diff -u "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS" || true
@@ -239,7 +255,7 @@ jobs:
           }
           while read -r _ asset; do
             [[ -n "${asset}" ]] || continue
-            curl -fsSL --connect-timeout 15 --max-time 600 "${base_url}/${asset}" -o "${release_tmp_dir}/${asset}"
+            curl -fsSL --proto '=https' --max-redirs 0 --connect-timeout 15 --max-time 600 "${base_url}/${asset}" -o "${release_tmp_dir}/${asset}"
           done < "${release_tmp_dir}/SHA256SUMS"
           (cd "${release_tmp_dir}" && sha256sum -c SHA256SUMS)
 

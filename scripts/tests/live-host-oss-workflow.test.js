@@ -24,6 +24,15 @@ describe('Live Host OSS mirror workflow', () => {
     );
   });
 
+  it('configures the STS session token and authenticates before configuring', () => {
+    expect(syncWorkflow).toContain('-t "$ALIBABA_CLOUD_SECURITY_TOKEN"');
+    expect(
+      syncWorkflow.indexOf("name: 'Authenticate to Aliyun via OIDC'"),
+    ).toBeLessThan(
+      syncWorkflow.indexOf("name: 'Configure Aliyun OSS credentials'"),
+    );
+  });
+
   it('runs only after a stable Live Host release or a manual re-run', () => {
     expect(syncWorkflow).not.toContain('pull_request:');
     expect(syncWorkflow).not.toContain('dry_run');

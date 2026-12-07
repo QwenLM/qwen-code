@@ -481,6 +481,27 @@ describe('Desktop OSS mirror workflow', () => {
     }
   });
 
+  it('grants the sync-oss permissions in the daily Desktop Checks caller', () => {
+    const checkWorkflow = readFileSync(
+      '.github/workflows/desktop-packaging-check.yml',
+      'utf8',
+    );
+    // A caller must grant every permission the called workflow's jobs declare,
+    // or the run fails to load before any `if` is evaluated.
+    expect(checkWorkflow).toContain("actions: 'read'");
+    expect(checkWorkflow).toContain("contents: 'write'");
+    expect(checkWorkflow).toContain("id-token: 'write'");
+  });
+
+  it('configures the STS session token and authenticates before configuring', () => {
+    expect(syncWorkflow).toContain('-t "$ALIBABA_CLOUD_SECURITY_TOKEN"');
+    expect(
+      syncWorkflow.indexOf("name: 'Authenticate to Aliyun via OIDC'"),
+    ).toBeLessThan(
+      syncWorkflow.indexOf("name: 'Configure Aliyun OSS credentials'"),
+    );
+  });
+
   it('publishes verified versioned assets before advancing the OSS feed', () => {
     const sync = getWorkflowJob(syncWorkflow, 'sync');
     const prepare = getWorkflowStep(sync, 'Verify and prepare mirror assets');

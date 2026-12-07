@@ -3336,8 +3336,13 @@ describe('standalone release packaging', () => {
       'npm run package:hosted-installation -- --out-dir dist/installation',
     );
     expect(ossWorkflow).toContain('--list-release-asset-paths');
-    expect(ossWorkflow).toContain(
+    // The list pass verifies the directory (silently) before printing paths, so
+    // it must be the only verification invocation in the prepare job.
+    expect(ossWorkflow).not.toContain(
       'npm run verify:installation-release -- --dir dist/standalone',
+    );
+    expect(ossWorkflow).toContain(
+      'node scripts/verify-installation-release.js --dir dist/standalone --list-release-asset-paths ${PREVIEW_ARGS} > dist/release-assets.txt',
     );
     expect(ossWorkflow).toContain('if [ -f pnpm-lock.yaml ]');
     expect(ossWorkflow).toContain('corepack pnpm install --frozen-lockfile');
@@ -3349,7 +3354,14 @@ describe('standalone release packaging', () => {
     // asking a pre-flavor tag for preview archives fails the sync.
     expect(ossWorkflow).not.toContain('vars.OPENTUI_PREVIEW_RELEASE_ENABLED');
     expect(ossWorkflow).toContain('dist/standalone/*-opentui-preview.*');
-    expect(ossWorkflow).toContain('steps.flavor.outputs.preview_args');
+    // The preview flavour is consumed inside prepare via the step output, not
+    // advertised as a job output that nothing reads.
+    expect(ossWorkflow).toContain(
+      "PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'",
+    );
+    expect(ossWorkflow).not.toContain(
+      "preview_args: '${{ steps.flavor.outputs.preview_args }}'",
+    );
     expect(ossWorkflow).toContain('--include-opentui-preview');
     expect(ossWorkflow).toContain("id-token: 'write'");
     const syncJobSection = ossWorkflow.slice(ossWorkflow.indexOf('\n  sync:'));
@@ -3357,6 +3369,14 @@ describe('standalone release packaging', () => {
     expect(syncJobSection).toContain("id-token: 'write'");
     expect(syncJobSection).not.toContain('pnpm install');
     expect(syncJobSection).not.toContain('npm ci');
+    // The STS session token must reach ossutil config, and the OIDC step must
+    // run before the config step consumes its outputs.
+    expect(syncJobSection).toContain('-t "${ALIBABA_CLOUD_SECURITY_TOKEN}"');
+    expect(
+      syncJobSection.indexOf("name: 'Authenticate to Aliyun via OIDC'"),
+    ).toBeLessThan(
+      syncJobSection.indexOf("name: 'Configure Aliyun OSS Credentials'"),
+    );
     const prepareJobSection = ossWorkflow.slice(
       0,
       ossWorkflow.indexOf('\n  sync:'),
@@ -3421,6 +3441,13 @@ describe('standalone release packaging', () => {
     const syncStep = ossWorkflow.slice(syncStepIndex, verifyStepIndex);
     expect(syncStep).not.toContain('dist/installation/');
     expect(syncStep).not.toContain('installation/install-qwen-standalone.sh');
+    // The manifest crosses the prepare→sync artifact boundary, so the
+    // privileged job must reject any path that resolves outside dist/standalone.
+    expect(syncStep).toContain(
+      'mapfile -t release_assets < dist/release-assets.txt',
+    );
+    expect(syncStep).toContain('standalone_root="$(realpath dist/standalone)"');
+    expect(syncStep).toContain('manifest entry escapes dist/standalone');
     const syncHostedStep = ossWorkflow.slice(
       syncHostedStepIndex,
       verifyHostedStepIndex,
@@ -3450,6 +3477,11 @@ describe('standalone release packaging', () => {
     );
     expect(ossWorkflow).toContain(
       'base_url="${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"',
+    );
+    // The published HTTPS base must be exercised without a redirect or a
+    // plain-http fallback, matching the installers that hardcode that URL.
+    expect(ossWorkflow).toContain(
+      "curl -fsSL --proto '=https' --max-redirs 0 --connect-timeout 15 --max-time 300 \"${base_url}/SHA256SUMS\"",
     );
     expect(ossWorkflow).toContain(
       'cmp -s "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS"',
@@ -3531,6 +3563,12 @@ describe('standalone release packaging', () => {
     expect(guide).toContain('installation/uninstall-qwen-standalone.ps1');
     expect(guide).toContain('ALIYUN_OIDC_PROVIDER_ARN');
     expect(guide).toContain('ALIYUN_OSS_ROLE_ARN');
+    expect(guide).toContain('sts.aliyuncs.com');
+    expect(guide).toContain(
+      'repo:QwenLM/qwen-code:environment:production-release',
+    );
+    expect(guide).toContain('ALIYUN_OSS_ACCESS_KEY_ID');
+    expect(guide).toContain('ALIYUN_OSS_ACCESS_KEY_SECRET');
     expect(guide).toContain('ALIYUN_OSS_BUCKET');
     expect(guide).toContain('ALIYUN_OSS_ENDPOINT');
     expect(guide).toContain('hosted entrypoint');
