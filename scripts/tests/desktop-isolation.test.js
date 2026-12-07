@@ -399,6 +399,7 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
     expect(desktopJob.strategy.matrix.os).toEqual([
       'ubuntu-22.04',
       'windows-2022',
+      'macos-latest',
     ]);
     expect(desktopJob['continue-on-error']).toBeUndefined();
     // The shell lane runs in parallel with build; publish joins on both, so
