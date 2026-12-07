@@ -3584,7 +3584,9 @@ test(
     await assert.rejects(manager.start(), /Manager lock ownership lost/);
     assert.equal(lateReplyReturned, true);
     assert.ok(
-      !f.calls.some(({ args }) => args[0] === 'network' && args[1] === 'create'),
+      !f.calls.some(
+        ({ args }) => args[0] === 'network' && args[1] === 'create',
+      ),
     );
     assert.equal(await readFile(lockFile, 'utf8'), '99999999:foreign\n');
   },
