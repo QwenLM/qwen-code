@@ -918,7 +918,11 @@ export interface DaemonSessionActions {
   listSources(): Promise<SessionSourcesResult>;
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult>;
   removeSource(sourceId: string): Promise<SessionSourceRemoveResult>;
-  branchSession(options?: DaemonBranchSessionRequest): Promise<{
+  branchSession(
+    options?: DaemonBranchSessionRequest,
+    /** Prepare destination-scoped client state when the branch is created, even if navigation changed. */
+    onCreated?: (sessionId: string) => void,
+  ): Promise<{
     sessionId: string;
     displayName: string;
     switchStarted: boolean;

@@ -2345,7 +2345,8 @@ describe('createDaemonSessionActions', () => {
       },
     );
 
-    const pending = actions.branchSession({ name: 'Late branch' });
+    const onCreated = vi.fn();
+    const pending = actions.branchSession({ name: 'Late branch' }, onCreated);
     await actions.clearSession();
     branched.resolve({
       sessionId: 'session-b',
@@ -2361,6 +2362,7 @@ describe('createDaemonSessionActions', () => {
     await Promise.resolve();
     expect(sessionRef.current).toBeUndefined();
     expect(pendingSessionLoadRef.current).toBeUndefined();
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith('session-b');
     expect(source.client.detachSession).toHaveBeenCalledWith(
       'session-b',
       'client-b',
@@ -7633,10 +7635,17 @@ describe('createDaemonSessionActions', () => {
       addNotice,
       session,
     });
-    const branch = actions.branchSession({ atRecordId: 'checkpoint-1' });
+    const onCreated = vi.fn(() => {
+      expect(pendingSessionLoadRef.current).toBeUndefined();
+    });
+    const branch = actions.branchSession(
+      { atRecordId: 'checkpoint-1' },
+      onCreated,
+    );
     await vi.waitFor(() => {
       expect(pendingSessionLoadRef.current?.sessionId).toBe('checkpoint-child');
     });
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith('checkpoint-child');
 
     const pendingLoad = pendingSessionLoadRef.current;
     if (!pendingLoad) throw new Error('Expected a pending checkpoint load');

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AssistantMessage } from './AssistantMessage';
+import { SelectionActionsContext } from './SelectionActionsContext';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
 import { SelectionCopyMenu as TranscriptSelectionCopyMenu } from './SelectionCopyMenu.transcript-stub';
 import { I18nProvider } from '../../i18n';
@@ -18,9 +20,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-function mount(
-  enabled = true,
-  content = 'reply',
+function mountBody(
+  body: (value: string) => ReactNode,
+  content: string,
   language: 'en' | 'zh-CN' = 'en',
 ) {
   if (!container) container = document.createElement('div');
@@ -32,15 +34,7 @@ function mount(
       root.render(
         <I18nProvider language={language}>
           <WebShellPortalRootContext.Provider value={portal}>
-            <SelectionCopyMenu
-              className="reply-body"
-              content={value}
-              enabled={enabled}
-            >
-              <p>
-                Before <strong>bold text</strong> after
-              </p>
-            </SelectionCopyMenu>
+            {body(value)}
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,
       ),
@@ -48,37 +42,255 @@ function mount(
   render(content);
   return render;
 }
+
+function mount(
+  enabled = true,
+  content = 'reply',
+  language: 'en' | 'zh-CN' = 'en',
+  onExplainSelection?: (text: string) => void,
+) {
+  return mountBody(
+    (value) => (
+      <SelectionCopyMenu
+        className="reply-body"
+        content={value}
+        enabled={enabled}
+        onExplainSelection={onExplainSelection}
+      >
+        <p>
+          Before <strong>bold text</strong> after
+        </p>
+      </SelectionCopyMenu>
+    ),
+    content,
+    language,
+  );
+}
+function select(node: Node, start: number, end: number) {
+  const range = document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, end);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+}
+
+function pointer(type: string, target: Element, pointerType = 'mouse') {
+  const event = new MouseEvent(type, { bubbles: true, button: 0 });
+  Object.defineProperty(event, 'pointerType', { value: pointerType });
+  return act(async () => target.dispatchEvent(event));
+}
+
 async function choose(
   pointerType = 'mouse',
   releaseOutside = false,
   startOutside = false,
+  beforeRelease?: () => void,
 ) {
-  const pointer = (type: string) => {
-    const event = new MouseEvent(type, { bubbles: true, button: 0 });
-    Object.defineProperty(event, 'pointerType', { value: pointerType });
-    return event;
-  };
-  await act(async () =>
-    (startOutside
-      ? document.body
-      : container.querySelector('strong')!
-    ).dispatchEvent(pointer('pointerdown')),
+  const strong = container.querySelector('strong')!;
+  await pointer(
+    'pointerdown',
+    startOutside ? document.body : strong,
+    pointerType,
   );
-  const text = container.querySelector('strong')!.firstChild!;
-  const range = document.createRange();
-  range.setStart(text, 0);
-  range.setEnd(text, 4);
-  window.getSelection()!.removeAllRanges();
-  window.getSelection()!.addRange(range);
-  await act(async () =>
-    (releaseOutside
-      ? document.body
-      : container.querySelector('strong')!
-    ).dispatchEvent(pointer('pointerup')),
+  select(strong.firstChild!, 0, 4);
+  beforeRelease?.();
+  await pointer(
+    'pointerup',
+    releaseOutside ? document.body : strong,
+    pointerType,
   );
 }
 
+async function rightClick(
+  target = container.querySelector('strong')!,
+  clientX = 45,
+  clientY = 50,
+) {
+  const event = new MouseEvent('contextmenu', {
+    bubbles: true,
+    cancelable: true,
+    button: 2,
+    clientX,
+    clientY,
+  });
+  await act(async () => target.dispatchEvent(event));
+  return event.defaultPrevented;
+}
+
+function menuButtons() {
+  return [...portal.querySelectorAll('button')];
+}
+
+function menuAction(label: string) {
+  return menuButtons().find((button) => button.textContent === label)!;
+}
+
 describe('SelectionCopyMenu', () => {
+  it('explains the captured selection during streaming and shows why branching is disabled', async () => {
+    const explain = vi.fn();
+    const explainWithoutContext = vi.fn();
+    const branch = vi.fn();
+    const render = mountBody(
+      (value) => (
+        <SelectionActionsContext.Provider
+          value={{ explain, explainWithoutContext, branch }}
+        >
+          <AssistantMessage content={value} isStreaming />
+        </SelectionActionsContext.Provider>
+      ),
+      'Before **bold text** after',
+    );
+    await choose('mouse', true, false, () =>
+      render('Before **bold text** after the first delta'),
+    );
+    expect(menuButtons().map((button) => button.textContent)).toEqual([
+      'Explain selection',
+      'Explain without conversation context',
+      'Branch conversation from here',
+      'Copy plain text',
+      'Copy Markdown',
+    ]);
+    const branchButton = menuAction('Branch conversation from here');
+    expect(branchButton.disabled).toBe(true);
+    expect(portal.textContent).toContain(
+      'Wait for the current response to finish.',
+    );
+    expect(explain).not.toHaveBeenCalled();
+    expect(explainWithoutContext).not.toHaveBeenCalled();
+    await act(async () => {
+      render('New Markdown after a stream delta');
+      window.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      document.dispatchEvent(new Event('scroll'));
+    });
+    await act(async () => menuAction('Explain selection').click());
+    expect(explain).toHaveBeenCalledExactlyOnceWith('bold');
+    expect(explainWithoutContext).not.toHaveBeenCalled();
+    expect(branch).not.toHaveBeenCalled();
+    expect(menuButtons()).toHaveLength(0);
+  });
+
+  it('dismisses a live snapshot when the reply settles without changing its text', async () => {
+    const content = 'Before **bold text** after';
+    const explain = vi.fn();
+    let streaming = true;
+    const render = mountBody(
+      (value) => (
+        <SelectionActionsContext.Provider value={{ explain }}>
+          <AssistantMessage content={value} isStreaming={streaming} />
+        </SelectionActionsContext.Provider>
+      ),
+      content,
+    );
+    await choose();
+    expect(menuAction('Explain selection')).toBeDefined();
+
+    streaming = false;
+    render(content);
+    expect(menuButtons()).toHaveLength(0);
+    await choose();
+    expect(menuAction('Explain selection')).toBeDefined();
+    await act(async () => document.dispatchEvent(new Event('scroll')));
+    expect(menuButtons()).toHaveLength(0);
+  });
+
+  it('branches at the reply checkpoint even when explanation is unavailable', async () => {
+    const branch = vi.fn();
+    mountBody(
+      (value) => (
+        <SelectionActionsContext.Provider value={{ branch }}>
+          <AssistantMessage content={value} branchRecordId="checkpoint" />
+        </SelectionActionsContext.Provider>
+      ),
+      'Before **bold text** after',
+    );
+    await choose();
+    expect(menuAction('Explain selection')).toBeUndefined();
+    expect(menuAction('Explain without conversation context')).toBeUndefined();
+    await act(async () => menuAction('Branch conversation from here').click());
+    expect(branch).toHaveBeenCalledExactlyOnceWith('checkpoint', 'bold');
+    expect(menuButtons()).toHaveLength(0);
+  });
+
+  it.each([
+    ['Copy plain text', 'bold'],
+    ['Copy Markdown', '**bold**'],
+  ])('uses the captured selection for %s', async (label, output) => {
+    const write = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue();
+    mount(true, 'reply', 'en', vi.fn());
+    await choose();
+    expect(menuButtons().map((button) => button.textContent)).toEqual([
+      'Explain selection',
+      'Copy plain text',
+      'Copy Markdown',
+    ]);
+    await act(async () => menuAction(label).click());
+    expect(write).toHaveBeenCalledExactlyOnceWith(output);
+    expect(menuButtons()).toHaveLength(0);
+  });
+
+  it('leaves right-click native even with an actionable selection', async () => {
+    const rects = [new DOMRect(20, 40, 70, 20)];
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
+      Object.assign(rects, { item: (index: number) => rects[index] ?? null }),
+    );
+    mount(true, 'reply', 'en', vi.fn());
+    await choose();
+    expect(menuAction('Explain selection')).toBeDefined();
+    expect(await rightClick()).toBe(false);
+  });
+
+  it('does not open for collapsed or cross-reply selections', async () => {
+    mount(true, 'reply', 'en', vi.fn());
+    const strong = container.querySelector('strong')!;
+    const text = strong.firstChild!;
+    await pointer('pointerdown', strong);
+    select(text, 0, 0);
+    await pointer('pointerup', strong);
+    expect(menuButtons()).toHaveLength(0);
+
+    const outsideText = document.createTextNode('Another reply');
+    container.append(outsideText);
+    await pointer('pointerdown', strong);
+    select(text, 0, 4);
+    window.getSelection()!.getRangeAt(0).setEnd(outsideText, 7);
+    await pointer('pointerup', container);
+    expect(menuButtons()).toHaveLength(0);
+  });
+
+  it('offers only Markdown copy when the selection has no text', async () => {
+    mount(true, 'reply', 'en', vi.fn());
+    const body = container.querySelector('.reply-body')!;
+    const image = document.createElement('img');
+    image.src = '/image.png';
+    body.append(image);
+    await pointer('pointerdown', body);
+    select(body, body.childNodes.length - 1, body.childNodes.length);
+    await pointer('pointerup', body);
+    expect(menuAction('Explain selection')).toBeUndefined();
+    expect(menuAction('Copy plain text').disabled).toBe(true);
+    expect(menuAction('Copy Markdown').disabled).toBe(false);
+  });
+
+  it('dismisses the popover on Escape and on an outside click', async () => {
+    const explain = vi.fn();
+    mount(true, 'reply', 'en', explain);
+    await choose();
+    await act(async () =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
+    );
+    expect(menuButtons()).toHaveLength(0);
+    await choose();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      await pointer(type, document.body);
+    }
+    expect(menuButtons()).toHaveLength(0);
+    expect(explain).not.toHaveBeenCalled();
+  });
+
   it('opens when dragging from the reply and releasing outside its body', async () => {
     mount();
     await choose('mouse', true);

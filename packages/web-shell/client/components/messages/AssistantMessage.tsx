@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -15,6 +16,7 @@ import {
   ThumbsUpIcon,
 } from 'lucide-react';
 import { Markdown } from './Markdown';
+import { SelectionActionsContext } from './SelectionActionsContext';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
@@ -67,6 +69,7 @@ export interface AssistantMessageProps {
   isStreaming?: boolean;
   timestamp?: number;
   onBranchSession?: () => void | Promise<void>;
+  branchRecordId?: string;
   showFooterActions?: boolean;
   footerAlwaysVisible?: boolean;
   showBranchAction?: boolean;
@@ -92,6 +95,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   isStreaming,
   timestamp,
   onBranchSession,
+  branchRecordId,
   showFooterActions = false,
   footerAlwaysVisible = false,
   showBranchAction = false,
@@ -107,6 +111,17 @@ export const AssistantMessage = memo(function AssistantMessage({
 }: AssistantMessageProps) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
+  const { explain, explainWithoutContext, branch } = useContext(
+    SelectionActionsContext,
+  );
+  const branchSelection =
+    typeof branch !== 'function'
+      ? branch
+      : isStreaming
+        ? 'assistant.branchSelectionBusy'
+        : branchRecordId
+          ? (text: string) => branch(branchRecordId, text)
+          : 'assistant.branchSelectionNoCheckpoint';
   const documentMode = renderMode === 'document';
   const { renderAssistantTurnFooter } = useWebShellCustomization();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -251,7 +266,20 @@ export const AssistantMessage = memo(function AssistantMessage({
           <SelectionCopyMenu
             className={styles.contentBody}
             content={displayContent}
-            enabled={renderMode === 'interactive' && !isStreaming}
+            enabled={
+              renderMode === 'interactive' &&
+              (!isStreaming || !!(explain || explainWithoutContext || branch))
+            }
+            isStreaming={isStreaming}
+            onExplainSelection={
+              renderMode === 'interactive' ? explain : undefined
+            }
+            onExplainWithoutContext={
+              renderMode === 'interactive' ? explainWithoutContext : undefined
+            }
+            branchSelection={
+              renderMode === 'interactive' ? branchSelection : undefined
+            }
           >
             <Markdown
               content={displayContent}

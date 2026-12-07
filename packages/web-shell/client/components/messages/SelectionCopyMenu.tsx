@@ -1,11 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useId,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { CopyIcon, FileCodeIcon } from 'lucide-react';
+import { CopyIcon, FileCodeIcon, LightbulbIcon, SplitIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { useI18n } from '../../i18n';
@@ -23,30 +25,70 @@ export interface SelectionCopyMenuProps {
   className: string;
   content: string;
   enabled: boolean;
+  isStreaming?: boolean;
+  onExplainSelection?: (text: string) => void;
+  onExplainWithoutContext?: (text: string) => void;
+  branchSelection?:
+    | ((text: string) => void)
+    | 'assistant.branchSelectionBusy'
+    | 'assistant.branchSelectionPending'
+    | 'assistant.branchSelectionNoCheckpoint'
+    | 'assistant.branchSelectionUnavailable';
 }
+
+type Selected = {
+  text: string;
+  markdown: string;
+  rect: DOMRect;
+  range: Range;
+  live: boolean;
+};
 
 export function SelectionCopyMenu({
   children,
   className,
   content,
   enabled,
+  isStreaming = false,
+  onExplainSelection,
+  onExplainWithoutContext,
+  branchSelection,
 }: SelectionCopyMenuProps) {
   const { t } = useI18n();
+  const branchReason =
+    typeof branchSelection === 'string' ? branchSelection : undefined;
+  const branchReasonId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [selected, setSelected] = useState<{
-    text: string;
-    markdown: string;
-    range: Range;
-  } | null>(null);
-  const anchor = useRef({ getBoundingClientRect: () => new DOMRect() });
+  const [selected, setSelected] = useState<Selected | null>(null);
+  const rect = selected?.rect;
+  const anchor = useMemo(
+    () => ({ current: { getBoundingClientRect: () => rect ?? new DOMRect() } }),
+    [rect],
+  );
   const menuRef = useRef<HTMLDivElement>(null);
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
+  const selectedText = selected?.text.trim() ? selected.text : undefined;
+  const showActions =
+    selectedText !== undefined &&
+    Boolean(onExplainSelection || onExplainWithoutContext || branchSelection);
 
-  useEffect(() => setSelected(null), [content, enabled]);
   useEffect(() => {
+    setSelected((current) =>
+      current?.live && isStreaming && enabled ? current : null,
+    );
+  }, [content, enabled, isStreaming]);
+  useEffect(() => {
+    // Streaming Markdown can replace the range and scroll while the user is
+    // trying to click an action. Keep the captured live selection in that case.
     if (!selected) return;
     const body = bodyRef.current!;
     const document = body.ownerDocument;
     const close = () => setSelected(null);
+    document.defaultView?.addEventListener('resize', close);
+    if (selected.live) {
+      return () => document.defaultView?.removeEventListener('resize', close);
+    }
     const onSelectionChange = () => {
       const menu = menuRef.current;
       const root = menu?.getRootNode() as Document | ShadowRoot | undefined;
@@ -68,7 +110,6 @@ export function SelectionCopyMenu({
     observer.observe(body);
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('scroll', close, true);
-    document.defaultView?.addEventListener('resize', close);
     return () => {
       observer.disconnect();
       document.removeEventListener('selectionchange', onSelectionChange);
@@ -79,49 +120,57 @@ export function SelectionCopyMenu({
 
   const showSelection = useCallback(() => {
     const body = bodyRef.current;
-    const range = enabled && body ? getReplySelectionRange(body) : null;
+    const range = body ? getReplySelectionRange(body) : null;
     const value = range && body ? getSelectedReplyContent(body, range) : null;
-    if (!range || !value) {
-      setSelected(null);
-      return;
-    }
-    const rect = range.getBoundingClientRect();
-    anchor.current = { getBoundingClientRect: () => rect };
-    setSelected({ ...value, range: range.cloneRange() });
-  }, [enabled]);
+    setSelected(
+      range && value
+        ? {
+            ...value,
+            live: isStreamingRef.current,
+            range: range.cloneRange(),
+            rect: range.getBoundingClientRect(),
+          }
+        : null,
+    );
+  }, []);
   useEffect(() => {
     if (!enabled) return;
     const body = bodyRef.current!;
     const document = body.ownerDocument;
-    let selecting = false;
-    let selectingControl = false;
+    let gesture: 'reply' | 'control' | undefined;
     const onPointerDown = (event: PointerEvent) => {
-      selecting = false;
-      selectingControl = false;
+      gesture = undefined;
       if (event.pointerType !== 'mouse' || event.button !== 0) return;
       const path = event.composedPath();
-      selectingControl = path.some(
+      const menu = menuRef.current;
+      if (menu) {
+        if (path.includes(menu)) return;
+        setSelected((current) => (current?.live ? null : current));
+      }
+      const selectingControl = path.some(
         (node) =>
           node instanceof Element &&
           (node.hasAttribute('data-selection-copy-table') ||
             node.hasAttribute('data-selection-copy-gesture')),
       );
-      selecting = path.includes(body) && !selectingControl;
+      if (selectingControl) gesture = 'control';
+      else if (path.includes(body)) gesture = 'reply';
     };
     const onPointerUp = (event: PointerEvent) => {
       if (event.pointerType !== 'mouse' || event.button !== 0) return;
-      if (selectingControl) {
-        selectingControl = false;
+      const current = gesture;
+      gesture = undefined;
+      const path = event.composedPath();
+      const menu = menuRef.current;
+      if (menu && path.includes(menu)) return;
+      if (current === 'control') {
         setSelected(null);
         return;
       }
-      const belongsToReply = selecting || event.composedPath().includes(body);
-      selecting = false;
-      if (belongsToReply) showSelection();
+      if (current === 'reply' || path.includes(body)) showSelection();
     };
     const cancel = () => {
-      selecting = false;
-      selectingControl = false;
+      gesture = undefined;
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('pointerup', onPointerUp, true);
@@ -139,7 +188,7 @@ export function SelectionCopyMenu({
     button.focus({ preventScroll: true });
     void writeClipboardText(value)
       .then(() => {
-        setSelected(null);
+        setSelected((current) => (current === selected ? null : current));
         if (
           previousFocus instanceof HTMLElement &&
           !menuRef.current?.contains(previousFocus)
@@ -148,7 +197,12 @@ export function SelectionCopyMenu({
       })
       .catch((error: unknown) => {
         const body = bodyRef.current;
-        if (body && menuRef.current && selected) {
+        if (
+          body &&
+          menuRef.current &&
+          selected &&
+          body.contains(selected.range.commonAncestorContainer)
+        ) {
           const root = body.getRootNode() as Document | ShadowRoot;
           const selection =
             (root as Document).getSelection?.() ??
@@ -158,6 +212,11 @@ export function SelectionCopyMenu({
         }
         warnClipboardWriteFailure(error);
       });
+  };
+
+  const runAction = (action: (text: string) => void, text: string) => {
+    setSelected(null);
+    action(text);
   };
 
   return (
@@ -175,17 +234,68 @@ export function SelectionCopyMenu({
             ref={menuRef}
             className="w-auto gap-0.5 p-1"
             side="top"
-            aria-label={t('assistant.selectionCopy')}
+            data-keyboard-scope="reply-selection"
+            aria-label={t(
+              showActions
+                ? 'assistant.selectionActions'
+                : 'assistant.selectionCopy',
+            )}
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             onPointerDown={(event) => {
               if (event.pointerType === 'mouse') event.preventDefault();
             }}
           >
+            {selectedText !== undefined && onExplainSelection && (
+              <Button
+                variant="ghost"
+                className="justify-start font-normal"
+                onClick={() => runAction(onExplainSelection, selectedText)}
+              >
+                <LightbulbIcon strokeWidth={1.5} />
+                {t('assistant.explainSelection')}
+              </Button>
+            )}
+            {selectedText !== undefined && onExplainWithoutContext && (
+              <Button
+                variant="ghost"
+                className="justify-start font-normal"
+                onClick={() => runAction(onExplainWithoutContext, selectedText)}
+              >
+                <LightbulbIcon strokeWidth={1.5} />
+                {t('assistant.explainWithoutContext')}
+              </Button>
+            )}
+            {selectedText !== undefined && branchSelection && (
+              <>
+                <Button
+                  variant="ghost"
+                  className="justify-start font-normal"
+                  disabled={!!branchReason}
+                  aria-describedby={branchReason ? branchReasonId : undefined}
+                  onClick={
+                    typeof branchSelection === 'function'
+                      ? () => runAction(branchSelection, selectedText)
+                      : undefined
+                  }
+                >
+                  <SplitIcon strokeWidth={1.5} />
+                  {t('assistant.branchSelection')}
+                </Button>
+                {branchReason && (
+                  <p
+                    id={branchReasonId}
+                    className="max-w-56 px-3 pb-1 text-xs text-muted-foreground"
+                  >
+                    {t(branchReason)}
+                  </p>
+                )}
+              </>
+            )}
             <Button
               variant="ghost"
               className="justify-start font-normal"
-              disabled={!selected.text.trim()}
+              disabled={selectedText === undefined}
               onClick={(event) => copy(selected.text, event.currentTarget)}
             >
               <CopyIcon strokeWidth={1.5} />

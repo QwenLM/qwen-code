@@ -356,6 +356,7 @@ export type ArtifactPanelTab =
       sessionId?: string;
       sessionActions?: DaemonSessionActions;
     }
+  | { id: string; kind: 'explainer'; title: string }
   | {
       id: string;
       kind: 'side_task';
@@ -515,6 +516,7 @@ interface ArtifactPanelProps {
   ) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  renderExplanation?: (tabId: string) => ReactNode;
   onOpenFilePreview: (
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
@@ -785,6 +787,7 @@ export function ArtifactPanel({
   onSelectTab,
   onSelectTurnCallsPrompt,
   onCloseTab,
+  renderExplanation,
   onOpenFilePreview,
   onOpenMemoryFile,
   latestReviewAvailable = false,
@@ -1066,6 +1069,11 @@ export function ArtifactPanel({
                           className={styles.tabIconSvg}
                           strokeWidth={1.6}
                         />
+                      ) : tab.kind === 'explainer' ? (
+                        <CircleHelpIcon
+                          className={styles.tabIconSvg}
+                          strokeWidth={1.6}
+                        />
                       ) : tab.kind === 'web_preview' ? (
                         <GlobeIcon className={styles.tabIconSvg} />
                       ) : tab.kind === 'terminal' ? (
@@ -1311,7 +1319,9 @@ export function ArtifactPanel({
         )}
       <div
         className={`${styles.body} ${
-          activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
+          activeTab?.kind === 'side_task' ||
+          activeTab?.kind === 'explainer' ||
+          activeTab?.kind === 'files'
             ? styles.bodySideTask
             : ''
         }`.trim()}
@@ -1912,6 +1922,8 @@ export function ArtifactPanel({
             onError={onError}
             onImageIngestionNotice={onImageIngestionNotice}
           />
+        ) : activeTab.kind === 'explainer' ? (
+          renderExplanation?.(activeTab.id)
         ) : activeTab.kind === 'side_task' ? (
           <SideTaskPanel
             key={activeTab.id}

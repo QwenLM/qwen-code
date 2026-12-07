@@ -252,6 +252,7 @@ export const MessageItem = memo(function MessageItem({
             isStreaming={message.isStreaming}
             timestamp={message.timestamp}
             onBranchSession={boundBranchSession}
+            branchRecordId={branchRecordId}
             showFooterActions={showAssistantActions}
             footerAlwaysVisible={assistantFooterAlwaysVisible}
             showBranchAction={showAssistantBranch}

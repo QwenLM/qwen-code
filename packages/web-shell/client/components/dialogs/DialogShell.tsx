@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type KeyboardEventHandler,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
@@ -34,6 +35,7 @@ interface DialogShellProps {
   modal?: boolean;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
   'aria-busy'?: boolean;
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   onClose: () => void;
   children: ReactNode;
 }
@@ -91,6 +93,7 @@ export function DialogShell({
   modal = true,
   modalRestoreFocusRef,
   'aria-busy': ariaBusy,
+  onKeyDown,
   onClose,
   children,
 }: DialogShellProps) {
@@ -227,6 +230,7 @@ export function DialogShell({
           data-web-shell-dialog
           data-fullscreen={fullscreen ? 'true' : undefined}
           data-web-shell-dialog-title={title}
+          onKeyDown={onKeyDown}
           onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.defaultPrevented) return;

@@ -4487,7 +4487,7 @@ export function createDaemonSessionActions({
       }
     },
 
-    async branchSession(options: DaemonBranchSessionRequest = {}) {
+    async branchSession(options: DaemonBranchSessionRequest = {}, onCreated) {
       if (branchInFlight) {
         throw new DOMException(
           'A branch request is already in progress',
@@ -4510,6 +4510,7 @@ export function createDaemonSessionActions({
           session.clientId,
         );
         const result = await branchRequest;
+        onCreated?.(result.sessionId);
         const switchStarted =
           sessionRef.current === session &&
           pendingSessionLoadIdRef.current === loadGeneration;

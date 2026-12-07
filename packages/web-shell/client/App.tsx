@@ -68,6 +68,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -249,7 +250,9 @@ import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-statu
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
+  isUnchangedBranchSelectionDraft,
   mapRestoredInputAnnotationsAfterTextChange,
+  seedSessionComposerDraft,
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
   type EditorHandle,
@@ -381,6 +384,9 @@ import {
   type ImageTabSource,
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
+import { SelectionExplanationPanel } from './components/artifacts/SelectionExplanationPanel';
+import { SelectionActionsContext } from './components/messages/SelectionActionsContext';
+import { useSelectionExplanation } from './hooks/useSelectionExplanation';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -517,6 +523,7 @@ import {
   navigateToDaemon,
 } from './config/daemon';
 import { Button } from './components/ui/button';
+import { Textarea } from './components/ui/textarea';
 import { isDesktopShell } from './utils/externalOpen';
 import {
   isPluginShadowPanel,
@@ -2879,6 +2886,7 @@ function serializeArtifactPanelTabs(
           { id, title, kind: tab.kind, url: tab.url, viewport: tab.viewport },
         ];
       case 'source':
+      case 'explainer':
         return [];
       case 'turn_calls':
         // Projection-local turn IDs can identify a different turn after reload.
@@ -4314,6 +4322,7 @@ export function App({
     string | null
   >(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const explanationDraftOpenRef = useRef(false);
   const [forceMobileDrawer, setForceMobileDrawer] = useState(false);
   const closeMobileDrawer = useCallback(() => {
     setMobileDrawerOpen(false);
@@ -4362,7 +4371,7 @@ export function App({
     if (!mobileDrawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (isWebTerminalTarget(e)) return;
+      if (explanationDraftOpenRef.current || isWebTerminalTarget(e)) return;
       // A pending tool/permission approval owns Escape (it rejects the call),
       // so don't let the drawer swallow it while a prompt is visible.
       if (pendingApprovalRef.current) return;
@@ -6555,6 +6564,48 @@ export function App({
         (archivedSideTaskCatalog.parentSessionId !== connection.sessionId ||
           !archivedSideTaskCatalog.loaded)));
   const nextSideTaskTabIdRef = useRef(0);
+  const explanationSessionKey = JSON.stringify([
+    workspace.baseUrl,
+    logicalSessionKey,
+  ]);
+  const [explanationDraft, setExplanationDraft] = useState<{
+    mode: 'contextual' | 'isolated';
+    key: string;
+    owner: DaemonSessionOwnerSnapshot;
+    selection: string;
+    question: string;
+    tooLong: boolean;
+  } | null>(null);
+  const explanationQuestionId = useId();
+  const {
+    chats: explanationChats,
+    open: startExplanation,
+    run: askExplanation,
+    stop: stopExplanation,
+    close: clearExplanation,
+    update: updateExplanation,
+  } = useSelectionExplanation(
+    explanationSessionKey,
+    sessionActions.generateSessionContent,
+  );
+  const canExplainSelection =
+    standalone &&
+    !!connection.sessionId &&
+    connection.capabilities?.features.includes('session_generation');
+  const openSelectionExplanation = useCallback(
+    (text: string, question: string) => {
+      const id = `explainer:${randomUUID()}`;
+      if (!startExplanation(id, text, selectedLanguage, question)) return false;
+      setArtifactPanelTabs((tabs) => [
+        ...tabs,
+        { id, kind: 'explainer', title: t('explain.title') },
+      ]);
+      setActiveArtifactPanelTabId(id);
+      setArtifactPanelOpen(true);
+      return true;
+    },
+    [selectedLanguage, startExplanation, t],
+  );
   const createSideTask = useCallback(
     (
       initialPrompt?: string,
@@ -8421,8 +8472,18 @@ export function App({
       const currentState = artifactPanelSessionStateRef.current;
       if (currentState) {
         artifactPanelStateBySessionRef.current.delete(previousSessionId);
+        const restorableTabs = currentState.tabs.filter(
+          (tab) => tab.kind !== 'explainer',
+        );
         artifactPanelStateBySessionRef.current.set(previousSessionId, {
           ...currentState,
+          tabs: restorableTabs,
+          open:
+            currentState.open &&
+            (restorableTabs.length > 0 || currentState.tabs.length === 0),
+          activeTabId: currentState.activeTabId?.startsWith('explainer:')
+            ? (restorableTabs[0]?.id ?? null)
+            : currentState.activeTabId,
           pendingRestore:
             artifactPanelRestoredSessionKeyRef.current !== previousSessionId,
         });
@@ -9719,9 +9780,9 @@ export function App({
     (tabIds: ReadonlySet<string>) => {
       if (tabIds.size === 0) return;
       for (const tab of artifactPanelTabsRef.current) {
-        if (tabIds.has(tab.id) && tab.kind === 'terminal') {
-          releaseWebTerminal(tab.id);
-        }
+        if (!tabIds.has(tab.id)) continue;
+        if (tab.kind === 'terminal') releaseWebTerminal(tab.id);
+        if (tab.kind === 'explainer') clearExplanation(tab.id);
       }
       setArtifactPanelTabs((tabs) => {
         const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
@@ -9756,6 +9817,7 @@ export function App({
       });
     },
     [
+      clearExplanation,
       hydratePendingArtifactPanelTab,
       hydrateRestoredAttachmentTab,
       resetEmptyArtifactPanel,
@@ -12495,7 +12557,7 @@ export function App({
     if (!sidebarOptions.enabled) return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (!isSidebarToggleShortcut(e)) return;
-      if (isWebTerminalTarget(e)) return;
+      if (explanationDraftOpenRef.current || isWebTerminalTarget(e)) return;
       // The composer keeps the editor-convention behavior (VS Code toggles
       // the sidebar while the editor is focused), but other editable targets
       // — sidebar search, session rename, settings inputs — must not have
@@ -15593,7 +15655,7 @@ export function App({
   // blocks. View navigation hotkeys gate on this rather than dialogOpen,
   // because dialogOpen also counts activePanel and the Session Overview is
   // itself a panel.
-  const modalDialogOpen =
+  const otherModalDialogOpen =
     capacityRecovery !== undefined ||
     showResumeDialog ||
     showDeleteDialog ||
@@ -15616,6 +15678,28 @@ export function App({
     managedWorkspaceCreationOpen ||
     scratchOutcomeUnknown !== 'clear' ||
     externalInteractionBlockCount > 0;
+  const activeExplanationDraft =
+    explanationDraft &&
+    explanationDraft.key === explanationSessionKey &&
+    explanationDraft.owner.isCurrent() &&
+    !otherModalDialogOpen &&
+    !approvalOverlayActiveRef.current &&
+    !managedMode &&
+    activePanel === null &&
+    mainView === 'chat' &&
+    !artifactPanelFullscreen
+      ? explanationDraft
+      : null;
+  useEffect(() => {
+    if (explanationDraft && !activeExplanationDraft) {
+      setExplanationDraft((current) =>
+        current === explanationDraft ? null : current,
+      );
+    }
+  }, [explanationDraft, activeExplanationDraft]);
+  const explanationDraftOpen = activeExplanationDraft !== null;
+  explanationDraftOpenRef.current = explanationDraftOpen;
+  const modalDialogOpen = otherModalDialogOpen || explanationDraftOpen;
   const dialogOpen =
     modalDialogOpen ||
     // The Settings / Daemon Status panel replaces the chat surface, so — like a
@@ -15631,8 +15715,9 @@ export function App({
   // btw capture-phase Escape handler from dismissing hidden content and
   // swallowing the Escape that shrinks the panel. Managed home also hides
   // this daemon composer; its shortcuts must not reach the Local session.
-  const interactionBlocked =
-    managedMode || dialogOpen || mainView !== 'chat' || artifactPanelFullscreen;
+  const chatViewCovered =
+    managedMode || mainView !== 'chat' || artifactPanelFullscreen;
+  const interactionBlocked = chatViewCovered || dialogOpen;
   chatFocusBlockedRef.current = interactionBlocked;
   const mainVoiceTarget = useMemo(
     () =>
@@ -16376,13 +16461,13 @@ export function App({
     // receives the full question. Typed /btw keeps echoing the user's words.
     // taskId marks a task explanation so the detail panel can mirror it.
     (rawQuestion: string, displayQuestion?: string, taskId?: string) => {
-      if (sessionWriteBlocked) return;
+      if (sessionWriteBlocked) return false;
       const question = rawQuestion.trim();
       if (!question) {
         pushToast('error', t('btw.empty'));
-        return;
+        return false;
       }
-      if (!requireActiveSessionForLocalCommand()) return;
+      if (!requireActiveSessionForLocalCommand()) return false;
 
       const display = displayQuestion ?? question;
       const messageId = `local-btw-${nextBtwMessageIdRef.current++}`;
@@ -16442,6 +16527,7 @@ export function App({
           }
         }
       })();
+      return true;
     },
     [
       connection.sessionId,
@@ -16486,6 +16572,16 @@ export function App({
         !e.altKey &&
         !e.shiftKey &&
         (key === 'c' || key === 'd');
+
+      // Mouse selection keeps focus outside its popover. Let Radix close it
+      // before this capture listener can dismiss an unrelated BTW answer.
+      if (
+        isPlainEscape &&
+        portalRoot?.querySelector(
+          '[data-keyboard-scope="reply-selection"][data-state="open"]',
+        )
+      )
+        return;
 
       // Surfaces that own the keyboard yield the keys they actually consume.
       // Dialogs/drawers (including component-local confirms portaled into the
@@ -18477,11 +18573,13 @@ export function App({
   });
 
   const pendingBranchRequestsRef = useRef(new Map<string, Promise<void>>());
+  const [branchRequestPending, setBranchRequestPending] = useState(false);
   const branchCurrentSession = useCallback(
     (options: {
       name?: string;
       atRecordId?: string;
       worktree?: { slug?: string };
+      draftText?: string;
     }) => {
       if (!workspaceContextActive) {
         pushToast('info', t('session.workspaceActionUnavailable'));
@@ -18509,21 +18607,19 @@ export function App({
       const pending = pendingBranchRequestsRef.current.get(requestKey);
       if (pending) return pending;
 
+      const { name, atRecordId, worktree, draftText } = options;
+      const branchOptions = {
+        name,
+        ...(atRecordId !== undefined ? { atRecordId } : {}),
+      };
       const branchRequest =
-        options.worktree !== undefined
-          ? sessionActions.branchSession({
-              name: options.name,
-              ...(options.atRecordId !== undefined
-                ? { atRecordId: options.atRecordId }
-                : {}),
-              worktree: options.worktree,
-            })
-          : options.atRecordId !== undefined
-            ? sessionActions.branchSession({
-                name: options.name,
-                atRecordId: options.atRecordId,
-              })
-            : sessionActions.branchSession({ name: options.name });
+        worktree !== undefined
+          ? sessionActions.branchSession({ ...branchOptions, worktree })
+          : draftText !== undefined
+            ? sessionActions.branchSession(branchOptions, (sessionId) =>
+                seedSessionComposerDraft(sessionId, draftText),
+              )
+            : sessionActions.branchSession(branchOptions);
       const request = branchRequest
         .then(async (result) => {
           // The branch itself was created, so source-copy warnings apply
@@ -18614,9 +18710,11 @@ export function App({
         .finally(() => {
           if (pendingBranchRequestsRef.current.get(requestKey) === request) {
             pendingBranchRequestsRef.current.delete(requestKey);
+            setBranchRequestPending(pendingBranchRequestsRef.current.size > 0);
           }
         });
       pendingBranchRequestsRef.current.set(requestKey, request);
+      setBranchRequestPending(true);
       return request;
     },
     [
@@ -18629,6 +18727,150 @@ export function App({
       store,
       t,
       transcriptReloadSupported,
+      workspaceContextActive,
+    ],
+  );
+  const selectionBranchWorkspaceUnsupported = ordinaryWorkspaces.some(
+    (entry) => !entry.primary && entry.cwd === connection.workspaceCwd,
+  );
+  const handleBranchSelection = useCallback(
+    (atRecordId: string, text: string) => {
+      if (pendingBranchRequestsRef.current.size > 0) {
+        pushToast('info', t('assistant.branchSelectionPending'));
+        return;
+      }
+      if (
+        streamingStateRef.current !== 'idle' ||
+        sessionHasActivePromptRef.current ||
+        promptPreparationOwnerRef.current !== null
+      ) {
+        pushToast('info', t('assistant.branchSelectionBusy'));
+        return;
+      }
+      if (
+        sessionWriteBlockedRef.current ||
+        selectionBranchWorkspaceUnsupported
+      ) {
+        pushToast('info', t('assistant.branchSelectionUnavailable'));
+        return;
+      }
+      void branchCurrentSession({ atRecordId, draftText: text });
+    },
+    [branchCurrentSession, pushToast, selectionBranchWorkspaceUnsupported, t],
+  );
+  const selectionBranchBusy =
+    streamingState !== 'idle' || sessionHasActivePrompt || isPreparingPrompt;
+  const hiddenCommands = useMemo(
+    () =>
+      new Set(
+        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
+      ),
+    [hiddenSlashCommands],
+  );
+  const btwEnabled = !!connection.sessionId && !hiddenCommands.has('btw');
+  const canSendExplanation = standalone && connected && !sessionWriteBlocked;
+  const canOpenExplanation =
+    canSendExplanation &&
+    !interactionBlocked &&
+    !approvalOverlayActiveRef.current;
+  const explanationBlockedByApproval = useCallback(
+    () =>
+      approvalOverlayActiveRef.current ||
+      (canActOnPendingApproval &&
+        extractPendingPermission(store.getSnapshot().blocks) !== null),
+    [canActOnPendingApproval, store],
+  );
+  const openExplanationDraft = useCallback(
+    (mode: 'contextual' | 'isolated', selection: string) => {
+      if (!selection.trim() || explanationBlockedByApproval()) return;
+      const owner = sessionOwnerGuard.capture();
+      if (!owner.isCurrent()) return;
+      setExplanationDraft({
+        mode,
+        key: explanationSessionKey,
+        owner,
+        selection,
+        question: '',
+        tooLong: false,
+      });
+    },
+    [explanationBlockedByApproval, explanationSessionKey, sessionOwnerGuard],
+  );
+  const explanationSendEnabled =
+    activeExplanationDraft !== null &&
+    canSendExplanation &&
+    (activeExplanationDraft.mode === 'contextual'
+      ? btwEnabled
+      : canExplainSelection);
+  const sendExplanationDraft = () => {
+    const draft = activeExplanationDraft;
+    if (
+      !draft ||
+      !explanationSendEnabled ||
+      !draft.owner.isCurrent() ||
+      sessionWriteBlockedRef.current ||
+      explanationBlockedByApproval()
+    ) {
+      return;
+    }
+
+    const question = draft.question.trim();
+    if (draft.mode === 'contextual') {
+      const prompt = t('assistant.explainSelectionQuestion', {
+        hasSupplement: question ? 1 : 0,
+        selection: JSON.stringify({
+          selection: draft.selection,
+          ...(question ? { question } : {}),
+        }),
+      }).trim();
+      if (prompt.length > 4_096) {
+        setExplanationDraft({ ...draft, tooLong: true });
+        return;
+      }
+      if (!runVisibleBtw(prompt, t('assistant.explainSelection'))) return;
+    } else if (!openSelectionExplanation(draft.selection, question)) {
+      setExplanationDraft({ ...draft, tooLong: true });
+      return;
+    }
+    setExplanationDraft(null);
+  };
+  const selectionActions = useMemo(
+    () => ({
+      explain:
+        canOpenExplanation && btwEnabled
+          ? (text: string) => openExplanationDraft('contextual', text)
+          : undefined,
+      explainWithoutContext:
+        canOpenExplanation && canExplainSelection
+          ? (text: string) => openExplanationDraft('isolated', text)
+          : undefined,
+      branch:
+        !standalone || !connection.sessionId
+          ? undefined
+          : selectionBranchBusy
+            ? ('assistant.branchSelectionBusy' as const)
+            : branchRequestPending
+              ? ('assistant.branchSelectionPending' as const)
+              : !workspaceContextActive ||
+                  selectionBranchWorkspaceUnsupported ||
+                  sessionWriteBlocked ||
+                  !connected
+                ? ('assistant.branchSelectionUnavailable' as const)
+                : handleBranchSelection,
+    }),
+    [
+      branchRequestPending,
+      btwEnabled,
+      canExplainSelection,
+      canOpenExplanation,
+      connected,
+      connection.sessionId,
+      handleBranchSelection,
+      openExplanationDraft,
+      selectionBranchBusy,
+      selectionBranchWorkspaceUnsupported,
+      sessionWriteBlocked,
+      standalone,
       workspaceContextActive,
     ],
   );
@@ -19626,7 +19868,12 @@ export function App({
         ? (connection.tokenCount ?? 0) / (connection.contextWindow ?? 0)
         : 0,
     isRunning: streamingState !== 'idle',
-    dialogOpen: interactionBlocked || approvalOverlayActive,
+    // A side draft must not restart classification of an unchanged main draft.
+    dialogOpen:
+      chatViewCovered ||
+      otherModalDialogOpen ||
+      activePanel !== null ||
+      approvalOverlayActive,
     hasAttachments: hasComposerAttachments,
     generateContent: generateSuggestionContent,
   });
@@ -19637,7 +19884,12 @@ export function App({
       if (mobileComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
-      updateNewSessionSuggestionInput(text);
+      // Restoring a branch quote must not send it to the suggestion model.
+      const isBranchQuote = isUnchangedBranchSelectionDraft(
+        connectionRef.current.sessionId,
+        text,
+      );
+      updateNewSessionSuggestionInput(isBranchQuote ? '' : text);
       trackSendCompletionTarget(text);
     },
     [trackSendCompletionTarget, updateNewSessionSuggestionInput],
@@ -22672,14 +22924,6 @@ export function App({
         });
     },
     [controlCurrentGoal, reportError, sessionOwnerGuard, t],
-  );
-
-  const hiddenCommands = useMemo(
-    () =>
-      new Set(
-        (hiddenSlashCommands ?? []).map(normalizeHiddenCommand).filter(Boolean),
-      ),
-    [hiddenSlashCommands],
   );
 
   const handleSubmit = useCallback(
@@ -27152,12 +27396,28 @@ export function App({
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
     onOpenArtifact: openArtifactPanel,
-    tabs: lockedWorkspaceCwd
-      ? artifactPanelTabs.filter(
-          (tab) =>
-            tab.kind !== 'session' || tab.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : artifactPanelTabs,
+    tabs: artifactPanelTabs.filter((tab) => {
+      if (tab.kind === 'explainer') return !!explanationChats[tab.id];
+      return (
+        !lockedWorkspaceCwd ||
+        tab.kind !== 'session' ||
+        tab.workspaceCwd === lockedWorkspaceCwd
+      );
+    }),
+    renderExplanation: (id: string) => {
+      const chat = explanationChats[id];
+      return chat ? (
+        <SelectionExplanationPanel
+          key={id}
+          chat={chat}
+          onDraftChange={(draft) =>
+            updateExplanation(id, (current) => ({ ...current, draft }))
+          }
+          onAsk={(question) => askExplanation(id, chat, question)}
+          onStop={() => stopExplanation(id)}
+        />
+      ) : null;
+    },
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges,
@@ -27406,6 +27666,60 @@ export function App({
               onDismiss={dismissToast}
               elevated={artifactPanelFullscreen}
             />
+          )}
+          {activeExplanationDraft && (
+            <DialogShell
+              title={t(activeExplanationDraft.mode === 'contextual'
+                ? 'assistant.explainSelection'
+                : 'assistant.explainWithoutContext')}
+              onKeyDown={(event) => {
+                // Transcript cards listen on window; the draft owns its keys.
+                event.stopPropagation();
+              }}
+              onClose={() => setExplanationDraft(null)}
+            >
+              <form
+                className="flex flex-col gap-3"
+                data-approval-shortcuts-ignore
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  sendExplanationDraft();
+                }}
+              >
+                <blockquote className="max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere border-s-2 ps-2 text-sm">
+                  {activeExplanationDraft.selection}
+                </blockquote>
+                <label htmlFor={explanationQuestionId}>
+                  {t('assistant.explainSelectionSupplement')}
+                </label>
+                <Textarea
+                  id={explanationQuestionId}
+                  className="max-h-48 min-h-24 resize-y"
+                  value={activeExplanationDraft.question}
+                  aria-invalid={activeExplanationDraft.tooLong || undefined}
+                  aria-describedby={activeExplanationDraft.tooLong ? `${explanationQuestionId}-error` : undefined}
+                  onChange={(event) => {
+                    const question = event.currentTarget.value;
+                    setExplanationDraft((current) => current && { ...current, question, tooLong: false });
+                  }}
+                />
+                {activeExplanationDraft.tooLong && (
+                  <p id={`${explanationQuestionId}-error`} role="alert" className="text-destructive">
+                    {t(activeExplanationDraft.mode === 'contextual'
+                      ? 'assistant.explainSelectionTooLong'
+                      : 'explain.tooLong')}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setExplanationDraft(null)}>
+                    {t('common.cancel')}
+                  </Button>
+                  <Button type="submit" size="sm" disabled={!explanationSendEnabled}>
+                    {t('explain.send')}
+                  </Button>
+                </div>
+              </form>
+            </DialogShell>
           )}
           {workspaceContextActive && showResumeDialog && (
             <DialogShell
@@ -30151,7 +30465,9 @@ export function App({
                               <TurnCallsProvider
                                 onOpen={showToolCalls ? openTurnCalls : undefined}
                               >
-                                {messageListContent}
+                                <SelectionActionsContext.Provider value={selectionActions}>
+                                  {messageListContent}
+                                </SelectionActionsContext.Provider>
                               </TurnCallsProvider>
                             );
                             const messageListWithWorkflowDetails = (
@@ -30589,7 +30905,7 @@ export function App({
                               }
                             />
                           )
-                        ) : newSessionSuggestion ? (
+                        ) : newSessionSuggestion && !explanationDraftOpen ? (
                           <div
                             className={styles.composerActionTip}
                             role="status"
@@ -30763,9 +31079,7 @@ export function App({
                           onInputTextChange: handleComposerTextChange,
                           slashArgumentCompleter: sendArgumentCompleter,
                           onAttachmentsChange: handleComposerAttachmentsChange,
-                          btwEnabled:
-                            Boolean(connection.sessionId) &&
-                            !hiddenCommands.has('btw'),
+                          btwEnabled,
                           onImageIngestionNotice: pushToast,
                           onImagePreview: openImagePanel,
                           onAttachmentPreview: openAttachmentPanel,
@@ -31253,7 +31567,10 @@ export function App({
                 onDismiss={dismissEnvironmentPanel}
               />
             )}
-            {!managedMode && artifactPanelOpen && useFloatingArtifactPanel && (
+            {!managedMode &&
+              artifactPanelOpen &&
+              useFloatingArtifactPanel &&
+              !explanationDraftOpen && (
               <Drawer
                 open
                 autoFocus={floatingArtifactDrawerAutoFocus}
