@@ -1507,6 +1507,46 @@ describe('ExtensionStore', () => {
     );
   });
 
+  it.each([false, true])(
+    'preserves on-disk versions absent from the snapshot (full-id slot occupied: %s)',
+    async (fullSlotOccupied) => {
+      const store = makeStore();
+      const identity = { id: 'b'.repeat(64), name: 'demo' };
+      const versionSlot = '2.0.0';
+      const shortSlot = `${versionSlot}-${identity.id.slice(0, 8)}`;
+      const fullSlot = `${versionSlot}-${identity.id}`;
+      const directory = (slot: string) =>
+        store.resolveVersionedDirectory(identity.name, slot);
+      const occupied = fullSlotOccupied
+        ? [versionSlot, shortSlot, fullSlot]
+        : [versionSlot, shortSlot];
+      for (const slot of occupied) {
+        await fsp.mkdir(directory(slot), { recursive: true });
+        await fsp.writeFile(path.join(directory(slot), 'version'), slot);
+      }
+
+      const pending = install(store, identity, {
+        version: 'new',
+        versionSlot,
+        destinationDirectory: directory(versionSlot),
+        initialActivation: {
+          scope: 'workspace',
+          workspacePath: workspacePath('a'),
+        },
+      });
+      if (fullSlotOccupied) {
+        await expect(pending).rejects.toBeInstanceOf(ExtensionConflictError);
+      } else {
+        const snapshot = await pending;
+        expect(snapshot.extensions[identity.id]?.versionSlot).toBe(fullSlot);
+        expect(await readVersion(directory(fullSlot))).toBe('new');
+      }
+      for (const slot of occupied) {
+        expect(await readVersion(directory(slot))).toBe(slot);
+      }
+    },
+  );
+
   it('preserves other workspaces bindings when setActivationScope binds a shared slot and restores primary on clear', async () => {
     const store = makeStore();
     const primary = { id: 'a'.repeat(64), name: 'demo' };

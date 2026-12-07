@@ -446,18 +446,16 @@ export function isExtensionVersionSlot(value: unknown): value is string {
 }
 
 /**
- * Allocates a version slot for `name` that no other identity in `snapshot`
- * already claims. The prepared `requestedSlot` is preferred; on collision it
- * is disambiguated with the identity's short id, then its full id, so two
- * distinct identities prepared concurrently can never resolve to the same
- * directory.
+ * Finds a version slot that is free in both the snapshot and on disk.
+ * Check under the store lock before creating an install transaction.
  */
-function allocateUniqueVersionSlot(
+async function allocateUniqueVersionSlot(
   snapshot: ExtensionStoreSnapshot,
   name: string,
   requestedSlot: string,
   extensionId: string,
-): string {
+  slotExists: (slot: string) => Promise<boolean>,
+): Promise<string> {
   const occupied = new Set<string>();
   const lowerName = name.toLowerCase();
   for (const [id, policy] of Object.entries(snapshot.extensions)) {
@@ -469,14 +467,18 @@ function allocateUniqueVersionSlot(
       occupied.add(policy.versionSlot.toLowerCase());
     }
   }
-  if (!occupied.has(requestedSlot.toLowerCase())) {
-    return requestedSlot;
+  for (const slot of [
+    requestedSlot,
+    `${requestedSlot}-${extensionId.slice(0, 8)}`,
+    `${requestedSlot}-${extensionId}`,
+  ]) {
+    if (!occupied.has(slot.toLowerCase()) && !(await slotExists(slot))) {
+      return slot;
+    }
   }
-  const withShortId = `${requestedSlot}-${extensionId.slice(0, 8)}`;
-  if (!occupied.has(withShortId.toLowerCase())) {
-    return withShortId;
-  }
-  return `${requestedSlot}-${extensionId}`;
+  throw new ExtensionConflictError(
+    `No available version slot for extension "${name}".`,
+  );
 }
 
 function assertIdentity(identity: ExtensionIdentity): void {
@@ -1482,30 +1484,34 @@ export class ExtensionStore {
         !!currentPolicy &&
         !currentPolicy.declarationOnly &&
         destinationExists;
-      if (
-        input.operation === 'install' &&
-        destinationExists &&
-        !isIdempotentReuse
-      ) {
-        if (versionSlot === undefined) {
+      if (input.operation === 'install' && !isIdempotentReuse) {
+        if (
+          destinationExists &&
+          (versionSlot === undefined ||
+            (currentPolicy && !currentPolicy.declarationOnly))
+        ) {
           throw new ExtensionConflictError(
             `Extension "${input.identity.name}" is installed.`,
           );
         }
-        // A distinct identity already occupies this readable slot (e.g. two
-        // sources of the same name and version were prepared concurrently).
-        // Allocate a unique slot under the store lock instead of rejecting.
-        versionSlot = allocateUniqueVersionSlot(
-          snapshot,
-          input.identity.name,
-          versionSlot,
-          input.identity.id,
-        );
-        destinationDirectory = this.resolveVersionedDirectory(
-          input.identity.name,
-          versionSlot,
-        );
-        destinationExists = await this.pathExists(destinationDirectory);
+        if (versionSlot !== undefined) {
+          const { name, id } = input.identity;
+          versionSlot = await allocateUniqueVersionSlot(
+            snapshot,
+            name,
+            versionSlot,
+            id,
+            async (slot) =>
+              Boolean(
+                await lstatOrNull(this.resolveVersionedDirectory(name, slot)),
+              ),
+          );
+          destinationDirectory = this.resolveVersionedDirectory(
+            name,
+            versionSlot,
+          );
+          destinationExists = false;
+        }
       }
       if (input.operation === 'update' && !destinationExists) {
         throw new ExtensionConflictError(
