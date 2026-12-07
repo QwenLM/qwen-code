@@ -118,10 +118,16 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core/utils/cronParser.js', () => ({
-  nextFireTime: mockNextFireTime,
-  parseCron: mockParseCron,
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/cronParser.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/cronParser.js')
+    >()),
+    nextFireTime: mockNextFireTime,
+    parseCron: mockParseCron,
+  }),
+);
 
 vi.mock('../../config/settings.js', () => ({
   loadSettings: mockLoadSettings,

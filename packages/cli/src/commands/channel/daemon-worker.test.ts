@@ -254,10 +254,16 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
   updateChannelMemoryEntry: mockUpdateChannelMemoryEntry,
 }));
 
-vi.mock('@qwen-code/qwen-code-core/utils/cronParser.js', () => ({
-  nextFireTime: mockNextFireTime,
-  parseCron: mockParseCron,
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/cronParser.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/cronParser.js')
+    >()),
+    nextFireTime: mockNextFireTime,
+    parseCron: mockParseCron,
+  }),
+);
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
