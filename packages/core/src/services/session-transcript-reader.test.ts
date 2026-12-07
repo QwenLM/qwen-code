@@ -205,6 +205,7 @@ import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
+import { setPersistedTranscriptIndexReleaseReadHookForTest } from './session-transcript-index-cache.js';
 import {
   clearSessionTranscriptIndexCacheEntriesForTest,
   encodeSessionTranscriptCursor,
@@ -7083,6 +7084,56 @@ describe('SessionTranscriptReader', () => {
     // build finished (queued sessions waited behind the single semaphore slot).
     expect(decodesAtFirstBuildComplete).toBe(1);
     expect(bodyDecodes).toBe(3);
+  });
+
+  it('recovers readTurnIndexPage cache publishing after a transient EMFILE during publish lock release', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const sid = '11111111-1111-4111-8111-000000000099';
+    const file = await writeRecords(
+      linear('r-', 0, 6, null, (i) => `turn ${i}`, sid),
+      sid,
+    );
+    const reader = newReader();
+    const lockPath = `${getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      file,
+    )}.lock`;
+
+    let failOnce = true;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      if (failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+
+    const page1 = await reader.readTurnIndexPage(sid);
+    expect(page1.totalTurns).toBe(7);
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Append a new turn, drop in-memory cache, and verify the next read
+    // updates the persisted disk cache instead of hitting a stale live lock.
+    await appendRecords(
+      file,
+      record('r-appended', 'r-6', 'post-emfile appended prompt', sid),
+    );
+    clearSessionTranscriptIndexCacheEntriesForTest();
+
+    const page2 = await reader.readTurnIndexPage(sid);
+    expect(page2.totalTurns).toBe(8);
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // A third cold-memory read must now hit the updated disk cache with 0 builds.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    let builds = 0;
+    setSessionTranscriptIndexBuildModeHookForTest(() => {
+      builds += 1;
+    });
+    const page3 = await reader.readTurnIndexPage(sid);
+    expect(page3.totalTurns).toBe(8);
+    expect(builds).toBe(0);
   });
 
   it('evicts the least-recently-used index after 32 cached sessions', async () => {

@@ -26,6 +26,7 @@ import {
   setPersistedTranscriptIndexCacheMinBytesForTest,
   setPersistedTranscriptIndexInsidePublishLockHookForTest,
   setPersistedTranscriptIndexLockWriteHookForTest,
+  setPersistedTranscriptIndexReleaseReadHookForTest,
   tryReclaimPublishLockForTest,
   writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState,
@@ -1345,5 +1346,170 @@ describe('session-transcript-index-cache', () => {
         })
       ).kind,
     ).toBe('exact');
+  });
+
+  it('recovers publish lock release after transient and sustained EMFILE without unlinking another owner', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+
+    // 1. Single transient EMFILE during releasePublishLock retries inline and
+    // removes the lock before returning, so follow-up writes succeed fast.
+    const file1 = path.join(tmpDir, 'emfile-single.jsonl');
+    const s1 = await createBackingFile(file1, 4111);
+    const idx1 = makeSampleIndex(file1, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+    const lock1 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file1)}.lock`;
+    let singleFailuresRemaining = 1;
+    let releaseReadCalls = 0;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      releaseReadCalls += 1;
+      if (singleFailuresRemaining > 0) {
+        singleFailuresRemaining -= 1;
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx1,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect(releaseReadCalls).toBe(2);
+    await expect(fs.stat(lock1)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fs.appendFile(file1, Buffer.alloc(1024, 0x62));
+    const s1Grown = await fs.stat(file1);
+    const idx1Grown = makeSampleIndex(file1, {
+      fileIdentity: { dev: s1Grown.dev, ino: s1Grown.ino },
+      snapshotSize: s1Grown.size,
+      lastUpdated: new Date(s1Grown.mtimeMs).toISOString(),
+    });
+    const nextStart = Date.now();
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx1Grown,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect(Date.now() - nextStart).toBeLessThan(200);
+    const hit1 = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath: file1,
+      fileIdentity: idx1Grown.fileIdentity,
+      snapshotSize: idx1Grown.snapshotSize,
+      lastUpdated: idx1Grown.lastUpdated,
+    });
+    expect(hit1.kind).toBe('exact');
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+
+    // 2. Sustained EMFILE across all inline + finally attempts records the
+    // unreleased handle in pendingReleaseLocks; once EMFILE clears, the next
+    // publish drains our own lock (ino + ownerId verified) and updates cache.
+    const file2 = path.join(tmpDir, 'emfile-sustained.jsonl');
+    const s2 = await createBackingFile(file2, 4111);
+    const idx2 = makeSampleIndex(file2, {
+      fileIdentity: { dev: s2.dev, ino: s2.ino },
+      snapshotSize: s2.size,
+      lastUpdated: s2.lastUpdated,
+    });
+    const lock2 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file2)}.lock`;
+    let sustainedAttempts = 0;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      sustainedAttempts += 1;
+      throw Object.assign(new Error('too many open files'), {
+        code: 'EMFILE',
+      });
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx2,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    // 4 inline attempts + 1 finally retry.
+    expect(sustainedAttempts).toBe(5);
+    await expect(fs.stat(lock2)).resolves.toBeDefined();
+
+    // Clear EMFILE pressure and publish an appended snapshot.
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    await fs.appendFile(file2, Buffer.alloc(1024, 0x63));
+    const s2Grown = await fs.stat(file2);
+    const idx2Grown = makeSampleIndex(file2, {
+      fileIdentity: { dev: s2Grown.dev, ino: s2Grown.ino },
+      snapshotSize: s2Grown.size,
+      lastUpdated: new Date(s2Grown.mtimeMs).toISOString(),
+    });
+    const drainStart = Date.now();
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx2Grown,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect(Date.now() - drainStart).toBeLessThan(200);
+    await expect(fs.stat(lock2)).rejects.toMatchObject({ code: 'ENOENT' });
+    const hit2 = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath: file2,
+      fileIdentity: idx2Grown.fileIdentity,
+      snapshotSize: idx2Grown.snapshotSize,
+      lastUpdated: idx2Grown.lastUpdated,
+    });
+    expect(hit2.kind).toBe('exact');
+
+    // 3. Negative control: pending-release drain MUST verify ownerId even when
+    // the inode matches, never unlinking a live lock owned by another holder.
+    const file3 = path.join(tmpDir, 'emfile-negative-control.jsonl');
+    const s3 = await createBackingFile(file3, 4111);
+    const idx3 = makeSampleIndex(file3, {
+      fileIdentity: { dev: s3.dev, ino: s3.ino },
+      snapshotSize: s3.size,
+      lastUpdated: s3.lastUpdated,
+    });
+    const lock3 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file3)}.lock`;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      throw Object.assign(new Error('too many open files'), {
+        code: 'EMFILE',
+      });
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx3,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+
+    const beforeForeign = await fs.lstat(lock3);
+    const foreignPayload = `${JSON.stringify({
+      ownerId: 'foreign-live-owner-must-survive',
+      pid: process.pid,
+      procStart: null,
+      pidNs: null,
+      host: os.hostname(),
+    })}\n`;
+    // Overwrite in place to preserve the exact same inode with a different ownerId.
+    await fs.writeFile(lock3, foreignPayload, 'utf8');
+    const afterForeign = await fs.lstat(lock3);
+    expect(afterForeign.ino).toBe(beforeForeign.ino);
+
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx3,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+    expect(await fs.readFile(lock3, 'utf8')).toBe(foreignPayload);
+    await fs.unlink(lock3);
   });
 });
