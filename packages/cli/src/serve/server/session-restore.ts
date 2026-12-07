@@ -1032,7 +1032,7 @@ export async function restoreSessionCore(options: {
     const responseSession = withPromptTerminals(
       session,
       action === 'load'
-        ? readRecentPromptTerminals(
+        ? await readRecentPromptTerminals(
             createWorkspaceRuntimeSessionService(runtime),
             sessionId,
           )
