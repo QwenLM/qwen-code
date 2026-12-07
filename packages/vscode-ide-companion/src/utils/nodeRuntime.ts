@@ -12,6 +12,13 @@ import { logger } from './logger.js';
 /** Root `package.json` declares `engines.node` as `>=22.0.0`. */
 const MIN_NODE_MAJOR = 22;
 const PROBE_TIMEOUT_MS = 3_000;
+/**
+ * One sweep of `PATH` candidates must not block the shared extension host for
+ * the sum of every probe's timeout: several unresponsive wrappers each burn
+ * `PROBE_TIMEOUT_MS` (#19329). The budget stays above one probe so a single
+ * slow `--version` still fits.
+ */
+const PROBE_BUDGET_MS = 6_000;
 /** Extra places to look when a GUI launch gives the extension a minimal PATH. */
 const FALLBACK_NODE_PATHS = ['/usr/local/bin/node', '/usr/bin/node'];
 
@@ -47,6 +54,7 @@ function resolveCliNodeExecutable(): string {
   }
 
   const hostExecutable = toRealPath(process.execPath);
+  const deadline = Date.now() + PROBE_BUDGET_MS;
   for (const candidate of nodeCandidates()) {
     const realPath = toRealPath(candidate);
     // Skips missing files and any alias of the Electron binary itself, which
@@ -54,7 +62,17 @@ function resolveCliNodeExecutable(): string {
     if (!realPath || realPath === hostExecutable) {
       continue;
     }
-    const version = probeNodeVersion(candidate);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      logger.warn(
+        `[runtime] Node probe budget (${PROBE_BUDGET_MS}ms) exhausted; stopping the runtime sweep.`,
+      );
+      break;
+    }
+    const version = probeNodeVersion(
+      candidate,
+      Math.min(PROBE_TIMEOUT_MS, remaining),
+    );
     if (version && Number.parseInt(version, 10) >= MIN_NODE_MAJOR) {
       // Return the absolute path that was validated, not the raw candidate:
       // a relative PATH entry would otherwise reach the spawn sites and be
@@ -83,10 +101,13 @@ function nodeCandidates(): string[] {
   return [...new Set([...fromPath, ...FALLBACK_NODE_PATHS])];
 }
 
-function probeNodeVersion(executable: string): string | undefined {
+function probeNodeVersion(
+  executable: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): string | undefined {
   try {
     const stdout = execFileSync(executable, ['--version'], {
-      timeout: PROBE_TIMEOUT_MS,
+      timeout: timeoutMs,
       // SIGTERM can be trapped, so the default would let a stubborn wrapper
       // hang the extension host past the timeout.
       killSignal: 'SIGKILL',

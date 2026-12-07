@@ -173,6 +173,28 @@ describe('getCliNodeExecutable', () => {
     expect(getCliNodeExecutable()).toBe('/usr/bin/node');
   });
 
+  it('stops the sweep when the aggregate probe budget is exhausted', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/a/bin:/b/bin:/c/bin');
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    execFileSyncMock.mockImplementation(() => {
+      // Each unresponsive wrapper burns one probe timeout.
+      now += 3_000;
+      throw new Error('ETIMEDOUT');
+    });
+
+    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    // 6000ms budget: two 3000ms probes, then the third candidate and the
+    // hard-coded fallbacks are skipped instead of blocking the host further.
+    expect(execFileSyncMock).toHaveBeenCalledTimes(2);
+    expect(
+      execFileSyncMock.mock.calls.map(
+        (call) => (call[2] as { timeout?: number } | undefined)?.timeout,
+      ),
+    ).toEqual([3_000, 3_000]);
+  });
+
   it('probes at most once per extension host', () => {
     stubHost({ platform: 'linux', electron: '33.2.0' });
     vi.stubEnv('PATH', '/new/bin');
