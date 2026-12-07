@@ -1269,7 +1269,7 @@ describe('isolated code mode host', () => {
 
   describe('REPL redeclaration hints', () => {
     const hint =
-      'Top-level let/const bindings persist across cells; assign to an existing binding, wrap temporary const/let in { ... }, use var, or run .reset.';
+      'Top-level bindings persist across cells. Assign to an initialized let, wrap temporary declarations in { ... }, or submit .reset as the entire cell to clear bindings. Use var from the start for declarations you may retry.';
 
     it.each(['const reused = 1', 'let reused = 1', 'class reused {}'])(
       'suggests recovery when repeating %s across cells',
@@ -1287,6 +1287,48 @@ describe('isolated code mode host', () => {
         }
       },
     );
+
+    it.each(['text', 'tools', 'undefined'])(
+      'suggests renaming a declaration that conflicts with reserved global %s',
+      async (name) => {
+        const session = new CodeModeSession();
+        try {
+          const result = run(`let ${name} = 1`, { session });
+          await expect(result).rejects.toThrow(
+            `redeclaration of '${name}'\n\n'${name}' is reserved by the REPL. Choose a different name.`,
+          );
+          await expect(result).rejects.not.toThrow(hint);
+        } finally {
+          session.dispose();
+        }
+      },
+    );
+
+    it('allows assignment, block scoping, and retry of an initial var declaration', async () => {
+      const session = new CodeModeSession();
+      try {
+        await run('let reused = 1', { session });
+        await expect(run('var reused = 2', { session })).rejects.toThrow(hint);
+        expect(
+          (
+            await run(
+              'reused = 2; { const reused = 3; text(reused); } text(reused)',
+              { session },
+            )
+          ).output,
+        ).toBe('3\n2');
+        await expect(
+          run("var retryable = await Promise.reject(Error('load failed'))", {
+            session,
+          }),
+        ).rejects.toThrow('load failed');
+        expect(
+          (await run('var retryable = 4; text(retryable)', { session })).output,
+        ).toBe('4');
+      } finally {
+        session.dispose();
+      }
+    });
 
     it('suggests recovery after a failed top-level let initializer', async () => {
       const session = new CodeModeSession();
