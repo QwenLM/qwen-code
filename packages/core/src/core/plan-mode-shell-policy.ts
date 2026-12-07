@@ -20,6 +20,7 @@ import {
   type ShellCommandSafety,
 } from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
+import { getToolApprovalMode } from './permissionFlow.js';
 
 const UNKNOWN_WARNING =
   'Plan mode could not determine whether this shell command is read-only. Approval applies only to this exact invocation once; it may modify system state, and Plan mode will remain active.';
@@ -34,6 +35,7 @@ interface PlanModeShellContextSnapshot {
   requestArgs: Record<string, unknown>;
   invocationParams: Record<string, unknown>;
   approvalModeRevision: number;
+  executionMode: ApprovalMode;
   permissionContext: PermissionCheckContext;
   ambientWorkingDirectory?: string;
 }
@@ -158,6 +160,7 @@ export async function evaluatePlanModeShellPolicy(input: {
     requestArgs: clone(input.requestArgs),
     invocationParams: clone(input.invocationParams),
     approvalModeRevision: input.config.getApprovalModeRevision(),
+    executionMode: getToolApprovalMode(input.config, input.toolName),
     permissionContext,
     ambientWorkingDirectory,
   };
@@ -206,6 +209,10 @@ export async function validatePlanModeShellContext(input: {
     input.config.getApprovalMode() === ApprovalMode.PLAN &&
     input.config.getApprovalModeRevision() ===
       decision.snapshot.approvalModeRevision &&
+    getToolApprovalMode(
+      input.config,
+      decision.snapshot.permissionContext.toolName,
+    ) === decision.snapshot.executionMode &&
     (decision.snapshot.ambientWorkingDirectory === undefined ||
       input.config.getTargetDir() ===
         decision.snapshot.ambientWorkingDirectory) &&
