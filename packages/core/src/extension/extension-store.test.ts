@@ -1595,6 +1595,41 @@ describe('ExtensionStore', () => {
     ).toBe(destinationDirectory);
   });
 
+  it('preserves other workspace bindings when restoring a versioned artifact whose directory is missing', async () => {
+    const store = makeStore();
+    const identity = { id: 'f0'.repeat(32), name: 'demo' };
+    const workspaceA = workspacePath('a');
+    const workspaceB = workspacePath('b');
+    const versionSlot = '1.0.0';
+    const destinationDirectory = store.resolveVersionedDirectory(
+      identity.name,
+      versionSlot,
+    );
+
+    const first = await install(store, identity, {
+      versionSlot,
+      destinationDirectory,
+      initialActivation: { scope: 'workspace', workspacePath: workspaceA },
+    });
+    expect(first.extensions[identity.id]?.workspaceOverrides).toEqual({
+      [workspaceA]: 'enabled',
+    });
+
+    await store.setWorkspaceActivation(identity, workspaceB, 'enabled');
+
+    await fsp.rm(destinationDirectory, { recursive: true, force: true });
+
+    const restored = await install(store, identity, {
+      versionSlot,
+      destinationDirectory,
+      initialActivation: { scope: 'workspace', workspacePath: workspaceA },
+    });
+    expect(restored.extensions[identity.id]?.workspaceOverrides).toEqual({
+      [workspaceA]: 'enabled',
+      [workspaceB]: 'enabled',
+    });
+  });
+
   it('allocates a unique slot when a distinct identity already occupies the prepared slot', async () => {
     const store = makeStore();
     const first = { id: 'a'.repeat(64), name: 'demo' };

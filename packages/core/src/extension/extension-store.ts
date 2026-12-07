@@ -1624,6 +1624,12 @@ export class ExtensionStore {
         (currentPolicy.declarationOnly ||
           (currentPolicy.preserveActivationOnNextInstall &&
             !(await this.extensionArtifactExists(currentPolicy))));
+      const versionedPolicyIsRestorable =
+        input.operation === 'install' &&
+        !!currentPolicy &&
+        versionSlot !== undefined &&
+        currentPolicy.versionSlot !== undefined &&
+        !(await this.extensionArtifactExists(currentPolicy));
       const nameConflictIsAdoptable =
         input.operation === 'install' &&
         !allowCoexistence &&
@@ -1680,13 +1686,15 @@ export class ExtensionStore {
 
       const targetSnapshot = structuredClone(snapshot);
       if (input.operation === 'install') {
-        const declarationEntry = versionSlot
-          ? undefined
-          : currentPolicyIsAdoptable
-            ? ([input.identity.id, currentPolicy] as const)
-            : nameConflictIsAdoptable
-              ? nameConflict!
-              : undefined;
+        const declarationEntry = versionedPolicyIsRestorable
+          ? ([input.identity.id, currentPolicy] as const)
+          : versionSlot
+            ? undefined
+            : currentPolicyIsAdoptable
+              ? ([input.identity.id, currentPolicy] as const)
+              : nameConflictIsAdoptable
+                ? nameConflict!
+                : undefined;
         if (declarationEntry) {
           const [declarationId] = declarationEntry;
           const policy = targetSnapshot.extensions[declarationId]!;
