@@ -730,8 +730,6 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
     await fs.writeFile(fakeBin, '');
     process.env['QWEN_SESSION_SCAN_BIN'] = fakeBin;
     process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
-    // Per-file cap = 2048 -> batch aggregate ceiling = 4096 bytes.
-    setArtifactLibraryMaxRetainedEstimateBytesForTest(2048);
 
     const identities: PrefetchedArtifactScanIdentity[] = [];
     for (let i = 0; i < 4; i += 1) {
@@ -751,6 +749,33 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
     }
 
     const bigTitle = 't'.repeat(600);
+    const resultLines = identities.map((id) => {
+      const art = makeArtifactEventRecord(id.expectedSessionId, tempDir, {
+        uuid: 'art-big',
+        parentUuid: 'u1',
+        sequence: 1,
+        workspacePath: 'big.md',
+        title: bigTitle,
+      });
+      return JSON.stringify({
+        type: 'result',
+        key: id.filePath,
+        status: 'ok',
+        firstCwd: tempDir,
+        firstVersion: '0.29.5',
+        artifactParentUuid: 'u1',
+        artifactRecords: [art],
+      });
+    });
+
+    // Derive the per-file cap directly from the measured JSON line length so
+    // the 2x multiplier pin is independent of tempDir path length:
+    // - at 2x (1.6 * est): result[0] fits (1.0x), results[1..3] drop (2.0x > 1.6x)
+    // - at 3x (2.4 * est): result[1] would also fit (2.0x <= 2.4x), failing the test.
+    const perResultEstimate = 256 + resultLines[0]!.length * 2;
+    const perFileCap = Math.ceil(perResultEstimate * 0.8);
+    setArtifactLibraryMaxRetainedEstimateBytesForTest(perFileCap);
+
     let streamFinished!: () => void;
     const streamDone = new Promise<void>((resolve) => {
       streamFinished = resolve;
@@ -761,28 +786,8 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
       child.stdin.resume();
       child.stdin.on('end', () => {
         child.stdout.write('{"version":1,"type":"header"}\n');
-        // Emit all 4 large artifact results (~2.2 KiB UTF-16 estimate each)
-        // before any consumer reads: first fits under 4096, later ones exceed
-        // the aggregate ceiling and must be dropped to `undefined`.
-        for (const id of identities) {
-          const art = makeArtifactEventRecord(id.expectedSessionId, tempDir, {
-            uuid: 'art-big',
-            parentUuid: 'u1',
-            sequence: 1,
-            workspacePath: 'big.md',
-            title: bigTitle,
-          });
-          child.stdout.write(
-            JSON.stringify({
-              type: 'result',
-              key: id.filePath,
-              status: 'ok',
-              firstCwd: tempDir,
-              firstVersion: '0.29.5',
-              artifactParentUuid: 'u1',
-              artifactRecords: [art],
-            }) + '\n',
-          );
+        for (const line of resultLines) {
+          child.stdout.write(`${line}\n`);
         }
         child.stdout.end('{"type":"done"}\n');
         child.exitCode = 0;
@@ -795,15 +800,17 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
     const batch = startArtifactScanBatch(identities);
     expect(batch).toBeDefined();
     await streamDone;
-    const limits = { maxLineBytes: 32 * 1024 * 1024, maxRetainedBytes: 2048 };
+    const limits = {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxRetainedBytes: perFileCap,
+    };
     try {
       const firstHit = await batch!.lookup.get(identities[0]!, limits);
       expect(firstHit?.status).toBe('ok');
       // Consumed slot is immediately evicted (re-reading returns undefined).
       expect(await batch!.lookup.get(identities[0]!, limits)).toBeUndefined();
 
-      // Exact 2x ceiling (4096 B) admits only identities[0] (~2.9 KiB); all
-      // remaining 3 entries exceed 4096 B and must be dropped to undefined.
+      // Exact 2x ceiling admits only identities[0]; all remaining 3 entries drop.
       const remaining = await Promise.all(
         identities.slice(1).map((id) => batch!.lookup.get(id, limits)),
       );
@@ -818,8 +825,6 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
     await fs.writeFile(fakeBin, '');
     process.env['QWEN_SESSION_SCAN_BIN'] = fakeBin;
     process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
-    // Per-file cap = 2048 -> batch aggregate ceiling = 4096 bytes.
-    setArtifactLibraryMaxRetainedEstimateBytesForTest(2048);
 
     const identities: PrefetchedArtifactScanIdentity[] = [];
     for (let i = 0; i < 2; i += 1) {
@@ -838,22 +843,7 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
       });
     }
 
-    let childRef: ReturnType<typeof makeFakeChild> | undefined;
-    let stdinEnded!: () => void;
-    const stdinReady = new Promise<void>((resolve) => {
-      stdinEnded = resolve;
-    });
-    setSessionArtifactScanSpawnForTesting((() => {
-      childRef = makeFakeChild();
-      childRef.stdin.resume();
-      childRef.stdin.on('end', () => {
-        childRef!.stdout.write('{"version":1,"type":"header"}\n');
-        stdinEnded();
-      });
-      return childRef;
-    }) as unknown as typeof spawn);
-
-    const makeNearCapLine = (identity: PrefetchedArtifactScanIdentity) =>
+    const nearCapLines = identities.map((identity) =>
       JSON.stringify({
         type: 'result',
         key: identity.filePath,
@@ -870,21 +860,43 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
             title: 't'.repeat(600),
           }),
         ],
-      }) + '\n';
+      }),
+    );
+    const perResultEstimate = 256 + nearCapLines[0]!.length * 2;
+    const perFileCap = Math.ceil(perResultEstimate * 0.8);
+    setArtifactLibraryMaxRetainedEstimateBytesForTest(perFileCap);
+
+    let childRef: ReturnType<typeof makeFakeChild> | undefined;
+    let stdinEnded!: () => void;
+    const stdinReady = new Promise<void>((resolve) => {
+      stdinEnded = resolve;
+    });
+    setSessionArtifactScanSpawnForTesting((() => {
+      childRef = makeFakeChild();
+      childRef.stdin.resume();
+      childRef.stdin.on('end', () => {
+        childRef!.stdout.write('{"version":1,"type":"header"}\n');
+        stdinEnded();
+      });
+      return childRef;
+    }) as unknown as typeof spawn);
 
     const batch = startArtifactScanBatch(identities);
     expect(batch).toBeDefined();
     await stdinReady;
-    const limits = { maxLineBytes: 32 * 1024 * 1024, maxRetainedBytes: 2048 };
+    const limits = {
+      maxLineBytes: 32 * 1024 * 1024,
+      maxRetainedBytes: perFileCap,
+    };
     try {
-      // Emit only result[0] (~2.9 KiB < 4096 B), consume it to free its bytes,
-      // then emit result[1] (~2.9 KiB). Without release-on-consume, live bytes
-      // would stay at ~2.9 KiB and result[1] (~5.8 KiB total) would be dropped.
-      childRef!.stdout.write(makeNearCapLine(identities[0]!));
+      // Emit only result[0] (1.0x <= 1.6x cap), consume it to free its bytes,
+      // then emit result[1] (1.0x <= 1.6x). Without release-on-consume, live
+      // bytes would stay at 1.0x and result[1] (2.0x > 1.6x) would be dropped.
+      childRef!.stdout.write(`${nearCapLines[0]!}\n`);
       const first = await batch!.lookup.get(identities[0]!, limits);
       expect(first?.status).toBe('ok');
 
-      childRef!.stdout.write(makeNearCapLine(identities[1]!));
+      childRef!.stdout.write(`${nearCapLines[1]!}\n`);
       childRef!.stdout.end('{"type":"done"}\n');
       childRef!.exitCode = 0;
       childRef!.emit('close', 0, null);

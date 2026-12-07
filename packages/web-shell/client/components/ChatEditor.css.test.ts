@@ -241,6 +241,47 @@ describe('Composer tag trailing inset', () => {
   });
 });
 
+describe('Compact model picker labels', () => {
+  // The popover is capped at 360px, so every model row in it must wrap rather
+  // than ellipsize: dated snapshots of one family share a long prefix and are
+  // otherwise indistinguishable in the list (#17435). The reasoning submenu
+  // renders the same rows in its own portaled popover, so the rule also
+  // matches there.
+  const labelRules = entries((selector) =>
+    selector.includes('[data-model-id]'),
+  );
+
+  it('wraps the label of a compact model row', () => {
+    expect(labelRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ':global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay]) .dropdownItem[data-model-id] .dropdownItemLabel',
+          ':global([data-web-shell-toolbar-popover][data-web-shell-model-submenu]) .dropdownItem[data-model-id] .dropdownItemLabel',
+        ],
+        decls: ['overflow-wrap: anywhere', 'white-space: normal'],
+      },
+    ]);
+  });
+
+  it('wraps the submenu trigger model name in the compact overlay', () => {
+    const triggerRules = entries(
+      (selector) =>
+        selector.includes('[data-web-shell-compact-overlay]') &&
+        selector.includes('.dropdownSubmenuTrigger span'),
+    );
+    expect(triggerRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ':global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay]) .dropdownSubmenuTrigger span',
+        ],
+        decls: ['white-space: normal', 'overflow-wrap: anywhere'],
+      },
+    ]);
+  });
+});
+
 describe('Model sheet touch floor', () => {
   // The sheet also stands in for the popover in narrow desktop windows, so
   // every sizing rule it carries must stay behind the same pointer query the
