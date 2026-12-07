@@ -20,6 +20,7 @@ interface SessionHistoryDropdownProps {
   loading: boolean;
   hasMore: boolean;
   error?: string;
+  notice?: string;
   onSearchChange: (query: string) => void;
   onSelect: (session: DaemonSessionSummary) => void;
   onRename: (session: DaemonSessionSummary, title: string) => Promise<void>;
@@ -144,6 +145,7 @@ export function SessionHistoryDropdown({
   loading,
   hasMore,
   error,
+  notice,
   onSearchChange,
   onSelect,
   onRename,
@@ -261,7 +263,7 @@ export function SessionHistoryDropdown({
   const transcriptSnippets = new Map(
     transcriptMatches.map((match) => [match.session.sessionId, match.snippet]),
   );
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const normalizedQuery = transcriptQuery.toLowerCase();
   const filtered = normalizedQuery
     ? Array.from(
         // A transcript hit outside the loaded page still has to be visible;
@@ -417,6 +419,18 @@ export function SessionHistoryDropdown({
           />
         </div>
 
+        {notice && (
+          <div
+            style={{
+              padding: '6px 10px',
+              borderBottom: '1px solid var(--vscode-panel-border)',
+              color: 'var(--vscode-descriptionForeground)',
+              fontSize: 12,
+            }}
+          >
+            {notice}
+          </div>
+        )}
         {error && (
           <div
             role="alert"

@@ -431,6 +431,25 @@ describe('SessionHistoryDropdown transcript search', () => {
     expect((calledQuery as string).length).toBe(200);
   });
 
+  it('matches a display name against the clamped query, not the raw query', async () => {
+    const onSearchTranscripts = vi.fn(async () => []);
+    // A name containing only the clamped 200-character prefix must still
+    // match a 220-character query: the name branch and the scan share one
+    // normalized key.
+    const { container } = await renderSearch({
+      searchQuery: 'x'.repeat(220),
+      onSearchTranscripts,
+      sessions: [makeSession('s1', 'x'.repeat(200))],
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-session-id="s1"]')).not.toBeNull();
+  });
+
   it('keeps display-name matches when the daemon search fails', async () => {
     const onSearchTranscripts = vi.fn(async () => {
       throw new Error('404');

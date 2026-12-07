@@ -429,6 +429,7 @@ export function EmbeddedApp() {
   const [sessionCursor, setSessionCursor] = useState<string>();
   const [sessionListLoading, setSessionListLoading] = useState(false);
   const [sessionListError, setSessionListError] = useState<string>();
+  const [sessionListNotice, setSessionListNotice] = useState<string>();
   const [sessionSearchError, setSessionSearchError] = useState<string>();
   const previousTranscriptQueryRef = useRef('');
   const [switchingSessionId, setSwitchingSessionId] = useState<string>();
@@ -641,6 +642,7 @@ export function EmbeddedApp() {
       const requestId = ++sessionHistoryRequestRef.current;
       setSessionListLoading(true);
       setSessionListError(undefined);
+      setSessionListNotice(undefined);
       try {
         const page = await daemonClient
           .workspaceByCwd(runtime.workspaceCwd)
@@ -679,7 +681,7 @@ export function EmbeddedApp() {
           return Array.from(merged.values());
         });
         setSessionCursor(page.nextCursor);
-        setSessionListError(
+        setSessionListNotice(
           page.truncated ? t('session.historyIncomplete') : undefined,
         );
       } catch (error) {
@@ -740,9 +742,8 @@ export function EmbeddedApp() {
           setSessionSearchError(undefined);
           return [];
         }
-        setSessionSearchError(
-          error instanceof Error ? error.message : t('session.searchFailed'),
-        );
+        console.error('Failed to search session content', error);
+        setSessionSearchError(t('session.searchFailed'));
         return [];
       }
     },
@@ -1006,6 +1007,7 @@ export function EmbeddedApp() {
         setSessionCursor(undefined);
         setSessionListLoading(false);
         setSessionListError(undefined);
+        setSessionListNotice(undefined);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
         const errorData = message.data as {
@@ -1385,6 +1387,7 @@ export function EmbeddedApp() {
           searchQuery={sessionSearchQuery}
           loading={sessionListLoading}
           hasMore={Boolean(sessionCursor)}
+          notice={sessionListNotice}
           error={sessionListError ?? sessionSearchError}
           onSearchChange={(query) => {
             setSessionSearchQuery(query);

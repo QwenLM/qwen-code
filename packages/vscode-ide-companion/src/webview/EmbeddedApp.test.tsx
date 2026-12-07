@@ -2119,10 +2119,52 @@ describe('EmbeddedApp host wiring', () => {
 
     const alert = searchAlert(container);
     expect(alert).not.toBeNull();
-    expect(alert?.textContent).toContain('HTTP 500');
+    expect(alert?.textContent).toContain('Failed to search conversations.');
     expect(
       container.querySelector('[data-session-id="vscode-1"]'),
     ).not.toBeNull();
+  });
+
+  it('surfaces a search failure even when the first page is truncated', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+      truncated: true,
+    });
+    sdkMocks.searchWorkspaceSessions.mockRejectedValue(
+      new sdkMocks.DaemonHttpError(500),
+    );
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await typeSearchQuery(container, 'chat');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // The truncation notice must not mask the search failure: the notice
+    // stays visible, and the alert names the search failure.
+    expect(container.textContent).toContain(
+      'Some conversations could not be loaded.',
+    );
+    const alert = searchAlert(container);
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('Failed to search conversations.');
   });
 
   it('keeps a search error when a raw edit does not change the normalized query', async () => {
@@ -2162,7 +2204,9 @@ describe('EmbeddedApp host wiring', () => {
     }
 
     expect(searchAlert(container)).not.toBeNull();
-    expect(searchAlert(container)?.textContent).toContain('HTTP 500');
+    expect(searchAlert(container)?.textContent).toContain(
+      'Failed to search conversations.',
+    );
     expect(sdkMocks.searchWorkspaceSessions).toHaveBeenCalledTimes(1);
   });
 
@@ -2259,7 +2303,9 @@ describe('EmbeddedApp host wiring', () => {
     }
 
     expect(searchAlert(container)).not.toBeNull();
-    expect(searchAlert(container)?.textContent).toContain('HTTP 500');
+    expect(searchAlert(container)?.textContent).toContain(
+      'Failed to search conversations.',
+    );
   });
 
   it('clears a search error when the query is emptied', async () => {
