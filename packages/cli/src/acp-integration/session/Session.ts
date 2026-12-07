@@ -76,10 +76,7 @@ import { toolCallArgumentsWereIncomplete } from '@qwen-code/qwen-code-core/core/
 import { codeModeToolResultStamp } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import { getCronTaskDeliveries } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
-import {
-  createTextAttachmentReference,
-  TEXT_ATTACHMENT_METADATA,
-} from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
+import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 import {
   buildSessionHistoryFromConversation,
   cloneApiHistory,
@@ -586,6 +583,11 @@ import type {
   ToolCallStartParams,
 } from './types.js';
 import { HistoryReplayer } from './history-replayer.js';
+import {
+  recordMidTurnMessage,
+  storedTextAttachmentReferences,
+  type DrainedMidTurnMessage,
+} from './mid-turn-message-recording.js';
 import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js';
 import {
   buildContinuationPromptId,
@@ -1415,16 +1417,6 @@ const TRANSIENT_FS_CODES: readonly string[] = [
   'ENOTDIR',
 ];
 
-type DrainedMidTurnMessage =
-  | { kind: 'text'; message: string }
-  | {
-      kind: 'structured';
-      content: ContentBlock[];
-      displayText: string;
-      queueOnly?: true;
-      attachmentReferences?: SessionAttachmentReference[];
-    };
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object';
 }
@@ -1577,63 +1569,6 @@ function truncateTurnText(text: string): {
       ? TURN_RESULT_TEXT_MAX_CHARS - 1
       : TURN_RESULT_TEXT_MAX_CHARS;
   return { text: text.slice(0, end), truncated: true };
-}
-
-function storedTextAttachmentReferences(content: ContentBlock[]): Part[] {
-  return content.flatMap((block) => {
-    const absolutePath = block._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY];
-    if (
-      block.type !== 'resource' ||
-      !('text' in block.resource) ||
-      typeof absolutePath !== 'string' ||
-      !path.isAbsolute(absolutePath)
-    ) {
-      return [];
-    }
-    return [createTextAttachmentReference(block.resource.uri, absolutePath)];
-  });
-}
-
-function stripReferencedAttachmentDataParts(
-  parts: Part[],
-  content: ContentBlock[],
-): Part[] {
-  const inlineDataCounts = new Map<string, number>();
-  const textCounts = new Map<string, number>();
-  for (const block of content) {
-    if (block.type === 'image') {
-      const key = `${block.mimeType}\u0000${block.data}`;
-      inlineDataCounts.set(key, (inlineDataCounts.get(key) ?? 0) + 1);
-      continue;
-    }
-    if (block.type !== 'resource') continue;
-    const resource = block.resource;
-    if ('blob' in resource) {
-      const key = `${resource.mimeType ?? 'application/octet-stream'}\u0000${resource.blob}`;
-      inlineDataCounts.set(key, (inlineDataCounts.get(key) ?? 0) + 1);
-    } else if (resource.text) {
-      const text = `File: ${resource.uri}\n${resource.text}`;
-      textCounts.set(text, (textCounts.get(text) ?? 0) + 1);
-    }
-  }
-  return parts.filter((part) => {
-    if (part.inlineData && typeof part.inlineData.data === 'string') {
-      const key = `${part.inlineData.mimeType ?? ''}\u0000${part.inlineData.data}`;
-      const remaining = inlineDataCounts.get(key) ?? 0;
-      if (remaining > 0) {
-        inlineDataCounts.set(key, remaining - 1);
-        return false;
-      }
-    }
-    if (typeof part.text === 'string') {
-      const remaining = textCounts.get(part.text) ?? 0;
-      if (remaining > 0) {
-        textCounts.set(part.text, remaining - 1);
-        return false;
-      }
-    }
-    return true;
-  });
 }
 
 function capMidTurnDrainItems<T>(items: T[], fieldName: string): T[] {
@@ -12933,53 +12868,13 @@ export class Session implements SessionContext {
           if (reference) built.push(reference);
         }
       }
-      const recorder = this.config.getChatRecordingService();
-      const attachmentReferences =
-        message.kind === 'structured' &&
-        message.attachmentReferences?.length ===
-          message.content.filter(
-            (block) => block.type === 'image' || block.type === 'resource',
-          ).length
-          ? message.attachmentReferences
-          : undefined;
-      const recordedParts =
-        recorder && attachmentReferences && message.kind === 'structured'
-          ? [
-              ...storedTextAttachmentReferences(message.content),
-              ...stripReferencedAttachmentDataParts(built, message.content),
-            ]
-          : built;
-      const hasInlineTextAttachment =
-        message.kind === 'structured' &&
-        message.content.some(
-          (block) =>
-            block.type === 'resource' &&
-            'text' in block.resource &&
-            block.resource.text,
-        );
-      if (
-        message.kind === 'structured' &&
-        (message.content.filter((block) => block.type === 'text').length > 1 ||
-          (hasInlineTextAttachment && !attachmentReferences))
-      ) {
-        // A later text block can look like an expanded attachment.
-        recorder?.recordMidTurnUserMessage(
-          recordedParts,
-          displayText,
-          undefined,
-          attachmentReferences,
-          { hasInlineTextAttachment, hasReferencedFileExpansion },
-        );
-      } else if (attachmentReferences) {
-        recorder?.recordMidTurnUserMessage(
-          recordedParts,
-          displayText,
-          undefined,
-          attachmentReferences,
-        );
-      } else {
-        recorder?.recordMidTurnUserMessage(recordedParts, displayText);
-      }
+      recordMidTurnMessage(
+        this.config.getChatRecordingService(),
+        message,
+        built,
+        displayText,
+        hasReferencedFileExpansion,
+      );
       parts.push(...built);
     }
     return parts;
