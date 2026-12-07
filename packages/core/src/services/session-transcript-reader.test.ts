@@ -6817,21 +6817,52 @@ describe('SessionTranscriptReader', () => {
     expectRestoreAttribute('index_cache_state', 'disk_hit');
   });
 
-  it('skips persisting small transcripts below the default 1 MiB threshold', async () => {
-    const filePath = await writeRecords(chain('tiny', 'reply'));
+  it('enforces the default 1 MiB threshold from both sides (absent just below, persisted at/above)', async () => {
+    const targetBelow = 1024 * 1024 - 512;
+    const baseRecs = chain('start', 'reply');
     const reader = newReader();
+    const filePath = await writeRecords(baseRecs);
+    const curSize = (await fs.stat(filePath)).size;
+    // Pad with a single assistant record so total size sits just below 1 MiB.
+    const padLen = Math.max(0, targetBelow - curSize - 300);
+    await appendRecords(filePath, record('a-pad', 'a1', 'p'.repeat(padLen)));
+    const belowSize = (await fs.stat(filePath)).size;
+    expect(belowSize).toBeGreaterThan(900 * 1024);
+    expect(belowSize).toBeLessThan(1024 * 1024);
+
     await reader.readRestoreProjection(sessionId, NONE);
     const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
       runtimeDir,
       filePath,
     );
     await expect(fs.stat(cacheFile)).rejects.toThrow();
+
+    // Append enough bytes to cross the 1 MiB boundary -> persisted and reused.
+    await appendRecords(filePath, record('u-cross', 'a-pad', 'q'.repeat(1024)));
+    const aboveSize = (await fs.stat(filePath)).size;
+    expect(aboveSize).toBeGreaterThanOrEqual(1024 * 1024);
+
+    await reader.readRestoreProjection(sessionId, NONE);
+    expect((await fs.stat(cacheFile)).isFile()).toBe(true);
+
+    const builds = countBuilds(filePath);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    await reader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(0);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
   });
 
-  it('never writes raw transcript tail bytes into the persisted cache and rejects valid-type enum corruption via SHA-256', async () => {
+  it('never writes raw transcript tail bytes into the persisted cache, honors read-side kill switch, and rejects valid-type enum corruption via SHA-256', async () => {
     setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
-    const secret = 'SECRET_TAIL_SENTINEL_987654321';
+    const secret = 'TAIL_LEAK_987';
     const filePath = await writeRecords(chain('hello prompt', secret));
+    const rawFile = await fs.readFile(filePath);
+    const tailLen = rawFile.length % 64;
+    const tailSlice = rawFile.subarray(rawFile.length - (tailLen || 64));
+    const tailUtf8 = tailSlice.toString('utf8');
+    // Ensure a meaningful tail fragment sits inside the final partial 64-byte block.
+    expect(tailLen).toBeGreaterThan(0);
     const reader = newReader();
     const builds = countBuilds(filePath);
 
@@ -6845,7 +6876,22 @@ describe('SessionTranscriptReader', () => {
     );
     const rawCache = await fs.readFile(cacheFile, 'utf8');
     expect(rawCache).not.toContain(secret);
-    expect(rawCache).not.toContain(Buffer.from(secret, 'utf8').toString('hex'));
+    expect(rawCache).not.toContain(tailUtf8.trimEnd());
+    expect(rawCache).not.toContain(tailSlice.toString('hex'));
+    expect(rawCache).not.toContain(tailSlice.toString('base64'));
+
+    // Read-side kill switch on SessionTranscriptReader forces a rebuild instead
+    // of hydrating from disk (R1-8).
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    process.env['QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE'] = '1';
+    try {
+      mockAddDaemonRequestAttribute.mockClear();
+      await reader.readRestoreProjection(sessionId, NONE);
+      expect(builds.count).toBe(2);
+      expectRestoreAttribute('index_cache_state', 'miss');
+    } finally {
+      delete process.env['QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE'];
+    }
 
     // Mutate a navigation turn kind from valid enum 0 ('prompt') to valid enum
     // 1 ('realtime'): schema types still match, but payload SHA-256 must fail
@@ -6864,7 +6910,7 @@ describe('SessionTranscriptReader', () => {
     clearSessionTranscriptIndexCacheEntriesForTest();
     const healedTurns = await reader.readTurnIndexPage(sessionId);
     expect(healedTurns.turns[0]?.kind).toBe('prompt');
-    expect(builds.count).toBe(2);
+    expect(builds.count).toBe(3);
   });
 
   it('enforces current-process heap budget and build concurrency semaphore on persisted disk cache loads', async () => {

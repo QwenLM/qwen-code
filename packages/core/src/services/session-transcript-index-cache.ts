@@ -205,6 +205,12 @@ let bodyDecodeHookForTest: ((filePath: string) => void) | undefined;
 let beforePublishLockHookForTest:
   | ((filePath: string, snapshotSize: number) => void | Promise<void>)
   | undefined;
+let insidePublishLockHookForTest:
+  | ((filePath: string, snapshotSize: number) => void | Promise<void>)
+  | undefined;
+let lockWriteHookForTest:
+  | ((lockPath: string) => void | Promise<void>)
+  | undefined;
 
 export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   minSnapshotBytesForTest = undefined;
@@ -212,6 +218,8 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   limitsForTest = undefined;
   bodyDecodeHookForTest = undefined;
   beforePublishLockHookForTest = undefined;
+  insidePublishLockHookForTest = undefined;
+  lockWriteHookForTest = undefined;
 }
 
 export function setPersistedTranscriptIndexCacheMinBytesForTest(
@@ -244,6 +252,20 @@ export function setPersistedTranscriptIndexBeforePublishLockHookForTest(
     | undefined,
 ): void {
   beforePublishLockHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexInsidePublishLockHookForTest(
+  hook:
+    | ((filePath: string, snapshotSize: number) => void | Promise<void>)
+    | undefined,
+): void {
+  insidePublishLockHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexLockWriteHookForTest(
+  hook: ((lockPath: string) => void | Promise<void>) | undefined,
+): void {
+  lockWriteHookForTest = hook;
 }
 
 export function isPersistedTranscriptIndexCacheDisabled(): boolean {
@@ -308,7 +330,21 @@ function isEngine(value: unknown): value is SessionExecutionEngine {
   return value === 'legacy' || value === 'managed';
 }
 
-function encodeFlags(entry: PersistedUuidIndexEntry): number {
+type PersistedUuidFlagFields = Pick<
+  PersistedUuidIndexEntry,
+  | 'sessionIdMatchesFile'
+  | 'inherited'
+  | 'sideTaskSource'
+  | 'apiHistoryCompressionCandidate'
+  | 'resumeTokenCountsCandidate'
+  | 'attributionSnapshotCandidate'
+  | 'uiTelemetryCandidate'
+  | 'goalRecoveryCandidate'
+  | 'navigationTextSuppressed'
+  | 'assistantPreviewCandidate'
+>;
+
+function encodeFlags(entry: PersistedUuidFlagFields): number {
   return (
     (entry.sessionIdMatchesFile ? 1 : 0) |
     (entry.inherited ? 2 : 0) |
@@ -322,6 +358,19 @@ function encodeFlags(entry: PersistedUuidIndexEntry): number {
     (entry.assistantPreviewCandidate ? 512 : 0)
   );
 }
+
+export const VALID_PERSISTED_UUID_FLAGS_MASK = encodeFlags({
+  sessionIdMatchesFile: true,
+  inherited: true,
+  sideTaskSource: true,
+  apiHistoryCompressionCandidate: true,
+  resumeTokenCountsCandidate: true,
+  attributionSnapshotCandidate: true,
+  uiTelemetryCandidate: true,
+  goalRecoveryCandidate: true,
+  navigationTextSuppressed: true,
+  assistantPreviewCandidate: true,
+});
 
 function encodeTurnHint(hint: SessionTurnRecordHint): unknown[] | null {
   if (
@@ -809,7 +858,7 @@ function parsePersistedTranscriptIndexBody(
       typeCode < 0 ||
       typeCode >= RECORD_TYPES.length ||
       !isNonNegativeInt(flags) ||
-      flags > 1023 ||
+      (flags & ~VALID_PERSISTED_UUID_FLAGS_MASK) !== 0 ||
       !Array.isArray(flatSegs) ||
       flatSegs.length === 0 ||
       flatSegs.length % 4 !== 0
@@ -1601,14 +1650,22 @@ async function acquirePublishLock(lockPath: string): Promise<number | null> {
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
   while (true) {
     let fh: fsp.FileHandle | undefined;
+    let createdLock = false;
     try {
       fh = await fsp.open(lockPath, getOpenFlags('createExclusive'), 0o600);
+      createdLock = true;
+      await lockWriteHookForTest?.(lockPath);
       await fh.writeFile(buildPublishLockOwnerPayload(), 'utf8');
       const st = await fh.stat();
       await fh.close();
+      fh = undefined;
       return st.ino;
     } catch (error) {
       await fh?.close().catch(() => {});
+      if (createdLock) {
+        await fsp.unlink(lockPath).catch(() => {});
+        return null;
+      }
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       if (code !== 'EEXIST') return null;
       if (Date.now() >= deadline) return null;
@@ -1622,7 +1679,7 @@ async function acquirePublishLock(lockPath: string): Promise<number | null> {
         if (Date.now() >= deadline) return null;
         continue;
       }
-      if (st.isSymbolicLink()) return null;
+      if (st.isSymbolicLink() || !st.isFile()) return null;
       if (await canReclaimPublishLock(lockPath, st, Date.now())) {
         try {
           const current = await fsp.lstat(lockPath);
@@ -1784,6 +1841,11 @@ export async function writePersistedTranscriptIndex(params: {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;
     }
+
+    await insidePublishLockHookForTest?.(
+      params.index.filePath,
+      params.index.snapshotSize,
+    );
 
     let liveStats: fs.Stats;
     try {
