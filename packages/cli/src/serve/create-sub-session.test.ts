@@ -5498,7 +5498,12 @@ describe('launches on a linked daemon', () => {
   });
 
   it('delivers one sent completion that links to nothing here', async () => {
-    const { url } = await linkedTarget();
+    const { url } = await linkedTarget({
+      events: (pid) => [
+        chunk(`Comparison: a < b & c > d, "quoted" and 'literal &lt;'.`),
+        turnComplete(pid),
+      ],
+    });
     const { a, launcherA } = caller(url);
     await expect(launcherA.launch(launchInfo('sent'))).resolves.toMatchObject({
       sessionId: 'sub-1',
@@ -5516,6 +5521,9 @@ describe('launches on a linked daemon', () => {
     });
     expect(notification).not.toHaveProperty('fromSession');
     expect(notification.modelText).toContain('<daemon>devbox</daemon>');
+    expect(notification.modelText).toContain(
+      '<result>Comparison: a &lt; b &amp; c &gt; d, &quot;quoted&quot; and &apos;literal &amp;lt;&apos;.</result>',
+    );
     expect(notification.modelText).not.toContain('qwen-session://');
   });
 
@@ -5579,8 +5587,8 @@ describe('launches on a linked daemon', () => {
       notification: {
         displayText: 'x',
         modelText:
-          '<task-notification><task-id>child</task-id><status>completed</status><session-link>qwen-session://child</session-link><result>done</result></task-notification>',
-        taskId: 'child',
+          '<task-notification><task-id>target-task</task-id><status>completed</status><summary>Target-side summary.</summary><session-link>qwen-session://child</session-link><result>done</result></task-notification>',
+        taskId: 'target-task',
         status: 'completed',
         kind: 'agent',
       },
@@ -5595,7 +5603,7 @@ describe('launches on a linked daemon', () => {
     );
     expect(a.notifications).toHaveLength(1);
     expect(a.notifications[0]!.notification.modelText).toBe(
-      '<task-notification><task-id>child</task-id><status>completed</status><daemon>devbox</daemon><result>done</result></task-notification>',
+      '<task-notification><task-id>child</task-id><status>completed</status><summary>Sub-session &quot;read QWEN.md&quot; completed.</summary><daemon>devbox</daemon><result>done</result></task-notification>',
     );
     expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
       'lostContact',

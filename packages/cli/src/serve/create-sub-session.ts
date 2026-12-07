@@ -168,6 +168,7 @@ const MAX_RESULT_CHARS = 32_000;
 /** Agent-side validation applies to the fully serialized model text. */
 const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
 
+const SENT_COMPLETION_RESULT_SUFFIX = '</result></task-notification>';
 const SENT_COMPLETION_RESULT_TRUNCATION_MARKER = '\n[…result truncated]';
 
 /** Cap on the session display name (a label, not the full prompt). */
@@ -666,6 +667,23 @@ function truncateUtf16(value: string, max: number): string {
 /** How much of a person's `/send` message the reply's notification repeats. */
 const MAX_PERSON_MESSAGE_CHARS = 2_000;
 
+function formatSentCompletionModelText(prefix: string, result: string): string {
+  const resultBudget = Math.max(
+    0,
+    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
+      prefix.length -
+      SENT_COMPLETION_RESULT_SUFFIX.length,
+  );
+  const preview = escapeXmlWithinBudget(result, resultBudget);
+  const marker = SENT_COMPLETION_RESULT_TRUNCATION_MARKER;
+  const text =
+    preview.truncated && marker.length <= resultBudget
+      ? escapeXmlWithinBudget(result, resultBudget - marker.length).text +
+        marker
+      : preview.text;
+  return `${prefix}${text}${SENT_COMPLETION_RESULT_SUFFIX}`;
+}
+
 function buildSentCompletionNotification(
   sessionId: string,
   label: string,
@@ -713,26 +731,12 @@ function buildSentCompletionNotification(
       : []),
     '<result>',
   ].join('');
-  const modelTextSuffix = '</result></task-notification>';
-  const resultBudget = Math.max(
-    0,
-    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
-      modelTextPrefix.length -
-      modelTextSuffix.length,
-  );
-  let preview = escapeXmlWithinBudget(safeResult, resultBudget);
-  const marker = SENT_COMPLETION_RESULT_TRUNCATION_MARKER;
-  if (preview.truncated && marker.length <= resultBudget) {
-    preview = escapeXmlWithinBudget(safeResult, resultBudget - marker.length);
-    preview.text += marker;
-  }
-  const modelText = `${modelTextPrefix}${preview.text}${modelTextSuffix}`;
   return {
     displayText:
       personMessage === undefined
         ? `Sub-session ${sessionLink} ${statusText}.`
         : `Session ${sessionLink} replied (${statusText}).`,
-    modelText,
+    modelText: formatSentCompletionModelText(modelTextPrefix, safeResult),
     taskId,
     status,
     kind: 'agent' as const,
@@ -745,6 +749,33 @@ function buildSentCompletionNotification(
     // never runs. An absent label is valid; an empty one is not.
     ...(modelLabel.trim() ? { label: modelLabel } : {}),
   };
+}
+
+function readLinkedCompletionResult(modelText: unknown): string | undefined {
+  if (
+    typeof modelText !== 'string' ||
+    modelText.length > MAX_SENT_COMPLETION_MODEL_TEXT_CHARS ||
+    !modelText.startsWith('<task-notification>') ||
+    !modelText.endsWith(SENT_COMPLETION_RESULT_SUFFIX)
+  ) {
+    return undefined;
+  }
+  // Protocol v1 sends a serialized notification. Read only its result text.
+  const resultTag = '<result>';
+  const resultStart = modelText.indexOf(resultTag);
+  if (resultStart === -1) return undefined;
+  const encoded = modelText.slice(
+    resultStart + resultTag.length,
+    -SENT_COMPLETION_RESULT_SUFFIX.length,
+  );
+  if (encoded.includes('<')) return undefined;
+  // Decode the sender's escaping once; the caller escapes again on formatting.
+  return encoded
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 
 /**
@@ -765,18 +796,6 @@ function linkedCompletionNotification(
     remoteStatus === 'cancelled'
       ? remoteStatus
       : 'failed';
-  const remoteText = remote?.['modelText'];
-  const modelText =
-    typeof remoteText === 'string' &&
-    remoteText.startsWith('<task-notification>') &&
-    remoteText.length <= MAX_SENT_COMPLETION_MODEL_TEXT_CHARS
-      ? remoteText
-      : buildSentCompletionNotification(
-          sessionId,
-          label,
-          lostContactNote,
-          'lost_contact',
-        ).modelText;
   const statusText =
     remote === undefined
       ? 'lost contact'
@@ -785,12 +804,22 @@ function linkedCompletionNotification(
         : status === 'cancelled'
           ? 'was cancelled'
           : 'failed';
+  const result =
+    remote === undefined
+      ? lostContactNote
+      : (readLinkedCompletionResult(remote['modelText']) ??
+        'The linked daemon did not provide a readable result.');
+  const modelTextPrefix = [
+    '<task-notification>',
+    `<task-id>${escapeXml(sessionId)}</task-id>`,
+    `<status>${status}</status>`,
+    `<summary>Sub-session &quot;${escapeXml(label)}&quot; ${statusText}.</summary>`,
+    `<daemon>${escapeXml(link)}</daemon>`,
+    '<result>',
+  ].join('');
   return {
     displayText: `Sub-session ${sessionId} on daemon "${link}": ${statusText}.`,
-    modelText: modelText.replace(
-      /<session-link>[^<]*<\/session-link>/g,
-      `<daemon>${escapeXml(link)}</daemon>`,
-    ),
+    modelText: formatSentCompletionModelText(modelTextPrefix, result),
     taskId: sessionId,
     status,
     kind: 'agent',
