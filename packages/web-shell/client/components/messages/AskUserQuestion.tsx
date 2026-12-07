@@ -1002,7 +1002,16 @@ export function AskUserQuestion({
           }
           advanceQuestion();
         }
-      } else if (e.key >= '1' && e.key <= '9') {
+      } else if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key >= '1' &&
+        e.key <= '9'
+      ) {
+        // A modified digit is the view-navigation chord, not an answer:
+        // an unconsumed Cmd/Ctrl+digit (the AZERTY Shift chain) landing
+        // here would commit the choice the user aimed at navigation.
         const idx = parseInt(e.key, 10) - 1;
         if (idx < total) {
           e.preventDefault();

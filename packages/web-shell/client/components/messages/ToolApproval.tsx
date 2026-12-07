@@ -624,7 +624,17 @@ export function ToolApproval({
         }
         const reject = requestRef.current.options.find(isRejectOption);
         if (reject) confirm(reject.id);
-      } else if (e.key >= '1' && e.key <= '9') {
+      } else if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key >= '1' &&
+        e.key <= '9'
+      ) {
+        // A modified digit is the view-navigation chord, not a confirm:
+        // the options are ranked reject-first, so an unconsumed
+        // Cmd/Ctrl+digit (a held chord's auto-repeat, the AZERTY Shift
+        // chain) landing here would commit the destructive choice.
         const idx = parseInt(e.key, 10) - 1;
         if (idx < count) {
           e.preventDefault();

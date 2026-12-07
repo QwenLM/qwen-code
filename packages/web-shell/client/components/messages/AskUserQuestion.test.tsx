@@ -353,6 +353,19 @@ describe('AskUserQuestion accessibility', () => {
     expect(onConfirm).toHaveBeenCalledWith('req-1', 'submit', { '0': 'Blue' });
   });
 
+  it('does not answer on a modified digit (the navigation chord)', () => {
+    // A modified digit is the shell's navigation chord, not an answer:
+    // an unconsumed Cmd/Ctrl+digit must not commit the choice the user
+    // aimed at navigation.
+    render(undefined);
+    const opts = optionButtons(); // [Red, Blue, "Other" trigger]
+    pressKey(opts[0]!, '2', { metaKey: true, cancelable: true });
+    expect(opts[0]!.getAttribute('aria-checked')).toBe('true');
+    expect(opts[1]!.getAttribute('aria-checked')).toBe('false');
+    pressKey(opts[0]!, '2', { ctrlKey: true, shiftKey: true, cancelable: true });
+    expect(opts[0]!.getAttribute('aria-checked')).toBe('true');
+  });
+
   it('ignores (cancels) on Escape', () => {
     render(undefined);
     pressKey(optionButtons()[0]!, 'Escape');
