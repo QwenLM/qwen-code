@@ -20,7 +20,7 @@ import {
   appendPromptLedgerRecord,
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
   type PromptLedgerInFlightRecord,
   type PromptLedgerRecord,
@@ -136,7 +136,7 @@ export async function reconcileDanglingPromptTerminals(
   const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
   let records: PromptLedgerRecord[];
   try {
-    records = readPromptLedgerRecords(ledgerPath);
+    records = await readPromptLedgerRecordsAsync(ledgerPath);
   } catch {
     return; // Unreadable ledger: no evidence, fail-closed.
   }
@@ -394,7 +394,7 @@ export async function reconcileDanglingPromptTerminals(
   // unchanged length proves no record landed during the window.
   let refetch: PromptLedgerRecord[];
   try {
-    refetch = readPromptLedgerRecords(ledgerPath);
+    refetch = await readPromptLedgerRecordsAsync(ledgerPath);
   } catch {
     return;
   }
@@ -516,15 +516,16 @@ const RECENT_TERMINALS_TAIL_BYTES = 256 * 1024;
  * when there is no ledger evidence (field omitted entirely — old clients
  * and no-ledger sessions see the exact pre-existing response shape).
  */
-export function readRecentPromptTerminals(
+export async function readRecentPromptTerminals(
   sessionService: SessionService,
   sessionId: string,
-): PromptLedgerTerminalRecord[] | undefined {
+): Promise<PromptLedgerTerminalRecord[] | undefined> {
   try {
     const terminals = recentPromptTerminalRecords(
-      readPromptLedgerRecords(sessionService.getPromptLedgerPath(sessionId), {
-        tailBytes: RECENT_TERMINALS_TAIL_BYTES,
-      }),
+      await readPromptLedgerRecordsAsync(
+        sessionService.getPromptLedgerPath(sessionId),
+        { tailBytes: RECENT_TERMINALS_TAIL_BYTES },
+      ),
     );
     return terminals.length > 0 ? terminals : undefined;
   } catch {
