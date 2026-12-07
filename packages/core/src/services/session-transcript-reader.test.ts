@@ -11733,4 +11733,285 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       );
     },
   );
+
+  it.runIf(hasScanner)(
+    'falls back to native OpenSSL base re-verify instead of pure-JS double hashing when Rust fails on a >=threshold delta, then re-upgrades on the next read (#19341)',
+    async () => {
+      const sid = 'dddddddd-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const threshold = 16 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      const baseLine = `${JSON.stringify({
+        uuid: 'fb-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-07T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'A'.repeat(24 * 1024) },
+        message: { role: 'user', parts: [{ text: 'base turn' }] },
+      })}\n`;
+      await fs.writeFile(filePath, baseLine, 'utf8');
+
+      const verifyCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+
+      try {
+        // 1) Initial full build on Rust track -> caches midstate + chunkState.
+        const r1 = await reader.readTurnIndexPage(sid);
+        expect(r1.totalTurns).toBe(1);
+
+        // 2) Append a >=threshold delta while forcing prune-transcript spawn to
+        // fail (exit 1) so the incremental pass falls back onto JS. The new
+        // delta size guard re-verifies the base with native OpenSSL and drops
+        // midstate/chunkState for this generation instead of pure-JS double hashing.
+        const bigDelta = `${JSON.stringify({
+          uuid: 'fb-u2',
+          parentUuid: 'fb-u1',
+          sessionId: sid,
+          timestamp: '2026-12-07T01:01:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'B'.repeat(24 * 1024) },
+          message: { role: 'user', parts: [{ text: 'big fallback delta' }] },
+        })}\n`;
+        await fs.appendFile(filePath, bigDelta, 'utf8');
+
+        const modes2: string[] = [];
+        setSessionTranscriptIndexBuildModeHookForTest((e) => {
+          modes2.push(e.mode);
+        });
+        setSessionScannerSpawnForTesting(((
+          _cmd: string,
+          _args: readonly string[],
+          _opts: SpawnOptions,
+        ) => {
+          const proc = new EventEmitter() as EventEmitter & {
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+            unref: () => void;
+          };
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          proc.unref = () => {};
+          queueMicrotask(() => {
+            proc.stdout.end();
+            proc.stderr.end('simulated helper failure');
+            proc.emit('close', 1, null);
+          });
+          return proc;
+        }) as unknown as SessionScannerSpawn);
+
+        try {
+          const r2 = await reader.readTurnIndexPage(sid);
+          expect(r2.totalTurns).toBe(2);
+        } finally {
+          setSessionScannerSpawnForTesting(undefined);
+          setSessionTranscriptIndexBuildModeHookForTest(undefined);
+        }
+        expect(modes2).toEqual(['incremental']);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+
+        // 3) Next tiny append with Rust healthy: because step 2 intentionally
+        // dropped midstate/chunkState onto legacy native crypto.Hash, step 3
+        // MUST re-upgrade via `verify-prefix --expected-sha256` (proving the
+        // guard ran instead of keeping pure-JS midstate!).
+        const tiny1 = `${JSON.stringify({
+          uuid: 'fb-u3',
+          parentUuid: 'fb-u2',
+          sessionId: sid,
+          timestamp: '2026-12-07T01:02:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'upgrade turn' }] },
+        })}\n`;
+        await fs.appendFile(filePath, tiny1, 'utf8');
+        const r3 = await reader.readTurnIndexPage(sid);
+        expect(r3.totalTurns).toBe(3);
+        expect(verifyCalls).toHaveLength(2);
+        expect(verifyCalls[1]).toContain('--expected-sha256');
+
+        // 4) Subsequent tiny append is back on the parallel `--expected-chunk-root` fast track!
+        const tiny2 = `${JSON.stringify({
+          uuid: 'fb-u4',
+          parentUuid: 'fb-u3',
+          sessionId: sid,
+          timestamp: '2026-12-07T01:03:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'fast track restored' }] },
+        })}\n`;
+        await fs.appendFile(filePath, tiny2, 'utf8');
+        const r4 = await reader.readTurnIndexPage(sid);
+        expect(r4.totalTurns).toBe(4);
+        expect(verifyCalls).toHaveLength(3);
+        expect(verifyCalls[2]).toContain('--expected-chunk-root');
+
+        // Persisted sidecar digest matches full OpenSSL SHA-256 byte-for-byte
+        await reader.getLastUserPromptAt(sid, 'active', {
+          allowSidecarWrite: true,
+        });
+        const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+        const fullBytes = await fs.readFile(filePath);
+        expect(sidecar.prefixSha256).toBe(
+          createHash('sha256').update(fullBytes).digest('hex'),
+        );
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+        setSessionScannerSpawnForTesting(undefined);
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      }
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'resets to a full native JS scan if the cached base mutates before the large-delta fallback native OpenSSL re-verify (#19341)',
+    async () => {
+      const sid = 'eeeeeeee-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const threshold = 16 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      const baseLine = `${JSON.stringify({
+        uuid: 'rst-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-07T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'X'.repeat(24 * 1024) },
+        message: { role: 'user', parts: [{ text: 'original-base' }] },
+      })}\n`;
+      const mutatedBase = baseLine.replace('original-base', 'rewrittenbase');
+      expect(Buffer.byteLength(mutatedBase)).toBe(Buffer.byteLength(baseLine));
+      await fs.writeFile(filePath, baseLine, 'utf8');
+
+      await reader.readTurnIndexPage(sid);
+
+      const bigDelta = `${JSON.stringify({
+        uuid: 'rst-u2',
+        parentUuid: 'rst-u1',
+        sessionId: sid,
+        timestamp: '2026-12-07T01:01:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'Y'.repeat(24 * 1024) },
+        message: { role: 'user', parts: [{ text: 'delta turn' }] },
+      })}\n`;
+      await fs.appendFile(filePath, bigDelta, 'utf8');
+
+      // Let Rust verify-prefix pass against the intact base, then perform an
+      // equal-length in-place base rewrite + append right as Rust prune-transcript
+      // fails -> fallback native verifyPrefixSha256 detects the base tamper and
+      // resets cleanly to a full native scan (observing 'rewrittenbase' instead
+      // of stale 'original-base' from usedBase)!
+      const postAppend = `${JSON.stringify({
+        uuid: 'rst-u3',
+        parentUuid: 'rst-u2',
+        sessionId: sid,
+        timestamp: '2026-12-07T01:02:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'tail append' }] },
+      })}\n`;
+      let mutated = false;
+      const modes: string[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => {
+        modes.push(e.mode);
+      });
+      setSessionScannerSpawnForTesting(((
+        _cmd: string,
+        _args: readonly string[],
+        _opts: SpawnOptions,
+      ) => {
+        if (!mutated) {
+          mutated = true;
+          const fd = fsSync.openSync(filePath, 'r+');
+          try {
+            const buf = Buffer.from(mutatedBase, 'utf8');
+            fsSync.writeSync(fd, buf, 0, buf.length, 0);
+          } finally {
+            fsSync.closeSync(fd);
+          }
+          fsSync.appendFileSync(filePath, postAppend, 'utf8');
+        }
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end('simulated helper failure');
+          proc.emit('close', 1, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      try {
+        const res = await reader.readTurnIndexPage(sid);
+        expect(mutated).toBe(true);
+        expect(modes).toEqual(['full']);
+        expect(res.totalTurns).toBe(2);
+        expect(res.turns[0]?.label).toContain('rewrittenbase');
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      }
+    },
+  );
 });

@@ -4,21 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  forEachPrunedTranscriptLine,
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
   setSessionScannerExecFileForTesting,
+  type RustPrunedTranscriptHashMeta,
   type SessionScannerExecFile,
 } from './session-scanner.js';
 import {
   buildPrefixChunkStateFromRustHash,
   buildVerifiedPrefixFromRustUpgrade,
   computePrefixChunkRoot,
+  MAX_JS_MIDSTATE_DELTA_BYTES,
   parseSha256Midstate,
   PREFIX_CHUNK_SIZE,
   PREFIX_HASH_CHUNK_BYTES,
@@ -26,14 +30,13 @@ import {
   serializeSha256Midstate,
   setRustTranscriptHashOutcomeForTest,
   Sha256Incremental,
+  shouldAvoidPureJsMidstateDelta,
   tryRunRustTranscriptIndexPass,
+  updateHashFromRange,
+  verifyByteIsNewline,
   verifyIncrementalBasePrefix,
   verifyPrefixSha256,
 } from './session-transcript-prefix-hash.js';
-import {
-  forEachPrunedTranscriptLine,
-  type RustPrunedTranscriptHashMeta,
-} from './session-scanner.js';
 
 const hasScanner = Boolean(resolveSessionScanner());
 
@@ -670,4 +673,127 @@ describe('session-transcript-prefix-hash', () => {
     ).rejects.toThrow('mid-stream-abort');
     expect(chunksSeen).toBe(1);
   });
+
+  it('bounds pure-JS midstate delta hashing via shouldAvoidPureJsMidstateDelta', () => {
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+    expect(
+      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1),
+    ).toBe(false);
+    expect(shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES)).toBe(
+      true,
+    );
+
+    // Lower threshold tightens the cap proportionally
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '16384');
+    expect(shouldAvoidPureJsMidstateDelta(16383)).toBe(false);
+    expect(shouldAvoidPureJsMidstateDelta(16384)).toBe(true);
+
+    // Higher threshold never relaxes the cap above MAX_JS_MIDSTATE_DELTA_BYTES
+    vi.stubEnv(
+      'QWEN_TRANSCRIPT_INDEX_MIN_BYTES',
+      String(MAX_JS_MIDSTATE_DELTA_BYTES * 10),
+    );
+    expect(
+      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1),
+    ).toBe(false);
+    expect(shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES)).toBe(
+      true,
+    );
+  });
+
+  it('reads exact byte ranges in updateHashFromRange and honors mid-stream AbortSignal and truncation', async () => {
+    const file = path.join(tempDir, 'range.jsonl');
+    const partA = Buffer.alloc(PREFIX_HASH_CHUNK_BYTES + 17, 0x41);
+    const partB = Buffer.alloc(PREFIX_HASH_CHUNK_BYTES * 2 + 33, 0x42);
+    const full = Buffer.concat([partA, partB]);
+    fs.writeFileSync(file, full);
+
+    const h = crypto.createHash('sha256').update(partA);
+    expect(await updateHashFromRange(file, partA.length, full.length, h)).toBe(
+      true,
+    );
+    expect(h.digest('hex')).toBe(
+      crypto.createHash('sha256').update(full).digest('hex'),
+    );
+
+    // Empty/inverted range succeeds without reading
+    const hEmpty = crypto.createHash('sha256');
+    expect(await updateHashFromRange(file, 100, 100, hEmpty)).toBe(true);
+    expect(await updateHashFromRange(file, 100, 50, hEmpty)).toBe(true);
+
+    // Beyond EOF returns false (short read)
+    const hShort = crypto.createHash('sha256');
+    expect(
+      await updateHashFromRange(file, partA.length, full.length + 1, hShort),
+    ).toBe(false);
+
+    // Mid-stream cancellation stops after chunk 1
+    const ctrl = new AbortController();
+    let seen = 0;
+    const hAbort = crypto.createHash('sha256');
+    await expect(
+      updateHashFromRange(
+        file,
+        0,
+        full.length,
+        hAbort,
+        ctrl.signal,
+        async () => {
+          seen += 1;
+          if (seen === 1) ctrl.abort(new Error('range-aborted'));
+        },
+      ),
+    ).rejects.toThrow('range-aborted');
+    expect(seen).toBe(1);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlinks, directories, and FIFOs without hanging across all JS prefix-hash readers',
+    async () => {
+      const realFile = path.join(tempDir, 'real.jsonl');
+      const content = Buffer.from('{"uuid":"safe-1"}\n', 'utf8');
+      fs.writeFileSync(realFile, content);
+      const realSha = crypto.createHash('sha256').update(content).digest('hex');
+
+      expect(await verifyByteIsNewline(realFile, content.length - 1)).toBe(
+        true,
+      );
+
+      const symlinkPath = path.join(tempDir, 'sym.jsonl');
+      fs.symlinkSync(realFile, symlinkPath);
+      const danglingPath = path.join(tempDir, 'dangling.jsonl');
+      fs.symlinkSync(path.join(tempDir, 'missing.jsonl'), danglingPath);
+      const dirPath = path.join(tempDir, 'dir.jsonl');
+      fs.mkdirSync(dirPath);
+      const fifoPath = path.join(tempDir, 'pipe.fifo');
+      execFileSync('mkfifo', [fifoPath]);
+
+      for (const hostile of [symlinkPath, danglingPath, dirPath, fifoPath]) {
+        expect(await verifyByteIsNewline(hostile, content.length - 1)).toBe(
+          false,
+        );
+        expect(
+          await verifyPrefixSha256(hostile, content.length, realSha),
+        ).toBeUndefined();
+        expect(
+          await updateHashFromRange(
+            hostile,
+            0,
+            content.length,
+            crypto.createHash('sha256'),
+          ),
+        ).toBe(false);
+        vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+        vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(1024 * 1024));
+        expect(
+          await verifyIncrementalBasePrefix({
+            filePath: hostile,
+            baseSize: content.length,
+            expectedSha256: realSha,
+            preferMidstate: true,
+          }),
+        ).toBeUndefined();
+      }
+    },
+  );
 });

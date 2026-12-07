@@ -35,6 +35,7 @@ import {
   PREFIX_SHA256_HEX_LENGTH,
   PREFIX_SHA256_PLACEHOLDER,
   recordIndexCacheAdmissionForTest as noteAdmission,
+  shouldAvoidPureJsMidstateDelta,
   TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
   updateHashFromRange,
@@ -3409,7 +3410,35 @@ async function buildIndex(params: {
     }
 
     if (!finalizedHash) {
-      const deltaHasher = new TranscriptDeltaHasher(verifiedBase);
+      let jsVerifiedBase = verifiedBase;
+      const deltaBytes = snapshotSize - scanStartOffset;
+      if (
+        usedBase &&
+        jsVerifiedBase?.kind === 'midstate' &&
+        shouldAvoidPureJsMidstateDelta(deltaBytes)
+      ) {
+        // Mirror the base-side pure-JS size guard: when a large delta falls
+        // back from Rust onto the JS track, re-verify the base with native
+        // OpenSSL so the delta continues on native crypto.Hash rather than
+        // double-hashing potentially hundreds of MiB in pure JS on the main thread.
+        const reverifyScheduler = new CooperativeReadScheduler();
+        const nativeHash = await verifyPrefixSha256(
+          filePath,
+          scanStartOffset,
+          usedBase.state.prefixSha256,
+          signal,
+          (bytes, s) => reverifyScheduler.afterUnit(bytes, s),
+        );
+        if (nativeHash) {
+          jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
+        } else {
+          usedBase = undefined;
+          scanStartOffset = 0;
+          acc = createScanAccumulators();
+          jsVerifiedBase = undefined;
+        }
+      }
+      const deltaHasher = new TranscriptDeltaHasher(jsVerifiedBase);
       try {
         await forEachLineInSnapshot(
           filePath,
