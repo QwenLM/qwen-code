@@ -14,8 +14,12 @@ import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
 import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
+import {
+  LITE_READ_BUF_SIZE,
+  isManagedFirstRecord,
+} from '../utils/sessionStorageUtils.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
-import type { TitleSource } from './chatRecordingService.js';
+import type { ChatRecord, TitleSource } from './chatRecordingService.js';
 
 const debugLogger = createDebugLogger('SESSION_SCANNER');
 const moduleFile = fileURLToPath(import.meta.url);
@@ -29,7 +33,7 @@ export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
  * head read and lets the fallback re-read from offset 0 — an accepted rare-path
  * cost that keeps the fast-path/fallback boundary simple and strictly bounded.
  */
-export const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
+const MAX_CATALOG_HEAD_BYTES = 1024 * 1024;
 const MAX_SCAN_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_PRUNE_STDERR_BYTES = 8 * 1024;
 const SCAN_TIMEOUT_MS = 30_000;
@@ -1143,10 +1147,12 @@ export async function forEachPrunedTranscriptLine(
   return hashMeta ? { ...meta, hash: hashMeta } : meta;
 }
 
-export type CatalogHeadWindowResult<T> =
+type CatalogHeadWindowResult =
   | {
       status: 'ok';
-      records: T[];
+      records: ChatRecord[];
+      fits: boolean;
+      headLength: number;
       headComplete: boolean;
       headTitleWindow: string;
     }
@@ -1164,8 +1170,9 @@ function findLastLineBreakByte(buffer: Buffer, length: number): number {
 }
 
 /**
- * Parses the initial 64 KiB head window of a catalog transcript and, when
- * line 0 already parsed cleanly but early large snapshots (such as
+ * Reads and parses the initial 64 KiB head window (or up to 128 KiB in one
+ * combined read when the file fits) of a catalog transcript and, when line 0
+ * already parsed cleanly but early large snapshots (such as
  * `attribution_snapshot` or `memory_catalog_snapshot`) pushed the first
  * `maxLines` past 64 KiB before early-complete metadata was resolved,
  * continues reading forward on the already-open handle up to
@@ -1175,35 +1182,23 @@ function findLastLineBreakByte(buffer: Buffer, length: number): number {
  * Mirrors `scan_one_catalog_entry` in `qwen-session-scan.rs` so the JS and
  * Rust tracks stay identical on both metadata and fallback counts.
  */
-export async function readCatalogHeadWindow<T>(options: {
-  handle: FileHandle;
-  filePath: string;
-  buffer: Buffer;
-  initialSize: number;
-  fits: boolean;
-  headLength: number;
-  maxLines: number;
-  chunkSize: number;
-  isManagedFirstRecord: (record: T) => boolean;
-  hasSufficientHead: (records: T[]) => boolean;
-  signal?: AbortSignal;
-}): Promise<CatalogHeadWindowResult<T>> {
-  const {
-    handle,
-    filePath,
-    buffer,
-    initialSize,
-    fits,
-    headLength,
-    maxLines,
-    chunkSize,
-    isManagedFirstRecord,
-    hasSufficientHead,
-    signal,
-  } = options;
+export async function readCatalogHeadWindow(
+  handle: FileHandle,
+  filePath: string,
+  buffer: Buffer,
+  initialSize: number,
+  maxLines: number,
+  hasSufficientHead: (records: ChatRecord[]) => boolean,
+  signal?: AbortSignal,
+): Promise<CatalogHeadWindowResult> {
+  const fits = initialSize <= LITE_READ_BUF_SIZE * 2;
+  const headLength = fits ? initialSize : LITE_READ_BUF_SIZE;
+  const headRead = await handle.read(buffer, 0, headLength, 0);
+  signal?.throwIfAborted();
+  if (headRead.bytesRead !== headLength) return { status: 'fallback' };
 
-  const headWindowLen = Math.min(headLength, chunkSize);
-  const headComplete = initialSize <= chunkSize;
+  const headWindowLen = Math.min(headLength, LITE_READ_BUF_SIZE);
+  const headComplete = initialSize <= LITE_READ_BUF_SIZE;
   const headRecordsEnd = headComplete
     ? headWindowLen
     : findLastLineBreakByte(buffer, headWindowLen);
@@ -1215,17 +1210,21 @@ export async function readCatalogHeadWindow<T>(options: {
       ? buffer.toString('utf8', 0, headTitleEnd)
       : '';
 
-  const records: T[] = [];
+  const records: ChatRecord[] = [];
   const appendLines = (text: string): boolean => {
     for (const line of text.split(/\r\n|[\r\n]/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
+      const parsed = parseLineTolerantWithIntegrity<ChatRecord>(
+        trimmed,
+        filePath,
+      );
       if (!parsed.complete || parsed.records.length !== 1) return false;
-      if (records.length === 0 && isManagedFirstRecord(parsed.records[0])) {
+      const record = parsed.records[0];
+      if (records.length === 0 && isManagedFirstRecord(record)) {
         return false;
       }
-      records.push(parsed.records[0]);
+      records.push(record);
       if (records.length === maxLines) break;
     }
     return true;
@@ -1256,7 +1255,7 @@ export async function readCatalogHeadWindow<T>(options: {
       let nextOffset = headLength;
 
       while (records.length < maxLines && nextOffset < maxHeadEnd) {
-        const step = Math.min(chunkSize, maxHeadEnd - nextOffset);
+        const step = Math.min(LITE_READ_BUF_SIZE, maxHeadEnd - nextOffset);
         const chunkRead = await handle.read(buffer, 0, step, nextOffset);
         signal?.throwIfAborted();
         if (chunkRead.bytesRead !== step) return { status: 'fallback' };
@@ -1295,6 +1294,8 @@ export async function readCatalogHeadWindow<T>(options: {
   return {
     status: 'ok',
     records,
+    fits,
+    headLength,
     headComplete,
     headTitleWindow,
   };
