@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { PromptLedgerSink } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { BridgeRestoredSession } from '@qwen-code/acp-bridge/bridgeTypes';
+import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 
 /**
  * Serve-layer assembly of the bridge's ledger sink: the bridge only calls
@@ -112,6 +113,19 @@ export function readTranscriptTailUuid(
  */
 export const RECONCILE_LEDGER_MAX_BYTES = 1024 * 1024;
 
+function warnIfLedgerOversized(
+  error: unknown,
+  sessionId: string,
+  phase: 'initial' | 'refetch',
+): void {
+  if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EFBIG') {
+    return;
+  }
+  writeStderrLineSafe(
+    `qwen serve: skipped prompt-ledger reconciliation (${phase} read exceeded ${RECONCILE_LEDGER_MAX_BYTES} bytes, session=${sessionId})`,
+  );
+}
+
 /**
  * Close the loop for prompts left `in_flight` by a daemon that died before
  * publishing (and persisting) their terminal. Called on the cold
@@ -148,7 +162,8 @@ export async function reconcileDanglingPromptTerminals(
     records = await readPromptLedgerRecordsAsync(ledgerPath, {
       maxBytes: RECONCILE_LEDGER_MAX_BYTES,
     });
-  } catch {
+  } catch (error) {
+    warnIfLedgerOversized(error, sessionId, 'initial');
     return; // Unreadable or oversized ledger: no evidence, fail-closed.
   }
   const snapshotLength = records.length;
@@ -408,7 +423,8 @@ export async function reconcileDanglingPromptTerminals(
     refetch = await readPromptLedgerRecordsAsync(ledgerPath, {
       maxBytes: RECONCILE_LEDGER_MAX_BYTES,
     });
-  } catch {
+  } catch (error) {
+    warnIfLedgerOversized(error, sessionId, 'refetch');
     return;
   }
   if (refetch.length !== snapshotLength) return;

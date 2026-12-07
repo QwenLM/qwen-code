@@ -188,9 +188,6 @@ export interface ReadPromptLedgerOptions {
   signal?: AbortSignal;
 }
 
-/** Alias preserved for callers referencing the async options type name. */
-export type ReadPromptLedgerAsyncOptions = ReadPromptLedgerOptions;
-
 const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
 
 function createNonRegularLedgerError(
@@ -258,7 +255,7 @@ function parsePromptLedgerContents(
  */
 export async function readPromptLedgerRecordsAsync(
   filePath: string,
-  options?: ReadPromptLedgerAsyncOptions,
+  options?: ReadPromptLedgerOptions,
 ): Promise<PromptLedgerRecord[]> {
   const signal = options?.signal;
   signal?.throwIfAborted();

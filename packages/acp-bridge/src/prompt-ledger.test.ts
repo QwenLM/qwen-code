@@ -403,6 +403,85 @@ describe('readPromptLedgerRecordsAsync maxBytes', () => {
       vi.resetModules();
     }
   });
+
+  it('reassembles all records across multiple chunks when a file grows under maxBytes and handles truncation to 0 bytes', async () => {
+    const filePath = ledgerPath('max-bytes-multichunk-ok');
+    for (let i = 0; i < 10; i += 1) {
+      appendPromptLedgerRecord(filePath, {
+        v: 1,
+        promptId: `mc-${i}`,
+        state: 'in_flight',
+        at: i + 1,
+      });
+    }
+    const expected = await readPromptLedgerRecordsAsync(filePath);
+    expect(expected).toHaveLength(10);
+    const realSize = statSync(filePath).size;
+
+    const truncatedPath = ledgerPath('max-bytes-truncated');
+    writeFileSync(truncatedPath, '', 'utf8');
+
+    let fakeStatSize = Math.floor(realSize / 3);
+    vi.resetModules();
+    vi.doMock('@qwen-code/qwen-code-core/utils/no-follow-open.js', async () => {
+      const actual = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/utils/no-follow-open.js')
+      >('@qwen-code/qwen-code-core/utils/no-follow-open.js');
+      return {
+        ...actual,
+        openNoFollow: async (
+          p: Parameters<typeof actual.openNoFollow>[0],
+          opts?: Parameters<typeof actual.openNoFollow>[1],
+        ) => {
+          const handle = await actual.openNoFollow(p, opts);
+          const origStat = handle.stat.bind(handle);
+          return new Proxy(handle, {
+            get(target, prop, receiver) {
+              if (prop === 'stat') {
+                return async () => {
+                  const st = await origStat();
+                  const fake = Object.create(Object.getPrototypeOf(st));
+                  Object.assign(fake, st, { size: fakeStatSize });
+                  return fake;
+                };
+              }
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+        },
+      };
+    });
+
+    try {
+      const { readPromptLedgerRecordsAsync: readChunked } = await import(
+        './prompt-ledger.js'
+      );
+
+      // Multi-chunk success: fake stat.size < realSize <= maxBytes so chunk 0
+      // fills completely (stat.size + 1) and chunk 1 reads the remaining tail
+      // (short read trimmed via subarray), exercising Buffer.concat(chunks, total).
+      fakeStatSize = Math.floor(realSize / 3);
+      const concatSpy = vi.spyOn(Buffer, 'concat');
+      const actual = await readChunked(filePath, { maxBytes: realSize * 2 });
+      expect(actual).toEqual(expected);
+      expect(concatSpy).toHaveBeenCalledTimes(1);
+      const [passedChunks, passedTotal] = concatSpy.mock.calls[0]!;
+      expect(passedChunks.length).toBeGreaterThan(1);
+      expect(passedTotal).toBe(realSize);
+      expect(passedChunks.reduce((sum, buf) => sum + buf.length, 0)).toBe(
+        realSize,
+      );
+
+      // Truncated-before-read: stat reports non-zero size while descriptor is
+      // now 0 bytes -> bytesRead === 0 breaks cleanly and returns [].
+      fakeStatSize = 128;
+      expect(await readChunked(truncatedPath, { maxBytes: 1024 })).toEqual([]);
+    } finally {
+      vi.doUnmock('@qwen-code/qwen-code-core/utils/no-follow-open.js');
+      vi.resetModules();
+    }
+  });
 });
 
 describe('danglingInFlightPromptIds', () => {

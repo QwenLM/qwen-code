@@ -34,6 +34,7 @@ import {
   reconcileDanglingPromptTerminals,
   withPromptTerminals,
 } from './prompt-terminal-ledger.js';
+import * as stdioHelpers from '../utils/stdioHelpers.js';
 
 const tmpRoot = mkdtempSync(path.join(tmpdir(), 'prompt-terminals-test-'));
 afterAll(() => {
@@ -1562,13 +1563,34 @@ describe('async prompt ledger usage and size ceiling', () => {
       record(fixture, 'a1', 'u1', 'answer'),
     ]);
 
+    const stderrSpy = vi
+      .spyOn(stdioHelpers, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
+
     await reconcileDanglingPromptTerminals(
       fixture.sessionService,
       fixture.sessionId,
     );
 
-    // Oversized ledger must fail closed without appending a synthesized terminal.
+    // Oversized ledger must fail closed without appending a synthesized terminal
+    // and emit an observable bounded stderr diagnostic.
     expect(statSync(fixture.ledgerPath).size).toBe(sizeBefore);
+    expect(stderrSpy).toHaveBeenCalledTimes(1);
+    expect(stderrSpy.mock.calls[0]?.[0]).toContain(
+      `initial read exceeded ${RECONCILE_LEDGER_MAX_BYTES} bytes`,
+    );
+    expect(stderrSpy.mock.calls[0]?.[0]).toContain(fixture.sessionId);
+
+    // Non-EFBIG errors (e.g. directory at ledger path) must fail closed quietly
+    // without emitting the oversized diagnostic.
+    stderrSpy.mockClear();
+    const dirFixture = makeFixture();
+    mkdirSync(dirFixture.ledgerPath, { recursive: true });
+    await reconcileDanglingPromptTerminals(
+      dirFixture.sessionService,
+      dirFixture.sessionId,
+    );
+    expect(stderrSpy).not.toHaveBeenCalled();
   });
 
   it('fails closed without appending when the ledger grows past RECONCILE_LEDGER_MAX_BYTES before the TOCTOU refetch', async () => {
@@ -1606,13 +1628,22 @@ describe('async prompt ledger usage and size ceiling', () => {
       },
     );
 
+    const stderrSpy = vi
+      .spyOn(stdioHelpers, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
+
     await reconcileDanglingPromptTerminals(
       fixture.sessionService,
       fixture.sessionId,
     );
 
     expect(sizeAfterGrowth).toBeGreaterThan(RECONCILE_LEDGER_MAX_BYTES);
-    // Refetch must fail closed with EFBIG and append nothing beyond the growth.
+    // Refetch must fail closed with EFBIG, emit the refetch diagnostic, and append nothing.
     expect(statSync(fixture.ledgerPath).size).toBe(sizeAfterGrowth);
+    expect(stderrSpy).toHaveBeenCalledTimes(1);
+    expect(stderrSpy.mock.calls[0]?.[0]).toContain(
+      `refetch read exceeded ${RECONCILE_LEDGER_MAX_BYTES} bytes`,
+    );
+    expect(stderrSpy.mock.calls[0]?.[0]).toContain(fixture.sessionId);
   });
 });

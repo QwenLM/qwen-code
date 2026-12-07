@@ -738,6 +738,42 @@ describe('PersistedSessionListCache', () => {
       cache.clear();
     });
 
+    it('closes an existing watcher when an expired slot is reloaded with a different or empty watchDir', async () => {
+      vi.useFakeTimers();
+      const { watchers, watchDirectory } = createWatcherHarness();
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        watchDirectory,
+      });
+      const loader = vi.fn(async () => snapshot());
+
+      await (
+        await cache.lookup(SCOPE, loader, { watchDir: '/chats/one' })
+      ).promise;
+      expect(watchers).toHaveLength(1);
+      expect(watchers[0]?.closed).toBe(false);
+
+      // Jump past watchedTtlMs on the read path (without firing expiry timer)
+      // and reload the same scope against a DIFFERENT watchDir: must close
+      // watchers[0] instead of retaining it across directories.
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+      await (
+        await cache.lookup(SCOPE, loader, { watchDir: '/chats/two' })
+      ).promise;
+      expect(watchers[0]?.closed).toBe(true);
+      expect(watchers).toHaveLength(2);
+      expect(watchers[1]?.dir).toBe('/chats/two');
+      expect(watchers[1]?.closed).toBe(false);
+
+      // Reloading after expiry with an empty watchDir must also close watchers[1].
+      now.mockReturnValue(Date.now() + 31_000);
+      await (
+        await cache.lookup(SCOPE, loader, { watchDir: '' })
+      ).promise;
+      expect(watchers[1]?.closed).toBe(true);
+      cache.clear();
+    });
+
     it('fails closed to short ttlMs when watching throws or emits an error', async () => {
       vi.useFakeTimers();
       const throwingCache = new PersistedSessionListCache(2_000, 50_000, {
