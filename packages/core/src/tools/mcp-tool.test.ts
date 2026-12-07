@@ -1261,7 +1261,7 @@ describe('DiscoveredMCPTool', () => {
         expect(
           shouldRequireAutoModeReviewForAllow(
             invocation,
-            { cwd: '/repo' },
+            { toolName: 'mcp__server__tool', cwd: '/repo' },
             'mcp__server__tool',
             config,
           ),
@@ -1283,7 +1283,7 @@ describe('DiscoveredMCPTool', () => {
         expect(
           shouldRequireAutoModeReviewForAllow(
             invocation,
-            { cwd: '/repo' },
+            { toolName: 'mcp__server__tool', cwd: '/repo' },
             'mcp__server__tool',
             config,
           ),
