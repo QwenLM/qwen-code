@@ -1377,6 +1377,23 @@ export function createManager(config, dependencies = {}) {
       if (held !== lock.token.trim()) {
         throw new Error('Could not acquire manager lock');
       }
+      // The settle-window check above is one-time: a reclaimer that wins the
+      // rename race can displace our token after it, and a manager that keeps
+      // running would then drive the pool alongside the new owner. Re-verify
+      // before every cycle and stop the moment the lock no longer names us.
+      const assertStillOwner = async () => {
+        let current = null;
+        try {
+          current = (await readFile(lockPath, 'utf8')).trim();
+        } catch {
+          current = null;
+        }
+        if (current !== lock.token.trim()) {
+          stopping = true;
+          stopAt = Date.now();
+          throw new Error('Manager lock ownership lost');
+        }
+      };
       const slots = (
         await run('docker', [
           'ps',
@@ -1427,6 +1444,7 @@ export function createManager(config, dependencies = {}) {
           let stalledSince;
           let stallAlerted = false;
           while (!stopping) {
+            await assertStillOwner();
             try {
               const result = await cycle(slot);
               failures = 0;

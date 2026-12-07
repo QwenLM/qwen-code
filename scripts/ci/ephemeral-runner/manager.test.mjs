@@ -3435,6 +3435,64 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
   );
 });
 
+test('a displaced manager stops driving the pool instead of running alongside the new owner', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // Hold the manager at its container wait so its token can be displaced while
+  // it is already running, then finish the cycle and observe the next cycle
+  // re-verify ownership and stop rather than keep replenishing under the
+  // foreign token.
+  const baseCommand = f.command;
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const manager = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = manager.start();
+  await waitStarted;
+
+  // A concurrent reclaimer wins the rename race and publishes its own token.
+  await writeFile(
+    join(f.config.stateDir, 'manager.lock'),
+    '99999999:foreign\n',
+  );
+
+  releaseWait();
+
+  await assert.rejects(
+    Promise.race([
+      running,
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error('manager kept running after displacement')),
+          2000,
+        ),
+      ),
+    ]),
+    /Manager lock ownership lost/,
+  );
+  assert.equal(
+    await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
+    '99999999:foreign\n',
+    'the displaced manager must not delete the new owner token on release',
+  );
+});
+
 test('flock lock and PID fallback exclude each other across protocols', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
