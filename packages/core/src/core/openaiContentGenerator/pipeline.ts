@@ -1939,18 +1939,20 @@ export class ContentGenerationPipeline {
           strippedDisable = true;
         }
       }
-      if (request.config?.thinkingConfig?.includeThoughts !== false) {
-        if (shouldRestoreReasoning && effectiveReasoning) {
-          restoreReasoningDefaults(
-            typed,
-            effectiveReasoning,
-            reasoningCapabilities,
-            isOpenRouter,
-          );
-        }
-        if (strippedDisable) {
-          this.warnMandatoryReasoningRewrite(typed);
-        }
+      if (
+        shouldRestoreReasoning &&
+        effectiveReasoning &&
+        request.config?.thinkingConfig?.includeThoughts !== false
+      ) {
+        restoreReasoningDefaults(
+          typed,
+          effectiveReasoning,
+          reasoningCapabilities,
+          isOpenRouter,
+        );
+      }
+      if (strippedDisable) {
+        this.warnMandatoryReasoningRewrite(typed);
       }
     }
 

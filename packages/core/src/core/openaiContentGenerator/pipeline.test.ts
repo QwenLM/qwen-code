@@ -3460,22 +3460,53 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
-    it('stays silent about a stripped disable when the request opts out of thinking', async () => {
+    it('strips a disable without re-injecting a tier under a request-level opt-out', async () => {
       mockPipelineWarn.mockClear();
       routeThrough(DefaultOpenAICompatibleProvider);
       mockCliConfig = {
-        getResolvedModelConfig: vi.fn().mockReturnValue(undefined),
+        getResolvedModelConfig: vi.fn().mockReturnValue({
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              efforts: ['low', 'high'],
+              defaultEffort: 'high',
+              disableField: 'reasoning_effort',
+              canDisable: false,
+            },
+          },
+        }),
       } as unknown as Config;
       mockConfig = { ...mockConfig, cliConfig: mockCliConfig };
       pipelineWith({
-        model: 'kimi-k3',
+        model: 'capability-probe',
         baseUrl: OPENROUTER_URL,
-        samplingParams: { reasoning: { enabled: false } },
+        samplingParams: { reasoning_effort: 'none' },
       });
       await executeOk(
-        userRequest('kimi-k3', { thinkingConfig: { includeThoughts: false } }),
+        userRequest('capability-probe', {
+          thinkingConfig: { includeThoughts: false },
+        }),
         'opt-out',
       );
+      expectFields(sentBody(-1), {
+        reasoning: undefined,
+        reasoning_effort: undefined,
+      });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        "reasoning disable shape removed for capability-probe: request uses the model's mandatory reasoning default",
+      );
+    });
+
+    it('stays silent on a mandatory route that carries no disable shape', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        { baseUrl: OPENROUTER_URL },
+        'kimi-k3',
+      );
+      expectFields(wire, { reasoning: { effort: 'max' } });
       expect(mockPipelineWarn).not.toHaveBeenCalled();
     });
 
