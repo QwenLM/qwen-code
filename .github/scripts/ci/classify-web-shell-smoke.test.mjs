@@ -152,4 +152,33 @@ describe('classify-web-shell-smoke', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('classifies object-form entries, the real producer shape', () => {
+    assert.equal(
+      classifyChangedFiles([
+        { filename: 'packages/web-shell/client/App.tsx', status: 'modified' },
+      ]),
+      'true',
+    );
+    assert.equal(
+      classifyChangedFiles([
+        { filename: 'packages/core/src/core/client.ts', status: 'modified' },
+      ]),
+      'false',
+    );
+  });
+
+  it('fails open when the changed-files listing cannot be read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'classify-web-shell-smoke-'));
+    try {
+      assert.equal(
+        execFileSync(process.execPath, [SCRIPT, join(dir, 'missing.jsonl')], {
+          encoding: 'utf8',
+        }).trim(),
+        'true',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
