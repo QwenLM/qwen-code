@@ -49036,6 +49036,39 @@ describe('session owner clientId & control event helpers (#19254)', () => {
       sessionId: spawned.sessionId,
       clientId: reclaimed.clientId!,
     });
+
+    // R5-4: closeSession, killSession, and killAllSync also fire onClientDetached.
+    const lifecycleDetached: Array<{ sessionId: string; clientId: string }> =
+      [];
+    const lifecycleBridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+      onClientDetached: (sessionId, clientId) => {
+        lifecycleDetached.push({ sessionId, clientId });
+      },
+    });
+    const sClose = await lifecycleBridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await lifecycleBridge.closeSession(sClose.sessionId);
+    expect(lifecycleDetached).toContainEqual({
+      sessionId: sClose.sessionId,
+      clientId: sClose.clientId!,
+    });
+
+    const sKill = await lifecycleBridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await lifecycleBridge.killSession(sKill.sessionId);
+    expect(lifecycleDetached).toContainEqual({
+      sessionId: sKill.sessionId,
+      clientId: sKill.clientId!,
+    });
+
+    const sKillAll = await lifecycleBridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+    });
+    lifecycleBridge.killAllSync();
+    expect(lifecycleDetached).toContainEqual({
+      sessionId: sKillAll.sessionId,
+      clientId: sKillAll.clientId!,
+    });
+    await lifecycleBridge.shutdown();
   });
 
   it('reclaims vacant ownership for a sole reconnecting client across resumeSession and spawnOrAttach (#19254 R3-6/R3-7)', async () => {
@@ -49148,11 +49181,17 @@ describe('session owner clientId & control event helpers (#19254)', () => {
       child.sessionId,
     );
 
+    const closeCallsBeforeRetry = extCalls.filter(
+      (c) => c.method === SERVE_CONTROL_EXT_METHODS.sessionClose,
+    ).length;
     refuseClose = false;
     await expect(bridge.killSession(child.sessionId)).resolves.toBe(true);
     expect(
-      extCalls.some((c) => c.method === SERVE_CONTROL_EXT_METHODS.sessionClose),
-    ).toBe(true);
+      extCalls.filter(
+        (c) => c.method === SERVE_CONTROL_EXT_METHODS.sessionClose,
+      ).length,
+    ).toBe(closeCallsBeforeRetry + 1);
+    expect(() => bridge.getSessionSummary(child.sessionId)).toThrow();
     await bridge.shutdown();
   });
 });

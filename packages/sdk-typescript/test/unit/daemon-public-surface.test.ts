@@ -987,7 +987,16 @@ describe('sub_session_prepare event drift insurance (#19254)', () => {
       expect(known.data.requestId).toBe('req-99');
       expect(known.data.parentSessionId).toBe('parent-1');
       expect(known.data.childSessionId).toBe('child-1');
+      expect(known.data.workspaceCwd).toBe('/ws/child');
+      expect(known.data.parentWorkspaceCwd).toBe('/ws/parent');
     }
+    expect(
+      asKnownDaemonEvent({
+        v: 1,
+        type: 'sub_session_prepare',
+        data: { sessionId: 'parent-1', requestId: 'req-99' },
+      }),
+    ).toBeUndefined();
   });
 });
 

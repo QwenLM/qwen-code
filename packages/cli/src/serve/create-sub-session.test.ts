@@ -5687,17 +5687,7 @@ describe('following up a sub-session', () => {
       });
       const reuseLauncher = createSubSessionLauncher({
         getBridge: () => reuseBridge,
-        getArchiveCoordinator: () =>
-          ({
-            runSharedMany: async (_ids: string[], fn: () => Promise<unknown>) =>
-              fn(),
-          }) as unknown as NonNullable<
-            Parameters<
-              typeof createSubSessionLauncher
-            >[0]['getArchiveCoordinator']
-          > extends () => infer R
-            ? R
-            : never,
+        getArchiveCoordinator: () => new SessionArchiveCoordinator(),
         boundWorkspace: WS,
         subSessionPrepare: reuseCoord,
       });
@@ -5715,6 +5705,35 @@ describe('following up a sub-session', () => {
       });
       expect(followUpRes.sessionId).toBe('sub-1');
       expect(reusePublish).not.toHaveBeenCalled();
+
+      // R5-25: launcher.stop() aborts an in-flight prepare via stopAc.signal.
+      const stopFake = makeFakeBridge();
+      const stopCoord = createSubSessionPrepareCoordinator();
+      stopCoord.register(WS, 'caller', 'client-owner');
+      let stopEventDispatched = false;
+      const stopBridge = Object.assign(stopFake.bridge, {
+        getSessionOwnerClientId: () => 'client-owner',
+        publishSessionControlEvent: vi.fn(() => {
+          stopEventDispatched = true;
+          return 1;
+        }),
+      });
+      const stopLauncher = createSubSessionLauncher({
+        getBridge: () => stopBridge,
+        boundWorkspace: WS,
+        subSessionPrepare: stopCoord,
+        subSessionPrepareTimeoutMs: 5_000,
+      });
+      const stopLaunchPromise = stopLauncher.launch({
+        prompt: 'aborted by launcher stop',
+        completion: 'sent',
+        callerSessionId: 'caller',
+      });
+      await vi.waitFor(() => expect(stopEventDispatched).toBe(true));
+      stopLauncher.stop();
+      await expect(stopLaunchPromise).rejects.toMatchObject({
+        code: 'prepare_aborted',
+      });
     });
   });
 });

@@ -41,10 +41,32 @@ function resolveSessionMcpTargetBridge(
     const resolution =
       ctx.workspaceRegistry?.resolveLiveSessionOwner(sessionId);
     if (!resolution || resolution.kind === 'not_found') {
+      const primaryEntry = ctx.workspaceRegistry?.primaryEntry;
+      if (
+        primaryEntry &&
+        (primaryEntry.state !== 'active' || !primaryEntry.current)
+      ) {
+        if (id !== undefined) {
+          conn.sendConn(
+            error(
+              id,
+              RPC.INTERNAL_ERROR,
+              'Workspace runtime is currently unavailable.',
+              {
+                httpStatus: 503,
+                errorKind: 'workspace_runtime_unavailable',
+                code: 'workspace_runtime_unavailable',
+              },
+            ),
+          );
+        }
+        return undefined;
+      }
       if (id !== undefined) {
         conn.sendConn(
           error(id, RPC.INVALID_PARAMS, `No session with id "${sessionId}"`, {
             httpStatus: 404,
+            errorKind: 'session_not_found',
             code: 'session_not_found',
           }),
         );
@@ -60,6 +82,7 @@ function resolveSessionMcpTargetBridge(
             'Workspace runtime is currently unavailable.',
             {
               httpStatus: 503,
+              errorKind: 'workspace_runtime_unavailable',
               code: 'workspace_runtime_unavailable',
             },
           ),
@@ -72,6 +95,7 @@ function resolveSessionMcpTargetBridge(
         conn.sendConn(
           error(id, RPC.INTERNAL_ERROR, 'Session has multiple live owners.', {
             httpStatus: 500,
+            errorKind: 'ambiguous_session_owner',
             code: 'ambiguous_session_owner',
           }),
         );
@@ -81,8 +105,9 @@ function resolveSessionMcpTargetBridge(
     if (!resolution.runtime.primary && !resolution.runtime.trusted) {
       if (id !== undefined) {
         conn.sendConn(
-          error(id, RPC.INVALID_PARAMS, 'Workspace is not trusted.', {
+          error(id, -32003, 'Workspace is not trusted.', {
             httpStatus: 403,
+            errorKind: 'untrusted_workspace',
             code: 'untrusted_workspace',
           }),
         );
@@ -165,7 +190,11 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               id,
               RPC.INVALID_PARAMS,
               '`name` required, alphanumeric/underscore/hyphen only, not a reserved JS property name',
-              { httpStatus: 400, code: 'invalid_server_name' },
+              {
+                httpStatus: 400,
+                errorKind: 'invalid_server_name',
+                code: 'invalid_server_name',
+              },
             ),
           );
         }
@@ -201,7 +230,11 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               id,
               RPC.INVALID_PARAMS,
               'Connection is not authorized to mutate runtime MCP servers for this session.',
-              { httpStatus: 403, code: 'forbidden_session_client' },
+              {
+                httpStatus: 403,
+                errorKind: 'forbidden_session_client',
+                code: 'forbidden_session_client',
+              },
             ),
           );
         }
@@ -237,7 +270,11 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               id,
               RPC.INVALID_PARAMS,
               '`name` required, alphanumeric/underscore/hyphen only, not a reserved JS property name',
-              { httpStatus: 400, code: 'invalid_server_name' },
+              {
+                httpStatus: 400,
+                errorKind: 'invalid_server_name',
+                code: 'invalid_server_name',
+              },
             ),
           );
         }
@@ -264,7 +301,11 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               id,
               RPC.INVALID_PARAMS,
               'Connection is not authorized to mutate runtime MCP servers for this session.',
-              { httpStatus: 403, code: 'forbidden_session_client' },
+              {
+                httpStatus: 403,
+                errorKind: 'forbidden_session_client',
+                code: 'forbidden_session_client',
+              },
             ),
           );
         }
@@ -285,11 +326,24 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
         typeof params['sessionId'] === 'string'
           ? params['sessionId'].trim()
           : '';
-      if (!sessionId || !conn.ownsSession(sessionId)) {
+      if (!sessionId) {
+        if (id !== undefined) {
+          conn.sendConn(
+            error(id, RPC.INVALID_PARAMS, '`sessionId` required', {
+              httpStatus: 400,
+              errorKind: 'invalid_params',
+              code: 'invalid_params',
+            }),
+          );
+        }
+        return true;
+      }
+      if (!conn.ownsSession(sessionId)) {
         if (id !== undefined) {
           conn.sendConn(
             error(id, RPC.INVALID_PARAMS, 'Connection does not own session.', {
               httpStatus: 403,
+              errorKind: 'not_session_owner',
               code: 'not_session_owner',
             }),
           );
@@ -305,7 +359,11 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               id,
               RPC.INVALID_PARAMS,
               'Only the authoritative session owner may register sub-session preparation.',
-              { httpStatus: 403, code: 'not_session_owner' },
+              {
+                httpStatus: 403,
+                errorKind: 'not_session_owner',
+                code: 'not_session_owner',
+              },
             ),
           );
         }
@@ -326,11 +384,24 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
         typeof params['sessionId'] === 'string'
           ? params['sessionId'].trim()
           : '';
-      if (!sessionId || !conn.ownsSession(sessionId)) {
+      if (!sessionId) {
+        if (id !== undefined) {
+          conn.sendConn(
+            error(id, RPC.INVALID_PARAMS, '`sessionId` required', {
+              httpStatus: 400,
+              errorKind: 'invalid_params',
+              code: 'invalid_params',
+            }),
+          );
+        }
+        return true;
+      }
+      if (!conn.ownsSession(sessionId)) {
         if (id !== undefined) {
           conn.sendConn(
             error(id, RPC.INVALID_PARAMS, 'Connection does not own session.', {
               httpStatus: 403,
+              errorKind: 'not_session_owner',
               code: 'not_session_owner',
             }),
           );
@@ -346,7 +417,11 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               id,
               RPC.INVALID_PARAMS,
               'Only the authoritative session owner may unregister sub-session preparation.',
-              { httpStatus: 403, code: 'not_session_owner' },
+              {
+                httpStatus: 403,
+                errorKind: 'not_session_owner',
+                code: 'not_session_owner',
+              },
             ),
           );
         }
@@ -395,6 +470,7 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               '`action` must be "ready" or "abort"',
               {
                 httpStatus: 400,
+                errorKind: 'invalid_prepare_action',
                 code: 'invalid_prepare_action',
               },
             ),
@@ -409,7 +485,11 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
               id,
               RPC.INVALID_PARAMS,
               '`reason` must be a string when provided',
-              { httpStatus: 400, code: 'invalid_prepare_reason' },
+              {
+                httpStatus: 400,
+                errorKind: 'invalid_prepare_reason',
+                code: 'invalid_prepare_reason',
+              },
             ),
           );
         }
@@ -429,6 +509,7 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
           conn.sendConn(
             error(id, RPC.INVALID_PARAMS, result.error, {
               httpStatus: result.status,
+              errorKind: result.code,
               code: result.code,
             }),
           );

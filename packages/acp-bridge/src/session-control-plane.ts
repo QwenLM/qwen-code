@@ -1003,7 +1003,6 @@ interface SessionEntry {
   ownerClientId?: string;
   /** Remembered when `ownerClientId` detaches so a reconnecting owner can reclaim vacant ownership. */
   lastDepartedOwnerClientId?: string;
-  /** Session-scoped runtime MCP servers attached via `addSessionRuntimeMcpServer`, keyed by name -> originatorClientId. */
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces

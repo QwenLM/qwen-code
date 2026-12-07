@@ -8,8 +8,13 @@ import type http from 'node:http';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
-import { createSubSessionPrepareCoordinator } from './sub-session-prepare.js';
+import { sendBridgeError } from './server/error-response.js';
+import {
+  createSubSessionPrepareCoordinator,
+  SubSessionPrepareError,
+} from './sub-session-prepare.js';
 import { registerSessionMcpPrepareRoutes } from './routes/session-mcp-prepare.js';
 import { registerSseEventsRoutes } from './routes/sse-events.js';
 import type {
@@ -63,9 +68,7 @@ function makeHarness() {
     getSessionSummary: vi.fn((sessionId: string) => {
       const summary = summaries.get(sessionId);
       if (!summary) {
-        const err = new Error(`No session ${sessionId}`);
-        err.name = 'SessionNotFoundError';
-        throw err;
+        throw new SessionNotFoundError(sessionId);
       }
       return summary;
     }),
@@ -85,16 +88,51 @@ function makeHarness() {
     bridge,
   } as unknown as WorkspaceRuntime;
 
+  const secondaryBridge = {
+    knownClientIds: () => new Set(['sec-client']),
+    isKnownClientId: vi.fn(
+      (sid: string, cid: string) => sid === 'child-sec' && cid === 'sec-client',
+    ),
+    getSessionSummary: vi.fn((sid: string) => {
+      if (sid === 'child-sec') {
+        return { sessionId: 'child-sec', parentSessionId: 'parent-1' };
+      }
+      throw new SessionNotFoundError(sid);
+    }),
+    getSessionOwnerClientId: vi.fn((sid: string) =>
+      sid === 'child-sec' ? 'sec-client' : undefined,
+    ),
+    addSessionRuntimeMcpServer,
+    removeSessionRuntimeMcpServer,
+  } as unknown as AcpSessionBridge;
+
+  const secondaryRuntime = {
+    workspaceId: 'ws-2',
+    workspaceCwd: '/ws/secondary',
+    primary: false,
+    trusted: true,
+    bridge: secondaryBridge,
+  } as unknown as WorkspaceRuntime;
+
   const workspaceRegistry = {
     primaryEntry: { state: 'active', current: { runtime } },
-    listAllEntries: () => [{ state: 'active', current: { runtime } }],
+    listAllEntries: () => [
+      { state: 'active', current: { runtime } },
+      { state: 'active', current: { runtime: secondaryRuntime } },
+    ],
     resolveLiveSessionOwner: (sessionId: string) =>
       summaries.has(sessionId)
         ? { kind: 'found', runtime }
-        : { kind: 'not_found' },
-    getByWorkspaceId: (id: string) => (id === 'ws-1' ? runtime : undefined),
-    getEntryByWorkspaceId: (id: string) =>
-      id === 'ws-1' ? { state: 'active', current: { runtime } } : undefined,
+        : sessionId === 'child-sec'
+          ? { kind: 'found', runtime: secondaryRuntime }
+          : { kind: 'not_found' },
+    getByWorkspaceId: (id: string) =>
+      id === 'ws-1' ? runtime : id === 'ws-2' ? secondaryRuntime : undefined,
+    getEntryByWorkspaceId: (id: string) => {
+      const rt =
+        id === 'ws-1' ? runtime : id === 'ws-2' ? secondaryRuntime : undefined;
+      return rt ? { state: 'active', current: { runtime: rt } } : undefined;
+    },
   } as unknown as WorkspaceRegistry;
 
   registerSessionMcpPrepareRoutes(app, {
@@ -105,11 +143,7 @@ function makeHarness() {
       req.body && typeof req.body === 'object'
         ? (req.body as Record<string, unknown>)
         : {},
-    sendBridgeError: (res, err) => {
-      const status =
-        err instanceof Error && err.name === 'SessionNotFoundError' ? 404 : 500;
-      res.status(status).json({ error: String(err) });
-    },
+    sendBridgeError,
   });
 
   return {
@@ -263,6 +297,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
     await expect(pendingUnreg).rejects.toThrow(/unregistered/i);
 
     subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
+    subSessionPrepare.register('/ws/secondary', 'parent-sec', 'client-sec');
     const pendingClose = subSessionPrepare.prepare({
       parentBridge: bridge,
       parentWorkspaceCwd: '/ws/primary',
@@ -270,6 +305,18 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       ownerClientId: 'client-owner',
       childSessionId: 'child-2',
       childWorkspaceCwd: '/ws/primary',
+      timeoutMs: 30_000,
+    });
+    const pendingOtherWs = subSessionPrepare.prepare({
+      parentBridge: {
+        getSessionOwnerClientId: () => 'client-sec',
+        publishSessionControlEvent: vi.fn(() => 1),
+      } as unknown as AcpSessionBridge,
+      parentWorkspaceCwd: '/ws/secondary',
+      parentSessionId: 'parent-sec',
+      ownerClientId: 'client-sec',
+      childSessionId: 'child-sec',
+      childWorkspaceCwd: '/ws/secondary',
       timeoutMs: 30_000,
     });
     subSessionPrepare.handleWorkspaceClosed('/ws/primary');
@@ -281,10 +328,20 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
         'client-owner',
       ),
     ).toBe(false);
+    expect(
+      subSessionPrepare.hasRegistration(
+        '/ws/secondary',
+        'parent-sec',
+        'client-sec',
+      ),
+    ).toBe(true);
+    subSessionPrepare.handleWorkspaceClosed('/ws/secondary');
+    await expect(pendingOtherWs).rejects.toThrow(/workspace closed/i);
   });
 
   it('validates X-Qwen-Client-Id on workspace-qualified /workspaces/:workspace/session/:id/* routes', async () => {
-    const { app, subSessionPrepare } = makeHarness();
+    const { app, subSessionPrepare, addSessionRuntimeMcpServer } =
+      makeHarness();
 
     const invalid = await request(app)
       .post('/workspaces/ws-1/session/parent-1/sub-session-prepare')
@@ -306,6 +363,19 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
         'client-owner',
       ),
     ).toBe(true);
+
+    // R5-28: non-primary workspace-qualified route (/workspaces/ws-2/...)
+    const secondaryOk = await request(app)
+      .post('/workspaces/ws-2/session/child-sec/mcp/servers')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ name: 'sec-mcp', config: { command: 'node' } });
+    expect(secondaryOk.status).toBe(200);
+    expect(addSessionRuntimeMcpServer).toHaveBeenCalledWith(
+      'child-sec',
+      'sec-mcp',
+      { command: 'node' },
+      'sec-client',
+    );
   });
 
   it('allows 40 concurrent prepares by default, enforces explicit maxPendingPerSession, handles prepare_no_subscriber and abort ack, and emits all 6 payload fields (#19254 F1/R3-1/R3-9/R3-11/R3-17)', async () => {
@@ -622,10 +692,12 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
         })(),
       publishSessionControlEvent: (
         _sid: string,
-        type: string,
-        payload: Record<string, unknown>,
+        event: { type: string; data: unknown },
       ) => {
-        published.push({ type, payload });
+        published.push({
+          type: event.type,
+          payload: event.data as Record<string, unknown>,
+        });
         return 1;
       },
     } as unknown as AcpSessionBridge;
@@ -701,5 +773,90 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       resolveStream();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it('preserves opt-in across temporary detach while clearing on session close, enforces min(maxPendingPerSession), requires active owner stream, and maps SubSessionPrepareError via sendBridgeError (#19254 R5-1/R5-2/R5-15/R5-29)', async () => {
+    // R5-1 & R5-13: real sendBridgeError maps SubSessionPrepareError to 504/429/409.
+    const errApp = express();
+    errApp.get('/err/:code', (req, res) => {
+      const code = req.params['code'] as
+        | 'prepare_timeout'
+        | 'prepare_limit_exceeded'
+        | 'prepare_aborted';
+      sendBridgeError(res, new SubSessionPrepareError(code, `err:${code}`));
+    });
+    for (const [code, expectedStatus] of [
+      ['prepare_timeout', 504],
+      ['prepare_limit_exceeded', 429],
+      ['prepare_aborted', 409],
+    ] as const) {
+      const r = await request(errApp).get(`/err/${code}`);
+      expect(r.status).toBe(expectedStatus);
+      expect(r.body).toEqual({ code, error: `err:${code}` });
+    }
+
+    // R5-29 & R5-15 & R5-2: coordinator cap wins via Math.min, owner stream is required when enabled, and handleClientDetached keeps opt-in until handleSessionClosed.
+    const { bridge } = makeHarness();
+    const strictCoord = createSubSessionPrepareCoordinator({
+      maxPendingPerSession: 1,
+      requireActiveOwnerStream: true,
+    });
+    strictCoord.register('/ws/primary', 'parent-1', 'client-owner');
+
+    // Only observer stream exists -> prepare_no_subscriber.
+    strictCoord.activeStreamConnect(
+      '/ws/primary',
+      'parent-1',
+      'client-observer',
+    );
+    await expect(
+      strictCoord.prepare({
+        parentBridge: bridge,
+        parentWorkspaceCwd: '/ws/primary',
+        parentSessionId: 'parent-1',
+        ownerClientId: 'client-owner',
+        childSessionId: 'child-1',
+        childWorkspaceCwd: '/ws/primary',
+        maxPendingPerSession: 10,
+      }),
+    ).rejects.toMatchObject({ code: 'prepare_no_subscriber' });
+
+    // Owner stream connects -> first prepare enters pending, second hits coordinator cap 1.
+    strictCoord.activeStreamConnect('/ws/primary', 'parent-1', 'client-owner');
+    const p1 = strictCoord.prepare({
+      parentBridge: bridge,
+      parentWorkspaceCwd: '/ws/primary',
+      parentSessionId: 'parent-1',
+      ownerClientId: 'client-owner',
+      childSessionId: 'child-1',
+      childWorkspaceCwd: '/ws/primary',
+      maxPendingPerSession: 10,
+      timeoutMs: 5_000,
+    });
+    await expect(
+      strictCoord.prepare({
+        parentBridge: bridge,
+        parentWorkspaceCwd: '/ws/primary',
+        parentSessionId: 'parent-1',
+        ownerClientId: 'client-owner',
+        childSessionId: 'child-2',
+        childWorkspaceCwd: '/ws/primary',
+        maxPendingPerSession: 10,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toMatchObject({ code: 'prepare_limit_exceeded' });
+
+    // Temporary detach rejects p1 but preserves registration for owner reconnect; handleSessionClosed removes it.
+    strictCoord.handleClientDetached('/ws/primary', 'parent-1', 'client-owner');
+    await expect(p1).rejects.toMatchObject({
+      code: 'prepare_client_disconnected',
+    });
+    expect(
+      strictCoord.hasRegistration('/ws/primary', 'parent-1', 'client-owner'),
+    ).toBe(true);
+    strictCoord.handleSessionClosed('/ws/primary', 'parent-1');
+    expect(
+      strictCoord.hasRegistration('/ws/primary', 'parent-1', 'client-owner'),
+    ).toBe(false);
   });
 });

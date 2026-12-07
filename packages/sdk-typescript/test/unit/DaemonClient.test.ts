@@ -14454,5 +14454,13 @@ describe('sub-session prepare and session runtime MCP helpers (#19254)', () => {
     for (const c of calls) {
       expect(c.headers['x-qwen-client-id']).toBe('client-1');
     }
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({});
+    expect(JSON.parse(String(calls[1]?.body))).toEqual({
+      name: 'host-browser',
+      config: { command: 'node' },
+    });
+    expect(JSON.parse(String(calls[2]?.body))).toEqual({ action: 'ready' });
+    expect(calls[3]?.body).toBeNull();
+    expect(calls[4]?.body).toBeNull();
   });
 });

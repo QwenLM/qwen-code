@@ -6426,7 +6426,9 @@ async function runQwenServeImpl(
       import('./sub-session-prepare.js'),
       import('./routes/scheduled-tasks.js'),
     ]);
-    const subSessionPrepare = createSubSessionPrepareCoordinator();
+    const subSessionPrepare = createSubSessionPrepareCoordinator({
+      requireActiveOwnerStream: true,
+    });
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
@@ -6571,6 +6573,12 @@ async function runQwenServeImpl(
         sessionLifecycle: (event) => {
           if (event.type === 'registered' && primaryGenerationGuard.closed) {
             return;
+          }
+          if (event.type === 'removed') {
+            subSessionPrepare.handleSessionClosed(
+              boundWorkspace,
+              event.sessionId,
+            );
           }
           sessionOwnerIndex.handleBridgeSessionLifecycle(event);
         },
@@ -7251,6 +7259,12 @@ async function runQwenServeImpl(
         sessionLifecycle: (event) => {
           if (event.type === 'registered' && secondaryGenerationGuard.closed) {
             return;
+          }
+          if (event.type === 'removed') {
+            subSessionPrepare.handleSessionClosed(
+              workspaceInput.cwd,
+              event.sessionId,
+            );
           }
           sessionOwnerIndex.handleBridgeSessionLifecycle(event);
         },
@@ -8323,6 +8337,9 @@ async function runQwenServeImpl(
           freshSessionAdmission: totalSessionAdmission.admit,
           sessionLifecycle: (event) => {
             if (event.type === 'registered' && generationGuard.closed) return;
+            if (event.type === 'removed') {
+              subSessionPrepare.handleSessionClosed(cwd, event.sessionId);
+            }
             sessionOwnerIndex.handleBridgeSessionLifecycle(event);
           },
           ...(opts.maxPendingPromptsPerSession !== undefined

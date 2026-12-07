@@ -99,6 +99,10 @@ import { CredentialStore } from '../local-control/credentials.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { parseAllowOriginPatterns } from '../auth.js';
 import {
+  createSubSessionPrepareCoordinator,
+  type SubSessionPrepareCoordinator,
+} from '../sub-session-prepare.js';
+import {
   MAX_TRUST_REASON_LENGTH,
   MAX_VOICE_MODEL_LENGTH,
 } from '../validation-limits.js';
@@ -847,6 +851,17 @@ class FakeBridge {
   getSessionOwnerClientId(sessionId: string) {
     return sessionId === 'sess-1' ? this.spawnClientId : undefined;
   }
+  publishedControlEvents: Array<{
+    sessionId: string;
+    event: { type: string; data: Record<string, unknown> };
+  }> = [];
+  publishSessionControlEvent(
+    sessionId: string,
+    event: { type: string; data: Record<string, unknown> },
+  ) {
+    this.publishedControlEvents.push({ sessionId, event });
+    return 1;
+  }
   async addSessionRuntimeMcpServer(
     sessionId: string,
     name: string,
@@ -861,7 +876,6 @@ class FakeBridge {
     });
     return {
       name,
-      sessionId,
       transport: 'stdio' as const,
       replaced: false,
       shadowedSettings: false,
@@ -1220,6 +1234,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   let base: string;
   let bridge: FakeBridge;
   let acpHandle: AcpHttpHandle | undefined;
+  let subSessionPrepare: SubSessionPrepareCoordinator;
   let previousRuntimeDir: string | undefined;
   let runtimeDir: string;
 
@@ -1271,12 +1286,16 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       },
     });
     const archiveCoordinator = new SessionArchiveCoordinator();
+    subSessionPrepare = createSubSessionPrepareCoordinator({
+      requireActiveOwnerStream: true,
+    });
     acpHandle = mountAcpHttp(app, bridge as unknown as HttpAcpBridge, {
       boundWorkspace,
       workspace: fakeWorkspace,
       enabled: true,
       workspaceRememberLane,
       archiveCoordinator,
+      subSessionPrepare,
       requestedSessionIdAdmission: createRequestedSessionIdAdmission({
         archiveCoordinator,
         getBridges: () => [bridge as unknown as HttpAcpBridge],
@@ -12310,7 +12329,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       expect(frames[3]).toMatchObject({
         id: 73,
-        result: { name: 'host-browser', sessionId: 'sess-1', toolCount: 1 },
+        result: { name: 'host-browser', toolCount: 1 },
       });
       expect(frames[4]).toMatchObject({
         id: 74,
@@ -12370,6 +12389,74 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(frames[3]).toMatchObject({
         id: 78,
         result: { ok: true, enabled: false, removed: true },
+      });
+    });
+
+    it('_qwen/session/sub_session_prepare ack ready settles pending prepare and SSE disconnect cancels it (#19254 R5-16/R5-17)', async () => {
+      const connId = await initialize();
+      const streamRes = openStream(connId);
+      await new Promise((r) => setTimeout(r, 30));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 79,
+        method: 'session/new',
+        params: {},
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      const sessStream = await openStream(connId, 'sess-1');
+      await new Promise((r) => setTimeout(r, 30));
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 80,
+        method: '_qwen/session/sub_session_prepare/enable',
+        params: { sessionId: 'sess-1' },
+      });
+      const resolvedStream = await streamRes;
+
+      // R5-16: ack action='ready' resolves pending prepare().
+      const pendingReady = subSessionPrepare.prepare({
+        parentBridge: bridge as unknown as HttpAcpBridge,
+        parentWorkspaceCwd: boundWorkspace,
+        parentSessionId: 'sess-1',
+        ownerClientId: bridge.spawnClientId!,
+        childSessionId: 'child-ready',
+        childWorkspaceCwd: boundWorkspace,
+        timeoutMs: 5_000,
+      });
+      const readyEvent = bridge.publishedControlEvents.at(-1)?.event.data as {
+        requestId: string;
+      };
+      expect(readyEvent?.requestId).toBeTruthy();
+      await post(connId, {
+        jsonrpc: '2.0',
+        id: 81,
+        method: '_qwen/session/sub_session_prepare/ack',
+        params: {
+          sessionId: 'sess-1',
+          requestId: readyEvent.requestId,
+          action: 'ready',
+        },
+      });
+      await expect(pendingReady).resolves.toBeUndefined();
+      const ackFrames = await takeFrames(resolvedStream, 3);
+      expect(ackFrames[2]).toMatchObject({
+        id: 81,
+        result: { ok: true, acknowledged: true, action: 'ready' },
+      });
+
+      // R5-17: closing the owning SSE session stream triggers activeStreamDisconnect.
+      const pendingDisconnect = subSessionPrepare.prepare({
+        parentBridge: bridge as unknown as HttpAcpBridge,
+        parentWorkspaceCwd: boundWorkspace,
+        parentSessionId: 'sess-1',
+        ownerClientId: bridge.spawnClientId!,
+        childSessionId: 'child-disc',
+        childWorkspaceCwd: boundWorkspace,
+        timeoutMs: 5_000,
+      });
+      await sessStream.body?.cancel();
+      await expect(pendingDisconnect).rejects.toMatchObject({
+        code: 'prepare_client_disconnected',
       });
     });
 

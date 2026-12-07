@@ -438,8 +438,9 @@ export interface ServeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
-   * Optional timeout in ms for opt-in pre-dispatch sub-session preparation
-   * handshakes (`POST /session/:id/sub-session-prepare`). Defaults to 10000ms.
+   * Optional programmatic timeout in ms for opt-in pre-dispatch sub-session
+   * preparation handshakes (default `10000`ms). Exposed on `ServeOptions` for
+   * embedders and tests rather than as a CLI flag.
    */
   subSessionPrepareTimeoutMs?: number;
   /**

@@ -16,6 +16,23 @@ export type SubSessionPrepareErrorCode =
   | 'prepare_no_subscriber'
   | 'prepare_limit_exceeded';
 
+const SUB_SESSION_PREPARE_ERROR_STATUS: Record<
+  SubSessionPrepareErrorCode,
+  409 | 429 | 504
+> = {
+  prepare_timeout: 504,
+  prepare_limit_exceeded: 429,
+  prepare_client_disconnected: 409,
+  prepare_aborted: 409,
+  prepare_no_subscriber: 409,
+};
+
+export function subSessionPrepareErrorStatus(
+  code: SubSessionPrepareErrorCode,
+): 409 | 429 | 504 {
+  return SUB_SESSION_PREPARE_ERROR_STATUS[code];
+}
+
 export class SubSessionPrepareError extends Error {
   readonly code: SubSessionPrepareErrorCode;
 
@@ -89,6 +106,7 @@ export interface SubSessionPrepareCoordinator {
     sessionId: string,
     clientId: string,
   ): void;
+  handleSessionClosed(workspaceCwd: string, sessionId: string): void;
   handleWorkspaceClosed(workspaceCwd: string): void;
   acknowledge(params: {
     workspaceCwd: string;
@@ -132,6 +150,12 @@ function makeStreamKey(
 export interface CreateSubSessionPrepareCoordinatorOptions {
   /** Optional default per-session pending prepare cap; omitted or <= 0 means unbounded. */
   maxPendingPerSession?: number;
+  /**
+   * When true, require an active SSE or ACP stream owned by `ownerClientId`
+   * before dispatching `sub_session_prepare` so unrelated observers on the
+   * same parent session cannot satisfy delivery.
+   */
+  requireActiveOwnerStream?: boolean;
 }
 
 export function createSubSessionPrepareCoordinator(
@@ -224,11 +248,6 @@ export function createSubSessionPrepareCoordinator(
     },
 
     handleClientDetached(workspaceCwd, sessionId, clientId) {
-      const key = makeSessionKey(workspaceCwd, sessionId);
-      const existing = registrations.get(key);
-      if (existing && existing.ownerClientId === clientId) {
-        registrations.delete(key);
-      }
       activeStreams.delete(makeStreamKey(workspaceCwd, sessionId, clientId));
       rejectSessionPendingForClient(
         workspaceCwd,
@@ -236,6 +255,29 @@ export function createSubSessionPrepareCoordinator(
         clientId,
         'Originating client detached during sub-session preparation.',
       );
+    },
+
+    handleSessionClosed(workspaceCwd, sessionId) {
+      const sessionKey = makeSessionKey(workspaceCwd, sessionId);
+      registrations.delete(sessionKey);
+      const prefix = makeStreamKey(workspaceCwd, sessionId, '');
+      for (const key of [...activeStreams.keys()]) {
+        if (key.startsWith(prefix)) {
+          activeStreams.delete(key);
+        }
+      }
+      const pending = pendingBySession.get(sessionKey);
+      if (pending && pending.size > 0) {
+        for (const entry of [...pending]) {
+          removePending(entry);
+          entry.reject(
+            new SubSessionPrepareError(
+              'prepare_client_disconnected',
+              'Parent session closed during sub-session preparation.',
+            ),
+          );
+        }
+      }
     },
 
     handleWorkspaceClosed(workspaceCwd) {
@@ -339,19 +381,36 @@ export function createSubSessionPrepareCoordinator(
           'Sub-session preparation aborted before dispatch.',
         );
       }
+      const configuredCaps = [
+        coordinatorOpts?.maxPendingPerSession,
+        maxPendingPerSession,
+      ].filter(
+        (cap): cap is number =>
+          cap !== undefined && Number.isFinite(cap) && cap > 0,
+      );
       const effectiveMaxPending =
-        maxPendingPerSession ?? coordinatorOpts?.maxPendingPerSession;
+        configuredCaps.length > 0 ? Math.min(...configuredCaps) : undefined;
       const existingPending = pendingBySession.get(sessionKey);
       if (
         effectiveMaxPending !== undefined &&
-        Number.isFinite(effectiveMaxPending) &&
-        effectiveMaxPending > 0 &&
         existingPending &&
         existingPending.size >= effectiveMaxPending
       ) {
         throw new SubSessionPrepareError(
           'prepare_limit_exceeded',
           'Too many concurrent sub-session preparation requests for this session.',
+        );
+      }
+
+      if (
+        coordinatorOpts?.requireActiveOwnerStream &&
+        (activeStreams.get(
+          makeStreamKey(parentWorkspaceCwd, parentSessionId, ownerClientId),
+        ) ?? 0) <= 0
+      ) {
+        throw new SubSessionPrepareError(
+          'prepare_no_subscriber',
+          'Originating client has no live event stream for sub-session preparation.',
         );
       }
 

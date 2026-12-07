@@ -124,11 +124,21 @@ export function parsePermissionResponse(
     }
   }
 
+  // Whitelist only the fields the bridge contract defines — a rebuilt `outcome`
+  // carrying just its validated keys, plus the ACP-reserved `_meta` passthrough
+  // — rather than forwarding client-supplied keys. The previous copy-all let a
+  // client inject arbitrary top-level args AND extra `outcome` sub-fields (e.g.
+  // `{ outcome: { outcome: 'selected', optionId: 'allow', force: true } }`) into
+  // the server-side bridge call; harmless today since the bridge reads only the
+  // discriminant + optionId, but a needless client-controlled surface.
   const cleanOutcome =
     outcome['outcome'] === 'cancelled'
       ? { outcome: 'cancelled' as const }
       : { outcome: 'selected' as const, optionId: outcome['optionId'] };
   const response: Record<string, unknown> = { outcome: cleanOutcome };
+  // `answers` is the one non-ACP permission-response field the bridge honours
+  // (AskUserQuestion). Forward it under the same shape the bridge validates —
+  // string-valued map; drop malformed values rather than forwarding junk.
   const answers = params['answers'];
   if (answers !== undefined) {
     if (

@@ -25650,4 +25650,49 @@ describe('runQwenServe startup observability', () => {
       await handle.close();
     }
   });
+
+  it('wires onClientDetached and sessionLifecycle removed cleanup into the primary bridge (#19254 R5-12)', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-startup-prepare-wiring-')),
+    );
+    const bridge = makeFakeBridge();
+    const bridgeSpy = vi
+      .spyOn(acpBridge, 'createAcpSessionBridge')
+      .mockReturnValue(
+        bridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+      );
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        maxSessions: 1,
+        serveWebShell: false,
+        subSessionPrepareTimeoutMs: 5_000,
+      },
+      { preheatBridge: false },
+    );
+
+    try {
+      await handle.runtimeReady;
+      const bridgeOpts = bridgeSpy.mock.calls.at(-1)?.[0];
+      expect(bridgeOpts?.onClientDetached).toBeTypeOf('function');
+      expect(bridgeOpts?.sessionLifecycle).toBeTypeOf('function');
+      expect(() =>
+        bridgeOpts?.onClientDetached?.('parent-1', 'client-owner'),
+      ).not.toThrow();
+      expect(() =>
+        bridgeOpts?.sessionLifecycle?.({
+          type: 'removed',
+          sessionId: 'parent-1',
+          workspaceCwd: tmpDir,
+          reason: 'closed',
+        }),
+      ).not.toThrow();
+    } finally {
+      await handle.close();
+    }
+  });
 });

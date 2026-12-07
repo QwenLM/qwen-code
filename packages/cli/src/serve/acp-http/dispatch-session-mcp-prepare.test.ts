@@ -63,7 +63,11 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
     expect(sent[0]).toMatchObject({
       id: 1,
       error: {
-        data: { httpStatus: 503, code: 'workspace_runtime_unavailable' },
+        data: {
+          httpStatus: 503,
+          errorKind: 'workspace_runtime_unavailable',
+          code: 'workspace_runtime_unavailable',
+        },
       },
     });
   });
@@ -85,7 +89,11 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
     expect(sent[0]).toMatchObject({
       id: 2,
       error: {
-        data: { httpStatus: 500, code: 'ambiguous_session_owner' },
+        data: {
+          httpStatus: 500,
+          errorKind: 'ambiguous_session_owner',
+          code: 'ambiguous_session_owner',
+        },
       },
     });
   });
@@ -108,7 +116,83 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
     expect(sent[0]).toMatchObject({
       id: 3,
       error: {
-        data: { httpStatus: 404, code: 'session_not_found' },
+        data: {
+          httpStatus: 404,
+          errorKind: 'session_not_found',
+          code: 'session_not_found',
+        },
+      },
+    });
+  });
+
+  it('returns 503 workspace_runtime_unavailable when primaryEntry is not active on not_found (#19254 R5-19)', async () => {
+    const { ctx, conn, sent } = makeContext({ kind: 'not_found' });
+    (
+      ctx.workspaceRegistry as unknown as { primaryEntry: { state: string } }
+    ).primaryEntry = { state: 'initializing' };
+    await handleSessionMcpOrPrepareMethod({
+      ctx,
+      method: '_qwen/session/mcp/servers/add',
+      conn,
+      id: 31,
+      params: {
+        sessionId: 'missing-during-init',
+        name: 'browser',
+        config: { command: 'node' },
+      },
+      loopback: true,
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      id: 31,
+      error: {
+        data: {
+          httpStatus: 503,
+          errorKind: 'workspace_runtime_unavailable',
+          code: 'workspace_runtime_unavailable',
+        },
+      },
+    });
+  });
+
+  it('returns 400 invalid_params instead of 403 when enable/disable sessionId is blank (#19254 R5-7)', async () => {
+    const { ctx, conn, sent } = makeContext({ kind: 'not_found' });
+    await handleSessionMcpOrPrepareMethod({
+      ctx,
+      method: '_qwen/session/sub_session_prepare/enable',
+      conn,
+      id: 32,
+      params: { sessionId: '   ' },
+      loopback: true,
+    });
+    await handleSessionMcpOrPrepareMethod({
+      ctx,
+      method: '_qwen/session/sub_session_prepare/disable',
+      conn,
+      id: 33,
+      params: {},
+      loopback: true,
+    });
+    expect(sent[0]).toMatchObject({
+      id: 32,
+      error: {
+        code: -32602,
+        data: {
+          httpStatus: 400,
+          errorKind: 'invalid_params',
+          code: 'invalid_params',
+        },
+      },
+    });
+    expect(sent[1]).toMatchObject({
+      id: 33,
+      error: {
+        code: -32602,
+        data: {
+          httpStatus: 400,
+          errorKind: 'invalid_params',
+          code: 'invalid_params',
+        },
       },
     });
   });
@@ -145,7 +229,12 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
     expect(sent[0]).toMatchObject({
       id: 4,
       error: {
-        data: { httpStatus: 403, code: 'untrusted_workspace' },
+        code: -32003,
+        data: {
+          httpStatus: 403,
+          errorKind: 'untrusted_workspace',
+          code: 'untrusted_workspace',
+        },
       },
     });
     expect(secondaryBridge.addSessionRuntimeMcpServer).not.toHaveBeenCalled();
@@ -276,9 +365,9 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
         if (sid === 'parent-1') return { sessionId: 'parent-1' };
         throw new Error('not on primary');
       }),
-      // Return undefined so the cross-workspace resolveLiveSessionOwner
-      // fallback on workspaceRegistry runs for parent-1 (R3-13).
-      getSessionOwnerClientId: vi.fn(() => undefined),
+      getSessionOwnerClientId: vi.fn((psid: string) =>
+        psid === 'parent-1' ? 'owner-1' : undefined,
+      ),
     } as unknown as HttpAcpBridge;
     const ownerRegistry = {
       resolveLiveSessionOwner: vi.fn((sid: string) => {
@@ -292,23 +381,39 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
             },
           };
         }
-        if (sid === 'parent-1') {
-          return {
-            kind: 'found',
-            runtime: {
-              primary: false,
-              trusted: true,
-              bridge: {
-                getSessionOwnerClientId: vi.fn((psid: string) =>
-                  psid === 'parent-1' ? 'owner-1' : undefined,
-                ),
-              },
-            },
-          };
-        }
         return { kind: 'not_found' };
       }),
     } as unknown as WorkspaceRegistry;
+
+    const nonOwnerCtx: SessionMcpPrepareDispatchContext = {
+      ...observerCtx,
+      bridge: ownerPrimaryBridge,
+      workspaceRegistry: ownerRegistry,
+      sessionCtx: () => ({ clientId: 'observer-2' }),
+    };
+    await handleSessionMcpOrPrepareMethod({
+      ctx: nonOwnerCtx,
+      method: '_qwen/session/mcp/servers/add',
+      conn: observerConn,
+      id: 210,
+      params: {
+        sessionId: 'child-2',
+        name: 'browser',
+        config: { command: 'node' },
+      },
+      loopback: true,
+    });
+    expect(sent.at(-1)).toMatchObject({
+      id: 210,
+      error: {
+        data: {
+          httpStatus: 403,
+          errorKind: 'forbidden_session_client',
+          code: 'forbidden_session_client',
+        },
+      },
+    });
+    expect(secondaryBridge.addSessionRuntimeMcpServer).not.toHaveBeenCalled();
 
     const ownerCtx: SessionMcpPrepareDispatchContext = {
       ...observerCtx,

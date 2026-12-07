@@ -945,7 +945,7 @@ export function mountAcpHttp(
             sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
           };
     },
-    opts.standaloneSessionService,
+    undefined,
     opts.subSessionPrepare,
     opts.workspaceRegistry,
   );
