@@ -190,11 +190,12 @@ afterEach(async () => {
 async function firePreTool(
   fields: Record<string, unknown> = {},
   toolInputOrder?: string,
+  occurrenceId = 'prompt:call',
 ): Promise<void> {
   const hooks = new HostedHookSession(options, session, pin, broker);
   await hooks.fire(
     HookEventName.PreToolUse,
-    `${fields['prompt_id'] ?? 'prompt'}:${fields['tool_use_id'] ?? 'call'}`,
+    occurrenceId,
     {
       tool_name: 'skill',
       tool_input: { skill: 'review' },
@@ -210,9 +211,9 @@ async function firePreTool(
   );
 }
 
-async function recover(promptId = 'prompt'): Promise<number> {
+async function recover(): Promise<number> {
   await reopen();
-  return recoverCurrent(promptId);
+  return recoverCurrent('prompt');
 }
 
 async function reopen(): Promise<void> {
@@ -299,11 +300,11 @@ it('reads each chunk of a referenced Skill PreToolUse input once during recovery
       updatedInput: { skill: 'testing' },
     },
   };
-  await firePreTool({
-    tool_input: args,
-    prompt_id: promptId,
-    tool_use_id: callId,
-  });
+  await firePreTool(
+    { tool_input: args, prompt_id: promptId, tool_use_id: callId },
+    undefined,
+    `${promptId}:${callId}`,
+  );
   const controls = hookControl.mock.calls.length;
   // The local writer verifies the full resource closure during takeover.
   // Count only the subsequent Skill replay, not those independent reads.

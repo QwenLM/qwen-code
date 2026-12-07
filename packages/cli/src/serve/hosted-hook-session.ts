@@ -1052,18 +1052,15 @@ export class HostedHookSession {
       'hook_execution',
       hostedHookOccurrenceId(event, occurrenceId),
     );
+    let hooks: readonly ManagedHookDescriptor[];
     if (saved) {
       const record = parseHookExecution(saved.record);
       if (record.resultRef || record.run.execution === 'not_started_proven')
         return false;
+      hooks = (await this.read<HookPlanMetadata>(record.planRef)).hooks;
+    } else {
+      hooks = this.catalog!.hooks.filter((hook) => hook.eventName === event);
     }
-    const hooks = saved
-      ? (
-          await this.read<HookPlanMetadata>(
-            parseHookExecution(saved.record).planRef,
-          )
-        ).hooks
-      : this.catalog!.hooks.filter((hook) => hook.eventName === event);
     return hooks.some((hook) => hook.config.type === HookType.Prompt);
   }
 
@@ -1372,8 +1369,9 @@ export class HostedHookSession {
         inputLimitExceeded =
           inputBytes.length + messagesBytes.length > HOOK_DATA_BUDGET;
       }
-      let inputRef: ManagedSessionDurableRef | undefined;
-      let planRef: ManagedSessionDurableRef | undefined;
+      let referencedPlan:
+        | (HookPlanMetadata & { inputRef: ManagedSessionDurableRef })
+        | undefined;
       if (!inputLimitExceeded) {
         if (messagesBytes)
           plan = {
@@ -1384,16 +1382,14 @@ export class HostedHookSession {
           inputBytes.length > MANAGED_HOOK_INPUT_PART_BYTES ||
           exceedsHookResourceLimit(plan)
         ) {
-          inputRef = await this.publishInput(inputBytes);
+          const inputRef = await this.publishInput(inputBytes);
           const { input: _, ...metadata } = plan;
-          const storedPlan = { ...metadata, inputRef };
-          inputLimitExceeded = exceedsHookResourceLimit(storedPlan);
-          if (!inputLimitExceeded)
-            planRef = await this.publish('managed-hook-plan', storedPlan);
+          referencedPlan = { ...metadata, inputRef };
+          inputLimitExceeded = exceedsHookResourceLimit(referencedPlan);
         }
       }
       if (inputLimitExceeded) {
-        inputRef = undefined;
+        referencedPlan = undefined;
         plan = {
           registrationId: plan.registrationId,
           refusedInputDigest: semanticInputDigest(input),
@@ -1413,7 +1409,10 @@ export class HostedHookSession {
           ...(toolInputOrder ? { toolInputOrder } : {}),
         };
       }
-      planRef ??= await this.publish('managed-hook-plan', plan);
+      const planRef = await this.publish(
+        'managed-hook-plan',
+        referencedPlan ?? plan,
+      );
       marker = {
         hookExecutionId: occurrenceId,
         occurrenceId,
@@ -1424,12 +1423,12 @@ export class HostedHookSession {
         hookId: '__plan__',
         planRef,
         inputRef:
-          inputRef ??
-          await this.publishInput(
+          referencedPlan?.inputRef ??
+          (await this.publishInput(
             inputLimitExceeded
               ? Buffer.from(JSON.stringify(plan.input))
               : inputBytes,
-          ),
+          )),
         resultRef: null,
         onceKey: null,
         cancelRequested: false,
@@ -1466,7 +1465,9 @@ export class HostedHookSession {
     };
     if (plan.sequential) {
       for (const [index, hook] of plan.hooks.entries()) {
-        if (exceedsSequentialInputBudget(plan.input, effectiveInput, planBytes)) {
+        if (
+          exceedsSequentialInputBudget(plan.input, effectiveInput, planBytes)
+        ) {
           inputLimitExceeded = true;
           break;
         }
@@ -1630,11 +1631,11 @@ export class HostedHookSession {
           this.cancelRequested(marker.hookExecutionId)
         )
           return cancelBeforeDispatch();
+        const originalInput = await readHostedHookInput(
+          this.session,
+          record.inputRef,
+        );
         if (hook.config.type === HookType.Prompt) {
-          const originalInput = await readHostedHookInput(
-            this.session,
-            record.inputRef,
-          );
           const result = await prompt!(
             hook.config,
             marker.eventName as HookEventName,
@@ -1660,15 +1661,13 @@ export class HostedHookSession {
             },
           };
         } else {
-          const originalInput = await readHostedHookInput(
-            this.session,
-            record.inputRef,
-          );
-          const plan = await this.read<HookPlanMetadata>(record.planRef);
-          const messages =
-            hook.config.type === HookType.Function && plan.messagesRef
-              ? await this.readMessages(plan.messagesRef)
+          const messagesRef =
+            hook.config.type === HookType.Function
+              ? (await this.read<HookPlanMetadata>(record.planRef)).messagesRef
               : undefined;
+          const messages = messagesRef
+            ? await this.readMessages(messagesRef)
+            : undefined;
           const operation: ManagedHookControl = {
             kind: 'hook-execute',
             sessionKey: this.key,
