@@ -11614,6 +11614,7 @@ describe('qwen-triage verify publish fidelity', () => {
           data: {
             repository: {
               pullRequest: {
+                headRefOid: HEAD40,
                 commits: {
                   totalCount: 1,
                   nodes: [{ commit: { oid: HEAD40 } }],
@@ -11635,6 +11636,7 @@ describe('qwen-triage verify publish fidelity', () => {
           data: {
             repository: {
               pullRequest: {
+                headRefOid: HEAD40,
                 commits: {
                   totalCount: 1,
                   nodes: [{ commit: { oid: HEAD40 } }],
@@ -11651,6 +11653,7 @@ describe('qwen-triage verify publish fidelity', () => {
           data: {
             repository: {
               pullRequest: {
+                headRefOid: HEAD40,
                 commits: {
                   totalCount: 1,
                   nodes: [{ commit: { oid: HEAD40 } }],

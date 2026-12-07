@@ -1895,7 +1895,10 @@ vfkit, or provider VM), run the same per-round refresh, compare, and
 `guard.sha256` extraction above, then keep the runner's host execution record,
 digest, and vault artifact directory in the same final check together with the
 guard and review-threads flags (host-orchestrated `bwrap` rounds pass the same
-`--execution-record` and `--execution-record-sha256` flags):
+`--execution-record` and `--execution-record-sha256` flags). The
+`review-threads.sha256` sidecar below is the one the per-round refresh step
+above extracts from `prepare.log`'s `review-sha256` line; when that step
+recorded no digest, omit the pair rather than hashing the file yourself:
 
 ```bash
 if [ -f ~/.cache/qwen-verify/pr<n>/pr<n>-review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then
@@ -3630,10 +3633,12 @@ the report what the count holds.
    is followed by ANY later maintainer reply is structurally treated as an **open**
    blocking item (and may never use `no-defect-claimed`);
    only a reply-free resolved first-comment maintainer blocking thread without a
-   standing change request accepts `no-defect-claimed` with a resolving-commit
-   OID (`commit <7-40 hex>` with digit+letter, or a full 40-hex SHA, matching
-   the PR's commits in host `context.json` when present) in `reason` or a
-   published citation in `report.md`. Each row gives the
+   standing change request accepts `no-defect-claimed`, substantiated by a
+   structured `resolvedBy` OID or by a commit OID that is the object of an
+   explicit resolution assertion in `reason` (`fixed in commit <7-40 hex>`,
+   matching the PR's commits in host `context.json` when present), or by a
+   published citation in `report.md`. A bare commit mention, a negated
+   assertion, or a reason admitting the defect is back substantiates nothing. Each row gives the
    reviewer, the claim in a few words, and its status at the verified head:
    `reproduced` (a failed assertion attributed to `pr`, judged like any
    other), `not reproduced` (name the measurement), `not measured` (say
@@ -3648,9 +3653,11 @@ the report what the count holds.
    publishes as passed with non-blocking findings. Every resolved maintainer
    blocking thread must also be accounted for in `reviewCoverage` and cannot
    remain `not-measured` under `merge-ready` (either `not-reproduced` with
-   evidence and citations, or `no-defect-claimed` with a resolving-commit OID
-   in `reason` or a published citation in `report.md` when not tied to a
-   standing change request). Re-measure non-blocking closed threads as budget
+   evidence and citations, or — only for a reply-free resolved first-comment
+   thread with no standing change request and no later maintainer reply —
+   `no-defect-claimed` substantiated by `resolvedBy`, by an explicit resolution
+   assertion naming a commit OID in `reason`, or by a published citation in
+   `report.md`). Re-measure non-blocking closed threads as budget
    allows, nearest the central claim first; non-blocking threads left
    `not measured` do not change the verdict, and the verdict line notes any
    skipped non-blocking threads. Measured example: on #13652 a round published

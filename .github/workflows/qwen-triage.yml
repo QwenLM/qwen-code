@@ -7648,8 +7648,8 @@ jobs:
                ! { [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "${A_FAIL:-0}" != '0' ]; }; then
               case "$ARTIFACT_CHECK" in
                 review-state-advanced)
-                  CHECK_NOTE='the PR gained blocking review items after this round started: its artifacts are consistent, but a fresh round is required'
-                  CHECK_NOTE_ZH='本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮'
+                  CHECK_NOTE='the PR review state moved after this round started (new blocking items, or a review/comment window that outgrew the snapshot): its artifacts are consistent, but a fresh round is required'
+                  CHECK_NOTE_ZH='本轮开始后 PR 评审状态发生变化（新增阻塞项，或评审/评论超出快照窗口）：本轮产物本身一致，但需重新验证一轮'
                   ;;
                 refused)
                   CHECK_NOTE='its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'

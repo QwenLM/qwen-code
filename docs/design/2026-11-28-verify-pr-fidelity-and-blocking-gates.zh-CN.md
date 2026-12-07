@@ -111,7 +111,7 @@
 - **`scripts/lib/verify-pr-review-state.js` 与 `scripts/verify-pr-prepare.mjs`**：
   基于可信变更路径列表（宿主 prepare 走三点 merge-base diff
   `git diff --raw --no-renames -z base...head`，避免 base 分支后续提交误触发
-  未改镜像的 PR；CI `publish-verify` 走 GitHub GraphQL PR `files` 并在出现
+  未改镜像的 PR；浅克隆车道只取到两端而无 merge base 时回退到两点超集；CI `publish-verify` 走 GitHub GraphQL PR `files` 并在出现
   `RENAMED` 时补查 REST `previous_filename`；路径不可算或超出 100 文件窗口时
   fail-closed 记为 `null`）计算宿主可验的 `fidelityTriggerPaths`，连同 `commits`
   与 `reviewSha256` 在计算 `pr.sha256` 前一并写入宿主 `pr.json` 快照。触发关键词
@@ -119,7 +119,9 @@
   匹配（如 `vmRootfs.mjs`、`packImage.mjs`、`mkrootfs.sh`、`mkinitramfs.sh`），
   绝不按 basename 子串匹配。任意前缀/后缀/扩展名形态的
   `Dockerfile`/`Containerfile`/`Makefile`（如
-  `scripts/verify-pr-vm-rootfs.Dockerfile`、`Makefile`）均无视脚本扩展名触发，
+  `scripts/verify-pr-vm-rootfs.Dockerfile`、`Makefile`）与镜像构建工作流
+  YAML（如 `.github/workflows/build-and-publish-image.yml`）均无视脚本扩展名
+  触发，
   且镜像构建动词与名词跨分段组合触发（如 `scripts/build_sandbox.js`、
   `scripts/rootfs/build.go`、`scripts/bake-image.sh`）。publish 车道的元数据拉取
   发生在发布时刻，而上下文盖的是本轮钉住的 head，因此查询同时请求 `headRefOid`，
@@ -179,7 +181,7 @@
   - 导出 `hasBlockingSeverityTag(body, { author })`、
     `extractBlockingReviewItems(reviewData, { coordinates })`、
     `checkReviewThreads(text, { coordinates })` 与
-    `reportMentionsReviewUrl(reportText, url)`：
+    `reportMentionsReviewUrl(reportText, url)`。其规则如下：
     - `hasBlockingSeverityTag` 跳过 `/verify-pr` 报告（末条非空行精确匹配署名脚
       注，或以 `<!-- qwen-triage:verify -->` / `<!-- qwen-verify -->` 开头并由
       首部验证元数据标记或可见 `Sandboxed verification:`/`Verdict:`/`判定：` 行
@@ -197,8 +199,11 @@
       `## P1 (fail-open)`），或独立 Markdown 管道表格严重度单元格
       （`| P1 | ... |`、`| P1 fail-open | ... |`、`| P1 🔴 |`、
       `| Critical overflow | ... |`、`| **Critical:** Null deref |`）。扫描 HTML
-      注释前先按等长掩码屏蔽行内代码跨度，因此反引号包裹的注释起始符只是字面
-      文本，不会吞掉其后各行；强调符串由单一线性字符类匹配而非嵌套量词（星号套
+      并读取原样透传的 HTML 块可见文本（`<div>[P1] …</div>`、`<p>`、
+      `<table>`、`<h3>`）。注释掩码改由解析器自身的 CommonMark 分类给出而非
+      手写扫描器：只有块首未闭合的 `<!--` 才隐藏其后内容，行中或反引号内的
+      起始符都是字面文本；`<details>` 折叠区与 raw-text 元素（`script`、
+      `style` 等）仍不可见。强调符串强调符串由单一线性字符类匹配而非嵌套量词（星号套
       星号会指数回溯，36 字符的 `## P1 ` 加 30 个星号即可挂死 publish 车道判定）。
       标签只有在完整且锚定行尾的零计数或已解决断言下才予豁免
       （`**Critical:** 0`、`**P0:** none`、`Blocker: 无`、`## Critical (0)`、
@@ -207,7 +212,11 @@
       `## P1 fixed-width overread`、`## Critical verified builds crash`、
       `## Critical none of the retry paths work`、`## P1 无法启动`），带开放线索
       的已解决声称（`fixed in abc1234 but still crashes`、`已修复但仍崩溃`）不
-      构成豁免。每个严重度词在任意表格列都采用同一限定形式——既无缺陷名词白名
+      构成豁免。无括号的散文 `P0`/`P1` 按句判定：只有句子以修复断言开头且
+      标签是该断言的宾语时才豁免（`Fixed P1 in commit abc1234.`）；动词出现在
+      句中别处只是在描述缺陷，仍然阻塞——
+      `The P1 is in the closed-socket path.`、
+      `Found a P1 in the verified-email flow.`、`P1 fixed-width overread`。每个严重度词在任意表格列都采用同一限定形式——既无缺陷名词白名
       单，也无严重度列标题要求，二者曾使 `Critical overflow` 漏检而
       `P1 overflow` 阻塞。严格 2 列行中另一格为零计数或带单位的数值度量，才是
       该行报告指标而非发现的正面证据（`| Critical path | 120ms |`、
@@ -247,11 +256,14 @@
         锚点存在检查（`reportMentionsReviewUrl`，强制 `(?!\d)` 数字边界并忽略 HTML
         注释与围栏代码块）。
       - 已解决的维护者阻塞线程可标为 `not-reproduced`（附引用），或标为
-        `no-defect-claimed` 并提供结构化 `resolvedBy` 或 `reason` 中经宿主
-        `context.json` `commits` 校验的 7-40 位十六进制修复提交 OID（拒绝否定
-        引用，亦可在 `report.md` 中公开引用该 URL/锚点）。
+        `no-defect-claimed` 并提供结构化 `resolvedBy`，或 `reason` 中作为
+        明确修复断言宾语的 7-40 位十六进制 OID（如 `fixed in commit <oid>`），
+        并经宿主 `context.json` `commits` 校验；亦可在 `report.md` 中公开引用
+        该 URL/锚点。仅提及提交、否定断言或自述已回滚均不构成佐证。
+
 - **`scripts/verify-pr-vm-runner.mjs` 与 `scripts/verify-pr-vm-local.mjs`**：
-  透传可选 `--review-threads`（基于已载入的快照优先选择同目录
+  两者均接收并透传 `--fidelity-probe` + `--fidelity-probe-sha256`，使本地
+  microVM 流程与 bwrap 宿主一样可认证变换轮。透传可选 `--review-threads`（基于已载入的快照优先选择同目录
   `pr<N>-review-threads.json`，在 `reviewSha256` 为 `null` 时返回 `null`）与可选
   `--fidelity-probe` + `--fidelity-probe-sha256`，核验摘要一致后转发给
   `verify-pr-check.mjs`。

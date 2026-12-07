@@ -134,7 +134,9 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   Compute host-verifiable `fidelityTriggerPaths` from trusted changed-path lists
   (three-dot merge-base `git diff --raw --no-renames -z base...head` on host
   prepare so commits landed on `base` after branching do not trigger untouched
-  PRs, or GitHub GraphQL PR `files` plus REST `previous_filename` lookup when
+  PRs, falling back to the two-dot superset when the shallow CI lane holds
+  both tips without a merge base, or GitHub GraphQL PR `files` plus REST
+  `previous_filename` lookup when
   `changeType` is `RENAMED` on CI `publish-verify`; `null` fail-closed when
   paths cannot be computed or exceed the 100-file window) and embed it alongside
   `commits` and `reviewSha256` inside the host-held `pr.json` snapshot before
@@ -144,9 +146,14 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   arbitrary basename substrings. Any `Dockerfile`, `Containerfile`, or
   `Makefile` (prefix, suffix, or extension form such as
   `scripts/verify-pr-vm-rootfs.Dockerfile` or `Makefile`) bypasses the
-  script-extension gate, and image verbs compound with image nouns across script
-  segments (`scripts/build_sandbox.js`, `scripts/rootfs/build.go`,
-  `scripts/bake-image.sh`). On the publish lane the metadata fetch runs at
+  script-extension gate — as does an image-build workflow YAML such as
+  `.github/workflows/build-and-publish-image.yml` — and image verbs compound
+  with image nouns across script segments (`scripts/build_sandbox.js`,
+  `scripts/rootfs/build.go`, `scripts/bake-image.sh`). Generic pipeline verbs
+  (`prepare`, `publish`, `release`) qualify only across segments of a build
+  directory (`sandbox/image/prepare.sh`), never inside one camelCase
+  identifier, so an unrelated `imagePrepare.ts` hook stays untriggered. On
+  the publish lane the metadata fetch runs at
   publish time while the context stamps the round's pinned head, so the query
   also requests `headRefOid` and writes `fidelityTriggerPaths: null` (with
   `commits` omitted) whenever they disagree.
@@ -240,9 +247,14 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       (`## Critical`, `## P1 leaking fd in writer`, `## P1 (fail-open)`),
       or standalone Markdown pipe-table severity cells (`| P1 | ... |`,
       `| P1 fail-open | ... |`, `| P1 🔴 |`, `| Critical overflow | ... |`,
-      `| **Critical:** Null deref |`). Inline code spans are masked before
-      HTML-comment scanning, so a backticked comment opener is literal
-      text and cannot swallow the lines after it, and emphasis runs are
+      `| **Critical:** Null deref |`), and the visible text of a raw HTML
+      block (`<div>[P1] …</div>`, `<p>`, `<table>`, `<h3>`), which GitHub
+      passes through. Comment masking comes from the parser's own
+      CommonMark classification rather than a hand-rolled scanner: only a
+      block-start unterminated `<!--` hides the remainder, while a
+      mid-sentence or backticked opener is literal text. `<details>` folds
+      and raw-text elements (`script`, `style`, …) stay invisible.
+      Emphasis runs are
       matched by a single linear character class rather than a nested
       quantifier (a star-of-stars backtracks exponentially, so a
       36-character `## P1 ` plus 30 asterisks hung the publish-lane
@@ -255,7 +267,14 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       `## Critical verified builds crash`,
       `## Critical none of the retry paths work`, `## P1 无法启动`), and a
       resolution claim carrying an open cue is not a discharge
-      (`fixed in abc1234 but still crashes`, `已修复但仍崩溃`). Every
+      (`fixed in abc1234 but still crashes`, `已修复但仍崩溃`). An unbracketed
+      prose `P0`/`P1` is judged per sentence: it is discharged only when
+      the sentence opens with the resolution assertion and the label is
+      that assertion's object (`Fixed P1 in commit abc1234.`). A verb
+      elsewhere in the sentence describes the defect instead and stays
+      blocking — `The P1 is in the closed-socket path.`,
+      `Found a P1 in the verified-email flow.`, `P1 fixed-width overread`.
+      Every
       severity word takes the same qualified form in any table column —
       there is no finding-noun allowlist and no severity-column-header
       requirement, both of which left `Critical overflow` invisible
@@ -315,11 +334,15 @@ the certified head `2490bb3f` using real `e2fsprogs`:
         present) discharges them.
       - Resolved maintainer blocking threads accept either `not-reproduced`
         (with citations) or `no-defect-claimed` with a resolving-commit OID
-        (`resolvedBy` or plain 7-40 hex after `commit`, rejecting negated
-        mentions) verified against host `context.json` `commits` (when present)
-        or a published URL/anchor citation in `report.md`.
+        (`resolvedBy`, or a 7-40 hex OID that is the object of an explicit
+        resolution assertion like `fixed in commit abc1234`) verified against
+        host `context.json` `commits` when present, or a published URL/anchor
+        citation in `report.md`. A bare mention or a negated assertion
+        substantiates nothing.
 - **`scripts/verify-pr-vm-runner.mjs` and `scripts/verify-pr-vm-local.mjs`**:
-  Thread optional `--review-threads` (preferring sibling
+  Both accept and forward `--fidelity-probe` + `--fidelity-probe-sha256` so a
+  transform round can certify in the local microVM flow exactly as in the
+  bwrap host. Thread optional `--review-threads` (preferring sibling
   `pr<N>-review-threads.json` via the loaded snapshot and returning `null` when
   `reviewSha256` is `null`) and optional `--fidelity-probe` +
   `--fidelity-probe-sha256`, verify digests, and forward them into

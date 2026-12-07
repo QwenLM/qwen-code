@@ -1537,7 +1537,7 @@ function isMethodologyOpeningLine(
   if (!/^Methodology\b/i.test(normalizeMethodologyHeading(line))) return false;
   const trimmed = line.trim();
   const isList = /^(?:[-*•]\s+|\d+[.)]\s+)/.test(trimmed);
-  const isBoldHeading = /(?:\*\*|__)Methodology/i.test(trimmed);
+  const isBoldHeading = /(?:\*{1,2}|_{1,2})Methodology/i.test(trimmed);
   if (!isList || isBoldHeading || trimmed.includes('**Boundary.**')) {
     return (
       /^#{1,6}\s+/.test(trimmed) ||
@@ -2571,45 +2571,41 @@ function checkReviewCoverage(
           const reasonText =
             typeof entry.reason === 'string' ? entry.reason : '';
           const citedOids = [];
-          // Reject negated or non-resolving commit mentions (e.g.
-          // "not fixed by commit abc1234", "Reviewed commit 1234567; does not
-          // fix the race"), even when combined with a structured `resolvedBy`,
-          // while accepting genuine all-digit or all-letter 7-40 hex prefixes
-          // (R16-2).
-          const REASON_NOT_FIXED_RE =
-            /(?:\b(?:not\s+(?:fixed|resolved|addressed)|unfixed|unresolved|does\s+not\s+fix|doesn't\s+fix|did\s+not\s+fix|didn't\s+fix|failed\s+to\s+fix|still\s+(?:broken|fails?|failing|leaks?|crashes?|open|reproduces?)|only\s+touched\s+unrelated)\b|未(?:修复|解决)|没有(?:修复|解决)|仍(?:崩溃|失败|存在))/i;
+          // Substantiation is positive evidence, not a prose blacklist: the
+          // authority is the structured `resolvedBy` OID or a commit OID that
+          // is the *object of an explicit resolution assertion* ("fixed in
+          // commit abc1234"). A bare mention ("Reviewed commit 1234567",
+          // "Reverted in commit 1234567; the race is back") substantiates
+          // nothing, and a negated assertion ("not fixed by commit …") is
+          // refused. An explicit open/revert admission vetoes both sources so
+          // a contradictory reason cannot ride on `resolvedBy`.
+          const REASON_OPEN_ADMISSION_RE =
+            /(?:\b(?:not\s+(?:fixed|resolved|addressed)|unfixed|unresolved|does\s+not\s+fix|doesn't\s+fix|did\s+not\s+fix|didn't\s+fix|failed\s+to\s+fix|still\s+(?:broken|fails?|failing|leaks?|crashes?|open|reproduces?)|only\s+touched\s+unrelated|reverted|rolled\s+back|reintroduced|regressed|is\s+back)\b|未(?:修复|解决)|没有(?:修复|解决)|仍(?:崩溃|失败|存在)|已(?:回滚|还原))/i;
+          const RESOLVING_COMMIT_RE =
+            /\b(?:fixed|resolved|addressed|closed|corrected|mitigated|repaired)\s+(?:(?:in|by|at|via|on|with|as\s+of)\s+)?(?:(?:commit|commits|revision|sha|rev)\s+)?([0-9a-f]{7,40})\b|(?:修复|解决)(?:于|在)?\s*(?:commit\s+)?([0-9a-f]{7,40})\b/gi;
           const COMMIT_NEGATION_BEFORE_RE =
             /(?:\b(?:not|never|unfixed|unresolved|unverified|wasn't|isn't|didn't|without|no\s+longer|fail(?:s|ed)?\s+to)\b|未(?:修复|解决|合入)|没有(?:修复|解决))/i;
-          const COMMIT_UNRELATED_AFTER_RE =
-            /^\s*[,;:]?\s*(?:only\s+touched|did\s+not|didn't|does\s+not|doesn't|failed\s+to|leaves?|still|unrelated|未修复|未解决|仅修改了无关)/i;
-          if (!REASON_NOT_FIXED_RE.test(reasonText)) {
+          if (!REASON_OPEN_ADMISSION_RE.test(reasonText)) {
             if (
               typeof entry.resolvedBy === 'string' &&
               OID.test(entry.resolvedBy.trim().toLowerCase())
             ) {
               citedOids.push(entry.resolvedBy.trim().toLowerCase());
             }
-            for (const m of reasonText.matchAll(
-              /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b([0-9a-f]{7,40})\b|\b([0-9a-f]{40})\b)/gi,
-            )) {
+            for (const m of reasonText.matchAll(RESOLVING_COMMIT_RE)) {
               const oid = (m[1] ?? m[2] ?? '').toLowerCase();
               if (!oid) continue;
               const matchStart = m.index ?? 0;
-              const matchEnd = matchStart + m[0].length;
               const clauseStart = Math.max(
                 0,
                 reasonText.lastIndexOf('\n', matchStart - 1) + 1,
                 reasonText.lastIndexOf('.', matchStart - 1) + 1,
+                reasonText.lastIndexOf(';', matchStart - 1) + 1,
               );
-              const beforeClause = reasonText.slice(clauseStart, matchStart);
-              const afterClauseEnd = (() => {
-                const nextSep = reasonText.slice(matchEnd).search(/[\n.]/);
-                return nextSep === -1 ? reasonText.length : matchEnd + nextSep;
-              })();
-              const afterClause = reasonText.slice(matchEnd, afterClauseEnd);
               if (
-                COMMIT_NEGATION_BEFORE_RE.test(beforeClause) ||
-                COMMIT_UNRELATED_AFTER_RE.test(afterClause)
+                COMMIT_NEGATION_BEFORE_RE.test(
+                  reasonText.slice(clauseStart, matchStart),
+                )
               ) {
                 continue;
               }

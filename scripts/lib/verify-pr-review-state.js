@@ -238,6 +238,10 @@ const FIDELITY_IMAGE_VERBS = new Set([
   'flash',
   'provision',
 ]);
+// Generic pipeline verbs only qualify across segments of a build directory
+// (`sandbox/image/prepare.sh`), never inside one camelCase identifier —
+// otherwise an unrelated `imagePrepare.ts` hook would be flagged.
+const FIDELITY_IMAGE_WEAK_VERBS = new Set(['prepare', 'publish', 'release']);
 const FIDELITY_IMAGE_NOUNS = new Set([
   'image',
   'rootfs',
@@ -276,9 +280,18 @@ function hasNoExtensionBuildScript(p) {
   );
 }
 
+// A workflow that builds or publishes an image is an image-derivation surface
+// even though it is YAML, so `.github/workflows/*.yml` joins the script
+// extensions instead of being filtered out before the vocabulary is consulted.
+const FIDELITY_WORKFLOW_PATH_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+
 function isFidelityTriggerPath(p) {
   if (FIDELITY_TRIGGER_FILENAME_RE.test(p)) return true;
-  if (!FIDELITY_TRIGGER_EXT_RE.test(p) && !hasNoExtensionBuildScript(p)) {
+  if (
+    !FIDELITY_TRIGGER_EXT_RE.test(p) &&
+    !hasNoExtensionBuildScript(p) &&
+    !FIDELITY_WORKFLOW_PATH_RE.test(p)
+  ) {
     return false;
   }
   const segments = p.split('/');
@@ -296,15 +309,17 @@ function isFidelityTriggerPath(p) {
     }
     if (segHasVerb && segHasNoun) return true;
   }
-  // Cross-segment verb + noun within scripts/tools/container/docker/vm/infra
-  // directories (e.g. `scripts/image-tools/expand.mjs`, `docker/build.sh`,
-  // `scripts/sandbox/build.go`).
+  // Cross-segment verb + noun within build directories (e.g.
+  // `scripts/image-tools/expand.mjs`, `docker/build.sh`,
+  // `scripts/sandbox/build.go`, `sandbox/image/prepare.sh`).
   if (
-    /^(?:scripts|tools|\.github\/scripts|docker|container|containers|vm|rootfs|infra)\//i.test(
+    /^(?:scripts|tools|\.github\/scripts|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
       p,
     )
   ) {
-    const hasVerb = allTokens.some((t) => FIDELITY_IMAGE_VERBS.has(t));
+    const hasVerb = allTokens.some(
+      (t) => FIDELITY_IMAGE_VERBS.has(t) || FIDELITY_IMAGE_WEAK_VERBS.has(t),
+    );
     const hasNoun = allTokens.some((t) => FIDELITY_IMAGE_NOUNS.has(t));
     if (hasVerb && hasNoun) return true;
   }

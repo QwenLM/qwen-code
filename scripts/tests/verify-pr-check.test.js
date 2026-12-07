@@ -55,6 +55,7 @@ import {
   isFilesystemRoot,
   reportMentionsReviewUrl,
 } from '../../scripts/verify-pr-check.mjs';
+import { stripComments } from '../lib/verify-pr-markdown.mjs';
 
 const SCRIPT = fileURLToPath(
   new URL('../../scripts/verify-pr-check.mjs', import.meta.url),
@@ -7690,12 +7691,13 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       );
 
       // An opener inside a fenced example is literal text and must not truncate
-      // the citation after the fence. A backslash-escaped backtick is a literal
-      // character rather than a span delimiter, so the opener following it does
-      // hide the tail.
+      // the citation after the fence. A backslash-escaped backtick is literal
+      // text too, so the `<!--` after it sits mid-sentence: CommonMark treats it
+      // as text (markdown-it renders the tail), and only a block-start opener
+      // hides what follows.
       for (const [marker, hidesTail] of [
         ['```\n<!--\n```', false],
-        ['\\`<!--\\`', true],
+        ['\\`<!--\\`', false],
       ]) {
         const openerCase = checkArtifacts({
           files: {
@@ -10645,5 +10647,244 @@ describe('PR #18609 Round-17/18 review and fidelity regressions', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('PR #18609 Round-18 root-cause regressions', () => {
+  const HEAD = '2490bb3f5143c410d6b740f1c258c58d398538fe';
+  const BASE = '085e5578303950a9f39ddc7f3adf6d1c7a4b2072';
+  const COORDS18 = { owner: 'QwenLM', repo: 'qwen-code', number: 18609 };
+  const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+  const gate = () =>
+    JSON.stringify({
+      gate: 'require-isolation',
+      passed: true,
+      at: '2026-11-28T00:00:00.000Z',
+      signals: ['container=docker', '/.dockerenv'],
+      observed: ['/.dockerenv'],
+      credentialFree: true,
+      uid: 1000,
+    });
+  const filesFor = (report, extraAssertions = {}) => ({
+    verdict: 'merge-ready\n',
+    assertions: JSON.stringify({
+      pass: 1,
+      fail: 0,
+      total: 1,
+      transform: 'none',
+      ...extraAssertions,
+    }),
+    report,
+    boundary: JSON.stringify({ mode: 'container', detail: 'docker' }),
+    boundaryGate: gate(),
+  });
+  const plainReport = `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`;
+
+  it('R18-1: only a block-start unterminated <!-- hides the tail; a mid-sentence opener is literal text', () => {
+    expect(
+      hasBlockingSeverityTag(
+        'Unclosed <!-- in the template.\n\n## Findings\n\nP1: yes.',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag('The opener <!-- is P1 the thing to fix.'),
+    ).toBe(true);
+    // A backslash-escaped backtick leaves the opener mid-sentence as text.
+    expect(
+      hasBlockingSeverityTag('Intro\n\n\\`<!--\\`\n\n[P1] still visible'),
+    ).toBe(true);
+    // Negative controls: block-start truncation and code/comment hiding stay.
+    expect(hasBlockingSeverityTag('Intro\n\n<!--\n\nP1: hidden.')).toBe(false);
+    expect(hasBlockingSeverityTag('```\n<!--\n```\n\n[P1] visible')).toBe(true);
+    expect(
+      hasBlockingSeverityTag('See `<!--` literally.\n\n[P1] visible'),
+    ).toBe(true);
+  });
+
+  it('R18-2: a visible label inside a raw HTML block is read, while folds and raw-text elements stay hidden', () => {
+    for (const body of [
+      '<div>[P1] auth bypass</div>',
+      '<p>[P1] auth bypass</p>',
+      '<table><tr><td>[P1] auth bypass</td></tr></table>',
+      '<h3>[P1] auth bypass</h3>',
+      '<div>\n\n[P1] auth bypass\n\n</div>',
+    ]) {
+      expect(hasBlockingSeverityTag(body), body).toBe(true);
+    }
+    for (const body of [
+      '<details><summary>s</summary>\n\n[P1] hidden\n\n</details>',
+      '<script>\n[P1] not visible\n</script>',
+      '<style>\n[P1] not visible\n</style>',
+      '<!-- [P1] hidden -->',
+    ]) {
+      expect(hasBlockingSeverityTag(body), body).toBe(false);
+    }
+    // Text after an inline </details> on the same HTML block stays visible.
+    expect(hasBlockingSeverityTag('<details>x</details> [P1] real')).toBe(true);
+  });
+
+  it('R18-3: an inline label is discharged only by an anchored resolution assertion, not by a verb anywhere', () => {
+    for (const body of [
+      'The P1 is in the closed-socket path.',
+      'Found a P1 in the verified-email flow.',
+      'P1 fixed-width overread',
+      'A P1 remains where the resolved handler runs.',
+    ]) {
+      expect(hasBlockingSeverityTag(body), body).toBe(true);
+    }
+    expect(hasBlockingSeverityTag('Fixed P1 in commit abc1234.')).toBe(false);
+    expect(hasBlockingSeverityTag('We resolved the P1 in abc1234.')).toBe(
+      false,
+    );
+    expect(hasBlockingSeverityTag('已修复 P1 问题。')).toBe(false);
+    expect(
+      hasBlockingSeverityTag('Fixed P1 in abc1234, but still leaks fd.'),
+    ).toBe(true);
+    expect(hasBlockingSeverityTag('已修复 P1。发现一个 P1 在退出路径。')).toBe(
+      true,
+    );
+  });
+
+  it('R18-5: only resolvedBy or an explicit resolution assertion substantiates no-defect-claimed', () => {
+    const url =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r555';
+    const snap = JSON.stringify({
+      threads: [
+        {
+          resolved: true,
+          commentCount: 1,
+          comments: [
+            {
+              author: 'maint',
+              association: 'MEMBER',
+              url,
+              body: '[P1] race',
+            },
+          ],
+        },
+      ],
+      changeRequests: [],
+      reviewBodies: [],
+      issueComments: [],
+    });
+    const runWith = (entry) =>
+      checkArtifacts({
+        files: filesFor(plainReport, { reviewCoverage: [entry] }),
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: COORDS18,
+        hasHostContext: true,
+        expectedReviewSha256: sha(snap),
+        reviewThreadsText: snap,
+        fidelityTriggerPaths: [],
+        prCommitOids: [
+          '1234567000000000000000000000000000000000',
+          'deadbeefaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        ],
+      });
+    const oidError = /resolving-commit OID/;
+    for (const reason of [
+      'Reverted in commit 1234567; the race is back',
+      'Reviewed commit 1234567',
+      'not fixed by commit 1234567',
+      'Rolled back in commit 1234567',
+    ]) {
+      expect(
+        runWith({ url, status: 'no-defect-claimed', reason }).errors.join('\n'),
+        reason,
+      ).toMatch(oidError);
+    }
+    expect(
+      runWith({
+        url,
+        status: 'no-defect-claimed',
+        resolvedBy: '1234567',
+        reason: 'Reverted in commit 1234567; the race is back',
+      }).errors.join('\n'),
+    ).toMatch(oidError);
+    for (const entry of [
+      { url, status: 'no-defect-claimed', reason: 'fixed in commit 1234567' },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'resolved by commit deadbeef',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        resolvedBy: '1234567',
+        reason: 'addressed on head',
+      },
+    ]) {
+      expect(runWith(entry).errors, JSON.stringify(entry)).toEqual([]);
+    }
+  });
+
+  it('deferred R18: a single-emphasis *Methodology* opening still hosts the Transform declaration', () => {
+    const opts = {
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: COORDS18,
+      hasHostContext: true,
+      expectedReviewSha256: sha(
+        JSON.stringify({
+          threads: [],
+          changeRequests: [],
+          reviewBodies: [],
+          issueComments: [],
+        }),
+      ),
+      reviewThreadsText: JSON.stringify({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [],
+      }),
+      fidelityTriggerPaths: [],
+    };
+    for (const heading of ['*Methodology*', '_Methodology_']) {
+      const report = `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n${heading}\n\n**Boundary.** Container.\n**Transform.** none.\n`;
+      expect(
+        checkArtifacts({ ...opts, files: filesFor(report) }).errors,
+        heading,
+      ).toEqual([]);
+    }
+  });
+});
+
+describe('PR #18609 Round-18 audit-pass regressions', () => {
+  it('masks the real comment, not identical text inside an earlier code span', () => {
+    const body = 'See `<!-- x -->` then <!-- x --> [P1] real';
+    expect(stripComments(body)).toContain('`<!-- x -->`');
+    expect(stripComments(body)).not.toContain('then <!-- x -->');
+    expect(hasBlockingSeverityTag(body)).toBe(true);
+    // Negative control: when the duplicated text is itself a whole comment,
+    // neither the code span nor the comment invents a visible label.
+    expect(
+      hasBlockingSeverityTag('See `<!-- [P1] a -->` then <!-- [P1] a -->'),
+    ).toBe(false);
+  });
+
+  it('does not discharge a label headed by an adjectival participle', () => {
+    for (const body of [
+      'The verified P1 path',
+      'The closed P1 socket',
+      'This fixed P1 handler',
+      'A resolved P1 regression',
+    ]) {
+      expect(hasBlockingSeverityTag(body), body).toBe(true);
+    }
+    for (const body of [
+      'Fixed P1 in commit abc1234.',
+      'We resolved the P1 in abc1234.',
+      'Addressed P1 by abc1234.',
+      '已修复 P1 问题。',
+      'Fixed P1.',
+    ]) {
+      expect(hasBlockingSeverityTag(body), body).toBe(false);
+    }
+    expect(
+      hasBlockingSeverityTag('Fixed P1 in abc1234, but still leaks fd.'),
+    ).toBe(true);
   });
 });

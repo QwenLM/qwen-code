@@ -2313,17 +2313,29 @@ function main(argv) {
   // modes (100755 executables, 120000 symlinks, 160000 submodules) are captured
   // in the same command. Extensionless 100644 files are also magic-sniffed
   // (4 bytes, O_NOFOLLOW) for shebang/ELF/Mach-O/PE headers.
-  // R17-10: use the three-dot merge-base diff (`base...head`) so commits that
-  // landed on `base` after the PR branched off do not trigger spurious trust
-  // escalations or false `fidelityTriggerPaths` on untouched PRs.
-  const diffRes = runGitRoot([
+  // R17-10: prefer the three-dot merge-base diff (`base...head`) so commits
+  // that landed on `base` after the PR branched off do not trigger spurious
+  // trust escalations or false `fidelityTriggerPaths` on untouched PRs.
+  // R18-6: the shallow CI lane can fetch both tips without any merge base, and
+  // `base...head` then exits 128. Fall back to the two-dot range in that case:
+  // it is a superset of the merge-base diff, so escalation can only add paths,
+  // never silently drop them.
+  const diffArgs = [
     'diff',
     '--raw',
     '--no-renames',
     '--ignore-submodules=none',
     '-z',
-    `${context.base}...${context.head}`,
+  ];
+  const mergeBaseRes = runGitRoot(['merge-base', context.base, context.head]);
+  const hasMergeBase = mergeBaseRes.status === 0;
+  let diffRes = runGitRoot([
+    ...diffArgs,
+    `${context.base}${hasMergeBase ? '...' : '..'}${context.head}`,
   ]);
+  if (hasMergeBase && diffRes.status !== 0) {
+    diffRes = runGitRoot([...diffArgs, `${context.base}..${context.head}`]);
+  }
   let changedPaths = null;
   let executablePaths = [];
   let specialModePaths = [];

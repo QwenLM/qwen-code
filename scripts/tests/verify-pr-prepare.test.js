@@ -6970,3 +6970,91 @@ describe('trust classification and mandatory escalation (§4)', () => {
     });
   });
 });
+
+describe('PR #18609 Round-18 detector and diff-range regressions', () => {
+  it('R18-4: image-build workflows and build-directory scripts trigger, while an imagePrepare hook does not', () => {
+    expect(
+      detectFidelityTriggerPaths([
+        '.github/workflows/build-and-publish-image.yml',
+        'sandbox/image/prepare.sh',
+        '.github/scripts/run-release-docker-integration.sh',
+      ]),
+    ).toEqual([
+      '.github/scripts/run-release-docker-integration.sh',
+      '.github/workflows/build-and-publish-image.yml',
+      'sandbox/image/prepare.sh',
+    ]);
+    expect(
+      detectFidelityTriggerPaths([
+        'packages/harness/core/src/hooks/imagePrepare.ts',
+        '.github/workflows/ci.yml',
+        '.github/workflows/release.yml',
+        'packages/cli/src/startup/startup-prefetch.ts',
+        'packages/core/src/omni/policy/tools/convert-image.ts',
+      ]),
+    ).toEqual([]);
+  });
+
+  it('R18-6: prepare falls back to the two-dot range when the shallow lane has no merge base', () => {
+    const { dir, base, head } = makeRepo();
+    // Reproduce the CI shallow shape: both tips are present but neither has
+    // ancestry, so `git merge-base` fails and `base...head` exits 128.
+    mkdirSync(join(dir, '.git', 'info'), { recursive: true });
+    writeFileSync(join(dir, '.git', 'shallow'), `${base}\n${head}\n`);
+    writeFileSync(join(dir, '.git', 'info', 'grafts'), `${base}\n${head}\n`);
+    expect(() =>
+      execFileSync('git', ['-C', dir, 'merge-base', base, head], {
+        stdio: 'ignore',
+      }),
+    ).toThrow();
+
+    const hostDir = mkdtempSync(join(tmpdir(), 'verify-r18-6-'));
+    const binDir = join(hostDir, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    try {
+      writeFileSync(
+        join(binDir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'if [[ "$*" == *"pr view"* ]]; then',
+          `  echo '{"number":123,"title":"plain fix","url":"https://github.com/QwenLM/qwen-code/pull/123","state":"OPEN","baseRefName":"main","baseRefOid":"${base}","headRefName":"feat/plain","headRefOid":"${head}","isCrossRepository":false,"author":{"login":"maint"},"commits":[{"oid":"${head}"}]}'`,
+          'elif [[ "$*" == *"/collaborators/"* ]]; then',
+          '  echo \'{"permission":"write"}\'',
+          'elif [[ "$*" == *"graphql"* ]]; then',
+          '  echo \'[{"data":{"repository":{"pullRequest":{"latestOpinionatedReviews":{"nodes":[]},"reviews":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}]\'',
+          'else',
+          '  exit 0',
+          'fi',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      const outPath = join(hostDir, 'pr.json');
+      const res = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '123',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--execution',
+          'microvm',
+          '--context-out',
+          outPath,
+        ],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+        },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      const ctx = JSON.parse(readFileSync(outPath, 'utf8'));
+      expect(Array.isArray(ctx.fidelityTriggerPaths)).toBe(true);
+      expect(ctx.trustClassification.executionClass).toBe(
+        'trusted-shared-kernel',
+      );
+    } finally {
+      rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});

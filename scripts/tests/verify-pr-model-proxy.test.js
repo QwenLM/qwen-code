@@ -10802,8 +10802,8 @@ describe('local container recipe pins', () => {
           reviewSha256: null,
           fidelityTriggerPaths: [],
           trustClassification: {
-            prTrust: 'maintainer',
-            executionClass: 'container',
+            prTrust: 'collaborator',
+            executionClass: 'trusted-shared-kernel',
             escalationReasons: [],
             headRefOid: headOid,
           },

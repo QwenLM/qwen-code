@@ -6102,6 +6102,70 @@ describe.skipIf(!liveProbe.ok)(
         expect(planted.errors.join('\n')).toMatch(
           /must live outside prCloneDir and artifactDir/,
         );
+
+        // 4. Positive half (deferred R18): a valid host probe is frozen into
+        //    the launcher directory and handed to the checker, so the round
+        //    completes with checkerExitCode 0 and byte-identical probe files.
+        const okArt = join(root, 'artifacts-ok');
+        const okLauncher = join(root, 'l-ok');
+        const okHost = join(root, 'host-ok');
+        const stubBin = join(root, 'stub-bin');
+        mkdirSync(okArt, { recursive: true });
+        mkdirSync(okHost, { recursive: true });
+        mkdirSync(stubBin, { recursive: true });
+        const okCtx = writePublishableHostContext(okHost, { headRefOid: head });
+        seedPassingArtifacts(okArt, head);
+        const stubPrlimit = join(stubBin, 'prlimit');
+        writeFileSync(stubPrlimit, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const stubBwrap = join(stubBin, 'bwrap');
+        writeFileSync(
+          stubBwrap,
+          `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "bubblewrap 0.11.0"; exit 0; fi
+case "$*" in
+  *"/proc/self/status"*)
+    for n in user mnt pid net ipc uts; do printf 'NS:%s=%s:[999999999]\\n' "$n" "$n"; done
+    echo "---MOUNTINFO---"
+    echo "1 0 0:1 / / rw - tmpfs tmpfs rw"
+    echo "---STATUS---"
+    printf 'Seccomp:\\t2\\nNoNewPrivs:\\t1\\nCapEff:\\t0000000000000000\\n'
+    echo "---NESTED---"
+    printf 'RC=1\\nbwrap: Creating new namespace failed: Operation not permitted\\n'
+    echo "---PYTHON3---"
+    echo "PY3:ok"
+    exit 0
+    ;;
+  *)
+    if [ -n "$STUB_MARKER" ]; then : > "$STUB_MARKER"; fi
+    exit 0
+    ;;
+esac
+`,
+          { mode: 0o755 },
+        );
+        const forwarded = await runBwrapRound({
+          contextPath: okCtx.path,
+          contextSha256: okCtx.sha256,
+          launcherDir: okLauncher,
+          artifactDir: okArt,
+          prCloneDir: cloneDir,
+          bwrapBin: stubBwrap,
+          prlimitBin: stubPrlimit,
+          fidelityProbePath: probePath,
+          fidelityProbeSha256: probeSha,
+          runChecker: true,
+          envVars: { STUB_MARKER: join(okArt, ROUND_START_MARKER) },
+          command: ['/usr/bin/true'],
+        });
+        expect(forwarded.errors).toEqual([]);
+        expect(forwarded.ok).toBe(true);
+        expect(forwarded.checkerExitCode).toBe(0);
+        expect(
+          readFileSync(
+            join(okLauncher, `fidelity-probe-${forwarded.runId}.json`),
+            'utf8',
+          ),
+        ).toBe(probeText);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

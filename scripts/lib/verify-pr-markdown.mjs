@@ -18,6 +18,12 @@ const FULLWIDTH_MAP = (s) =>
 
 const DETAILS_TAG_RE = /<details(?:\s[^>]*)?>|<\/details\s*>/gi;
 
+// Elements whose content GitHub renders as raw text (or not at all).
+const RAW_TEXT_ELEMENT_RE =
+  /^\s*<(?:script|style|textarea|title|xmp|iframe|noscript|template|head)\b/i;
+const HTML_TAG_RE = /<[^>]*>/g;
+const stripHtmlTags = (html) => html.replace(HTML_TAG_RE, ' ');
+
 function updateFold(fold, html) {
   let depth = fold;
   for (const m of html.matchAll(DETAILS_TAG_RE)) {
@@ -34,342 +40,139 @@ function updateFold(fold, html) {
  */
 function splitHtmlBlockDetails(content, foldStart) {
   let depth = foldStart;
+  DETAILS_TAG_RE.lastIndex = 0;
   if (!DETAILS_TAG_RE.test(content)) {
     DETAILS_TAG_RE.lastIndex = 0;
-    return { fold: depth, visibleFragments: [] };
+    // GitHub passes a raw HTML block through, so its text is visible: a
+    // severity label wrapped in <div>/<p>/<table>/<h3> must still be read.
+    // Raw-text elements (script/style/...) render nothing and stay invisible.
+    if (RAW_TEXT_ELEMENT_RE.test(content)) {
+      return { fold: depth, visibleFragments: [] };
+    }
+    const text = stripHtmlTags(content).trim();
+    return { fold: depth, visibleFragments: text === '' ? [] : [text] };
   }
   DETAILS_TAG_RE.lastIndex = 0;
   const visibleFragments = [];
+  const push = (raw) => {
+    const seg = stripHtmlTags(raw).trim();
+    if (seg !== '') visibleFragments.push(seg);
+  };
   let cursor = 0;
   for (const m of content.matchAll(DETAILS_TAG_RE)) {
-    if (depth === 0 && m.index > cursor) {
-      const seg = content.slice(cursor, m.index).trim();
-      if (seg !== '') visibleFragments.push(seg);
-    }
+    if (depth === 0 && m.index > cursor) push(content.slice(cursor, m.index));
     depth = m[0].startsWith('</') ? Math.max(0, depth - 1) : depth + 1;
     cursor = m.index + m[0].length;
   }
-  if (depth === 0 && cursor < content.length) {
-    const tail = content.slice(cursor).trim();
-    if (tail !== '') visibleFragments.push(tail);
-  }
+  if (depth === 0 && cursor < content.length) push(content.slice(cursor));
   return { fold: depth, visibleFragments };
 }
 
 /**
- * Finds the end index (exclusive) of the current paragraph starting from
- * `from` (stops at a blank line or EOF) and collects all unescaped backtick
- * runs inside it, grouped by run length, so CommonMark §6.1 inline code span
- * matching stays strictly O(N) even on adversarial backtick sequences.
+ * Skips the next CommonMark §6.1 code span at or after `from` (a backtick run
+ * closed by a run of the same length), returning the index just past it, or
+ * `from` when there is none. Walking the parser's children in order and
+ * skipping their code spans keeps a comment search from landing on identical
+ * text that sits *inside* a code span earlier in the same paragraph.
  */
-function buildParagraphBacktickIndex(src, from) {
-  let end = src.length;
-  for (let p = from; p < src.length; p++) {
-    if (src[p] === '\n') {
-      let q = p + 1;
-      while (q < src.length && (src[q] === ' ' || src[q] === '\t')) q++;
-      if (q < src.length && src[q] === '\n') {
-        end = p;
-        break;
-      }
-    }
-  }
-  const byLen = new Map();
-  let p = from;
-  let escaped = false;
-  while (p < end) {
-    const ch = src[p];
-    if (ch === '\\') {
-      escaped = !escaped;
-      p++;
+function skipNextCodeSpan(text, from, limit) {
+  let i = from;
+  while (i < limit) {
+    if (text[i] === '\\') {
+      i += 2;
       continue;
     }
-    if (ch === '`') {
-      const start = p;
-      while (p < end && src[p] === '`') p++;
-      const len = p - start;
-      if (!escaped) {
-        let bucket = byLen.get(len);
-        if (!bucket) {
-          bucket = { positions: [], cursor: 0 };
-          byLen.set(len, bucket);
-        }
-        bucket.positions.push(start);
-      }
-      escaped = false;
+    if (text[i] !== '`') {
+      i += 1;
       continue;
     }
-    escaped = false;
-    p++;
-  }
-  return { end, byLen };
-}
-
-function findMatchingBacktickClose(index, len, afterPos) {
-  const bucket = index.byLen.get(len);
-  if (!bucket) return -1;
-  const { positions } = bucket;
-  while (
-    bucket.cursor < positions.length &&
-    positions[bucket.cursor] < afterPos
-  ) {
-    bucket.cursor++;
-  }
-  if (bucket.cursor >= positions.length) return -1;
-  return positions[bucket.cursor];
-}
-
-function parseLinePrefix(line) {
-  let pos = 0;
-  let quoteDepth = 0;
-  while (pos < line.length) {
-    let sp = 0;
-    while (pos + sp < line.length && line[pos + sp] === ' ' && sp < 3) sp++;
-    if (pos + sp < line.length && line[pos + sp] === '>') {
-      quoteDepth++;
-      pos += sp + 1;
-      if (pos < line.length && line[pos] === ' ') pos++;
-      continue;
-    }
-    break;
-  }
-  return { pos, quoteDepth };
-}
-
-function leadingColumns(line, start) {
-  let cols = 0;
-  let i = start;
-  while (i < line.length) {
-    if (line[i] === ' ') {
-      cols += 1;
-      i++;
-    } else if (line[i] === '\t') {
-      cols += 4 - (cols % 4);
-      i++;
-    } else {
-      break;
+    let openEnd = i;
+    while (openEnd < limit && text[openEnd] === '`') openEnd += 1;
+    const run = '`'.repeat(openEnd - i);
+    let search = openEnd;
+    for (;;) {
+      const at = text.indexOf(run, search);
+      if (at === -1 || at >= limit) return from;
+      let closeEnd = at;
+      while (closeEnd < limit && text[closeEnd] === '`') closeEnd += 1;
+      if (closeEnd - at === run.length) return closeEnd;
+      search = closeEnd;
     }
   }
-  return { cols, idx: i };
-}
-
-function parseFenceOpener(line) {
-  const { pos, quoteDepth } = parseLinePrefix(line);
-  let scan = pos;
-  let listIndent = -1;
-  const { cols: leadCols, idx: afterLead } = leadingColumns(line, scan);
-  // Check for a fence directly inside a list item (`- ``` ` or `1. ``` `).
-  const listMatch =
-    leadCols <= 3
-      ? /^(?:[-*+]\s+|\d{1,9}[.)]\s+)(?:\[[ xX]\]\s+)?/.exec(
-          line.slice(afterLead),
-        )
-      : null;
-  if (listMatch) {
-    listIndent = leadCols + listMatch[0].length;
-    scan = afterLead + listMatch[0].length;
-  }
-  const { cols, idx } = leadingColumns(line, scan);
-  if (cols > 3) return null;
-  const ch = line[idx];
-  if (ch !== '`' && ch !== '~') return null;
-  let j = idx;
-  while (j < line.length && line[j] === ch) j++;
-  const len = j - idx;
-  if (len < 3) return null;
-  const info = line.slice(j);
-  // CommonMark §4.5: backtick fence info strings cannot contain backticks.
-  if (ch === '`' && info.includes('`')) return null;
-  return { char: ch, len, quoteDepth, listIndent };
-}
-
-function isFenceCloser(line, fence) {
-  const { pos, quoteDepth } = parseLinePrefix(line);
-  if (quoteDepth < fence.quoteDepth) return true;
-  if (quoteDepth > fence.quoteDepth) return false;
-  const { cols, idx } = leadingColumns(line, pos);
-  if (fence.listIndent >= 0 && cols < fence.listIndent) {
-    // Blank line inside a list-child fence stays inside until a non-blank
-    // flush-left line terminates the list item.
-    if (idx >= line.length) return false;
-    return true;
-  }
-  const allowedLead = fence.listIndent >= 0 ? fence.listIndent + 3 : 3;
-  if (cols > allowedLead) return false;
-  if (line[idx] !== fence.char) return false;
-  let j = idx;
-  while (j < line.length && line[j] === fence.char) j++;
-  if (j - idx < fence.len) return false;
-  return line.slice(j).trim() === '';
-}
-
-function isIndentedCodeLine(line, inParagraph) {
-  if (inParagraph) return false;
-  const { pos } = parseLinePrefix(line);
-  const { cols, idx } = leadingColumns(line, pos);
-  if (idx >= line.length) return false;
-  return cols >= 4;
+  return from;
 }
 
 /**
- * Strips HTML comments outside CommonMark fenced code blocks, §4.4 indented
- * code blocks, and §6.1 inline code spans (including multi-line code spans),
- * preserving exact newline counts so line maps never drift. An unclosed `<!--`
- * hides the remainder of the document, matching GitHub rendering. Runs in O(N)
- * time with zero backtracking regexes.
+ * Blanks HTML comments using the parser's own CommonMark classification instead
+ * of a hand-rolled scanner: `markdown-it` already decides which `<!--` opens an
+ * HTML block (type 2), which is a terminated inline comment, and which is mere
+ * text inside a code span, a fence, or mid-sentence. A block-level unterminated
+ * opener hides the rest of the document exactly as GitHub renders it, while a
+ * mid-sentence opener is literal text and hides nothing. Newlines are preserved
+ * so per-line maps never drift.
  */
 export function stripComments(src) {
   if (typeof src !== 'string' || src === '') return '';
   const norm = src.replace(/\r\n?/g, '\n');
-  let out = '';
-  let i = 0;
-  let atLineStart = true;
-  let inParagraph = false;
-  let fence = null;
-  let escaped = false;
-  let paraIndex = null;
+  const lineStarts = [0];
+  for (let i = 0; i < norm.length; i++) {
+    if (norm[i] === '\n') lineStarts.push(i + 1);
+  }
+  const commentEnd = (text, from) => {
+    if (text.startsWith('<!-->', from)) return from + 5;
+    if (text.startsWith('<!--->', from)) return from + 6;
+    const close = text.indexOf('-->', from + 4);
+    return close === -1 ? -1 : close + 3;
+  };
 
-  while (i < norm.length) {
-    if (atLineStart) {
-      const nl = norm.indexOf('\n', i);
-      const lineEnd = nl === -1 ? norm.length : nl;
-      const line = norm.slice(i, lineEnd);
-
-      if (fence !== null) {
-        const { pos, quoteDepth } = parseLinePrefix(line);
-        const { cols, idx } = leadingColumns(line, pos);
-        const closedByQuoteDrop = quoteDepth < fence.quoteDepth;
-        const closedByListDrop =
-          fence.listIndent >= 0 &&
-          quoteDepth === fence.quoteDepth &&
-          idx < line.length &&
-          cols < fence.listIndent;
-        if (closedByQuoteDrop || closedByListDrop) {
-          // This line exited the enclosing blockquote/list and is normal text;
-          // re-process it outside the fence.
-          fence = null;
-          inParagraph = false;
+  const cuts = [];
+  let truncateFrom = -1;
+  for (const t of md.parse(norm, {})) {
+    if (t.type === 'html_block' && t.map) {
+      const base = lineStarts[t.map[0]] ?? 0;
+      let pos = 0;
+      for (;;) {
+        const open = t.content.indexOf('<!--', pos);
+        if (open === -1) break;
+        const end = commentEnd(t.content, open);
+        if (end === -1) {
+          truncateFrom = base + open;
+          break;
+        }
+        cuts.push([base + open, base + end]);
+        pos = end;
+      }
+      if (truncateFrom !== -1) break;
+    } else if (t.type === 'inline' && t.children && t.map) {
+      const from = lineStarts[t.map[0]] ?? 0;
+      const to = lineStarts[t.map[1]] ?? norm.length;
+      let cursor = from;
+      for (const c of t.children) {
+        if (c.type === 'code_inline') {
+          cursor = skipNextCodeSpan(norm, cursor, to);
           continue;
         }
-        out += norm.slice(i, nl === -1 ? norm.length : nl + 1);
-        if (isFenceCloser(line, fence)) {
-          fence = null;
-          inParagraph = false;
-        }
-        i = nl === -1 ? norm.length : nl + 1;
-        escaped = false;
-        continue;
+        if (c.type !== 'html_inline' || !c.content.startsWith('<!--')) continue;
+        const at = norm.indexOf(c.content, cursor);
+        if (at === -1 || at >= to) continue;
+        cuts.push([at, at + c.content.length]);
+        cursor = at + c.content.length;
       }
-
-      const trimmedLine = line.trim();
-      if (trimmedLine === '') {
-        out += norm.slice(i, nl === -1 ? norm.length : nl + 1);
-        i = nl === -1 ? norm.length : nl + 1;
-        inParagraph = false;
-        paraIndex = null;
-        escaped = false;
-        continue;
-      }
-
-      const opened = parseFenceOpener(line);
-      if (opened) {
-        fence = opened;
-        inParagraph = false;
-        paraIndex = null;
-        out += norm.slice(i, nl === -1 ? norm.length : nl + 1);
-        i = nl === -1 ? norm.length : nl + 1;
-        escaped = false;
-        continue;
-      }
-
-      if (isIndentedCodeLine(line, inParagraph)) {
-        out += norm.slice(i, nl === -1 ? norm.length : nl + 1);
-        i = nl === -1 ? norm.length : nl + 1;
-        escaped = false;
-        continue;
-      }
-
-      // Check whether this line starts a heading/thematic/list/blockquote
-      // boundary that resets paragraph continuation for following lines.
-      const { pos } = parseLinePrefix(line);
-      const rest = line.slice(pos).trimStart();
-      if (/^(?:#{1,6}(?:\s|$)|[-*+]\s|\d{1,9}[.)]\s|<!--)/.test(rest)) {
-        inParagraph = false;
-      } else {
-        inParagraph = true;
-      }
-      atLineStart = false;
-      escaped = false;
     }
-
-    const ch = norm[i];
-    if (ch === '\n') {
-      out += '\n';
-      i++;
-      atLineStart = true;
-      escaped = false;
-      continue;
-    }
-
-    if (ch === '\\') {
-      out += ch;
-      escaped = !escaped;
-      i++;
-      continue;
-    }
-
-    if (ch === '`' && !escaped) {
-      let runEnd = i;
-      while (runEnd < norm.length && norm[runEnd] === '`') runEnd++;
-      const runLen = runEnd - i;
-      if (!paraIndex || i >= paraIndex.end) {
-        paraIndex = buildParagraphBacktickIndex(norm, i);
-      }
-      const closeStart = findMatchingBacktickClose(paraIndex, runLen, runEnd);
-      if (closeStart !== -1) {
-        const spanEnd = closeStart + runLen;
-        out += norm.slice(i, spanEnd);
-        i = spanEnd;
-        atLineStart = false;
-        escaped = false;
-        continue;
-      }
-      out += norm.slice(i, runEnd);
-      i = runEnd;
-      escaped = false;
-      continue;
-    }
-
-    if (ch === '<' && !escaped && norm.startsWith('<!--', i)) {
-      let closeEnd = -1;
-      if (norm.startsWith('<!-->', i)) {
-        closeEnd = i + 5;
-      } else if (norm.startsWith('<!--->', i)) {
-        closeEnd = i + 6;
-      } else {
-        const end = norm.indexOf('-->', i + 4);
-        if (end !== -1) closeEnd = end + 3;
-      }
-      if (closeEnd === -1) {
-        out += norm.slice(i).replace(/[^\n]/g, '');
-        return out;
-      }
-      const slice = norm.slice(i, closeEnd);
-      out += slice.replace(/[^\n]/g, '');
-      i = closeEnd;
-      if (slice.includes('\n')) {
-        inParagraph = false;
-        paraIndex = null;
-      }
-      escaped = false;
-      continue;
-    }
-
-    out += ch;
-    escaped = false;
-    i++;
   }
-  return out;
+
+  if (truncateFrom === -1 && cuts.length === 0) return norm;
+  const blank = (text) => text.replace(/[^\n]/g, '');
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of cuts.sort((x, y) => x[0] - y[0])) {
+    if (start < cursor) continue;
+    out += norm.slice(cursor, start) + blank(norm.slice(start, end));
+    cursor = end;
+  }
+  if (truncateFrom === -1) return out + norm.slice(cursor);
+  const stop = Math.max(cursor, truncateFrom);
+  return out + norm.slice(cursor, stop) + blank(norm.slice(stop));
 }
 
 /**
@@ -765,8 +568,18 @@ const INLINE_PRIORITY_ZERO_RE = new RegExp(
   `(?:\\b(?:0|zero|no|none|without)\\s+(?:open\\s+|remaining\\s+)?P[01]\\b|(?:0|零|无|没有)\\s*(?:个|条|项)?\\s*P[01]\\b|\\bP[01]\\s*(?:[:：=—–-]+\\s*|\\(\\s*)(?:0\\b(?![-a-z])|none\\b|n\\/a\\b|无|零|暂无))`,
   'i',
 );
-const INLINE_PRIORITY_RESOLVED_RE =
-  /(?:\b(?:fixed|resolved|addressed|closed|cleared|verified|mitigated)\b|已(?:修复|解决|合入|验证))/i;
+// A resolution discharges an inline label only when the sentence *opens* with
+// the resolution assertion, so the label is its object (`Fixed P1 in abc1234.`).
+// A verb merely occurring somewhere in the sentence (`The P1 is in the
+// closed-socket path.`, `P1 fixed-width overread`) describes the defect instead
+// and must stay blocking.
+const INLINE_RESOLUTION_LEAD_RE =
+  /^\s*(?:(?:we|i|this|it|the|team|author|maintainer)\s+)?(?:(?:have|has|had|was|were|is|now|already|just)\s+)*(?:fixed|resolved|addressed|closed|cleared|verified|mitigated)\b|^\s*已(?:修复|解决|合入|验证)/i;
+// The label must be the assertion's object, not an adjective's head noun:
+// after it only a resolution complement (`in abc1234`), punctuation, or the
+// end of the sentence may follow. `The verified P1 path` describes a defect.
+const INLINE_LABEL_OBJECT_RE =
+  /\bP[01]\b\**\s*(?:$|[.!?;,。！？；]|(?:in|by|at|via|on|with|as\s+of)\b|[—–-]|(?:问题|缺陷|项|个|条))/i;
 
 function isDischarged(tail) {
   const clean = STRIP_EDGE_DECORATION(tail);
@@ -801,7 +614,8 @@ function lineHasBlockingLabel(raw, { isHeading = false } = {}) {
       if (!INLINE_PRIORITY_RE.test(sentence)) continue;
       if (INLINE_PRIORITY_ZERO_RE.test(sentence)) continue;
       if (
-        INLINE_PRIORITY_RESOLVED_RE.test(sentence) &&
+        INLINE_RESOLUTION_LEAD_RE.test(sentence) &&
+        INLINE_LABEL_OBJECT_RE.test(sentence) &&
         !OPEN_CUE_RE.test(sentence)
       ) {
         continue;
