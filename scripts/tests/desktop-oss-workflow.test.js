@@ -461,19 +461,45 @@ describe('Desktop OSS mirror workflow', () => {
     expect(syncOss).not.toContain('secrets: inherit');
   });
 
-  it('passes only the OSS credentials into the reusable workflow', () => {
+  it('uses OIDC instead of static OSS secrets in the reusable workflow', () => {
     expect(releaseWorkflow).toContain("permissions:\n  contents: 'read'");
     const syncOss = getWorkflowJob(releaseWorkflow, 'sync-oss');
     expect(syncOss).toContain(
-      "permissions:\n      actions: 'read'\n      contents: 'read'",
+      "permissions:\n      actions: 'read'\n      contents: 'read'\n      id-token: 'write'",
     );
+    expect(syncWorkflow).toContain(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
+    );
+    expect(syncWorkflow).toContain('vars.ALIYUN_OIDC_PROVIDER_ARN');
+    expect(syncWorkflow).toContain('vars.ALIYUN_OSS_ROLE_ARN');
     for (const secret of [
       'ALIYUN_OSS_ACCESS_KEY_ID',
       'ALIYUN_OSS_ACCESS_KEY_SECRET',
     ]) {
-      expect(syncWorkflow).toContain(`${secret}:\n        required: true`);
-      expect(syncOss).toContain(`${secret}: '\${{ secrets.${secret} }}'`);
+      expect(syncWorkflow).not.toContain(secret);
+      expect(syncOss).not.toContain(secret);
     }
+  });
+
+  it('grants the sync-oss permissions in the daily Desktop Checks caller', () => {
+    const checkWorkflow = readFileSync(
+      '.github/workflows/desktop-packaging-check.yml',
+      'utf8',
+    );
+    // A caller must grant every permission the called workflow's jobs declare,
+    // or the run fails to load before any `if` is evaluated.
+    expect(checkWorkflow).toContain("actions: 'read'");
+    expect(checkWorkflow).toContain("contents: 'write'");
+    expect(checkWorkflow).toContain("id-token: 'write'");
+  });
+
+  it('configures the STS session token and authenticates before configuring', () => {
+    expect(syncWorkflow).toContain('-t "$ALIBABA_CLOUD_SECURITY_TOKEN"');
+    expect(
+      syncWorkflow.indexOf("name: 'Authenticate to Aliyun via OIDC'"),
+    ).toBeLessThan(
+      syncWorkflow.indexOf("name: 'Configure Aliyun OSS credentials'"),
+    );
   });
 
   it('publishes verified versioned assets before advancing the OSS feed', () => {

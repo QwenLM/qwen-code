@@ -205,6 +205,13 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    public long remainingMillis(String tenant, String requestId) {
+        var rows = jdbc.query("SELECT deadline, " + NOW + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
+                (row, index) -> row.getLong(1) - row.getLong(2), tenant, requestId);
+        return rows.isEmpty() ? 0 : rows.getFirst();
+    }
+
+    @Override
     public Set<Key> findOpen(Collection<Key> keys) {
         List<Key> all = List.copyOf(keys);
         Set<Key> open = new HashSet<>();
