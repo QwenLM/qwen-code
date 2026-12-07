@@ -47,7 +47,6 @@ import {
   getUserAutoMemoryRoot,
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
-  getScopedEnvContents,
   QwenOAuth2Event,
   qwenOAuth2Events,
   resolveBaseUrl,
@@ -242,6 +241,7 @@ import type {
   SetSessionModeResponse,
 } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
+import { buildExtensionEntries } from './extension-entries.js';
 import { AcpFileSystemService } from './service/filesystem.js';
 import {
   DAEMON_ACP_NDJSON_LIMITS,
@@ -8205,64 +8205,9 @@ class QwenAgent implements Agent {
       );
     }
 
-    const extensionEntries = await Promise.all(
-      extensions.map(async (extension) => {
-        // Versioned slots store settings outside the install directory; the
-        // manager owns that derivation, so reads must use the same
-        // coordinates the runtime MCP env resolution uses.
-        const settingsPathOptions =
-          extensionManager?.getExtensionSettingsPathOptions(extension);
-        const userEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.USER,
-          settingsPathOptions,
-        );
-        const workspaceEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.WORKSPACE,
-          settingsPathOptions,
-        );
-        const settingDefs = extension.settings ?? [];
-        return {
-          id: extension.id,
-          name: extension.name,
-          displayName: extension.displayName,
-          version: extension.version,
-          isActive: extension.isActive,
-          path: extension.path,
-          commands: extension.commands ?? [],
-          skills: (extension.skills ?? []).map((skill) => skill.name),
-          mcpServers: Object.keys(extension.config.mcpServers ?? {}),
-          settings: settingDefs.map((setting) => {
-            const userValue = userEnv[setting.envVar];
-            const workspaceValue = workspaceEnv[setting.envVar];
-            const hasWorkspaceValue = workspaceValue !== undefined;
-            const hasUserValue = userValue !== undefined;
-            const effectiveValue = hasWorkspaceValue
-              ? workspaceValue
-              : userValue;
-            const effectiveScope = hasWorkspaceValue
-              ? 'workspace'
-              : hasUserValue
-                ? 'user'
-                : undefined;
-            return {
-              name: setting.name,
-              description: setting.description,
-              envVar: setting.envVar,
-              sensitive: !!setting.sensitive,
-              userValue: setting.sensitive ? undefined : userValue,
-              workspaceValue: setting.sensitive ? undefined : workspaceValue,
-              effectiveValue: setting.sensitive ? undefined : effectiveValue,
-              effectiveScope,
-              hasUserValue,
-              hasWorkspaceValue,
-            };
-          }),
-        };
-      }),
+    const extensionEntries = await buildExtensionEntries(
+      extensions,
+      extensionManager,
     );
 
     const activeExtensions = extensions.filter(
