@@ -3508,7 +3508,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
-    { originalCommand }: { originalCommand?: string | null } = {},
+    options: { originalCommand?: string | null; legacyCommandEcho?: true } = {},
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -4314,39 +4314,36 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // Both displays later append the output file notice and long-run advice
     // so the user sees the same follow-up information as the model.
     const isCodeMode = getCurrentToolCallSource()?.kind === 'code_mode';
+    const debug = this.config.getDebugMode();
+    const { originalCommand, legacyCommandEcho } = options;
+    const commandLine =
+      !result.aborted && !isCodeMode && (debug || legacyCommandEcho)
+        ? `Command: ${this.params.command}\n`
+        : '';
     let returnDisplayMessage = '';
-    if (this.config.getDebugMode()) {
-      returnDisplayMessage =
-        result.aborted || isCodeMode
-          ? llmContent
-          : `Command: ${this.params.command}\n${llmContent}`;
-    } else {
-      if (result.output.trim()) {
-        returnDisplayMessage = wasTimeout
-          ? `${timeoutSummary}\n${result.output}`
-          : result.output;
-      } else {
-        if (result.aborted) {
-          returnDisplayMessage = wasTimeout
-            ? `${timeoutSummary} There was no output before it timed out.`
-            : wasPromoteRefused
-              ? 'Command finished before background-promote could be honoured.'
-              : 'Command cancelled by user.';
-        } else if (isSignalTermination(result.signal)) {
-          returnDisplayMessage = `Command terminated by signal: ${result.signal}`;
-        } else if (result.error) {
-          returnDisplayMessage = `Command failed: ${getErrorMessage(
-            result.error,
-          )}`;
-        } else if (result.exitCode !== null && result.exitCode !== 0) {
-          returnDisplayMessage = `Command exited with code: ${result.exitCode}`;
-        }
-        // If output is empty and command succeeded (code 0, no error/signal/abort),
-        // returnDisplayMessage will remain empty, which is fine.
-      }
+    if (debug) {
+      returnDisplayMessage = commandLine + llmContent;
+    } else if (result.output.trim()) {
+      returnDisplayMessage = wasTimeout
+        ? `${timeoutSummary}\n${result.output}`
+        : result.output;
+    } else if (result.aborted) {
+      returnDisplayMessage = wasTimeout
+        ? `${timeoutSummary} There was no output before it timed out.`
+        : wasPromoteRefused
+          ? 'Command finished before background-promote could be honoured.'
+          : 'Command cancelled by user.';
+    } else if (isSignalTermination(result.signal)) {
+      returnDisplayMessage = `Command terminated by signal: ${result.signal}`;
+    } else if (result.error) {
+      returnDisplayMessage = `Command failed: ${getErrorMessage(result.error)}`;
+    } else if (result.exitCode !== null && result.exitCode !== 0) {
+      returnDisplayMessage = `Command exited with code: ${result.exitCode}`;
     }
 
-    if (
+    if (legacyCommandEcho) {
+      llmContent = commandLine + llmContent;
+    } else if (
       (!result.aborted || pid !== undefined) &&
       !isCodeMode &&
       originalCommand !== undefined &&
