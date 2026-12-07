@@ -365,6 +365,67 @@ describe('single-store multi-version extensions', () => {
     ).toEqual({ APP_MODE: 'shared-user' });
   });
 
+  it('does not prompt again for a user secret when upgrading from the same source', async () => {
+    const { root, sourcesDir, wsA, makeManager } = await setupHarness();
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+    try {
+      const manifest = {
+        name: 'secret-ext',
+        version: '1.0.0',
+        settings: [
+          {
+            name: 'API Token',
+            description: 'Secret token',
+            envVar: 'API_TOKEN',
+            sensitive: true,
+          },
+        ],
+      };
+      const source = await createLocalExtensionSource(
+        sourcesDir,
+        manifest.name,
+        manifest.version,
+        { settings: manifest.settings },
+      );
+      const metadata = { type: 'local' as const, source };
+      const manager = await makeManager(wsA);
+      const first = await installWorkspaceVersion(manager, wsA, metadata);
+      await updateSetting(
+        first.config,
+        first.id,
+        'API_TOKEN',
+        async () => 'user-value',
+        ExtensionSettingScope.USER,
+        manager.getExtensionSettingsPathOptions(first, wsA),
+      );
+
+      await fs.writeFile(
+        path.join(source, 'qwen-extension.json'),
+        JSON.stringify({ ...manifest, version: '2.0.0' }),
+      );
+      const prompt = vi.fn(async () => 'unexpected-workspace-value');
+      const next = await installWorkspaceVersion(
+        manager,
+        wsA,
+        metadata,
+        prompt,
+      );
+      expect(next.id).not.toBe(first.id);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(
+        await getScopedEnvContents(
+          next.config,
+          next.id,
+          ExtensionSettingScope.USER,
+          manager.getExtensionSettingsPathOptions(next, wsA),
+        ),
+      ).toEqual({ API_TOKEN: 'user-value' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('rejects an unqualified uninstall from a workspace that selected neither version', async () => {
     const { sourcesDir, wsA, wsB, wsC, makeManager } = await setupHarness();
     const first = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');

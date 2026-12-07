@@ -538,7 +538,7 @@ async function loadCommandsFromDir(dir: string): Promise<string[]> {
  * name but not an id, aliased sources share an id but not a name.
  */
 function extensionCacheKey(extension: { id: string; name: string }): string {
-  return `${extension.name}\u0000${extension.id}`;
+  return `${extension.name}^@${extension.id}`;
 }
 
 export class ExtensionManager {
@@ -2065,7 +2065,7 @@ export class ExtensionManager {
   /** Drops every cached identity carrying this id (see `extensionCacheKey`). */
   private dropCachedExtension(extensionId: string): void {
     if (!this.extensionCache) return;
-    const suffix = `\u0000${extensionId}`;
+    const suffix = `^@${extensionId}`;
     for (const key of [...this.extensionCache.keys()]) {
       if (key.endsWith(suffix)) this.extensionCache.delete(key);
     }
@@ -3368,6 +3368,10 @@ export class ExtensionManager {
                   workspaceDir: initialActivation.workspacePath,
                   userSettingsDir:
                     this.extensionStore.userSettingsDirectory(newExtensionName),
+                  userSettingsKey: getExtensionId(newExtensionConfig, {
+                    ...installMetadata,
+                    versionKey: undefined,
+                  }),
                   workspaceEnvFilePath:
                     this.extensionStore.workspaceEnvFilePath(
                       extensionId,
