@@ -5,13 +5,14 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { MonitorRegistry } from '../services/monitorRegistry.js';
 import { MonitorTool } from './monitor.js';
+import { getShellConfiguration } from '../utils/shell-utils.js';
 
 function isAlive(pid: number): boolean {
   try {
@@ -23,7 +24,7 @@ function isAlive(pid: number): boolean {
   }
 }
 
-// Exercise a real cmd.exe -> external executable process tree. Shell builtins
+// Exercise real Windows shells and external executable process trees. Shell builtins
 // and mocked spawn calls do not reproduce the missing-output bug (#19266).
 describe.skipIf(process.platform !== 'win32')(
   'MonitorTool Windows process integration',
@@ -87,11 +88,15 @@ describe.skipIf(process.platform !== 'win32')(
       rmSync(directory, { recursive: true, force: true });
     });
 
-    async function start(script: string, idleTimeoutMs = 10_000) {
+    async function start(
+      script: string,
+      idleTimeoutMs = 10_000,
+      command = 'node probe.cjs',
+    ) {
       writeFileSync(path.join(directory, 'probe.cjs'), script);
       const result = await tool
         .build({
-          command: 'node probe.cjs',
+          command,
           idle_timeout_ms: idleTimeoutMs,
           max_events: 20,
         })
@@ -103,42 +108,83 @@ describe.skipIf(process.platform !== 'win32')(
       return entry;
     }
 
-    it('streams stdout and stderr notifications before an external process exits', async () => {
-      const entry = await start(
-        "console.log('monitor-stdout'); console.error('monitor-stderr'); " +
-          'setTimeout(() => {}, 1500);',
-      );
-      await vi.waitFor(
-        () => {
-          expect(
-            events.some(
-              (e) =>
-                e.status === 'running' &&
-                e.processAlive &&
-                e.text.includes('monitor-stdout'),
+    it.for(['cmd', 'powershell', 'bash'] as const)(
+      'streams stdout and stderr before an external process exits via %s',
+      async (shell, { skip }) => {
+        if (shell === 'powershell') {
+          vi.stubEnv(
+            'ComSpec',
+            path.join(
+              process.env['SystemRoot'] ?? 'C:\\Windows',
+              'System32',
+              'WindowsPowerShell',
+              'v1.0',
+              'powershell.exe',
             ),
-          ).toBe(true);
-          expect(
-            events.some(
-              (e) =>
-                e.status === 'running' &&
-                e.processAlive &&
-                e.text.includes('monitor-stderr'),
+          );
+        } else if (shell === 'bash') {
+          // Prefer the actual Git for Windows executable over the WSL launcher
+          // (System32/bash.exe), which may also be present on PATH.
+          const gitBash = [
+            process.env['ProgramFiles'],
+            process.env['ProgramFiles(x86)'],
+          ]
+            .filter((directory): directory is string => Boolean(directory))
+            .map((directory) => path.join(directory, 'Git', 'bin', 'bash.exe'))
+            .find(existsSync);
+          if (!gitBash) {
+            skip();
+            return;
+          }
+          vi.stubEnv('MSYSTEM', 'MINGW64');
+          vi.stubEnv(
+            'PATH',
+            [path.dirname(gitBash), process.env['PATH'] ?? ''].join(
+              path.delimiter,
             ),
-          ).toBe(true);
-        },
-        { timeout: 5000 },
-      );
-      await vi.waitFor(
-        () => {
-          expect(entry.status).toBe('completed');
-          expect(entry.exitCode).toBe(0);
-          expect(entry.eventCount).toBe(2);
-          expect(isAlive(entry.pid!)).toBe(false);
-        },
-        { timeout: 5000 },
-      );
-    });
+          );
+          expect(getShellConfiguration().executable).toBe(gitBash);
+        }
+        expect(getShellConfiguration().shell).toBe(shell);
+        const entry = await start(
+          "console.log(JSON.stringify(process.argv.slice(2)) === JSON.stringify(['ERROR', 'two words']) ? 'monitor-stdout' : 'wrong-argv'); console.error('monitor-stderr'); " +
+            'setTimeout(() => {}, 1500);',
+          10_000,
+          'node probe.cjs "ERROR" "two words"',
+        );
+        await vi.waitFor(
+          () => {
+            expect(
+              events.some(
+                (e) =>
+                  e.status === 'running' &&
+                  e.processAlive &&
+                  e.text.includes('monitor-stdout'),
+              ),
+            ).toBe(true);
+            expect(
+              events.some(
+                (e) =>
+                  e.status === 'running' &&
+                  e.processAlive &&
+                  e.text.includes('monitor-stderr'),
+              ),
+            ).toBe(true);
+          },
+          { timeout: 5000 },
+        );
+        await vi.waitFor(
+          () => {
+            expect(entry.status).toBe('completed');
+            expect(entry.exitCode).toBe(0);
+            expect(entry.eventCount).toBe(2);
+            expect(isAlive(entry.pid!)).toBe(false);
+          },
+          { timeout: 5000 },
+        );
+      },
+      20_000,
+    );
 
     it.each(['cancel', 'idle timeout'] as const)(
       'cleans up the Windows process tree on %s',

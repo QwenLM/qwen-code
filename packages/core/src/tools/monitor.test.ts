@@ -101,17 +101,20 @@ function stripLeadingEnvAssignments(command: string): string {
   }
 }
 
+const mockGetShellConfiguration = vi.hoisted(() =>
+  vi.fn<() => import('../utils/shell-utils.js').ShellConfiguration>(() => ({
+    executable: '/bin/bash',
+    argsPrefix: ['-c'],
+    shell: 'bash',
+  })),
+);
 vi.mock('../utils/shell-utils.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../utils/shell-utils.js')>();
 
   return {
     ...actual,
-    getShellConfiguration: () => ({
-      executable: '/bin/bash',
-      argsPrefix: ['-c'],
-      shell: 'bash',
-    }),
+    getShellConfiguration: mockGetShellConfiguration,
     getCommandRoot: (cmd: string) =>
       stripLeadingEnvAssignments(cmd).split(/\s+/)[0],
     splitCommands: (cmd: string) =>
@@ -768,6 +771,32 @@ describe('MonitorTool', () => {
         expect(spawnOptions.windowsHide).toBe(options.windowsHide);
       } finally {
         settle(0);
+        platformSpy.mockRestore();
+      }
+    });
+
+    it.each([
+      { shell: 'cmd' as const, verbatim: true },
+      { shell: 'powershell' as const, verbatim: false },
+      { shell: 'bash' as const, verbatim: false },
+    ])('uses the expected argument escaping for $shell', async (options) => {
+      const platformSpy = vi
+        .spyOn(process, 'platform', 'get')
+        .mockReturnValue('win32');
+      mockGetShellConfiguration.mockReturnValue({
+        executable: options.shell,
+        argsPrefix: [],
+        shell: options.shell,
+      });
+      try {
+        await run('node probe.cjs "two words"');
+        expect(mockSpawn).toHaveBeenCalledOnce();
+        expect(mockSpawn.mock.calls[0][2].windowsVerbatimArguments).toBe(
+          options.verbatim,
+        );
+      } finally {
+        settle(0);
+        mockGetShellConfiguration.mockReset();
         platformSpy.mockRestore();
       }
     });
