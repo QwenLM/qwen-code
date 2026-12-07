@@ -2195,6 +2195,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.action.start': '自動修復',
   'autofixPr.action.startHint': (v) =>
     `在新會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
   'autofixPr.action.resume': '恢復監視',
   'autofixPr.action.resumeHint': (v) =>
     `恢復對 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,

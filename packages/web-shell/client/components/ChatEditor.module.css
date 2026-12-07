@@ -453,6 +453,31 @@
   -webkit-line-clamp: 2;
 }
 
+/* The compact popover is capped at 360px, so model IDs that share a long
+   prefix (dated snapshots of one family) all ellipsize to the same visible
+   text. Wrap the label instead so the distinguishing suffix stays readable;
+   the full name remains in the row tooltip and the picker's search text.
+   The reasoning submenu renders those rows in its own portaled popover, which
+   carries `data-web-shell-model-submenu` instead of the compact flag. */
+:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
+  .dropdownItem[data-model-id]
+  .dropdownItemLabel,
+:global([data-web-shell-toolbar-popover][data-web-shell-model-submenu])
+  .dropdownItem[data-model-id]
+  .dropdownItemLabel {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* The submenu's Model trigger shows the current model name in one ellipsized
+   line; wrap it so the suffix stays readable too. */
+:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
+  .dropdownSubmenuTrigger
+  span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 :global(
   [data-web-shell-toolbar-popover][data-web-shell-mode-popover]:not(
       [data-web-shell-compact-overlay]

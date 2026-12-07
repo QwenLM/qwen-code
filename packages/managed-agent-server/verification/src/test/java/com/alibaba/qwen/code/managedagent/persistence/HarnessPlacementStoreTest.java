@@ -364,13 +364,13 @@ public class HarnessPlacementStoreTest {
         var requests = new JdbcHarnessRequestStore(jdbc);
         var exchange = new Exchange("POST", "/session/" + SESSION + "/cancel", Map.of(), null);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "delivered", exchange, 60_000));
-        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(beforeRelease).hasSize(1);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "pending", exchange, 60_000));
         var receipt = tx.execute(status -> store.releaseOwnership(TENANT, SESSION, token, release));
         assertThat(receipt.path("state").asText()).isEqualTo("RELEASED");
         assertThat(placements.get(TENANT, SESSION).state()).isEqualTo("RELEASED");
-        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(afterRelease).isEmpty();
         assertThat(tx.<Boolean>execute(status ->
                 requests.reply(TENANT, "delivered", "boot-a", new Reply(200, Map.of(), null)))).isFalse();

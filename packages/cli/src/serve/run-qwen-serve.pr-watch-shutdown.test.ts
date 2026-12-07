@@ -141,6 +141,13 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1), {
       timeout: 15_000,
     });
+    // The sweep reports dropped PR snapshots through the daemon log, so the
+    // real entry must hand its logger down; unit suites that pass `daemonLog`
+    // straight into the timer cannot catch a missing forward here.
+    expect(
+      typeof (start.mock.calls[0]?.[0] as { daemonLog?: { warn?: unknown } })
+        ?.daemonLog?.warn,
+    ).toBe('function');
     expect(stopWatch).not.toHaveBeenCalled();
     await handle.close();
     // The event-loop-monitor cleanup disposes and clears the timer handle
