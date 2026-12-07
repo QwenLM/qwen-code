@@ -360,6 +360,27 @@ function permissionDiffPreview(
   return undefined;
 }
 
+/**
+ * The session-visibility contract the history list and the transcript search
+ * share: drop child sessions, live voice threads, and non-chat catalog sources
+ * so a content-search hit cannot surface a session the list deliberately hides.
+ */
+function isVisibleSession(session: DaemonSessionSummary): boolean {
+  return (
+    !session.parentSessionId &&
+    // Live voice threads are ordinary 'default' sessions carrying a
+    // sourceId built from LIVE_SESSION_SOURCE_PREFIX in packages/cli;
+    // the literal is inlined since the CLI is not a bundle dependency.
+    !(
+      session.sourceType === 'default' &&
+      session.sourceId?.startsWith('realtime_voice:')
+    ) &&
+    !['scheduled_task', 'side_task', 'channel', 'qwen-live'].includes(
+      session.sourceType ?? '',
+    )
+  );
+}
+
 export function EmbeddedApp() {
   const vscode = useVSCode();
   const language = useMemo(readLanguage, []);
@@ -627,20 +648,7 @@ export function EmbeddedApp() {
           });
         const pageSessions = (
           Array.isArray(page.sessions) ? page.sessions : []
-        ).filter(
-          (session) =>
-            !session.parentSessionId &&
-            // Live voice threads are ordinary 'default' sessions carrying a
-            // sourceId built from LIVE_SESSION_SOURCE_PREFIX in packages/cli;
-            // the literal is inlined since the CLI is not a bundle dependency.
-            !(
-              session.sourceType === 'default' &&
-              session.sourceId?.startsWith('realtime_voice:')
-            ) &&
-            !['scheduled_task', 'side_task', 'channel', 'qwen-live'].includes(
-              session.sourceType ?? '',
-            ),
-        );
+        ).filter(isVisibleSession);
         if (requestId !== sessionHistoryRequestRef.current) return;
         setSessions((current) => {
           const merged = new Map(
@@ -701,13 +709,30 @@ export function EmbeddedApp() {
           query,
           { maxResults: 50, signal },
         );
-        return result.results;
-      } catch {
-        // An older daemon answers 404 here; display-name search still works.
+        return result.results.filter((match) => isVisibleSession(match.session));
+      } catch (error) {
+        if (signal.aborted) {
+          // The query changed mid-flight; the abort is not a search failure.
+          return [];
+        }
+        // A daemon too old for the content-search route answers 404 (501 for an
+        // unimplemented route) — a supported legacy configuration, so degrade to
+        // display-name search. Anything else (auth, network, a failing scanner)
+        // is surfaced through the history error slot so a dead search never
+        // masquerades as "no matches".
+        if (
+          error instanceof DaemonHttpError &&
+          (error.status === 404 || error.status === 501)
+        ) {
+          return [];
+        }
+        setSessionListError(
+          error instanceof Error ? error.message : t('session.searchFailed'),
+        );
         return [];
       }
     },
-    [daemonClient, runtime?.workspaceCwd],
+    [daemonClient, runtime?.workspaceCwd, t],
   );
 
   const openSessionHistory = useCallback(() => {

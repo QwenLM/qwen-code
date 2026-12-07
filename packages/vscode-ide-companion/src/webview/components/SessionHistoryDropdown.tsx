@@ -5,7 +5,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSearchMatch,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import type { ChromeStrings } from '../strings.js';
 import { LoaderCircle, Pencil, Search, Trash2 } from 'lucide-react';
 
@@ -32,16 +35,26 @@ interface SessionHistoryDropdownProps {
   onSearchTranscripts?: (
     query: string,
     signal: AbortSignal,
-  ) => Promise<readonly SessionTranscriptMatch[]>;
-}
-
-export interface SessionTranscriptMatch {
-  session: DaemonSessionSummary;
-  snippet: string;
+  ) => Promise<readonly DaemonSessionSearchMatch[]>;
 }
 
 /** Mirrors `SESSION_SEARCH_QUERY_MAX_LENGTH` in the daemon route. */
 const MAX_TRANSCRIPT_QUERY_LENGTH = 200;
+/** Matches the sibling sidebar hooks; a single letter scans nearly everything. */
+const MIN_TRANSCRIPT_QUERY_LENGTH = 2;
+
+/**
+ * Trims and clamps a transcript query to the route limit, dropping a trailing
+ * lead surrogate so the clamp never slices an emoji mid-pair.
+ */
+function normalizeTranscriptQuery(query: string): string {
+  let trimmed = query.trim().slice(0, MAX_TRANSCRIPT_QUERY_LENGTH);
+  const lastUnit = trimmed.charCodeAt(trimmed.length - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed;
+}
 
 function groupSessions(
   sessions: readonly DaemonSessionSummary[],
@@ -146,22 +159,38 @@ export function SessionHistoryDropdown({
   const [renamingId, setRenamingId] = useState<string>();
   const [renameValue, setRenameValue] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
-  const [transcriptMatches, setTranscriptMatches] = useState<
-    readonly SessionTranscriptMatch[]
-  >([]);
+  const [transcriptSearch, setTranscriptSearch] = useState<{
+    query: string;
+    sessions: readonly DaemonSessionSummary[];
+    matches: readonly DaemonSessionSearchMatch[];
+  }>({ query: '', sessions, matches: [] });
+
+  // Normalize at render scope and reset the settled hits before paint, so the
+  // first committed render after a query or catalog change never pairs the new
+  // key with the previous key's hits (mirrors `useSessionContentSearch`).
+  const transcriptQuery = normalizeTranscriptQuery(searchQuery);
+  if (
+    transcriptSearch.query !== transcriptQuery ||
+    transcriptSearch.sessions !== sessions
+  ) {
+    setTranscriptSearch({ query: transcriptQuery, sessions, matches: [] });
+  }
 
   useEffect(() => {
-    // The daemon route rejects queries longer than 200 characters with 400;
-    // searching the truncated prefix is better than silently returning none.
-    const query = searchQuery.trim().slice(0, MAX_TRANSCRIPT_QUERY_LENGTH);
-    setTranscriptMatches([]);
-    if (!onSearchTranscripts || query === '') return;
+    if (
+      !onSearchTranscripts ||
+      transcriptQuery.length < MIN_TRANSCRIPT_QUERY_LENGTH
+    ) {
+      return;
+    }
     const controller = new AbortController();
     // Typing should not issue one daemon scan per keystroke.
     const timer = setTimeout(() => {
-      onSearchTranscripts(query, controller.signal)
+      onSearchTranscripts(transcriptQuery, controller.signal)
         .then((matches) => {
-          if (!controller.signal.aborted) setTranscriptMatches(matches);
+          if (!controller.signal.aborted) {
+            setTranscriptSearch({ query: transcriptQuery, sessions, matches });
+          }
         })
         .catch(() => {
           // Search is additive: a failed scan leaves display-name matches.
@@ -171,7 +200,7 @@ export function SessionHistoryDropdown({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [onSearchTranscripts, searchQuery]);
+  }, [onSearchTranscripts, transcriptQuery, sessions]);
 
   useEffect(() => {
     searchRef.current?.focus();
@@ -228,6 +257,7 @@ export function SessionHistoryDropdown({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const transcriptMatches = transcriptSearch.matches;
   const transcriptSnippets = new Map(
     transcriptMatches.map((match) => [match.session.sessionId, match.snippet]),
   );
@@ -235,19 +265,25 @@ export function SessionHistoryDropdown({
   const filtered = normalizedQuery
     ? Array.from(
         // A transcript hit outside the loaded page still has to be visible;
-        // append its summary and let the date grouping place it.
+        // the live catalog must win over a stale hit for a duplicate id.
         new Map(
-          [...sessions, ...transcriptMatches.map((match) => match.session)].map(
+          [...transcriptMatches.map((match) => match.session), ...sessions].map(
             (session) => [session.sessionId, session],
           ),
         ).values(),
-      ).filter(
-        (session) =>
-          (session.displayName ?? 'Untitled')
-            .toLowerCase()
-            .includes(normalizedQuery) ||
-          transcriptSnippets.has(session.sessionId),
       )
+        .sort((a, b) => {
+          const aTime = Date.parse(a.updatedAt ?? a.createdAt ?? '') || 0;
+          const bTime = Date.parse(b.updatedAt ?? b.createdAt ?? '') || 0;
+          return bTime - aTime;
+        })
+        .filter(
+          (session) =>
+            (session.displayName ?? 'Untitled')
+              .toLowerCase()
+              .includes(normalizedQuery) ||
+            transcriptSnippets.has(session.sessionId),
+        )
     : sessions;
 
   const finishRename = async (session: DaemonSessionSummary) => {

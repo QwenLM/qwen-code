@@ -281,16 +281,24 @@ describe('SessionHistoryDropdown transcript search', () => {
     ) => Promise<
       ReadonlyArray<{ session: DaemonSessionSummary; snippet: string }>
     >;
+    sessions?: DaemonSessionSummary[];
   }) {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
-    const render = async (searchQuery: string) => {
+    const defaultSessions = [
+      makeSession('s1', 'First'),
+      makeSession('s2', 'Second'),
+    ];
+    const render = async (
+      searchQuery: string,
+      sessions: DaemonSessionSummary[] = props.sessions ?? defaultSessions,
+    ) => {
       await act(async () => {
         root.render(
           <SessionHistoryDropdown
             t={t}
-            sessions={[makeSession('s1', 'First'), makeSession('s2', 'Second')]}
+            sessions={sessions}
             currentSessionId="s1"
             searchQuery={searchQuery}
             loading={false}
@@ -308,7 +316,10 @@ describe('SessionHistoryDropdown transcript search', () => {
       });
     };
     mounted.push({ container, root });
-    return render(props.searchQuery).then(() => ({ container, render }));
+    return render(props.searchQuery, props.sessions).then(() => ({
+      container,
+      render,
+    }));
   }
 
   it('adds transcript matches and shows the matching snippet', async () => {
@@ -365,7 +376,7 @@ describe('SessionHistoryDropdown transcript search', () => {
         ),
     );
     const { container, render } = await renderSearch({
-      searchQuery: 'a',
+      searchQuery: 'ab',
       onSearchTranscripts,
     });
 
@@ -375,7 +386,7 @@ describe('SessionHistoryDropdown transcript search', () => {
     });
     expect(pending).toHaveLength(1);
 
-    await render('ab');
+    await render('abc');
     await act(async () => {
       vi.advanceTimersByTime(300);
       await Promise.resolve();
@@ -435,6 +446,106 @@ describe('SessionHistoryDropdown transcript search', () => {
     });
 
     expect(container.querySelector('[data-session-id="s1"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="s2"]')).toBeNull();
+  });
+
+  it('skips the scan for a single character and runs for two', async () => {
+    const onSearchTranscripts = vi.fn(async () => []);
+    const { render } = await renderSearch({
+      searchQuery: 'a',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(onSearchTranscripts).not.toHaveBeenCalled();
+
+    await render('ab');
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(onSearchTranscripts).toHaveBeenCalledTimes(1);
+    const called = (
+      onSearchTranscripts.mock.calls[0] as unknown[] | undefined
+    )?.[0];
+    expect(typeof called).toBe('string');
+    expect(called).toBe('ab');
+  });
+
+  it('drops a trailing lead surrogate split by the query clamp', async () => {
+    const onSearchTranscripts = vi.fn(async () => []);
+    const query = 'x'.repeat(199) + '😀';
+    await renderSearch({ searchQuery: query, onSearchTranscripts });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    expect(onSearchTranscripts).toHaveBeenCalledTimes(1);
+    const called = (
+      onSearchTranscripts.mock.calls[0] as unknown[] | undefined
+    )?.[0] as string;
+    const lastUnit = called.charCodeAt(called.length - 1);
+    expect(lastUnit >= 0xd800 && lastUnit <= 0xdbff).toBe(false);
+    expect(called.length).toBeLessThanOrEqual(200);
+  });
+
+  it('prefers the live catalog over a stale hit after a rename', async () => {
+    const onSearchTranscripts = vi.fn(async () => [
+      { session: makeSession('s2', 'Second'), snippet: 'hit here' },
+    ]);
+    const { container, render } = await renderSearch({
+      searchQuery: 'hit',
+      onSearchTranscripts,
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    // Re-render with s2 renamed; the stale hit still carries "Second".
+    await render('hit', [
+      makeSession('s1', 'First'),
+      makeSession('s2', 'Renamed'),
+    ]);
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    const text = container.querySelector('[data-session-id="s2"]')?.textContent;
+    expect(text).toContain('Renamed');
+    expect(text).not.toContain('Second');
+  });
+
+  it('drops a deleted matched row when the catalog changes', async () => {
+    const onSearchTranscripts = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { session: makeSession('s2', 'Second'), snippet: 'hit here' },
+      ])
+      .mockResolvedValue([]);
+    const { container, render } = await renderSearch({
+      searchQuery: 'hit',
+      onSearchTranscripts,
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-session-id="s2"]')).not.toBeNull();
+
+    // Re-render with s2 removed from the catalog; the re-scan no longer
+    // returns it, so the row must not survive on the stale snapshot.
+    await render('hit', [makeSession('s1', 'First')]);
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
     expect(container.querySelector('[data-session-id="s2"]')).toBeNull();
   });
 });

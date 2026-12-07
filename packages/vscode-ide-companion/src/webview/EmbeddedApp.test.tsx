@@ -56,6 +56,15 @@ interface RewindSnapshotStub {
 
 const sdkMocks = vi.hoisted(() => ({
   listWorkspaceSessionsPage: vi.fn(),
+  searchWorkspaceSessions: vi.fn<
+    (
+      workspaceCwd: string,
+      query: string,
+      options?: { maxResults?: number; signal?: AbortSignal },
+    ) => Promise<{
+      results: Array<{ session: Record<string, unknown>; snippet: string }>;
+    }>
+  >(async () => ({ results: [] })),
   getSubscriptionConfig: vi.fn(),
   activateSubscription: vi.fn(),
   setSessionModel: vi.fn(),
@@ -111,6 +120,7 @@ vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
     setSessionModel = sdkMocks.setSessionModel;
     getRewindSnapshots = sdkMocks.getRewindSnapshots;
     rewindSession = sdkMocks.rewindSession;
+    searchWorkspaceSessions = sdkMocks.searchWorkspaceSessions;
   },
   DaemonHttpError: sdkMocks.DaemonHttpError,
 }));
@@ -1873,6 +1883,147 @@ describe('EmbeddedApp host wiring', () => {
       type: 'webShellSessionChanged',
       data: { sessionId: 'cli-1', workspaceCwd: '/workspace' },
     });
+  });
+
+  it('wires transcript search through the daemon and renders a hit', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+    sdkMocks.searchWorkspaceSessions.mockResolvedValue({
+      results: [
+        {
+          session: {
+            sessionId: 'vscode-1',
+            sourceType: 'vscode',
+            displayName: 'VS Code chat',
+            workspaceCwd: '/workspace',
+          },
+          snippet: 'needle in the body',
+        },
+      ],
+    });
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    const input = container.querySelector(
+      '.qwen-session-search',
+    ) as HTMLInputElement;
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        valueSetter?.call(input, 'needle');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(sdkMocks.searchWorkspaceSessions).toHaveBeenCalledWith(
+      '/workspace',
+      'needle',
+      expect.objectContaining({
+        maxResults: 50,
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    const row = container.querySelector('[data-session-id="vscode-1"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain('needle in the body');
+  });
+
+  it('filters transcript-search hits through the session-visibility predicate', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+    sdkMocks.searchWorkspaceSessions.mockResolvedValue({
+      results: [
+        {
+          session: {
+            sessionId: 'child-1',
+            parentSessionId: 'vscode-1',
+            displayName: 'Child thread',
+            workspaceCwd: '/workspace',
+          },
+          snippet: 'needle in the body',
+        },
+        {
+          session: {
+            sessionId: 'scheduled-1',
+            sourceType: 'scheduled_task',
+            displayName: 'Scheduled task',
+            workspaceCwd: '/workspace',
+          },
+          snippet: 'needle in the body',
+        },
+      ],
+    });
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    const input = container.querySelector(
+      '.qwen-session-search',
+    ) as HTMLInputElement;
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        valueSetter?.call(input, 'needle');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(sdkMocks.searchWorkspaceSessions).toHaveBeenCalled();
+    expect(container.querySelector('[data-session-id="child-1"]')).toBeNull();
+    expect(
+      container.querySelector('[data-session-id="scheduled-1"]'),
+    ).toBeNull();
   });
 
   it('loads past a filtered page and retains the cursor after a failed request', async () => {
