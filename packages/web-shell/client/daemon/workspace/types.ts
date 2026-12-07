@@ -770,6 +770,7 @@ export interface DaemonWorkspaceActions
     key: string,
     value: unknown,
     options?: {
+      unset?: true;
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
   ): Promise<DaemonSettingUpdateResult>;

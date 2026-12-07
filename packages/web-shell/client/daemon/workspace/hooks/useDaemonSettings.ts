@@ -34,11 +34,21 @@ export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
   );
   const result = useDaemonResource(load, resourceOptions);
   const setValue = useCallback<typeof workspaceActions.setWorkspaceSetting>(
-    (scope, key, value) => {
+    (scope, key, value, ...options) => {
       if (scope === 'workspace' && workspaceClient) {
-        return workspaceClient.setWorkspaceSetting('workspace', key, value);
+        return workspaceClient.setWorkspaceSetting(
+          'workspace',
+          key,
+          value,
+          ...options,
+        );
       }
-      return workspaceActions.setWorkspaceSetting(scope, key, value);
+      return workspaceActions.setWorkspaceSetting(
+        scope,
+        key,
+        value,
+        ...options,
+      );
     },
     [workspaceActions, workspaceClient],
   );

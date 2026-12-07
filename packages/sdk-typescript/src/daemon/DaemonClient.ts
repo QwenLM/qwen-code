@@ -6482,6 +6482,7 @@ export class DaemonClient {
     value: unknown,
     opts?: {
       clientId?: string;
+      unset?: true;
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
   ): Promise<DaemonSettingUpdateResult> {
@@ -6497,6 +6498,7 @@ export class DaemonClient {
           scope,
           key,
           value,
+          ...(opts?.unset && { unset: true }),
           ...(opts?.mcpServerMutation
             ? { mcpServerMutation: opts.mcpServerMutation }
             : {}),
@@ -10647,6 +10649,7 @@ export class WorkspaceDaemonClient {
     value: unknown,
     opts?: {
       clientId?: string;
+      unset?: true;
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
   ): Promise<DaemonSettingUpdateResult> {
@@ -10657,6 +10660,7 @@ export class WorkspaceDaemonClient {
         scope,
         key,
         value,
+        ...(opts?.unset && { unset: true }),
         ...(opts?.mcpServerMutation
           ? { mcpServerMutation: opts.mcpServerMutation }
           : {}),

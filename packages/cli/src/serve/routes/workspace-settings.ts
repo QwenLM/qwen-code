@@ -17,6 +17,7 @@ import {
 import {
   getSettingsSchema,
   type SettingEnumOption,
+  type SettingDefinition,
   type SettingsType,
   type SettingsValue,
 } from '../../config/settingsSchema.js';
@@ -742,14 +743,6 @@ export function registerWorkspaceSettingsRoutes(
         return;
       }
 
-      if (value === undefined || value === null) {
-        res.status(400).json({
-          error: 'value is required',
-          code: 'missing_value',
-        });
-        return;
-      }
-
       const def = getSettingDefinition(key);
       if (!def) {
         res.status(400).json({
@@ -759,12 +752,9 @@ export function registerWorkspaceSettingsRoutes(
         return;
       }
 
-      const validationError = validateSettingValue(def, value);
+      const validationError = validateSettingsWrite(key, def, body);
       if (validationError) {
-        res.status(400).json({
-          error: validationError,
-          code: 'invalid_value',
-        });
+        res.status(400).json(validationError);
         return;
       }
 
@@ -792,7 +782,8 @@ export function registerWorkspaceSettingsRoutes(
                 mcpServerMutation,
                 deps.isWorkspaceTrusted?.() ?? true,
               );
-              publicValue = prepared.publicValue;
+              publicValue =
+                body['unset'] === true ? null : prepared.publicValue;
               if (deps.captureGenerationAssertion) {
                 await persistSetting(
                   boundWorkspace,
@@ -941,6 +932,28 @@ export function registerWorkspaceSettingsRoutes(
   );
 }
 
+function validateSettingsWrite(
+  key: string,
+  def: SettingDefinition,
+  body: Record<string, unknown>,
+): { error: string; code: string } | undefined {
+  if ('unset' in body) {
+    if (
+      key === 'context.autoCompactThreshold' &&
+      body['unset'] === true &&
+      !('value' in body)
+    ) {
+      return undefined;
+    }
+    return { error: 'Invalid unset request', code: 'invalid_value' };
+  }
+  if (body['value'] === undefined || body['value'] === null) {
+    return { error: 'value is required', code: 'missing_value' };
+  }
+  const error = validateSettingValue(def, body['value']);
+  return error ? { error, code: 'invalid_value' } : undefined;
+}
+
 function isVisionModelSelector(value: unknown): boolean {
   if (typeof value !== 'string') return false;
   try {
@@ -1056,13 +1069,6 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
-      if (value === undefined || value === null) {
-        res.status(400).json({
-          error: 'value is required',
-          code: 'missing_value',
-        });
-        return;
-      }
       const def = getSettingDefinition(key);
       if (!def) {
         res.status(400).json({
@@ -1071,12 +1077,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
-      const validationError = validateSettingValue(def, value);
+      const validationError = validateSettingsWrite(key, def, body);
       if (validationError) {
-        res.status(400).json({
-          error: validationError,
-          code: 'invalid_value',
-        });
+        res.status(400).json(validationError);
         return;
       }
       const clientId = parseAndValidateWorkspaceClientId(
@@ -1109,7 +1112,8 @@ export function registerWorkspaceQualifiedSettingsRoutes(
                 mcpServerMutation,
                 true,
               );
-              publicValue = prepared.publicValue;
+              publicValue =
+                body['unset'] === true ? null : prepared.publicValue;
               await deps.persistSetting(
                 runtime.workspaceCwd,
                 settingScope,

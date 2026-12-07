@@ -476,6 +476,7 @@ interface ChatEditorRenderProps
     | 'contextUsageAlwaysVisible'
     | 'contextUsageControls'
     | 'onOpenContextUsage'
+    | 'onOpenCompactionSettings'
     | 'workflowMode'
     | 'workflowModeStatus'
     | 'workflowModePending'
@@ -1806,6 +1807,25 @@ describe('ChatEditor context usage ring', () => {
     expect(onOpenContextUsage).toHaveBeenCalledOnce();
     expect(onShowContextUsage).not.toHaveBeenCalled();
     expect(getContextUsage).not.toHaveBeenCalled();
+  });
+
+  it('opens compaction settings from the usage popover', async () => {
+    const onOpenContextUsage = vi.fn();
+    const onOpenCompactionSettings = vi.fn();
+    const container = renderChatEditor({
+      contextUsageAlwaysVisible: true,
+      onOpenContextUsage,
+      onOpenCompactionSettings,
+    });
+    await act(async () => ring(container)!.focus());
+    const popover = document.querySelector('[data-web-shell-context-popover]')!;
+    const settings = Array.from(popover.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Compaction settings',
+    );
+    expect(settings).toBeDefined();
+    await act(async () => settings!.click());
+    expect(onOpenCompactionSettings).toHaveBeenCalledOnce();
+    expect(onOpenContextUsage).not.toHaveBeenCalled();
   });
 
   it('opens the details panel when clicked', () => {

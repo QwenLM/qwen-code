@@ -419,10 +419,40 @@ describe('SettingsMessage auto-compaction threshold', () => {
     },
   );
 
-  it('resets a custom threshold to the 85% default', async () => {
+  it.each(['20', 'abc'])(
+    'cancels the draft %s on Escape without saving or reporting an error',
+    async (text) => {
+      const setValue = okSetValue();
+      const container = renderPanel(
+        makeState([thresholdSetting(0.85)], setValue),
+      );
+      const input = thresholdInput(container);
+      act(() => input.focus());
+      typePercent(container, text);
+      await act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(input.value).toBe('85');
+      await blurThreshold(container);
+      expect(setValue).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Enter a percentage');
+    },
+  );
+
+  it('clears a workspace override even when it equals the default', async () => {
     const setValue = okSetValue();
     const container = renderPanel(
-      makeState([thresholdSetting(0.65)], setValue),
+      makeState(
+        [
+          {
+            ...thresholdSetting(0.85),
+            values: { effective: 0.85, user: 0.65, workspace: 0.85 },
+          },
+        ],
+        setValue,
+      ),
     );
     const reset = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button'),
@@ -435,13 +465,22 @@ describe('SettingsMessage auto-compaction threshold', () => {
     expect(setValue).toHaveBeenCalledWith(
       'workspace',
       'context.autoCompactThreshold',
-      0.85,
+      undefined,
+      { unset: true },
     );
   });
 
-  it('disables reset while the threshold already equals the default', () => {
+  it('disables workspace reset when the threshold comes from the user scope', () => {
     const container = renderPanel(
-      makeState([thresholdSetting(undefined)], okSetValue()),
+      makeState(
+        [
+          {
+            ...thresholdSetting(0.65),
+            values: { effective: 0.65, user: 0.65 },
+          },
+        ],
+        okSetValue(),
+      ),
     );
     const reset = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button'),

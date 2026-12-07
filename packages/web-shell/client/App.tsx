@@ -17034,10 +17034,12 @@ export function App({
     ...workspaceSettingsState,
     settings: targetedWorkspaceSettings,
     reload: reloadTargetedWorkspaceSettings,
-    setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
-      isVisionBridgeSetting(key) || key === 'imageModel'
+    setValue: (...args: Parameters<typeof setWorkspaceSetting>) => {
+      const [scope, key, value] = args;
+      return isVisionBridgeSetting(key) || key === 'imageModel'
         ? writeModelSetting(scope, key, value)
-        : setWorkspaceSetting(scope, key, value),
+        : setWorkspaceSetting(...args);
+    },
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
   const themeSetting = workspaceSettings.find(

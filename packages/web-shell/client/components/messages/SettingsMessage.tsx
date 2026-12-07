@@ -137,6 +137,7 @@ export interface SettingsMessageSettingsState {
     scope: 'workspace' | 'user',
     key: string,
     value: unknown,
+    options?: { unset: true },
   ) => Promise<DaemonSettingUpdateResult>;
   liveSetup?: UseLiveVoiceSetupResult;
 }
@@ -698,7 +699,6 @@ function SettingInput({
         if (event.key === 'Enter') event.currentTarget.blur();
         if (event.key === 'Escape') {
           setDraft(currentValue);
-          event.currentTarget.blur();
         }
       }}
     />
@@ -712,6 +712,7 @@ function PercentThresholdInput({
   label,
   value,
   defaultValue,
+  hasOverride,
   disabled,
   onCommit,
   onInvalid,
@@ -720,8 +721,9 @@ function PercentThresholdInput({
   label: string;
   value: unknown;
   defaultValue: number;
+  hasOverride: boolean;
   disabled: boolean;
-  onCommit: (value: number) => unknown;
+  onCommit: (value: number | undefined) => unknown;
   onInvalid: () => void;
 }) {
   const { t } = useI18n();
@@ -764,7 +766,6 @@ function PercentThresholdInput({
           if (event.key === 'Enter') event.currentTarget.blur();
           if (event.key === 'Escape') {
             setDraft(currentPercent);
-            event.currentTarget.blur();
           }
         }}
       />
@@ -775,8 +776,8 @@ function PercentThresholdInput({
         type="button"
         variant="ghost"
         size="sm"
-        disabled={disabled || fraction === defaultValue}
-        onClick={() => onCommit(defaultValue)}
+        disabled={disabled || !hasOverride}
+        onClick={() => onCommit(undefined)}
       >
         {t('settings.autoCompactThreshold.reset')}
       </Button>
@@ -1033,7 +1034,11 @@ export function SettingsMessage({
     (key: string, value: unknown, onSaved?: () => void) => {
       if (!restartPending) setMessage(null);
       setBusyKey(key);
-      setValue(scope, key, value)
+      const write =
+        key === AUTO_COMPACT_THRESHOLD_KEY && value === undefined
+          ? setValue(scope, key, undefined, { unset: true })
+          : setValue(scope, key, value);
+      write
         .then(async (result) => {
           onSaved?.();
           try {
@@ -1250,6 +1255,7 @@ export function SettingsMessage({
           label={formatSettingLabel(setting, t)}
           value={value}
           defaultValue={setting.default}
+          hasOverride={setting.values[scope] !== undefined}
           disabled={disabled}
           onCommit={(next) => handleSetValue(setting.key, next)}
           onInvalid={() =>

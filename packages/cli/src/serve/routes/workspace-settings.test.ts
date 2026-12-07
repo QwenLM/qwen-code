@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
@@ -16,7 +17,11 @@ import {
   registerWorkspaceQualifiedSettingsRoutes,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  LoadedSettings,
+  loadSettings,
+  SettingScope,
+} from '../../config/settings.js';
 import {
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTINGS,
@@ -139,7 +144,12 @@ describe('fast-model ACP settings writes', () => {
 function makeApp(
   overrides: {
     captureGenerationAssertion?: () => (() => void) | undefined;
-    afterPersist?: () => void;
+    afterPersist?: (
+      workspace: string,
+      scope: SettingScope,
+      key: string,
+      value: unknown,
+    ) => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
@@ -197,9 +207,16 @@ function makeApp(
     } as never);
   }
 
-  const persistSetting = vi.fn(async () => {
-    overrides.afterPersist?.();
-  });
+  const persistSetting = vi.fn(
+    async (
+      workspace: string,
+      scope: SettingScope,
+      key: string,
+      value: unknown,
+    ) => {
+      overrides.afterPersist?.(workspace, scope, key, value);
+    },
+  );
   const syncImageModel = vi
     .fn()
     .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
@@ -2093,6 +2110,7 @@ describe('Web Shell auto-compaction threshold setting', () => {
         type: 'number',
         category: 'Context',
         default: 0.85,
+        requiresRestart: true,
         values: { effective: 0.85 },
       }),
     );
@@ -2123,6 +2141,7 @@ describe('Web Shell auto-compaction threshold setting', () => {
         value: 0.65,
       });
       expect(response.status).toBe(200);
+      expect(response.body.requiresRestart).toBe(true);
       expect(persistSetting).toHaveBeenCalledWith(
         '/workspace',
         scope === 'user' ? SettingScope.User : SettingScope.Workspace,
@@ -2131,6 +2150,100 @@ describe('Web Shell auto-compaction threshold setting', () => {
       );
     },
   );
+
+  it('removes the workspace key from disk and reads the inherited threshold', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-threshold-'));
+    const path = join(dir, 'settings.json');
+    try {
+      writeFileSync(
+        path,
+        JSON.stringify({
+          context: { autoCompactThreshold: 0.5 },
+          ui: { theme: 'Dark' },
+        }),
+      );
+      const read = () => {
+        const workspace = JSON.parse(readFileSync(path, 'utf8'));
+        const empty = { path: '', settings: {}, originalSettings: {} };
+        const user = { context: { autoCompactThreshold: 0.65 } };
+        return new LoadedSettings(
+          empty,
+          empty,
+          { path: '', settings: user, originalSettings: user },
+          {
+            path,
+            settings: workspace,
+            originalSettings: structuredClone(workspace),
+          },
+          true,
+          new Set(),
+        );
+      };
+      const { app } = makeApp({
+        afterPersist: (_, scope, key, value) =>
+          read().setValue(scope, key, value),
+      });
+      vi.mocked(loadSettings).mockImplementation(read);
+      const key = 'context.autoCompactThreshold';
+      const response = await request(app)
+        .post('/workspace/settings')
+        .send({ scope: 'workspace', key, unset: true });
+      expect(response.status).toBe(200);
+      const saved = JSON.parse(readFileSync(path, 'utf8'));
+      expect(saved).not.toHaveProperty(key);
+      expect(saved.ui.theme).toBe('Dark');
+      const status = await request(app).get('/workspace/settings');
+      expect(status.body.settings).toContainEqual(
+        expect.objectContaining({
+          key,
+          values: { effective: 0.65, user: 0.65 },
+        }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['/workspace/settings', '/workspaces/primary/settings'])(
+    'clears only the selected override through %s',
+    async (url) => {
+      const qualified = url.startsWith('/workspaces/');
+      const { app, persistSetting } = qualified
+        ? makeQualifiedApp({ workspaceCwd: '/selected' })
+        : makeApp();
+      const key = 'context.autoCompactThreshold';
+      const response = await request(app)
+        .post(url)
+        .send({ scope: 'workspace', key, unset: true });
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        key,
+        value: null,
+        requiresRestart: true,
+      });
+      expect(persistSetting).toHaveBeenCalledWith(
+        qualified ? '/selected' : '/workspace',
+        SettingScope.Workspace,
+        key,
+        undefined,
+        ...(qualified ? [expect.any(Function)] : []),
+      );
+    },
+  );
+
+  it.each([
+    { key: 'context.autoCompactThreshold' },
+    { key: 'context.autoCompactThreshold', unset: true, value: 0.65 },
+    { key: 'context.autoCompactThreshold', unset: false },
+    { key: 'ui.theme', unset: true },
+  ])('rejects malformed or unsupported unset requests: %o', async (body) => {
+    const { app, persistSetting } = makeApp();
+    const response = await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'workspace', ...body });
+    expect(response.status).toBe(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
 
   it.each([0, -0.5, 1.01, 1.5, '0.65', null])(
     'rejects out-of-range or non-number threshold %s without persisting it',

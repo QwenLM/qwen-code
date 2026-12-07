@@ -1852,6 +1852,26 @@ describe('DaemonClient', () => {
   });
 
   describe('setWorkspaceSetting', () => {
+    it('sends an explicit unset without a value to both settings routes', async () => {
+      const key = 'context.autoCompactThreshold';
+      const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.setWorkspaceSetting('user', key, undefined, { unset: true });
+      await client
+        .workspaceById('primary')
+        .setWorkspaceSetting('workspace', key, undefined, { unset: true });
+      expect(calls.map(({ url, body }) => [url, JSON.parse(body!)])).toEqual([
+        [
+          'http://daemon/workspace/settings',
+          { scope: 'user', key, unset: true },
+        ],
+        [
+          'http://daemon/workspaces/primary/settings',
+          { scope: 'workspace', key, unset: true },
+        ],
+      ]);
+    });
+
     it('POSTs the scope/key/value body and forwards the client id', async () => {
       const result = { key: 'general.language', value: 'zh-CN', scope: 'user' };
       const { fetch, calls } = recordingFetch(() => jsonResponse(200, result));

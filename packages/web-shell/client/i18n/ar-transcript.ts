@@ -391,6 +391,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.tokens': 'رمز',
   'contextUsage.used': 'مستخدم',
   'contextUsage.viewDetails': 'عرض التفاصيل',
+  'contextUsage.compactionSettings': 'إعدادات الضغط',
   'history.loadingEarlier': 'جارٍ تحميل الرسائل السابقة…',
   'history.capacityReached':
     'تم الوصول إلى حد عرض السجل. تبقى الرسائل الأقدم محفوظة.',
