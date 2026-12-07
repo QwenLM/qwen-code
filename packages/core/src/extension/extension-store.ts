@@ -141,6 +141,17 @@ export interface PrunedExtensionVersion {
 export interface PruneUnusedVersionsOptions {
   dryRun?: boolean;
   uninstall?: { identity: ExtensionIdentity; workspacePath: string };
+  /**
+   * Invoked inside the writable lock after a workspace binding is detached or
+   * an artifact is pruned, so workspace-scoped settings cleanup stays
+   * serialized with the binding/artifact lifecycle rather than racing a
+   * concurrent reinstall that recreates the binding and its settings.
+   */
+  cleanupWorkspaceSettings?: (
+    name: string,
+    id: string,
+    workspaceDir: string,
+  ) => Promise<void>;
 }
 
 export interface PruneUnusedVersionsResult {
@@ -2160,6 +2171,20 @@ export class ExtensionStore {
         await this.writeSnapshotUnlocked(targetSnapshot);
         committedSnapshot = targetSnapshot;
         if (detachedWorkspaceEnv) await cleanPrivateData(detachedWorkspaceEnv);
+        if (uninstall?.identity && uninstallWorkspace !== undefined) {
+          try {
+            await options.cleanupWorkspaceSettings?.(
+              uninstall.identity.name,
+              uninstall.identity.id,
+              uninstallWorkspace,
+            );
+          } catch (error) {
+            warnings.push({
+              code: 'extension_private_data_cleanup_failed',
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
       }
       const committedPruned: PrunedExtensionVersion[] = [];
       let pruneError: unknown;
@@ -2200,6 +2225,16 @@ export class ExtensionStore {
           }
           await cleanPrivateData(path.join(this.storeDir, 'workspace-env', id));
           await cleanPrivateData(this.agentPluginDataRoot(id));
+          for (const workspaceDir of item.detachedWorkspaces ?? []) {
+            try {
+              await options.cleanupWorkspaceSettings?.(name, id, workspaceDir);
+            } catch (error) {
+              warnings.push({
+                code: 'extension_private_data_cleanup_failed',
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
           committedPruned.push(item);
         } catch (error) {
           pruneError = error;

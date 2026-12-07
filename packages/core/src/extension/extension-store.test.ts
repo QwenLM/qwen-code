@@ -748,6 +748,66 @@ describe('ExtensionStore', () => {
     expect(preview.pruned[0]?.detachedWorkspaces).toEqual([workspacePath('a')]);
   });
 
+  it('invokes the workspace-settings cleanup callback for the detached workspace on uninstall', async () => {
+    const identity = {
+      id: 'e9'.repeat(32),
+      name: 'demo',
+      versionSlot: '1.0.0',
+    };
+    const store = makeStore();
+    const directory = store.resolveVersionedDirectory(
+      identity.name,
+      identity.versionSlot,
+    );
+    await fsp.mkdir(directory, { recursive: true });
+    await store.ensureInitialized([identity]);
+    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
+
+    const cleanup = vi.fn(async () => undefined);
+    await store.pruneUnusedVersions({
+      uninstall: { identity, workspacePath: workspacePath('a') },
+      cleanupWorkspaceSettings: cleanup,
+    });
+
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(cleanup).toHaveBeenCalledWith(
+      'demo',
+      identity.id,
+      workspacePath('a'),
+    );
+  });
+
+  it('invokes the workspace-settings cleanup callback for detached workspaces when pruning', async () => {
+    const identity = {
+      id: 'f0'.repeat(32),
+      name: 'demo',
+      versionSlot: '1.0.0',
+    };
+    const store = makeStore();
+    const directory = store.resolveVersionedDirectory(
+      identity.name,
+      identity.versionSlot,
+    );
+    await fsp.mkdir(directory, { recursive: true });
+    await store.ensureInitialized([identity]);
+    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
+
+    // Detach the workspace without pruning so the slot becomes reclaimable.
+    await store.pruneUnusedVersions({
+      uninstall: { identity, workspacePath: workspacePath('a') },
+    });
+
+    const cleanup = vi.fn(async () => undefined);
+    await store.pruneUnusedVersions({ cleanupWorkspaceSettings: cleanup });
+
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(cleanup).toHaveBeenCalledWith(
+      'demo',
+      identity.id,
+      workspacePath('a'),
+    );
+  });
+
   it('rejects loaded extension names that differ only by case', async () => {
     const store = makeStore();
     const projection = JSON.stringify({ unrelated });

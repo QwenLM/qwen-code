@@ -977,36 +977,25 @@ export class ExtensionManager {
   ): Promise<PruneUnusedVersionsResult> {
     const endMutation = this.beginMutation('pruneUnusedVersions');
     try {
-      const result = await this.extensionStore.pruneUnusedVersions(options);
+      const result = await this.extensionStore.pruneUnusedVersions({
+        ...options,
+        cleanupWorkspaceSettings: (name, id, workspaceDir) =>
+          clearWorkspaceExtensionSettings(name, id, {
+            workspaceDir,
+            workspaceEnvFilePath: this.extensionStore.workspaceEnvFilePath(
+              id,
+              workspaceDir,
+            ),
+          }),
+      });
       if (
         !options.dryRun &&
         (result.pruned.length > 0 || result.removedWorkspaceRefs > 0)
       ) {
-        const warnings = [...(result.warnings ?? [])];
         for (const item of result.pruned) {
-          const detachedWorkspaces = item.detachedWorkspaces ?? [];
-          for (const workspaceDir of detachedWorkspaces) {
-            try {
-              await clearWorkspaceExtensionSettings(item.name, item.id, {
-                workspaceDir,
-                workspaceEnvFilePath: this.extensionStore.workspaceEnvFilePath(
-                  item.id,
-                  workspaceDir,
-                ),
-              });
-            } catch (error) {
-              warnings.push({
-                code: 'extension_private_data_cleanup_failed',
-                error: getErrorMessage(error),
-              });
-            }
-          }
           this.dropCachedExtension(item.id);
         }
         this.applyStoreActivation(result.snapshot);
-        if (warnings.length > 0) {
-          return { ...result, warnings };
-        }
       }
       return result;
     } finally {
@@ -3390,7 +3379,9 @@ export class ExtensionManager {
                   userSettingsDir:
                     this.extensionStore.userSettingsDirectory(newExtensionName),
                   userSettingsKey: getExtensionId(newExtensionConfig, {
-                    ...installMetadata,
+                    ...(isIdempotentReuse && previous?.installMetadata
+                      ? previous.installMetadata
+                      : installMetadata),
                     versionKey: undefined,
                   }),
                   workspaceEnvFilePath:
@@ -4185,22 +4176,6 @@ export class ExtensionManager {
     if (artifactRemoved) this.dropCachedExtension(identity.id);
     if (isUpdate) return uninstallSnapshot;
     const warnings = [...(pruned?.warnings ?? [])];
-    if (policy?.versionSlot && (pruned?.removedWorkspaceRefs ?? 0) > 0) {
-      try {
-        await clearWorkspaceExtensionSettings(identity.name, identity.id, {
-          workspaceDir,
-          workspaceEnvFilePath: this.extensionStore.workspaceEnvFilePath(
-            identity.id,
-            workspaceDir,
-          ),
-        });
-      } catch (error) {
-        warnings.push({
-          code: 'extension_private_data_cleanup_failed',
-          error: getErrorMessage(error),
-        });
-      }
-    }
     if (artifactRemoved && deleteGitCredential) {
       try {
         await deleteGitCredential();

@@ -580,6 +580,67 @@ describe('single-store multi-version extensions', () => {
     );
   });
 
+  it('resolves the retained user-settings identity when reusing an artifact from another source', async () => {
+    const { root, sourcesDir, wsA, wsB, makeManager } = await setupHarness();
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+    try {
+      const settings = [
+        {
+          name: 'API Token',
+          description: 'Secret token',
+          envVar: 'API_TOKEN',
+          sensitive: true,
+        },
+      ];
+      const srcA = await createLocalExtensionSource(
+        path.join(sourcesDir, 'a'),
+        'secret-ext',
+        '1.0.0',
+        { settings },
+      );
+      const srcB = await createLocalExtensionSource(
+        path.join(sourcesDir, 'b'),
+        'secret-ext',
+        '1.0.0',
+        { settings },
+      );
+
+      const mgrA = await makeManager(wsA);
+      const first = await installWorkspaceVersion(
+        mgrA,
+        wsA,
+        { type: 'local', source: srcA },
+        async () => 'secret-a',
+      );
+      await updateSetting(
+        first.config,
+        first.id,
+        'API_TOKEN',
+        async () => 'user-value',
+        ExtensionSettingScope.USER,
+        mgrA.getExtensionSettingsPathOptions(first, wsA),
+      );
+
+      const mgrB = await makeManager(wsB);
+      const prompt = vi.fn(async () => 'unexpected');
+      const second = await installWorkspaceVersion(
+        mgrB,
+        wsB,
+        { type: 'local', source: srcB },
+        prompt,
+      );
+
+      expect(second.id).toBe(first.id);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(
+        mgrB.getExtensionSettingsPathOptions(second, wsB).userSettingsKey,
+      ).toBe(mgrA.getExtensionSettingsPathOptions(first, wsA).userSettingsKey);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('retains switched versions until explicit prune and preserves missing workspace references', async () => {
     const { versionsDir, sourcesDir, wsA, wsB, makeManager } =
       await setupHarness();
