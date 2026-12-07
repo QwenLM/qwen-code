@@ -1281,9 +1281,16 @@ export function createManager(config, dependencies = {}) {
           existing = '';
         }
         if (isLiveToken(existing)) {
-          // rename() overwrites whatever a racer linked during the window, so a
-          // live owner's token is always put back and never deleted.
-          await rename(stalePath, lockPath);
+          // Restore the live token via link() (exclusive create), never an
+          // overwriting rename(): a racer that claimed the lock during this
+          // quarantine window keeps it, and the displaced live owner detects
+          // the loss through its own settle re-read.
+          try {
+            await link(stalePath, lockPath);
+          } catch (restoreError) {
+            if (restoreError.code !== 'EEXIST') throw restoreError;
+          }
+          await rm(stalePath, { force: true });
           throw new Error('Could not acquire manager lock');
         }
         // Confirmed stale: drop the residue and retry the link.
