@@ -674,19 +674,31 @@ describe('session-transcript-prefix-hash', () => {
     expect(chunksSeen).toBe(1);
   });
 
-  it('bounds pure-JS midstate delta hashing via shouldAvoidPureJsMidstateDelta', () => {
+  it('bounds pure-JS midstate delta hashing via shouldAvoidPureJsMidstateDelta (size cap and base/delta ratio)', () => {
     vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
     expect(
-      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1),
+      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1, 1024),
     ).toBe(false);
-    expect(shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES)).toBe(
-      true,
-    );
+    expect(
+      shouldAvoidPureJsMidstateDelta(
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+        MAX_JS_MIDSTATE_DELTA_BYTES * 16,
+      ),
+    ).toBe(true);
+    // R1-1: When base > 16 * delta (e.g., 900 MiB base + 2 MiB append), keep
+    // O(delta) midstate instead of paying an O(base) native re-read.
+    expect(
+      shouldAvoidPureJsMidstateDelta(
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+        MAX_JS_MIDSTATE_DELTA_BYTES * 16 + 1,
+      ),
+    ).toBe(false);
 
     // Lower threshold tightens the cap proportionally
     vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '16384');
-    expect(shouldAvoidPureJsMidstateDelta(16383)).toBe(false);
-    expect(shouldAvoidPureJsMidstateDelta(16384)).toBe(true);
+    expect(shouldAvoidPureJsMidstateDelta(16383, 16384)).toBe(false);
+    expect(shouldAvoidPureJsMidstateDelta(16384, 16384)).toBe(true);
+    expect(shouldAvoidPureJsMidstateDelta(16384, 16384 * 17)).toBe(false);
 
     // Higher threshold never relaxes the cap above MAX_JS_MIDSTATE_DELTA_BYTES
     vi.stubEnv(
@@ -694,11 +706,14 @@ describe('session-transcript-prefix-hash', () => {
       String(MAX_JS_MIDSTATE_DELTA_BYTES * 10),
     );
     expect(
-      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1),
+      shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES - 1, 1024),
     ).toBe(false);
-    expect(shouldAvoidPureJsMidstateDelta(MAX_JS_MIDSTATE_DELTA_BYTES)).toBe(
-      true,
-    );
+    expect(
+      shouldAvoidPureJsMidstateDelta(
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+        MAX_JS_MIDSTATE_DELTA_BYTES,
+      ),
+    ).toBe(true);
   });
 
   it('reads exact byte ranges in updateHashFromRange and honors mid-stream AbortSignal and truncation', async () => {

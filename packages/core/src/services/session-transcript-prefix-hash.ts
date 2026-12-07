@@ -26,15 +26,27 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 export const PREFIX_HASH_CHUNK_BYTES = 256 * 1024;
 export const PREFIX_CHUNK_SIZE = 1024 * 1024;
 export const MAX_JS_MIDSTATE_DELTA_BYTES = 2 * 1024 * 1024;
+export const JS_MIDSTATE_DELTA_BASE_RATIO = 16;
 export const PREFIX_SHA256_HEX_LENGTH = 64;
 export const PREFIX_SHA256_PLACEHOLDER = '0'.repeat(PREFIX_SHA256_HEX_LENGTH);
 
-export function shouldAvoidPureJsMidstateDelta(deltaBytes: number): boolean {
+// Clamp pure-JS double hashing at min(rustMinBytes, 2 MiB) to mirror the
+// base-side preferMidstate boundary, and only pay the O(base) native OpenSSL
+// re-verify when the delta is large enough relative to the base
+// (deltaBytes * 16 >= baseBytes) that re-reading the base beats pure-JS
+// continuation.
+export function shouldAvoidPureJsMidstateDelta(
+  deltaBytes: number,
+  baseBytes: number,
+): boolean {
+  if (deltaBytes <= 0) return false;
   const cap = Math.min(
     getRustTranscriptIndexMinBytes(),
     MAX_JS_MIDSTATE_DELTA_BYTES,
   );
-  return deltaBytes >= cap;
+  return (
+    deltaBytes >= cap && deltaBytes * JS_MIDSTATE_DELTA_BASE_RATIO >= baseBytes
+  );
 }
 
 export type SessionTranscriptIndexCacheAdmissionReason =
@@ -546,7 +558,13 @@ export function buildVerifiedPrefixFromRustUpgrade(
   };
 }
 
-async function openRegularFileForHash(
+function closeReadOnlyHandleBestEffort(handle: fsp.FileHandle): Promise<void> {
+  // Ignore close errors on read-only handles so cleanup never masks the
+  // primary read result or refusal/abort error.
+  return handle.close().catch(() => {});
+}
+
+export async function openRegularTranscriptFile(
   filePath: string,
   signal?: AbortSignal,
 ): Promise<fsp.FileHandle | undefined> {
@@ -561,7 +579,8 @@ async function openRegularFileForHash(
       code === 'ELOOP' ||
       code === 'ENOENT' ||
       code === 'ENOTDIR' ||
-      code === 'EISDIR'
+      code === 'EISDIR' ||
+      code === 'ENXIO'
     ) {
       return undefined;
     }
@@ -571,12 +590,12 @@ async function openRegularFileForHash(
     signal?.throwIfAborted();
     const stats = await handle.stat();
     if (!stats.isFile()) {
-      await handle.close().catch(() => {});
+      await closeReadOnlyHandleBestEffort(handle);
       return undefined;
     }
     return handle;
   } catch (error) {
-    await handle.close().catch(() => {});
+    await closeReadOnlyHandleBestEffort(handle);
     throw error;
   }
 }
@@ -588,7 +607,7 @@ export async function verifyByteIsNewline(
 ): Promise<boolean> {
   signal?.throwIfAborted();
   if (offset < 0) return false;
-  const handle = await openRegularFileForHash(filePath, signal);
+  const handle = await openRegularTranscriptFile(filePath, signal);
   if (!handle) return false;
   try {
     signal?.throwIfAborted();
@@ -596,10 +615,13 @@ export async function verifyByteIsNewline(
     const { bytesRead } = await handle.read(buffer, 0, 1, offset);
     return bytesRead === 1 && buffer[0] === 0x0a;
   } finally {
-    await handle.close().catch(() => {});
+    await closeReadOnlyHandleBestEffort(handle);
   }
 }
 
+// Empty ranges (endExclusive === startOffset) are treated as a zero-byte no-op
+// without opening the path (true unless requireTrailingNewline is set), matching
+// updateHashFromRange's contract; non-empty ranges enforce openRegularTranscriptFile.
 async function readRegularFileRange(params: {
   filePath: string;
   startOffset: number;
@@ -621,7 +643,7 @@ async function readRegularFileRange(params: {
   signal?.throwIfAborted();
   if (startOffset < 0 || endExclusive < startOffset) return false;
   if (endExclusive === startOffset) return !requireTrailingNewline;
-  const handle = await openRegularFileForHash(filePath, signal);
+  const handle = await openRegularTranscriptFile(filePath, signal);
   if (!handle) return false;
 
   const expectedLength = endExclusive - startOffset;
@@ -646,7 +668,7 @@ async function readRegularFileRange(params: {
       if (afterChunk) await afterChunk(bytesRead, signal);
     }
   } finally {
-    await handle.close().catch(() => {});
+    await closeReadOnlyHandleBestEffort(handle);
   }
   if (bytesReadTotal !== expectedLength) return false;
   if (requireTrailingNewline && lastByte !== 0x0a) return false;

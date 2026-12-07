@@ -3721,10 +3721,24 @@ describe('SessionTranscriptReader', () => {
       ...chain('prompt', 'answer'),
       branchCheckpoint('checkpoint-1'),
     ]);
-    const page = await readPage({ ...BACK, limit: 2 });
-    expect(uuids(page.records)).toContain('a1');
-    expect(page.branchPointsByAssistantUuid).toEqual({ a1: 'checkpoint-1' });
-    expect(vi.mocked(fs.open)).toHaveBeenCalledTimes(1);
+    const openSpy = vi.spyOn(fsSync.promises, 'open');
+    try {
+      const page = await readPage({ ...BACK, limit: 2 });
+      expect(uuids(page.records)).toContain('a1');
+      expect(page.branchPointsByAssistantUuid).toEqual({ a1: 'checkpoint-1' });
+      // Cold read: 1 open for index build + 1 open for page records (0 extra opens for branch points).
+      expect(openSpy).toHaveBeenCalledTimes(2);
+
+      openSpy.mockClear();
+      const cachedPage = await readPage({ ...BACK, limit: 2 });
+      expect(cachedPage.branchPointsByAssistantUuid).toEqual({
+        a1: 'checkpoint-1',
+      });
+      // Warm index: 1 single open shared across page records and branch-point projection.
+      expect(openSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('does not advertise a checkpoint shadowed by an earlier duplicate record', async () => {
@@ -12012,6 +12026,225 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         setSessionScannerSpawnForTesting(undefined);
         setSessionTranscriptIndexBuildModeHookForTest(undefined);
       }
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'retains midstate on Rust fallback when base exceeds 16x delta (R1-1) and on below-threshold small appends',
+    async () => {
+      const sid = 'ffffffff-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const threshold = 4 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      // Base ~180 KiB (> 16x the ~8 KiB fallback delta below)
+      const baseLine = `${JSON.stringify({
+        uuid: 'rat-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-07T02:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'A'.repeat(180 * 1024) },
+        message: { role: 'user', parts: [{ text: 'large base' }] },
+      })}\n`;
+      await fs.writeFile(filePath, baseLine, 'utf8');
+
+      const verifyCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+
+      try {
+        await reader.readTurnIndexPage(sid);
+
+        // 1) Append an ~8 KiB delta (>= 4 KiB threshold, but base/delta > 20x > 16x)
+        // with prune-transcript forced to fail. Because base dominates, the guard
+        // must NOT pay an O(base) re-read or drop midstate.
+        const mediumDelta = `${JSON.stringify({
+          uuid: 'rat-u2',
+          parentUuid: 'rat-u1',
+          sessionId: sid,
+          timestamp: '2026-12-07T02:01:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'B'.repeat(8 * 1024) },
+          message: { role: 'user', parts: [{ text: 'medium fallback delta' }] },
+        })}\n`;
+        await fs.appendFile(filePath, mediumDelta, 'utf8');
+
+        setSessionScannerSpawnForTesting(((
+          _cmd: string,
+          _args: readonly string[],
+          _opts: SpawnOptions,
+        ) => {
+          const proc = new EventEmitter() as EventEmitter & {
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+            unref: () => void;
+          };
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          proc.unref = () => {};
+          queueMicrotask(() => {
+            proc.stdout.end();
+            proc.stderr.end('simulated helper failure');
+            proc.emit('close', 1, null);
+          });
+          return proc;
+        }) as unknown as SessionScannerSpawn);
+        try {
+          const r2 = await reader.readTurnIndexPage(sid);
+          expect(r2.totalTurns).toBe(2);
+        } finally {
+          setSessionScannerSpawnForTesting(undefined);
+        }
+
+        // 2) Two consecutive below-threshold small appends: because midstate was
+        // preserved in step 1 AND kept on below-threshold appends, BOTH follow-up
+        // reads must stay on `--expected-chunk-root` (never `--expected-sha256`).
+        for (const [idx, prev] of [
+          ['rat-u3', 'rat-u2'],
+          ['rat-u4', 'rat-u3'],
+        ] as const) {
+          await fs.appendFile(
+            filePath,
+            `${JSON.stringify({
+              uuid: idx,
+              parentUuid: prev,
+              sessionId: sid,
+              timestamp: '2026-12-07T02:02:00.000Z',
+              type: 'user',
+              provenance: 'real_user',
+              cwd: workspaceCwd,
+              message: { role: 'user', parts: [{ text: `small ${idx}` }] },
+            })}\n`,
+            'utf8',
+          );
+          const r = await reader.readTurnIndexPage(sid);
+          expect(r.totalTurns).toBe(idx === 'rat-u3' ? 3 : 4);
+        }
+
+        expect(verifyCalls).toHaveLength(3);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+        expect(verifyCalls[1]).toContain('--expected-chunk-root');
+        expect(verifyCalls[2]).toContain('--expected-chunk-root');
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+        setSessionScannerSpawnForTesting(undefined);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlinked (non-empty and empty) and FIFO transcripts in content readers rather than following or blocking (R1-2)',
+    async () => {
+      const sid = '12121212-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const targetPath = path.join(tempRoot, 'outside-target.jsonl');
+      await fs.writeFile(
+        targetPath,
+        `${JSON.stringify({
+          uuid: 'sym-u1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2026-12-07T02:00:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'secret outside target' }] },
+        })}\n`,
+        'utf8',
+      );
+      await fs.symlink(targetPath, filePath);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+
+      await expect(reader.readTurnIndexPage(sid)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
+
+      // Empty symlink target (stat.size === 0) must still be refused.
+      const sidEmptySym = '12121212-2222-4333-8444-555555555556';
+      const emptySymPath = reader.getSessionFilePath(sidEmptySym);
+      const emptyTarget = path.join(tempRoot, 'empty-target.jsonl');
+      await fs.writeFile(emptyTarget, '', 'utf8');
+      await fs.symlink(emptyTarget, emptySymPath);
+      await expect(reader.readTurnIndexPage(sidEmptySym)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
+
+      // Named FIFO (stat.size === 0) must be refused non-blockingly.
+      const sidFifo = '12121212-2222-4333-8444-555555555557';
+      const fifoPath = reader.getSessionFilePath(sidFifo);
+      const { execFileSync } = await import('node:child_process');
+      execFileSync('mkfifo', [fifoPath]);
+      await expect(reader.readTurnIndexPage(sidFifo)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
+
+      // Cached index followed by rename+symlink back to the same inode:
+      // fsp.stat() follows the link and hits the cache, so readPage() reaches
+      // withAggregatedRecordReadContext which must still refuse via O_NOFOLLOW.
+      const sidSwap = '12121212-2222-4333-8444-555555555558';
+      const swapPath = reader.getSessionFilePath(sidSwap);
+      await fs.writeFile(
+        swapPath,
+        `${JSON.stringify({
+          uuid: 'swap-u1',
+          parentUuid: null,
+          sessionId: sidSwap,
+          timestamp: '2026-12-07T02:00:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'swap target' }] },
+        })}\n`,
+        'utf8',
+      );
+      const warmed = await reader.readTurnIndexPage(sidSwap);
+      expect(warmed.totalTurns).toBe(1);
+      const relocated = path.join(tempRoot, 'relocated-same-inode.jsonl');
+      await fs.rename(swapPath, relocated);
+      await fs.symlink(relocated, swapPath);
+      await expect(reader.readPage(sidSwap)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
     },
   );
 });
