@@ -72,22 +72,24 @@ public class HarnessEventIngest {
             try {
                 if (record(turn, owner, request, events, cursor)) {
                     harness.observeTerminal(tenantId, sessionId, request.writerId(), turn.promptId());
-                    return receipt(tenantId, sessionId, request, true);
+                    return receipt(store.findTurn(tenantId, sessionId, turn.turnId())
+                            .map(HarnessEventIngest::cursor).orElse(request.throughSequence()), true);
                 }
             } catch (IllegalStateException lost) {
                 requireOwned(tenantId, sessionId, request, owner);
                 throw lost;
             }
+            cursor = request.throughSequence();
         }
         if (request.end() != null) {
             end(turn, owner, request, committedSequence);
-            return receipt(tenantId, sessionId, request, false);
+            return receipt(cursor, false);
         }
         if (!store.renewTurn(tenantId, sessionId, turn.turnId(), owner, leaseDuration)) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Harness no longer holds the Turn.", null);
         }
-        return receipt(tenantId, sessionId, request, false);
+        return receipt(cursor, false);
     }
 
     private boolean record(TurnRecord turn, String owner, IngestEventsRequest request,
@@ -102,9 +104,7 @@ public class HarnessEventIngest {
         recorder.flush();
         // Envelopes the Turn filtered out still move its cursor to the end
         // of the batch, so an end marker can prove the journal was drained.
-        TurnRecord recorded = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
-                .orElseThrow();
-        if (cursor(recorded) < request.throughSequence()) {
+        if (recorder.acceptedThrough() < request.throughSequence()) {
             store.recordHarnessEvents(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
                     request.eventEpoch(), List.of(new HarnessEvent(request.throughSequence(),
                             request.writerId() + ":" + request.eventEpoch() + ":"
@@ -159,10 +159,7 @@ public class HarnessEventIngest {
         return turn;
     }
 
-    private IngestReceipt receipt(String tenantId, String sessionId, IngestEventsRequest request,
-            boolean terminal) {
-        long cursor = store.findTurn(tenantId, sessionId, request.turnId()).map(HarnessEventIngest::cursor)
-                .orElse(request.throughSequence());
+    private IngestReceipt receipt(long cursor, boolean terminal) {
         return new IngestReceipt(cursor, renewInterval.toMillis(), terminal);
     }
 

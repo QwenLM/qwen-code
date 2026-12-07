@@ -6668,6 +6668,8 @@ describe('loadUsageHistoryWithLive — replay cache + selective scan', () => {
 
     const parseInputLengths: number[] = [];
     const origParse = JSON.parse;
+    const prevDisableRust = process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
     const spy = vi.spyOn(JSON, 'parse').mockImplementation((text: string) => {
       parseInputLengths.push(text.length);
       return origParse(text);
@@ -6680,6 +6682,11 @@ describe('loadUsageHistoryWithLive — replay cache + selective scan', () => {
       expect(Math.max(...parseInputLengths)).toBeLessThan(10_000);
     } finally {
       spy.mockRestore();
+      if (prevDisableRust === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = prevDisableRust;
+      }
     }
   });
 
