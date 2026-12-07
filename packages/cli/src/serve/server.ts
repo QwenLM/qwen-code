@@ -252,6 +252,7 @@ import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatc
 import {
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
+  hostedHarnessMaxTurns,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
@@ -2857,6 +2858,7 @@ export function createServeApp(
         sseAdmissionCaps,
         daemonLog,
         maxSessions: hostedHarnessMaxSessions(),
+        maxTurns: hostedHarnessMaxTurns(),
         // Only the validated work origin may carry both plaintext protocols.
         ...(workUrl?.protocol === 'http:'
           ? { insecureSessionStoreOrigin: workUrl.origin }
@@ -2889,6 +2891,7 @@ export function createServeApp(
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeClaimSlots,
         preparationSlots: preparation.freeSlots,
+        turnSlots: ordinary.freeTurnSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
         health,

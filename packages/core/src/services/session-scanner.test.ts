@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -29,6 +29,7 @@ import {
   sessionScannerPath,
   setSessionScannerExecFileForTesting,
   setSessionScannerSpawnForTesting,
+  verifyTranscriptPrefixWithRust,
   type SessionScannerExecFile,
   type SessionScannerSpawn,
 } from './session-scanner.js';
@@ -52,6 +53,9 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('linux', 'arm64')).toMatch(
       /vendor[/\\]session-scan[/\\]arm64-linux[/\\]qwen-session-scan$/,
     );
+    expect(sessionScannerPath('linux', 'riscv64')).toMatch(
+      /vendor[/\\]session-scan[/\\]riscv64-linux[/\\]qwen-session-scan$/,
+    );
     expect(sessionScannerPath('darwin', 'arm64')).toMatch(
       /vendor[/\\]session-scan[/\\]arm64-darwin[/\\]qwen-session-scan$/,
     );
@@ -61,18 +65,35 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('freebsd', 'x64')).toBeUndefined();
   });
 
-  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, and arm64-darwin', () => {
-    for (const [arch, machine] of [
-      ['x64', 62],
-      ['arm64', 183],
+  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, riscv64-linux, and arm64-darwin', () => {
+    const hasElf64PtInterp = (binary: Buffer): boolean => {
+      if (binary.length < 64) return false;
+      const phoff = Number(binary.readBigUInt64LE(32));
+      const phentsize = binary.readUInt16LE(54);
+      const phnum = binary.readUInt16LE(56);
+      for (let i = 0; i < phnum; i += 1) {
+        const offset = phoff + i * phentsize;
+        if (offset + 4 <= binary.length && binary.readUInt32LE(offset) === 3) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const [arch, machine, expectStatic] of [
+      ['x64', 62, false],
+      ['arm64', 183, false],
+      ['riscv64', 243, true],
     ] as const) {
       const linuxBinary = sessionScannerPath('linux', arch);
       expect(linuxBinary).toBeDefined();
-      const linuxHeader = fs.readFileSync(linuxBinary!).subarray(0, 20);
+      const binaryBytes = fs.readFileSync(linuxBinary!);
+      const linuxHeader = binaryBytes.subarray(0, 20);
       expect([...linuxHeader.subarray(0, 4)]).toEqual([0x7f, 0x45, 0x4c, 0x46]);
       expect(linuxHeader[4]).toBe(2);
       expect(linuxHeader[5]).toBe(1);
       expect(linuxHeader.readUInt16LE(18)).toBe(machine);
+      expect(hasElf64PtInterp(binaryBytes)).toBe(!expectStatic);
       if (process.platform !== 'win32') {
         expect(fs.statSync(linuxBinary!).mode & 0o111).not.toBe(0);
       }
@@ -118,17 +139,20 @@ describe('session-scanner helper resolution', () => {
     ).toBeUndefined();
   });
 
-  it('pins Linux x86_64 and aarch64 O_NOFOLLOW literals in session-scan source', () => {
+  it('pins Linux x86_64, aarch64, and riscv64 O_NOFOLLOW literals in session-scan source', () => {
     const rsPath = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       '../../vendor/session-scan/src/qwen-session-scan.rs',
     );
     const source = fs.readFileSync(rsPath, 'utf8');
     expect(source).toMatch(
-      /target_arch = "x86_64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
+      /target_arch = "x86_64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
     );
     expect(source).toMatch(
-      /target_arch = "aarch64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+      /target_arch = "aarch64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+    );
+    expect(source).toMatch(
+      /target_arch = "riscv64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
     );
   });
 
@@ -665,6 +689,568 @@ describe.skipIf(!hasLocalScanner)(
       const fallbackResult = await listWithMode(true);
       expect(fallbackResult.items).toHaveLength(1);
       expect(fallbackResult.items[0]?.sessionId).toBe(id);
+    });
+
+    it('matches JS with zero fallbacks on ordinary sessions containing large early snapshots without session_source (#19307)', async () => {
+      const base = 1_760_050_000_000;
+      const ids = {
+        singleAttrSnap: '31111111-1111-4111-8111-111111111101',
+        comboSnaps: '31111111-1111-4111-8111-111111111102',
+        fitsAttrSnap: '31111111-1111-4111-8111-111111111103',
+        postSnapSource: '31111111-1111-4111-8111-111111111104',
+        promptAfterSnap: '31111111-1111-4111-8111-111111111105',
+        utf8ChunkCross: '31111111-1111-4111-8111-111111111106',
+        over1MiBSnap: '31111111-1111-4111-8111-111111111107',
+        gluedPostSnap: '31111111-1111-4111-8111-111111111108',
+        foreignMalformed: '31111111-1111-4111-8111-111111111109',
+        lateParentSeam: '31111111-1111-4111-8111-111111111110',
+        lateParentPastCap: '31111111-1111-4111-8111-111111111111',
+        over1MiBNoSource: '31111111-1111-4111-8111-111111111112',
+        multiFragment200k: '31111111-1111-4111-8111-111111111113',
+        fitsGluedPostSnap: '31111111-1111-4111-8111-111111111114',
+      };
+
+      // 1. Real issue #19307 shape: parent_session + head title + prompt + 115 KiB
+      // attribution_snapshot + mid-file title (must NOT override head 64 KiB title)
+      // + 50 KiB memory_catalog_snapshot + large tail with no title/source.
+      writeSession(
+        ids.singleAttrSnap,
+        [
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-a' },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'custom_title',
+            systemPayload: {
+              customTitle: '首 64KiB 标题',
+              titleSource: 'manual',
+            },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'session_approval_mode',
+          }),
+          makeLine(ids.singleAttrSnap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Large attribution prompt' }],
+            },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'file_history_snapshot',
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(115 * 1024) },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '中部标题', titleSource: 'auto' },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(50 * 1024),
+          }),
+          makeLine(ids.singleAttrSnap, 'assistant', {
+            padding: 'x'.repeat(70 * 1024),
+          }),
+          makeLine(ids.singleAttrSnap, 'assistant', {
+            padding: 'y'.repeat(10 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 9_000,
+      );
+
+      // 2. Cumulative 50 KiB attribution_snapshot + 73 KiB memory_catalog_snapshot
+      writeSession(
+        ids.comboSnaps,
+        [
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-b' },
+          }),
+          makeLine(ids.comboSnaps, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Combo snapshots prompt' }],
+            },
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(50 * 1024) },
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'permission_context_snapshot',
+            padding: 'p'.repeat(1024),
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(73 * 1024),
+          }),
+          makeLine(ids.comboSnaps, 'assistant', {
+            padding: 'z'.repeat(20 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 8_000,
+      );
+
+      // 3. `fits` range (64 KiB < size <= 128 KiB) with no trailing newline,
+      // placing custom_title strictly inside the first 64 KiB (and strictly
+      // outside the last 64 KiB tail) and parent_session + user prompt strictly
+      // AFTER the 72 KiB snapshot so both the `fits` continuation and head-title
+      // fallback are proven non-vacuously on both Rust and JS.
+      const fitsHeadPrefix = [
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'session_approval_mode',
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 'fits 首 64KiB 标题',
+            titleSource: 'manual',
+          },
+        }),
+      ].join('\n');
+      const fitsBody = [
+        fitsHeadPrefix,
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'f'.repeat(72 * 1024) },
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'fits-parent' },
+        }),
+        makeLine(ids.fitsAttrSnap, 'user', {
+          message: { role: 'user', parts: [{ text: 'Fits range prompt' }] },
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'channel', sourceId: 'fits-chan' },
+        }),
+      ].join('\n');
+      const fitsSize = Buffer.byteLength(fitsBody);
+      expect(fitsSize).toBeGreaterThan(64 * 1024);
+      expect(fitsSize).toBeLessThanOrEqual(128 * 1024);
+      expect(fitsSize - 64 * 1024).toBeGreaterThan(
+        Buffer.byteLength(fitsHeadPrefix),
+      );
+      writeSession(ids.fitsAttrSnap, fitsBody, base + 7_000);
+
+      // 4. Post-snapshot session_source and parent_session past 100 KiB
+      writeSession(
+        ids.postSnapSource,
+        [
+          makeLine(ids.postSnapSource, 'user', {
+            message: { role: 'user', parts: [{ text: 'Post-snap source' }] },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 's'.repeat(100 * 1024) },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'late-parent' },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'late-chan' },
+          }),
+          makeLine(ids.postSnapSource, 'assistant', {
+            padding: 't'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 6_000,
+      );
+
+      // 5. Large snapshot BEFORE first user prompt (line 1 snapshot, line 2 prompt)
+      writeSession(
+        ids.promptAfterSnap,
+        [
+          makeLine(ids.promptAfterSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-before-prompt' },
+          }),
+          makeLine(ids.promptAfterSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'b'.repeat(95 * 1024) },
+          }),
+          makeLine(ids.promptAfterSnap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Prompt after snapshot' }],
+            },
+          }),
+          makeLine(ids.promptAfterSnap, 'assistant', {
+            padding: 'c'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 5_000,
+      );
+
+      // 6. Multi-byte UTF-8 straddling the 64 KiB continuation boundary inside
+      // the extracted prompt itself (plus a second snapshot crossing 128 KiB).
+      // Derive u1's snapshot length from templates so this stays positive even
+      // on hosts with very long TMPDIR paths.
+      const u0 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'parent-utf8-cross' },
+      });
+      const u1Template = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: '' },
+      });
+      const u2Template = makeLine(ids.utf8ChunkCross, 'user', {
+        padding: '',
+        message: { role: 'user', parts: [{ text: '中文边界🎉' }] },
+      });
+      const u2TextOffset = Buffer.byteLength(
+        u2Template.slice(0, u2Template.indexOf('中文边界🎉')),
+      );
+      const u2Pad = 256;
+      const u1SnapLen =
+        64 * 1024 -
+        Buffer.byteLength(`${u0}\n${u1Template}\n`) -
+        u2TextOffset -
+        u2Pad -
+        1;
+      expect(u1SnapLen).toBeGreaterThan(0);
+      const u1 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 'a'.repeat(u1SnapLen) },
+      });
+      const u2 = makeLine(ids.utf8ChunkCross, 'user', {
+        padding: 'q'.repeat(u2Pad),
+        message: {
+          role: 'user',
+          parts: [{ text: '中文边界🎉' }],
+        },
+      });
+      const u3 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'memory_catalog_snapshot',
+        padding: 'm'.repeat(70 * 1024),
+      });
+      const u4 = makeLine(ids.utf8ChunkCross, 'assistant', {
+        padding: 'd'.repeat(70 * 1024),
+      });
+      const utf8Raw = Buffer.from([u0, u1, u2, u3, u4].join('\n') + '\n');
+      expect(utf8Raw[64 * 1024 - 1]).toBe(0xe4);
+      expect(utf8Raw[64 * 1024]).toBe(0xb8);
+      expect(utf8Raw[64 * 1024 + 1]).toBe(0xad);
+      writeSession(ids.utf8ChunkCross, utf8Raw.toString('utf8'), base + 4_000);
+
+      // 7. Snapshot exceeding 1 MiB cap without session_source -> fallback on both
+      writeSession(
+        ids.over1MiBSnap,
+        [
+          makeLine(ids.over1MiBSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Over 1 MiB snapshot' }] },
+          }),
+          makeLine(ids.over1MiBSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'o'.repeat(1050 * 1024) },
+          }),
+          makeLine(ids.over1MiBSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'over-cap' },
+          }),
+          makeLine(ids.over1MiBSnap, 'assistant', {
+            padding: 'e'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 3_000,
+      );
+
+      // 8. Glued `}{` record attached to a 90 KiB snapshot -> fallback on both
+      writeSession(
+        ids.gluedPostSnap,
+        [
+          makeLine(ids.gluedPostSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Glued post-snap' }] },
+          }),
+          makeLine(ids.gluedPostSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'g'.repeat(90 * 1024) },
+          }) +
+            makeLine(ids.gluedPostSnap, 'system', {
+              subtype: 'session_source',
+              systemPayload: { sourceType: 'channel', sourceId: 'glued-chan' },
+            }),
+          makeLine(ids.gluedPostSnap, 'assistant', {
+            padding: 'h'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 2_000,
+      );
+
+      // 9. Foreign-project session with 90 KiB snapshot + malformed line 2 ->
+      // both Rust and JS escalate to fallback before project filtering, so
+      // catalogReadFallbacks matches identically.
+      writeSession(
+        ids.foreignMalformed,
+        [
+          makeLine(
+            ids.foreignMalformed,
+            'user',
+            { message: { role: 'user', parts: [{ text: 'Foreign' }] } },
+            otherRoot,
+          ),
+          makeLine(
+            ids.foreignMalformed,
+            'system',
+            {
+              subtype: 'attribution_snapshot',
+              systemPayload: { snapshot: 'x'.repeat(90 * 1024) },
+            },
+            otherRoot,
+          ),
+          '{not valid json',
+          makeLine(ids.foreignMalformed, 'assistant', {
+            padding: 'y'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 1_000,
+      );
+
+      // 10. `session_source` ends right at the 128 KiB chunk seam and
+      // `parent_session` starts on byte 131072 (chunk 2) -> continuation must
+      // NOT break early on prompt+sourceType; both tracks keep `late-parent`
+      // with 0 fallbacks.
+      const s0 = makeLine(ids.lateParentSeam, 'user', {
+        message: { role: 'user', parts: [{ text: 'Late parent chunk seam' }] },
+      });
+      const s2 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'channel', sourceId: 'seam-chan' },
+      });
+      const s3 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'seam-parent' },
+      });
+      const s4 = makeLine(ids.lateParentSeam, 'assistant', {
+        padding: 'z'.repeat(70 * 1024),
+      });
+      const seamTemplate = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: '' },
+      });
+      const seamPad =
+        128 * 1024 - Buffer.byteLength(`${s0}\n${seamTemplate}\n${s2}\n`);
+      expect(seamPad).toBeGreaterThan(64 * 1024);
+      const s1 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 's'.repeat(seamPad) },
+      });
+      const seamPrefix = `${s0}\n${s1}\n${s2}\n`;
+      expect(Buffer.byteLength(seamPrefix)).toBe(128 * 1024);
+      writeSession(
+        ids.lateParentSeam,
+        `${seamPrefix}${s3}\n${s4}\n`,
+        base + 900,
+      );
+
+      // 11. `session_source` resolved inside chunk 1, then a >1 MiB snapshot
+      // pushes `parent_session` past the 1 MiB cap -> both tracks fall back so
+      // `past-cap-parent` is preserved.
+      writeSession(
+        ids.lateParentPastCap,
+        [
+          makeLine(ids.lateParentPastCap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Late parent past cap' }],
+            },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(100 * 1024) },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'cap-chan' },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(1050 * 1024),
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'past-cap-parent' },
+          }),
+          makeLine(ids.lateParentPastCap, 'assistant', {
+            padding: 'p'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 800,
+      );
+
+      // 12. >1 MiB snapshot with genuinely no session_source anywhere -> fallback
+      writeSession(
+        ids.over1MiBNoSource,
+        [
+          makeLine(ids.over1MiBNoSource, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Over 1 MiB no source' }],
+            },
+          }),
+          makeLine(ids.over1MiBNoSource, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'n'.repeat(1050 * 1024) },
+          }),
+          makeLine(ids.over1MiBNoSource, 'assistant', {
+            padding: 'q'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 700,
+      );
+
+      // 13. Single ~200 KiB record spanning 3+ 64 KiB chunks (forces multi-fragment
+      // pendingParts / pending_len accumulation before terminating newline) ->
+      // stays on fast path with 0 fallbacks and recovers trailing metadata.
+      writeSession(
+        ids.multiFragment200k,
+        [
+          makeLine(ids.multiFragment200k, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Multi-fragment 200 KiB record' }],
+            },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'm'.repeat(200 * 1024) },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'multi-frag-parent' },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'multi-frag' },
+          }),
+          makeLine(ids.multiFragment200k, 'assistant', {
+            padding: 'r'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 600,
+      );
+
+      // 14. `fits` range (64 KiB < size <= 128 KiB) with a glued `}{` record
+      // in the 64-128 KiB remainder -> both Rust and JS fall back and recover
+      // the glued parent_session and session_source.
+      const fitsGluedBody = [
+        makeLine(ids.fitsGluedPostSnap, 'user', {
+          message: {
+            role: 'user',
+            parts: [{ text: 'Fits glued post-snap' }],
+          },
+        }),
+        makeLine(ids.fitsGluedPostSnap, 'system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'g'.repeat(72 * 1024) },
+        }) +
+          makeLine(ids.fitsGluedPostSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'fits-glued-parent' },
+          }) +
+          makeLine(ids.fitsGluedPostSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: {
+              sourceType: 'channel',
+              sourceId: 'fits-glued-chan',
+            },
+          }),
+      ].join('\n');
+      expect(Buffer.byteLength(fitsGluedBody)).toBeGreaterThan(64 * 1024);
+      expect(Buffer.byteLength(fitsGluedBody)).toBeLessThanOrEqual(128 * 1024);
+      writeSession(ids.fitsGluedPostSnap, fitsGluedBody, base + 500);
+
+      const jsRes = await listWithMode(false, { size: 100 });
+      const rustRes = await listWithMode(true, { size: 100 });
+      const baseline = await service.listSessions({ size: 100 });
+
+      expect(rustRes).toEqual(jsRes);
+      // Only over1MiBSnap, gluedPostSnap, foreignMalformed, lateParentPastCap,
+      // over1MiBNoSource, and fitsGluedPostSnap fall back (6 total); all 8
+      // ordinary large-snapshot sessions stay on the fast path with 0 fallbacks.
+      expect(rustRes.catalogReadFallbacks).toBe(6);
+      expect(rustRes.items).toHaveLength(13);
+      expect(
+        rustRes.items.map((item) => ({ ...item, goalObjective: undefined })),
+      ).toEqual(
+        baseline.items.map((item) => ({ ...item, goalObjective: undefined })),
+      );
+
+      const byId = new Map(rustRes.items.map((item) => [item.sessionId, item]));
+      expect(byId.get(ids.singleAttrSnap)).toMatchObject({
+        prompt: 'Large attribution prompt',
+        parentSessionId: 'parent-a',
+        customTitle: '首 64KiB 标题',
+        titleSource: 'manual',
+      });
+      expect(byId.get(ids.comboSnaps)).toMatchObject({
+        prompt: 'Combo snapshots prompt',
+        parentSessionId: 'parent-b',
+      });
+      expect(byId.get(ids.fitsAttrSnap)).toMatchObject({
+        prompt: 'Fits range prompt',
+        parentSessionId: 'fits-parent',
+        customTitle: 'fits 首 64KiB 标题',
+        titleSource: 'manual',
+        sourceType: 'channel',
+        sourceId: 'fits-chan',
+      });
+      expect(byId.get(ids.postSnapSource)).toMatchObject({
+        prompt: 'Post-snap source',
+        parentSessionId: 'late-parent',
+        sourceType: 'channel',
+        sourceId: 'late-chan',
+      });
+      expect(byId.get(ids.promptAfterSnap)).toMatchObject({
+        prompt: 'Prompt after snapshot',
+        parentSessionId: 'parent-before-prompt',
+      });
+      expect(byId.get(ids.utf8ChunkCross)).toMatchObject({
+        prompt: '中文边界🎉',
+        parentSessionId: 'parent-utf8-cross',
+      });
+      expect(byId.get(ids.over1MiBSnap)).toMatchObject({
+        sourceType: 'channel',
+        sourceId: 'over-cap',
+      });
+      expect(byId.get(ids.gluedPostSnap)).toMatchObject({
+        sourceType: 'channel',
+        sourceId: 'glued-chan',
+      });
+      expect(byId.get(ids.lateParentSeam)).toMatchObject({
+        prompt: 'Late parent chunk seam',
+        sourceType: 'channel',
+        sourceId: 'seam-chan',
+        parentSessionId: 'seam-parent',
+      });
+      expect(byId.get(ids.lateParentPastCap)).toMatchObject({
+        prompt: 'Late parent past cap',
+        sourceType: 'channel',
+        sourceId: 'cap-chan',
+        parentSessionId: 'past-cap-parent',
+      });
+      expect(byId.get(ids.over1MiBNoSource)).toMatchObject({
+        prompt: 'Over 1 MiB no source',
+      });
+      expect(byId.get(ids.over1MiBNoSource)?.sourceType).toBeUndefined();
+      expect(byId.get(ids.multiFragment200k)).toMatchObject({
+        prompt: 'Multi-fragment 200 KiB record',
+        parentSessionId: 'multi-frag-parent',
+        sourceType: 'channel',
+        sourceId: 'multi-frag',
+      });
+      expect(byId.get(ids.fitsGluedPostSnap)).toMatchObject({
+        prompt: 'Fits glued post-snap',
+        parentSessionId: 'fits-glued-parent',
+        sourceType: 'channel',
+        sourceId: 'fits-glued-chan',
+      });
     });
 
     it('matches JS on adversarial records, non-regular files, deep nesting, BOM, and UTF-8 64 KiB boundaries', async () => {
@@ -2559,6 +3145,550 @@ describe.runIf(hasLocalScanner)(
         );
         expect(outDup).toEqual([dupLine]);
       } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('emits single-pass linear SHA-256 and chunked hash metadata matching OpenSSL across multi-threaded boundaries and enforces trailer protocol errors', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-emit-hash-'));
+      try {
+        const filePath = path.join(tmpDir, 'multi-chunk.jsonl');
+        const lines: string[] = [];
+        for (let i = 0; i < 65; i += 1) {
+          const pad = i === 12 ? 'L'.repeat(80 * 1024) : 'P'.repeat(24 * 1024);
+          lines.push(
+            JSON.stringify({
+              uuid: `eh-${i}`,
+              parentUuid: i === 0 ? null : `eh-${i - 1}`,
+              sessionId: '11111111-2222-4333-8444-555555555555',
+              timestamp: '2026-12-06T00:00:00.000Z',
+              type: i === 0 ? 'user' : 'assistant',
+              toolCallResult: { big: pad },
+              message: {
+                role: i === 0 ? 'user' : 'model',
+                parts: [{ text: `line-${i}` }],
+              },
+            }),
+          );
+        }
+        const payload = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+        fs.writeFileSync(filePath, payload);
+        expect(payload.length).toBeGreaterThan(1024 * 1024);
+
+        const out1: string[] = [];
+        const meta1 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out1.push(`${offset}:${length}:${text}`);
+          },
+        );
+        const out4: string[] = [];
+        const meta4 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out4.push(`${offset}:${length}:${text}`);
+          },
+        );
+        expect(out4).toEqual(out1);
+        expect(meta4).toEqual(meta1);
+        expect(meta4?.hash?.sha256).toBe(
+          createHash('sha256').update(payload).digest('hex'),
+        );
+        expect(meta4?.hash?.chunkRoot).toMatch(/^[0-9a-f]{64}$/);
+        expect(meta4?.hash?.snapshotStable).toBe(true);
+
+        // Verify via verifyTranscriptPrefixWithRust (with >= 9 full 128 KiB chunks -> exercises AVX2 8-way + remainder + tail)
+        const verified = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          requireTrailingNewline: true,
+        });
+        expect(verified).toEqual({ matched: true });
+
+        // Mode B (--expected-sha256) parallel upgrade (--threads 4) must match --threads 1 and --emit-hash byte-for-byte
+        const upgrade1 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 1,
+        });
+        const upgrade4 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 4,
+        });
+        expect(upgrade4).toEqual(upgrade1);
+        expect(upgrade4?.matched).toBe(true);
+        expect(upgrade4?.chunkRoot).toBe(meta4!.hash!.chunkRoot);
+        expect(upgrade4?.linearMidstate).toBe(meta4!.hash!.linearMidstate);
+        expect(upgrade4?.tailMidstate).toBe(meta4!.hash!.tailMidstate);
+        expect(upgrade4?.fullChunkHashes).toBe(
+          meta4!.hash!.deltaFullChunkHashes,
+        );
+
+        // Single-bit tamper inside AVX2 group, remainder full chunk, and tail chunk must fail
+        for (const tamperOffset of [
+          0,
+          128 * 1024 * 7 + 33,
+          128 * 1024 * 8 + 11,
+          payload.length - 2,
+          payload.length - 1,
+        ]) {
+          const mutated = Buffer.from(payload);
+          mutated[tamperOffset] ^= 0x01;
+          const mutPath = path.join(tmpDir, `mut-${tamperOffset}.jsonl`);
+          fs.writeFileSync(mutPath, mutated);
+          const mutRes = await verifyTranscriptPrefixWithRust(mutPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          });
+          expect(mutRes).toEqual({ matched: false });
+        }
+
+        // LineTooLarge parity on multi-threaded --emit-hash vs --threads 1
+        let err1: number | undefined;
+        let err4: number | undefined;
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 1,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err1 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 4,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err4 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        expect(err1).toBeGreaterThan(70 * 1024);
+        expect(err4).toBe(err1);
+
+        // Symlink refusal in verify-prefix returns undefined cleanly
+        if (process.platform !== 'win32') {
+          const symPath = path.join(tmpDir, 'sym.jsonl');
+          fs.symlinkSync(filePath, symPath);
+          const symRes = await verifyTranscriptPrefixWithRust(symPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          });
+          expect(symRes).toBeUndefined();
+        }
+
+        // Protocol hardening: missing, duplicate, malformed, or trailing-data #hash trailers all fail closed
+        const mockTrailerCases = [
+          // Missing #hash when emitHash: true
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Unexpected #hash when emitHash: false
+          {
+            emitHash: false,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+            ],
+          },
+          // Record line appearing AFTER #hash trailer
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Missing required snapshotStable boolean
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+            ],
+          },
+          // Malformed #hash trailer (non-hex sha256)
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'Z'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+            ],
+          },
+        ];
+        for (const tc of mockTrailerCases) {
+          setSessionScannerSpawnForTesting((() => {
+            const proc = new EventEmitter() as EventEmitter & {
+              stdout: PassThrough;
+              stderr: PassThrough;
+              kill: () => boolean;
+              unref: () => void;
+            };
+            proc.stdout = new PassThrough();
+            proc.stderr = new PassThrough();
+            proc.kill = () => true;
+            proc.unref = () => {};
+            queueMicrotask(() => {
+              proc.stdout.end(`${tc.lines.join('\n')}\n`);
+              proc.stderr.end();
+              proc.emit('close', 0, null);
+            });
+            return proc;
+          }) as unknown as SessionScannerSpawn);
+          const badMeta = await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: 14,
+              maxLineBytes: 1024,
+              emitHash: tc.emitHash,
+            },
+            () => {},
+          );
+          expect(badMeta).toBeUndefined();
+        }
+        setSessionScannerSpawnForTesting(undefined);
+
+        // R1-2: --require-trailing-newline negative witness (no trailing newline -> matched:false; without flag -> matched:true)
+        const noNlBuf = payload.subarray(0, payload.length - 1);
+        const noNlPath = path.join(tmpDir, 'no-trailing-nl.jsonl');
+        fs.writeFileSync(noNlPath, noNlBuf);
+        const noNlMeta = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          () => {},
+        );
+        expect(noNlMeta?.endsWithNewline).toBe(false);
+        expect(
+          await verifyTranscriptPrefixWithRust(noNlPath, {
+            prefixSize: noNlBuf.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: noNlMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: false });
+        expect(
+          await verifyTranscriptPrefixWithRust(noNlPath, {
+            prefixSize: noNlBuf.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: noNlMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: false,
+          }),
+        ).toEqual({ matched: true });
+
+        // R1-21: Parallel --emit-hash (>=1 MiB, threads:4) without trailing newline must emit final_tail identically to threads:1
+        const noNlOut1: string[] = [];
+        const noNlOut4: string[] = [];
+        const noNlMeta1 = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            noNlOut1.push(`${offset}:${length}:${text}`);
+          },
+        );
+        const noNlMeta4 = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            noNlOut4.push(`${offset}:${length}:${text}`);
+          },
+        );
+        expect(noNlOut4).toEqual(noNlOut1);
+        expect(noNlOut4).toHaveLength(65);
+        expect(noNlOut4[noNlOut4.length - 1]).toContain('"eh-64"');
+        expect(noNlMeta4).toEqual(noNlMeta1);
+        expect(noNlMeta4?.endsWithNewline).toBe(false);
+
+        // R1-3: Production shape prefixSize < fileLen (tamper past prefixSize still matches; tamper inside fails)
+        const shortPrefixEnd = payload.indexOf('\n', 512 * 1024) + 1;
+        expect(shortPrefixEnd).toBeGreaterThan(512 * 1024);
+        expect(shortPrefixEnd).toBeLessThan(payload.length - 1024);
+        const shortMeta = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: shortPrefixEnd,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          () => {},
+        );
+        const tailMutated = Buffer.from(payload);
+        tailMutated[shortPrefixEnd + 10] ^= 0x01;
+        const tailMutPath = path.join(tmpDir, 'tail-mutated.jsonl');
+        fs.writeFileSync(tailMutPath, tailMutated);
+        expect(
+          await verifyTranscriptPrefixWithRust(tailMutPath, {
+            prefixSize: shortPrefixEnd,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: shortMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: true });
+        const insideMutated = Buffer.from(payload);
+        insideMutated[shortPrefixEnd - 10] ^= 0x01;
+        const insideMutPath = path.join(tmpDir, 'inside-mutated.jsonl');
+        fs.writeFileSync(insideMutPath, insideMutated);
+        expect(
+          await verifyTranscriptPrefixWithRust(insideMutPath, {
+            prefixSize: shortPrefixEnd,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: shortMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: false });
+
+        // R1-20: Mid-grid startOffset with initialTailMidstate must report identical LineTooLarge measuredBytes on threads 1 vs 4
+        const r20PrefixLen = 1000;
+        const r20Prefix = Buffer.alloc(r20PrefixLen, 0x61);
+        r20Prefix[r20PrefixLen - 1] = 0x0a;
+        const r20LongLine = Buffer.from(
+          `${JSON.stringify({ uuid: 'r20', text: 'R'.repeat(160 * 1024) })}\n`,
+          'utf8',
+        );
+        const r20Fill = Buffer.alloc(1100 * 1024, 0x62);
+        r20Fill[r20Fill.length - 1] = 0x0a;
+        const r20Path = path.join(tmpDir, 'r20-grid.jsonl');
+        const r20Buf = Buffer.concat([r20Prefix, r20LongLine, r20Fill]);
+        fs.writeFileSync(r20Path, r20Buf);
+        const r20BaseMeta = await forEachPrunedTranscriptLine(
+          r20Path,
+          {
+            startOffset: 0,
+            endOffset: r20PrefixLen,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 65536,
+          },
+          () => {},
+        );
+        let r20Err1: number | undefined;
+        let r20Err4: number | undefined;
+        try {
+          await forEachPrunedTranscriptLine(
+            r20Path,
+            {
+              startOffset: r20PrefixLen,
+              endOffset: r20Buf.length,
+              maxLineBytes: 70000,
+              threads: 1,
+              emitHash: true,
+              chunkSize: 65536,
+              initialLinearMidstate: r20BaseMeta!.hash!.linearMidstate,
+              initialTailMidstate: r20BaseMeta!.hash!.tailMidstate,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          r20Err1 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        try {
+          await forEachPrunedTranscriptLine(
+            r20Path,
+            {
+              startOffset: r20PrefixLen,
+              endOffset: r20Buf.length,
+              maxLineBytes: 70000,
+              threads: 4,
+              emitHash: true,
+              chunkSize: 65536,
+              initialLinearMidstate: r20BaseMeta!.hash!.linearMidstate,
+              initialTailMidstate: r20BaseMeta!.hash!.tailMidstate,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          r20Err4 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        expect(r20Err1).toBe(131072);
+        expect(r20Err4).toBe(r20Err1);
+
+        // R1-23, R1-24, R1-26: Direct helper CLI argument-validation contracts (clean exit 2, never panic, no cross-subcommand flag bleed)
+        const helperBin = resolveSessionScanner()!;
+        const r23Res = spawnSync(
+          helperBin,
+          [
+            'prune-transcript',
+            filePath,
+            '--start-offset',
+            '5',
+            '--chunk-size',
+            '0',
+            '--initial-tail-midstate',
+            `${'0'.repeat(64)}:5:${'00'.repeat(5)}`,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r23Res.status).toBe(2);
+        expect(r23Res.stderr).not.toContain('panicked');
+
+        const r24NoDigest = spawnSync(
+          helperBin,
+          ['verify-prefix', filePath, '--prefix-size', '64'],
+          { encoding: 'utf8' },
+        );
+        expect(r24NoDigest.status).toBe(2);
+        const r24BothDigests = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-chunk-root',
+            'a'.repeat(64),
+            '--expected-sha256',
+            'a'.repeat(64),
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r24BothDigests.status).toBe(2);
+        const r24BadHex = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-chunk-root',
+            'not-hex',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r24BadHex.status).toBe(2);
+
+        const r26WrongPruneFlag = spawnSync(
+          helperBin,
+          ['prune-transcript', filePath, '--expected-sha256', 'a'.repeat(64)],
+          { encoding: 'utf8' },
+        );
+        expect(r26WrongPruneFlag.status).toBe(2);
+        expect(r26WrongPruneFlag.stdout).toBe('');
+        const r26WrongVerifyFlag = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-sha256',
+            'a'.repeat(64),
+            '--emit-hash',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r26WrongVerifyFlag.status).toBe(2);
+        expect(r26WrongVerifyFlag.stdout).toBe('');
+
+        // R1-7: verifyTranscriptPrefixWithRust protocol-error fail-closed contract
+        const mockVerifyCases: Array<{
+          err: NodeJS.ErrnoException | null;
+          stdout: string;
+        }> = [
+          { err: null, stdout: '' },
+          { err: null, stdout: 'not-json' },
+          { err: null, stdout: '{"version":2,"matched":true}\n' },
+          {
+            err: null,
+            stdout:
+              '{"version":1,"matched":true,"linearMidstate":"0000000000000000000000000000000000000000000000000000000000000000:0:"}\n',
+          },
+          {
+            err: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+            stdout: '',
+          },
+        ];
+        for (const mc of mockVerifyCases) {
+          resetSessionScannerCacheForTesting();
+          setSessionScannerExecFileForTesting(((
+            _cmd: string,
+            _args: readonly string[],
+            _opts: unknown,
+            cb: (err: Error | null, stdout: string) => void,
+          ) => {
+            cb(mc.err, mc.stdout);
+          }) as unknown as SessionScannerExecFile);
+          const res = await verifyTranscriptPrefixWithRust(filePath, {
+            prefixSize: payload.length,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          });
+          expect(res).toBeUndefined();
+        }
+        resetSessionScannerCacheForTesting();
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
+        resetSessionScannerCacheForTesting();
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });

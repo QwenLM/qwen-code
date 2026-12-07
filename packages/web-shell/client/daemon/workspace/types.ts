@@ -534,8 +534,17 @@ export interface DaemonAutofixPrWatch {
   watch: {
     every: number;
     reply: boolean;
+    resolve?: boolean;
     instructions: string;
     task?: string;
+  } | null;
+  /** Watch settings preserved when `cleanup` ended a watch while keeping its
+   * worktree, without the ended `task` id. */
+  lastWatch?: {
+    every: number;
+    reply: boolean;
+    resolve?: boolean;
+    instructions: string;
   } | null;
   /** A `cleanup` that kept the worktree ended the watch. */
   ended: { at: string; reason: string } | null;

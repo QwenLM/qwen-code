@@ -1118,7 +1118,9 @@ export class SubagentManager {
           eventEmitter: options?.eventEmitter,
           taskName: options?.taskName,
           subagentId: options?.subagentId,
-          runtimeContext: deriveConfig(runtimeContext),
+          runtimeContext: deriveConfig(runtimeContext, {
+            getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+          }),
         });
         return {
           subagent,
@@ -1304,7 +1306,9 @@ export class SubagentManager {
      */
     cleanup?: () => Promise<void>;
   }> {
-    const subagentContext = deriveConfig(runtimeContext);
+    const subagentContext = deriveConfig(runtimeContext, {
+      getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+    });
 
     // Session Workflow plan-revision state is session-global on the base
     // Config. The prototype set/clear assign

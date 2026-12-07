@@ -2099,27 +2099,33 @@ describe('Session', () => {
       expect(send).toHaveBeenCalledOnce();
     });
 
-    it('ends the turn when a tool asks to end it', async () => {
-      useTool(core.Kind.Other, 'goal_checkpoint');
-      runAcpToolBatchSpy.mockImplementation(
-        async (
-          host: unknown,
-          options: { requests: core.ToolCallRequestInfo[] },
-        ) => ({
-          ...(await runEachTool(host, options)),
-          stop: 'tool_ended_turn',
-        }),
-      );
-      const send = useSharedRounds([
-        toolCall({ id: 'call-end', name: 'goal_checkpoint', args: {} }),
-        finished(),
-      ]);
+    it.each([
+      [FinishReason.STOP, 'end_turn'],
+      [FinishReason.MAX_TOKENS, 'max_tokens'],
+    ] as const)(
+      'reports a tool-terminated turn with finish %s as %s',
+      async (finishReason, stopReason) => {
+        useTool(core.Kind.Other, 'goal_checkpoint');
+        runAcpToolBatchSpy.mockImplementation(
+          async (
+            host: unknown,
+            options: { requests: core.ToolCallRequestInfo[] },
+          ) => ({
+            ...(await runEachTool(host, options)),
+            stop: 'tool_ended_turn',
+          }),
+        );
+        const send = useSharedRounds([
+          toolCall({ id: 'call-end', name: 'goal_checkpoint', args: {} }),
+          finished(finishReason),
+        ]);
 
-      const result = await prompt();
+        const result = await prompt();
 
-      expect(result.stopReason).toBe('end_turn');
-      expect(send).toHaveBeenCalledOnce();
-    });
+        expect(result.stopReason).toBe(stopReason);
+        expect(send).toHaveBeenCalledOnce();
+      },
+    );
 
     it.each([
       {

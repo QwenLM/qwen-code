@@ -5371,10 +5371,14 @@ describe('AgentTool', () => {
         });
         expect(textOf(result)).toContain('Monitor done');
         expect(childConfig().getApprovalMode()).toBe(expectedMode);
-        const autoOverrideCount =
-          !kind && parentMode !== AUTO && expectedMode === AUTO ? 1 : 0;
+        const autoOverrideCount = !kind && expectedMode === AUTO ? 1 : 0;
         expect(strip).toHaveBeenCalledTimes(autoOverrideCount);
         expect(restore).toHaveBeenCalledTimes(autoOverrideCount);
+        if (autoOverrideCount) {
+          const owner = strip.mock.calls[0][0];
+          expect(owner).toBeDefined();
+          expect(restore).toHaveBeenCalledWith(owner);
+        }
       },
     );
 
