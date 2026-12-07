@@ -20,6 +20,13 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { isDaemonSessionPrInfo } from './session-pr.js';
+import {
+  channelEventsQuerySuffix,
+  sessionTasksSuffix,
+  transcriptPageSuffix,
+  turnIndexPageSuffix,
+  type DaemonSessionTasksOptions,
+} from './query-suffixes.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import { DaemonAttachmentUploadError } from './DaemonAttachmentUploadError.js';
@@ -55,6 +62,7 @@ import type {
   DaemonCreateAgentRequest,
   DaemonArchiveSessionsResult,
   DaemonWorkspaceGenerationEvent,
+  DaemonWorkspaceGenerationOptions,
   DaemonGeneratedAgentContent,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
@@ -649,48 +657,6 @@ const MCP_RESTART_DEFAULT_TIMEOUT_MS =
   MCP_RESTART_SERVER_DEADLINE_MS + MCP_RESTART_CLIENT_HEADROOM_MS;
 const CLIENT_ID_HEADER = 'X-Qwen-Client-Id';
 const urlEncode = encodeURIComponent;
-
-function channelEventsQuerySuffix(
-  query: DaemonChannelEventsQuery | undefined,
-): string {
-  const params = new URLSearchParams();
-  if (query?.limit !== undefined) params.set('limit', String(query.limit));
-  if (query?.types?.length) params.set('type', query.types.join(','));
-  // One parameter per name: a Channel name may contain a comma, so a joined
-  // list could not be split back into the names the caller asked for.
-  for (const channel of query?.channels ?? [])
-    params.append('channel', channel);
-  if (query?.since !== undefined) params.set('since', query.since);
-  const encoded = params.toString();
-  return encoded ? `?${encoded}` : '';
-}
-
-function transcriptPageSuffix(
-  opts: DaemonSessionTranscriptPageOptions,
-): string {
-  const query = new URLSearchParams();
-  if (opts.compactedReplayMode !== undefined)
-    query.set('compactedReplayMode', opts.compactedReplayMode);
-  if (opts.cursor !== undefined) query.set('cursor', opts.cursor);
-  if (opts.direction !== undefined) query.set('direction', opts.direction);
-  if (opts.atRecordId !== undefined) query.set('atRecordId', opts.atRecordId);
-  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
-  if (opts.beforeRecordId !== undefined) {
-    query.set('beforeRecordId', opts.beforeRecordId);
-  }
-  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
-  const value = query.toString();
-  return value ? `?${value}` : '';
-}
-
-function turnIndexPageSuffix(opts: DaemonSessionTurnIndexPageOptions): string {
-  const query = new URLSearchParams();
-  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
-  if (opts.start !== undefined) query.set('start', String(opts.start));
-  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
-  const value = query.toString();
-  return value ? `?${value}` : '';
-}
 
 function normalizePermissionRuleInput(rule: string): string {
   const trimmed = rule.trim();
@@ -3293,14 +3259,30 @@ export class DaemonClient {
     }
   }
 
+  /** Explicit generation options require the workspace_generation_options feature. */
   async *generateWorkspaceContent(
     prompt: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: DaemonWorkspaceGenerationOptions,
   ): AsyncGenerator<DaemonWorkspaceGenerationEvent> {
+    const { workspaceId, modelPolicy, reasoningEffort, signal } = opts ?? {};
+    signal?.throwIfAborted();
+    if (
+      workspaceId !== undefined ||
+      modelPolicy !== undefined ||
+      reasoningEffort !== undefined
+    ) {
+      await this.requireCapability('workspace_generation_options');
+      signal?.throwIfAborted();
+    }
     yield* this.generateContentEvents(
       '/workspace/generate',
       'POST /workspace/generate',
-      { prompt },
+      {
+        prompt,
+        ...(workspaceId !== undefined && { workspaceId }),
+        ...(modelPolicy !== undefined && { modelPolicy }),
+        ...(reasoningEffort !== undefined && { reasoningEffort }),
+      },
       opts,
       parseSessionGenerationEvent,
       true,
@@ -4669,10 +4651,10 @@ export class DaemonClient {
   async sessionTasks(
     sessionId: string,
     clientId?: string,
-    opts: { includeSubSessions?: boolean } = {},
+    opts: DaemonSessionTasksOptions = {},
   ): Promise<DaemonSessionTasksStatus> {
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${opts.includeSubSessions ? '?includeSubSessions=true' : ''}`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${sessionTasksSuffix(opts)}`,
       { headers: this.headers({}, clientId) },
       async (res) => {
         if (!res.ok) {
@@ -6494,6 +6476,16 @@ export class DaemonClient {
     );
   }
 
+  async imageModelConfigurations(): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.jsonRequest(
+      '/workspace/image-models',
+      'GET /workspace/image-models',
+    );
+  }
+
   modelPreferences(): Promise<DaemonModelPreferences> {
     return this.jsonRequest(
       '/workspace/model-preferences',
@@ -6568,9 +6560,14 @@ export class DaemonClient {
     );
   }
 
-  async workspaceVoice(clientId?: string): Promise<DaemonWorkspaceVoiceStatus> {
+  async workspaceVoice(
+    clientId?: string,
+    options?: { refreshModels?: boolean },
+  ): Promise<DaemonWorkspaceVoiceStatus> {
     return await this.jsonRequest<DaemonWorkspaceVoiceStatus>(
-      '/workspace/voice',
+      options?.refreshModels
+        ? '/workspace/voice?refreshModels=true'
+        : '/workspace/voice',
       'GET /workspace/voice',
       { clientId },
     );
@@ -8055,18 +8052,29 @@ export class DaemonClient {
 
   async deleteSessionsData(
     sessionIds: string[],
+    clientIdOrOptions?: string | { requireIdle?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
     notFound: string[];
     errors: Array<{ sessionId: string; error: string }>;
   }> {
+    const options =
+      typeof clientIdOrOptions === 'object' ? clientIdOrOptions : undefined;
     return await this.fetchWithTimeout(
       `${this.baseUrl}/sessions/delete`,
       {
         method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({ sessionIds }),
+        headers: this.headers(
+          { 'Content-Type': 'application/json' },
+          typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,
+        ),
+        body: JSON.stringify({
+          sessionIds,
+          ...(options?.requireIdle !== undefined
+            ? { requireIdle: options.requireIdle }
+            : {}),
+        }),
       },
       async (res) => {
         if (res.ok) {
@@ -8749,7 +8757,7 @@ export class DaemonClient {
       displayName?: string;
       /** Best-effort initial title for a session without a custom title. */
       initialDisplayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues'>;
+      pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
     },
     clientId?: string,
   ): Promise<SessionMetadataResult> {
@@ -9305,10 +9313,20 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceVoice(clientId?: string): Promise<DaemonWorkspaceVoiceStatus> {
+  imageModelConfigurations(): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
+  }
+
+  workspaceVoice(
+    clientId?: string,
+    options?: { refreshModels?: boolean },
+  ): Promise<DaemonWorkspaceVoiceStatus> {
     return this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
       this.workspaceSelector,
-      '/voice',
+      options?.refreshModels ? '/voice?refreshModels=true' : '/voice',
       'GET /workspaces/:workspace/voice',
       { clientId, mode: 'rest' },
     );
@@ -10307,7 +10325,7 @@ export class WorkspaceDaemonClient {
     sessionId: string,
     metadata: {
       displayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues'>;
+      pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
     },
     clientId?: string,
   ): Promise<SessionMetadataResult> {
@@ -10376,17 +10394,25 @@ export class WorkspaceDaemonClient {
 
   deleteSessionsData(
     sessionIds: string[],
+    clientIdOrOptions?: string | { requireIdle?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
     notFound: string[];
     errors: Array<{ sessionId: string; error: string }>;
   }> {
+    const options =
+      typeof clientIdOrOptions === 'object' ? clientIdOrOptions : undefined;
     return this.post(
       '/sessions/delete',
       'POST /workspaces/:workspace/sessions/delete',
-      { sessionIds },
-      clientId,
+      {
+        sessionIds,
+        ...(options?.requireIdle !== undefined
+          ? { requireIdle: options.requireIdle }
+          : {}),
+      },
+      typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,
     );
   }
 
@@ -10769,11 +10795,12 @@ export class WorkspaceDaemonClient {
 
   reloadModelProviders(opts?: {
     clientId?: string;
+    refreshModels?: boolean;
   }): Promise<DaemonModelProviderRuntimeSyncResult> {
     return this.post(
       '/models/reload',
       'POST /workspaces/:workspace/models/reload',
-      {},
+      opts?.refreshModels === true ? { refreshModels: true } : {},
       opts?.clientId,
       35_000,
     );

@@ -29,6 +29,7 @@ import type {
 } from '@google/genai';
 import { createUserContent } from '@google/genai';
 import { trace } from '@opentelemetry/api';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   LlmClient,
   SendMessageType,
@@ -1229,6 +1230,30 @@ describe('Gemini Client (client.ts)', () => {
       await freshClient.initialize(SessionStartSource.Resume);
       return { freshClient, firstChat };
     };
+
+    it.each(['local', 'managed'] as const)(
+      'arms the REPL notice once on a fresh evaluator during %s resume',
+      async (source) => {
+        let repl = new CodeModeSession();
+        mockConfig.getCodeModeSession = () => repl;
+        const liveClient = await initializedClient();
+        expect(repl.resumeNoticePending).toBe(false);
+
+        if (source === 'managed') {
+          restoreFromRuntime({ apiHistory: [], uiTelemetryEvents: [] });
+        } else {
+          vi.mocked(mockConfig.getResumedSessionData).mockReturnValue(
+            resumedSession([]),
+          );
+        }
+        repl = new CodeModeSession();
+        await liveClient.initialize();
+        expect(repl.resumeNoticePending).toBe(true);
+        repl.resumeNoticePending = false;
+        await liveClient.initialize();
+        expect(repl.resumeNoticePending).toBe(false);
+      },
+    );
 
     it('binds the clock to the resumed conversation after successful initialization', async () => {
       const data = resumedSession([])!;
@@ -6708,6 +6733,22 @@ describe('Gemini Client (client.ts)', () => {
       expect(client['forceFullIdeContext']).toBe(false);
     });
 
+    it('marks the live REPL only when fast compression changes the history', async () => {
+      const repl = new CodeModeSession();
+      mockConfig.getCodeModeSession = () => repl;
+      const mark = vi.spyOn(repl, 'markCompacted');
+      installCompressFast({
+        info: compressionInfo(CompressionStatus.NOOP, 100, 100),
+      });
+      await client.tryCompressChatFast();
+      expect(mark).not.toHaveBeenCalled();
+      installCompressFast({
+        info: compressionInfo(CompressionStatus.COMPRESSED, 100, 50),
+      });
+      await client.tryCompressChatFast();
+      expect(mark).toHaveBeenCalledOnce();
+    });
+
     it('calls clear() when unresolvedEvictedReads > 0 on COMPRESSED', async () => {
       const { clear, markReadEvictedFromHistory } = mockFileReadCacheStub();
       mockMemoryManager.resetExhaustedBodyRefsForCurrentTurn.mockClear();
@@ -10869,7 +10910,7 @@ Other open files:
     // rebuilt in front of earlier turns (resume, compaction) records none.
     const startupText = (date: string) =>
       wrapSystemReminder(
-        `This is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${date}.\nMy operating system is: linux`,
+        `Today's date is ${date}.\nMy operating system is: linux`,
       );
     const startupContext = (date: string): Content => ({
       role: 'user',
@@ -15696,6 +15737,7 @@ Other open files:
         // startChat recorded: no declarations in the registry mock, and no
         // bridge-reachable Agent.
         {
+          mainSession: true,
           declaredTools: new Set(),
           agentReachable: false,
           executionSandboxFilesystem: undefined,

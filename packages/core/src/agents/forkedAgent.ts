@@ -245,6 +245,7 @@ export function createForkedChat(
   // The fork shares the parent's ToolRegistry; its history rewrites must
   // not touch the parent's loaded-skill tracking.
   forkedChat.isForkedChat = true;
+  forkedChat.scopeInheritedSystemInstructionToModel();
   return forkedChat;
 }
 

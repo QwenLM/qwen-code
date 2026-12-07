@@ -17,6 +17,7 @@ import {
   buildDaemonStatusResponse,
   type DaemonMetricsBucket,
   type DaemonPerfSnapshot,
+  type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
   parseDaemonStatusDetail,
 } from '../daemon-status.js';
@@ -58,6 +59,7 @@ interface RegisterDaemonStatusRoutesDeps {
   maxChannelControlWorkspaces?: number;
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
@@ -104,6 +106,7 @@ export function registerDaemonStatusRoutes(
           maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces,
           getPerfSnapshot: deps.getPerfSnapshot,
           getMetricsSeries: deps.getMetricsSeries,
+          getSlowRoutes: deps.getSlowRoutes,
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,

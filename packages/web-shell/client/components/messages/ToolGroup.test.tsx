@@ -4850,6 +4850,44 @@ describe('generic tool card details', () => {
     expect(container.querySelector('[class*="payloadJson"]')).toBeNull();
   });
 
+  it('renders exec source as JavaScript code instead of JSON arguments', () => {
+    const source = 'const x = 1;\ntext(x);';
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'exec',
+        args: { source },
+        rawOutput: 'done',
+      }),
+      { forceExpanded: true },
+    );
+
+    expect(container.textContent).toContain('Arguments');
+    expect(
+      [...container.querySelectorAll('[class*="codeBlockLang"]')].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(['javascript']);
+    expect(container.querySelector('pre code')?.textContent).toBe(source);
+    expect(container.textContent).not.toContain('"source"');
+    expect(container.textContent).toContain('done');
+  });
+
+  it('keeps JSON arguments when an exec call recorded no source', () => {
+    const container = renderToolLine(
+      makeTool({
+        toolName: 'exec',
+        args: { other: true },
+        rawOutput: 'done',
+      }),
+      { forceExpanded: true },
+    );
+
+    expect(container.textContent).toContain('"other": true');
+    expect(container.querySelector('pre code')?.textContent).not.toContain(
+      'const',
+    );
+  });
+
   it('shows the failure text in the Result block', () => {
     const container = renderToolLine(
       makeTool({
@@ -5406,5 +5444,109 @@ describe('generic tool card details', () => {
     // to the plain-text container.
     expect(container.querySelector('[class*="payloadJson"]')).not.toBeNull();
     expect(container.querySelector('[class*="payloadText"]')).toBeNull();
+  });
+});
+
+describe('manual toggle vs a pending edit approval', () => {
+  function renderToggleable(
+    tool: ACPToolCall,
+    approval: PermissionRequest | null,
+  ) {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (next: PermissionRequest | null) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{ hostOwnsEditDiffPreview: true }}
+            >
+              <ToolLine tool={tool} approval={next} />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+    mounted.push({ root, container });
+    render(approval);
+    return { container, render };
+  }
+
+  it('keeps a row the user opened when the approval lock flips', () => {
+    const tool = makeTool({
+      toolName: 'Edit',
+      status: 'completed',
+      rawOutput: 'edited',
+    });
+    const approval: PermissionRequest = {
+      id: 'perm-1',
+      toolCallId: tool.callId,
+      toolName: 'Edit',
+      hasDiffPreview: true,
+      content: [],
+      options: [],
+    };
+    const { container, render } = renderToggleable(tool, null);
+
+    const header = container.querySelector<HTMLElement>(
+      '[role="button"][aria-expanded]',
+    );
+    expect(header?.getAttribute('aria-expanded')).toBe('false');
+    act(() => {
+      header!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(header?.getAttribute('aria-expanded')).toBe('true');
+
+    // An approval arrives and then resolves on the same row. Neither edge may
+    // discard the user's manual expansion (#10585 R3-10).
+    render(approval);
+    render(null);
+
+    expect(
+      container
+        .querySelector('[role="button"][aria-expanded]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+  });
+
+  it('keeps a row the user collapsed when an approval resolves', () => {
+    const tool = makeTool({
+      toolName: 'Edit',
+      status: 'in_progress',
+      content: [
+        { type: 'diff', oldText: 'old content', newText: 'new content' },
+      ],
+    });
+    const approval: PermissionRequest = {
+      id: 'perm-2',
+      toolCallId: tool.callId,
+      toolName: 'Edit',
+      hasDiffPreview: true,
+      content: [],
+      options: [],
+    };
+    const { container, render } = renderToggleable(tool, null);
+
+    // An in-progress edit auto-expands; the user collapses it.
+    const header = container.querySelector<HTMLElement>(
+      '[role="button"][aria-expanded]',
+    );
+    expect(header?.getAttribute('aria-expanded')).toBe('true');
+    act(() => {
+      header!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(header?.getAttribute('aria-expanded')).toBe('false');
+
+    // The approval arrives and resolves without a hand-back: the user's
+    // collapse must survive (`!hasApproval` arm of the unlock effect).
+    render(approval);
+    render(null);
+
+    expect(
+      container
+        .querySelector('[role="button"][aria-expanded]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
   });
 });

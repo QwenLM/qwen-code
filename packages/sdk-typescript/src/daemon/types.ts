@@ -17,6 +17,7 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
+import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -1072,6 +1073,22 @@ export interface DaemonMetricsSeriesBucket {
   childRssBytes: number;
 }
 
+/** One recent slow normalized HTTP route surfaced for overload diagnostics. */
+export interface DaemonSlowRouteSummary {
+  /** Normalized low-cardinality HTTP route template. */
+  route: string;
+  /** Completed requests for this route in the recent window. */
+  count: number;
+  /** Slowest single request duration in the recent window (ms). */
+  maxMs: number;
+  /** Mean request duration in the recent window (ms). */
+  avgMs: number;
+  /** Completed requests at or above the slow threshold (250 ms) in the recent window. */
+  slowCount: number;
+  /** Epoch ms when this route last completed a request in the recent window. */
+  lastSeenAtMs: number;
+}
+
 /**
  * Status report envelope returned from `GET /daemon/status`. Fields the
  * daemon may add over time arrive as additive optional members, mirroring
@@ -1251,6 +1268,17 @@ export interface DaemonStatusReport {
       loadRatio: number;
       eventLoopLagP99Ms: number;
       sampledAtMs: number;
+      /** Active monitor thresholds (omitted when disabled or on older daemons). */
+      thresholds?: {
+        loadRatioEnter: number;
+        loadRatioExit: number;
+        loadCorroborationEnterMs: number;
+        loadCorroborationExitMs: number;
+        eventLoopLagEnterMs: number;
+        eventLoopLagExitMs: number;
+        sustainSamples: number;
+        sampleIntervalMs: number;
+      };
     };
     channel: { live: boolean };
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
@@ -1263,7 +1291,8 @@ export interface DaemonStatusReport {
       /**
        * Listener-slot occupancy across every long-lived stream surface
        * (issue #17554), by surface (`restEvents`, `agentEvents`,
-       * `generation`, `artifactLibrary`, `hostedEvents`, `acpSse`, `acpWs`)
+       * `generation`, `artifactLibrary`, `hostedEvents`, `acpSse`, `acpWs`,
+       * `daemonLink`)
        * and by listener (`primary`, `local-control`, `remote-access`).
        * Includes ACP WebSocket connections: the gauge measures slots, not
        * frames. Keys are widened to string per the SDK convention.
@@ -1448,6 +1477,8 @@ export interface DaemonStatusReport {
      */
     metrics?: {
       series: DaemonMetricsSeriesBucket[];
+      /** Top recent slow normalized routes (>= 250 ms), slowest first. */
+      slowRoutes?: DaemonSlowRouteSummary[];
     };
     /**
      * Prompt/session activity counters. Optional because this is additive to
@@ -1563,12 +1594,37 @@ export interface DaemonBranchInfo {
   baseCommit?: string;
 }
 
+export interface DaemonSessionPrCommentActivity {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type DaemonSessionPrReviewDecision =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export interface DaemonSessionPrActivity {
+  observedAt: string;
+  commentsObservedAt?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  reviewDecision?: DaemonSessionPrReviewDecision;
+  latestComment?: DaemonSessionPrCommentActivity;
+}
+
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
 export interface DaemonSessionPrInfo {
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
   state?: 'open' | 'merged' | 'closed';
+  /** Daemon-derived activity; absent until a full GitHub view succeeds. */
+  activity?: DaemonSessionPrActivity;
   /**
    * Binding provenance: `create`/`worktree` are the session's own delivery
    * units; `review` is a PR merely mentioned in a review/verify command and is
@@ -3622,6 +3678,14 @@ export interface DaemonGeneratedAgentContent {
 /** Stateless generation events emitted by the resolved workspace runtime. */
 export type DaemonWorkspaceGenerationEvent = DaemonSessionGenerationEvent;
 
+export interface DaemonWorkspaceGenerationOptions {
+  workspaceId?: string;
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<ReasoningSelection, 'default'>;
+  signal?: AbortSignal;
+  clientId?: string;
+}
+
 /**
  * Body of `POST /workspace/agents/:agentType`. `name` / `level` /
  * `filePath` / `isBuiltin` are intentionally omitted — agent type
@@ -4244,32 +4308,6 @@ export interface DaemonSessionTasksStatus {
 }
 
 /**
- * A `sent` launch whose result the daemon reports back to this session:
- * a person's send from its page, or the model's `create_sub_session`.
- * Kept in daemon memory, so a daemon restart forgets it.
- */
-export interface DaemonSessionSubSessionTaskStatus {
-  kind: 'session';
-  /** The completion's task id. */
-  id: string;
-  /** The session the message went to. */
-  sessionId: string;
-  workspaceCwd: string;
-  label: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  /** A person sent it from the session page, not the session's model. */
-  byPerson: boolean;
-  /**
-   * The target is waiting on a permission or a question. Absent from daemons
-   * that predate it.
-   */
-  waitingForInput?: boolean;
-}
-
-/**
  * On-demand detail for one shell task. `memoryBytes` is the resident memory
  * of the shell's process tree (shared pages counted once per process);
  * `outputTail` is the last few KB of the captured stdout/stderr.
@@ -4889,6 +4927,8 @@ export interface DaemonSettingUpdateResult {
   scope: 'workspace' | 'user';
   value: unknown;
   requiresRestart: boolean;
+  /** This Generated UI workspace write checked all local workspace runtimes. */
+  restartCheckCoversAllWorkspaces?: boolean;
 }
 
 export interface DaemonModelConfiguration {
@@ -4983,6 +5023,7 @@ export interface DaemonModelDeleteRequest {
 
 export interface DaemonModelProviderRuntimeSyncResult {
   status: 'applied' | 'deferred' | 'failed';
+  modelCatalogWarning?: string;
 }
 
 export interface DaemonModelDeleteResult {
@@ -5006,6 +5047,7 @@ export interface DaemonVoiceModelDescriptor {
   baseUrl?: string;
   contextWindow?: number;
   id: string;
+  authType?: string;
   transport: DaemonVoiceTransport;
 }
 
@@ -5017,6 +5059,7 @@ export interface DaemonWorkspaceVoiceStatus {
   language: string;
   voiceModel: string | null;
   availableVoiceModels: DaemonVoiceModelDescriptor[];
+  modelCatalogWarning?: string;
 }
 
 export interface DaemonWorkspaceVoiceUpdate {

@@ -668,10 +668,23 @@ Web Shell 时生效。配置变化不会自动改变当前会话模式；当前�
 | `lockWorkspaceCwd`             | `string`                               | 锁定到指定工作区路径；未注册时自动持久注册，并隐藏其他工作区及添加、移除和选择入口                                                             |
 | `restartSseOnPrompt`           | `boolean`                              | 每次 prompt 被 daemon 接收后重建存活 SSE 流；流断开时提交 prompt 总会立即重建（与此开关无关）；默认关闭                                        |
 | `settings`                     | `WebShellSettingsOptions`              | 可选。控制原生 `/settings` 页面的呈现；见 [原生设置呈现](#原生设置呈现)。                                                                      |
+| `channelSetupTypes`            | `readonly string[]`                    | 按渠道类型筛选新增连接入口。见[渠道配置入口](#渠道配置入口)。                                                                                  |
 | `modelManagement`              | `WebShellModelManagementOptions`       | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                        |
 | `unavailableModels`            | `readonly WebShellUnavailableModel[]`  | 可选。在输入框模型选择器中追加禁用模型；见 [不可用模型目录](#不可用模型目录)。                                                                 |
 | `mountUnavailableModelTooltip` | `WebShellUnavailableModelTooltipMount` | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                              |
 | `modelPicker`                  | `WebShellModelPickerOptions`           | 可选。挂载模型列表头部和按模型 id 定制的行内容；见 [模型选择器自定义内容](#模型选择器自定义内容)。                                             |
+
+### 欢迎页任务建议
+
+`WebShell` 和 `WebShellWithProviders` 的可选 `welcomeSuggestions` 配置为
+当前可信工作区显示任务建议。传入区分账号与业务上下文的 `contextKey`，
+通过 `onScopeChange` 保存作用域，再在宿主决定的时机调用
+`scope.refreshIfStale()`。首次打开只读取当前标签页缓存。
+
+宿主可用 `getContext(workspace, signal)` 提供用于生成建议的文本事实，
+并用 `render({ workspace, suggestions, onSelect })` 替换默认列表。
+自定义列表调用 `onSelect(index)` 后，Web Shell 会保存原草稿，再填入可编辑的
+Prompt。用户可从输入历史找回原文本。详见[工作区任务建议设计](../../docs/design/web-shell-welcome-suggestions.zh-CN.md)。
 
 ### 宿主目录选择
 
@@ -794,6 +807,7 @@ daemon 参数的完整含义和配置方式见
 | `composerVariant`              | `'default' \| 'simple'`                                                                                                               | 输入框展示模式；默认 `default`，`simple` 使用胶囊形简洁输入框，适用于主聊天、分屏和侧任务。                                                                                  |
 | `composerGlowEnabled`          | `boolean`                                                                                                                             | 输入框的聚焦光晕和按键动画。默认开启，传入 `false` 时关闭。                                                                                                                  |
 | `showToolCalls`                | `boolean`                                                                                                                             | 是否展示用户消息旁的工具调用入口；默认 `false`，独立页面设置为 `true`。                                                                                                      |
+| `channelSetupTypes`            | `readonly string[]`                                                                                                                   | 按渠道类型筛选新增连接入口。见[渠道配置入口](#渠道配置入口)。                                                                                                                |
 | `modelManagement`              | `WebShellModelManagementOptions`                                                                                                      | 可选。控制 WebShell 内模型新增/删除交互，默认均允许；见 [模型增删交互](#模型增删交互)。                                                                                      |
 | `unavailableModels`            | `readonly WebShellUnavailableModel[]`                                                                                                 | 可选。在输入框模型选择器中追加禁用模型；见 [不可用模型目录](#不可用模型目录)。                                                                                               |
 | `mountUnavailableModelTooltip` | `WebShellUnavailableModelTooltipMount`                                                                                                | 可选。为禁用模型挂载自定义提示层，Solid/原生 DOM 宿主可写入传入的 `HTMLElement`。                                                                                            |
@@ -1044,6 +1058,50 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 
 宿主现有 `sidebar` 配置保持有效：`false` 同时隐藏两栏，`primaryNav.items` 和
 `footer.items` 继续控制内置入口；自定义品牌、导航及底部 renderer 保留在首页的宽区域。
+
+如需在一级图标栏或底部／「更多」菜单中加入自定义入口，并在右侧主内容区直接承载业务工作台，可配置 `primaryNav.customItems` 与 `footer.customItems`：
+
+```tsx
+<WebShellWithProviders
+  sidebar={{
+    primaryNav: {
+      items: ['newTask', 'plugins'],
+      customItems: [
+        {
+          id: 'release-board',
+          label: '发布看板',
+          icon: <KanbanIcon size={16} />,
+          renderContent: ({ close }) => (
+            <ReleaseDashboard onBackToChat={close} />
+          ),
+        },
+      ],
+    },
+    footer: {
+      items: ['settings', 'sessionsOverview', 'collapse'],
+      customItems: [
+        {
+          id: 'bi-workbench',
+          label: 'BI 报表',
+          icon: <BarChart3Icon size={16} />,
+          renderContent: () => <BiWorkbench />,
+        },
+        {
+          id: 'docs',
+          label: '使用文档',
+          icon: <BookOpenIcon size={16} />,
+          onClick: () => window.open('https://example.com/docs', '_blank'),
+        },
+      ],
+    },
+  }}
+/>
+```
+
+- `primaryNav.customItems` 非空时自动启用双栏（56px 一级图标栏 + 300px 首页栏）；仅配置 `footer.customItems` 时保持单栏并将条目渲染在底部工具栏，在双栏模式下则收进「更多」菜单并与「会话总览」同级展示。
+- 提供 `renderContent` 时，点击入口会在保留左侧边栏的前提下于主内容区渲染该视图，支持按 `Escape`、点击首页／会话或调用 `close()` 返回聊天；仅提供 `onClick` 时作为动作入口，可通过 `active` 控制高亮态。
+- 自定义视图使用可滚动的主区容器，标题栏与内边距由宿主按需设置。两个区域的条目 ID 相同时，侧边栏只显示一级导航的条目。
+
 仅首页时收起保留原有窄条与悬浮会话面板。Live 在嵌入模式默认关闭。双栏默认二级栏 300px，加一级图标栏 56px，总宽 356px；
 单栏默认 300px。已有保存宽度优先，保存值仍表示侧栏总宽度，展开时至少为单栏 220px、双栏 276px；不对已有值直接增加 56px。分屏入口和分屏自动折叠使用容器宽度 1024px，分屏侧栏空间阈值为容器 1200px。
 环境面板的停靠断点不计入图标栏的 56px（由消息区让出这部分宽度），因此面板停靠的窗口宽度阈值与仅首页侧栏一致——例如 1440px 窗口仍可停靠。
@@ -1064,6 +1122,10 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 窄嵌入容器使用容器内抽屉，首页默认显示商标与品牌名；宿主可通过 `branding: false` 或 `branding.hideWhenCompact: true` 隐藏。抽屉不依赖宿主浏览器窗口宽度；宿主原有抽屉 API 仍可使用。
 高度不足时图标栏可滚动。功能页表单的挂载行为沿用原页面，不承诺跨页面保留未保存的编辑。
+
+## 渠道配置入口
+
+`WebShell` 和 `WebShellWithProviders` 都支持 `channelSetupTypes`。它按类型筛选可新增的连接方式，再按平台分组。例如，传入 `['dingtalk-webhook']` 时，钉钉入口只提供 Webhook。省略该属性时展示所有可用方式，传入空数组时隐藏整个新增区域。已有连接仍可查看和编辑。
 
 ## 原生设置呈现
 

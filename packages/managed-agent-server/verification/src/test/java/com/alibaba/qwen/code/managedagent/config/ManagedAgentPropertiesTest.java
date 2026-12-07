@@ -370,10 +370,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 41 is the current field
+        // exceptions would go unchecked. 42 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(41);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(42);
     }
 
     @Test
@@ -1202,30 +1202,6 @@ public class ManagedAgentPropertiesTest {
         externalWorkspace.getRuntimeBroker().setWorkspaceId("workspace");
         externalWorkspace.getRuntimeBroker().setWorkspaceCwd("/workspace");
         assertThatCode(externalWorkspace::validateWorkspaceFiles).doesNotThrowAnyException();
-    }
-
-    @Test
-    public void sessionCreateWarmDefaultsOffAndRequiresWorkspaceIsolationWithoutSshNodes() {
-        ManagedAgentProperties plain = new ManagedAgentProperties();
-        assertThat(plain.getRuntimeBroker().isSessionCreateWarm()).isFalse();
-
-        ManagedAgentProperties workspace = new ManagedAgentProperties();
-        workspace.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        workspace.getRuntimeBroker().setSessionCreateWarm(true);
-        workspace.validateWorkspaceFiles();
-
-        ManagedAgentProperties session = new ManagedAgentProperties();
-        session.getRuntimeBroker().setSessionCreateWarm(true);
-        assertThatThrownBy(session::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
-
-        ManagedAgentProperties ssh = new ManagedAgentProperties();
-        ssh.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
-        ssh.getRuntimeBroker().setSessionCreateWarm(true);
-        ssh.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "test-host",
-                "/node", "/cli.js", "/state", List.of("/work"), 41270, "0.25.1", List.of())));
-        assertThatThrownBy(ssh::validateWorkspaceFiles).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Session-create warm");
     }
 
     @Configuration(proxyBeanMethods = false)

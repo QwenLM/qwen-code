@@ -5,10 +5,15 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import {
+  spawn as realSpawn,
+  spawnSync,
+  type SpawnOptions,
+} from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Content } from '@google/genai';
@@ -185,15 +190,29 @@ import {
 import { collectSessionTurnState } from './session-turn-state.js';
 import { recoverGoalFromRecords } from '../goals/goal-persistence.js';
 import type { GoalStateRecordPayloadV2 } from '../goals/goal-protocol.js';
+import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import {
+  resetSessionScannerCacheForTesting,
+  resolveSessionScanner,
+  setSessionScannerExecFileForTesting,
+  setSessionScannerSpawnForTesting,
+  type SessionScannerExecFile,
+  type SessionScannerSpawn,
+} from './session-scanner.js';
+import { setRustTranscriptHashOutcomeForTest } from './session-transcript-prefix-hash.js';
 import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
+import { setPersistedTranscriptIndexReleaseReadHookForTest } from './session-transcript-index-cache.js';
 import {
   clearSessionTranscriptIndexCacheEntriesForTest,
   encodeSessionTranscriptCursor,
   getSessionTranscriptBuildSemaphoreStatsForTest,
   getSessionTranscriptIndexCacheStatsForTest,
+  getSessionTranscriptPersistedIndexCacheDirForTest,
+  getSessionTranscriptPersistedIndexCachePathForTest,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
   isReplayTurnStartType,
@@ -211,6 +230,8 @@ import {
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptMaxLineBytesForTest,
   setSessionTranscriptMaxPromptTailRecordsForTest,
+  setSessionTranscriptPersistedIndexBodyDecodeHookForTest,
+  setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptIndexCacheMaxBytesForTest,
@@ -2257,7 +2278,7 @@ describe('SessionTranscriptReader', () => {
     ]) {
       expectRestoreAttribute(name, expect.any(Number));
     }
-    expectRestoreAttribute('index_cache_state', 'fresh');
+    expectRestoreAttribute('index_cache_state', 'miss');
     expectRestoreAttribute('replay_mode', 'none');
     expectRestoreAttribute('compression_selected', expect.any(Boolean));
   });
@@ -3177,11 +3198,55 @@ describe('SessionTranscriptReader', () => {
 
   it('rejects a cold projection when the frozen transcript changes', async () => {
     const filePath = await writeRecords([record('u1', null, 'one')]);
+    const initialSize = (await fs.stat(filePath)).size;
     let appended = false;
     setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
       if (builtPath !== filePath || appended) return;
       appended = true;
       await appendRecords(filePath, record('a1', 'u1', 'late'));
+    });
+    await rejectsWith(coldProjection(), Unavailable);
+    // The verified frozen prefix stays cached so the immediate retry extends
+    // incrementally instead of rescanning from byte 0.
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+    const retried = await coldProjection();
+    expect(retried?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(buildModes).toEqual([
+      expect.objectContaining({
+        filePath,
+        mode: 'incremental',
+        startOffset: initialSize,
+      }),
+    ]);
+  });
+
+  it('rejects a cold projection and leaves cache empty when rewritten in place or truncated during build', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const raw = await fs.readFile(filePath, 'utf8');
+    const rewritten = raw.replace('"text":"reply"', '"text":"REPLY"');
+    expect(rewritten).not.toBe(raw);
+    expect(Buffer.byteLength(rewritten, 'utf8')).toBe(
+      Buffer.byteLength(raw, 'utf8'),
+    );
+    let mutated = false;
+    setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
+      if (builtPath !== filePath || mutated) return;
+      mutated = true;
+      await fs.writeFile(filePath, rewritten, 'utf8');
+      const stats = await fs.stat(filePath);
+      await fs.utimes(filePath, stats.atime, new Date(stats.mtimeMs + 1000));
+    });
+    await rejectsWith(coldProjection(), Unavailable);
+    expectEmptyCache();
+
+    mutated = false;
+    setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
+      if (builtPath !== filePath || mutated) return;
+      mutated = true;
+      const firstLine = `${raw.trimEnd().split('\n')[0]}\n`;
+      await fs.truncate(filePath, Buffer.byteLength(firstLine, 'utf8'));
     });
     await rejectsWith(coldProjection(), Unavailable);
     expectEmptyCache();
@@ -3661,10 +3726,24 @@ describe('SessionTranscriptReader', () => {
       ...chain('prompt', 'answer'),
       branchCheckpoint('checkpoint-1'),
     ]);
-    const page = await readPage({ ...BACK, limit: 2 });
-    expect(uuids(page.records)).toContain('a1');
-    expect(page.branchPointsByAssistantUuid).toEqual({ a1: 'checkpoint-1' });
-    expect(vi.mocked(fs.open)).toHaveBeenCalledTimes(1);
+    const openSpy = vi.spyOn(fsSync.promises, 'open');
+    try {
+      const page = await readPage({ ...BACK, limit: 2 });
+      expect(uuids(page.records)).toContain('a1');
+      expect(page.branchPointsByAssistantUuid).toEqual({ a1: 'checkpoint-1' });
+      // Cold read: 1 open for index build + 1 open for page records (0 extra opens for branch points).
+      expect(openSpy).toHaveBeenCalledTimes(2);
+
+      openSpy.mockClear();
+      const cachedPage = await readPage({ ...BACK, limit: 2 });
+      expect(cachedPage.branchPointsByAssistantUuid).toEqual({
+        a1: 'checkpoint-1',
+      });
+      // Warm index: 1 single open shared across page records and branch-point projection.
+      expect(openSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('does not advertise a checkpoint shadowed by an earlier duplicate record', async () => {
@@ -4284,7 +4363,7 @@ describe('SessionTranscriptReader', () => {
     expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual(warm);
   });
 
-  it('offers a restore-built oversized index to the cache for later pages (#17889)', async () => {
+  it('caches a restore-built oversized index for later pages (#17889)', async () => {
     const filePath = await writeRecords(chain('hello', 'reply'));
     setSessionTranscriptIndexCacheMaxBytesForTest(1);
     const reader = newReader();
@@ -5197,7 +5276,7 @@ describe('SessionTranscriptReader', () => {
     expect(uuids(oldPage.records)).toEqual(['a1']);
   });
 
-  it('evicts a superseded prefix when a restore-built index is offered under a full class budget', async () => {
+  it('evicts a superseded prefix when a restore-built index is cached under a full class budget', async () => {
     setSessionTranscriptIndexCacheMaxBytesForTest(1);
     const reader = newReader();
     const filePath = await writeRecords(
@@ -5281,7 +5360,7 @@ describe('SessionTranscriptReader', () => {
     },
   );
 
-  it('evicts a superseded shared-class prefix when a restore-built index is offered under a full shared budget', async () => {
+  it('evicts a superseded shared-class prefix when a restore-built index is cached under a full shared budget', async () => {
     const reader = newReader();
     const filePath = await writeRecords(
       linear('large-', 0, 19, null, (i) => `large transcript ${i}`),
@@ -5309,7 +5388,7 @@ describe('SessionTranscriptReader', () => {
     );
   });
 
-  it('keeps a superseded prefix cached when a restore offer cannot fit even after reclaiming it', async () => {
+  it('keeps a superseded prefix cached when a restore index cannot fit even after reclaiming it', async () => {
     setSessionTranscriptIndexCacheMaxBytesForTest(1);
     const reader = newReader();
     const large = (i: number) => `large transcript ${i}`;
@@ -5341,7 +5420,7 @@ describe('SessionTranscriptReader', () => {
     await expect(
       reader.readRestoreProjection(sessionId, NONE),
     ).resolves.toBeDefined();
-    // The offer builds the new index once but must not evict the old prefix
+    // Restore builds the new index once but must not evict the old prefix
     // it cannot replace.
     expect(builds.count).toBe(1);
     expect(getSessionTranscriptIndexCacheStatsForTest().byteSize).toBe(
@@ -5352,7 +5431,7 @@ describe('SessionTranscriptReader', () => {
   });
 
   it.each(['shared', 'oversized'] as const)(
-    'offers a newer snapshot into a full count cap by reclaiming the superseded entry (%s class)',
+    'admits a newer restore snapshot into a full count cap while preserving the 32-entry limit (%s class)',
     async (klass) => {
       if (klass === 'oversized') {
         setSessionTranscriptIndexCacheMaxBytesForTest(1);
@@ -5375,16 +5454,14 @@ describe('SessionTranscriptReader', () => {
       await expect(
         reader.readRestoreProjection(sessionId, NONE),
       ).resolves.toBeDefined();
-      // The offer reclaimed the superseded slot instead of overflowing the
-      // cap (the offer door does not run the count prune itself).
       expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
-      // The next page hits the offered index.
+      // The next page hits the cached index.
       await reader.readPage(sessionId, { limit: 1 });
       expect(builds.count).toBe(1);
     },
   );
 
-  it('offers into a full count cap by reclaiming a superseded entry in the other class', async () => {
+  it('admits a truncated shared-class restore snapshot into a full count cap when the old entry was oversized', async () => {
     const reader = newReader();
     const large = (i: number) => `large transcript ${i}`;
     const filePath = await writeRecords(linear('large-', 0, 1999, null, large));
@@ -5431,8 +5508,8 @@ describe('SessionTranscriptReader', () => {
       await reader.readPage(sid, { limit: 1 });
     }
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
-    // Truncate again and offer the new shared-class snapshot: the count
-    // slot must come from the superseded oversized entry (other class).
+    // Truncate again and restore the new shared-class snapshot: the LRU
+    // prune evicts the old oversized entry and caches the new snapshot.
     await fs.writeFile(filePath, newRaw);
     const builds = countBuilds(filePath);
     await expect(
@@ -5443,7 +5520,7 @@ describe('SessionTranscriptReader', () => {
     expect(builds.count).toBe(1);
   });
 
-  it('accounts a restore-offered Managed projection against the index budget class', async () => {
+  it('accounts a restore-cached Managed projection against the index budget class', async () => {
     const bigText = 'x'.repeat(256 * 1024);
     const { authority } = await openManagedFixture([
       { uuid: 'u1', parent: null, text: 'short prompt' },
@@ -5460,7 +5537,7 @@ describe('SessionTranscriptReader', () => {
     setSessionTranscriptIndexCacheOversizedMaxBytesForTest(
       physicalBytes + 1024,
     );
-    // Clear so the restore offer does not early-return on an existing key.
+    // Clear so restore starts from a cold cache entry.
     clearSessionTranscriptIndexCacheEntriesForTest();
     projectionReads.count = 0;
     await expect(
@@ -5573,7 +5650,7 @@ describe('SessionTranscriptReader', () => {
     await reader.readPage(sessionId, { limit: 3 });
     expect(projectionReads.count).toBe(1);
 
-    // The restore-offer door accounts the same crossing.
+    // Cold restore accounts the same crossing through the shared cache.
     clearSessionTranscriptIndexCacheEntriesForTest();
     projectionReads.count = 0;
     await expect(
@@ -6055,8 +6132,8 @@ describe('SessionTranscriptReader', () => {
         customTitle: 'User-Named Session',
         titleSource: 'manual',
       });
-      // offerFreshIndexToCache admitted the physical index and refused the
-      // oversized bodies.
+      // getCachedIndex admitted the physical index while accountManagedProjection
+      // refused the oversized bodies.
       expect(getSessionTranscriptIndexCacheStatsForTest().byteSize).toBe(
         physicalBytes,
       );
@@ -6180,7 +6257,7 @@ describe('SessionTranscriptReader', () => {
     await readsX1();
   });
 
-  it('does not let a fresh cold projection replace a cached pending build', async () => {
+  it('shares a cached pending build with a concurrent cold projection', async () => {
     const filePath = await writeRecords(chain('hello', 'reply'));
     let buildCount = 0;
     let releaseCachedBuild: (() => void) | undefined;
@@ -6197,25 +6274,915 @@ describe('SessionTranscriptReader', () => {
     const cachedRead = reader.readPage(sessionId);
     await vi.waitFor(() => expect(buildCount).toBe(1));
 
-    await expect(
-      reader.readRestoreProjection(sessionId, NONE),
-    ).resolves.toBeDefined();
-    expect(buildCount).toBe(2);
+    const restoreRead = reader.readRestoreProjection(sessionId, NONE);
+    await vi.waitFor(() =>
+      expect(
+        mockDebugLogger.debug.mock.calls.some((call) =>
+          String(call[0]).includes('index cache pending hit'),
+        ),
+      ).toBe(true),
+    );
+    expect(buildCount).toBe(1);
     expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
       entries: 1,
       byteSize: 0,
     });
 
     releaseCachedBuild?.();
-    await expect(cachedRead).resolves.toMatchObject({
+    const [page, projection] = await Promise.all([cachedRead, restoreRead]);
+    expect(buildCount).toBe(1);
+    expect(page).toMatchObject({
       records: [
         expect.objectContaining({ uuid: 'u1' }),
         expect.objectContaining({ uuid: 'a1' }),
       ],
     });
+    expect(projection?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expectRestoreAttribute('index_cache_state', 'pending');
     expect(
       getSessionTranscriptIndexCacheStatsForTest().byteSize,
     ).toBeGreaterThan(0);
+  });
+
+  it('reuses a warm cached transcript index on cold restore and populates cache for follow-up reads', async () => {
+    const filePath = await writeRecords([
+      ...chain('hello', 'reply'),
+      record('u2', 'a1', 'second'),
+      record('a2', 'u2', 'second reply'),
+    ]);
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    // 1. Warm cache via turn-index read, then run cold restore -> cache hit.
+    await reader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+    mockAddDaemonRequestAttribute.mockClear();
+
+    const warmRestore = await reader.readRestoreProjection(sessionId, {
+      replay: { kind: 'all', hideInheritedHistory: false },
+    });
+    expect(builds.count).toBe(1);
+    expect(warmRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(warmRestore?.replay?.records)).toEqual([
+      'u1',
+      'a1',
+      'u2',
+      'a2',
+    ]);
+    expectRestoreAttribute('index_cache_state', 'hit');
+
+    // Foreign validation still runs outside the cache on warm hit.
+    await rejectsWith(
+      reader.readRestoreProjection(sessionId, NONE, {
+        validateFirstRecord: () => false,
+      }),
+      Unavailable,
+    );
+    expect(builds.count).toBe(1);
+
+    // 2. Clear cache, run cold restore, then verify follow-up turn-index,
+    // turn-hooks, transcript page, and repeated restore all hit warm cache.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+
+    const coldRestore = await reader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(2);
+    expect(coldRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expectRestoreAttribute('index_cache_state', 'miss');
+
+    await reader.readTurnIndexPage(sessionId);
+    await reader.readTurnHooksPage(sessionId, 'legacy-record:u1');
+    await reader.readPage(sessionId, { limit: 4 });
+    mockAddDaemonRequestAttribute.mockClear();
+    const secondRestore = await reader.readRestoreProjection(sessionId, NONE);
+    expect(secondRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expectRestoreAttribute('index_cache_state', 'hit');
+    expect(builds.count).toBe(2);
+  });
+
+  it('reuses warm cached index and Managed projection on cold restore while keeping ownership validation', async () => {
+    const { file, authority } = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed prompt' },
+      { uuid: 'a1', parent: 'u1', text: 'managed reply' },
+    ]);
+    try {
+      const reader = newReader();
+      const builds = countBuilds(file);
+      projectionReads.count = 0;
+
+      await reader.readPage(sessionId, { limit: 4 });
+      expect(builds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+
+      mockAddDaemonRequestAttribute.mockClear();
+      const restored = await reader.readRestoreProjection(
+        sessionId,
+        all(false),
+      );
+      expect(builds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+      expect(uuids(restored?.replay?.records)).toEqual(['u1', 'a1']);
+      expectRestoreAttribute('index_cache_state', 'hit');
+
+      await rejectsWith(
+        reader.readRestoreProjection(sessionId, NONE, {
+          validateFirstRecord: () => false,
+        }),
+        Unavailable,
+      );
+      expect(builds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+    } finally {
+      await authority.close();
+    }
+  });
+
+  it('populates the cache on cold restore via LRU eviction when 32 other sessions already fill the cache', async () => {
+    const reader = newReader();
+    for (let i = 0; i < 32; i++) {
+      const sid = `770e8400-e29b-41d4-a716-${String(i).padStart(12, '0')}`;
+      await writeRecords(
+        linear('f-', 0, 1, null, () => 'filler', sid),
+        sid,
+      );
+      await reader.readPage(sid, { limit: 1 });
+    }
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
+
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const builds = countBuilds(filePath);
+    const restored = await reader.readRestoreProjection(sessionId, NONE);
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(builds.count).toBe(1);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
+
+    await reader.readTurnIndexPage(sessionId);
+    await reader.readPage(sessionId, { limit: 2 });
+    expect(builds.count).toBe(1);
+  });
+
+  it('incrementally extends a cached prefix on cold restore after append and rebuilds after equal-size in-place rewrite', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+
+    await reader.readTurnIndexPage(sessionId);
+    expect(buildModes).toHaveLength(1);
+    expect(buildModes[0]).toMatchObject({ mode: 'full', startOffset: 0 });
+
+    await appendRecords(
+      filePath,
+      record('u2', 'a1', 'appended prompt'),
+      record('a2', 'u2', 'appended reply'),
+    );
+    const restoredAfterAppend = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(restoredAfterAppend?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(restoredAfterAppend?.replay?.records)).toEqual([
+      'u1',
+      'a1',
+      'u2',
+      'a2',
+    ]);
+    expect(buildModes).toHaveLength(2);
+    expect(buildModes[1]).toMatchObject({
+      filePath,
+      mode: 'incremental',
+      startOffset: initialSize,
+    });
+
+    // Follow-up read hits the newly cached extended index without rebuilding.
+    await reader.readTurnIndexPage(sessionId);
+    expect(buildModes).toHaveLength(2);
+
+    // Equal-size in-place rewrite with newer mtime invalidates cache and runs a full rebuild.
+    const raw = await fs.readFile(filePath, 'utf8');
+    const rewritten = raw.replace('"text":"reply"', '"text":"REPLY"');
+    expect(rewritten).not.toBe(raw);
+    expect(Buffer.byteLength(rewritten, 'utf8')).toBe(
+      Buffer.byteLength(raw, 'utf8'),
+    );
+    await fs.writeFile(filePath, rewritten, 'utf8');
+    const stats = await fs.stat(filePath);
+    await fs.utimes(filePath, stats.atime, new Date(stats.mtimeMs + 1000));
+
+    const restoredAfterRewrite = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(buildModes).toHaveLength(3);
+    expect(buildModes[2]).toMatchObject({
+      filePath,
+      mode: 'full',
+      startOffset: 0,
+    });
+    expect(
+      restoredAfterRewrite?.replay?.records.find((r) => r.uuid === 'a1')
+        ?.message?.parts?.[0]?.text,
+    ).toBe('REPLY');
+  });
+
+  it('shares a cold restore in-flight build with concurrent turn-index reads even if the turn-index signal aborts', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    let buildCount = 0;
+    let releaseBuild: (() => void) | undefined;
+    const buildBlocked = new Promise<void>((resolve) => {
+      releaseBuild = resolve;
+    });
+    setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
+      if (builtPath !== filePath) return;
+      buildCount++;
+      if (buildCount === 1) await buildBlocked;
+    });
+
+    const reader = newReader();
+    const restorePromise = reader.readRestoreProjection(sessionId, NONE);
+    await vi.waitFor(() => expect(buildCount).toBe(1));
+
+    const controller = new AbortController();
+    const turnIndexPromise = reader.readTurnIndexPage(sessionId, {
+      signal: controller.signal,
+    });
+    await vi.waitFor(() =>
+      expect(
+        mockDebugLogger.debug.mock.calls.some((call) =>
+          String(call[0]).includes('index cache pending hit'),
+        ),
+      ).toBe(true),
+    );
+
+    const abortReason = new DOMException('cancelled', 'AbortError');
+    controller.abort(abortReason);
+    await expect(turnIndexPromise).rejects.toBe(abortReason);
+
+    releaseBuild?.();
+    const restored = await restorePromise;
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(buildCount).toBe(1);
+
+    // Cached entry is warm for subsequent turn-index calls.
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(1);
+    expect(buildCount).toBe(1);
+  });
+
+  it('rejects a warm cache-hit restore when the transcript mutates in flight and incrementally extends on retry', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    await reader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+
+    mockAddDaemonRequestAttribute.mockClear();
+    let appendedInFlight = false;
+    await rejectsWith(
+      reader.readRestoreProjection(sessionId, all(false), {
+        validateFirstRecord: async () => {
+          if (!appendedInFlight) {
+            appendedInFlight = true;
+            await appendRecords(filePath, record('u2', 'a1', 'late'));
+          }
+          return true;
+        },
+      }),
+      Unavailable,
+    );
+    expect(appendedInFlight).toBe(true);
+    expect(builds.count).toBe(1);
+    expectRestoreAttribute('index_cache_state', 'hit');
+
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+    const retried = await reader.readRestoreProjection(sessionId, all(false));
+    expect(retried?.runtime.recording.lastCompletedUuid).toBe('u2');
+    expect(uuids(retried?.replay?.records)).toEqual(['u1', 'a1', 'u2']);
+    expect(buildModes).toEqual([
+      expect.objectContaining({
+        filePath,
+        mode: 'incremental',
+        startOffset: initialSize,
+      }),
+    ]);
+
+    // Same warm cache-hit snapshot guard for Managed sessions.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptIndexBuildModeHookForTest(() => {});
+    const { file, authority, commit } = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed prompt' },
+      { uuid: 'a1', parent: 'u1', text: 'managed reply' },
+    ]);
+    try {
+      const managedBuilds = countBuilds(file);
+      projectionReads.count = 0;
+      await reader.readPage(sessionId, { limit: 4 });
+      expect(managedBuilds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+
+      mockAddDaemonRequestAttribute.mockClear();
+      let committedInFlight = false;
+      await rejectsWith(
+        reader.readRestoreProjection(sessionId, all(false), {
+          validateFirstRecord: async () => {
+            if (!committedInFlight) {
+              committedInFlight = true;
+              await commit('u2', 'a1', 'late managed');
+            }
+            return true;
+          },
+        }),
+        Unavailable,
+      );
+      expect(committedInFlight).toBe(true);
+      expect(managedBuilds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+      expectRestoreAttribute('index_cache_state', 'hit');
+
+      const managedRetry = await reader.readRestoreProjection(
+        sessionId,
+        all(false),
+      );
+      expect(uuids(managedRetry?.replay?.records)).toEqual(['u1', 'a1', 'u2']);
+    } finally {
+      await authority.close();
+    }
+  });
+
+  it('reuses persisted transcript index across cold in-memory caches in both restore and turn-index/page directions', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords([
+      ...chain('hello', 'reply'),
+      record('u2', 'a1', 'second prompt'),
+      record('a2', 'u2', 'second answer'),
+    ]);
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    // Direction 1: turn-index builds and persists; fresh process (cleared
+    // in-memory cache) runs cold restore -> disk_hit with 0 extra builds.
+    const turns1 = await reader.readTurnIndexPage(sessionId);
+    expect(turns1.totalTurns).toBe(2);
+    expect(builds.count).toBe(1);
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    expect((await fs.stat(cacheFile)).size).toBeGreaterThan(0);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    const restoreFromDisk = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(builds.count).toBe(1);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+    expect(restoreFromDisk?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(restoreFromDisk?.replay?.records)).toEqual([
+      'u1',
+      'a1',
+      'u2',
+      'a2',
+    ]);
+
+    // Direction 2: delete persisted cache, cold restore builds and persists;
+    // fresh process runs turn-index, turn-hooks, and page reads -> 0 extra builds.
+    await fs.unlink(cacheFile);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    const coldRestore = await reader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(2);
+    expectRestoreAttribute('index_cache_state', 'miss');
+    expect(coldRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const turns2 = await reader.readTurnIndexPage(sessionId);
+    expect(turns2.totalTurns).toBe(2);
+    await reader.readTurnHooksPage(sessionId, 'legacy-record:u1');
+    const page2 = await reader.readPage(sessionId, { limit: 4 });
+    expect(uuids(page2.records)).toEqual(['u1', 'a1', 'u2', 'a2']);
+    expect(builds.count).toBe(2);
+
+    // Foreign validation still runs outside the cache on a disk_hit.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    await rejectsWith(
+      reader.readRestoreProjection(sessionId, NONE, {
+        validateFirstRecord: () => false,
+      }),
+      Unavailable,
+    );
+    expect(builds.count).toBe(2);
+  });
+
+  it('incrementally extends from persisted prefix cache across processes and falls back to full build on prefix tampering', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+
+    // Process A builds and persists (S1, T1) with prefixSha256.
+    await reader.readTurnIndexPage(sessionId);
+    expect(buildModes).toHaveLength(1);
+    expect(buildModes[0]).toMatchObject({ mode: 'full', startOffset: 0 });
+
+    // Append a turn and simulate Process B (empty in-memory cache).
+    await appendRecords(
+      filePath,
+      record('u2', 'a1', 'appended prompt'),
+      record('a2', 'u2', 'appended reply'),
+    );
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const restored = await reader.readRestoreProjection(sessionId, all(false));
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(restored?.replay?.records)).toEqual(['u1', 'a1', 'u2', 'a2']);
+    expect(buildModes).toHaveLength(2);
+    expect(buildModes[1]).toMatchObject({
+      filePath,
+      mode: 'incremental',
+      startOffset: initialSize,
+    });
+
+    // Process C sees the updated persisted cache (S2, T2) as an exact disk hit.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(2);
+    expect(buildModes).toHaveLength(2);
+
+    // In-place prefix rewrite + append in a fresh process must fail prefixSha256
+    // verification and fall back to a full rebuild from offset 0.
+    const raw = await fs.readFile(filePath, 'utf8');
+    const tampered = raw.replace('"text":"reply"', '"text":"TAMPR"');
+    expect(tampered).not.toBe(raw);
+    expect(Buffer.byteLength(tampered, 'utf8')).toBe(
+      Buffer.byteLength(raw, 'utf8'),
+    );
+    await fs.writeFile(filePath, tampered, 'utf8');
+    await appendRecords(filePath, record('u3', 'a2', 'after tamper'));
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const afterTamper = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(buildModes).toHaveLength(3);
+    expect(buildModes[2]).toMatchObject({
+      filePath,
+      mode: 'full',
+      startOffset: 0,
+    });
+    expect(
+      afterTamper?.replay?.records.find((r) => r.uuid === 'a1')?.message
+        ?.parts?.[0]?.text,
+    ).toBe('TAMPR');
+  });
+
+  it('reuses persisted physical index for Managed restore while keeping ownership and mid-flight guards', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const { file, authority, commit } = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed one' },
+      { uuid: 'a1', parent: 'u1', text: 'managed reply' },
+    ]);
+    try {
+      const reader = newReader();
+      const builds = countBuilds(file);
+      await reader.readPage(sessionId, { limit: 4 });
+      expect(builds.count).toBe(1);
+
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      mockAddDaemonRequestAttribute.mockClear();
+      const restored = await reader.readRestoreProjection(
+        sessionId,
+        all(false),
+      );
+      expect(builds.count).toBe(1);
+      expectRestoreAttribute('index_cache_state', 'disk_hit');
+      expect(uuids(restored?.replay?.records)).toEqual(['u1', 'a1']);
+
+      // Mid-flight commit on a disk_hit restore still fails closed.
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      mockAddDaemonRequestAttribute.mockClear();
+      await rejectsWith(
+        reader.readRestoreProjection(sessionId, all(false), {
+          validateFirstRecord: async () => {
+            await commit('u2', 'a1', 'late managed');
+            return true;
+          },
+        }),
+        Unavailable,
+      );
+      expect(builds.count).toBe(1);
+      expectRestoreAttribute('index_cache_state', 'disk_hit');
+    } finally {
+      await authority.close();
+    }
+  });
+
+  it('never reads, writes, or creates cache directories when allowPersistedIndexCache is false, and falls back on corrupt cache files', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const cacheDir =
+      getSessionTranscriptPersistedIndexCacheDirForTest(runtimeDir);
+    const untrustedReader = new SessionTranscriptReader(
+      workspaceDir,
+      undefined,
+      runtimeDir,
+      { allowPersistedIndexCache: false },
+    );
+    const builds = countBuilds(filePath);
+
+    await untrustedReader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+    await expect(fs.stat(cacheDir)).rejects.toThrow();
+
+    // Write a valid persisted cache via trusted reader, then verify untrusted
+    // reader ignores it on a cold memory cache.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const trustedReader = newReader();
+    await trustedReader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(2);
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    expect((await fs.stat(cacheFile)).isFile()).toBe(true);
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    await untrustedReader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(3);
+
+    // Corrupt the cache file -> trusted reader silently falls back to buildIndex
+    // and heals the cache file on completion.
+    await fs.writeFile(cacheFile, '{corrupted', 'utf8');
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    await trustedReader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(4);
+    expectRestoreAttribute('index_cache_state', 'miss');
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    await trustedReader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(4);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+  });
+
+  it('enforces the default 1 MiB threshold from both sides (absent just below, persisted at/above)', async () => {
+    const targetBelow = 1024 * 1024 - 512;
+    const baseRecs = chain('start', 'reply');
+    const reader = newReader();
+    const filePath = await writeRecords(baseRecs);
+    const curSize = (await fs.stat(filePath)).size;
+    // Pad with a single assistant record so total size sits just below 1 MiB.
+    const padLen = Math.max(0, targetBelow - curSize - 300);
+    await appendRecords(filePath, record('a-pad', 'a1', 'p'.repeat(padLen)));
+    const belowSize = (await fs.stat(filePath)).size;
+    expect(belowSize).toBeGreaterThan(900 * 1024);
+    expect(belowSize).toBeLessThan(1024 * 1024);
+
+    await reader.readRestoreProjection(sessionId, NONE);
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    await expect(fs.stat(cacheFile)).rejects.toThrow();
+
+    // Append enough bytes to cross the 1 MiB boundary -> persisted and reused.
+    await appendRecords(filePath, record('u-cross', 'a-pad', 'q'.repeat(1024)));
+    const aboveSize = (await fs.stat(filePath)).size;
+    expect(aboveSize).toBeGreaterThanOrEqual(1024 * 1024);
+
+    await reader.readRestoreProjection(sessionId, NONE);
+    expect((await fs.stat(cacheFile)).isFile()).toBe(true);
+
+    const builds = countBuilds(filePath);
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    await reader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(0);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+  });
+
+  it('never writes raw transcript tail bytes into the persisted cache, honors read-side kill switch, and rejects valid-type enum corruption via SHA-256', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const secret = 'TAIL_LEAK_987';
+    const filePath = await writeRecords(chain('hello prompt', secret));
+    const rawFile = await fs.readFile(filePath);
+    // Use the final full 64-byte block so the assertion is completely
+    // independent of TMPDIR length modulo 64 (R2-3).
+    const tailSlice = rawFile.subarray(Math.max(0, rawFile.length - 64));
+    const tailUtf8 = tailSlice.toString('utf8');
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    const firstTurns = await reader.readTurnIndexPage(sessionId);
+    expect(firstTurns.turns[0]?.kind).toBe('prompt');
+    expect(builds.count).toBe(1);
+
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const rawCache = await fs.readFile(cacheFile, 'utf8');
+    expect(rawCache).not.toContain(secret);
+    expect(rawCache).not.toContain(tailUtf8.trimEnd());
+    expect(rawCache).not.toContain(tailSlice.toString('hex'));
+    expect(rawCache).not.toContain(tailSlice.toString('base64'));
+    expect(rawCache).not.toContain(tailSlice.join(','));
+
+    // Read-side kill switch on SessionTranscriptReader forces a rebuild instead
+    // of hydrating from disk (R1-8).
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    process.env['QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE'] = '1';
+    try {
+      mockAddDaemonRequestAttribute.mockClear();
+      await reader.readRestoreProjection(sessionId, NONE);
+      expect(builds.count).toBe(2);
+      expectRestoreAttribute('index_cache_state', 'miss');
+    } finally {
+      delete process.env['QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE'];
+    }
+
+    // Mutate a navigation turn kind from valid enum 0 ('prompt') to valid enum
+    // 1 ('realtime'): schema types still match, but payload SHA-256 must fail
+    // closed and trigger a clean rebuild returning the true 'prompt' kind.
+    const [headerLine, bodyLine] = rawCache.trimEnd().split('\n');
+    const body = JSON.parse(bodyLine!) as Record<string, unknown>;
+    const nav = body['nav'] as unknown[][];
+    expect(nav[0]![2]).toBe(0);
+    nav[0]![2] = 1;
+    await fs.writeFile(
+      cacheFile,
+      `${headerLine}\n${JSON.stringify(body)}\n`,
+      'utf8',
+    );
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const healedTurns = await reader.readTurnIndexPage(sessionId);
+    expect(healedTurns.turns[0]?.kind).toBe('prompt');
+    expect(builds.count).toBe(3);
+  });
+
+  it('enforces current-process heap budget and build concurrency semaphore on persisted disk cache loads', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    await writeRecords(
+      linear('r-', 0, 400, null, (i) => `record payload ${i}`),
+    );
+    const reader = newReader();
+    await reader.readTurnIndexPage(sessionId);
+
+    // Clear memory cache and constrain heap budget to 64 KiB: both restore and
+    // turn-index must reject with retryable SessionTranscriptTooLargeError
+    // before decoding the cached JSON body.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptAvailableHeapBudgetForTest(64 * 1024);
+    let bodyDecodes = 0;
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(() => {
+      bodyDecodes += 1;
+    });
+    await expect(
+      reader.readRestoreProjection(sessionId, NONE),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SessionTranscriptTooLargeError &&
+        err.dimension === 'index' &&
+        err.retryable === true,
+    );
+    await expect(reader.readTurnIndexPage(sessionId)).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SessionTranscriptTooLargeError &&
+        err.dimension === 'index' &&
+        err.retryable === true,
+    );
+    expect(bodyDecodes).toBe(0);
+
+    // Concurrency semaphore: a disk-cached load queues behind an active build
+    // when maxConcurrentBuilds = 1 and only decodes once the slot frees.
+    setSessionTranscriptAvailableHeapBudgetForTest(undefined);
+    setSessionTranscriptMaxConcurrentBuildsForTest(1);
+    await writeRecords(
+      linear('o-', 0, 20, null, (i) => `other payload ${i}`, otherSessionId),
+      otherSessionId,
+    );
+    let diskPromise: ReturnType<typeof reader.readTurnIndexPage> | undefined;
+    let sawDiskQueuedBehindActiveBuild = false;
+    let bodyDecodesWhileQueued = -1;
+    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
+      if (!diskPromise) {
+        // Launch the disk-cached read while otherPromise is actively holding
+        // the single build semaphore slot inside buildIndex.
+        diskPromise = reader.readTurnIndexPage(sessionId);
+        return;
+      }
+      const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
+      if (
+        !sawDiskQueuedBehindActiveBuild &&
+        stats.active === 1 &&
+        stats.queued === 1
+      ) {
+        sawDiskQueuedBehindActiveBuild = true;
+        bodyDecodesWhileQueued = bodyDecodes;
+      }
+    });
+
+    await reader.readTurnIndexPage(otherSessionId);
+    expect(diskPromise).toBeDefined();
+    await diskPromise;
+    expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+    expect(bodyDecodesWhileQueued).toBe(0);
+    expect(bodyDecodes).toBe(1);
+  });
+
+  it('skips decoding stale disk cache body on same-process append when in-memory prefix is already warm', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const reader = newReader();
+    await reader.readTurnIndexPage(sessionId);
+
+    let bodyDecodes = 0;
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(() => {
+      bodyDecodes += 1;
+    });
+    await appendRecords(
+      filePath,
+      record('u2', 'a1', 'small same-process append'),
+    );
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(2);
+    expect(bodyDecodes).toBe(0);
+  });
+
+  it('rebuilds and self-heals instead of throwing 413 when header est is corrupted independently of body', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+    await reader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const [headerLine, bodyLine] = (await fs.readFile(cacheFile, 'utf8'))
+      .trimEnd()
+      .split('\n');
+    const badHeader = JSON.parse(headerLine!) as Record<string, unknown>;
+    badHeader['est'] = 999_999_999;
+    await fs.writeFile(
+      cacheFile,
+      `${JSON.stringify(badHeader)}\n${bodyLine}\n`,
+      'utf8',
+    );
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const restored = await reader.readRestoreProjection(sessionId, NONE);
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(builds.count).toBe(2);
+
+    // Self-healed cache hits on next cold memory read.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(1);
+    expect(builds.count).toBe(2);
+  });
+
+  it('holds one build semaphore permit across disk prefix decode and incremental build so queued sessions do not stack prefixes', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const reader = newReader();
+    const sids = [
+      '11111111-1111-4111-8111-000000000001',
+      '11111111-1111-4111-8111-000000000002',
+      '11111111-1111-4111-8111-000000000003',
+    ];
+    const files: string[] = [];
+    for (const sid of sids) {
+      const fp = await writeRecords(
+        linear('r-', 0, 10, null, (i) => `turn ${i}`, sid),
+        sid,
+      );
+      files.push(fp);
+      await reader.readTurnIndexPage(sid);
+    }
+
+    // Append a new turn to all 3 sessions and clear in-memory cache so all 3
+    // must decode their disk prefix and extend incrementally.
+    for (let i = 0; i < sids.length; i++) {
+      await appendRecords(
+        files[i]!,
+        record(`app-${i}`, 'r-10', 'appended prompt', sids[i]!),
+      );
+    }
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptMaxConcurrentBuildsForTest(1);
+
+    let bodyDecodes = 0;
+    let decodesAtFirstBuildComplete = -1;
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(() => {
+      bodyDecodes += 1;
+    });
+    setSessionTranscriptIndexBuildModeHookForTest((e) => {
+      if (decodesAtFirstBuildComplete === -1) {
+        expect(e.mode).toBe('incremental');
+        decodesAtFirstBuildComplete = bodyDecodes;
+      }
+    });
+
+    await Promise.all(sids.map((sid) => reader.readTurnIndexPage(sid)));
+    // Only the active session's prefix was decoded before the first incremental
+    // build finished (queued sessions waited behind the single semaphore slot).
+    expect(decodesAtFirstBuildComplete).toBe(1);
+    expect(bodyDecodes).toBe(3);
+  });
+
+  it('recovers readTurnIndexPage cache publishing after a transient EMFILE during publish lock release', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const sid = '11111111-1111-4111-8111-000000000099';
+    const file = await writeRecords(
+      linear('r-', 0, 6, null, (i) => `turn ${i}`, sid),
+      sid,
+    );
+    const reader = newReader();
+    const lockPath = `${getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      file,
+    )}.lock`;
+
+    let failOnce = true;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      if (failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+
+    const page1 = await reader.readTurnIndexPage(sid);
+    expect(page1.totalTurns).toBe(7);
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Append a new turn, drop in-memory cache, and verify the next read
+    // updates the persisted disk cache instead of hitting a stale live lock.
+    await appendRecords(
+      file,
+      record('r-appended', 'r-6', 'post-emfile appended prompt', sid),
+    );
+    clearSessionTranscriptIndexCacheEntriesForTest();
+
+    const page2 = await reader.readTurnIndexPage(sid);
+    expect(page2.totalTurns).toBe(8);
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // A third cold-memory read must now hit the updated disk cache with 0 builds.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    let builds = 0;
+    setSessionTranscriptIndexBuildModeHookForTest(() => {
+      builds += 1;
+    });
+    const page3 = await reader.readTurnIndexPage(sid);
+    expect(page3.totalTurns).toBe(8);
+    expect(builds).toBe(0);
+  });
+
+  it('emits miss rather than disk_hit when transcript disappears before verifiedSnapshotSize re-check and shares runtimeBaseDir across independent readers (R2-5 & D5)', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const file = await writeRecords(chain('hello runtime', 'reply'));
+
+    // Reader 1 populates persisted cache under Storage.getRuntimeBaseDir().
+    const reader1 = newReader();
+    await reader1.readTurnIndexPage(sessionId);
+
+    // Independent Reader 2 sharing the same Storage.getRuntimeBaseDir() hits disk
+    // without rebuilding (D5).
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const reader2 = new SessionTranscriptReader(workspaceDir);
+    const builds = countBuilds(file);
+    mockAddDaemonRequestAttribute.mockClear();
+    await reader2.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(0);
+    expectRestoreAttribute('index_cache_state', 'disk_hit');
+
+    // Unlink the transcript during disk body decode so verifiedSnapshotSize fails:
+    // restore must throw SessionTranscriptSnapshotUnavailableError and MUST NOT
+    // emit 'disk_hit' (R2-5).
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(async () => {
+      await fs.unlink(file);
+    });
+    await expect(
+      reader2.readRestoreProjection(sessionId, NONE),
+    ).rejects.toThrow(SessionTranscriptSnapshotUnavailableError);
+    const cacheStateCalls = mockAddDaemonRequestAttribute.mock.calls.filter(
+      (c) => c[0] === 'qwen-code.daemon.session_restore.index_cache_state',
+    );
+    expect(cacheStateCalls.map((c) => c[1])).toEqual(['miss']);
   });
 
   it('evicts the least-recently-used index after 32 cached sessions', async () => {
@@ -10002,4 +10969,1859 @@ describe('isReplayTurnStartType', () => {
     expect(isReplayTurnStartType('assistant', undefined)).toBe(false);
     expect(isReplayTurnStartType(undefined, undefined)).toBe(false);
   });
+});
+
+describe('Rust transcript index dual-track parity and fallback', () => {
+  const hasScanner = resolveSessionScanner() !== undefined;
+  let tempRoot: string;
+  let runtimeBaseDir: string;
+  let workspaceCwd: string;
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-rust-transcript-parity-'),
+    );
+    runtimeBaseDir = path.join(tempRoot, 'runtime');
+    workspaceCwd = path.join(tempRoot, 'workspace');
+    await fs.mkdir(runtimeBaseDir, { recursive: true });
+    await fs.mkdir(workspaceCwd, { recursive: true });
+    resetSessionTranscriptIndexCacheForTest();
+    resetSessionScannerCacheForTesting();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    setSessionScannerSpawnForTesting(undefined);
+    setSessionTranscriptMaxLineBytesForTest(undefined);
+    setSessionTranscriptIndexBuildModeHookForTest(undefined);
+    setRustTranscriptHashOutcomeForTest(undefined);
+    resetSessionTranscriptIndexCacheForTest();
+    resetSessionScannerCacheForTesting();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it.runIf(hasScanner)(
+    'produces identical turns, hooks, pages, sourceReadComplete, .prompt-time.json SHA-256, and incremental extends on Rust vs JS tracks',
+    async () => {
+      const sid = '11111111-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+
+      const initialContent =
+        [
+          JSON.stringify({
+            uuid: 'u-1',
+            parentUuid: null,
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:00.000Z',
+            type: 'user',
+            provenance: 'real_user',
+            daemonPromptId: 'prompt-1',
+            cwd: workspaceCwd,
+            toolCallResult: { big: 'r'.repeat(500) },
+            message: {
+              role: 'user',
+              parts: [
+                { text: 'first prompt' },
+                {
+                  inlineData: { mimeType: 'image/png', data: 'A'.repeat(200) },
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            uuid: 'a-1',
+            parentUuid: 'u-1',
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:01.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            message: {
+              role: 'model',
+              parts: [
+                { text: 'long assistant reply '.repeat(30) },
+                {
+                  functionCall: {
+                    id: 'fc-1',
+                    name: 'run_shell_command',
+                    args: { command: 'echo ' + 'z'.repeat(400) },
+                  },
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            uuid: 'h-1',
+            parentUuid: 'a-1',
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:02.000Z',
+            type: 'system',
+            subtype: 'ui_telemetry',
+            cwd: workspaceCwd,
+            systemPayload: {
+              uiEvent: {
+                'event.name': 'hook_lifecycle',
+                v: 1,
+                kind: 'hook',
+                agentId: null,
+                phase: 'started',
+                executionId: 'hook-1',
+                runtimeId: 'rt-1',
+                sessionId: sid,
+                promptId: 'prompt-1',
+                eventName: 'PreToolUse',
+                name: 'audit',
+                hookType: 'command',
+                source: 'project',
+                startedAt: 13,
+              },
+            },
+          }),
+          // Malformed JSON inside a dropped key must still be seen by TS parser
+          // and mark sourceReadComplete=false on both tracks.
+          '{"uuid":"corrupt-1","toolCallResult":NaN}',
+          JSON.stringify({
+            uuid: 'u-2-sys',
+            parentUuid: 'h-1',
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:05.000Z',
+            type: 'user',
+            provenance: 'system',
+            cwd: workspaceCwd,
+            message: {
+              role: 'user',
+              parts: [{ text: 'system-provenance user message' }],
+            },
+          }),
+        ].join('\r\n') + '\r\n';
+
+      const appendLine =
+        JSON.stringify({
+          uuid: 'u-3',
+          parentUuid: 'u-2-sys',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:05:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 't'.repeat(500) },
+          message: {
+            role: 'user',
+            parts: [{ text: 'appended turn for Rust incremental extend' }],
+          },
+        }) + '\n';
+
+      const appendLine2 =
+        JSON.stringify({
+          uuid: 'u-4',
+          parentUuid: 'u-3',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:06:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'q'.repeat(500) },
+          message: {
+            role: 'user',
+            parts: [{ text: 'second chained incremental extend' }],
+          },
+        }) + '\n';
+
+      async function runTrack(disableRust: boolean) {
+        resetSessionTranscriptIndexCacheForTest();
+        await fs.rm(sidecarPath, { force: true });
+        await fs.writeFile(filePath, initialContent, 'utf8');
+        if (disableRust) {
+          vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+        } else {
+          vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+          vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+        }
+
+        let helperSpawns = 0;
+        let helperCleanExits = 0;
+        setSessionScannerSpawnForTesting(((
+          cmd: string,
+          args: readonly string[],
+          opts: SpawnOptions,
+        ) => {
+          const child = realSpawn(cmd, args, opts);
+          if (args[0] === 'prune-transcript') {
+            helperSpawns += 1;
+            child.once('exit', (code, sig) => {
+              if (code === 0 && sig === null) helperCleanExits += 1;
+            });
+          }
+          return child;
+        }) as unknown as SessionScannerSpawn);
+
+        try {
+          const turns1 = await reader.readTurnIndexPage(sid);
+          const hooks1 = await reader.readTurnHooksPage(sid, 'prompt-1');
+          const page1 = await reader.readPage(sid, { limit: 20 });
+          const restore1 = await reader.readRestoreProjection(sid, {
+            replay: { kind: 'none' },
+          });
+          const promptAt1 = await reader.getLastUserPromptAt(sid, 'active', {
+            allowSidecarWrite: true,
+          });
+          const sidecar1 = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+
+          const buildModes: string[] = [];
+          setSessionTranscriptIndexBuildModeHookForTest((event) => {
+            buildModes.push(event.mode);
+          });
+          // Append #1 verifies single-pass SHA-256 + chunked prefix verification from full build.
+          await fs.appendFile(filePath, appendLine, 'utf8');
+          const turns2 = await reader.readTurnIndexPage(sid);
+          // Append #2 verifies single-pass incremental midstate continuation from incremental build #1.
+          await fs.appendFile(filePath, appendLine2, 'utf8');
+          const turns3 = await reader.readTurnIndexPage(sid);
+          setSessionTranscriptIndexBuildModeHookForTest(undefined);
+
+          if (disableRust) {
+            expect(helperSpawns).toBe(0);
+          } else {
+            expect(helperCleanExits).toBeGreaterThanOrEqual(3);
+            expect(helperCleanExits).toBe(helperSpawns);
+          }
+
+          return {
+            turns1,
+            hooks1,
+            page1,
+            restore1,
+            promptAt1,
+            sidecar1,
+            buildModes,
+            turns2,
+            turns3,
+          };
+        } finally {
+          setSessionScannerSpawnForTesting(undefined);
+        }
+      }
+
+      const rust = await runTrack(false);
+      const js = await runTrack(true);
+
+      expect(rust.turns1.turns).toEqual(js.turns1.turns);
+      expect(rust.hooks1?.executions).toEqual(js.hooks1?.executions);
+      expect(rust.hooks1?.executions.length).toBeGreaterThan(0);
+      expect(rust.hooks1?.coverage).toBe('partial');
+      expect(js.hooks1?.coverage).toBe('partial');
+      expect(rust.page1.records).toEqual(js.page1.records);
+      expect(rust.restore1?.runtime.sourceReadComplete).toBe(false);
+      expect(js.restore1?.runtime.sourceReadComplete).toBe(false);
+      // provenance: 'system' must not override 'real_user' timestamp
+      expect(rust.promptAt1).toBe('2026-12-04T01:00:00.000Z');
+      expect(rust.promptAt1).toBe(js.promptAt1);
+      expect(rust.sidecar1.prefixSha256).toBe(
+        createHash('sha256').update(initialContent).digest('hex'),
+      );
+      expect(rust.sidecar1.prefixSha256).toBe(js.sidecar1.prefixSha256);
+      expect(rust.sidecar1.prefixUuidBloom).toEqual(
+        js.sidecar1.prefixUuidBloom,
+      );
+
+      // Both tracks chain two incremental extends using verified SHA-256 prefixes
+      expect(rust.buildModes).toEqual(['incremental', 'incremental']);
+      expect(js.buildModes).toEqual(['incremental', 'incremental']);
+      expect(rust.turns2.turns).toEqual(js.turns2.turns);
+      expect(rust.turns3.turns).toEqual(js.turns3.turns);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'maps Rust line overflow to SessionTranscriptPageTooLargeError matching JS track',
+    async () => {
+      const sid = '22222222-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const oversizedLine = JSON.stringify({
+        uuid: 'u-big',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'x'.repeat(2048) }] },
+      });
+      await fs.writeFile(filePath, `${oversizedLine}\n`, 'utf8');
+
+      setSessionTranscriptMaxLineBytesForTest(256);
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+
+      // Pin that the error came from the Rust exit-code-3 mapping and did NOT
+      // fall back to JS forEachLineInSnapshot!
+      let rustExitCode: number | null = null;
+      let jsFallbackReadBytes = 0;
+      setSessionScannerSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: SpawnOptions,
+      ) => {
+        const child = realSpawn(cmd, args, opts);
+        child.once('exit', (code) => {
+          rustExitCode = code;
+        });
+        return child;
+      }) as unknown as SessionScannerSpawn);
+      setSessionTranscriptReadStreamBytesHookForTest((e) => {
+        jsFallbackReadBytes += e.bytesRead;
+      });
+      try {
+        await expect(reader.readTurnIndexPage(sid)).rejects.toSatisfy(
+          (err: unknown) => {
+            expect(err).toBeInstanceOf(SessionTranscriptPageTooLargeError);
+            expect((err as SessionTranscriptPageTooLargeError).pageBytes).toBe(
+              Buffer.byteLength(oversizedLine),
+            );
+            return true;
+          },
+        );
+        expect(rustExitCode).toBe(3);
+        expect(jsFallbackReadBytes).toBe(0);
+      } finally {
+        setSessionTranscriptReadStreamBytesHookForTest(undefined);
+        setSessionScannerSpawnForTesting(undefined);
+      }
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'resets partial accumulators cleanly and falls back to JS when Rust helper fails mid-stream',
+    async () => {
+      const sid = '33333333-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const line1 = JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      });
+      const line2 = JSON.stringify({
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:01.000Z',
+        type: 'assistant',
+        cwd: workspaceCwd,
+        message: { role: 'model', parts: [{ text: 'world' }] },
+      });
+      const fullPayload = `${line1}\n${line2}\n`;
+      await fs.writeFile(filePath, fullPayload, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+
+      // Header reports exact full-file bytesRead so exit code 1 (not bytesRead mismatch)
+      // is the sole trigger for fallback after line 1 mutated accumulators.
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(fullPayload), endsWithNewline: true })}\n`,
+          );
+          proc.stdout.write(`0\t${Buffer.byteLength(line1)}\t${line1}\n`);
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 1, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const page = await reader.readPage(sid, { limit: 10 });
+      const restore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'none' },
+      });
+      // No duplicate records or partial state from the aborted Rust attempt!
+      expect(page.records.map((r) => r.uuid)).toEqual(['u-1', 'a-1']);
+      expect(restore?.runtime.sourceReadComplete).toBe(true);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'preserves prior turn preview detail when a trailing assistant message contains only escaped Unicode spaces',
+    async () => {
+      const sid = '44444444-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const u1 = JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      });
+      const a1 = JSON.stringify({
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:01.000Z',
+        type: 'assistant',
+        cwd: workspaceCwd,
+        message: {
+          role: 'model',
+          parts: [{ text: 'visible assistant reply' }],
+        },
+      });
+      const a2 = `{"uuid":"a-2","parentUuid":"a-1","sessionId":"${sid}","timestamp":"2026-12-04T01:00:02.000Z","type":"assistant","cwd":${JSON.stringify(workspaceCwd)},"message":{"role":"model","parts":[{"text":"${'\\u0020'.repeat(50)}"}]}}`;
+      await fs.writeFile(filePath, `${u1}\n${a1}\n${a2}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      const rustTurns = await reader.readTurnIndexPage(sid);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      const jsTurns = await reader.readTurnIndexPage(sid);
+
+      expect(rustTurns.turns[0]?.detail).toBe('visible assistant reply');
+      expect(rustTurns.turns).toEqual(jsTurns.turns);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'reports identical pageBytes on Rust and JS tracks for an oversized line in a later parallel partition',
+    async () => {
+      const sid = '55555555-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const lines: string[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 650; i += 1) {
+        const uuid = `p-${i}`;
+        lines.push(
+          JSON.stringify({
+            uuid,
+            parentUuid: prev,
+            sessionId: sid,
+            timestamp: '2026-12-04T01:00:00.000Z',
+            type: 'assistant',
+            cwd: workspaceCwd,
+            toolCallResult: { pad: 'k'.repeat(2100) },
+            message: { role: 'model', parts: [{ text: 'ok' }] },
+          }),
+        );
+        prev = uuid;
+      }
+      lines.push(
+        JSON.stringify({
+          uuid: 'oversized-later',
+          parentUuid: prev,
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:01.000Z',
+          type: 'user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'X'.repeat(320_000) }] },
+        }),
+      );
+      await fs.writeFile(filePath, `${lines.join('\n')}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      setSessionTranscriptMaxLineBytesForTest(100_000);
+      let rustErr: unknown;
+      try {
+        await reader.readTurnIndexPage(sid);
+      } catch (err) {
+        rustErr = err;
+      }
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      setSessionTranscriptMaxLineBytesForTest(100_000);
+      let jsErr: unknown;
+      try {
+        await reader.readTurnIndexPage(sid);
+      } catch (err) {
+        jsErr = err;
+      }
+
+      expect(rustErr).toBeInstanceOf(SessionTranscriptPageTooLargeError);
+      expect(jsErr).toBeInstanceOf(SessionTranscriptPageTooLargeError);
+      expect((rustErr as SessionTranscriptPageTooLargeError).pageBytes).toBe(
+        (jsErr as SessionTranscriptPageTooLargeError).pageBytes,
+      );
+    },
+  );
+
+  it('does not re-clone cached accumulators when a small append stays below the Rust threshold', async () => {
+    const sid = '66666666-2222-4333-8444-555555555555';
+    const reader = new SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      runtimeBaseDir,
+    );
+    const filePath = reader.getSessionFilePath(sid);
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const lines: string[] = [];
+    let prev: string | null = null;
+    for (let i = 0; i < 80; i += 1) {
+      const uuid = `rec-${i}`;
+      lines.push(
+        JSON.stringify({
+          uuid,
+          parentUuid: prev,
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:00.000Z',
+          type: i % 2 === 0 ? 'user' : 'assistant',
+          cwd: workspaceCwd,
+          message: {
+            role: i % 2 === 0 ? 'user' : 'model',
+            parts: [{ text: `msg-${i}` }],
+          },
+        }),
+      );
+      prev = uuid;
+    }
+    await fs.writeFile(filePath, `${lines.join('\n')}\n`, 'utf8');
+
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+    await reader.readTurnIndexPage(sid);
+
+    await fs.appendFile(
+      filePath,
+      `${JSON.stringify({
+        uuid: 'rec-80',
+        parentUuid: prev,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:01:00.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'small append' }] },
+      })}\n`,
+      'utf8',
+    );
+
+    const OriginalMap = globalThis.Map;
+    let largeMapClones = 0;
+    const SpyMap = new Proxy(OriginalMap, {
+      construct(target, argArray, newTarget) {
+        if (argArray[0] instanceof OriginalMap && argArray[0].size === 80) {
+          largeMapClones += 1;
+        }
+        return Reflect.construct(target, argArray, newTarget);
+      },
+    });
+    globalThis.Map = SpyMap;
+    try {
+      const turns = await reader.readTurnIndexPage(sid);
+      expect(turns.totalTurns).toBe(41);
+    } finally {
+      globalThis.Map = OriginalMap;
+    }
+    // Exactly 2 maps cloned once (byUuid + branchPointRecords), never 4!
+    expect(largeMapClones).toBe(2);
+  });
+
+  it.runIf(hasScanner)(
+    'reuses a single-pass Rust-hashed cached base incrementally immediately without any background worker wait',
+    async () => {
+      const sid = '71111111-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const u1 = JSON.stringify({
+        uuid: 'pend-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'P'.repeat(700 * 1024) },
+        message: { role: 'user', parts: [{ text: 'first' }] },
+      });
+      await fs.writeFile(filePath, `${u1}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+
+      await reader.readTurnIndexPage(sid);
+      // Record build modes so the immediate append below proves single-pass
+      // hashing populates prefixSha256/chunkState synchronously before return.
+      const buildModes: string[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => {
+        buildModes.push(e.mode);
+      });
+      const u2 = JSON.stringify({
+        uuid: 'pend-u2',
+        parentUuid: 'pend-u1',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:01:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'second' }] },
+      });
+      await fs.appendFile(filePath, `${u2}\n`, 'utf8');
+      const turns2 = await reader.readTurnIndexPage(sid);
+      setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      expect(buildModes).toEqual(['incremental']);
+      expect(turns2.totalTurns).toBe(2);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'exercises the default >2 MiB multi-threaded Rust path end-to-end with exact JS parity',
+    async () => {
+      const sid = '77777777-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      const pad = 'M'.repeat(3200);
+      const lines: string[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 700; i += 1) {
+        const uuid = `big-${i}`;
+        const isUser = i % 10 === 0;
+        lines.push(
+          JSON.stringify({
+            uuid,
+            parentUuid: prev,
+            sessionId: sid,
+            timestamp: `2026-12-04T02:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+            type: isUser ? 'user' : 'assistant',
+            ...(isUser
+              ? { provenance: 'real_user', daemonPromptId: `dp-${i}` }
+              : {}),
+            cwd: workspaceCwd,
+            toolCallResult: { stdout: pad },
+            message: {
+              role: isUser ? 'user' : 'model',
+              parts: [{ text: isUser ? `turn-${i}` : `reply-${i}` }],
+            },
+          }),
+        );
+        prev = uuid;
+      }
+      const payload = `${lines.join('\n')}\n`;
+      expect(Buffer.byteLength(payload)).toBeGreaterThan(2 * 1024 * 1024);
+      await fs.writeFile(filePath, payload, 'utf8');
+
+      // Default 2 MiB threshold (no QWEN_TRANSCRIPT_INDEX_MIN_BYTES override)
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      resetSessionTranscriptIndexCacheForTest();
+      await fs.rm(sidecarPath, { force: true });
+      const rustTurns = await reader.readTurnIndexPage(sid);
+      const rustPage = await reader.readPage(sid, { limit: 25 });
+      const rustRestore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'none' },
+      });
+      const rustPrompt = await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      const rustSidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      await fs.rm(sidecarPath, { force: true });
+      const jsTurns = await reader.readTurnIndexPage(sid);
+      const jsPage = await reader.readPage(sid, { limit: 25 });
+      const jsRestore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'none' },
+      });
+      const jsPrompt = await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      const jsSidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+
+      expect(rustTurns.turns).toEqual(jsTurns.turns);
+      expect(rustTurns.totalTurns).toBe(70);
+      expect(rustPage.records).toEqual(jsPage.records);
+      expect(rustRestore?.runtime).toEqual(jsRestore?.runtime);
+      expect(rustPrompt).toBe(jsPrompt);
+      expect(rustSidecar.prefixSha256).toBe(
+        createHash('sha256').update(payload).digest('hex'),
+      );
+      expect(rustSidecar.prefixSha256).toBe(jsSidecar.prefixSha256);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'does not overwrite an existing digest-bearing .prompt-time.json when background SHA-256 fails closed (R1-5)',
+    async () => {
+      const sid = '88888888-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      const pad = 'S'.repeat(600 * 1024);
+      const u1 = JSON.stringify({
+        uuid: 'u-sc-1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { stdout: pad },
+        message: { role: 'user', parts: [{ text: 'initial' }] },
+      });
+      await fs.writeFile(filePath, `${u1}\n`, 'utf8');
+
+      // 1) Seed a valid digest-bearing sidecar via JS track.
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      const seeded = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+      expect(seeded.prefixSha256).toHaveLength(64);
+
+      // 2) Rewrite the on-disk sidecar with a stale snapshotSize (keeping its
+      // valid 64-hex prefixSha256) so resolvePromptTimeFromSidecar misses and
+      // falls into resolvePromptTimeCold's index_cache branch.
+      await fs.writeFile(
+        sidecarPath,
+        JSON.stringify({ ...seeded, snapshotSize: seeded.snapshotSize - 1 }),
+        'utf8',
+      );
+
+      // 3) Build the cached index on the Rust track with the single-pass hash
+      // outcome pinned to '' (fail closed) via a test-only override, so
+      // getLastUserPromptAt lands in index_cache with prefixSha256 === ''.
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      setRustTranscriptHashOutcomeForTest('');
+      try {
+        await reader.readTurnIndexPage(sid);
+      } finally {
+        setRustTranscriptHashOutcomeForTest(undefined);
+      }
+
+      const scanModes: string[] = [];
+      setSessionTranscriptPromptTimeScanModeHookForTest((e) => {
+        scanModes.push(e.mode);
+      });
+      await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      setSessionTranscriptPromptTimeScanModeHookForTest(undefined);
+
+      // Must have taken the index_cache branch and refused to overwrite the
+      // existing digest-bearing sidecar with a digest-less one.
+      expect(scanModes).toEqual(['index_cache']);
+      const after = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+      expect(after.prefixSha256).toBe(seeded.prefixSha256);
+      expect(after.snapshotSize).toBe(seeded.snapshotSize - 1);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'matches Rust vs JS parity across chat_compression, file_history_snapshot, attribution_snapshot, memory/permission snapshots, non-hook ui_telemetry, and tool_result (R1-11)',
+    async () => {
+      const sid = '99999999-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const lines = [
+        JSON.stringify({
+          uuid: 'u-sub-1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          daemonPromptId: 'p-sub-1',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'subtypes check' }] },
+        }),
+        JSON.stringify({
+          uuid: 'a-sub-1',
+          parentUuid: 'u-sub-1',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:01.000Z',
+          type: 'assistant',
+          cwd: workspaceCwd,
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50 },
+          message: {
+            role: 'model',
+            parts: [
+              { text: 'short reply' },
+              {
+                functionCall: {
+                  id: 'call-1',
+                  name: 'read_file',
+                  args: { path: 'a.ts', extra: 'x'.repeat(500) },
+                },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          uuid: 'tr-sub-1',
+          parentUuid: 'a-sub-1',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:02.000Z',
+          type: 'tool_result',
+          cwd: workspaceCwd,
+          toolCallResult: { stdout: 'output'.repeat(100) },
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  id: 'call-1',
+                  name: 'read_file',
+                  response: { body: 'resp'.repeat(100) },
+                },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          uuid: 'sys-tel',
+          parentUuid: 'tr-sub-1',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:03.000Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          cwd: workspaceCwd,
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'api_response',
+              prompt_id: 'p-sub-1',
+              rawBody: 'Z'.repeat(500),
+            },
+          },
+        }),
+        JSON.stringify({
+          uuid: 'sys-fh',
+          parentUuid: 'sys-tel',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:04.000Z',
+          type: 'system',
+          subtype: 'file_history_snapshot',
+          cwd: workspaceCwd,
+          systemPayload: {
+            snapshots: [
+              { promptId: 'p-sub-1', backups: { f: 'B'.repeat(500) } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          uuid: 'sys-attr',
+          parentUuid: 'sys-fh',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:05.000Z',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+          cwd: workspaceCwd,
+          systemPayload: { snapshot: { total: 1 } },
+        }),
+        JSON.stringify({
+          uuid: 'sys-mem',
+          parentUuid: 'sys-attr',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:06.000Z',
+          type: 'system',
+          subtype: 'memory_catalog_snapshot',
+          cwd: workspaceCwd,
+          systemPayload: { entries: [] },
+        }),
+        JSON.stringify({
+          uuid: 'sys-perm',
+          parentUuid: 'sys-mem',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:07.000Z',
+          type: 'system',
+          subtype: 'permission_context_snapshot',
+          cwd: workspaceCwd,
+          systemPayload: { rules: [] },
+        }),
+        JSON.stringify({
+          uuid: 'sys-cc',
+          parentUuid: 'sys-perm',
+          sessionId: sid,
+          timestamp: '2026-12-04T01:00:08.000Z',
+          type: 'system',
+          subtype: 'chat_compression',
+          cwd: workspaceCwd,
+          systemPayload: {
+            compressedHistory: [{ role: 'user', parts: [{ text: 'summary' }] }],
+            info: null,
+          },
+        }),
+      ];
+      await fs.writeFile(filePath, `${lines.join('\n')}\n`, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      const rustTurns = await reader.readTurnIndexPage(sid);
+      const rustPage = await reader.readPage(sid, { limit: 50 });
+      const rustRestore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'all', hideInheritedHistory: false },
+      });
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+      const jsTurns = await reader.readTurnIndexPage(sid);
+      const jsPage = await reader.readPage(sid, { limit: 50 });
+      const jsRestore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'all', hideInheritedHistory: false },
+      });
+
+      expect(rustTurns.turns).toEqual(jsTurns.turns);
+      expect(rustPage.records).toEqual(jsPage.records);
+      expect(rustRestore).toEqual(jsRestore);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'invalidates cached chunked prefix and rebuilds when an equal-length in-place rewrite plus append mutates an already-indexed record',
+    async () => {
+      const sid = 'aaaaaaaa-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const baseLine = `${JSON.stringify({
+        uuid: 'race-base',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-04T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'base turn' }] },
+      })}\n`;
+      const pad = 'Z'.repeat(320 * 1024);
+      const blankTurnLine = `${JSON.stringify({
+        uuid: 'race-turn',
+        parentUuid: 'race-base',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:01:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { stdout: pad },
+        message: { role: 'user', parts: [{ text: '        ' }] },
+      })}\n`;
+      const visibleTurnLine = blankTurnLine.replace('"        "', '"visible!"');
+      expect(Buffer.byteLength(visibleTurnLine)).toBe(
+        Buffer.byteLength(blankTurnLine),
+      );
+      const tailLine = `${JSON.stringify({
+        uuid: 'race-tail',
+        parentUuid: 'race-turn',
+        sessionId: sid,
+        timestamp: '2026-12-04T01:02:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'tail turn' }] },
+      })}\n`;
+
+      await fs.writeFile(filePath, baseLine, 'utf8');
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+
+      // 1) Cache verified base index [race-base].
+      const t0 = await reader.readTurnIndexPage(sid);
+      expect(t0.turns.map((t) => t.turnId)).toEqual(['race-base']);
+
+      // 2) Append blank-text user record [race-turn] and extend incrementally
+      // via single-pass Rust hashing (sees blank text and hashes those exact bytes).
+      await fs.appendFile(filePath, blankTurnLine, 'utf8');
+      const t1 = await reader.readTurnIndexPage(sid);
+      expect(t1.turns.map((t) => t.turnId)).toEqual(['race-base']);
+
+      // 3) Perform an equal-length in-place blank->visible rewrite on the same
+      // inode plus append [race-tail].
+      const baseBytes = Buffer.byteLength(baseLine);
+      const fd = fsSync.openSync(filePath, 'r+');
+      try {
+        const replacement = Buffer.from(visibleTurnLine, 'utf8');
+        fsSync.writeSync(fd, replacement, 0, replacement.length, baseBytes);
+      } finally {
+        fsSync.closeSync(fd);
+      }
+      fsSync.appendFileSync(filePath, tailLine, 'utf8');
+
+      // 4) Subsequent read MUST detect the prefix tamper via chunked SHA-256
+      // verification, fall back to a full rebuild, and observe all 3 turns!
+      const buildModes: string[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => {
+        buildModes.push(e.mode);
+      });
+      const afterRewrite = await reader.readTurnIndexPage(sid);
+      setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      expect(buildModes).toEqual(['full']);
+      expect(afterRewrite.turns.map((t) => t.turnId)).toEqual([
+        'race-base',
+        'race-turn',
+        'race-tail',
+      ]);
+
+      // Must match a clean cold rebuild!
+      resetSessionTranscriptIndexCacheForTest();
+      const cold = await reader.readTurnIndexPage(sid);
+      expect(afterRewrite.turns).toEqual(cold.turns);
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'accelerates repeated small incremental extends via Rust verify-prefix --expected-chunk-root and upgrades a JS-built base that grows past the threshold',
+    async () => {
+      const sid = 'bbbbbbbb-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      // 1) Start below the threshold (16 KiB) so the initial build uses the JS
+      // track (no chunkState yet), then append enough bytes to cross 16 KiB.
+      const threshold = 16 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      const u1 = `${JSON.stringify({
+        uuid: 'up-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-06T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'small start' }] },
+      })}\n`;
+      await fs.writeFile(filePath, u1, 'utf8');
+      expect(Buffer.byteLength(u1)).toBeLessThan(threshold);
+
+      const verifyCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+
+      try {
+        await reader.readTurnIndexPage(sid);
+
+        // R1-19: Track build modes across reads 2-4 to prove every append was
+        // genuinely served incrementally rather than falling back to full rescans.
+        const extendModes: string[] = [];
+        setSessionTranscriptIndexBuildModeHookForTest((e) => {
+          extendModes.push(e.mode);
+        });
+
+        // Append a >threshold record: base (<16 KiB) verifies in JS with
+        // preferMidstate and delta (>=16 KiB) runs single-pass Rust hashing!
+        const bigAppend = `${JSON.stringify({
+          uuid: 'up-u2',
+          parentUuid: 'up-u1',
+          sessionId: sid,
+          timestamp: '2026-12-06T01:01:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'B'.repeat(24 * 1024) },
+          message: { role: 'user', parts: [{ text: 'big growth' }] },
+        })}\n`;
+        await fs.appendFile(filePath, bigAppend, 'utf8');
+        const t2 = await reader.readTurnIndexPage(sid);
+        expect(t2.totalTurns).toBe(2);
+
+        // Now file >16 KiB with chunkState populated: two tiny (<16 KiB) appends
+        // must each verify the prefix via Rust `verify-prefix --expected-chunk-root`
+        // and keep exact incremental linear SHA-256 parity!
+        const smallAppend1 = `${JSON.stringify({
+          uuid: 'up-u3',
+          parentUuid: 'up-u2',
+          sessionId: sid,
+          timestamp: '2026-12-06T01:02:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'tiny append 1' }] },
+        })}\n`;
+        await fs.appendFile(filePath, smallAppend1, 'utf8');
+        const t3 = await reader.readTurnIndexPage(sid);
+        expect(t3.totalTurns).toBe(3);
+
+        const smallAppend2 = `${JSON.stringify({
+          uuid: 'up-u4',
+          parentUuid: 'up-u3',
+          sessionId: sid,
+          timestamp: '2026-12-06T01:03:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'tiny append 2' }] },
+        })}\n`;
+        await fs.appendFile(filePath, smallAppend2, 'utf8');
+        const t4 = await reader.readTurnIndexPage(sid);
+        expect(t4.totalTurns).toBe(4);
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+        expect(extendModes).toEqual([
+          'incremental',
+          'incremental',
+          'incremental',
+        ]);
+
+        const chunkRootCalls = verifyCalls.filter((args) =>
+          args.includes('--expected-chunk-root'),
+        );
+        expect(chunkRootCalls).toHaveLength(2);
+
+        await reader.getLastUserPromptAt(sid, 'active', {
+          allowSidecarWrite: true,
+        });
+        const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+        const fullBytes = await fs.readFile(filePath);
+        expect(sidecar.prefixSha256).toBe(
+          createHash('sha256').update(fullBytes).digest('hex'),
+        );
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+      }
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'never persists a torn or stale sidecar digest when an in-place rewrite plus append lands between single-pass scan and cache admission',
+    async () => {
+      const sid = 'cccccccc-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const pad = 'Q'.repeat(16 * 1024);
+      const lines: string[] = [];
+      for (let i = 0; i < 40; i += 1) {
+        lines.push(
+          JSON.stringify({
+            uuid: `ad-${i}`,
+            parentUuid: i === 0 ? null : `ad-${i - 1}`,
+            sessionId: sid,
+            timestamp: '2026-12-06T01:00:00.000Z',
+            type: i === 0 ? 'user' : 'assistant',
+            provenance: i === 0 ? 'real_user' : undefined,
+            cwd: workspaceCwd,
+            toolCallResult: { big: pad },
+            message: {
+              role: i === 0 ? 'user' : 'model',
+              parts: [{ text: i === 0 ? 'initial-text' : `reply-${i}` }],
+            },
+          }),
+        );
+      }
+      const initialContent = `${lines.join('\n')}\n`;
+      const rewrittenContent = initialContent.replace(
+        'initial-text',
+        'mutated-text',
+      );
+      expect(Buffer.byteLength(rewrittenContent)).toBe(
+        Buffer.byteLength(initialContent),
+      );
+      const appendedTurn = `${JSON.stringify({
+        uuid: 'ad-tail',
+        parentUuid: 'ad-39',
+        sessionId: sid,
+        timestamp: '2026-12-06T02:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'after-rewrite' }] },
+      })}\n`;
+      await fs.writeFile(filePath, initialContent, 'utf8');
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+      resetSessionTranscriptIndexCacheForTest();
+
+      // Inject an equal-length in-place rewrite + append right as the Rust helper
+      // finishes streaming (between scan and post-scan snapshot verification /
+      // cache admission).
+      let injected = false;
+      setSessionScannerSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: SpawnOptions,
+      ) => {
+        const child = realSpawn(cmd, args, opts);
+        if (!injected && args[0] === 'prune-transcript') {
+          child.once('exit', () => {
+            if (!injected) {
+              injected = true;
+              const fd = fsSync.openSync(filePath, 'r+');
+              try {
+                const buf = Buffer.from(rewrittenContent, 'utf8');
+                fsSync.writeSync(fd, buf, 0, buf.length, 0);
+              } finally {
+                fsSync.closeSync(fd);
+              }
+              fsSync.appendFileSync(filePath, appendedTurn, 'utf8');
+            }
+          });
+        }
+        return child;
+      }) as unknown as SessionScannerSpawn);
+
+      try {
+        await reader.readTurnIndexPage(sid);
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
+      }
+      expect(injected).toBe(true);
+
+      // Because verifySnapshotStable failed closed to prefixSha256='', the
+      // follow-up read MUST NOT even attempt verify-prefix against the racy
+      // cached base (R1-18): it skips base selection immediately, performs a
+      // full rebuild, observes the rewritten + appended turns, and persists a
+      // sidecar matching the exact current disk bytes.
+      const buildModes: string[] = [];
+      const verifyPrefixCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
+      setSessionTranscriptIndexBuildModeHookForTest((e) => {
+        buildModes.push(e.mode);
+      });
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyPrefixCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+      let after;
+      try {
+        after = await reader.readTurnIndexPage(sid);
+      } finally {
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+        setSessionScannerExecFileForTesting(undefined);
+      }
+      expect(verifyPrefixCalls).toHaveLength(0);
+      expect(buildModes).toEqual(['full']);
+      expect(after.turns.map((t) => t.turnId)).toEqual(['ad-0', 'ad-tail']);
+      expect(after.turns[0]?.label).toContain('mutated-text');
+
+      await reader.getLastUserPromptAt(sid, 'active', {
+        allowSidecarWrite: true,
+      });
+      const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+      const diskBytes = await fs.readFile(filePath);
+      expect(sidecar.prefixSha256).toBe(
+        createHash('sha256').update(diskBytes).digest('hex'),
+      );
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'falls back to native OpenSSL base re-verify instead of pure-JS double hashing when Rust fails on a >=threshold delta, then re-upgrades on the next read (#19341)',
+    async () => {
+      const sid = 'dddddddd-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      const sidecarPath = path.join(
+        path.dirname(filePath),
+        `${sid}.prompt-time.json`,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const threshold = 16 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      const baseLine = `${JSON.stringify({
+        uuid: 'fb-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-07T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'A'.repeat(24 * 1024) },
+        message: { role: 'user', parts: [{ text: 'base turn' }] },
+      })}\n`;
+      await fs.writeFile(filePath, baseLine, 'utf8');
+
+      const verifyCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+
+      try {
+        // 1) Initial full build on Rust track -> caches midstate + chunkState.
+        const r1 = await reader.readTurnIndexPage(sid);
+        expect(r1.totalTurns).toBe(1);
+
+        // 2) Append a >=threshold delta while forcing prune-transcript spawn to
+        // fail (exit 1) so the incremental pass falls back onto JS. The new
+        // delta size guard re-verifies the base with native OpenSSL and drops
+        // midstate/chunkState for this generation instead of pure-JS double hashing.
+        const bigDelta = `${JSON.stringify({
+          uuid: 'fb-u2',
+          parentUuid: 'fb-u1',
+          sessionId: sid,
+          timestamp: '2026-12-07T01:01:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'B'.repeat(24 * 1024) },
+          message: { role: 'user', parts: [{ text: 'big fallback delta' }] },
+        })}\n`;
+        await fs.appendFile(filePath, bigDelta, 'utf8');
+
+        const modes2: string[] = [];
+        setSessionTranscriptIndexBuildModeHookForTest((e) => {
+          modes2.push(e.mode);
+        });
+        setSessionScannerSpawnForTesting(((
+          _cmd: string,
+          _args: readonly string[],
+          _opts: SpawnOptions,
+        ) => {
+          const proc = new EventEmitter() as EventEmitter & {
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+            unref: () => void;
+          };
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          proc.unref = () => {};
+          queueMicrotask(() => {
+            proc.stdout.end();
+            proc.stderr.end('simulated helper failure');
+            proc.emit('close', 1, null);
+          });
+          return proc;
+        }) as unknown as SessionScannerSpawn);
+
+        try {
+          const r2 = await reader.readTurnIndexPage(sid);
+          expect(r2.totalTurns).toBe(2);
+        } finally {
+          setSessionScannerSpawnForTesting(undefined);
+          setSessionTranscriptIndexBuildModeHookForTest(undefined);
+        }
+        expect(modes2).toEqual(['incremental']);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+
+        // 3) Next tiny append with Rust healthy: because step 2 intentionally
+        // dropped midstate/chunkState onto legacy native crypto.Hash, step 3
+        // MUST re-upgrade via `verify-prefix --expected-sha256` (proving the
+        // guard ran instead of keeping pure-JS midstate!).
+        const tiny1 = `${JSON.stringify({
+          uuid: 'fb-u3',
+          parentUuid: 'fb-u2',
+          sessionId: sid,
+          timestamp: '2026-12-07T01:02:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'upgrade turn' }] },
+        })}\n`;
+        await fs.appendFile(filePath, tiny1, 'utf8');
+        const r3 = await reader.readTurnIndexPage(sid);
+        expect(r3.totalTurns).toBe(3);
+        expect(verifyCalls).toHaveLength(2);
+        expect(verifyCalls[1]).toContain('--expected-sha256');
+
+        // 4) Subsequent tiny append is back on the parallel `--expected-chunk-root` fast track!
+        const tiny2 = `${JSON.stringify({
+          uuid: 'fb-u4',
+          parentUuid: 'fb-u3',
+          sessionId: sid,
+          timestamp: '2026-12-07T01:03:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'fast track restored' }] },
+        })}\n`;
+        await fs.appendFile(filePath, tiny2, 'utf8');
+        const r4 = await reader.readTurnIndexPage(sid);
+        expect(r4.totalTurns).toBe(4);
+        expect(verifyCalls).toHaveLength(3);
+        expect(verifyCalls[2]).toContain('--expected-chunk-root');
+
+        // Persisted sidecar digest matches full OpenSSL SHA-256 byte-for-byte
+        await reader.getLastUserPromptAt(sid, 'active', {
+          allowSidecarWrite: true,
+        });
+        const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'));
+        const fullBytes = await fs.readFile(filePath);
+        expect(sidecar.prefixSha256).toBe(
+          createHash('sha256').update(fullBytes).digest('hex'),
+        );
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+        setSessionScannerSpawnForTesting(undefined);
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      }
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'resets to a full native JS scan if the cached base mutates before the large-delta fallback native OpenSSL re-verify (#19341)',
+    async () => {
+      const sid = 'eeeeeeee-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const threshold = 16 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      const baseLine = `${JSON.stringify({
+        uuid: 'rst-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-07T01:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'X'.repeat(24 * 1024) },
+        message: { role: 'user', parts: [{ text: 'original-base' }] },
+      })}\n`;
+      const mutatedBase = baseLine.replace('original-base', 'rewrittenbase');
+      expect(Buffer.byteLength(mutatedBase)).toBe(Buffer.byteLength(baseLine));
+      await fs.writeFile(filePath, baseLine, 'utf8');
+
+      await reader.readTurnIndexPage(sid);
+
+      const bigDelta = `${JSON.stringify({
+        uuid: 'rst-u2',
+        parentUuid: 'rst-u1',
+        sessionId: sid,
+        timestamp: '2026-12-07T01:01:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'Y'.repeat(24 * 1024) },
+        message: { role: 'user', parts: [{ text: 'delta turn' }] },
+      })}\n`;
+      await fs.appendFile(filePath, bigDelta, 'utf8');
+
+      // Let Rust verify-prefix pass against the intact base, then perform an
+      // equal-length in-place base rewrite + append right as Rust prune-transcript
+      // fails -> fallback native verifyPrefixSha256 detects the base tamper and
+      // resets cleanly to a full native scan (observing 'rewrittenbase' instead
+      // of stale 'original-base' from usedBase)!
+      const postAppend = `${JSON.stringify({
+        uuid: 'rst-u3',
+        parentUuid: 'rst-u2',
+        sessionId: sid,
+        timestamp: '2026-12-07T01:02:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: [{ text: 'tail append' }] },
+      })}\n`;
+      let mutated = false;
+      const modes: string[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => {
+        modes.push(e.mode);
+      });
+      setSessionScannerSpawnForTesting(((
+        _cmd: string,
+        _args: readonly string[],
+        _opts: SpawnOptions,
+      ) => {
+        if (!mutated) {
+          mutated = true;
+          const fd = fsSync.openSync(filePath, 'r+');
+          try {
+            const buf = Buffer.from(mutatedBase, 'utf8');
+            fsSync.writeSync(fd, buf, 0, buf.length, 0);
+          } finally {
+            fsSync.closeSync(fd);
+          }
+          fsSync.appendFileSync(filePath, postAppend, 'utf8');
+        }
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        proc.unref = () => {};
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end('simulated helper failure');
+          proc.emit('close', 1, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      try {
+        const res = await reader.readTurnIndexPage(sid);
+        expect(mutated).toBe(true);
+        expect(modes).toEqual(['full']);
+        expect(res.totalTurns).toBe(2);
+        expect(res.turns[0]?.label).toContain('rewrittenbase');
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
+        setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      }
+    },
+  );
+
+  it.runIf(hasScanner)(
+    'retains midstate on Rust fallback when base exceeds 16x delta (R1-1) and on below-threshold small appends',
+    async () => {
+      const sid = 'ffffffff-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const threshold = 4 * 1024;
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', String(threshold));
+      resetSessionTranscriptIndexCacheForTest();
+
+      // Base ~180 KiB (> 16x the ~8 KiB fallback delta below)
+      const baseLine = `${JSON.stringify({
+        uuid: 'rat-u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-12-07T02:00:00.000Z',
+        type: 'user',
+        provenance: 'real_user',
+        cwd: workspaceCwd,
+        toolCallResult: { big: 'A'.repeat(180 * 1024) },
+        message: { role: 'user', parts: [{ text: 'large base' }] },
+      })}\n`;
+      await fs.writeFile(filePath, baseLine, 'utf8');
+
+      const verifyCalls: string[][] = [];
+      const { execFile: realExecFile } = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return (realExecFile as unknown as SessionScannerExecFile)(
+          bin,
+          args,
+          opts as never,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+
+      try {
+        await reader.readTurnIndexPage(sid);
+
+        // 1) Append an ~8 KiB delta (>= 4 KiB threshold, but base/delta > 20x > 16x)
+        // with prune-transcript forced to fail. Because base dominates, the guard
+        // must NOT pay an O(base) re-read or drop midstate.
+        const mediumDelta = `${JSON.stringify({
+          uuid: 'rat-u2',
+          parentUuid: 'rat-u1',
+          sessionId: sid,
+          timestamp: '2026-12-07T02:01:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          toolCallResult: { big: 'B'.repeat(8 * 1024) },
+          message: { role: 'user', parts: [{ text: 'medium fallback delta' }] },
+        })}\n`;
+        await fs.appendFile(filePath, mediumDelta, 'utf8');
+
+        setSessionScannerSpawnForTesting(((
+          _cmd: string,
+          _args: readonly string[],
+          _opts: SpawnOptions,
+        ) => {
+          const proc = new EventEmitter() as EventEmitter & {
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+            unref: () => void;
+          };
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          proc.unref = () => {};
+          queueMicrotask(() => {
+            proc.stdout.end();
+            proc.stderr.end('simulated helper failure');
+            proc.emit('close', 1, null);
+          });
+          return proc;
+        }) as unknown as SessionScannerSpawn);
+        try {
+          const r2 = await reader.readTurnIndexPage(sid);
+          expect(r2.totalTurns).toBe(2);
+        } finally {
+          setSessionScannerSpawnForTesting(undefined);
+        }
+
+        // 2) Two consecutive below-threshold small appends: because midstate was
+        // preserved in step 1 AND kept on below-threshold appends, BOTH follow-up
+        // reads must stay on `--expected-chunk-root` (never `--expected-sha256`).
+        for (const [idx, prev] of [
+          ['rat-u3', 'rat-u2'],
+          ['rat-u4', 'rat-u3'],
+        ] as const) {
+          await fs.appendFile(
+            filePath,
+            `${JSON.stringify({
+              uuid: idx,
+              parentUuid: prev,
+              sessionId: sid,
+              timestamp: '2026-12-07T02:02:00.000Z',
+              type: 'user',
+              provenance: 'real_user',
+              cwd: workspaceCwd,
+              message: { role: 'user', parts: [{ text: `small ${idx}` }] },
+            })}\n`,
+            'utf8',
+          );
+          const r = await reader.readTurnIndexPage(sid);
+          expect(r.totalTurns).toBe(idx === 'rat-u3' ? 3 : 4);
+        }
+
+        expect(verifyCalls).toHaveLength(3);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+        expect(verifyCalls[1]).toContain('--expected-chunk-root');
+        expect(verifyCalls[2]).toContain('--expected-chunk-root');
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+        setSessionScannerSpawnForTesting(undefined);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlinked (non-empty and empty) and FIFO transcripts in content readers rather than following or blocking (R1-2)',
+    async () => {
+      const sid = '12121212-2222-4333-8444-555555555555';
+      const reader = new SessionTranscriptReader(
+        workspaceCwd,
+        undefined,
+        runtimeBaseDir,
+      );
+      const filePath = reader.getSessionFilePath(sid);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      const targetPath = path.join(tempRoot, 'outside-target.jsonl');
+      await fs.writeFile(
+        targetPath,
+        `${JSON.stringify({
+          uuid: 'sym-u1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2026-12-07T02:00:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'secret outside target' }] },
+        })}\n`,
+        'utf8',
+      );
+      await fs.symlink(targetPath, filePath);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      resetSessionTranscriptIndexCacheForTest();
+
+      await expect(reader.readTurnIndexPage(sid)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
+
+      // Empty symlink target (stat.size === 0) must still be refused.
+      const sidEmptySym = '12121212-2222-4333-8444-555555555556';
+      const emptySymPath = reader.getSessionFilePath(sidEmptySym);
+      const emptyTarget = path.join(tempRoot, 'empty-target.jsonl');
+      await fs.writeFile(emptyTarget, '', 'utf8');
+      await fs.symlink(emptyTarget, emptySymPath);
+      await expect(reader.readTurnIndexPage(sidEmptySym)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
+
+      // Named FIFO (stat.size === 0) must be refused non-blockingly.
+      const sidFifo = '12121212-2222-4333-8444-555555555557';
+      const fifoPath = reader.getSessionFilePath(sidFifo);
+      const { execFileSync } = await import('node:child_process');
+      execFileSync('mkfifo', [fifoPath]);
+      await expect(reader.readTurnIndexPage(sidFifo)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
+
+      // Cached index followed by rename+symlink back to the same inode:
+      // fsp.stat() follows the link and hits the cache, so readPage() reaches
+      // withAggregatedRecordReadContext which must still refuse via O_NOFOLLOW.
+      const sidSwap = '12121212-2222-4333-8444-555555555558';
+      const swapPath = reader.getSessionFilePath(sidSwap);
+      await fs.writeFile(
+        swapPath,
+        `${JSON.stringify({
+          uuid: 'swap-u1',
+          parentUuid: null,
+          sessionId: sidSwap,
+          timestamp: '2026-12-07T02:00:00.000Z',
+          type: 'user',
+          provenance: 'real_user',
+          cwd: workspaceCwd,
+          message: { role: 'user', parts: [{ text: 'swap target' }] },
+        })}\n`,
+        'utf8',
+      );
+      const warmed = await reader.readTurnIndexPage(sidSwap);
+      expect(warmed.totalTurns).toBe(1);
+      const relocated = path.join(tempRoot, 'relocated-same-inode.jsonl');
+      await fs.rename(swapPath, relocated);
+      await fs.symlink(relocated, swapPath);
+      await expect(reader.readPage(sidSwap)).rejects.toThrow(
+        SessionTranscriptSnapshotUnavailableError,
+      );
+    },
+  );
 });

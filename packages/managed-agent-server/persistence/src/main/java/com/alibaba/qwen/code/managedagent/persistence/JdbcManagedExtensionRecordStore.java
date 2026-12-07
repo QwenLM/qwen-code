@@ -18,7 +18,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
-import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -131,6 +131,7 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedModelDiagnosticProjection modelDiagnostics;
     private final ManagedActivityDiagnosticProjection activityDiagnostics;
     private final ManagedMcpSettingsProjection mcpSettingsProjection;
+    private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
 
     @Autowired(required = false)
@@ -147,6 +148,7 @@ public class JdbcManagedExtensionRecordStore
         this.modelDiagnostics = new ManagedModelDiagnosticProjection(jdbc, this);
         this.activityDiagnostics = new ManagedActivityDiagnosticProjection(jdbc, this);
         this.mcpSettingsProjection = new ManagedMcpSettingsProjection(jdbc, sessions);
+        this.skillActivationProjection = new ManagedSkillActivationProjection(jdbc);
     }
 
     /** A store beside no public Session table, which announces nothing. */
@@ -190,6 +192,11 @@ public class JdbcManagedExtensionRecordStore
 
     public Optional<JsonNode> diagnosticConfigRef(String tenantId, String sessionId) {
         return ManagedExtensionQueries.configRef(jdbc, tenantId, sessionId);
+    }
+
+    @Override
+    public Optional<JsonNode> diagnosticSkillActivationRef(String tenantId, String sessionId) {
+        return ManagedExtensionQueries.skillActivationRef(jdbc, tenantId, sessionId);
     }
 
     public List<JsonNode> diagnosticMcpRecordRefs(String tenantId, String sessionId, int limit) {
@@ -368,70 +375,24 @@ public class JdbcManagedExtensionRecordStore
      * must hold only those events and then its commit marker, as the authority writes it.
      */
     ApplyResult apply(String tenantId, String workspaceId, String sessionId,
-            long firstSequence, int eventCount, byte[] recordBytes,
+            long firstSequence, int eventCount, byte[] recordBytes, List<JsonNode> records,
             Function<String, StoredResource> resources, long committedAt) {
-        return apply(
-                tenantId,
-                workspaceId,
-                sessionId,
-                firstSequence,
-                eventCount,
-                recordBytes,
-                resources,
-                committedAt,
-                null);
-    }
-
-    ApplyResult applyNative(
-            String tenantId,
-            String workspaceId,
-            String sessionId,
-            long firstSequence,
-            int eventCount,
-            byte[] recordBytes,
-            Function<String, StoredResource> resources,
-            long committedAt) {
-        return apply(
-                tenantId,
-                workspaceId,
-                sessionId,
-                firstSequence,
-                eventCount,
-                recordBytes,
-                resources,
-                committedAt,
-                ManagedCheckpointHistory.records(recordBytes));
-    }
-
-    private ApplyResult apply(
-            String tenantId,
-            String workspaceId,
-            String sessionId,
-            long firstSequence,
-            int eventCount,
-            byte[] recordBytes,
-            Function<String, StoredResource> resources,
-            long committedAt,
-            List<JsonNode> nativeRecords) {
         String[] lines = new String(recordBytes, StandardCharsets.UTF_8)
                 .split("\n");
         List<JsonNode> receipts = new ArrayList<>();
-        List<JsonNode> records = new ArrayList<>();
         int applied = 0;
         JsonNode lastActivation = null;
         boolean shaped = true;
         boolean managed = false;
         String lastSubtype = null;
         for (int index = 0; index < lines.length; index++) {
-            JsonNode record =
-                    nativeRecords == null ? ManagedExtensionRecordStore.parse(lines[index]) : nativeRecords.get(index);
+            JsonNode record = records.get(index);
             if (record == null) {
                 throw new ManagedAgentException(400,
                         ManagedSessionStoreModels.ERROR_INVALID_REQUEST,
                         "Record line " + (index + 1) + " is not a JSON object"
                                 + " the Session authority can read.");
             }
-            records.add(record);
             String subtype = record.path("subtype").textValue();
             lastSubtype = subtype;
             if (!EVENT_SUBTYPE.equals(subtype)) {
@@ -547,6 +508,9 @@ public class JdbcManagedExtensionRecordStore
             if (ManagedMcpSettings.DOMAIN.equals(domain)) {
                 mcpSettingsProjection.project(tenantId, workspaceId, sessionId, payload, resources,
                         firstSequence + index, occurredAt, lines);
+            } else if (ManagedSkillActivationProjection.DOMAIN.equals(domain)) {
+                skillActivationProjection.project(tenantId, workspaceId, sessionId, payload, resources,
+                        firstSequence + index, occurredAt);
             }
             if (body != null) {
                 require(applied == 0, "A transaction carries at most one"
@@ -725,7 +689,7 @@ public class JdbcManagedExtensionRecordStore
         List<String> lineage = jdbc.query(
                         "SELECT session_id FROM ma_session WHERE session_kind = 'PUBLIC' AND"
                             + " tenant_id = ? AND parent_session_id = ? AND parent_child_run_id = ?"
-                            + " FOR UPDATE",
+                            + JdbcLockClauses.share(jdbc),
                 (result, rowNum) -> result.getString(1), tenantId,
                 sessionId, recordId);
         JsonNode named = record.get("childSessionId");

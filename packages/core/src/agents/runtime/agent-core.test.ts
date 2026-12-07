@@ -1821,94 +1821,93 @@ describe.each(LOOPS)(
       expect(capturedPredicate?.(ToolNames.TOOL_CALL)).toBe(true);
     });
 
-    it.each([ToolNames.EXEC, ToolNames.TOOL_SEARCH])(
-      'keeps %s invocable in CodeModeOnly when the configured tools omit it',
-      async (gateway) => {
-        // R30-1: in CodeModeOnly the registry declares exec unconditionally
-        // (getCodeModeFunctionDeclarations keeps exposure 'exec' regardless of
-        // the allowed set), so a finite tools list without exec must not fold
-        // into an execution allowlist that refuses the only declared tool — the
-        // agent would degrade to text-only. Mutation check: removing the exec
-        // carve-out from the executionAllowedTools === undefined branch of
-        // isToolExecutionAllowed turns this red.
-        const config = {
-          getToolRegistry: vi.fn().mockReturnValue({
-            warmAll: vi.fn().mockResolvedValue(undefined),
-            getTool: vi.fn(),
-            getAllToolNames: vi
-              .fn()
-              .mockReturnValue([ToolNames.EXEC, ToolNames.READ_FILE]),
-            getFunctionDeclarationsFiltered: vi
-              .fn()
-              .mockReturnValue([{ name: ToolNames.EXEC }]),
-          }),
-          getDebugLogger: vi
+    it('keeps exec invocable in CodeModeOnly when the configured tools omit it', async () => {
+      const gateway = ToolNames.EXEC;
+      // R30-1: in CodeModeOnly the registry declares exec unconditionally
+      // (getCodeModeFunctionDeclarations keeps exposure 'exec' regardless of
+      // the allowed set), so a finite tools list without exec must not fold
+      // into an execution allowlist that refuses the only declared tool — the
+      // agent would degrade to text-only. Mutation check: removing the exec
+      // carve-out from the executionAllowedTools === undefined branch of
+      // isToolExecutionAllowed turns this red.
+      const config = {
+        getToolRegistry: vi.fn().mockReturnValue({
+          warmAll: vi.fn().mockResolvedValue(undefined),
+          getTool: vi.fn(),
+          getAllToolNames: vi
             .fn()
-            .mockReturnValue({ debug: vi.fn(), error: vi.fn() }),
-          getToolOutputBatchBudget: vi
+            .mockReturnValue([ToolNames.EXEC, ToolNames.READ_FILE]),
+          getFunctionDeclarationsFiltered: vi
             .fn()
-            .mockReturnValue(Number.POSITIVE_INFINITY),
-          getToolResultBytesWritten: vi.fn().mockReturnValue(0),
-          getSessionId: vi.fn().mockReturnValue('code-mode-exec-session'),
-          getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-          getToolMode: vi.fn().mockReturnValue(ToolMode.CodeModeOnly),
-          isUnifiedAgentLoopEnabled: () => shared,
-          getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
-          isEventBusAgentLoopEnabled: () => kernel,
-        } as unknown as Config;
-        const core = new AgentCore(
-          'code-mode-exec-agent',
-          config,
-          { systemPrompt: '' },
-          { model: 'test-model' },
-          { max_turns: 1 },
-          { tools: [ToolNames.READ_FILE] },
-        );
+            .mockReturnValue([{ name: ToolNames.EXEC }]),
+        }),
+        getDebugLogger: vi
+          .fn()
+          .mockReturnValue({ debug: vi.fn(), error: vi.fn() }),
+        getToolOutputBatchBudget: vi
+          .fn()
+          .mockReturnValue(Number.POSITIVE_INFINITY),
+        getToolResultBytesWritten: vi.fn().mockReturnValue(0),
+        getSessionId: vi.fn().mockReturnValue('code-mode-exec-session'),
+        getMaxSubagentDepth: vi.fn().mockReturnValue(5),
+        getToolMode: vi.fn().mockReturnValue(ToolMode.CodeModeOnly),
+        isUnifiedAgentLoopEnabled: () => shared,
+        getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
+        isEventBusAgentLoopEnabled: () => kernel,
+      } as unknown as Config;
+      const core = new AgentCore(
+        'code-mode-exec-agent',
+        config,
+        { systemPrompt: '' },
+        { model: 'test-model' },
+        { max_turns: 1 },
+        { tools: [ToolNames.READ_FILE] },
+      );
 
-        let capturedPredicate: ((name: string) => boolean) | undefined;
-        const scheduleSpy = vi
-          .spyOn(CoreToolScheduler.prototype, 'schedule')
-          .mockImplementation(async function (this: CoreToolScheduler) {
-            capturedPredicate = (
-              this as unknown as {
-                isToolExecutionAllowed?: (name: string) => boolean;
-              }
-            ).isToolExecutionAllowed;
-          });
-        const abortController = new AbortController();
+      let capturedPredicate: ((name: string) => boolean) | undefined;
+      const scheduleSpy = vi
+        .spyOn(CoreToolScheduler.prototype, 'schedule')
+        .mockImplementation(async function (this: CoreToolScheduler) {
+          capturedPredicate = (
+            this as unknown as {
+              isToolExecutionAllowed?: (name: string) => boolean;
+            }
+          ).isToolExecutionAllowed;
+        });
+      const abortController = new AbortController();
 
-        const processing = runToolStep(
-          core,
-          shared,
-          [
-            {
-              id: 'call-code-mode-exec',
-              name: gateway,
-              args: { source: 'await tools.read_file({ path: "x" })' },
-            },
-          ],
-          abortController,
-          'prompt-code-mode-exec',
-          [{ name: gateway } as FunctionDeclaration],
-        );
-        await vi.waitFor(() => expect(scheduleSpy).toHaveBeenCalledOnce());
-        expect(scheduleSpy.mock.calls[0][0]).toEqual([
-          expect.objectContaining({
+      const processing = runToolStep(
+        core,
+        shared,
+        [
+          {
+            id: 'call-code-mode-exec',
             name: gateway,
-            codeModeAllowedToolNames: [ToolNames.READ_FILE],
-          }),
-        ]);
-        abortController.abort();
-        await processing;
-        scheduleSpy.mockRestore();
+            args: { source: 'await tools.read_file({ path: "x" })' },
+          },
+        ],
+        abortController,
+        'prompt-code-mode-exec',
+        [{ name: gateway } as FunctionDeclaration],
+      );
+      await vi.waitFor(() => expect(scheduleSpy).toHaveBeenCalledOnce());
+      expect(scheduleSpy.mock.calls[0][0]).toEqual([
+        expect.objectContaining({
+          name: gateway,
+          codeModeAllowedToolNames: [ToolNames.READ_FILE],
+        }),
+      ]);
+      abortController.abort();
+      await processing;
+      scheduleSpy.mockRestore();
 
-        expect(capturedPredicate).toBeDefined();
-        // The one tool code mode always declares stays invocable …
-        expect(capturedPredicate?.(gateway)).toBe(true);
-        // … without widening the configured list for anything else.
-        expect(capturedPredicate?.('web_fetch')).toBe(false);
-      },
-    );
+      expect(capturedPredicate).toBeDefined();
+      // The one tool code mode always declares stays invocable …
+      expect(capturedPredicate?.(gateway)).toBe(true);
+      expect(capturedPredicate?.(ToolNames.TOOL_SEARCH)).toBe(false);
+      // … without widening the configured list for anything else.
+      expect(capturedPredicate?.('web_fetch')).toBe(false);
+    });
 
     it('retries only a transiently failed listener', async () => {
       const { core, errorSpy } = buildCore();
@@ -2604,15 +2603,31 @@ describe('AgentCore.prepareTools', () => {
       ToolNames.EXIT_PLAN_MODE,
     ]);
   });
-  it.each([ToolNames.ENTER_PLAN_MODE, ToolNames.EXIT_PLAN_MODE])(
-    'returns a dedicated message when filtered %s is called directly',
-    async (toolName) => {
+  it.each(
+    LOOPS.flatMap((loop) =>
+      [ToolNames.ENTER_PLAN_MODE, ToolNames.EXIT_PLAN_MODE].map((toolName) => ({
+        ...loop,
+        toolName,
+      })),
+    ),
+  )(
+    'returns a dedicated message when filtered $toolName is called directly ($name loop)',
+    async ({ toolName, ...loop }) => {
       boundaryObserveMock.mockClear();
-      const { core } = buildAgentForTools(undefined, []);
+      const checkToolSteps = trackToolSteps(loop.shared, loop.kernel);
+      const { core } = buildAgentForTools(
+        undefined,
+        [],
+        5,
+        Number.POSITIVE_INFINITY,
+        loop,
+      );
 
       const result = await runWithAgentContext('test-subagent', () =>
         core.runInAgentFrames(() =>
-          core.processFunctionCalls(
+          runToolStep(
+            core,
+            loop.shared,
             [
               {
                 name: toolName,
@@ -2622,11 +2637,11 @@ describe('AgentCore.prepareTools', () => {
             ],
             new AbortController(),
             'prompt-filtered-plan-tool',
-            1,
             [{ name: ToolNames.READ_FILE } as FunctionDeclaration],
           ),
         ),
       );
+      checkToolSteps();
 
       const response = result.messages[0]?.parts?.[0]?.functionResponse
         ?.response as { error?: string } | undefined;

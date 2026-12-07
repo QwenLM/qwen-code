@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **Status**: accepted in #15343. The headless (PR 1, #15369), ACP (PR 2, #15509–#16190), Ink TUI (PR 3, #16206–#16704) and OpenTUI (PR 4, #16743–#16820) migrations are merged; each surface's default flip follows the ladder in [Migration](#migration), and headless is the first. PR 5 (AgentCore) is in progress: 5a (#16880), 5b (#17035) and 5c (#17059) are merged. The remaining steps are tracked in #17045; the work it leaves out is carried by its follow-up #17284. PR 6a (speculation's model round, #17029) is merged, and PR 6b recorded speculation's decision to keep its own tool step (#17324).
+- **Status**: accepted in #15343. The headless (PR 1, #15369), ACP (PR 2, #15509–#16190), Ink TUI (PR 3, #16206–#16704) and OpenTUI (PR 4, #16743–#16820) migrations are merged; each surface's default flip follows the ladder in [Migration](#migration), and headless is the first. PR 5 (AgentCore) is in progress: 5a (#16880), 5b (#17035) and 5c (#17059) are merged. The remaining steps are tracked in #17045; the work it leaves out is carried by its follow-up #17284. PR 6a (speculation's model round, #17029) is merged, and PR 6b recorded speculation's decision to keep its own tool step (#17324). Headless has removed its current loop (step 5).
 - **Date**: 2026-10-23, against upstream `779a4d5d0d`.
 - **Related**:
   - tracking issue #15327, #17045 for the remaining steps, the rollout and the capability ledger, and its follow-up #17284 for the work it leaves out;
@@ -370,7 +370,7 @@ The core change of this step: `userTurnRecordedByHost` also covers a `Cron` and 
 
 Step 3 of #17045 runs each model request of an ACP turn and its tool batch in one `runAgentLoop` call, for prompt, Goal, cron and background-notification turns, as the TUIs do. With `experimental.eventBusAgentLoop` also enabled, the call uses the event-bus kernel. The round still reports each event through the session's callback, and the turn still decides what follows it. The batch waits in `onRoundEnd` until the turn hands it the session's scheduler, the history's answered calls, the batch's own tool signal, its launch check and its result callback; as before, the batch records its results itself. A turn that leaves before the hand-off, because the round ended it or the turn was cancelled, closes the round's call in its `finally`, which skips the batch. The batch's tools run in the async context of the hand-off, which carries the turn's prompt ID, its todo work chain and a full-turn model override. The round still runs under the signal queued input aborts, by cutting a response short or by keeping the turn at its stop point. The kernel takes either as a cancellation, and the round ends as on the procedural loop, inside the cap. That signal aborts only around a response without calls, so during a batch it aborts only with the turn, and only a cancelled turn's batch can reach the cap. The first round of a prompt that UserPromptSubmit blocked, which sends nothing, runs in a call of its own. With PR 2d, sessions with live tools and read-only Agent Host sessions also run their tool batches on the shared batch. The ACP parity suite runs every scenario a third time with both settings on and matches the event-bus adapter's log to the session's rounds by prompt ID.
 
-When cancellation reaches the kernel's deadline, ACP applies the tool output budget to the responses that have already settled and records them once. This path uses the output already available, including any existing recovery files. An unfinished call is left to the existing history repair. Queued tool card updates for settled calls can finish when the client resumes reading. ACP releases the turn while those updates or a confirmation handler are still pending.
+Outside a Managed session, a cancelled turn on the kernel waits past the deadline for its active batch, as on the procedural loop, so the next prompt does not start while the batch's tools still run. When cancellation reaches the deadline anyway, as in a Managed session, ACP applies the tool output budget to the responses that have already settled and records them once. This path uses the output already available, including any existing recovery files. An unfinished call is left to the existing history repair. Queued tool card updates for settled calls can finish when the client resumes reading. ACP releases the turn while those updates or a confirmation handler are still pending.
 
 ### The Ink TUI on the shared loop (PR 3)
 
@@ -616,7 +616,7 @@ A removal waits 14 days after the default it follows: a surface's step 5 after i
 
 `integration-tests/fake-openai-server.ts` already records every request body.
 
-**How it runs.** The suite runs each scripted scenario on a surface twice, once with the shared loop forced off and once with it forced on — the ACP and TUI suites set `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` to `0` and `1` per arm, and the headless suite forces the setting per arm — so a surface default turning on cannot make the off arm run the new path. It compares:
+**How it runs.** The suite runs each scripted scenario on a surface twice, once with the shared loop forced off and once with it forced on — the ACP and TUI suites set `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` to `0` and `1` per arm, and the headless suite, whose current loop is removed, compares the kernel off and on instead — so a surface default turning on cannot make the off arm run the new path. It compares:
 
 - the request sequence the model saw, normalized by removing timestamps, the date reminder, ids and durations;
 - the surface's output: the stream-json frames for headless; for ACP the `session/update` notifications and each prompt's stop reason, without `available_commands_update`, which arrives on its own schedule.
@@ -649,7 +649,7 @@ A difference fails the scenario unless it is listed with a linked issue.
 - a subagent's call of a tool it may not use beside a read, in one response (PR 5b);
 - a subagent whose model fails.
 
-From PR 5c each subagent scenario also runs with `experimental.eventBusAgentLoop` on and must match the run on the shared loop. Every headless scenario now does: the run with both settings on must match the run on the shared loop, and the event-bus adapter's debug marker must count one `runAgentLoop` call per main-session round; the two runs without the kernel must log none.
+From PR 5c each subagent scenario also runs with `experimental.eventBusAgentLoop` on and must match the run on the shared loop. Every headless scenario now does: the run with both settings on must match the run on the shared loop, and the event-bus adapter's debug marker must count one `runAgentLoop` call per main-session round; the run without the kernel must log none. Since headless removed its current loop, the suite no longer runs a scenario with the shared loop off, so the subagent scenarios no longer compare AgentCore's current loop either.
 
 **ACP scenarios** (`integration-tests/cli/acp-agent-loop-parity.test.ts`):
 

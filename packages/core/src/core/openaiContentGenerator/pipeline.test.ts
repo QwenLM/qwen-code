@@ -1512,6 +1512,47 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('recovers on the pinned model and preserves a later explicit disable', async () => {
+      const model = 'qwen3.8-max-preview';
+      pipelineWith({ baseUrl: TOKEN_PLAN_URL, model });
+      providerAdds({ enable_thinking: true });
+      mockCompletion();
+      const error = requiredThinkingError();
+      createMock().mockRejectedValueOnce(error);
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        singleAttempt: true,
+      };
+
+      await retryContext.run({ ...context, requiredThinking: 'retry' }, () =>
+        pipeline.execute(sideQuery(model), 'generation:implicit-effort'),
+      );
+      createMock().mockRejectedValueOnce(error);
+      await expect(
+        retryContext.run(
+          { ...context, requiredThinking: 'preserve-disable' },
+          () => pipeline.execute(sideQuery(model), 'generation:disable'),
+        ),
+      ).rejects.toBe(error);
+
+      expect(createMock().mock.calls).toEqual([
+        [
+          expect.objectContaining({ model, reasoning_effort: 'none' }),
+          expect.objectContaining({ maxRetries: 0 }),
+        ],
+        [
+          expect.objectContaining({ model, enable_thinking: true }),
+          expect.objectContaining({ maxRetries: 0 }),
+        ],
+        [
+          expect.objectContaining({ model, reasoning_effort: 'none' }),
+          expect.objectContaining({ maxRetries: 0 }),
+        ],
+      ]);
+    });
+
     it('flips explicit extra_body.enable_thinking to false on custom non-Qwen gateways when thoughts are disabled', async () => {
       const model = 'custom-reasoning-model';
       providerAdds({ enable_thinking: true });
@@ -2586,6 +2627,7 @@ describe('ContentGenerationPipeline', () => {
         },
         {
           authType: AuthType.QWEN_SUBSCRIPTION,
+          samplingParams: undefined,
           reasoning: { effort: 'xhigh' },
         },
         'qwen4-max',
@@ -2593,6 +2635,64 @@ describe('ContentGenerationPipeline', () => {
       expectFields(wire, {
         enable_thinking: true,
         thinking_budget: 262144,
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each([
+      ['qwen4-max', 'xhigh', 4000, 2000],
+      ['qwen4-max', 'xhigh', 200000, 191808],
+      ['qwen4-max', 'xhigh', 300000, 262144],
+      ['qwen4-max', 'low', 4096, 2048],
+      ['qwen3.8-max', 'xhigh', 4000, 32768],
+    ] as const)(
+      'fits the injected %s %s thinking_budget under max_tokens %d',
+      async (model, effort, maxOutputTokens, budget) => {
+        mockCliConfig = {
+          getResolvedModelConfig: vi.fn().mockReturnValue({
+            capabilities: {
+              reasoning: {
+                thinking: true,
+                efforts: ['low', 'high', 'xhigh'],
+                defaultEffort: 'high',
+                disableField: 'reasoning_effort',
+              },
+            },
+          }),
+        } as unknown as Config;
+        mockConfig = { ...mockConfig, cliConfig: mockCliConfig };
+        pipelineWith({
+          model,
+          baseUrl: 'https://example.com/v1',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          samplingParams: undefined,
+          reasoning: { effort },
+        });
+        await executeOk(userRequest(model, { maxOutputTokens }), 'main');
+        expectFields(sentBody(-1), {
+          max_tokens: maxOutputTokens,
+          thinking_budget: budget,
+        });
+      },
+    );
+
+    it('keeps subscription wire budget mapping for advertised effort levels', async () => {
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['high', 'low'],
+          defaultEffort: 'high',
+          disableField: 'enable_thinking',
+        },
+        {
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          reasoning: { effort: 'medium' },
+        },
+        'qwen3.8-max',
+      );
+      expectFields(wire, {
+        enable_thinking: true,
+        thinking_budget: 32768,
         reasoning_effort: undefined,
       });
     });

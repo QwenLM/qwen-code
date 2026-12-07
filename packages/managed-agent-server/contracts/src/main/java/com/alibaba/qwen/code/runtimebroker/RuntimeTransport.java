@@ -241,6 +241,8 @@ public interface RuntimeTransport {
     public CompletionStage<Boolean> release(RuntimeLease lease,
             RuntimeSession session);
 
+    public default void requireExecutionAdmission(RuntimeLease lease, RuntimeSession session) { }
+
     /**
      * Frees only the Workspace execution mount the Session holds, leaving
      * the Session itself — its READY identity, its renewals and every later
@@ -279,5 +281,10 @@ public interface RuntimeTransport {
     public default CompletionStage<Void> reclaimMount(RuntimeLease lease,
             RuntimeSession session) {
         return CompletableFuture.completedFuture(null);
+    }
+
+    /** Claims the recorded mount when the Broker recovers an existing Session. */
+    public default CompletionStage<Void> reclaimRecoveryMount(RuntimeLease lease, RuntimeSession session) {
+        return reclaimMount(lease, session);
     }
 }

@@ -186,7 +186,12 @@ function loadedSkillBodies(config: Config): LoadedSkillBodies {
   for (const skill of cachedSkills) {
     if (!loadedNames.has(skill.name)) continue;
     outputs.push(
-      buildSkillLlmContent(path.dirname(skill.filePath), skill.body),
+      buildSkillLlmContent(
+        path.dirname(skill.filePath),
+        skill.body,
+        skill,
+        config,
+      ),
     );
   }
   return indexLoadedSkillBodies(outputs);

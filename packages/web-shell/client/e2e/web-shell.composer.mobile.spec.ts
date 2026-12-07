@@ -697,8 +697,10 @@ test('simple mobile composer switches directly to advanced mode without losing i
   await expect(attachments).toHaveCount(0);
   await composer.locator('[data-web-shell-composer-submit]').tap();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
-  const submitted = JSON.stringify(firstRequestBody(daemon.promptRequests()));
-  expect(submitted).toContain('保留中文草稿和附件');
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    '保留中文草稿和附件',
+  );
   await expect(textarea).toHaveValue('');
   await expect(attachments).toHaveCount(0);
 });
@@ -1417,13 +1419,18 @@ test('typing / in the touch composer opens the slash menu and selects a skill @s
     .locator('[data-composer]')
     .first()
     .boundingBox();
+  const textareaBox = await page.locator(COMPOSER_TEXTAREA).boundingBox();
   const menuBox = await menu.boundingBox();
   expect(composerBox).not.toBeNull();
+  expect(textareaBox).not.toBeNull();
   expect(menuBox).not.toBeNull();
   const viewportWidth = page.viewportSize()!.width;
   expect(menuBox!.x).toBeGreaterThanOrEqual(0);
   expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewportWidth + 1);
-  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(composerBox!.y + 2);
+  // The panel reaches into the composer to cover the editing-keys row, which
+  // is unreachable while the menu is open, but stops above the input itself.
+  expect(menuBox!.y + menuBox!.height).toBeGreaterThanOrEqual(composerBox!.y);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(textareaBox!.y + 2);
 
   await page.keyboard.type('ver');
   await expect(verifyOption).toBeVisible();
@@ -2803,6 +2810,27 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   );
   await expect(stopButton).toBeVisible();
   await expect(expandButton).toBeVisible();
+
+  // Hierarchy on the collapsed bar: stop stays neutral-bordered and muted,
+  // expand keeps the foreground glyph as the primary tap target.
+  const fabTones = await page.evaluate(() => {
+    const stop = document.querySelector(
+      '[data-web-shell-collapsed-composer-stop]',
+    )!;
+    const expand = document.querySelector(
+      '[data-web-shell-collapsed-composer-expand]',
+    )!;
+    const s = getComputedStyle(stop);
+    const e = getComputedStyle(expand);
+    return {
+      stopColor: s.color,
+      stopBorder: s.borderTopColor,
+      expandColor: e.color,
+      expandBorder: e.borderTopColor,
+    };
+  });
+  expect(fabTones.stopBorder).toBe(fabTones.expandBorder);
+  expect(fabTones.stopColor).not.toBe(fabTones.expandColor);
 
   // Scroll up with an explicit user-scroll intent event so MessageList leaves
   // follow-bottom mode even during the post-collapse bottomOverlayInset

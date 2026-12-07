@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -24,9 +25,10 @@ import java.util.Set;
 
 /**
  * Statements that scan a Session's items (takeover expiry, sweep, retirement) first lock its ma_session
- * row, as enqueue does, so they never overlap. Statements that move one item (delivery, reply, close) lock
+ * row, as enqueue does, so they never overlap. Statements that move one item (delivery, reply, renewal, close) lock
  * only that item, in ascending id order, and leave its tenant, Session and epoch unchanged; a scan locks a
- * Session's items in the same order, so the two never wait on each other in a cycle.
+ * Session's items in the same order, so the two never wait on each other in a cycle. An unaddressed item has no
+ * Session to lock: no scan but the sweep reads it, and the sweep locks no row for it.
  */
 @Repository
 @Transactional(transactionManager = "managedAgentTransactionManager")
@@ -74,47 +76,107 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         long now = locked.now();
         long deadline = now + timeoutMillis;
         jdbc.update("INSERT INTO ma_harness_request (tenant_id, session_id, request_id, placement_epoch,"
-                + " holder_boot_id, method, path, headers_json, body, state, deadline, gmt_create, gmt_modified)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)",
+                + " holder_boot_id, method, path, headers_json, body, state, deadline, timeout_millis, is_turn_start,"
+                + " gmt_create, gmt_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)",
                 expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), expected.bootId(),
-                exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, now, now);
+                exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, timeoutMillis,
+                exchange.startsTurn() ? 1 : 0, now, now);
         return new Request(expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), deadline, exchange);
     }
 
     @Override
-    public List<Request> deliver(String bootId, int limit, long maxBodyBytes) {
+    public Request enqueueUnaddressed(String tenantId, String requestId, Exchange exchange, long timeoutMillis) {
+        if (timeoutMillis < 1) {
+            throw new IllegalArgumentException("Request timeout must be positive");
+        }
+        long now = JdbcHarnessPlacementStore.now(jdbc);
+        long deadline = now + timeoutMillis;
+        jdbc.update("INSERT INTO ma_harness_request (tenant_id, request_id, placement_epoch, method, path, headers_json,"
+                + " body, state, deadline, gmt_create, gmt_modified) VALUES (?, ?, 0, ?, ?, ?, ?, 'PENDING', ?, ?, ?)",
+                tenantId, requestId, exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(),
+                deadline, now, now);
+        return new Request(tenantId, null, requestId, 0, deadline, exchange);
+    }
+
+    @Override
+    public List<Request> deliver(String bootId, int limit, long maxBodyBytes, Integer turnSlots) {
         BrokerValues.requireShortId(bootId, "harnessOwnerBootId");
         requireLimit(limit);
-        // The read takes no lock; each item is then claimed by its own compare-and-set, so a concurrent
-        // poll of the same boot gets only what this one did not. Bodies are read only once claimed.
-        var due = jdbc.query("SELECT id, COALESCE(OCTET_LENGTH(body), 0) FROM ma_harness_request"
-                + " WHERE holder_boot_id = ? AND state = 'PENDING' AND deadline > " + NOW + " ORDER BY id LIMIT ?",
-                (row, index) -> new long[] {row.getLong(1), row.getLong(2)}, bootId, limit);
         List<Request> delivered = new ArrayList<>();
-        long bytes = 0;
+        boolean whole = deliverDue(bootId, turnSlots == null ? "" : " AND is_turn_start = 0", limit, maxBodyBytes,
+                delivered);
+        // Turn starts follow everything else, so a cancel or a decision never waits behind them.
+        int starts = turnSlots == null || !whole ? 0 : Math.min(turnSlots, limit - delivered.size());
+        if (starts > 0) {
+            deliverDue(bootId, " AND is_turn_start = 1", starts, maxBodyBytes, delivered);
+        }
+        return List.copyOf(delivered);
+    }
+
+    /** Adds the boot's due items matching {@code kind}, oldest first; false once the body budget stopped it. */
+    private boolean deliverDue(String bootId, String kind, int limit, long maxBodyBytes, List<Request> delivered) {
+        // The read takes no lock; each item is then claimed by its own compare-and-set, so a concurrent
+        // poll of the same boot gets only what this one did not. Bodies are read only once claimed. The
+        // holder's time to answer starts at delivery, however long the item waited in the queue.
+        var due = jdbc.query("SELECT id, COALESCE(OCTET_LENGTH(body), 0) FROM ma_harness_request"
+                + " WHERE holder_boot_id = ? AND state = 'PENDING'" + kind + " AND deadline > " + NOW
+                + " ORDER BY id LIMIT ?",
+                (row, index) -> new long[] {row.getLong(1), row.getLong(2)}, bootId, limit);
+        long bytes = delivered.stream().mapToLong(request -> request.exchange().body() == null ? 0
+                : request.exchange().body().length).sum();
         for (long[] item : due) {
             if (!delivered.isEmpty() && bytes + item[1] > maxBodyBytes) {
-                break;
+                return false;
             }
             if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', delivered_at = " + NOW
-                    + ", gmt_modified = " + NOW + " WHERE id = ? AND state = 'PENDING' AND deadline > " + NOW,
-                    item[0]) == 1) {
-                delivered.add(jdbc.queryForObject("SELECT tenant_id, session_id, request_id, placement_epoch,"
-                        + " deadline, method, path, headers_json, body FROM ma_harness_request WHERE id = ?",
-                        (row, index) -> new Request(row.getString(1), row.getString(2), row.getString(3),
-                                row.getLong(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
-                                        headers(row.getString(8)), row.getBytes(9))),
-                        item[0]));
+                    + ", deadline = " + NOW + " + timeout_millis, gmt_modified = " + NOW
+                    + " WHERE id = ? AND state = 'PENDING' AND deadline > " + NOW, item[0]) == 1) {
+                delivered.add(read(item[0]));
                 bytes += item[1];
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public List<Request> deliverUnaddressed(String bootId, int limit) {
+        BrokerValues.requireShortId(bootId, "harnessOwnerBootId");
+        requireLimit(limit);
+        // As in deliver: an unlocked read, then one compare-and-set per item, so each goes to one poll only.
+        var due = jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
+                + " AND deadline > " + NOW + " ORDER BY id LIMIT ?", Long.class, limit);
+        List<Request> delivered = new ArrayList<>();
+        for (long id : due) {
+            if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', holder_boot_id = ?, delivered_at = " + NOW
+                    + ", gmt_modified = " + NOW + " WHERE id = ? AND holder_boot_id IS NULL AND state = 'PENDING'"
+                    + " AND deadline > " + NOW, bootId, id) == 1) {
+                delivered.add(read(id));
             }
         }
         return List.copyOf(delivered);
     }
 
     @Override
+    public boolean hasPendingUnaddressed() {
+        return !jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
+                + " AND deadline > " + NOW + " LIMIT 1", Long.class).isEmpty();
+    }
+
+    private Request read(long id) {
+        return jdbc.queryForObject("SELECT tenant_id, session_id, request_id, placement_epoch,"
+                + " deadline, method, path, headers_json, body FROM ma_harness_request WHERE id = ?",
+                (row, index) -> new Request(row.getString(1), row.getString(2), row.getString(3),
+                        row.getLong(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
+                                headers(row.getString(8)), row.getBytes(9))),
+                id);
+    }
+
+    @Override
     public void undeliver(String bootId, List<Request> requests) {
         for (Request request : requests) {
-            jdbc.update("UPDATE ma_harness_request SET state = 'PENDING', delivered_at = NULL, gmt_modified = " + NOW
+            // An unaddressed item goes back to every capable poller, not to this boot.
+            jdbc.update("UPDATE ma_harness_request SET state = 'PENDING', delivered_at = NULL,"
+                    + " holder_boot_id = CASE WHEN session_id IS NULL THEN NULL ELSE holder_boot_id END, gmt_modified = " + NOW
                     + " WHERE tenant_id = ? AND request_id = ? AND holder_boot_id = ? AND state = 'DELIVERED'",
                     request.tenantId(), request.requestId(), bootId);
         }
@@ -143,6 +205,13 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    public long remainingMillis(String tenant, String requestId) {
+        var rows = jdbc.query("SELECT deadline, " + NOW + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
+                (row, index) -> row.getLong(1) - row.getLong(2), tenant, requestId);
+        return rows.isEmpty() ? 0 : rows.getFirst();
+    }
+
+    @Override
     public Set<Key> findOpen(Collection<Key> keys) {
         List<Key> all = List.copyOf(keys);
         Set<Key> open = new HashSet<>();
@@ -163,13 +232,24 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
-    public Set<String> findPendingBoots(Collection<String> bootIds) {
+    public Set<String> findPendingBoots(Collection<String> bootIds, Collection<String> full) {
         if (bootIds.isEmpty()) {
             return Set.of();
         }
+        List<Object> arguments = new ArrayList<>(bootIds);
+        arguments.addAll(full);
         return Set.copyOf(jdbc.queryForList("SELECT DISTINCT holder_boot_id FROM ma_harness_request WHERE holder_boot_id IN ("
-                + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") AND state = 'PENDING' AND deadline > " + NOW,
-                String.class, bootIds.toArray()));
+                + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") AND state = 'PENDING' AND deadline > " + NOW
+                + (full.isEmpty() ? "" : " AND (is_turn_start = 0 OR holder_boot_id NOT IN ("
+                        + String.join(", ", Collections.nCopies(full.size(), "?")) + "))"),
+                String.class, arguments.toArray()));
+    }
+
+    @Override
+    public boolean extendQueued(String tenant, String requestId) {
+        return jdbc.update("UPDATE ma_harness_request SET deadline = " + NOW + " + timeout_millis, gmt_modified = "
+                + NOW + " WHERE tenant_id = ? AND request_id = ? AND state = 'PENDING' AND timeout_millis IS NOT NULL"
+                + " AND deadline > " + NOW, tenant, requestId) == 1;
     }
 
     @Override
@@ -181,22 +261,29 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", isolation = Isolation.READ_COMMITTED)
     public int sweep(int limit) {
         requireLimit(limit);
         long cutoff = JdbcHarnessPlacementStore.now(jdbc) - RETENTION_MILLIS;
         // Sessions in key order, so two sweeps take their row locks in the same order.
         var sessions = jdbc.query("SELECT DISTINCT tenant_id, session_id FROM ma_harness_request"
-                + " WHERE deadline <= ? ORDER BY tenant_id, session_id LIMIT ?",
+                + " WHERE session_id IS NOT NULL AND deadline <= ? ORDER BY tenant_id, session_id LIMIT ?",
                 (row, index) -> new String[] {row.getString(1), row.getString(2)}, cutoff, limit);
         int deleted = 0;
         for (String[] session : sessions) {
             if (deleted >= limit) {
                 break;
             }
-            jdbc.query("SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
-                    rs -> {}, session[0], session[1]);
+            if (jdbc.query("SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE SKIP LOCKED",
+                    (row, index) -> row.getString(1), session[0], session[1]).isEmpty()) {
+                continue;
+            }
             deleted += jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id = ? AND session_id = ?"
                     + " AND deadline <= ? LIMIT ?", session[0], session[1], cutoff, limit - deleted);
+        }
+        if (deleted < limit) {
+            deleted += jdbc.update("DELETE FROM ma_harness_request WHERE session_id IS NULL AND deadline <= ? LIMIT ?",
+                    cutoff, limit - deleted);
         }
         return deleted;
     }
