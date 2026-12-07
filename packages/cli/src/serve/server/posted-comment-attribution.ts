@@ -1058,20 +1058,80 @@ export function clearPostedCommentScanCache(): void {
   scanCache.clear();
 }
 
-async function readRange(
+/**
+ * Streaming chunk size for the transcript scan. Working memory is bounded by
+ * one chunk plus the longest line instead of the whole unread range, so a
+ * multi-hundred-MiB cold scan no longer materializes a ~1 GiB string and
+ * transcripts past V8's max string length no longer fail with
+ * ERR_STRING_TOO_LONG.
+ */
+export const SCAN_CHUNK_BYTES = 256 * 1024;
+
+/**
+ * Byte markers every line that can change attribution must contain: shell
+ * calls are indexed (and evicted) from `functionCall` parts, comment ids are
+ * extracted (and pending calls evicted) from `functionResponse` parts. ASCII
+ * markers cannot occur inside a multi-byte UTF-8 sequence, so searching the
+ * raw bytes is exact and skips decoding and JSON.parse for the vast majority
+ * of transcript lines (telemetry, prose) that carry neither. `\u` is the escape
+ * hatch: a key written with unicode escapes (`\u0066unctionCall`) carries no
+ * literal marker, so any line with a `\u` escape is still decoded and parsed.
+ */
+const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
+  Buffer.from('functionCall'),
+  Buffer.from('functionResponse'),
+  Buffer.from('\\u'),
+];
+
+/**
+ * Scan the complete newline-terminated lines of [start, end), passing each
+ * marker-carrying line's decoded text to `onLine`, and return the bytes
+ * consumed (up to and including the last complete newline). A trailing
+ * partial line is left for the next scan so a mid-write append is never
+ * parsed as a broken record. Fragments of a line spanning chunks are copied
+ * once each and joined at its end, so a single huge line stays linear-time.
+ */
+async function scanTranscriptLines(
   path: string,
   start: number,
   end: number,
-): Promise<string> {
-  if (end <= start) return '';
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(path, { start, end: end - 1 });
-    stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-    stream.on('error', reject);
-    stream.on('end', resolve);
+  onLine: (line: string) => void,
+): Promise<number> {
+  if (end <= start) return 0;
+  let consumed = 0;
+  const fragments: Buffer[] = [];
+  const stream = createReadStream(path, {
+    start,
+    end: end - 1,
+    highWaterMark: SCAN_CHUNK_BYTES,
   });
-  return Buffer.concat(chunks).toString('utf8');
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    let lineStart = 0;
+    for (;;) {
+      const newline = chunk.indexOf(0x0a, lineStart);
+      if (newline === -1) {
+        if (lineStart < chunk.length) {
+          fragments.push(Buffer.from(chunk.subarray(lineStart)));
+        }
+        break;
+      }
+      const tail = chunk.subarray(lineStart, newline);
+      let line: Buffer;
+      if (fragments.length === 0) {
+        line = tail;
+      } else {
+        fragments.push(Buffer.from(tail));
+        line = Buffer.concat(fragments);
+        fragments.length = 0;
+      }
+      consumed += line.length + 1;
+      if (ATTRIBUTION_LINE_MARKERS.some((marker) => line.includes(marker))) {
+        onLine(line.toString('utf8'));
+      }
+      lineStart = newline + 1;
+    }
+  }
+  return consumed;
 }
 
 /**
@@ -1114,29 +1174,26 @@ export async function postedCommentIdsForTranscript(
     pendingShellCommands = new Map(cached.pendingShellCommands);
   }
 
-  let text: string;
+  let consumedBytes: number;
   try {
-    text = await readRange(transcriptPath, offset, stats.size);
+    consumedBytes = await scanTranscriptLines(
+      transcriptPath,
+      offset,
+      stats.size,
+      (line) => {
+        let entry: unknown;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return;
+        }
+        indexShellCalls(entry, pendingShellCommands);
+        for (const id of extractPostedCommentIds(entry, pendingShellCommands))
+          ids.add(id);
+      },
+    );
   } catch {
     return cached?.ids ?? new Set();
-  }
-
-  // Consume only complete lines; leave a trailing partial line for the next
-  // scan so a mid-write append is never parsed as a broken record.
-  const lastNewline = text.lastIndexOf('\n');
-  const consumable = lastNewline === -1 ? '' : text.slice(0, lastNewline + 1);
-  const consumedBytes = Buffer.byteLength(consumable, 'utf8');
-  for (const line of consumable.split('\n')) {
-    if (!line.trim()) continue;
-    let entry: unknown;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    indexShellCalls(entry, pendingShellCommands);
-    for (const id of extractPostedCommentIds(entry, pendingShellCommands))
-      ids.add(id);
   }
 
   if (
