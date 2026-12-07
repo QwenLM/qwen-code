@@ -5,8 +5,8 @@
  */
 
 import type {
+  Extension,
   ExtensionManager,
-  type Extension,
 } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
   ExtensionSettingScope,
