@@ -14,6 +14,10 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCreator;
+import org.springframework.jdbc.core.PreparedStatementSetter;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.SqlProvider;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -239,6 +243,84 @@ public class HarnessRequestStoreTest {
         // The other work's 10 bytes count against the Turn starts too, so only one more fits in 25.
         assertThat(deliverWithTurnSlots("boot-a", 32, 25, 5)).extracting(Request::requestId)
                 .containsExactly("first", "prompt-1");
+    }
+
+    @Test
+    void deliveryReadsAllClaimedBodiesInOneBatchAndPreservesOrder() {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        var statements = new ArrayList<String>();
+        var observed = new JdbcHarnessRequestStore(new ManagedSchemaJdbcTemplate(source) {
+            @Override
+            public <T> T query(PreparedStatementCreator creator, PreparedStatementSetter setter,
+                    ResultSetExtractor<T> extractor) {
+                if (creator instanceof SqlProvider provider && provider.getSql() != null) {
+                    statements.add(provider.getSql());
+                }
+                return super.query(creator, setter, extractor);
+            }
+
+            @Override
+            protected int update(PreparedStatementCreator creator, PreparedStatementSetter setter) {
+                if (creator instanceof SqlProvider provider && provider.getSql() != null) {
+                    statements.add(provider.getSql());
+                }
+                return super.update(creator, setter);
+            }
+        });
+
+        for (String id : List.of("prompt-1", "cancel-1", "prompt-2", "cancel-2")) {
+            String path = id.startsWith("prompt") ? "/session/session/prompt" : "/session/session/" + id;
+            tx.executeWithoutResult(status -> requests.enqueue(owner, id,
+                    new Exchange("POST", path, Map.of("X-Item", id), bytes("{\"id\":\"" + id + "\"}")), 60_000));
+        }
+        statements.clear();
+        var mixed = tx.execute(status -> observed.deliver("boot-a", 32, 16L << 20, 5));
+        assertThat(mixed).extracting(Request::requestId)
+                .containsExactly("cancel-1", "cancel-2", "prompt-1", "prompt-2");
+        for (Request request : mixed) {
+            assertThat(request.exchange().headers()).containsEntry("X-Item", request.requestId());
+            assertThat(request.exchange().body()).isEqualTo(bytes("{\"id\":\"" + request.requestId() + "\"}"));
+        }
+        assertThat(statements).filteredOn(sql -> sql.startsWith("UPDATE ma_harness_request SET state = 'DELIVERED'"))
+                .hasSize(4);
+        assertThat(statements).filteredOn(sql -> sql.contains("headers_json, body FROM ma_harness_request"))
+                .hasSize(1);
+
+        // Empty delivery issues no batch body read.
+        statements.clear();
+        var empty = tx.execute(status -> observed.deliver("boot-a", 32, 16L << 20, 5));
+        assertThat(empty).isEmpty();
+        assertThat(statements).filteredOn(sql -> sql.contains("headers_json, body FROM ma_harness_request"))
+                .isEmpty();
+
+        // Body-budget truncation with a null body still reads only the claimed items in one batch.
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "empty-body",
+                new Exchange("POST", "/session/session/a", Map.of(), null), 60_000));
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "fits",
+                new Exchange("POST", "/session/session/b", Map.of(), new byte[10]), 60_000));
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "over-budget",
+                new Exchange("POST", "/session/session/c", Map.of(), new byte[10]), 60_000));
+        statements.clear();
+        var bounded = tx.execute(status -> observed.deliver("boot-a", 32, 15, null));
+        assertThat(bounded).extracting(Request::requestId).containsExactly("empty-body", "fits");
+        assertThat(bounded.getFirst().exchange().body()).isNull();
+        assertThat(bounded.get(1).exchange().body()).hasSize(10);
+        assertThat(statements).filteredOn(sql -> sql.contains("headers_json, body FROM ma_harness_request"))
+                .hasSize(1);
+        assertThat(requests.find(TENANT, "over-budget").state()).isEqualTo(State.PENDING);
+
+        // Unaddressed delivery batches its body read across all claimed items too.
+        for (String id : List.of("prep-1", "prep-2", "prep-3")) {
+            tx.executeWithoutResult(status -> requests.enqueueUnaddressed(TENANT, id,
+                    new Exchange("POST", PREPARE, Map.of(), bytes("{\"prep\":\"" + id + "\"}")), 60_000));
+        }
+        statements.clear();
+        var unaddressed = tx.execute(status -> observed.deliverUnaddressed("boot-b", 8));
+        assertThat(unaddressed).extracting(Request::requestId).containsExactly("prep-1", "prep-2", "prep-3");
+        assertThat(statements).filteredOn(sql -> sql.startsWith("UPDATE ma_harness_request SET state = 'DELIVERED'"))
+                .hasSize(3);
+        assertThat(statements).filteredOn(sql -> sql.contains("headers_json, body FROM ma_harness_request"))
+                .hasSize(1);
     }
 
     @Test
