@@ -360,7 +360,7 @@ describe('handleInstall', () => {
     });
 
     expect(mockWriteStderrLine).toHaveBeenCalledWith(
-      '--auto-update is not applicable to project-scope installs; reinstall with --scope workspace to move this workspace to a new version.',
+      '--auto-update is not applicable to project-scope installs; reinstall without --auto-update to move this workspace to a new version.',
     );
     expect(mockInstallExtension).not.toHaveBeenCalled();
     expect(processSpy).toHaveBeenCalledWith(1);
