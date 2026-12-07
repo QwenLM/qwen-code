@@ -2457,6 +2457,13 @@ describe('WebShellSidebar session tree', () => {
         ?.querySelector('[data-session-tree-count]')
         ?.getAttribute('aria-expanded'),
     ).toBe('true');
+    // Parent rows with a sub-session count badge reserve hover-action width on
+    // the meta slot so entering the row never shifts the badge under the pointer.
+    expect(
+      rowByTitle('Parent session')?.querySelector(
+        '[class*="sessionMetaSlotReserved"]',
+      ),
+    ).not.toBeNull();
   });
 
   it('expands and collapses a parent row with ArrowRight and ArrowLeft keys', async () => {
@@ -2482,7 +2489,7 @@ describe('WebShellSidebar session tree', () => {
     expect(rowByTitle('Derived session')).toBeNull();
   });
 
-  it('auto-reveals the active derived session while still letting the user collapse its parent', async () => {
+  it('auto-reveals the active derived session while still letting the user collapse its parent across catalog polls', async () => {
     primeDerived();
     connection.sessionId = 'child';
     renderSidebar();
@@ -2496,6 +2503,41 @@ describe('WebShellSidebar session tree', () => {
     act(() => click(toggleOf('Parent session')!));
     await flushSidebar();
     expect(rowByTitle('Derived session')).toBeNull();
+
+    // Simulate a subsequent catalog poll returning a new array identity with
+    // identical sessions: the manually collapsed parent must stay collapsed.
+    active.sessions = [...active.sessions];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(toggleOf('Parent session')?.getAttribute('aria-expanded')).toBe(
+      'false',
+    );
+    expect(rowByTitle('Derived session')).toBeNull();
+  });
+
+  it('keeps an auto-revealed active derived session visible past the 5-row preview limit', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('root-1', { displayName: 'Root 1' }),
+      makeSession('root-2', { displayName: 'Root 2' }),
+      makeSession('root-3', { displayName: 'Root 3' }),
+      makeSession('root-4', { displayName: 'Root 4' }),
+      makeSession('root-5', { displayName: 'Root 5' }),
+      makeSession('root-6', { displayName: 'Root 6' }),
+      makeSession('child-6', {
+        displayName: 'Active derived child',
+        parentSessionId: 'root-6',
+      }),
+    ];
+    active.data = active.sessions;
+    connection.sessionId = 'child-6';
+    renderSidebar();
+    await flushSidebar();
+
+    expect(toggleOf('Root 6')?.getAttribute('aria-expanded')).toBe('true');
+    expect(rowByTitle('Active derived child')).not.toBeNull();
   });
 
   it('preserves child indentation and lets the count badge expand/collapse collapsed parents in selection mode', async () => {

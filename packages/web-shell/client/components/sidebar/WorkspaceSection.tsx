@@ -1015,10 +1015,19 @@ export function WorkspaceSection({
     ),
     visibleSessionCount,
   );
+  // Mirror the rename-row bypass for the active session so an auto-revealed
+  // derived session (or active root past the preview limit) stays visible.
+  const activeRowIndex = activeSessionId
+    ? directTreeRows.findIndex(
+        (row) => row.session.sessionId === activeSessionId,
+      )
+    : -1;
+  const activeRowBeyondBound = activeRowIndex >= visibleSessionCount;
   const directSessions =
     searchActive ||
     !limitSessions ||
     editingRowBeyondBound ||
+    activeRowBeyondBound ||
     directTreeRows.length <= visibleSessionCount
       ? directTreeRows
       : directTreeRows.slice(0, visibleSessionCount);

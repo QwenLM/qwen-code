@@ -46,6 +46,7 @@
 
 .selectionRowTrigger {
   flex: 1 1 auto;
+  align-self: stretch;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -1180,6 +1181,14 @@ button.livePendingSession:hover {
   padding-inline-start: 42px;
 }
 
+/* On fine pointers, move the leading status dot clear of the 20–40px chevron
+   so the status span never overlaps or intercepts clicks on the chevron's
+   leading edge. */
+.sessionRow.sessionTreeRow:not(.sessionTreeChildRow) .sessionStatusSlot {
+  inset-inline-start: 1px;
+  width: 14px;
+}
+
 .sessionRow.sessionTreeChildRow {
   padding-inline-start: 56px;
 }
@@ -1652,17 +1661,22 @@ button.livePendingSession:hover {
   color: color-mix(in srgb, currentColor 55%, transparent);
 }
 
-.sessionRow:hover .sessionTextInner {
-  animation: sessionTitleScroll var(--session-title-scroll-duration, 0s) 1s
-    linear forwards;
-}
+@media (prefers-reduced-motion: no-preference) {
+  .sessionRow:hover:not(:has(.sessionTreeToggle:focus)):not(
+      :has(.sessionTreeCountBadge:focus)
+    )
+    .sessionTextInner {
+    animation: sessionTitleScroll var(--session-title-scroll-duration, 0s) 1s
+      linear forwards;
+  }
 
-.sessionRow:focus-within:not(:has(.sessionTreeToggle:focus)):not(
-    :has(.sessionTreeCountBadge:focus)
-  )
-  .sessionTextInner {
-  animation: sessionTitleScroll var(--session-title-scroll-duration, 0s) 0.3s
-    linear forwards;
+  .sessionRow:focus-within:not(:has(.sessionTreeToggle:focus)):not(
+      :has(.sessionTreeCountBadge:focus)
+    )
+    .sessionTextInner {
+    animation: sessionTitleScroll var(--session-title-scroll-duration, 0s) 0.3s
+      linear forwards;
+  }
 }
 
 .sessionStatusSlot {
@@ -2060,7 +2074,11 @@ button.livePendingSession:hover {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :global([dir='rtl']) .sessionRow:hover .sessionTextInner,
+  :global([dir='rtl'])
+    .sessionRow:hover:not(:has(.sessionTreeToggle:focus)):not(
+      :has(.sessionTreeCountBadge:focus)
+    )
+    .sessionTextInner,
   :global([dir='rtl'])
     .sessionRow:focus-within:not(:has(.sessionTreeToggle:focus)):not(
       :has(.sessionTreeCountBadge:focus)
@@ -2071,8 +2089,14 @@ button.livePendingSession:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sessionRow:hover .sessionTextInner,
-  .sessionRow:focus-within .sessionTextInner {
+  .sessionRow:hover:not(:has(.sessionTreeToggle:focus)):not(
+      :has(.sessionTreeCountBadge:focus)
+    )
+    .sessionTextInner,
+  .sessionRow:focus-within:not(:has(.sessionTreeToggle:focus)):not(
+      :has(.sessionTreeCountBadge:focus)
+    )
+    .sessionTextInner {
     animation: none;
   }
 }
@@ -2197,9 +2221,9 @@ button.livePendingSession:hover {
   .sidebar:not([data-narrow])
     .sessionRow:not(.archivedRow)
     .sessionTreeCountBadge {
-    min-width: 22px;
-    height: 22px;
-    padding: 0 6px;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 8px;
   }
 
   .sidebar:not([data-narrow])
@@ -2326,9 +2350,9 @@ button.livePendingSession:hover {
 .sidebar.mobileOpen:not([data-narrow])
   .sessionRow:not(.archivedRow)
   .sessionTreeCountBadge {
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
 }
 
 .sidebar.mobileOpen:not([data-narrow])

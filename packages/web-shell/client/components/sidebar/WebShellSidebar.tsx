@@ -7018,9 +7018,12 @@ export function WebShellSidebar({
         ) : null;
       // The badge is a click target of its own right before the meta slot, so
       // its row keeps the slot at the hover actions' width instead of growing
-      // it on hover — growing slid `#N` left and put Pin where it had been.
+      // it on hover — growing slid `#N` or the sub-session count badge left
+      // and put hover actions under the pointer where the badge had been.
       const reserveActionsWidth =
-        openableSessionPrs(session.prs ?? []).length > 0 || hasGoalMarker;
+        openableSessionPrs(session.prs ?? []).length > 0 ||
+        hasGoalMarker ||
+        (tree?.childCount ?? 0) > 0;
       const withDetails = (row: ReactElement) => (
         <Fragment key={sessionIdentity}>
           {sessionActionItems.has('details') ? (
@@ -8243,8 +8246,19 @@ export function WebShellSidebar({
         ),
         projectSessionVisibleCount,
       );
+      // Mirror the rename-row bypass for the active session so an auto-revealed
+      // derived session (or active root past the preview limit) is never cut
+      // off behind "Show more".
+      const activeRowIndex = connection.sessionId
+        ? treeRows.findIndex(
+            (row) => row.session.sessionId === connection.sessionId,
+          )
+        : -1;
+      const activeRowBeyondBound = activeRowIndex >= projectSessionVisibleCount;
       const previewLimited =
-        !editingRowBeyondBound && treeRows.length > projectSessionVisibleCount;
+        !editingRowBeyondBound &&
+        !activeRowBeyondBound &&
+        treeRows.length > projectSessionVisibleCount;
       const displayedRows = previewLimited
         ? treeRows.slice(0, projectSessionVisibleCount)
         : treeRows;
@@ -8320,10 +8334,17 @@ export function WebShellSidebar({
     ) => {
       const tree = buildSessionTreeRows(sectionSessions);
       const expanded = !collapsedSessionSectionIds.has(sectionId);
-      const limitSection = !editingSessionBeyondPreview(sectionSessions);
       const visibleCount =
         primaryGroupVisibleCounts.get(sectionId) ??
         SIDEBAR_SESSION_PREVIEW_LIMIT;
+      const activeRowIndex = connection.sessionId
+        ? tree.rows.findIndex(
+            (row) => row.session.sessionId === connection.sessionId,
+          )
+        : -1;
+      const limitSection =
+        !editingSessionBeyondPreview(sectionSessions) &&
+        activeRowIndex < visibleCount;
       if (expanded) {
         const rows = limitSection
           ? tree.rows.slice(0, visibleCount)
@@ -8431,6 +8452,7 @@ export function WebShellSidebar({
     collapsedSessionSectionIds,
     canOrganizeWorkspace,
     channelSessionSections,
+    connection.sessionId,
     editingSessionIdentity,
     error,
     filteredSessions,

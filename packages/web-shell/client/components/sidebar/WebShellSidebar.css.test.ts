@@ -302,22 +302,48 @@ describe('WebShellSidebar session tree & selection stylesheet', () => {
     );
   });
 
-  it('enlarges sessionTreeToggle to 28x28 on touch/mobile and uses logical connector insets', () => {
+  it('enlarges sessionTreeToggle and sessionTreeCountBadge to 28x28 on touch/mobile and keeps fine-pointer status slot clear of the chevron', () => {
     expect(touchMedia).toMatch(
       /\.sessionTreeToggle\s*\{[^}]*inset-inline-start:\s*14px;[^}]*width:\s*28px;[^}]*height:\s*28px;/,
     );
+    expect(touchMedia).toMatch(
+      /\.sessionTreeCountBadge\s*\{[^}]*min-width:\s*28px;[^}]*height:\s*28px;[^}]*padding:\s*0 8px;/,
+    );
     expect(sidebarCss).toMatch(
       /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\s+\.sessionTreeToggle\s*\{[^}]*inset-inline-start:\s*14px;[^}]*width:\s*28px;[^}]*height:\s*28px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeCountBadge\s*\{[^}]*min-width:\s*28px;[^}]*height:\s*28px;[^}]*padding:\s*0 8px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow:not\(\.sessionTreeChildRow\)\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*1px;[^}]*width:\s*14px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeChildRow\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*37px;/,
     );
     expect(sidebarCss).toMatch(
       /\.sessionRow\.sessionTreeChildRow::after\s*\{[^}]*inset-inline-start:\s*29px;[^}]*border-inline-start:\s*1px solid/,
     );
   });
 
-  it('scopes marquee suppression to tree controls without dropping shared focus-within marquee', () => {
+  it('stretches selectionRowTrigger to the full row height and keeps reduced-motion marquee guards ahead of narrowed tree exclusions', () => {
     expect(sidebarCss).toMatch(
-      /\.sessionRow:focus-within:not\(:has\(\.sessionTreeToggle:focus\)\):not\(\s*:has\(\.sessionTreeCountBadge:focus\)\s*\)\s*\.sessionTextInner\s*\{/,
+      /\.selectionRowTrigger\s*\{[^}]*align-self:\s*stretch;/,
     );
+    const noPreferenceMedia = mediaText(
+      /prefers-reduced-motion:\s*no-preference/,
+    );
+    expect(noPreferenceMedia).toMatch(
+      /\.sessionRow:hover:not\(:has\(\.sessionTreeToggle:focus\)\):not\(\s*:has\(\.sessionTreeCountBadge:focus\)\s*\)\s*\.sessionTextInner\s*\{[^}]*animation:\s*sessionTitleScroll/,
+    );
+    expect(noPreferenceMedia).toMatch(
+      /\.sessionRow:focus-within:not\(:has\(\.sessionTreeToggle:focus\)\):not\(\s*:has\(\.sessionTreeCountBadge:focus\)\s*\)\s*\.sessionTextInner\s*\{[^}]*animation:\s*sessionTitleScroll/,
+    );
+    const withoutMedia = sidebarCss.replace(
+      /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{[\s\S]*?\n\}/g,
+      '',
+    );
+    expect(withoutMedia).not.toMatch(/animation:\s*sessionTitleScroll/);
     expect(sidebarCss).not.toMatch(
       /\.sessionRow:focus-visible\s+\.sessionTextInner/,
     );
