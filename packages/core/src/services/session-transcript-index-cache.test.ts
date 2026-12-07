@@ -2011,7 +2011,6 @@ describe('session-transcript-index-cache', () => {
   it('preserves background retry budget when foreground drains cancel pending timers (P2-2)', async () => {
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
     const fileA = path.join(tmpDir, 'bg-budget-a.jsonl');
-    const fileB = path.join(tmpDir, 'bg-budget-b.jsonl');
     const sA = await createBackingFile(fileA, 4111);
     const idxA = makeSampleIndex(fileA, {
       fileIdentity: { dev: sA.dev, ino: sA.ino },
@@ -2020,7 +2019,7 @@ describe('session-transcript-index-cache', () => {
     });
     const lockA = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fileA)}.lock`;
 
-    // Enqueue lockA under EMFILE while leaving fileB unaffected.
+    // Enqueue lockA under EMFILE.
     let failLockA = true;
     setPersistedTranscriptIndexReleaseReadHookForTest((lp) => {
       if (lp === lockA && failLockA) {
@@ -2038,26 +2037,17 @@ describe('session-transcript-index-cache', () => {
     ).toBe(true);
     await expect(fs.stat(lockA)).resolves.toBeDefined();
 
-    // Perform 65 foreground publishes on fileB (exceeding MAX_PENDING_RELEASE_BG_RETRIES = 60);
-    // each cancels lockA's pending timer before it fires.
-    let curSize = 4111;
-    await createBackingFile(fileB, curSize);
+    // Perform 65 foreground publish attempts on fileA (exceeding
+    // MAX_PENDING_RELEASE_BG_RETRIES = 60); each calls runPendingRelease(lockA)
+    // and cancels lockA's pending 50ms timer before it fires.
     for (let i = 0; i < 65; i++) {
-      await fs.appendFile(fileB, 'a'.repeat(32) + '\n', 'utf8');
-      const stB = await fs.stat(fileB);
-      curSize = stB.size;
-      const idxB = makeSampleIndex(fileB, {
-        fileIdentity: { dev: stB.dev, ino: stB.ino },
-        snapshotSize: curSize,
-        lastUpdated: new Date(stB.mtimeMs).toISOString(),
-      });
       expect(
         await writePersistedTranscriptIndex({
           runtimeBaseDir,
-          index: idxB,
+          index: idxA,
           estimatedIndexBytes: 20000,
         }),
-      ).toBe(true);
+      ).toBe(false);
     }
 
     // Clear EMFILE on lockA and stay completely IDLE: background retry MUST
@@ -2277,5 +2267,209 @@ describe('session-transcript-index-cache', () => {
     ).toBe('changed');
     expect(await fs.readFile(lock2, 'utf8')).toBe(legacyNewPayload);
     await fs.unlink(lock2);
+  });
+
+  it('does not block sibling sessions on another session slow pending release and bounds self wait to 250ms', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const fileA = path.join(tmpDir, 'slow-release-a.jsonl');
+    const fileB = path.join(tmpDir, 'fast-sibling-b.jsonl');
+    const sA = await createBackingFile(fileA, 4111);
+    const sB = await createBackingFile(fileB, 4111);
+    const idxA = makeSampleIndex(fileA, {
+      fileIdentity: { dev: sA.dev, ino: sA.ino },
+      snapshotSize: sA.size,
+      lastUpdated: sA.lastUpdated,
+    });
+    const idxB = makeSampleIndex(fileB, {
+      fileIdentity: { dev: sB.dev, ino: sB.ino },
+      snapshotSize: sB.size,
+      lastUpdated: sB.lastUpdated,
+    });
+    const lockA = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fileA)}.lock`;
+
+    // Enqueue lockA into pendingReleaseLocks via EMFILE.
+    let failInitial = true;
+    let bgReleaseEntered!: () => void;
+    const bgReleaseEnteredPromise = new Promise<void>((resolve) => {
+      bgReleaseEntered = resolve;
+    });
+    let resumeBgRelease!: () => void;
+    const resumeBgReleasePromise = new Promise<void>((resolve) => {
+      resumeBgRelease = resolve;
+    });
+    let pausedOnce = false;
+
+    setPersistedTranscriptIndexReleaseReadHookForTest(async (lp) => {
+      if (lp !== lockA) return;
+      if (failInitial) {
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+      if (!pausedOnce) {
+        pausedOnce = true;
+        bgReleaseEntered();
+        await resumeBgReleasePromise;
+      }
+    });
+
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxA,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(lockA)).resolves.toBeDefined();
+
+    // Allow the 50ms background retry on lockA to start and pause in flight.
+    failInitial = false;
+    await bgReleaseEnteredPromise;
+
+    // 1. Sibling session B MUST publish immediately without waiting on lockA.
+    const sibStart = Date.now();
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxB,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect(Date.now() - sibStart).toBeLessThan(150);
+
+    // 2. Session A itself MUST respect the 250ms acquire deadline rather than
+    // waiting indefinitely for its own stalled background release.
+    const selfStart = Date.now();
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxA,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+    const selfMs = Date.now() - selfStart;
+    expect(selfMs).toBeGreaterThanOrEqual(200);
+    expect(selfMs).toBeLessThan(400);
+
+    // Resume lockA's background release and confirm clean recovery.
+    resumeBgRelease();
+    const deadline = Date.now() + 1000;
+    let unlinked = false;
+    while (Date.now() < deadline) {
+      try {
+        await fs.stat(lockA);
+        await new Promise((r) => setTimeout(r, 15));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          unlinked = true;
+          break;
+        }
+        throw err;
+      }
+    }
+    expect(unlinked).toBe(true);
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxA,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+  });
+
+  it('counts reclaim guards against the same 32-lock capacity cap during concurrent dead-lock reclamation (P3)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 64,
+      maxTotalBytes: 64 * 1024 * 1024,
+      maxFileBytes: 32 * 1024 * 1024,
+    });
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+    const oldTime = new Date(Date.now() - 60_000);
+
+    const files: string[] = [];
+    const indices: PersistedTranscriptIndex[] = [];
+    for (let i = 0; i < 17; i++) {
+      const fp = path.join(tmpDir, `reclaim-cap-${i}.jsonl`);
+      const st = await createBackingFile(fp, 4111 + i);
+      files.push(fp);
+      indices.push(
+        makeSampleIndex(fp, {
+          fileIdentity: { dev: st.dev, ino: st.ino },
+          snapshotSize: st.size,
+          lastUpdated: st.lastUpdated,
+        }),
+      );
+      const lockPath = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fp)}.lock`;
+      await fs.writeFile(
+        lockPath,
+        `${JSON.stringify({
+          ownerId: `dead-owner-${i}`,
+          pid: 999_999_800 + i,
+          procStart: `dead-start-${i}`,
+          pidNs: null,
+          host: os.hostname(),
+        })}\n`,
+        'utf8',
+      );
+      await fs.utimes(lockPath, oldTime, oldTime);
+    }
+
+    // Fail lock/guard release with EMFILE so live-owned locks + guards enqueue.
+    let emfileActive = true;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      if (emfileActive) {
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+
+    await Promise.all(
+      indices.map((index) =>
+        writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index,
+          estimatedIndexBytes: 20000,
+        }),
+      ),
+    );
+
+    // Count live-owned locks + reclaim guards held by our PID: MUST NEVER exceed 32.
+    const namesAfter = await fs.readdir(cacheDir);
+    let liveOwnedCount = 0;
+    for (const name of namesAfter) {
+      if (!name.includes('.lock')) continue;
+      const raw = await fs.readFile(path.join(cacheDir, name), 'utf8');
+      if (raw.includes(`"pid":${process.pid}`)) {
+        liveOwnedCount += 1;
+      }
+    }
+    expect(liveOwnedCount).toBeGreaterThan(0);
+    expect(liveOwnedCount).toBeLessThanOrEqual(32);
+
+    // Clear EMFILE and verify all live-owned locks & guards auto-release cleanly.
+    emfileActive = false;
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    const deadline = Date.now() + 2000;
+    let remainingLive = liveOwnedCount;
+    while (Date.now() < deadline) {
+      const names = await fs.readdir(cacheDir);
+      remainingLive = 0;
+      for (const name of names) {
+        if (!name.includes('.lock')) continue;
+        try {
+          const raw = await fs.readFile(path.join(cacheDir, name), 'utf8');
+          if (raw.includes(`"pid":${process.pid}`)) remainingLive += 1;
+        } catch {
+          // Concurrent background unlink.
+        }
+      }
+      if (remainingLive === 0) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(remainingLive).toBe(0);
   });
 });

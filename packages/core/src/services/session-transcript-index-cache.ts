@@ -1845,6 +1845,13 @@ async function tryReclaimPublishLock(
   staleInfo: PublishLockInspection,
   deadline: number,
 ): Promise<ReclaimLockOutcome> {
+  if (
+    pendingReleaseLocks.size + activePublishLockSlots >=
+    MAX_PENDING_RELEASE_LOCKS
+  ) {
+    return 'error';
+  }
+  activePublishLockSlots += 1;
   const targetKey = staleInfo.owner?.ownerId
     ? encodeURIComponent(staleInfo.owner.ownerId)
     : String(staleStat.ino);
@@ -1858,45 +1865,49 @@ async function tryReclaimPublishLock(
   }> = [];
   let heldGuard: PublishLockHandle | null = null;
 
-  for (let hop = 0; hop < MAX_RECLAIM_GUARD_HOPS; hop++) {
-    if (Date.now() >= deadline || seenGuardPaths.has(guardPath)) {
-      return 'contended';
-    }
-    seenGuardPaths.add(guardPath);
-    const installed = await installPublishLockFile(guardPath);
-    if (installed.kind === 'installed') {
-      heldGuard = installed.handle;
-      break;
-    }
-    if (installed.kind === 'error') return 'error';
-    // Another reclaimer created `guardPath`. Chain past it only when its owner
-    // is confirmed dead; never unlink another reclaimer's guard unguarded.
-    let guardSt: fs.Stats;
-    try {
-      guardSt = await fsp.lstat(guardPath);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException | undefined)?.code;
-      return code === 'ENOENT' ? 'changed' : 'error';
-    }
-    if (guardSt.isSymbolicLink() || !guardSt.isFile()) return 'error';
-    const guardInfo = await inspectPublishLock(guardPath, guardSt, Date.now());
-    if (!guardInfo.reclaimable) {
-      return 'contended';
-    }
-    deadPredecessors.push({
-      path: guardPath,
-      ino: guardSt.ino,
-      ownerId: guardInfo.owner?.ownerId,
-    });
-    const nextKey = guardInfo.owner?.ownerId
-      ? encodeURIComponent(guardInfo.owner.ownerId)
-      : String(guardSt.ino);
-    guardPath = `${baseGuardPath}.${nextKey}`;
-  }
-
-  if (heldGuard === null) return 'contended';
-
   try {
+    for (let hop = 0; hop < MAX_RECLAIM_GUARD_HOPS; hop++) {
+      if (Date.now() >= deadline || seenGuardPaths.has(guardPath)) {
+        return 'contended';
+      }
+      seenGuardPaths.add(guardPath);
+      const installed = await installPublishLockFile(guardPath);
+      if (installed.kind === 'installed') {
+        heldGuard = installed.handle;
+        break;
+      }
+      if (installed.kind === 'error') return 'error';
+      // Another reclaimer created `guardPath`. Chain past it only when its owner
+      // is confirmed dead; never unlink another reclaimer's guard unguarded.
+      let guardSt: fs.Stats;
+      try {
+        guardSt = await fsp.lstat(guardPath);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        return code === 'ENOENT' ? 'changed' : 'error';
+      }
+      if (guardSt.isSymbolicLink() || !guardSt.isFile()) return 'error';
+      const guardInfo = await inspectPublishLock(
+        guardPath,
+        guardSt,
+        Date.now(),
+      );
+      if (!guardInfo.reclaimable) {
+        return 'contended';
+      }
+      deadPredecessors.push({
+        path: guardPath,
+        ino: guardSt.ino,
+        ownerId: guardInfo.owner?.ownerId,
+      });
+      const nextKey = guardInfo.owner?.ownerId
+        ? encodeURIComponent(guardInfo.owner.ownerId)
+        : String(guardSt.ino);
+      guardPath = `${baseGuardPath}.${nextKey}`;
+    }
+
+    if (heldGuard === null) return 'contended';
+
     let current: fs.Stats;
     try {
       current = await fsp.lstat(lockPath);
@@ -1939,10 +1950,13 @@ async function tryReclaimPublishLock(
     }
     return 'reclaimed';
   } finally {
-    const guardRelease = await releasePublishLock(guardPath, heldGuard);
-    if (guardRelease === 'transient_error') {
-      recordPendingReleaseLock(guardPath, heldGuard);
+    if (heldGuard !== null) {
+      const guardRelease = await releasePublishLock(guardPath, heldGuard);
+      if (guardRelease === 'transient_error') {
+        recordPendingReleaseLock(guardPath, heldGuard);
+      }
     }
+    activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
   }
 }
 
@@ -2006,9 +2020,9 @@ function recordPendingReleaseLock(
 }
 
 /**
- * Single-flight pending release runner shared across target-lock drains,
- * cross-target drains, and the owner's background retry timer so at most one
- * `releasePublishLock` execution ever unlinks a queued handle.
+ * Single-flight pending release runner shared across target-lock drains and
+ * the owner's background retry timer so at most one `releasePublishLock`
+ * execution ever unlinks a queued handle.
  */
 async function runPendingRelease(
   lockPath: string,
@@ -2046,23 +2060,36 @@ async function runPendingRelease(
   await run;
 }
 
-async function drainOtherPendingReleaseLocks(
-  excludeLockPath: string,
-): Promise<void> {
-  if (pendingReleaseLocks.size === 0) return;
-  const keys = Array.from(pendingReleaseLocks.keys());
-  for (const pendingPath of keys) {
-    if (pendingPath === excludeLockPath) continue;
-    await runPendingRelease(pendingPath, 1);
+async function awaitPendingReleaseWithDeadline(
+  lockPath: string,
+  maxAttempts: number,
+  deadline: number,
+): Promise<boolean> {
+  if (!pendingReleaseLocks.has(lockPath)) return true;
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const settled = await Promise.race([
+      runPendingRelease(lockPath, maxAttempts).then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), remainingMs);
+        timer.unref?.();
+      }),
+    ]);
+    return settled && !pendingReleaseLocks.has(lockPath);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
 async function acquirePublishLock(
   lockPath: string,
 ): Promise<PublishLockHandle | null> {
-  await drainOtherPendingReleaseLocks(lockPath);
-  await runPendingRelease(lockPath, 2);
-  if (pendingReleaseLocks.has(lockPath)) return null;
+  const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
+  if (!(await awaitPendingReleaseWithDeadline(lockPath, 2, deadline))) {
+    return null;
+  }
   if (
     pendingReleaseLocks.size + activePublishLockSlots >=
     MAX_PENDING_RELEASE_LOCKS
@@ -2072,11 +2099,12 @@ async function acquirePublishLock(
   activePublishLockSlots += 1;
   let handedOff = false;
   try {
-    const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
     while (true) {
+      if (Date.now() >= deadline) return null;
       if (pendingReleaseLocks.has(lockPath)) {
-        await runPendingRelease(lockPath, 1);
-        if (pendingReleaseLocks.has(lockPath)) return null;
+        if (!(await awaitPendingReleaseWithDeadline(lockPath, 1, deadline))) {
+          return null;
+        }
         if (Date.now() >= deadline) return null;
       }
       const installed = await installPublishLockFile(lockPath, true);
