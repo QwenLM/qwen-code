@@ -4629,6 +4629,52 @@ impl FileUsageAccum {
                 .insert(id_str.to_string());
         }
     }
+
+    fn all_counters_finite(&self) -> bool {
+        if !(self.tool_total_calls.is_finite()
+            && self.tool_total_success.is_finite()
+            && self.tool_total_fail.is_finite()
+            && self.lines_added.is_finite()
+            && self.lines_removed.is_finite())
+        {
+            return false;
+        }
+        for m in self.models.values() {
+            if !(m.requests.is_finite()
+                && m.errors.is_finite()
+                && m.input_tokens.is_finite()
+                && m.output_tokens.is_finite()
+                && m.cached_tokens.is_finite()
+                && m.thoughts_tokens.is_finite()
+                && m.total_tokens.is_finite()
+                && m.total_latency_ms.is_finite()
+                && m.error_latency_ms.is_finite())
+            {
+                return false;
+            }
+        }
+        for t in self.tools_by_name.values() {
+            if !(t.count.is_finite()
+                && t.success.is_finite()
+                && t.fail.is_finite()
+                && t.total_duration_ms.is_finite())
+            {
+                return false;
+            }
+        }
+        for ev in &self.post_run_api_events {
+            if !(ev.duration_ms.is_finite()
+                && ev.input_tokens.is_finite()
+                && ev.output_tokens.is_finite()
+                && ev.cached_tokens.is_finite()
+                && ev.thoughts_tokens.is_finite()
+                && ev.total_tokens.is_finite())
+            {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[derive(Default)]
@@ -5348,13 +5394,18 @@ fn scan_one_usage_file(
     }
 
     match header {
-        Some(h) => UsageFileResult::Ok {
-            idx,
-            header: h,
-            end_timestamp: last_line_ts,
-            last_ts_fallback,
-            accum,
-        },
+        Some(h) => {
+            if !accum.all_counters_finite() {
+                return UsageFileResult::Fallback { idx };
+            }
+            UsageFileResult::Ok {
+                idx,
+                header: h,
+                end_timestamp: last_line_ts,
+                last_ts_fallback,
+                accum,
+            }
+        }
         None => UsageFileResult::Empty { idx },
     }
 }
@@ -5664,7 +5715,7 @@ struct LedgerParsedRow {
     thoughts_tokens: f64,
     total_tokens: f64,
     api_duration_ms: f64,
-    has_non_int: bool,
+    needs_sequential_resum: bool,
 }
 
 #[derive(Default)]
@@ -5685,7 +5736,7 @@ struct LedgerBucket {
 struct LedgerChunkAccum {
     dropped: usize,
     valid_count: usize,
-    has_non_int: bool,
+    needs_sequential_resum: bool,
     incomplete_evidence: bool,
     days: BTreeMap<String, BTreeMap<String, LedgerBucket>>,
     execution_records: Vec<String>,
@@ -5696,8 +5747,8 @@ struct LedgerChunkAccum {
 }
 
 #[inline]
-fn is_exact_safe_int(v: f64) -> bool {
-    v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_991.0
+fn is_exact_non_neg_safe_int(v: f64) -> bool {
+    v >= 0.0 && v.fract() == 0.0 && v <= 9_007_199_254_740_991.0
 }
 
 fn output_includes_thoughts(auth_type: &str) -> bool {
@@ -5744,8 +5795,8 @@ impl LedgerChunkAccum {
         shared: &SharedLedgerBudgets,
     ) {
         self.valid_count += 1;
-        if rec.has_non_int {
-            self.has_non_int = true;
+        if rec.needs_sequential_resum {
+            self.needs_sequential_resum = true;
         }
 
         let by_model = self.days.entry(rec.local_date.clone()).or_default();
@@ -5845,8 +5896,8 @@ impl LedgerChunkAccum {
 
     fn merge_from(&mut self, other: LedgerChunkAccum) {
         self.dropped += other.dropped;
-        if other.has_non_int {
-            self.has_non_int = true;
+        if other.needs_sequential_resum {
+            self.needs_sequential_resum = true;
         }
         let combined_valid = self.valid_count + other.valid_count;
         for (day, models) in other.days {
@@ -6265,12 +6316,12 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         return LedgerLineOutcome::BeforeSince;
     }
 
-    let has_non_int = !(is_exact_safe_int(input_tokens)
-        && is_exact_safe_int(output_tokens)
-        && is_exact_safe_int(cached_tokens)
-        && is_exact_safe_int(thoughts_tokens)
-        && is_exact_safe_int(total_tokens)
-        && is_exact_safe_int(api_duration_ms));
+    let needs_sequential_resum = !(is_exact_non_neg_safe_int(input_tokens)
+        && is_exact_non_neg_safe_int(output_tokens)
+        && is_exact_non_neg_safe_int(cached_tokens)
+        && is_exact_non_neg_safe_int(thoughts_tokens)
+        && is_exact_non_neg_safe_int(total_tokens)
+        && is_exact_non_neg_safe_int(api_duration_ms));
 
     LedgerLineOutcome::Valid(LedgerParsedRow {
         execution_id,
@@ -6284,7 +6335,7 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         thoughts_tokens,
         total_tokens,
         api_duration_ms,
-        has_non_int,
+        needs_sequential_resum,
     })
 }
 
@@ -6568,22 +6619,23 @@ fn cmd_aggregate_token_ledger(
                     }
                     let bucket_left_safe_int = merged.days.values().any(|models| {
                         models.values().any(|b| {
-                            !(is_exact_safe_int(b.requests)
-                                && is_exact_safe_int(b.input_tokens)
-                                && is_exact_safe_int(b.output_tokens)
-                                && is_exact_safe_int(b.cached_tokens)
-                                && is_exact_safe_int(b.thoughts_tokens)
-                                && is_exact_safe_int(b.total_tokens)
-                                && is_exact_safe_int(b.api_duration_ms))
+                            !(is_exact_non_neg_safe_int(b.requests)
+                                && is_exact_non_neg_safe_int(b.input_tokens)
+                                && is_exact_non_neg_safe_int(b.output_tokens)
+                                && is_exact_non_neg_safe_int(b.cached_tokens)
+                                && is_exact_non_neg_safe_int(b.thoughts_tokens)
+                                && is_exact_non_neg_safe_int(b.total_tokens)
+                                && is_exact_non_neg_safe_int(b.api_duration_ms))
                         })
                     });
                     match io_err {
                         Some(e) => Some(Err(e)),
-                        None if (merged.has_non_int || bucket_left_safe_int)
+                        None if (merged.needs_sequential_resum || bucket_left_safe_int)
                             && !fallback_flag.load(Ordering::Relaxed) =>
                         {
-                            // Re-sum sequentially so fractional f64 or >2^53 integer sums
-                            // are bit-identical to single-threaded JS regardless of core count.
+                            // Re-sum sequentially whenever any input is negative/fractional/>2^53-1
+                            // or any merged sum leaves [0, 2^53-1], guaranteeing exact left-to-right
+                            // IEEE-754 parity with single-threaded JS regardless of core count.
                             file.seek(SeekFrom::Start(0))?;
                             let seq_shared = SharedLedgerBudgets::new();
                             Some(scan_ledger_streaming(
@@ -6614,7 +6666,18 @@ fn cmd_aggregate_token_ledger(
         }
     };
 
-    if fallback_flag.load(Ordering::Relaxed) {
+    let has_non_finite_bucket = accum.days.values().any(|models| {
+        models.values().any(|b| {
+            !(b.requests.is_finite()
+                && b.input_tokens.is_finite()
+                && b.output_tokens.is_finite()
+                && b.cached_tokens.is_finite()
+                && b.thoughts_tokens.is_finite()
+                && b.total_tokens.is_finite()
+                && b.api_duration_ms.is_finite())
+        })
+    });
+    if fallback_flag.load(Ordering::Relaxed) || has_non_finite_bucket {
         out.write_all(b"{\"version\":1,\"status\":\"fallback\"}\n")?;
         out.flush()?;
         return Ok(());

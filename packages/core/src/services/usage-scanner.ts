@@ -20,6 +20,7 @@ const RUST_TOKEN_LEDGER_DEFAULT_MIN_BYTES = 256 * 1024;
 
 const USAGE_SCAN_INACTIVITY_TIMEOUT_MS = 30_000;
 const MAX_LEDGER_STDOUT_BYTES = 64 * 1024 * 1024;
+const MAX_EMPTY_STDOUT_LINES = 1024;
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
   'ENOENT',
   'EACCES',
@@ -42,6 +43,42 @@ function retireUsageBinary(binary: string, reason: string): void {
 export type UsageScannerSpawn = typeof spawn;
 let spawnImpl: UsageScannerSpawn = spawn;
 let resolveBinaryImpl: () => string | undefined = resolveSessionScanner;
+
+function createInactivityWatchdog(
+  label: string,
+  child: ReturnType<UsageScannerSpawn>,
+  onTimeout: () => void,
+): { reset: () => void; clear: () => void } {
+  let cleared = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (): void => {
+    timer = setTimeout(() => {
+      if (cleared) return;
+      cleared = true;
+      timer = undefined;
+      debugLogger.warn(
+        `Rust ${label} stalled for ${USAGE_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
+      );
+      child.kill('SIGKILL');
+      onTimeout();
+    }, USAGE_SCAN_INACTIVITY_TIMEOUT_MS);
+  };
+  arm();
+  return {
+    reset: () => {
+      if (cleared) return;
+      if (timer !== undefined) clearTimeout(timer);
+      arm();
+    },
+    clear: () => {
+      cleared = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    },
+  };
+}
 
 export function setUsageScannerSpawnForTesting(
   fn: UsageScannerSpawn | undefined,
@@ -336,6 +373,36 @@ function parseRustUsageOkPayload(
   };
 }
 
+interface ModelAccumulatorFields {
+  readonly requests: number;
+  readonly errors: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedTokens: number;
+  readonly thoughtsTokens: number;
+  readonly totalTokens: number;
+  readonly totalLatencyMs: number;
+  readonly errorLatencyMs: number;
+}
+
+function toUsageSummaryModelRecord(
+  m: ModelAccumulatorFields,
+): UsageSummaryRecord['models'][string] {
+  return {
+    requests: m.requests,
+    inputTokens: m.inputTokens,
+    outputTokens: m.outputTokens,
+    cachedTokens: m.cachedTokens,
+    thoughtsTokens: m.thoughtsTokens,
+    totalTokens:
+      m.totalTokens || m.inputTokens + m.outputTokens + m.thoughtsTokens,
+    totalLatencyMs: m.totalLatencyMs,
+    ...(m.errors > 0
+      ? { errors: m.errors, errorLatencyMs: m.errorLatencyMs }
+      : {}),
+  };
+}
+
 function buildSupplementsFromPostRunEvents(
   sessionId: string,
   cwd: string,
@@ -421,19 +488,7 @@ function buildSupplementsFromPostRunEvents(
     }
     const models = Object.create(null) as UsageSummaryRecord['models'];
     for (const [name, m] of rawModels) {
-      models[name] = {
-        requests: m.requests,
-        inputTokens: m.inputTokens,
-        outputTokens: m.outputTokens,
-        cachedTokens: m.cachedTokens,
-        thoughtsTokens: m.thoughtsTokens,
-        totalTokens:
-          m.totalTokens || m.inputTokens + m.outputTokens + m.thoughtsTokens,
-        totalLatencyMs: m.totalLatencyMs,
-        ...(m.errors > 0
-          ? { errors: m.errors, errorLatencyMs: m.errorLatencyMs }
-          : {}),
-      };
+      models[name] = toUsageSummaryModelRecord(m);
     }
     supplements.push({
       version: 1,
@@ -549,22 +604,7 @@ export function buildTranscriptSummaryFromRustData(
   let totalLatencyMs = 0;
   for (const m of data.models) {
     totalLatencyMs += m.totalLatencyMs;
-    models[m.name] = {
-      requests: m.requests,
-      inputTokens: m.inputTokens,
-      outputTokens: m.outputTokens,
-      cachedTokens: m.cachedTokens,
-      thoughtsTokens: m.thoughtsTokens,
-      totalTokens:
-        m.totalTokens || m.inputTokens + m.outputTokens + m.thoughtsTokens,
-      totalLatencyMs: m.totalLatencyMs,
-      ...(m.errors > 0
-        ? {
-            errors: m.errors,
-            errorLatencyMs: m.errorLatencyMs,
-          }
-        : {}),
-    };
+    models[m.name] = toUsageSummaryModelRecord(m);
   }
 
   const toolsByName: UsageSummaryRecord['tools']['byName'] = {};
@@ -670,6 +710,7 @@ export async function summarizeUsageTranscriptsWithRust(
     const results = new Map<string, RustUsageFileOutcome>();
     let sawHeader = false;
     let sawDone = false;
+    let emptyLineCount = 0;
     let protocolError = false;
     let timedOut = false;
 
@@ -678,39 +719,28 @@ export async function summarizeUsageTranscriptsWithRust(
       windowsHide: true,
     });
 
-    const finish = (value: Map<string, RustUsageFileOutcome> | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(inactivityTimer);
-      rl.close();
-      resolve(value);
-    };
-
     const rl = readline.createInterface({
       input: child.stdout!,
       crlfDelay: Infinity,
     });
 
-    let inactivityTimer = setTimeout(() => {
+    const watchdog = createInactivityWatchdog('summarize-usage', child, () => {
       timedOut = true;
-      debugLogger.warn(
-        `Rust summarize-usage stalled for ${USAGE_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
-      );
+      finish(null);
+    });
+
+    const finish = (value: Map<string, RustUsageFileOutcome> | null): void => {
+      if (settled) return;
+      settled = true;
+      watchdog.clear();
+      rl.close();
+      resolve(value);
+    };
+
+    const failProtocol = (): void => {
+      protocolError = true;
       child.kill('SIGKILL');
       finish(null);
-    }, USAGE_SCAN_INACTIVITY_TIMEOUT_MS);
-
-    const resetTimer = (): void => {
-      if (settled) return;
-      clearTimeout(inactivityTimer);
-      inactivityTimer = setTimeout(() => {
-        timedOut = true;
-        debugLogger.warn(
-          `Rust summarize-usage stalled for ${USAGE_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
-        );
-        child.kill('SIGKILL');
-        finish(null);
-      }, USAGE_SCAN_INACTIVITY_TIMEOUT_MS);
     };
 
     const stderrChunks: string[] = [];
@@ -731,14 +761,18 @@ export async function summarizeUsageTranscriptsWithRust(
 
     rl.on('line', (line) => {
       if (settled || protocolError) return;
-      resetTimer();
-      if (!line) return;
+      if (!line) {
+        emptyLineCount += 1;
+        if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
+          failProtocol();
+        }
+        return;
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
-        protocolError = true;
-        child.kill('SIGKILL');
+        failProtocol();
         return;
       }
       if (
@@ -746,29 +780,32 @@ export async function summarizeUsageTranscriptsWithRust(
         parsed === null ||
         Array.isArray(parsed)
       ) {
-        protocolError = true;
-        child.kill('SIGKILL');
+        failProtocol();
         return;
       }
       const obj = parsed as Record<string, unknown>;
       const type = obj['type'];
       if (type === 'header') {
-        if (obj['version'] !== 1) {
-          protocolError = true;
-          child.kill('SIGKILL');
+        if (sawHeader || sawDone || obj['version'] !== 1) {
+          failProtocol();
           return;
         }
         sawHeader = true;
+        watchdog.reset();
         return;
       }
       if (type === 'done') {
+        if (!sawHeader || sawDone) {
+          failProtocol();
+          return;
+        }
         sawDone = true;
+        watchdog.reset();
         return;
       }
       if (type === 'file') {
-        if (!sawHeader) {
-          protocolError = true;
-          child.kill('SIGKILL');
+        if (!sawHeader || sawDone) {
+          failProtocol();
           return;
         }
         const idx = obj['idx'];
@@ -778,37 +815,34 @@ export async function summarizeUsageTranscriptsWithRust(
           idx < 0 ||
           idx >= eligible.length
         ) {
-          protocolError = true;
-          child.kill('SIGKILL');
+          failProtocol();
           return;
         }
         const filePath = eligible[idx]!.filePath;
         if (results.has(filePath)) {
-          protocolError = true;
-          child.kill('SIGKILL');
+          failProtocol();
           return;
         }
         const status = obj['status'];
         if (status === 'empty' || status === 'skip' || status === 'fallback') {
           results.set(filePath, { status });
+          watchdog.reset();
           return;
         }
         if (status === 'ok') {
           const data = parseRustUsageOkPayload(obj);
           if (!data) {
-            protocolError = true;
-            child.kill('SIGKILL');
+            failProtocol();
             return;
           }
           results.set(filePath, { status: 'ok', data });
+          watchdog.reset();
           return;
         }
-        protocolError = true;
-        child.kill('SIGKILL');
+        failProtocol();
         return;
       }
-      protocolError = true;
-      child.kill('SIGKILL');
+      failProtocol();
     });
 
     child.on('error', (err: NodeJS.ErrnoException) => {
@@ -823,7 +857,7 @@ export async function summarizeUsageTranscriptsWithRust(
 
     child.on('close', (code, signal) => {
       rl.close();
-      if (timedOut) {
+      if (settled || timedOut || protocolError) {
         finish(null);
         return;
       }
@@ -1042,44 +1076,32 @@ export async function aggregateTokenUsageMonthWithRust(
       windowsHide: true,
     });
 
+    const watchdog = createInactivityWatchdog(
+      'aggregate-token-ledger',
+      child,
+      () => {
+        timedOut = true;
+        finish(null);
+      },
+    );
+
     const finish = (value: RustTokenLedgerResult | null): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(inactivityTimer);
+      watchdog.clear();
       resolve(value);
     };
 
-    let inactivityTimer = setTimeout(() => {
-      timedOut = true;
-      debugLogger.warn(
-        `Rust aggregate-token-ledger stalled for ${USAGE_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
-      );
-      child.kill('SIGKILL');
-      finish(null);
-    }, USAGE_SCAN_INACTIVITY_TIMEOUT_MS);
-
-    const resetTimer = (): void => {
-      if (settled) return;
-      clearTimeout(inactivityTimer);
-      inactivityTimer = setTimeout(() => {
-        timedOut = true;
-        debugLogger.warn(
-          `Rust aggregate-token-ledger stalled for ${USAGE_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
-        );
-        child.kill('SIGKILL');
-        finish(null);
-      }, USAGE_SCAN_INACTIVITY_TIMEOUT_MS);
-    };
-
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (settled || overflowedStdout) return;
-      resetTimer();
+      if (settled || overflowedStdout || chunk.length === 0) return;
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_LEDGER_STDOUT_BYTES) {
         overflowedStdout = true;
         child.kill('SIGKILL');
+        finish(null);
         return;
       }
+      watchdog.reset();
       stdoutChunks.push(chunk);
     });
 
@@ -1100,7 +1122,7 @@ export async function aggregateTokenUsageMonthWithRust(
     });
 
     child.on('close', (code, signal) => {
-      if (timedOut || overflowedStdout) {
+      if (settled || timedOut || overflowedStdout) {
         finish(null);
         return;
       }

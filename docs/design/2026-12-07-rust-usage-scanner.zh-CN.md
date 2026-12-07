@@ -73,7 +73,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 - **Unix 多线程按字节分块并行**：
   - Unix 上使用 `O_NONBLOCK` 打开账本（不加 `O_NOFOLLOW`，既对齐 `fs.createReadStream` 跟随符号链接的行为，又绝不在 FIFO 上阻塞），非常规文件立即返回 `{"version":1,"status":"fallback"}`。
-  - 小于 `1 MiB`（或非 Unix）单线程流式扫描；更大 Unix 文件按 `\n` 边界切分为 `T` 块，通过 `pread`（`FileExt::read_at`）并行扫描，再严格按块顺序 `0..T-1` 确定性归并。若并行分块遇到非整数浮点数值或归并桶累加离开 `2^53` 安全整数区间，Rust 自动退回单线程顺序重算，确保 IEEE-754 浮点求和在任意 CPU 核数下均与 JS 逐位一致。
+  - 小于 `1 MiB`（或非 Unix）单线程流式扫描；更大 Unix 文件按 `\n` 边界切分为 `T` 块，通过 `pread`（`FileExt::read_at`）并行扫描，再严格按块顺序 `0..T-1` 确定性归并。若任意输入字段为负数、小数或超出 `[0, 2^53 - 1]`，或归并后任意桶累加离开 `[0, 2^53 - 1]`，Rust 自动退回单线程顺序重算，确保 IEEE-754 浮点求和在任意 CPU 核数下均与 JS 逐位一致。若任意累加计数溢出为非有限 `f64`，两个子命令均输出合法 fail-closed 回退 JSON（`status: "fallback"`），绝不输出非法 JSON 词元。
   - 遇到顶层粘连行（`}{`）、非 `{` 开头但含可恢复 `{` 对象的行、原始 `U+2028`/`U+2029`、孤立代理对、非 ASCII `localDate`、重复关键键、未来版本 `schemaVersion > LEDGER_SCHEMA_VERSION` 或超过 `16 MiB` 的超长行，立即置原子 fallback 标志并输出 `{"version":1,"status":"fallback"}` 交回 TypeScript `accumulateMonthByDay`。
   - 非粘连的截断/语法损坏行（且不含可恢复 `{` 对象）以及非对象 JSON 原始值/数组（`null`、`12345`、`[1,2]`）与 `jsonl.parseLineTolerant` 一致静默跳过（不计入 `dropped`）；语法合法但不满足 `isTokenUsageRecord` 的对象（如 `{}` 或 `executionId: null`）精确计入 `dropped`。
 - **精确记账与有界证据**：
@@ -97,7 +97,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
   - 小输入直通阈值让小型单测和轻量工作区留在进程内 JS 执行，避免 ~2 ms 子进程派生开销：
     - 会话回放：`fileCount < QWEN_USAGE_REPLAY_MIN_FILES`（默认 `16`）**且** `totalBytes < QWEN_USAGE_REPLAY_MIN_BYTES`（默认 `1 MiB`）。
     - Token 账本：`fileSize < QWEN_TOKEN_LEDGER_MIN_BYTES`（默认 `256 KiB`）。
-  - 沿用 `session-search-scanner.ts` 的 `30 s` 无进展超时守卫、`{"type":"done"}` 截断检测，以及对退出码 `2`/`126`/`127` 或永久派生错误二进制的进程内淘汰机制。
+  - 沿用 `session-search-scanner.ts` 的 `30 s` 共享无进展看门狗（仅在有效且单调推进协议状态机的帧上重置，空行不重置，重复 `header`/`done` 与 `done` 后 `file` 帧立即拒绝）、`{"type":"done"}` 截断检测、账本 `64 MiB` stdout 上限，以及对退出码 `2`/`126`/`127` 或永久派生错误二进制的进程内淘汰机制。
 
 ## 设计决策与权衡
 
@@ -119,7 +119,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 ## 验证计划与验收标准
 
 1. **单元测试与双轨对拍（`usage-scanner.test.ts`）**：
-   - 在强制 Rust（`MIN_FILES=0`、`MIN_BYTES=0`）与强制 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`）双模式下断言 `deepStrictEqual`，覆盖：多模型 `api_response`/`api_error`（含 `errorLatencyMs`）、`tool_call` + `model_added_lines`/`model_removed_lines`（含字面量 `null`）、模型与工具首次出现插入顺序、`MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出、生命周期事件跳过、超大 `tool_result` 行、转义顶层 `"timest\u0061mp"`、`forkedFrom` 回退、`}{` 粘连行回退、`U+2028`/`U+2029` 回退、非标时间戳回退、孤立代理对回退、`Object.prototype` 工具名回退、软链/FIFO 拒绝、`afterMs` 过滤与 `/cd` worktree 路径分离、热缓存重写 header `cwd`、全部 `AuthType` 的 `outputIncludesThoughts` 分支、`MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` 精确临界点（`10_000` 保留 vs `10_001` 丢弃）、浮点多线程逐位一致、原样未知字段与键序保留、截断语法损坏行跳过 vs 非法对象计入 `dropped` vs 非对象行跳过、非 `{` 开头含可恢复 `{` 的账本行回退、闭合残头粘连行回退、未来 `schemaVersion` 回退、多月 `table` 累加，以及无二进制依赖的客户端容错套件（紧急开关、小输入旁路、`exit 1`/`exit 2` 淘汰、截断输出与跨语言 `SCHEMA_VERSION` 钉死）。
+   - 在强制 Rust（`MIN_FILES=0`、`MIN_BYTES=0`）与强制 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`）双模式下断言 `deepStrictEqual`（并附显式 spawn/直调 `ok` 执行见证），覆盖：多模型 `api_response`/`api_error`（含 `errorLatencyMs`）、`tool_call` + `model_added_lines`/`model_removed_lines`（含字面量 `null`）、模型与工具首次出现插入顺序、`MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出、生命周期事件跳过、超大 `tool_result` 行、转义顶层 `"timest\u0061mp"`、`forkedFrom` 回退、`}{` 粘连行回退、`U+2028`/`U+2029` 回退、非标时间戳回退、孤立代理对回退、`Object.prototype` 工具名回退、软链/FIFO 拒绝、`afterMs` 过滤与 `/cd` worktree 路径分离、热缓存重写 header `cwd`、全部 `AuthType` 的 `outputIncludesThoughts` 分支、`MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` 精确临界点（`10_000` 保留 vs `10_001` 丢弃）、浮点与负数近 `2^53` 多线程逐位一致、非有限 `1e308` 累加溢出回退、原样未知字段与键序保留、截断语法损坏行跳过 vs 非法对象计入 `dropped` vs 非对象行跳过、非 `{` 开头含可恢复 `{` 的账本行回退、闭合残头粘连行回退、未来 `schemaVersion` 回退、多月 `table` 累加，以及无二进制依赖的客户端容错套件（紧急开关、小输入旁路、`exit 1`/`exit 2` 淘汰、`child.on('error')` 永久/瞬时区分、`30 s` 看门狗与单调帧校验、错元数畸形载荷、`64 MiB` 账本 stdout 溢出、截断输出与跨语言 `SCHEMA_VERSION` 钉死）。
 2. **既有测试套件**：
    - `usageHistoryService.test.ts`（仅在单个 JS 大尾行 `JSON.parse` 守卫用例中显式固定 `QWEN_DISABLE_RUST_USAGE_SCAN=1`，确保存在 helper 二进制时仍验证 JS 大尾行守卫）、`tokenUsageService.test.ts` 与 `usage-dashboard-service.test.ts` 全部通过。
 3. **真实语料 A/B 对拍与基准**：
@@ -129,7 +129,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 ## 验证结果
 
-在 Linux `x64`（`source sha256: b196197292b8`）真实 `~/.qwen` 生产语料上的实测结果：
+在 Linux `x64`（`source sha256: 67b5bf11aa1a`）真实 `~/.qwen` 生产语料上的实测结果：
 
 | 负载场景                                                                                                      | 纯 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`） |                                                                     Rust 双轨 |    加速比 | 一致性（`deepStrictEqual`） |
 | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------: | ----------------------------------------------------------------------------: | --------: | --------------------------- |
@@ -141,4 +141,4 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 | 端到端 `loadTokenUsageDailyByModel('2026-12-06')`（**19.5 MiB**，`complete=true`）                            |                                  126.8 ms |                                                                   **45.7 ms** |  **2.8x** | **0 差异**（100% 精确一致） |
 | 单月 `aggregate-token-ledger`（`2026-11`，**186.4 MiB**，487,682 行）                                         |                                1,211.7 ms |                                                                  **229.9 ms** |  **5.3x** | **0 差异**（0 fallback）    |
 
-单元测试：`usage-scanner.test.ts`（13：11 项依赖二进制 + 2 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `356 / 356` 全部通过。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `b196197292b8`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
+单元测试：`usage-scanner.test.ts`（16：11 项依赖二进制 + 5 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `359 / 359` 全部通过。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `67b5bf11aa1a`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
