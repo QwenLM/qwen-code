@@ -837,8 +837,8 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         ) + '\n',
       );
     }
-    // Two directory entries for one executable: removing the configured name
-    // leaves the resolved target in place (no symlink privilege needed).
+    // Two hard links to one executable: removing the configured path leaves
+    // the other directory entry in place (no symlink privilege needed).
     const actualBin = path.join(runtimeBaseDir, 'alias-removed-target');
     const aliasBin = path.join(runtimeBaseDir, 'alias-removed-alias');
     fs.writeFileSync(actualBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
