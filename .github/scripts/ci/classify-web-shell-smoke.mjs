@@ -73,7 +73,6 @@ const WEB_SHELL_SMOKE_PLAIN_STATUSES = new Set([
 ]);
 
 function entryTriggersWebShellSmoke(entry) {
-  if (typeof entry === 'string') return matchesWebShellSmoke(entry);
   const filename = entry?.filename;
   if (!filename) return true;
   if (matchesWebShellSmoke(filename)) return true;

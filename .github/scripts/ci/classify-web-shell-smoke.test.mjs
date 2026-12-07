@@ -52,7 +52,11 @@ describe('classify-web-shell-smoke', () => {
       '.github/scripts/ci/classify-web-shell-smoke.mjs',
     ];
     for (const file of triggers) {
-      assert.equal(classifyChangedFiles([file]), 'true', file);
+      assert.equal(
+        classifyChangedFiles([{ filename: file, status: 'modified' }]),
+        'true',
+        file,
+      );
     }
   });
 
@@ -68,14 +72,19 @@ describe('classify-web-shell-smoke', () => {
       '.github/scripts/check-disk-floor.sh',
       'docs/users/features/headless.md',
     ];
-    assert.equal(classifyChangedFiles(skips), 'false');
+    assert.equal(
+      classifyChangedFiles(
+        skips.map((file) => ({ filename: file, status: 'modified' })),
+      ),
+      'false',
+    );
   });
 
   it('triggers when any file in a mixed PR matches', () => {
     assert.equal(
       classifyChangedFiles([
-        'packages/core/src/core/client.ts',
-        'packages/web-shell/client/App.tsx',
+        { filename: 'packages/core/src/core/client.ts', status: 'modified' },
+        { filename: 'packages/web-shell/client/App.tsx', status: 'modified' },
       ]),
       'true',
     );
@@ -193,6 +202,25 @@ describe('classify-web-shell-smoke', () => {
       writeFileSync(
         listPath,
         `${JSON.stringify({ filename: 'packages/core/src/a.ts', status: 'modified' })}\nnull\n`,
+      );
+      assert.equal(
+        execFileSync(process.execPath, [SCRIPT, listPath], {
+          encoding: 'utf8',
+        }).trim(),
+        'true',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails open when a changed-files line parses to a JSON string', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'classify-web-shell-smoke-'));
+    try {
+      const listPath = join(dir, 'files.jsonl');
+      writeFileSync(
+        listPath,
+        `${JSON.stringify({ filename: 'packages/core/src/a.ts', status: 'modified' })}\n${JSON.stringify('docs/a.md')}\n`,
       );
       assert.equal(
         execFileSync(process.execPath, [SCRIPT, listPath], {
