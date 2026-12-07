@@ -2202,6 +2202,66 @@ describe('EmbeddedApp host wiring', () => {
     expect(searchAlert(container)).toBeNull();
   });
 
+  it('keeps a later search error when a superseded search resolves', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+
+    let resolveSuperseded:
+      | ((value: {
+          results: Array<{ session: Record<string, unknown>; snippet: string }>;
+        }) => void)
+      | undefined;
+    sdkMocks.searchWorkspaceSessions
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSuperseded = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new sdkMocks.DaemonHttpError(500));
+
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Start the first scan and leave it in flight.
+      await typeSearchQuery(container, 'first');
+      expect(resolveSuperseded).toBeDefined();
+
+      // A second query supersedes the first and fails.
+      await typeSearchQuery(container, 'second');
+      expect(searchAlert(container)).not.toBeNull();
+
+      // The superseded scan resolves after its abort; its success must not
+      // clear the later search's error.
+      await act(async () => {
+        resolveSuperseded?.({ results: [] });
+        await Promise.resolve();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(searchAlert(container)).not.toBeNull();
+    expect(searchAlert(container)?.textContent).toContain('HTTP 500');
+  });
+
   it('clears a search error when the query is emptied', async () => {
     sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
       sessions: [

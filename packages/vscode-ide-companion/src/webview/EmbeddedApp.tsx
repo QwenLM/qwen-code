@@ -714,6 +714,11 @@ export function EmbeddedApp() {
           query,
           { maxResults: 50, signal },
         );
+        if (signal.aborted) {
+          // The query changed mid-flight; a superseded success must not clear
+          // the newer search's error.
+          return [];
+        }
         setSessionSearchError(undefined);
         return result.results.filter((match) =>
           isVisibleSession(match.session),
