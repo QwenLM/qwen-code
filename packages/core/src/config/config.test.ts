@@ -3762,6 +3762,30 @@ describe('Server Config (config.ts)', () => {
       }
     });
 
+    it('admits web_fetch without interaction tools in a non-bare headless registry', async () => {
+      const probe = vi
+        .spyOn(sandboxPolicy, 'probeShellSandbox')
+        .mockResolvedValue({
+          ...parameters().shellExecutionSandbox,
+          effectiveBackend: 'bwrap',
+          enforcement: 'full',
+        });
+      try {
+        const config = new Config({
+          ...parameters(),
+          interactive: false,
+          bareMode: false,
+        });
+        await config.initialize();
+        expect(registeredToolNames()).toEqual([
+          ...ADMITTED_TOOLS,
+          ToolNames.WEB_FETCH,
+        ]);
+      } finally {
+        probe.mockRestore();
+      }
+    });
+
     it('admits host-side web tools and keeps the web search gate in charge', async () => {
       const probe = vi
         .spyOn(sandboxPolicy, 'probeShellSandbox')
@@ -3798,6 +3822,51 @@ describe('Server Config (config.ts)', () => {
         });
         await offConfig.initialize();
         expect(registeredToolNames()).toContain(ToolNames.WEB_FETCH);
+        expect(registeredToolNames()).not.toContain(ToolNames.WEB_SEARCH);
+      } finally {
+        vi.unstubAllEnvs();
+        probe.mockRestore();
+      }
+    });
+
+    it('re-syncs web_search across provider switches in a sandboxed session', async () => {
+      const probe = vi
+        .spyOn(sandboxPolicy, 'probeShellSandbox')
+        .mockResolvedValue({
+          ...parameters().shellExecutionSandbox,
+          effectiveBackend: 'bwrap',
+          enforcement: 'full',
+        });
+      vi.stubEnv('DEV', true);
+      process.env['DEV'] = 'true';
+      try {
+        const config = new Config({
+          ...parameters(),
+          authType: AuthType.USE_GEMINI,
+          model: 'qwen3.8-max',
+          modelProvidersConfig: {
+            'qwen-subscription': [
+              {
+                id: 'qwen3.8-max',
+                baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+                subscriptionChatModel: true,
+              },
+            ],
+          },
+        });
+        await config.initialize();
+        expect(registeredToolNames()).not.toContain(ToolNames.WEB_SEARCH);
+
+        stubContentGenerator();
+        await config.refreshAuth(AuthType.QWEN_SUBSCRIPTION);
+        expect(registeredToolNames()).toContain(ToolNames.WEB_SEARCH);
+
+        vi.mocked(ToolRegistry.prototype.registerFactory).mockClear();
+        vi.mocked(ToolRegistry.prototype.unregisterTool).mockClear();
+        await config.refreshAuth(AuthType.USE_GEMINI);
+        expect(ToolRegistry.prototype.unregisterTool).toHaveBeenCalledWith(
+          ToolNames.WEB_SEARCH,
+        );
         expect(registeredToolNames()).not.toContain(ToolNames.WEB_SEARCH);
       } finally {
         vi.unstubAllEnvs();
