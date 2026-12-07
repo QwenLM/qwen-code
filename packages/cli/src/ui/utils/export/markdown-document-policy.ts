@@ -65,14 +65,21 @@ const MARKDOWN_URL_LITERAL_PATTERN = /www\.|(?:https?|mailto|xmpp):/i;
 // cannot make `.test` re-scan the tail from every offset (quadratic).
 const MARKDOWN_EMAIL_AUTOLINK_PATTERN = /(?<![-.\w+])[-.\w+]+@[-.\w.]*\.[-\w]+/;
 
-// CommonMark HTML block types 1-5 openers, type-6 tag names, and the type 1-5
-// closing tokens that end the block on the line they appear.
-const HTML_BLOCK_TYPE1_PATTERN =
-  /^ {0,3}<(?:script|pre|style|textarea)(?:[\s/>]|$)/i;
-const HTML_BLOCK_TYPE2_5_PATTERN = /^ {0,3}<(?:!--|\?|![A-Z]|!\[CDATA\[)/;
-const HTML_BLOCK_TAG_PATTERN = /^ {0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\s/>]|$)/;
-const HTML_BLOCK_CLOSE_PATTERN =
-  /<\/(?:script|pre|style|textarea)\s*>|-->|\?>|\]\]>/i;
+// CommonMark §4.6 HTML block openers & closers, aligned with
+// `micromark-core-commonmark/lib/html-flow.js`.
+const HTML_BLOCK_TYPE1_OPEN_PATTERN =
+  /^ {0,3}<(?:script|pre|style|textarea)(?:[\s>]|$)/i;
+const HTML_BLOCK_TYPE1_CLOSE_PATTERN = /<\/(?:script|pre|style|textarea)>/i;
+const HTML_BLOCK_TYPE2_OPEN_PATTERN = /^ {0,3}<!--/;
+const HTML_BLOCK_TYPE2_CLOSE_PATTERN = /-->/;
+const HTML_BLOCK_TYPE3_OPEN_PATTERN = /^ {0,3}<\?/;
+const HTML_BLOCK_TYPE3_CLOSE_PATTERN = /\?>/;
+const HTML_BLOCK_TYPE4_OPEN_PATTERN = /^ {0,3}<![A-Za-z]/;
+const HTML_BLOCK_TYPE4_CLOSE_PATTERN = />/;
+const HTML_BLOCK_TYPE5_OPEN_PATTERN = /^ {0,3}<!\[CDATA\[/;
+const HTML_BLOCK_TYPE5_CLOSE_PATTERN = /\]\]>/;
+const HTML_BLOCK_TYPE6_OPEN_PATTERN =
+  /^ {0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\s>]|\/>|$)/;
 const HTML_BLOCK_TAG_NAMES = new Set([
   'address',
   'article',
@@ -204,19 +211,24 @@ function scanMarkdownSourceBudget(value: string): {
   let fence:
     | { character: string; length: number; blockquoteDepth: number }
     | undefined;
-  let htmlBlockDepth: number | undefined;
+  let htmlBlock:
+    | { readonly depth: number; readonly closePattern: RegExp | null }
+    | undefined;
+  let inPlainParagraph = false;
+  let prevLineHadHardBreak = false;
   // Sound lower bound on the nodes a GFM table alone contributes: one tableRow
   // per row, one tableCell per cell, and at least one inline node per non-empty
   // cell. Used to fail closed before paying for a parse that the post-parse
   // node check would reject anyway.
   let tableNodeLowerBound = 0;
   let inTable = false;
+  let tableBlockquoteDepth = 0;
   let pendingHeaderCells: string[] | undefined;
+  let pendingHeaderDepth = 0;
   const blockquoteMarkerPattern = / {0,3}>[ \t]?/y;
   const containerMarkerPattern =
     /[ \t]*(?:>|[+\-*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$))[ \t]?/y;
   for (const line of source.split('\n')) {
-    astNodeUpperBound += 6;
     const blockquoteOffsets = [0];
     let contentOffset = 0;
     let blockquoteDepth = 0;
@@ -250,31 +262,62 @@ function scanMarkdownSourceBudget(value: string): {
       ) {
         fence = undefined;
       }
+      inPlainParagraph = false;
+      prevLineHadHardBreak = false;
       continue;
     }
-    if (
-      htmlBlockDepth !== undefined &&
-      (blockquoteDepth < htmlBlockDepth ||
-        line.slice(blockquoteOffsets[htmlBlockDepth]).trim() === '' ||
-        HTML_BLOCK_CLOSE_PATTERN.test(
-          line.slice(blockquoteOffsets[htmlBlockDepth]),
-        ))
-    ) {
-      htmlBlockDepth = undefined;
+
+    // Track CommonMark §4.6 HTML block types 1-6 per type:
+    // - Types 1-5 close on their own closing token (even on the opening line)
+    //   and do NOT close on a blank line; a closing line still belongs to the
+    //   closing block and cannot open a new block on the same line.
+    // - Type 6 closes on a blank line (or blockquote exit) only.
+    if (htmlBlock !== undefined) {
+      if (blockquoteDepth < htmlBlock.depth) {
+        htmlBlock = undefined;
+      } else if (
+        htmlBlock.closePattern === null &&
+        line.slice(blockquoteOffsets[htmlBlock.depth]).trim() === ''
+      ) {
+        htmlBlock = undefined;
+      }
     }
-    if (
-      htmlBlockDepth === undefined &&
-      startsConservativeHtmlBlock(contentLine)
-    ) {
-      htmlBlockDepth = blockquoteDepth;
+    let lineInHtmlBlock = htmlBlock !== undefined;
+    if (htmlBlock !== undefined) {
+      if (
+        htmlBlock.closePattern !== null &&
+        htmlBlock.closePattern.test(
+          line.slice(blockquoteOffsets[htmlBlock.depth]),
+        )
+      ) {
+        htmlBlock = undefined;
+      }
+    } else {
+      const closePattern = matchHtmlBlockOpener(contentLine);
+      if (closePattern !== undefined) {
+        lineInHtmlBlock = true;
+        if (closePattern === null || !closePattern.test(contentLine)) {
+          htmlBlock = { depth: blockquoteDepth, closePattern };
+        }
+      }
     }
-    if (htmlBlockDepth === undefined && fenceRun && fenceRun.length >= 3) {
+    if (lineInHtmlBlock) {
+      inTable = false;
+      pendingHeaderCells = undefined;
+      inPlainParagraph = false;
+      prevLineHadHardBreak = false;
+    }
+
+    if (!lineInHtmlBlock && fenceRun && fenceRun.length >= 3) {
       const character = fenceRun[0];
       const info = fenceText.slice(fenceRun.length);
       if (character !== '`' || !info.includes('`')) {
         fence = { character, length: fenceRun.length, blockquoteDepth };
+        astNodeUpperBound += 2;
         inTable = false;
         pendingHeaderCells = undefined;
+        inPlainParagraph = false;
+        prevLineHadHardBreak = false;
         continue;
       }
     }
@@ -295,7 +338,10 @@ function scanMarkdownSourceBudget(value: string): {
       }
     }
     if (leadingOffset === contentLine.length) {
+      astNodeUpperBound += 1;
       paragraphInlineDelimiters = 0;
+      inPlainParagraph = false;
+      prevLineHadHardBreak = false;
       // A blank line ends a GFM table; without this reset, pipe-bearing prose
       // after the table would keep accruing the table node lower bound.
       inTable = false;
@@ -303,24 +349,28 @@ function scanMarkdownSourceBudget(value: string): {
       continue;
     }
 
-    if (htmlBlockDepth === undefined) {
+    if (!lineInHtmlBlock) {
       const cells = tableCellsOf(contentLine);
       if (inTable) {
-        if (cells) {
+        if (cells && blockquoteDepth === tableBlockquoteDepth) {
           tableNodeLowerBound +=
             1 +
             cells.length +
             cells.filter((cell) => cell.trim() !== '').length;
         } else {
           inTable = false;
-          pendingHeaderCells = undefined;
+          pendingHeaderCells = cells;
+          pendingHeaderDepth = blockquoteDepth;
         }
       } else if (
         cells &&
         pendingHeaderCells &&
+        blockquoteDepth === pendingHeaderDepth &&
+        cells.length === pendingHeaderCells.length &&
         MARKDOWN_TABLE_DELIMITER_PATTERN.test(contentLine)
       ) {
         inTable = true;
+        tableBlockquoteDepth = blockquoteDepth;
         tableNodeLowerBound +=
           2 +
           pendingHeaderCells.length +
@@ -328,6 +378,7 @@ function scanMarkdownSourceBudget(value: string): {
         pendingHeaderCells = undefined;
       } else {
         pendingHeaderCells = cells;
+        pendingHeaderDepth = blockquoteDepth;
       }
       if (tableNodeLowerBound > MAX_MARKDOWN_AST_NODES) {
         return {
@@ -338,15 +389,49 @@ function scanMarkdownSourceBudget(value: string): {
       }
     }
 
+    const thematicBreak = !lineInHtmlBlock && isThematicBreakLine(contentLine);
     let containerMarkers = 0;
-    let markerOffset = leadingOffset;
-    while (markerOffset < contentLine.length) {
-      containerMarkerPattern.lastIndex = markerOffset;
-      const marker = containerMarkerPattern.exec(contentLine);
-      if (!marker) break;
-      containerMarkers += 1;
-      markerOffset = containerMarkerPattern.lastIndex;
+    if (!thematicBreak) {
+      let markerOffset = leadingOffset;
+      while (markerOffset < contentLine.length) {
+        containerMarkerPattern.lastIndex = markerOffset;
+        const marker = containerMarkerPattern.exec(contentLine);
+        if (!marker) break;
+        containerMarkers += 1;
+        markerOffset = containerMarkerPattern.lastIndex;
+      }
     }
+    const firstNonSpaceCode = contentLine.charCodeAt(leadingOffset);
+    const startsBlockConstruct =
+      firstNonSpaceCode === 35 || // #
+      firstNonSpaceCode === 61 || // =
+      firstNonSpaceCode === 45 || // -
+      firstNonSpaceCode === 60 || // <
+      firstNonSpaceCode === 96 || // `
+      firstNonSpaceCode === 126 || // ~
+      firstNonSpaceCode === 124; // |
+    const isPlainContinuation =
+      inPlainParagraph &&
+      !prevLineHadHardBreak &&
+      !lineInHtmlBlock &&
+      !thematicBreak &&
+      blockquoteDepth === 0 &&
+      leadingIndent < 4 &&
+      containerMarkers === 0 &&
+      !startsBlockConstruct &&
+      !contentLine.includes('|');
+    astNodeUpperBound += isPlainContinuation ? 1 : 6;
+    inPlainParagraph =
+      !lineInHtmlBlock &&
+      !thematicBreak &&
+      blockquoteDepth === 0 &&
+      leadingIndent < 4 &&
+      containerMarkers === 0 &&
+      !startsBlockConstruct &&
+      !contentLine.includes('|');
+    prevLineHadHardBreak =
+      contentLine.endsWith('  ') || contentLine.endsWith('\\');
+
     astNodeUpperBound += containerMarkers * 2;
     // Indentation only nests containers when the line actually carries a marker;
     // a marker-free line indented up to MAX_MARKDOWN_LEADING_INDENT is a legitimate
@@ -358,13 +443,9 @@ function scanMarkdownSourceBudget(value: string): {
     // Nesting past the AST depth ceiling would otherwise reach the full remark
     // parse only to be rejected afterwards (or overflow its stack), blocking the
     // event loop for seconds. Fail closed at the cheap bound instead. Thematic
-    // breaks (`- - -`, `***`) are exempt: they parse to a shallow node despite many
-    // marker characters.
-    if (
-      lineBlockDepth > MAX_MARKDOWN_AST_DEPTH &&
-      htmlBlockDepth === undefined &&
-      !isThematicBreakLine(contentLine)
-    ) {
+    // breaks (`- - -`, `***`) are exempt above: they parse to a shallow node
+    // despite many marker characters.
+    if (lineBlockDepth > MAX_MARKDOWN_AST_DEPTH && !lineInHtmlBlock) {
       return {
         withinBudget: false,
         astNodeUpperBound,
@@ -441,19 +522,30 @@ function isAstGuaranteedWithinBudget(scan: {
   );
 }
 
-function startsConservativeHtmlBlock(line: string): boolean {
-  // Only CommonMark HTML block types 1-6 may open a block here. Type 7 (a
-  // generic tag such as `<span>`) and incomplete non-block tags cannot interrupt
-  // a paragraph, so treating them as an open block would exempt the following
-  // line from the nesting guard.
-  if (
-    HTML_BLOCK_TYPE1_PATTERN.test(line) ||
-    HTML_BLOCK_TYPE2_5_PATTERN.test(line)
-  ) {
-    return true;
+// Returns the per-type closing pattern for CommonMark §4.6 HTML blocks
+// (types 1-5), `null` for type 6 (which ends only on a blank line), or
+// `undefined` when the line does not open a block of types 1-6.
+function matchHtmlBlockOpener(line: string): RegExp | null | undefined {
+  if (HTML_BLOCK_TYPE1_OPEN_PATTERN.test(line)) {
+    return HTML_BLOCK_TYPE1_CLOSE_PATTERN;
   }
-  const tag = HTML_BLOCK_TAG_PATTERN.exec(line)?.[1];
-  return tag !== undefined && HTML_BLOCK_TAG_NAMES.has(tag.toLowerCase());
+  if (HTML_BLOCK_TYPE2_OPEN_PATTERN.test(line)) {
+    return HTML_BLOCK_TYPE2_CLOSE_PATTERN;
+  }
+  if (HTML_BLOCK_TYPE3_OPEN_PATTERN.test(line)) {
+    return HTML_BLOCK_TYPE3_CLOSE_PATTERN;
+  }
+  if (HTML_BLOCK_TYPE4_OPEN_PATTERN.test(line)) {
+    return HTML_BLOCK_TYPE4_CLOSE_PATTERN;
+  }
+  if (HTML_BLOCK_TYPE5_OPEN_PATTERN.test(line)) {
+    return HTML_BLOCK_TYPE5_CLOSE_PATTERN;
+  }
+  const tag = HTML_BLOCK_TYPE6_OPEN_PATTERN.exec(line)?.[1];
+  if (tag !== undefined && HTML_BLOCK_TAG_NAMES.has(tag.toLowerCase())) {
+    return null;
+  }
+  return undefined;
 }
 
 function isThematicBreakLine(line: string): boolean {
