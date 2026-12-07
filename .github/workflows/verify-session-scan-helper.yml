@@ -102,6 +102,14 @@ jobs:
             -o "${RUNNER_TEMP}/qwen-session-scan-win-check.rmeta" \
             packages/core/vendor/session-scan/src/qwen-session-scan.rs
 
+      - name: 'Run Rust unit tests'
+        if: "${{ matrix.target == 'x64-linux' }}"
+        run: |-
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings --test \
+            -o "${RUNNER_TEMP}/qwen-session-scan-tests" \
+            packages/core/vendor/session-scan/src/qwen-session-scan.rs
+          "${RUNNER_TEMP}/qwen-session-scan-tests"
+
       - name: 'Upload rebuilt helper artifact'
         if: 'always()'
         uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2

@@ -129,7 +129,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 ## 验证结果
 
-在 Linux `x64`（`source sha256: 85e83a06633c`）真实 `~/.qwen` 生产语料上的实测结果：
+在 Linux `x64`（`source sha256: bf6adc7c556f`）真实 `~/.qwen` 生产语料上的实测结果：
 
 | 负载场景                                                                                                      | 纯 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`） |                                                                     Rust 双轨 |    加速比 | 一致性（`deepStrictEqual`） |
 | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------: | ----------------------------------------------------------------------------: | --------: | --------------------------- |
@@ -141,4 +141,4 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 | 端到端 `loadTokenUsageDailyByModel('2026-12-06')`（**19.5 MiB**，`complete=true`）                            |                                  126.8 ms |                                                                   **45.7 ms** |  **2.8x** | **0 差异**（100% 精确一致） |
 | 单月 `aggregate-token-ledger`（`2026-11`，**186.4 MiB**，487,682 行）                                         |                                1,211.7 ms |                                                                  **229.9 ms** |  **5.3x** | **0 差异**（0 fallback）    |
 
-单元测试：`usage-scanner.test.ts`（22：17 项依赖二进制 + 5 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `365 / 365` 全部通过。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `85e83a06633c`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
+单元测试：`usage-scanner.test.ts`（24：18 项依赖二进制 + 6 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `367 / 367` 全部通过，并附 Rust 单元测试（`rustc --test`）。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `bf6adc7c556f`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。

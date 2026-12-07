@@ -2138,86 +2138,85 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(truncParsed.dropped).toBe(0);
   });
 
-  it('flushes each completed summarize-usage file frame immediately before done so the watchdog sees live progress', async () => {
+  it('streams valid summarize-usage NDJSON frames across arbitrary stdout chunk boundaries (live, single-chunk coalesced, and fragmented reads)', async () => {
     const binPath = resolveSessionScanner()!;
-    const project = path.join(tmpHome, 'repo-flush');
-    const smallSid = '77777777-7777-4777-8777-777777777700';
-    const smallPath = writeSessionTranscript(project, smallSid, [
-      makeTranscriptHeader(smallSid, project, '2026-12-01T10:00:00.000Z'),
-      makeApiResponseLine({
-        sessionId: smallSid,
-        cwd: project,
-        timestamp: '2026-12-01T10:00:01.000Z',
-        model: 'qwen-max',
-        durationMs: 10,
-        input: 10,
-        output: 5,
-        total: 15,
-      }),
-    ]);
-
-    // Follow the tiny file with several multi-MB transcripts on 1 worker so
-    // total output stays well under 64 KiB (~2 KiB total), making an early
-    // file frame impossible unless Rust explicitly flushes after each file.
-    const heavyPayload = 'x'.repeat(16 * 1024);
-    const heavyPaths: string[] = [];
-    for (let i = 1; i <= 8; i++) {
+    const project = path.join(tmpHome, 'repo-stream');
+    const allPaths: string[] = [];
+    for (let i = 0; i < 9; i++) {
       const sid = `77777777-7777-4777-8777-77777777770${i}`;
-      const lines = [
-        makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
-      ];
-      for (let j = 0; j < 200; j++) {
-        lines.push(
-          JSON.stringify({
-            type: 'assistant',
-            cwd: project,
+      allPaths.push(
+        writeSessionTranscript(project, sid, [
+          makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
+          makeApiResponseLine({
             sessionId: sid,
-            timestamp: '2026-12-01T10:00:02.000Z',
-            message: { role: 'model', parts: [{ text: heavyPayload }] },
+            cwd: project,
+            timestamp: '2026-12-01T10:00:01.000Z',
+            model: 'qwen-max',
+            durationMs: 10,
+            input: 10 + i,
+            output: 5,
+            total: 15 + i,
           }),
-        );
-      }
-      lines.push(
-        makeApiResponseLine({
-          sessionId: sid,
-          cwd: project,
-          timestamp: '2026-12-01T10:00:05.000Z',
-          model: 'qwen-max',
-          durationMs: 10,
-          input: 10,
-          output: 5,
-          total: 15,
-        }),
+        ]),
       );
-      heavyPaths.push(writeSessionTranscript(project, sid, lines));
     }
 
-    const chunks: string[] = [];
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(
+    const runWithRechunkedStdout = async (
+      mode: 'coalesced' | 'byte-by-byte',
+    ) => {
+      const rawOut = execFileSync(
         binPath,
         ['summarize-usage', '--files-stdin', '--threads', '1'],
-        { stdio: ['pipe', 'pipe', 'pipe'] },
+        { input: `${allPaths.join('\n')}\n`, encoding: 'utf8' },
       );
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk: string) => {
-        chunks.push(chunk);
-      });
-      child.on('error', reject);
-      child.on('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`summarize-usage exited ${code}`));
-      });
-      child.stdin.end(`${[smallPath, ...heavyPaths].join('\n')}\n`);
-    });
+      const decoded = rawOut
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(decoded).toHaveLength(allPaths.length + 2);
+      expect(decoded[0]).toEqual({ version: 1, type: 'header' });
+      expect(decoded[decoded.length - 1]).toEqual({ type: 'done' });
 
-    const firstFileChunkIdx = chunks.findIndex((c) =>
-      c.includes('"type":"file"'),
+      const rechunkSpy = createFakeSpawn((c) => {
+        if (mode === 'coalesced') {
+          c.stdout.end(rawOut);
+        } else {
+          const buf = Buffer.from(rawOut, 'utf8');
+          for (let off = 0; off < buf.length; off += 13) {
+            c.stdout.write(buf.subarray(off, off + 13));
+          }
+          c.stdout.end();
+        }
+        c.emit('close', 0, null);
+      });
+      setUsageScannerSpawnForTesting(rechunkSpy as unknown as typeof spawn);
+      try {
+        return await summarizeUsageTranscriptsWithRust(
+          allPaths.map((filePath) => ({
+            filePath,
+            size: fs.statSync(filePath).size,
+          })),
+        );
+      } finally {
+        setUsageScannerSpawnForTesting(undefined);
+      }
+    };
+
+    const liveRes = await summarizeUsageTranscriptsWithRust(
+      allPaths.map((filePath) => ({
+        filePath,
+        size: fs.statSync(filePath).size,
+      })),
     );
-    const doneChunkIdx = chunks.findIndex((c) => c.includes('"type":"done"'));
-    expect(firstFileChunkIdx).toBeGreaterThanOrEqual(0);
-    expect(doneChunkIdx).toBeGreaterThan(firstFileChunkIdx);
-    expect(chunks[firstFileChunkIdx]).not.toContain('"type":"done"');
+    const coalescedRes = await runWithRechunkedStdout('coalesced');
+    const splitRes = await runWithRechunkedStdout('byte-by-byte');
+
+    expect(liveRes?.size).toBe(allPaths.length);
+    for (const filePath of allPaths) {
+      expect(liveRes?.get(filePath)?.status).toBe('ok');
+    }
+    expect(coalescedRes).toEqual(liveRes);
+    expect(splitRes).toEqual(liveRes);
   });
 
   it('preserves first-seen day and model insertion order across >1 MiB parallel chunks for tied dashboard models', async () => {
@@ -2331,6 +2330,87 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       'a-earlier-day',
     ]);
     expect(rsDash).toEqual(jsDash);
+  });
+
+  it('rejects a Rust summary and re-runs JS when header cwd resolves a different afterMs than dispatched (post-return boundary recheck)', async () => {
+    const projectA = path.join(tmpHome, 'proj-after-a');
+    const projectB = path.join(tmpHome, 'proj-after-b');
+    const sid = '66666666-6666-4666-8666-666666666601';
+
+    // Persist two runScoped records for the same sessionId with different
+    // afterMs boundaries: projectA at 10:02:00 and projectB at 10:08:00.
+    // The transcript sits under projectA's storage dir (so Phase 2 dispatches
+    // sentAfterMs = 10:02:00), while its authoritative header cwd is projectB
+    // (so expectedAfterMs = 10:08:00). The edit tool at 10:05:00 was filtered
+    // out by Rust under 10:02:00 and MUST be restored when TS rejects the
+    // mismatching Rust summary and falls back to summarizeTranscriptFile.
+    const t1 = Date.parse('2026-12-01T10:02:00.000Z');
+    const t2 = Date.parse('2026-12-01T10:08:00.000Z');
+    const makePersistedRun = (project: string, ts: number, execId: string) =>
+      JSON.stringify({
+        version: 1,
+        sessionId: sid,
+        timestamp: ts,
+        startTime: Date.parse('2026-12-01T10:00:00.000Z'),
+        project,
+        durationMs: ts - Date.parse('2026-12-01T10:00:00.000Z'),
+        totalLatencyMs: 50,
+        models: {
+          'qwen-max': {
+            requests: 1,
+            inputTokens: 10,
+            outputTokens: 5,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 15,
+            totalLatencyMs: 50,
+          },
+        },
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        requestExecutionIds: [execId],
+        successfulRequestExecutionIds: [execId],
+        runScoped: true,
+      });
+    fs.writeFileSync(
+      path.join(tmpHome, '.qwen', 'usage_record.jsonl'),
+      `${makePersistedRun(projectA, t1, 'exec-a')}\n${makePersistedRun(projectB, t2, 'exec-b')}\n`,
+      'utf8',
+    );
+
+    // Store transcript under projectA's dir with header cwd = projectB
+    writeSessionTranscript(projectA, sid, [
+      makeTranscriptHeader(sid, projectB, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: projectB,
+        timestamp: '2026-12-01T10:01:00.000Z',
+        executionId: 'exec-b',
+        model: 'qwen-max',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+        total: 15,
+      }),
+      makeToolCallLine({
+        sessionId: sid,
+        cwd: projectB,
+        timestamp: '2026-12-01T10:05:00.000Z',
+        functionName: 'edit',
+        success: true,
+        durationMs: 25,
+      }),
+    ]);
+
+    const recs = await runUsageHistoryParity({
+      sinceMs: 0,
+      readAt: Date.parse('2026-12-02T00:00:00.000Z'),
+    });
+    expect(
+      recs.some(
+        (r) => r.project === projectB && r.tools.byName['edit']?.count === 1,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -2875,5 +2955,79 @@ describe('usage-scanner client resilience & schema invariants (binary-independen
       await aggregateTokenUsageMonthWithRust('/fake/huge-led.jsonl', '', 1024),
     ).toBeNull();
     expect(overflowSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('routes newline/CR/tab paths and non-ASCII sinceLocalDate to JS and decodes arbitrary NDJSON chunk splits', async () => {
+    // 1. M8: paths containing \n, \r, or \t are never framed over stdin to Rust
+    const onlyBadPathSpy = createFakeSpawn((c) => {
+      c.stdout.end('{"version":1,"type":"header"}\n{"type":"done"}\n');
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(onlyBadPathSpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/has\ttab.jsonl', size: 1024 },
+        { filePath: '/fake/has\nnewline.jsonl', size: 1024 },
+        { filePath: '/fake/has\rcr.jsonl', size: 1024 },
+      ]),
+    ).toBeNull();
+    expect(onlyBadPathSpy).not.toHaveBeenCalled();
+
+    let receivedStdin = '';
+    const mixedPathSpy = createFakeSpawn((c) => {
+      const buffered = c.stdin.read() as Buffer | null;
+      if (buffered) receivedStdin += buffered.toString('utf8');
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n{"type":"file","idx":0,"status":"empty"}\n{"type":"done"}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(mixedPathSpy as unknown as typeof spawn);
+    const mixed = await summarizeUsageTranscriptsWithRust([
+      { filePath: '/fake/bad\tpath.jsonl', size: 1024 },
+      { filePath: '/fake/clean.jsonl', size: 1024 },
+    ]);
+    expect(mixedPathSpy).toHaveBeenCalledTimes(1);
+    expect(receivedStdin.trim()).toBe('/fake/clean.jsonl');
+    expect(mixed?.has('/fake/bad\tpath.jsonl')).toBe(false);
+    expect(mixed?.get('/fake/clean.jsonl')).toEqual({ status: 'empty' });
+
+    // 2. M9: non-ASCII sinceLocalDate bypasses Rust without spawning
+    const nonAsciiSpy = createFakeSpawn((c) => {
+      c.stdout.end('{"version":1,"status":"fallback"}\n');
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(nonAsciiSpy as unknown as typeof spawn);
+    expect(
+      await aggregateTokenUsageMonthWithRust(
+        '/fake/token-usage-2026-11.jsonl',
+        '2026-11-01é',
+        1024 * 1024,
+      ),
+    ).toBeNull();
+    expect(nonAsciiSpy).not.toHaveBeenCalled();
+
+    // 3. Arbitrary stdout chunk boundaries (single coalesced chunk vs 1-byte chunks)
+    const wire =
+      '{"version":1,"type":"header"}\n' +
+      '{"type":"file","idx":0,"status":"empty"}\n' +
+      '{"type":"file","idx":1,"status":"skip"}\n' +
+      '{"type":"done"}\n';
+    for (const chunkSize of [wire.length, 1]) {
+      const splitSpy = createFakeSpawn((c) => {
+        for (let off = 0; off < wire.length; off += chunkSize) {
+          c.stdout.write(wire.slice(off, off + chunkSize));
+        }
+        c.stdout.end();
+        c.emit('close', 0, null);
+      });
+      setUsageScannerSpawnForTesting(splitSpy as unknown as typeof spawn);
+      const res = await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/one.jsonl', size: 1024 },
+        { filePath: '/fake/two.jsonl', size: 1024 },
+      ]);
+      expect(res?.get('/fake/one.jsonl')).toEqual({ status: 'empty' });
+      expect(res?.get('/fake/two.jsonl')).toEqual({ status: 'skip' });
+    }
   });
 });

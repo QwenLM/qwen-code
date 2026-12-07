@@ -7674,6 +7674,11 @@ fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Re
     }
 }
 
+fn emit_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Result<()> {
+    write_usage_file_result(w, res)?;
+    w.flush()
+}
+
 fn cmd_summarize_usage(threads: usize, files_stdin: bool) -> io::Result<()> {
     if !files_stdin {
         eprintln!("summarize-usage requires --files-stdin");
@@ -7742,9 +7747,7 @@ fn cmd_summarize_usage(threads: usize, files_stdin: bool) -> io::Result<()> {
                         break;
                     }
                     let mut guard = out_ref.lock().unwrap();
-                    if let Err(e) = write_usage_file_result(&mut *guard, &res)
-                        .and_then(|()| guard.flush())
-                    {
+                    if let Err(e) = emit_usage_file_result(&mut *guard, &res) {
                         stop_ref.store(true, Ordering::Relaxed);
                         if e.kind() != io::ErrorKind::BrokenPipe {
                             let mut eg = err_ref.lock().unwrap();
@@ -9215,5 +9218,82 @@ fn main() {
     if let Err(e) = res {
         eprintln!("qwen-session-scan: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RecordingWriter {
+        buf: Vec<u8>,
+        flushed_frames: Vec<String>,
+    }
+
+    impl RecordingWriter {
+        fn new() -> Self {
+            Self {
+                buf: Vec::new(),
+                flushed_frames: Vec::new(),
+            }
+        }
+    }
+
+    impl Write for RecordingWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed_frames
+                .push(String::from_utf8(std::mem::take(&mut self.buf)).unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn emit_usage_file_result_flushes_every_frame() {
+        let mut recorder = RecordingWriter::new();
+        let mut buffered = BufWriter::with_capacity(64 * 1024, &mut recorder);
+        let fixtures = [
+            UsageFileResult::Empty { idx: 0 },
+            UsageFileResult::Skip { idx: 1 },
+            UsageFileResult::Fallback { idx: 2 },
+            UsageFileResult::Ok {
+                idx: 3,
+                header: UsageHeader {
+                    session_id: "s1".to_string(),
+                    cwd: "/proj".to_string(),
+                    timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+                },
+                end_timestamp: Some("2026-12-01T10:01:00.000Z".to_string()),
+                last_ts_fallback: Some("2026-12-01T10:01:00.000Z".to_string()),
+                accum: FileUsageAccum::default(),
+            },
+        ];
+
+        for res in &fixtures {
+            emit_usage_file_result(&mut buffered, res).unwrap();
+        }
+        drop(buffered);
+
+        assert_eq!(recorder.flushed_frames.len(), fixtures.len());
+        assert_eq!(
+            recorder.flushed_frames[0],
+            "{\"type\":\"file\",\"idx\":0,\"status\":\"empty\"}\n"
+        );
+        assert_eq!(
+            recorder.flushed_frames[1],
+            "{\"type\":\"file\",\"idx\":1,\"status\":\"skip\"}\n"
+        );
+        assert_eq!(
+            recorder.flushed_frames[2],
+            "{\"type\":\"file\",\"idx\":2,\"status\":\"fallback\"}\n"
+        );
+        assert!(
+            recorder.flushed_frames[3].starts_with("{\"type\":\"file\",\"idx\":3,\"status\":\"ok\"")
+                && recorder.flushed_frames[3].ends_with('\n')
+        );
     }
 }
