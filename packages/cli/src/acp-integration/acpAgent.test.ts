@@ -24614,6 +24614,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(livePm.removePersistentRule).toHaveBeenCalledWith(
         'Bash(git push:*)',
         'allow',
+        { removeAll: true },
       );
     } finally {
       mockConnectionState.resolve();
@@ -25879,6 +25880,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     expect(removePersistentRule).toHaveBeenCalledWith(
       'ShellTool(git status)',
       'allow',
+      { removeAll: true },
     );
     expect(removePersistentRule).not.toHaveBeenCalledWith(
       'ShellTool(git diff)',

@@ -8486,7 +8486,7 @@ class QwenAgent implements Agent {
                 ) {
                   continue;
                 }
-                pm.removePersistentRule(rule, ruleType);
+                pm.removePersistentRule(rule, ruleType, { removeAll: true });
               }
             }
           }

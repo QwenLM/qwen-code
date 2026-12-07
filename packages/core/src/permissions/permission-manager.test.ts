@@ -3388,11 +3388,28 @@ describe('PermissionManager.removePersistentRule', () => {
     expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
   });
 
-  it('drains all identical active raw rules in a single removal', async () => {
-    // Seeding through `getPermissionsAllow()` bypasses `addPersistentRule`'s
-    // raw dedupe (for example when `permissions.allow` and legacy
-    // `tools.allowed` both list the same rule), so duplicate active copies
-    // must all be drained when the rule is removed.
+  it('removes only the first of two identical active raw rules by default (preserving secondary providers)', async () => {
+    // Seeding through `getPermissionsDeny()` / `getPermissionsAllow()` bypasses
+    // `addPersistentRule`'s raw dedupe (e.g. `permissions.deny` + legacy
+    // `tools.exclude`), so interactive single-scope deletion removes one copy
+    // while leaving the remaining provider active.
+    const pm = makePm({
+      permissionsDeny: ['Bash(rm:*)', 'Bash(rm:*)'],
+      permissionsAllow: ['Agent(review)', 'Agent(review)'],
+    });
+
+    expect(pm.removePersistentRule('Bash(rm:*)', 'deny')).toBe(true);
+    expect(await pm.evaluate(sh('rm foo'))).toBe('deny');
+    expect(pm.removePersistentRule('Bash(rm:*)', 'deny')).toBe(true);
+    expect(await pm.evaluate(sh('rm foo'))).toBe('ask');
+
+    expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+    expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
+  });
+
+  it('drains all identical active raw rules in a single removal when removeAll is true', async () => {
     const pm = makePm({
       permissionsAllow: [
         'Bash(python:*)',
@@ -3403,11 +3420,17 @@ describe('PermissionManager.removePersistentRule', () => {
     });
     expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(4);
 
-    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(true);
+    expect(
+      pm.removePersistentRule('Bash(python:*)', 'allow', { removeAll: true }),
+    ).toBe(true);
     expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
-    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
+    expect(
+      pm.removePersistentRule('Bash(python:*)', 'allow', { removeAll: true }),
+    ).toBe(false);
 
-    expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
+    expect(
+      pm.removePersistentRule('Agent(review)', 'allow', { removeAll: true }),
+    ).toBe(true);
     expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
     expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(0);
   });

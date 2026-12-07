@@ -1533,15 +1533,25 @@ export class PermissionManager {
   }
 
   /**
-   * Remove all persistent rules matching the given raw string from the
-   * specified type. Drains every matching entry from the active list and,
-   * for `allow` rules stashed while in AUTO mode, from the persistent stash
-   * so exiting AUTO mode cannot resurrect a removed rule.
+   * Remove a persistent rule matching the given raw string from the
+   * specified type. By default removes only the first matching active entry
+   * (preserving 1-for-1 scope removal when duplicate entries come from
+   * multiple sources such as `permissions.deny` + legacy `tools.exclude`);
+   * pass `{ removeAll: true }` when the caller has already verified that no
+   * active source still grants the rule and wants every duplicate drained.
+   * For `allow` rules stashed while in AUTO mode, always drains all matching
+   * persistent stashed copies so exiting AUTO mode cannot resurrect a removed
+   * rule.
    *
    * @returns true if at least one rule was removed, false if no matching rule was found.
    */
-  removePersistentRule(raw: string, type: RuleType): boolean {
-    let removed = removeAllByRaw(this.persistentRules[type], raw);
+  removePersistentRule(
+    raw: string,
+    type: RuleType,
+    options?: { removeAll?: boolean },
+  ): boolean {
+    const remove = options?.removeAll ? removeAllByRaw : removeFirstByRaw;
+    let removed = remove(this.persistentRules[type], raw);
     if (type === 'allow' && this.strippedAllowRules) {
       if (removeAllByRaw(this.strippedAllowRules.persistent, raw)) {
         removed = true;
@@ -1721,6 +1731,15 @@ export class PermissionManager {
 
 function matchesRuleRaw(rule: PermissionRule, raw: string): boolean {
   return rule.raw === raw;
+}
+
+function removeFirstByRaw(rules: PermissionRule[], raw: string): boolean {
+  const idx = rules.findIndex((r) => matchesRuleRaw(r, raw));
+  if (idx === -1) {
+    return false;
+  }
+  rules.splice(idx, 1);
+  return true;
 }
 
 function removeAllByRaw(rules: PermissionRule[], raw: string): boolean {
