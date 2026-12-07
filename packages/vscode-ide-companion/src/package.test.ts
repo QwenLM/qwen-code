@@ -29,8 +29,14 @@ describe('package.json command metadata', () => {
     const command = manifest.contributes.commands.find(
       (item) => item.command === 'qwen-code.focusChat',
     );
+    const messages: Record<string, string> = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, '../package.nls.json'), 'utf8'),
+    );
+    const messageKey = command?.title?.match(/^%([^%]+)%$/)?.[1];
 
-    expect(command?.title).toBe('Qwen Code: Focus Chat View');
+    expect(messageKey && messages[messageKey]).toBe(
+      'Qwen Code: Focus Chat View',
+    );
   });
 
   it('keeps the Activity Bar chat entry visible without runtime context', () => {
