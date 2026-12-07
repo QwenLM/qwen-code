@@ -216,12 +216,14 @@ export function SessionHistoryDropdown({
               sessionIds,
               matches,
             });
+            setScanning(false);
           }
-          setScanning(false);
         })
         .catch(() => {
           // Search is additive: a failed scan leaves display-name matches.
-          setScanning(false);
+          if (!controller.signal.aborted) {
+            setScanning(false);
+          }
         });
     }, 250);
     return () => {

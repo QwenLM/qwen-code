@@ -618,6 +618,45 @@ describe('SessionHistoryDropdown transcript search', () => {
     expect(container.querySelector('[role="status"]')).not.toBeNull();
   });
 
+  it('keeps the scanning gate closed after a superseded scan resolves', async () => {
+    const pending: Array<
+      (hits: Array<{ session: DaemonSessionSummary; snippet: string }>) => void
+    > = [];
+    const onSearchTranscripts = vi.fn(
+      () =>
+        new Promise<Array<{ session: DaemonSessionSummary; snippet: string }>>(
+          (resolve) => {
+            pending.push(resolve);
+          },
+        ),
+    );
+    const { container, render } = await renderSearch({
+      searchQuery: 'ab',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(pending).toHaveLength(1);
+
+    // A new keystroke aborts scan A and starts a fresh debounce for scan B.
+    await render('abc');
+
+    // Scan A settles after its controller was aborted; the real helper
+    // resolves `[]` on abort rather than rejecting, so `.then` still runs.
+    await act(async () => {
+      pending[0]?.([]);
+      await Promise.resolve();
+    });
+
+    // Scan B's timer has not fired yet, so the superseded settle must not
+    // clear `scanning`: no empty state and the spinner stays put.
+    expect(container.textContent).not.toContain(t('session.emptyFiltered'));
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+  });
+
   it('keeps a pinned session ahead of a newer unpinned match', async () => {
     const onSearchTranscripts = vi.fn(async () => []);
     const older = new Date();
