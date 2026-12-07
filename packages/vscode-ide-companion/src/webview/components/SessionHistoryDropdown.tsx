@@ -24,15 +24,24 @@ interface SessionHistoryDropdownProps {
   onLoadMore: () => void;
   onClose: () => void;
   /**
-   * Optional keyword search over persisted message content. Returns one
-   * snippet per matching session id so rows can show why they matched.
-   * Display-name filtering stays in this component either way.
+   * Optional keyword search over persisted message content. Returns the
+   * matching session summaries plus one snippet each; sessions missing from
+   * the loaded page are appended by the caller's result. Display-name
+   * filtering stays in this component either way.
    */
   onSearchTranscripts?: (
     query: string,
     signal: AbortSignal,
-  ) => Promise<ReadonlyMap<string, string>>;
+  ) => Promise<readonly SessionTranscriptMatch[]>;
 }
+
+export interface SessionTranscriptMatch {
+  session: DaemonSessionSummary;
+  snippet: string;
+}
+
+/** Mirrors `SESSION_SEARCH_QUERY_MAX_LENGTH` in the daemon route. */
+const MAX_TRANSCRIPT_QUERY_LENGTH = 200;
 
 function groupSessions(
   sessions: readonly DaemonSessionSummary[],
@@ -137,20 +146,22 @@ export function SessionHistoryDropdown({
   const [renamingId, setRenamingId] = useState<string>();
   const [renameValue, setRenameValue] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
-  const [transcriptHits, setTranscriptHits] = useState<
-    ReadonlyMap<string, string>
-  >(new Map());
+  const [transcriptMatches, setTranscriptMatches] = useState<
+    readonly SessionTranscriptMatch[]
+  >([]);
 
   useEffect(() => {
-    const query = searchQuery.trim();
-    setTranscriptHits(new Map());
+    // The daemon route rejects queries longer than 200 characters with 400;
+    // searching the truncated prefix is better than silently returning none.
+    const query = searchQuery.trim().slice(0, MAX_TRANSCRIPT_QUERY_LENGTH);
+    setTranscriptMatches([]);
     if (!onSearchTranscripts || query === '') return;
     const controller = new AbortController();
     // Typing should not issue one daemon scan per keystroke.
     const timer = setTimeout(() => {
       onSearchTranscripts(query, controller.signal)
-        .then((hits) => {
-          if (!controller.signal.aborted) setTranscriptHits(hits);
+        .then((matches) => {
+          if (!controller.signal.aborted) setTranscriptMatches(matches);
         })
         .catch(() => {
           // Search is additive: a failed scan leaves display-name matches.
@@ -217,13 +228,25 @@ export function SessionHistoryDropdown({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const transcriptSnippets = new Map(
+    transcriptMatches.map((match) => [match.session.sessionId, match.snippet]),
+  );
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filtered = normalizedQuery
-    ? sessions.filter(
+    ? Array.from(
+        // A transcript hit outside the loaded page still has to be visible;
+        // append its summary and let the date grouping place it.
+        new Map(
+          [...sessions, ...transcriptMatches.map((match) => match.session)].map(
+            (session) => [session.sessionId, session],
+          ),
+        ).values(),
+      ).filter(
         (session) =>
           (session.displayName ?? 'Untitled')
             .toLowerCase()
-            .includes(normalizedQuery) || transcriptHits.has(session.sessionId),
+            .includes(normalizedQuery) ||
+          transcriptSnippets.has(session.sessionId),
       )
     : sessions;
 
@@ -410,7 +433,7 @@ export function SessionHistoryDropdown({
                 const active = session.sessionId === currentSessionId;
                 const hovered = session.sessionId === hoveredId;
                 const renaming = session.sessionId === renamingId;
-                const snippet = transcriptHits.get(session.sessionId);
+                const snippet = transcriptSnippets.get(session.sessionId);
                 return (
                   <div
                     key={session.sessionId}

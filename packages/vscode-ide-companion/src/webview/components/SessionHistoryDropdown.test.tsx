@@ -8,7 +8,7 @@
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { SessionHistoryDropdown } from './SessionHistoryDropdown.js';
 import { createChromeStrings } from '../strings.js';
@@ -278,7 +278,7 @@ describe('SessionHistoryDropdown transcript search', () => {
     onSearchTranscripts: (
       query: string,
       signal: AbortSignal,
-    ) => Promise<ReadonlyMap<string, string>>;
+    ) => Promise<ReadonlyArray<{ session: DaemonSessionSummary; snippet: string }>>;
   }) {
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -310,9 +310,9 @@ describe('SessionHistoryDropdown transcript search', () => {
   }
 
   it('adds transcript matches and shows the matching snippet', async () => {
-    const onSearchTranscripts = vi.fn(
-      async () => new Map([['s2', 'needle in the body']]),
-    );
+    const onSearchTranscripts = vi.fn(async () => [
+      { session: makeSession('s2', 'Second'), snippet: 'needle in the body' },
+    ]);
     const { container } = await renderSearch({
       searchQuery: 'needle',
       onSearchTranscripts,
@@ -331,13 +331,36 @@ describe('SessionHistoryDropdown transcript search', () => {
     expect(onSearchTranscripts).toHaveBeenCalledTimes(1);
   });
 
+  it('adds a matching session that is not on the loaded page', async () => {
+    const onSearchTranscripts = vi.fn(async () => [
+      { session: makeSession('s9', 'Older thread'), snippet: 'needle here' },
+    ]);
+    const { container } = await renderSearch({
+      searchQuery: 'needle',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    const row = container.querySelector('[data-session-id="s9"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain('needle here');
+  });
+
   it('drops a scan whose query was replaced before it resolved', async () => {
-    const pending: Array<(hits: Map<string, string>) => void> = [];
+    const pending: Array<
+      (hits: Array<{ session: DaemonSessionSummary; snippet: string }>) => void
+    > = [];
     const onSearchTranscripts = vi.fn(
       () =>
-        new Promise<ReadonlyMap<string, string>>((resolve) => {
-          pending.push(resolve as (hits: Map<string, string>) => void);
-        }),
+        new Promise<Array<{ session: DaemonSessionSummary; snippet: string }>>(
+          (resolve) => {
+            pending.push(resolve);
+          },
+        ),
     );
     const { container, render } = await renderSearch({
       searchQuery: 'a',
@@ -359,18 +382,40 @@ describe('SessionHistoryDropdown transcript search', () => {
 
     // The stale scan resolves after its controller was aborted.
     await act(async () => {
-      pending[0]?.(new Map([['s2', 'stale hit']]));
+      pending[0]?.([
+        { session: makeSession('s2', 'Second'), snippet: 'stale hit' },
+      ]);
       await Promise.resolve();
     });
     expect(container.querySelector('[data-session-id="s2"]')).toBeNull();
 
     await act(async () => {
-      pending[1]?.(new Map([['s1', 'fresh hit']]));
+      pending[1]?.([
+        { session: makeSession('s1', 'First'), snippet: 'fresh hit' },
+      ]);
       await Promise.resolve();
     });
     expect(
       container.querySelector('[data-session-id="s1"]')?.textContent,
     ).toContain('fresh hit');
+  });
+
+  it('clamps the daemon query to the route limit', async () => {
+    const onSearchTranscripts = vi.fn(async () => []);
+    const longQuery = 'x'.repeat(260);
+    await renderSearch({ searchQuery: longQuery, onSearchTranscripts });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    expect(onSearchTranscripts).toHaveBeenCalledTimes(1);
+    const calledQuery = (
+      onSearchTranscripts.mock.calls[0] as unknown[] | undefined
+    )?.[0];
+    expect(typeof calledQuery).toBe('string');
+    expect((calledQuery as string).length).toBe(200);
   });
 
   it('keeps display-name matches when the daemon search fails', async () => {

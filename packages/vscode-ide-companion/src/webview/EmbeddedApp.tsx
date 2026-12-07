@@ -693,7 +693,7 @@ export function EmbeddedApp() {
   const searchSessionTranscripts = useCallback(
     async (query: string, signal: AbortSignal) => {
       if (!daemonClient || !runtime?.workspaceCwd) {
-        return new Map<string, string>();
+        return [];
       }
       try {
         const result = await daemonClient.searchWorkspaceSessions(
@@ -701,15 +701,10 @@ export function EmbeddedApp() {
           query,
           { maxResults: 50, signal },
         );
-        return new Map(
-          result.results.map((match) => [
-            match.session.sessionId,
-            match.snippet,
-          ]),
-        );
+        return result.results;
       } catch {
         // An older daemon answers 404 here; display-name search still works.
-        return new Map<string, string>();
+        return [];
       }
     },
     [daemonClient, runtime?.workspaceCwd],
