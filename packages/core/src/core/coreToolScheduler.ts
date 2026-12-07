@@ -1249,6 +1249,7 @@ const VALIDATION_RETRY_LOOP_THRESHOLD = 3;
 type SchedulerToolCallRequestInfo = ToolCallRequestInfo & {
   modelFacingName?: string;
   modelFacingArgs?: Record<string, unknown>;
+  originalShellCommand?: string | null;
   bridgeResolutionError?: {
     error: Error;
     type: ToolErrorType;
@@ -3879,6 +3880,11 @@ export class CoreToolScheduler {
         hook: Awaited<ReturnType<CoreToolScheduler['requestPreToolUse']>>,
       ): ToolCall => {
         if (signal.aborted) return cancelCall(reqInfo, toolInstance);
+        if (toolInstance.name === ToolNames.SHELL) {
+          const command = reqInfo.args['command'];
+          reqInfo.originalShellCommand =
+            typeof command === 'string' ? command : null;
+        }
         if (hook) {
           const terminal = this.applyPreToolUse(reqInfo, toolInstance, hook);
           if (terminal) return terminal;
@@ -6916,6 +6922,15 @@ export class CoreToolScheduler {
         }
       };
 
+      const { originalShellCommand } =
+        scheduledCall.request as SchedulerToolCallRequestInfo;
+      if (
+        originalShellCommand !== undefined &&
+        scheduledCall.request.source !== 'code_mode'
+      ) {
+        invocation.setOriginalShellCommand?.(originalShellCommand);
+      }
+
       if (invocation instanceof ShellToolInvocation) {
         const setPidCallback = (pid: number) => {
           this.toolCalls = this.toolCalls.map((tc) =>
@@ -6975,6 +6990,8 @@ export class CoreToolScheduler {
                 setPidCallback,
                 setPromoteAbortControllerCallback,
                 canPromoteForegroundShell,
+                undefined,
+                { originalCommand: originalShellCommand },
               );
             };
             return scheduledCall.request.name === ToolNames.EXEC
