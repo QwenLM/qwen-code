@@ -29,15 +29,7 @@ import type {
   SessionExecutionEngineAccumulatorSnapshot,
   SessionExecutionEngineState,
 } from './session-execution-engine.js';
-import {
-  computePrefixChunkRoot,
-  parseSha256Midstate,
-  serializeSha256Midstate,
-  Sha256Incremental,
-  type FinalizedPrefixHashState,
-  type PrefixChunkState,
-  type Sha256Midstate,
-} from './session-transcript-prefix-hash.js';
+import type { FinalizedPrefixHashState } from './session-transcript-prefix-hash.js';
 import type { SessionTurnRecordHint } from './session-turn-state.js';
 
 export type PersistedTranscriptNavigationTurnKind =
@@ -141,12 +133,30 @@ export interface PersistedIndexCacheLimits {
   maxFileBytes?: number;
 }
 
-export const PERSISTED_INDEX_CACHE_VERSION = 1;
+export interface PersistedIndexHeapBudget {
+  maxIndexBuildBytes: number;
+  maxHeapGrowthBytes: number;
+  transientHeapPressure: boolean;
+}
+
+interface PersistedIndexHeaderV2 {
+  filePath: string;
+  fileIdentity: PersistedTranscriptFileIdentity;
+  snapshotSize: number;
+  lastUpdated: string;
+  estimatedIndexBytes: number;
+  bodySha256: string;
+}
+
+export const PERSISTED_INDEX_CACHE_VERSION = 2;
 export const PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILES = 32;
 export const PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+const HEADER_PEEK_BYTES = 16384;
 const STALE_TEMP_FILE_AGE_MS = 5 * 60 * 1000;
+const STALE_LOCK_FILE_AGE_MS = 30 * 1000;
+const LOCK_ACQUIRE_TIMEOUT_MS = 250;
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE';
 const CACHE_SUBDIR = path.join('cache', 'transcript-index');
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -176,11 +186,17 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 let minSnapshotBytesForTest: number | undefined;
 let disabledForTest: boolean | undefined;
 let limitsForTest: PersistedIndexCacheLimits | undefined;
+let bodyDecodeHookForTest: ((filePath: string) => void) | undefined;
+let beforePublishLockHookForTest:
+  | ((filePath: string, snapshotSize: number) => void | Promise<void>)
+  | undefined;
 
 export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   minSnapshotBytesForTest = undefined;
   disabledForTest = undefined;
   limitsForTest = undefined;
+  bodyDecodeHookForTest = undefined;
+  beforePublishLockHookForTest = undefined;
 }
 
 export function setPersistedTranscriptIndexCacheMinBytesForTest(
@@ -199,6 +215,20 @@ export function setPersistedTranscriptIndexCacheLimitsForTest(
   limits: PersistedIndexCacheLimits | undefined,
 ): void {
   limitsForTest = limits;
+}
+
+export function setPersistedTranscriptIndexBodyDecodeHookForTest(
+  hook: ((filePath: string) => void) | undefined,
+): void {
+  bodyDecodeHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexBeforePublishLockHookForTest(
+  hook:
+    | ((filePath: string, snapshotSize: number) => void | Promise<void>)
+    | undefined,
+): void {
+  beforePublishLockHookForTest = hook;
 }
 
 export function isPersistedTranscriptIndexCacheDisabled(): boolean {
@@ -256,8 +286,7 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isIsoTimestamp(value: unknown): value is string {
   if (!isNonEmptyString(value)) return false;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed);
+  return Number.isFinite(Date.parse(value));
 }
 
 function isEngine(value: unknown): value is SessionExecutionEngine {
@@ -401,61 +430,59 @@ function decodeBranchParts(raw: unknown): Part[] | undefined | null {
   return parts;
 }
 
-function encodeChunkState(state: PrefixChunkState): unknown[] {
-  return [
-    state.chunkSize,
-    state.totalLength,
-    state.fullChunkHashes.toString('base64'),
-    serializeSha256Midstate(state.tailMidstate),
-    state.chunkRoot,
-  ];
-}
-
-function decodeChunkState(
-  raw: unknown,
-  expectedLength: number,
-): PrefixChunkState | undefined {
-  if (!Array.isArray(raw) || raw.length !== 5) return undefined;
-  const [chunkSize, totalLength, hashesB64, tailSpec, chunkRoot] = raw;
+function parseHeaderLine(
+  line: string,
+  expectedFilePath: string,
+): PersistedIndexHeaderV2 | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj['v'] !== PERSISTED_INDEX_CACHE_VERSION) return undefined;
+  if (obj['fp'] !== expectedFilePath) return undefined;
+  const rawId = obj['id'];
   if (
-    !isNonNegativeInt(chunkSize) ||
-    chunkSize === 0 ||
-    !isNonNegativeInt(totalLength) ||
-    totalLength !== expectedLength ||
-    typeof hashesB64 !== 'string' ||
-    typeof tailSpec !== 'string' ||
-    typeof chunkRoot !== 'string' ||
-    !SHA256_HEX_RE.test(chunkRoot)
+    !Array.isArray(rawId) ||
+    rawId.length !== 2 ||
+    !isNonNegativeFileId(rawId[0]) ||
+    !isNonNegativeFileId(rawId[1])
   ) {
     return undefined;
   }
-  const fullChunkHashes = Buffer.from(hashesB64, 'base64');
-  if (fullChunkHashes.toString('base64') !== hashesB64) return undefined;
-  const expectedFullChunks = Math.floor(totalLength / chunkSize);
-  if (fullChunkHashes.length !== expectedFullChunks * 32) return undefined;
-  const tailMidstate = parseSha256Midstate(tailSpec);
-  if (!tailMidstate || tailMidstate.totalLength !== totalLength % chunkSize) {
+  const snapshotSize = obj['sz'];
+  const lastUpdated = obj['lu'];
+  const estimatedIndexBytes = obj['est'];
+  const bodySha256 = obj['sha256'];
+  if (
+    !isNonNegativeInt(snapshotSize) ||
+    snapshotSize === 0 ||
+    !isIsoTimestamp(lastUpdated) ||
+    !isNonNegativeInt(estimatedIndexBytes) ||
+    typeof bodySha256 !== 'string' ||
+    !SHA256_HEX_RE.test(bodySha256)
+  ) {
     return undefined;
   }
-  const recomputed = computePrefixChunkRoot(
-    chunkSize,
-    totalLength,
-    fullChunkHashes,
-    tailMidstate,
-  );
-  if (recomputed !== chunkRoot) return undefined;
   return {
-    chunkSize,
-    totalLength,
-    fullChunkHashes,
-    tailMidstate,
-    chunkRoot,
+    filePath: expectedFilePath,
+    fileIdentity: { dev: rawId[0], ino: rawId[1] },
+    snapshotSize,
+    lastUpdated,
+    estimatedIndexBytes,
+    bodySha256,
   };
 }
 
 export function serializePersistedTranscriptIndex(
   index: PersistedTranscriptIndex,
   incrementalState?: PersistedIncrementalIndexState,
+  estimatedIndexBytes = 0,
 ): string {
   const by: unknown[] = [];
   for (const [uuid, entry] of index.byUuid) {
@@ -468,7 +495,7 @@ export function serializePersistedTranscriptIndex(
         seg.fragmentIndex,
       );
     }
-    const row: unknown[] = [
+    by.push([
       uuid,
       entry.parentUuid,
       RECORD_TYPE_TO_CODE.get(entry.type) ?? 0,
@@ -483,8 +510,7 @@ export function serializePersistedTranscriptIndex(
       entry.turnResultPromptId ?? null,
       entry.daemonPromptId ?? null,
       encodeTurnHint(entry.turnHint),
-    ];
-    by.push(row);
+    ]);
   }
 
   const phys = index.physicalRecords.map((rec) =>
@@ -530,6 +556,8 @@ export function serializePersistedTranscriptIndex(
         ]
       : ['u', index.executionEngine.sessionId, index.executionEngine.reason];
 
+  // Persist only the one-way prefixSha256 digest (never SHA-256 midstate tail
+  // buffers, which can retain up to 63 raw bytes from the transcript tail).
   let inc: Record<string, unknown> | undefined;
   if (incrementalState && SHA256_HEX_RE.test(incrementalState.prefixSha256)) {
     const bpr: unknown[] = [];
@@ -559,22 +587,18 @@ export function serializePersistedTranscriptIndex(
         incrementalState.executionEngine.hasRecords ? 1 : 0,
         incrementalState.executionEngine.complete ? 1 : 0,
       ],
-      ...(incrementalState.linearMidstate
-        ? { lm: serializeSha256Midstate(incrementalState.linearMidstate) }
-        : {}),
-      ...(incrementalState.chunkState
-        ? { cs: encodeChunkState(incrementalState.chunkState) }
-        : {}),
       bpr,
     };
   }
 
-  return JSON.stringify({
+  const est = isNonNegativeInt(estimatedIndexBytes) ? estimatedIndexBytes : 0;
+  const bodyJson = JSON.stringify({
     v: PERSISTED_INDEX_CACHE_VERSION,
     fp: index.filePath,
     id: [index.fileIdentity.dev, index.fileIdentity.ino],
     sz: index.snapshotSize,
     lu: index.lastUpdated,
+    est,
     st: index.startTime,
     rst: index.restoreStartTime,
     leaf: index.leafUuid,
@@ -592,15 +616,29 @@ export function serializePersistedTranscriptIndex(
     by,
     ...(inc ? { inc } : {}),
   });
+  const bodySha256 = crypto
+    .createHash('sha256')
+    .update(bodyJson, 'utf8')
+    .digest('hex');
+  const headerJson = JSON.stringify({
+    v: PERSISTED_INDEX_CACHE_VERSION,
+    fp: index.filePath,
+    id: [index.fileIdentity.dev, index.fileIdentity.ino],
+    sz: index.snapshotSize,
+    lu: index.lastUpdated,
+    est,
+    sha256: bodySha256,
+  });
+  return `${headerJson}\n${bodyJson}\n`;
 }
 
-export function parsePersistedTranscriptIndex(
-  raw: string,
-  expectedFilePath: string,
+function parsePersistedTranscriptIndexBody(
+  bodyJson: string,
+  header: PersistedIndexHeaderV2,
 ): HydratedPersistedTranscriptIndex | undefined {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(bodyJson);
   } catch {
     return undefined;
   }
@@ -609,32 +647,29 @@ export function parsePersistedTranscriptIndex(
   }
   const obj = parsed as Record<string, unknown>;
   if (obj['v'] !== PERSISTED_INDEX_CACHE_VERSION) return undefined;
-  if (obj['fp'] !== expectedFilePath) return undefined;
+  if (obj['fp'] !== header.filePath) return undefined;
 
   const rawId = obj['id'];
   if (
     !Array.isArray(rawId) ||
     rawId.length !== 2 ||
-    !isNonNegativeFileId(rawId[0]) ||
-    !isNonNegativeFileId(rawId[1])
+    rawId[0] !== header.fileIdentity.dev ||
+    rawId[1] !== header.fileIdentity.ino
   ) {
     return undefined;
   }
-  const fileIdentity: PersistedTranscriptFileIdentity = {
-    dev: rawId[0],
-    ino: rawId[1],
-  };
+  const { fileIdentity, snapshotSize, lastUpdated } = header;
+  if (
+    obj['sz'] !== snapshotSize ||
+    obj['lu'] !== lastUpdated ||
+    obj['est'] !== header.estimatedIndexBytes
+  ) {
+    return undefined;
+  }
 
-  const snapshotSize = obj['sz'];
-  if (!isNonNegativeInt(snapshotSize) || snapshotSize === 0) return undefined;
-  const lastUpdated = obj['lu'];
   const startTime = obj['st'];
   const restoreStartTime = obj['rst'];
-  if (
-    !isIsoTimestamp(lastUpdated) ||
-    !isIsoTimestamp(startTime) ||
-    !isIsoTimestamp(restoreStartTime)
-  ) {
+  if (!isIsoTimestamp(startTime) || !isIsoTimestamp(restoreStartTime)) {
     return undefined;
   }
 
@@ -649,7 +684,7 @@ export function parsePersistedTranscriptIndex(
   const rawEng = obj['eng'];
   if (!Array.isArray(rawEng)) return undefined;
   const snapshot = {
-    filePath: expectedFilePath,
+    filePath: header.filePath,
     dev: fileIdentity.dev,
     ino: fileIdentity.ino,
     size: snapshotSize,
@@ -686,7 +721,6 @@ export function parsePersistedTranscriptIndex(
     return undefined;
   }
 
-  // Decode byUuid first so downstream arrays can validate UUID membership.
   const rawBy = obj['by'];
   if (!Array.isArray(rawBy) || rawBy.length === 0) return undefined;
   const byUuid = new Map<string, PersistedUuidIndexEntry>();
@@ -766,7 +800,7 @@ export function parsePersistedTranscriptIndex(
     const turnHint = decodeTurnHint(rawTurnHint);
     if (!turnHint) return undefined;
 
-    const entry: PersistedUuidIndexEntry = {
+    byUuid.set(uuid, {
       parentUuid,
       sessionIdMatchesFile: (flags & 1) !== 0,
       type: RECORD_TYPES[typeCode]!,
@@ -787,8 +821,7 @@ export function parsePersistedTranscriptIndex(
       ...(navOrdinal !== null ? { navigationOrdinal: navOrdinal } : {}),
       ...(turnResultPromptId !== null ? { turnResultPromptId } : {}),
       ...(daemonPromptId !== null ? { daemonPromptId } : {}),
-    };
-    byUuid.set(uuid, entry);
+    });
   }
 
   if (!byUuid.has(leafUuid) || !byUuid.has(firstRecordUuid)) {
@@ -969,25 +1002,6 @@ export function parsePersistedTranscriptIndex(
       return undefined;
     }
 
-    let linearMidstate: Sha256Midstate | undefined;
-    if (incRec['lm'] !== undefined) {
-      if (typeof incRec['lm'] !== 'string') return undefined;
-      linearMidstate = parseSha256Midstate(incRec['lm']);
-      if (
-        !linearMidstate ||
-        linearMidstate.totalLength !== snapshotSize ||
-        Sha256Incremental.fromMidstate(linearMidstate).digestHex() !== sha
-      ) {
-        return undefined;
-      }
-    }
-
-    let chunkState: PrefixChunkState | undefined;
-    if (incRec['cs'] !== undefined) {
-      chunkState = decodeChunkState(incRec['cs'], snapshotSize);
-      if (!chunkState) return undefined;
-    }
-
     const branchPointRecords = new Map<string, BranchPointRecord>();
     for (const row of rawBpr) {
       if (!Array.isArray(row) || row.length !== 6) return undefined;
@@ -1039,8 +1053,6 @@ export function parsePersistedTranscriptIndex(
       ...(incRst !== undefined ? { rawStartTime: incRst } : {}),
       loopEstimatedBytes: leb,
       prefixSha256: sha,
-      ...(linearMidstate ? { linearMidstate } : {}),
-      ...(chunkState ? { chunkState } : {}),
       endsWithNewline: nl === 1,
     };
   }
@@ -1048,7 +1060,7 @@ export function parsePersistedTranscriptIndex(
   return {
     index: {
       executionEngine,
-      filePath: expectedFilePath,
+      filePath: header.filePath,
       fileIdentity,
       snapshotSize,
       leafUuid,
@@ -1069,6 +1081,26 @@ export function parsePersistedTranscriptIndex(
     },
     ...(incrementalState ? { incrementalState } : {}),
   };
+}
+
+export function parsePersistedTranscriptIndex(
+  raw: string,
+  expectedFilePath: string,
+): HydratedPersistedTranscriptIndex | undefined {
+  const nl = raw.indexOf('\n');
+  if (nl <= 0) return undefined;
+  const headerLine = raw.slice(0, nl);
+  const header = parseHeaderLine(headerLine, expectedFilePath);
+  if (!header) return undefined;
+  let bodyLine = raw.slice(nl + 1);
+  if (bodyLine.endsWith('\n')) bodyLine = bodyLine.slice(0, -1);
+  if (bodyLine.length === 0) return undefined;
+  const actualSha256 = crypto
+    .createHash('sha256')
+    .update(bodyLine, 'utf8')
+    .digest('hex');
+  if (actualSha256 !== header.bodySha256) return undefined;
+  return parsePersistedTranscriptIndexBody(bodyLine, header);
 }
 
 async function ensureSafeSubdir(dir: string): Promise<boolean> {
@@ -1148,6 +1180,61 @@ async function isSafeRegularFileForRead(filePath: string): Promise<boolean> {
   }
 }
 
+async function readHeaderFromHandle(
+  fh: fsp.FileHandle,
+  fileSize: number,
+  expectedFilePath: string,
+): Promise<
+  | {
+      header: PersistedIndexHeaderV2;
+      headBuf: Buffer;
+      bytesRead: number;
+      bodyOffset: number;
+    }
+  | undefined
+> {
+  const peekLen = Math.min(fileSize, HEADER_PEEK_BYTES);
+  const headBuf = Buffer.allocUnsafe(peekLen);
+  const { bytesRead } = await fh.read(headBuf, 0, peekLen, 0);
+  if (bytesRead <= 0) return undefined;
+  const nl = headBuf.subarray(0, bytesRead).indexOf(0x0a);
+  if (nl <= 0) return undefined;
+  const header = parseHeaderLine(
+    headBuf.subarray(0, nl).toString('utf8'),
+    expectedFilePath,
+  );
+  if (!header) return undefined;
+  return { header, headBuf, bytesRead, bodyOffset: nl + 1 };
+}
+
+async function readRemainingBodyBuffer(
+  fh: fsp.FileHandle,
+  fileSize: number,
+  headBuf: Buffer,
+  bytesRead: number,
+  bodyOffset: number,
+): Promise<Buffer | undefined> {
+  const totalBodyLen = fileSize - bodyOffset;
+  if (totalBodyLen <= 0) return undefined;
+  const out = Buffer.allocUnsafe(totalBodyLen);
+  const inHeadLen = Math.max(0, bytesRead - bodyOffset);
+  if (inHeadLen > 0) {
+    headBuf.copy(out, 0, bodyOffset, bytesRead);
+  }
+  let filled = inHeadLen;
+  while (filled < totalBodyLen) {
+    const { bytesRead: n } = await fh.read(
+      out,
+      filled,
+      totalBodyLen - filled,
+      bodyOffset + filled,
+    );
+    if (n <= 0) return undefined;
+    filled += n;
+  }
+  return out[out.length - 1] === 0x0a ? out.subarray(0, out.length - 1) : out;
+}
+
 export type PersistedIndexLookupResult =
   | { kind: 'exact'; hydrated: HydratedPersistedTranscriptIndex }
   | {
@@ -1156,6 +1243,12 @@ export type PersistedIndexLookupResult =
         index: PersistedTranscriptIndex;
         state: PersistedIncrementalIndexState;
       };
+    }
+  | {
+      kind: 'budget_exceeded';
+      measuredBytes: number;
+      limitBytes: number;
+      retryable: boolean;
     }
   | { kind: 'miss' };
 
@@ -1166,39 +1259,142 @@ export async function lookupPersistedTranscriptIndex(params: {
   snapshotSize: number;
   lastUpdated: string;
   minPrefixSize?: number;
+  heapBudget?: PersistedIndexHeapBudget;
   signal?: AbortSignal;
 }): Promise<PersistedIndexLookupResult> {
-  const hydrated = await readPersistedTranscriptIndex({
-    runtimeBaseDir: params.runtimeBaseDir,
-    filePath: params.filePath,
-    signal: params.signal,
-  });
-  if (!hydrated) return { kind: 'miss' };
-  const sameId =
-    hydrated.index.fileIdentity.dev === params.fileIdentity.dev &&
-    hydrated.index.fileIdentity.ino === params.fileIdentity.ino;
-  if (!sameId) return { kind: 'miss' };
-  if (
-    hydrated.index.snapshotSize === params.snapshotSize &&
-    hydrated.index.lastUpdated === params.lastUpdated
-  ) {
-    return { kind: 'exact', hydrated };
+  params.signal?.throwIfAborted();
+  if (isPersistedTranscriptIndexCacheDisabled()) return { kind: 'miss' };
+  if (!(await isCacheAncestrySafeForRead(params.runtimeBaseDir))) {
+    return { kind: 'miss' };
   }
-  if (
-    params.fileIdentity.ino !== 0 &&
-    hydrated.index.snapshotSize > 0 &&
-    hydrated.index.snapshotSize < params.snapshotSize &&
-    hydrated.incrementalState?.endsWithNewline === true &&
-    hydrated.incrementalState.prefixSha256.length > 0 &&
-    (params.minPrefixSize === undefined ||
-      hydrated.index.snapshotSize > params.minPrefixSize)
-  ) {
-    return {
-      kind: 'prefix',
-      base: { index: hydrated.index, state: hydrated.incrementalState },
-    };
+  const cachePath = persistedTranscriptIndexCachePath(
+    params.runtimeBaseDir,
+    params.filePath,
+  );
+  if (!(await isSafeRegularFileForRead(cachePath))) return { kind: 'miss' };
+  const { maxFileBytes } = getEffectiveLimits();
+  let fh: fsp.FileHandle | undefined;
+  try {
+    fh = await fsp.open(cachePath, fs.constants.O_RDONLY | O_NOFOLLOW);
+    params.signal?.throwIfAborted();
+    const st = await fh.stat();
+    if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) {
+      return { kind: 'miss' };
+    }
+    const peek = await readHeaderFromHandle(fh, st.size, params.filePath);
+    if (!peek) return { kind: 'miss' };
+    const { header } = peek;
+    const sameId =
+      header.fileIdentity.dev === params.fileIdentity.dev &&
+      header.fileIdentity.ino === params.fileIdentity.ino;
+    if (!sameId) return { kind: 'miss' };
+
+    const isExact =
+      header.snapshotSize === params.snapshotSize &&
+      header.lastUpdated === params.lastUpdated;
+    const isBetterPrefix =
+      !isExact &&
+      params.fileIdentity.ino !== 0 &&
+      header.snapshotSize > 0 &&
+      header.snapshotSize < params.snapshotSize &&
+      (params.minPrefixSize === undefined ||
+        header.snapshotSize > params.minPrefixSize);
+
+    // Header-first short-circuit: skip body read & JSON.parse when the on-disk
+    // snapshot cannot yield an exact hit or a strictly longer prefix than the
+    // already-cached in-memory base.
+    if (!isExact && !isBetterPrefix) {
+      return { kind: 'miss' };
+    }
+
+    // Pre-read heap headroom gate based on OS-verified file size.
+    if (params.heapBudget && st.size > params.heapBudget.maxHeapGrowthBytes) {
+      return {
+        kind: 'budget_exceeded',
+        measuredBytes: st.size,
+        limitBytes: params.heapBudget.maxHeapGrowthBytes,
+        retryable: true,
+      };
+    }
+
+    const bodyBuf = await readRemainingBodyBuffer(
+      fh,
+      st.size,
+      peek.headBuf,
+      peek.bytesRead,
+      peek.bodyOffset,
+    );
+    params.signal?.throwIfAborted();
+    if (!bodyBuf || bodyBuf.length === 0) return { kind: 'miss' };
+
+    // Verify full payload SHA-256 before trusting header.estimatedIndexBytes
+    // or allocating JS objects via JSON.parse.
+    const actualSha256 = crypto
+      .createHash('sha256')
+      .update(bodyBuf)
+      .digest('hex');
+    if (actualSha256 !== header.bodySha256) {
+      debugLogger.debug(
+        `persisted index cache integrity mismatch path=${cachePath}`,
+      );
+      return { kind: 'miss' };
+    }
+
+    // Pre-parse heap budget gate against the authenticated index byte estimate.
+    if (params.heapBudget) {
+      const effectiveEst = Math.max(header.estimatedIndexBytes, st.size);
+      if (effectiveEst > params.heapBudget.maxIndexBuildBytes) {
+        return {
+          kind: 'budget_exceeded',
+          measuredBytes: effectiveEst,
+          limitBytes: params.heapBudget.maxIndexBuildBytes,
+          retryable: params.heapBudget.transientHeapPressure,
+        };
+      }
+      if (effectiveEst > params.heapBudget.maxHeapGrowthBytes) {
+        return {
+          kind: 'budget_exceeded',
+          measuredBytes: effectiveEst,
+          limitBytes: params.heapBudget.maxHeapGrowthBytes,
+          retryable: true,
+        };
+      }
+    }
+
+    bodyDecodeHookForTest?.(params.filePath);
+    const hydrated = parsePersistedTranscriptIndexBody(
+      bodyBuf.toString('utf8'),
+      header,
+    );
+    if (!hydrated) return { kind: 'miss' };
+
+    if (isExact) {
+      return { kind: 'exact', hydrated };
+    }
+    if (
+      hydrated.incrementalState?.endsWithNewline === true &&
+      hydrated.incrementalState.prefixSha256.length > 0
+    ) {
+      return {
+        kind: 'prefix',
+        base: { index: hydrated.index, state: hydrated.incrementalState },
+      };
+    }
+    return { kind: 'miss' };
+  } catch (error) {
+    if (params.signal?.aborted) throw params.signal.reason;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT') {
+      debugLogger.debug(
+        `persisted index cache read skipped path=${cachePath}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    return { kind: 'miss' };
+  } finally {
+    await fh?.close().catch(() => {});
   }
-  return { kind: 'miss' };
 }
 
 export async function readPersistedTranscriptIndex(params: {
@@ -1228,16 +1424,8 @@ export async function readPersistedTranscriptIndex(params: {
     const raw = await fh.readFile({ encoding: 'utf8' });
     params.signal?.throwIfAborted();
     return parsePersistedTranscriptIndex(raw, params.filePath);
-  } catch (error) {
+  } catch {
     if (params.signal?.aborted) throw params.signal.reason;
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code !== 'ENOENT') {
-      debugLogger.debug(
-        `persisted index cache read skipped path=${cachePath}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
     return undefined;
   } finally {
     await fh?.close().catch(() => {});
@@ -1248,10 +1436,7 @@ async function readExistingCacheHeader(
   cachePath: string,
   expectedFilePath: string,
   maxFileBytes: number,
-): Promise<
-  | { fileIdentity: PersistedTranscriptFileIdentity; snapshotSize: number }
-  | undefined
-> {
+): Promise<PersistedIndexHeaderV2 | undefined> {
   if (!(await isSafeRegularFileForRead(cachePath))) return undefined;
   let fh: fsp.FileHandle | undefined;
   try {
@@ -1260,32 +1445,64 @@ async function readExistingCacheHeader(
     if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) {
       return undefined;
     }
-    const buf = Buffer.alloc(Math.min(st.size, 8192));
-    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-    const head = buf.subarray(0, bytesRead).toString('utf8');
-    // Match the exact prefix layout produced by serializePersistedTranscriptIndex.
-    const match =
-      /^\{"v":1,"fp":("(?:[^"\\]|\\.)*"),"id":\[(\d+),(\d+)\],"sz":(\d+),/.exec(
-        head,
-      );
-    if (!match) return undefined;
-    const fp = JSON.parse(match[1]!) as unknown;
-    if (fp !== expectedFilePath) return undefined;
-    const dev = Number(match[2]);
-    const ino = Number(match[3]);
-    const snapshotSize = Number(match[4]);
-    if (
-      !isNonNegativeFileId(dev) ||
-      !isNonNegativeFileId(ino) ||
-      !isNonNegativeInt(snapshotSize)
-    ) {
-      return undefined;
-    }
-    return { fileIdentity: { dev, ino }, snapshotSize };
+    const peek = await readHeaderFromHandle(fh, st.size, expectedFilePath);
+    return peek?.header;
   } catch {
     return undefined;
   } finally {
     await fh?.close().catch(() => {});
+  }
+}
+
+async function acquirePublishLock(lockPath: string): Promise<number | null> {
+  const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
+  while (true) {
+    let fh: fsp.FileHandle | undefined;
+    try {
+      fh = await fsp.open(
+        lockPath,
+        fs.constants.O_CREAT |
+          fs.constants.O_EXCL |
+          fs.constants.O_WRONLY |
+          O_NOFOLLOW,
+        0o600,
+      );
+      await fh.writeFile(`${process.pid}\n`, 'utf8');
+      const st = await fh.stat();
+      await fh.close();
+      return st.ino;
+    } catch (error) {
+      await fh?.close().catch(() => {});
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'EEXIST') return null;
+      try {
+        const st = await fsp.lstat(lockPath);
+        if (st.isSymbolicLink()) return null;
+        if (Date.now() - st.mtimeMs > STALE_LOCK_FILE_AGE_MS) {
+          await fsp.unlink(lockPath).catch(() => {});
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) return null;
+      const delayMs = 5 + Math.floor(Math.random() * 15);
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+async function releasePublishLock(
+  lockPath: string,
+  ownedIno: number,
+): Promise<void> {
+  try {
+    const st = await fsp.lstat(lockPath);
+    if (!st.isSymbolicLink() && st.ino === ownedIno) {
+      await fsp.unlink(lockPath);
+    }
+  } catch {
+    // Already released or removed.
   }
 }
 
@@ -1314,12 +1531,21 @@ async function prunePersistedIndexCacheDir(
         }
         continue;
       }
+      if (name.endsWith('.lock')) {
+        if (now - st.mtimeMs > STALE_LOCK_FILE_AGE_MS) {
+          await fsp.unlink(fullPath).catch(() => {});
+        }
+        continue;
+      }
+      if (name.endsWith('.v1.json')) {
+        await fsp.unlink(fullPath).catch(() => {});
+        continue;
+      }
       if (!name.endsWith(`.v${PERSISTED_INDEX_CACHE_VERSION}.json`)) continue;
       entries.push({ name, size: st.size, mtimeMs: st.mtimeMs });
     }
     let totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
     if (entries.length <= maxFiles && totalBytes <= maxTotalBytes) return;
-    // Evict oldest files first, sparing the just-written entry.
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
     let remainingCount = entries.length;
     for (const entry of entries) {
@@ -1342,7 +1568,7 @@ export async function writePersistedTranscriptIndex(params: {
   runtimeBaseDir: string;
   index: PersistedTranscriptIndex;
   incrementalState?: PersistedIncrementalIndexState;
-  verifiedFileSize: number;
+  estimatedIndexBytes?: number;
 }): Promise<boolean> {
   if (isPersistedTranscriptIndexCacheDisabled()) return false;
   if (params.index.projectedRecords !== undefined) return false;
@@ -1355,6 +1581,7 @@ export async function writePersistedTranscriptIndex(params: {
     serialized = serializePersistedTranscriptIndex(
       params.index,
       params.incrementalState,
+      params.estimatedIndexBytes,
     );
   } catch {
     return false;
@@ -1373,24 +1600,11 @@ export async function writePersistedTranscriptIndex(params: {
     params.runtimeBaseDir,
     params.index.filePath,
   );
-  const existing = await readExistingCacheHeader(
-    targetPath,
-    params.index.filePath,
-    maxFileBytes,
-  );
-  if (
-    existing &&
-    existing.fileIdentity.dev === params.index.fileIdentity.dev &&
-    existing.fileIdentity.ino === params.index.fileIdentity.ino &&
-    existing.snapshotSize > params.index.snapshotSize &&
-    params.verifiedFileSize >= existing.snapshotSize
-  ) {
-    return false;
-  }
-
   const tmpName = `.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const tmpPath = path.join(cacheDir, tmpName);
+  const lockPath = `${targetPath}.lock`;
   let fh: fsp.FileHandle | undefined;
+  let lockIno: number | null = null;
   try {
     fh = await fsp.open(
       tmpPath,
@@ -1403,7 +1617,52 @@ export async function writePersistedTranscriptIndex(params: {
     await fh.writeFile(serialized, 'utf8');
     await fh.close();
     fh = undefined;
-    // Refuse replacing a symlinked target.
+
+    await beforePublishLockHookForTest?.(
+      params.index.filePath,
+      params.index.snapshotSize,
+    );
+
+    // Serialize header inspection, live transcript stat, and atomic rename
+    // across concurrent processes targeting the same cache entry.
+    lockIno = await acquirePublishLock(lockPath);
+    if (lockIno === null) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return false;
+    }
+
+    let liveStats: fs.Stats;
+    try {
+      liveStats = await fsp.stat(params.index.filePath);
+    } catch {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return false;
+    }
+    if (
+      liveStats.dev !== params.index.fileIdentity.dev ||
+      liveStats.ino !== params.index.fileIdentity.ino ||
+      liveStats.size < params.index.snapshotSize
+    ) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return false;
+    }
+
+    const existing = await readExistingCacheHeader(
+      targetPath,
+      params.index.filePath,
+      maxFileBytes,
+    );
+    if (
+      existing &&
+      existing.fileIdentity.dev === params.index.fileIdentity.dev &&
+      existing.fileIdentity.ino === params.index.fileIdentity.ino &&
+      existing.snapshotSize > params.index.snapshotSize &&
+      liveStats.size >= existing.snapshotSize
+    ) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return false;
+    }
+
     try {
       const targetStat = await fsp.lstat(targetPath);
       if (targetStat.isSymbolicLink()) {
@@ -1413,7 +1672,12 @@ export async function writePersistedTranscriptIndex(params: {
     } catch {
       // ENOENT is the normal case for first write.
     }
+
     await fsp.rename(tmpPath, targetPath);
+    // Release the per-target lock before directory-wide pruning.
+    await releasePublishLock(lockPath, lockIno);
+    lockIno = null;
+
     await prunePersistedIndexCacheDir(
       cacheDir,
       path.basename(targetPath),
@@ -1433,5 +1697,9 @@ export async function writePersistedTranscriptIndex(params: {
       }`,
     );
     return false;
+  } finally {
+    if (lockIno !== null) {
+      await releasePublishLock(lockPath, lockIno);
+    }
   }
 }

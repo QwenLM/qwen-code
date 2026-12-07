@@ -20,7 +20,7 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 ## 目标
 
 1. 消除 `qwen serve` 父 daemon 与工作区 `--acp` 子进程之间**双向**的重复全量索引构建（daemon 读 → 子进程冷恢复，以及子进程冷恢复 → daemon 后续读）。
-2. 支持**跨进程增量扩展**：当进程 A 持久化了快照 `S1`（含 `#19325` 产出的 `prefixSha256` 及可选 `linearMidstate` / `chunkState`）且进程 B 观测到仅追加增长 `S2 > S1` 时，进程 B 从磁盘还原 `S1` 作为增量基线，校验前缀摘要后仅扫描 `[S1 .. S2)`。
+2. 支持**跨进程增量扩展**：当进程 A 持久化了快照 `S1`（仅含单向 `prefixSha256` 摘要，省略 SHA-256 中间状态尾部缓冲以确保零原始转录字节落盘）且进程 B 观测到仅追加增长 `S2 > S1` 时，进程 B 从磁盘还原 `S1` 作为增量基线，经原生 OpenSSL `verifyPrefixSha256` 校验前缀摘要后仅扫描 `[S1 .. S2)`。
 3. 完整保留[不可信持久化转录设计](untrusted-persisted-transcript.zh-CN.md)的全部安全与生命周期不变量：
    - 保持 HTTP transcript / turn-index / turn-hooks / tool-calls 路由继续在父 daemon 本地执行。
    - 不可信次级工作区（`runtime.trusted === false`）绝不读取、写入持久化索引缓存，也不创建缓存目录。
@@ -64,11 +64,13 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 - **目录**：`<runtimeBaseDir>/cache/transcript-index/`（目录权限 `0o700`，父目录 `cache/` 权限 `0o700`）。
   - 独立存放于 `chats/` 之外，确保不干扰会话目录扫描、归档、删除与导出。
   - 自动遵循 `QWEN_RUNTIME_DIR` / `runtimeBaseDir`，天然隔离单测与多运行实例。
-- **文件名**：`<sha256(filePath)>.v1.json`（文件权限 `0o600`）。每个转录路径仅占一个文件；追加与重写通过临时文件 + 原子 `rename` 原地替换。
+- **文件名与 v2 两行信封格式**：`<sha256(filePath)>.v2.json`（文件权限 `0o600`）。每个转录路径仅占一个文件；追加与重写通过临时文件 + 每目标 `.lock` 互斥锁 + 原子 `rename` 原地替换。文件内容为 2 行 NDJSON 信封：
+  - 第 1 行（头信息，`< 8 KiB`）：`{"v":2,"fp":...,"id":[dev,ino],"sz":...,"lu":...,"est":...,"sha256":"<64-hex>"}`，支持只读头部快速跳过，无需读入或解析正文。
+  - 第 2 行（正文）：紧凑 JSON，包含与第 1 行对齐的头字段、物理索引元数据及可选单向 `prefixSha256` 增量状态（绝不落盘 `linearMidstate` 或 `chunkState`，避免未满 64 字节块的尾缓冲泄露最多 63 字节原始转录正文）。`header.sha256` 覆盖第 2 行完整 UTF-8 字节，即使将有效枚举值篡改为另一有效值也会立即 fail-closed。
 - **阈值与上限**：
   - `PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024`（1 MiB）：小于 1 MiB 的转录跳过磁盘缓存读写。
   - `PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024`（32 MiB）：单缓存文件读写上限。
-  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` 与 `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024`（128 MiB）：缓存目录全局容量上限，写入后按最旧 `mtimeMs` 淘汰（同时清理 5 分钟前的残留 `.tmp-*` 文件）。
+  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` 与 `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024`（128 MiB）：缓存目录全局容量上限，写入后按最旧 `mtimeMs` 淘汰（同时清理 5 分钟前的残留 `.tmp-*`、30 秒前的陈旧 `.lock` 与遗留 `.v1.json` 文件）。
 - **总开关**：`QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE=1` 可同时关闭持久化读取与写入（与 `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1` 保持一致）。
 
 ### `getCachedIndex` 中的查询、准入与持久化流程
@@ -76,29 +78,32 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 1. **进程内内存查询（保持不变）**：精确命中内存 `indexCache` 立即返回（`onCacheState('hit')`）；命中在途共享任务则挂载复用（`onCacheState('pending')`）。
 2. **在 `createSharedAbortableTask` 内执行磁盘探测**（同进程并发请求合并为单次磁盘读取）：
    - 当 `allowPersistedIndexCache === true`、`snapshotSize >= minSnapshotBytes` 且未关闭总开关时：
-     - 以 `O_RDONLY | O_NOFOLLOW` 打开 `<cacheDir>/<sha256(filePath)>.v1.json`，校验其为普通文件且体积 `<= 32 MiB`，解析 JSON 并严格校验全部字段与结构不变量（`version === 1`、`filePath` 精确一致、`dev`/`ino` 为非负整数、`snapshotSize > 0`、合法 ISO 时间戳、合法 `executionEngine`、每条段偏移满足 `segment.offset + segment.length <= snapshotSize`、`byUuid.has(leafUuid)` 与 `byUuid.has(firstRecordUuid)`、`runtimeUuids`/`replayUuids`/`navigationTurns`/`branchPointsByAssistantUuid` 引用均落在 `byUuid` 内，以及增量状态字段合法）。
+     - 获取进程级 `transcriptBuildSemaphore` 保护磁盘读取与反序列化（在 `finally` 中释放后再调用 `buildIndex`，防止 `maxConcurrentTranscriptBuilds = 1` 时自死锁），并通过与 `buildIndex` 共享的 `computeIndexHeapBudgets()` 计算本进程堆预算。
+     - 经 `lstat` 符号链接检查后以 `O_RDONLY | O_NOFOLLOW` 打开 `<cacheDir>/<sha256(filePath)>.v2.json`，校验其为普通文件且体积 `<= 32 MiB`，并仅读取第 1 行文件头（`<= 8 KiB`）。
+     - **文件头快速短路**：若 `(filePath, dev, ino)` 不匹配，或磁盘快照既不是 `(snapshotSize, lastUpdated)` 精确命中、也不比进程内已有内存基线更长（`header.sz <= minPrefixSize`），立即关闭 fd 跳过正文读取与 `JSON.parse`（消除同进程追加时的无效解码）。
+     - **读前与解析前堆预算闸门**：读入第 2 行前若 OS 实测 `st.size > maxHeapGrowthBytes`，立即抛出 `SessionTranscriptTooLargeError`（`dimension: 'index'`）；否则读入第 2 行并先校验整行 SHA-256 与 `header.sha256` 一致（保证 `header.est` 真实可信，损坏文件回退重建而非误拒），再在调用 `JSON.parse(bodyLine)` **之前**校验 `header.est` 不超过 `maxIndexBuildBytes` 与 `maxHeapGrowthBytes`；还原后再以 `estimateIndexCacheBytes(index)` 与实测 `heapUsed` 增量复验。
      - **精确命中**（`sameFileIdentity && disk.snapshotSize === snapshotSize && disk.lastUpdated === lastUpdated`）：
        - 调用 `verifiedSnapshotSize(..., allowAppend = true)` 复验活文件状态（与 `buildIndex` 完成后采用同一 fail-closed 守卫）。
        - 上报 `onCacheState('disk_hit')`。
        - 若存在合法 `IncrementalIndexState`，写入 `pendingIncrementalIndexStates`，随后复用既有内存 `indexCache` 准入流程（`resolveAdmissionSizeAndIncrementalState`、按类字节预算、先验后逐回收、`pruneCache()`）。
        - 直接返回还原后的 `TranscriptIndex`，**0 次 `buildIndex` 扫描**。
      - **可增量扩展前缀命中**（无内存基线或 `disk.snapshotSize > inMemoryBase.snapshotSize`，`fileIdentity.ino !== 0`、`sameFileIdentity`、`disk.snapshotSize < snapshotSize`、`disk.incrementalState?.endsWithNewline === true` 且具备合法 64 位十六进制 `prefixSha256`）：
-       - 以磁盘还原的 `TranscriptIndex`（含合法 `linearMidstate` 与 `chunkState`）作为 `buildIndex` 的 `base`。
-       - 上报 `onCacheState('miss')` 并运行 `buildIndex({ ..., base })`，校验 `[0 .. base.snapshotSize)` 前缀摘要（具备 `chunkState` 时直接启用 `#19325` 并行校验）后再仅扫描 `[base.snapshotSize .. snapshotSize)`。
+       - 以磁盘还原的 `TranscriptIndex`（含 `prefixSha256` 增量状态）作为 `buildIndex` 的 `base`。
+       - 上报 `onCacheState('miss')` 并运行 `buildIndex({ ..., base })`，校验 `[0 .. base.snapshotSize)` 前缀摘要后再仅扫描 `[base.snapshotSize .. snapshotSize)`。
    - 未命中（或磁盘缓存关闭 / 低于阈值）时：上报 `onCacheState('miss')` 并运行 `buildIndex({ ..., base })`。
 3. **`buildIndex` 校验通过后持久化**：
    - 仅当 `allowPersistedIndexCache === true`、`verifiedSize !== undefined`、`value.projectedRecords === undefined`、`value.snapshotSize >= minSnapshotBytes` 且未关闭总开关时执行。
-   - 由于 `#19325` 已在 `buildIndex` 内单遍内联产出 `finalizedHash.prefixSha256`（含 `linearMidstate` 与 `chunkState`），完整缓存条目（含增量哈希状态）会在 **`getCachedIndex` 返回前**以原子写入落盘（1–7 ms），消除子进程 `POST /session/:id/load` 返回后父 daemon 紧随其后的 HTTP 读取撞上落盘竞态窗口的问题。
-   - 单调非覆盖守卫：在原子 `rename` 之前，若同 `(dev, ino)` 的既有合法缓存文件已存有严格更大的 `snapshotSize` 且 `<= verifiedSize`，则跳过写入以免旧前缀覆盖新快照。
-   - 原子替换后执行尽力而为的目录裁剪（32 文件 / 128 MiB 上限 + 过期 `.tmp-*` 清理）；任何磁盘写或裁剪错误均非致命，仅记 debug 日志。
+   - 由于 `#19325` 已在 `buildIndex` 内单遍内联产出 `finalizedHash.prefixSha256`，完整缓存条目（含 `prefixSha256` 与 `est = estimateIndexCacheBytes(value)`、不含中间状态尾缓冲）在锁外写入临时文件，并在 **`getCachedIndex` 返回前**原子发布（1–9 ms），消除子进程 `POST /session/:id/load` 返回后父 daemon 紧随其后的 HTTP 读取撞上落盘竞态窗口的问题。
+   - **跨进程互斥锁单调发布**：以 `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`（权限 `0o600`、30 秒陈旧锁回收、250 ms 有界退避）获取 `${targetPath}.lock`，在锁内重新 `stat` 活转录文件获取当前 `(dev, ino, size)` 并读取目标缓存文件头，若同 inode 已存在严格更大的有效快照（`existing.sz > candidate.sz && liveStats.size >= existing.sz`）则跳过替换；若活文件真实发生截短（`liveStats.size < existing.sz`）则允许用新快照替换不可达的旧大快照。释放锁后再执行尽力而为的目录裁剪；任何磁盘写、锁或裁剪错误均非致命，仅记 debug 日志。
 
 ### 安全与故障边界不变量
 
 1. **不可信次级工作区**：`SessionTranscriptReader` 构造函数新增可选参数 `options?: { allowPersistedIndexCache?: boolean }`（默认 `true`）。`packages/cli/src/serve/routes/session.ts` 中 5 处 daemon-local 读取入口全部传入 `{ allowPersistedIndexCache: runtime.trusted }`；为 `false` 时对持久化缓存目录执行零 `stat`/`open`/`mkdir`。
-2. **符号链接防御**：对 `cache/` 与 `cache/transcript-index/` 目录分量做 `lstat` 校验拒绝符号链接；读文件使用 `O_RDONLY | O_NOFOLLOW`，写临时文件使用 `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`（权限 `0o600`）。
-3. **不泄露鉴权结论与正文**：持久化文件仅包含物理字节偏移元数据。每次恢复（包括 `'disk_hit'`）仍在缓存之外执行 `validateFirstRecord` 归属校验，并在返回前执行 `assertIndexSnapshotUnchanged`（`allowAppend = false`）。
-4. **篡改与损坏 fail-closed**：畸形 JSON、版本号不符、`filePath`/`dev`/`ino`/`snapshotSize`/`lastUpdated` 不匹配、越界偏移（`offset + length > snapshotSize`）、悬空 UUID 引用、非法 `chunkRoot` 或读取异常均返回 `undefined` 并透明回退到 `buildIndex`。
-5. **原地前缀改写防御**：等长原地改写并更新 `mtime` 会未命中精确缓存；原地改写前缀后再追加会在 `buildIndex` 的 `prefixSha256` 校验阶段失败并自动回退到从偏移 0 全量重建。
+2. **符号链接防御**：对 `cache/` 与 `cache/transcript-index/` 采用 `lstat`-before-`mkdir` 与 `realpath` 归属包含校验，读路径显式 `lstat` 校验普通文件（覆盖 Windows 下 `O_NOFOLLOW === 0`），并在读（`O_RDONLY | O_NOFOLLOW`）与临时/锁文件创建（`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`，权限 `0o600`）时加 `O_NOFOLLOW`。
+3. **零原文、零鉴权结论、零正文泄露**：持久化文件仅包含物理字节偏移元数据与单向 `prefixSha256` 摘要（绝不写入 SHA-256 中间状态尾缓冲、消息正文或已解码 Managed 投影）。每次恢复（包括 `'disk_hit'`）仍在缓存之外执行 `validateFirstRecord` 归属校验，并在返回前执行 `assertIndexSnapshotUnchanged`（`allowAppend = false`）。
+4. **篡改与损坏 fail-closed**：解析前先对第 2 行做整行 SHA-256 验签，连保持合法枚举类型的单字段篡改也会被拦截；任何头/正文不一致、版本号不符、`filePath`/`dev`/`ino`/`snapshotSize`/`lastUpdated`/`est` 失配、越界偏移（`offset + length > snapshotSize`）、悬空 UUID 引用或读取异常均返回 `undefined` 并透明回退到 `buildIndex`。
+5. **进程堆预算与并发保护**：磁盘加载共用 `transcriptBuildSemaphore`，并在读前、解析前与还原后按与 `buildIndex` 相同的 `maxIndexBuildBytes` / `maxHeapGrowthBytes` 校验，超限时抛出 `SessionTranscriptTooLargeError`。
+6. **原地前缀改写防御**：等长原地改写并更新 `mtime` 会未命中精确缓存；原地改写前缀后再追加会在 `buildIndex` 的 `prefixSha256` 校验阶段失败并自动回退到从偏移 0 全量重建。
 
 ### 遥测与测试开关
 
@@ -107,18 +112,21 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
   - `setSessionTranscriptPersistedIndexCacheMinBytesForTest(bytes)`
   - `setSessionTranscriptPersistedIndexCacheDisabledForTest(disabled)`
   - `setSessionTranscriptPersistedIndexCacheLimitsForTest({ maxFiles, maxTotalBytes, maxFileBytes })`
+  - `setSessionTranscriptPersistedIndexBodyDecodeHookForTest(hook)`
+  - `setSessionTranscriptPersistedIndexBeforePublishLockHookForTest(hook)`
 
 ## 验证计划与验收标准
 
-1. **编解码无损往返**：`serializePersistedTranscriptIndex` → `parsePersistedTranscriptIndex` 还原出的 `TranscriptIndex` 与 `IncrementalIndexState` 与 `buildIndex` 产物逐字段全等，覆盖常规记录、rewind 分支、branch point、工具调用多段记录、`deletedTelemetry`、`gaps`、`navigationTurns`、`executionEngine`（`legacy` 与 `managed`）、`linearMidstate` 与 `chunkState`。
-2. **损坏与安全拒绝**：畸形 JSON、错误版本、`filePath`/`dev`/`ino`/`size`/`mtime` 失配、越界段偏移、悬空 UUID、超限文件（`> maxFileBytes`）以及符号链接目标/缓存目录均干净回退 `buildIndex` 且无未捕获异常。
-3. **目录上限与单调写入**：超过 `maxFiles` 或 `maxTotalBytes` 时淘汰最旧文件；较旧前缀完成不会覆盖同 inode 的较新缓存文件。
-4. **不可信工作区隔离**：`allowPersistedIndexCache: false` 不创建任何目录或文件，也不读取既有缓存文件。
-5. **跨进程 `qwen serve` 端到端实测（真实 `node dist/cli.js serve`）**：
+1. **编解码无损往返与零原文尾部**：`serializePersistedTranscriptIndex` → `parsePersistedTranscriptIndex` 还原出的 `TranscriptIndex` 与基于 `prefixSha256` 的 `IncrementalIndexState` 与 `buildIndex` 产物逐字段全等，且序列化输出绝不包含原始或十六进制编码的转录尾字节（省略 `linearMidstate`/`chunkState`）。
+2. **完整性与安全拒绝**：保持合法类型的枚举篡改（如将导航轮次类别由 `0` 改为 `1`）、畸形 JSON、错误版本、`filePath`/`dev`/`ino`/`size`/`mtime` 失配、越界段偏移、悬空 UUID、超限文件（`> maxFileBytes`）以及符号链接目标/父 `cache/` 目录均干净回退 `buildIndex` 且无未捕获异常。
+3. **堆预算与并发门控**：在受限堆预算（如 401 条记录转录配 64 KiB 预算）下，恢复与 turn-index 均在解析缓存 JSON 正文前以可重试 `SessionTranscriptTooLargeError` 拒绝；在 `maxConcurrentBuilds = 1` 时，磁盘缓存读取在活跃构建后排队。
+4. **文件头快速短路与锁保护单调发布**：同进程已有热内存前缀的追加不触发任何磁盘正文解码；并发新旧写入方绝不令同 inode 缓存倒退为旧快照，真实截短则允许替换不可达大快照；超出 `maxFiles` 或 `maxTotalBytes` 时淘汰最旧条目并清理陈旧 `.tmp-*`、`.lock` 与遗留 `.v1.json` 文件。
+5. **不可信工作区隔离**：`allowPersistedIndexCache: false` 不创建任何目录或文件，也不读取既有缓存文件。
+6. **跨进程 `qwen serve` 端到端实测（真实 `node dist/cli.js serve`）**：
    - **方向 1（daemon 预热 → 子进程冷恢复）**：`GET /session/:id/turn-index` 在 daemon 构建 1 次并落盘 → 新工作区 `--acp` 子进程冷 `POST /session/:id/load` 上报 `index_cache_state = "disk_hit"`，子进程内 `0` 次 `buildIndex`。
    - **方向 2（子进程冷恢复 → daemon 后续读）**：冷 `POST /session/:id/load` 在子进程构建 1 次并落盘 → 紧随其后的父 daemon `GET /session/:id/turn-index`、`GET /session/:id/turns/:promptId/hooks`、`GET /session/:id/transcript` 首次命中磁盘缓存（`index disk cache hit`），随后命中 daemon 内存缓存，父 daemon 内 `0` 次 `buildIndex`。
    - **方向 3（跨进程追加增量扩展）**：一方落盘 `(S1, T1)` 后尾部追加 1 轮 `(S2, T2)`，另一进程从磁盘加载 `S1` 并执行 `mode=incremental startOffset=S1`，不从偏移 0 全量重扫。
-6. **全量门禁通过**：`npm run build && npm run bundle`、`npm run typecheck`、`eslint`、`prettier --check`、`scripts/ts-file-size-ratchet.mjs`、`packages/core` 与 `packages/cli/src/serve` 单元测试套件全部通过。
+7. **全量门禁通过**：`npm run build && npm run bundle`、`npm run typecheck`、`eslint`、`prettier --check`、`scripts/ts-file-size-ratchet.mjs`、`packages/core` 与 `packages/cli/src/serve` 单元测试套件全部通过。
 
 ## 后续工作
 

@@ -154,12 +154,13 @@ import {
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
   resetPersistedTranscriptIndexCacheConfigForTest,
+  setPersistedTranscriptIndexBeforePublishLockHookForTest,
+  setPersistedTranscriptIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheDisabledForTest,
   setPersistedTranscriptIndexCacheLimitsForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
   writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState as IncrementalIndexState,
-  type PersistedIndexCacheLimits,
   type PersistedPhysicalRecordHint as PhysicalRecordHint,
   type PersistedRecordSegment as RecordSegment,
   type PersistedTranscriptFileIdentity as SessionTranscriptFileIdentity,
@@ -2981,6 +2982,99 @@ function newIndexEntry(
   };
 }
 
+function computeIndexHeapBudgets(): {
+  buildHeapUsedStart: number;
+  maxIndexEstimateBytes: number;
+  maxHeapGrowthBytes: number;
+  maxIndexBuildBytes: number;
+  transientHeapPressure: boolean;
+} {
+  const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
+  const buildHeapUsedStart = process.memoryUsage().heapUsed;
+  const heapSizeLimit = getHeapStatistics().heap_size_limit;
+  const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
+  const remainingHeapBudget =
+    availableHeapBudgetForTest ??
+    Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
+  // V8's heap_size_limit exceeds --max-old-space-size by a platform-dependent
+  // margin (~96 MiB on x86_64 Node 26; larger on aarch64/Node 24, where a
+  // 192 MiB old space can report roughly 2x that in heap_size_limit). Deducting
+  // 96 MiB keeps 256+ MiB heaps below Mark-Compact OOM while giving ~512+ MiB
+  // heaps 5/8 headroom above GC noise; smaller heaps on such platforms remain
+  // subject to V8's pre-existing OOM limitation, matching base.
+  const estimatedOldSpaceAvailableBytes = Math.max(
+    0,
+    availableHeapBytes - 96 * 1024 * 1024,
+  );
+  const maxHeapGrowthBytes =
+    availableHeapBudgetForTest ??
+    Math.max(
+      64 * 1024,
+      Math.min(
+        Math.floor((availableHeapBytes * 5) / 8),
+        Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
+      ),
+    );
+  const maxIndexBuildBytes = Math.min(
+    maxIndexEstimateBytes,
+    remainingHeapBudget,
+  );
+  // Only mark a heap-limited estimate rejection retryable when live heap
+  // occupancy is elevated (or a test injects a constrained headroom). An idle
+  // process with a small fixed --max-old-space-size will reject the same file
+  // on every retry.
+  const transientHeapPressure =
+    availableHeapBudgetForTest !== undefined
+      ? remainingHeapBudget < maxIndexEstimateBytes
+      : remainingHeapBudget < maxIndexEstimateBytes &&
+        buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
+  return {
+    buildHeapUsedStart,
+    maxIndexEstimateBytes,
+    maxHeapGrowthBytes,
+    maxIndexBuildBytes,
+    transientHeapPressure,
+  };
+}
+
+function assertIndexWithinHeapBudget(
+  sessionId: string,
+  snapshotSize: number,
+  index: TranscriptIndex,
+  budgets: ReturnType<typeof computeIndexHeapBudgets>,
+): void {
+  const finalEstimatedBytes = estimateIndexCacheBytes(index);
+  if (finalEstimatedBytes > budgets.maxIndexBuildBytes) {
+    const retryable =
+      budgets.transientHeapPressure &&
+      finalEstimatedBytes <= budgets.maxIndexEstimateBytes;
+    throw new SessionTranscriptTooLargeError(
+      sessionId,
+      snapshotSize,
+      budgets.maxIndexBuildBytes,
+      {
+        dimension: 'index',
+        measuredBytes: finalEstimatedBytes,
+        ...(retryable ? { retryable: true } : {}),
+      },
+    );
+  }
+  const finalHeapGrowth =
+    process.memoryUsage().heapUsed - budgets.buildHeapUsedStart;
+  if (finalHeapGrowth > budgets.maxHeapGrowthBytes) {
+    throw new SessionTranscriptTooLargeError(
+      sessionId,
+      snapshotSize,
+      budgets.maxHeapGrowthBytes,
+      {
+        dimension: 'index',
+        measuredBytes: finalHeapGrowth,
+        retryable: true,
+      },
+    );
+  }
+}
+
 async function buildIndex(params: {
   filePath: string;
   fileIdentity: SessionTranscriptFileIdentity;
@@ -3092,45 +3186,14 @@ async function buildIndex(params: {
 
     let acc = createScanAccumulators();
 
-    const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
-    const buildHeapUsedStart = process.memoryUsage().heapUsed;
-    const heapSizeLimit = getHeapStatistics().heap_size_limit;
-    const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
-    const remainingHeapBudget =
-      availableHeapBudgetForTest ??
-      Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
-    // V8's heap_size_limit exceeds --max-old-space-size by a platform-dependent
-    // margin (~96 MiB on x86_64 Node 26; larger on aarch64/Node 24, where a
-    // 192 MiB old space can report roughly 2x that in heap_size_limit). Deducting
-    // 96 MiB keeps 256+ MiB heaps below Mark-Compact OOM while giving ~512+ MiB
-    // heaps 5/8 headroom above GC noise; smaller heaps on such platforms remain
-    // subject to V8's pre-existing OOM limitation, matching base.
-    const estimatedOldSpaceAvailableBytes = Math.max(
-      0,
-      availableHeapBytes - 96 * 1024 * 1024,
-    );
-    const maxHeapGrowthBytes =
-      availableHeapBudgetForTest ??
-      Math.max(
-        64 * 1024,
-        Math.min(
-          Math.floor((availableHeapBytes * 5) / 8),
-          Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
-        ),
-      );
-    const maxIndexBuildBytes = Math.min(
+    const budgets = computeIndexHeapBudgets();
+    const {
+      buildHeapUsedStart,
       maxIndexEstimateBytes,
-      remainingHeapBudget,
-    );
-    // Only mark a heap-limited estimate rejection retryable when live heap
-    // occupancy is elevated (or a test injects a constrained headroom). An idle
-    // process with a small fixed --max-old-space-size will reject the same file
-    // on every retry.
-    const transientHeapPressure =
-      availableHeapBudgetForTest !== undefined
-        ? remainingHeapBudget < maxIndexEstimateBytes
-        : remainingHeapBudget < maxIndexEstimateBytes &&
-          buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
+      maxHeapGrowthBytes,
+      maxIndexBuildBytes,
+      transientHeapPressure,
+    } = budgets;
 
     const processTrimmedLine = (
       text: string,
@@ -3533,34 +3596,7 @@ async function buildIndex(params: {
       byUuid,
       branchPointsByAssistantUuid,
     };
-    const finalEstimatedBytes = estimateIndexCacheBytes(builtIndex);
-    if (finalEstimatedBytes > maxIndexBuildBytes) {
-      const retryable =
-        transientHeapPressure && finalEstimatedBytes <= maxIndexEstimateBytes;
-      throw new SessionTranscriptTooLargeError(
-        sessionId,
-        snapshotSize,
-        maxIndexBuildBytes,
-        {
-          dimension: 'index',
-          measuredBytes: finalEstimatedBytes,
-          ...(retryable ? { retryable: true } : {}),
-        },
-      );
-    }
-    const finalHeapGrowth = process.memoryUsage().heapUsed - buildHeapUsedStart;
-    if (finalHeapGrowth > maxHeapGrowthBytes) {
-      throw new SessionTranscriptTooLargeError(
-        sessionId,
-        snapshotSize,
-        maxHeapGrowthBytes,
-        {
-          dimension: 'index',
-          measuredBytes: finalHeapGrowth,
-          retryable: true,
-        },
-      );
-    }
+    assertIndexWithinHeapBudget(sessionId, snapshotSize, builtIndex, budgets);
 
     const incrementalState: IncrementalIndexState = {
       branchPointRecords,
@@ -3645,17 +3681,59 @@ async function getCachedIndex(params: {
         params.runtimeBaseDir !== undefined &&
         params.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
         !isPersistedTranscriptIndexCacheDisabled();
-      const diskLookup = diskEligible
-        ? await lookupPersistedTranscriptIndex({
+      let diskLookup: Awaited<
+        ReturnType<typeof lookupPersistedTranscriptIndex>
+      > = { kind: 'miss' };
+      if (diskEligible) {
+        const sessionIdForError = path.basename(params.filePath, '.jsonl');
+        const releaseDiskLoad =
+          await transcriptBuildSemaphore.acquire(taskSignal);
+        try {
+          const budgets = computeIndexHeapBudgets();
+          diskLookup = await lookupPersistedTranscriptIndex({
             runtimeBaseDir: params.runtimeBaseDir!,
             filePath: params.filePath,
             fileIdentity: params.fileIdentity,
             snapshotSize: params.snapshotSize,
             lastUpdated: params.lastUpdated,
             minPrefixSize: base?.index.snapshotSize,
+            heapBudget: {
+              maxIndexBuildBytes: budgets.maxIndexBuildBytes,
+              maxHeapGrowthBytes: budgets.maxHeapGrowthBytes,
+              transientHeapPressure: budgets.transientHeapPressure,
+            },
             signal: taskSignal,
-          })
-        : { kind: 'miss' as const };
+          });
+          if (diskLookup.kind === 'budget_exceeded') {
+            throw new SessionTranscriptTooLargeError(
+              sessionIdForError,
+              params.snapshotSize,
+              diskLookup.limitBytes,
+              {
+                dimension: 'index',
+                measuredBytes: diskLookup.measuredBytes,
+                ...(diskLookup.retryable ? { retryable: true } : {}),
+              },
+            );
+          }
+          const hydratedIndex =
+            diskLookup.kind === 'exact'
+              ? diskLookup.hydrated.index
+              : diskLookup.kind === 'prefix'
+                ? diskLookup.base.index
+                : undefined;
+          if (hydratedIndex) {
+            assertIndexWithinHeapBudget(
+              sessionIdForError,
+              params.snapshotSize,
+              hydratedIndex,
+              budgets,
+            );
+          }
+        } finally {
+          releaseDiskLoad();
+        }
+      }
       let value: TranscriptIndex;
       let hydratedFromDisk = false;
       if (diskLookup.kind === 'exact') {
@@ -3827,7 +3905,7 @@ async function getCachedIndex(params: {
           runtimeBaseDir: params.runtimeBaseDir!,
           index: value,
           incrementalState: incrementalForPersist,
-          verifiedFileSize: verifiedSize,
+          estimatedIndexBytes: estimateIndexCacheBytes(value),
         });
       }
       return value;
@@ -7145,27 +7223,14 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   noteAdmission();
 }
 
-export function setSessionTranscriptPersistedIndexCacheMinBytesForTest(
-  bytes: number | undefined,
-): void {
-  setPersistedTranscriptIndexCacheMinBytesForTest(bytes);
-}
-
-export function setSessionTranscriptPersistedIndexCacheDisabledForTest(
-  disabled: boolean | undefined,
-): void {
-  setPersistedTranscriptIndexCacheDisabledForTest(disabled);
-}
-
-export function setSessionTranscriptPersistedIndexCacheLimitsForTest(
-  limits: PersistedIndexCacheLimits | undefined,
-): void {
-  setPersistedTranscriptIndexCacheLimitsForTest(limits);
-}
-
 export {
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
   persistedTranscriptIndexCachePath as getSessionTranscriptPersistedIndexCachePathForTest,
+  setPersistedTranscriptIndexBeforePublishLockHookForTest as setSessionTranscriptPersistedIndexBeforePublishLockHookForTest,
+  setPersistedTranscriptIndexBodyDecodeHookForTest as setSessionTranscriptPersistedIndexBodyDecodeHookForTest,
+  setPersistedTranscriptIndexCacheDisabledForTest as setSessionTranscriptPersistedIndexCacheDisabledForTest,
+  setPersistedTranscriptIndexCacheLimitsForTest as setSessionTranscriptPersistedIndexCacheLimitsForTest,
+  setPersistedTranscriptIndexCacheMinBytesForTest as setSessionTranscriptPersistedIndexCacheMinBytesForTest,
 };
 
 export function setSessionTranscriptMaxConcurrentBuildsForTest(

@@ -229,6 +229,7 @@ import {
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptMaxLineBytesForTest,
   setSessionTranscriptMaxPromptTailRecordsForTest,
+  setSessionTranscriptPersistedIndexBodyDecodeHookForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
@@ -6825,6 +6826,134 @@ describe('SessionTranscriptReader', () => {
       filePath,
     );
     await expect(fs.stat(cacheFile)).rejects.toThrow();
+  });
+
+  it('never writes raw transcript tail bytes into the persisted cache and rejects valid-type enum corruption via SHA-256', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const secret = 'SECRET_TAIL_SENTINEL_987654321';
+    const filePath = await writeRecords(chain('hello prompt', secret));
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    const firstTurns = await reader.readTurnIndexPage(sessionId);
+    expect(firstTurns.turns[0]?.kind).toBe('prompt');
+    expect(builds.count).toBe(1);
+
+    const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const rawCache = await fs.readFile(cacheFile, 'utf8');
+    expect(rawCache).not.toContain(secret);
+    expect(rawCache).not.toContain(Buffer.from(secret, 'utf8').toString('hex'));
+
+    // Mutate a navigation turn kind from valid enum 0 ('prompt') to valid enum
+    // 1 ('realtime'): schema types still match, but payload SHA-256 must fail
+    // closed and trigger a clean rebuild returning the true 'prompt' kind.
+    const [headerLine, bodyLine] = rawCache.trimEnd().split('\n');
+    const body = JSON.parse(bodyLine!) as Record<string, unknown>;
+    const nav = body['nav'] as unknown[][];
+    expect(nav[0]![2]).toBe(0);
+    nav[0]![2] = 1;
+    await fs.writeFile(
+      cacheFile,
+      `${headerLine}\n${JSON.stringify(body)}\n`,
+      'utf8',
+    );
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const healedTurns = await reader.readTurnIndexPage(sessionId);
+    expect(healedTurns.turns[0]?.kind).toBe('prompt');
+    expect(builds.count).toBe(2);
+  });
+
+  it('enforces current-process heap budget and build concurrency semaphore on persisted disk cache loads', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    await writeRecords(
+      linear('r-', 0, 400, null, (i) => `record payload ${i}`),
+    );
+    const reader = newReader();
+    await reader.readTurnIndexPage(sessionId);
+
+    // Clear memory cache and constrain heap budget to 64 KiB: both restore and
+    // turn-index must reject with retryable SessionTranscriptTooLargeError
+    // before decoding the cached JSON body.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptAvailableHeapBudgetForTest(64 * 1024);
+    let bodyDecodes = 0;
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(() => {
+      bodyDecodes += 1;
+    });
+    await expect(
+      reader.readRestoreProjection(sessionId, NONE),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SessionTranscriptTooLargeError &&
+        err.dimension === 'index' &&
+        err.retryable === true,
+    );
+    await expect(reader.readTurnIndexPage(sessionId)).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof SessionTranscriptTooLargeError &&
+        err.dimension === 'index' &&
+        err.retryable === true,
+    );
+    expect(bodyDecodes).toBe(0);
+
+    // Concurrency semaphore: a disk-cached load queues behind an active build
+    // when maxConcurrentBuilds = 1 and only decodes once the slot frees.
+    setSessionTranscriptAvailableHeapBudgetForTest(undefined);
+    setSessionTranscriptMaxConcurrentBuildsForTest(1);
+    await writeRecords(
+      linear('o-', 0, 20, null, (i) => `other payload ${i}`, otherSessionId),
+      otherSessionId,
+    );
+    let diskPromise: ReturnType<typeof reader.readTurnIndexPage> | undefined;
+    let sawDiskQueuedBehindActiveBuild = false;
+    let bodyDecodesWhileQueued = -1;
+    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
+      if (!diskPromise) {
+        // Launch the disk-cached read while otherPromise is actively holding
+        // the single build semaphore slot inside buildIndex.
+        diskPromise = reader.readTurnIndexPage(sessionId);
+        return;
+      }
+      const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
+      if (
+        !sawDiskQueuedBehindActiveBuild &&
+        stats.active === 1 &&
+        stats.queued === 1
+      ) {
+        sawDiskQueuedBehindActiveBuild = true;
+        bodyDecodesWhileQueued = bodyDecodes;
+      }
+    });
+
+    await reader.readTurnIndexPage(otherSessionId);
+    expect(diskPromise).toBeDefined();
+    await diskPromise;
+    expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+    expect(bodyDecodesWhileQueued).toBe(0);
+    expect(bodyDecodes).toBe(1);
+  });
+
+  it('skips decoding stale disk cache body on same-process append when in-memory prefix is already warm', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const reader = newReader();
+    await reader.readTurnIndexPage(sessionId);
+
+    let bodyDecodes = 0;
+    setSessionTranscriptPersistedIndexBodyDecodeHookForTest(() => {
+      bodyDecodes += 1;
+    });
+    await appendRecords(
+      filePath,
+      record('u2', 'a1', 'small same-process append'),
+    );
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(2);
+    expect(bodyDecodes).toBe(0);
   });
 
   it('evicts the least-recently-used index after 32 cached sessions', async () => {

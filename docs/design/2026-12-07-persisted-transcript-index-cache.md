@@ -20,7 +20,7 @@ Because `indexCache` is a process-local `Map`, two redundant full-file index bui
 ## Goals
 
 1. Eliminate duplicate full-file transcript index builds across the `qwen serve` parent daemon and workspace `--acp` child in **both directions** (daemon read → child cold restore, and child cold restore → daemon follow-up reads).
-2. Support **cross-process incremental extension**: when Process A persists snapshot `S1` (with `prefixSha256` and optional `linearMidstate` / `chunkState` from #19325) and Process B observes append-only growth `S2 > S1`, Process B hydrates `S1` as its incremental base, verifies the prefix digest, and scans only `[S1 .. S2)`.
+2. Support **cross-process incremental extension**: when Process A persists snapshot `S1` (with the one-way `prefixSha256` digest, omitting SHA-256 midstate tail buffers so zero raw transcript bytes ever enter the cache) and Process B observes append-only growth `S2 > S1`, Process B hydrates `S1` as its incremental base, verifies the prefix digest via native OpenSSL `verifyPrefixSha256`, and scans only `[S1 .. S2)`.
 3. Preserve all security and lifecycle invariants of the [untrusted persisted transcript design](untrusted-persisted-transcript.md):
    - Keep HTTP transcript/turn-index/turn-hooks/tool-calls routes daemon-local.
    - Untrusted secondary workspaces (`runtime.trusted === false`) never read, write, or create directories in the persisted index cache.
@@ -64,11 +64,13 @@ Compact JSON (array-of-tuples for `byUuid` and `physicalRecords` with a boolean 
 - **Directory**: `<runtimeBaseDir>/cache/transcript-index/` (mode `0o700`, parent `cache/` mode `0o700`).
   - Keeping cache files outside `chats/` guarantees zero interference with session catalog scanning, archiving, deletion, or export.
   - Respects `QWEN_RUNTIME_DIR` / `runtimeBaseDir` automatically for full test and multi-runtime isolation.
-- **Filename**: `<sha256(filePath)>.v1.json` (mode `0o600`). One file per transcript path; appends and rewrites replace it atomically via temp file + `rename`.
+- **Filename & v2 Envelope Format**: `<sha256(filePath)>.v2.json` (mode `0o600`). One file per transcript path; appends and rewrites replace it atomically via temp file + per-target `.lock` + `rename`. Each file is a 2-line NDJSON envelope:
+  - Line 1 (header, `< 8 KiB`): `{"v":2,"fp":...,"id":[dev,ino],"sz":...,"lu":...,"est":...,"sha256":"<64-hex>"}` allowing header-only peek without reading or parsing the body.
+  - Line 2 (body): compact JSON containing the echoed header fields plus the physical index metadata and optional one-way `prefixSha256` incremental state (never `linearMidstate` or `chunkState`, whose incomplete 64-byte block tail buffers could otherwise retain up to 63 raw transcript bytes). `header.sha256` covers the exact UTF-8 bytes of Line 2 so even type-valid enum tampering fails closed.
 - **Limits**:
   - `PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024` (1 MiB). Transcripts below 1 MiB skip disk cache read/write.
   - `PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024` (32 MiB) per serialized cache file (both read ceiling and write ceiling).
-  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` and `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024` (128 MiB) global cache-directory cap, pruned by oldest `mtimeMs` after writes (plus stale `.tmp-*` cleanup older than 5 minutes).
+  - `PERSISTED_INDEX_CACHE_MAX_FILES = 32` and `PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES = 128 * 1024 * 1024` (128 MiB) global cache-directory cap, pruned by oldest `mtimeMs` after writes (plus stale `.tmp-*` cleanup older than 5 minutes, stale `.lock` cleanup older than 30 seconds, and legacy `.v1.json` removal).
 - **Kill switch**: `QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE=1` disables both persisted reads and writes (mirroring `QWEN_DISABLE_RUST_TRANSCRIPT_INDEX=1`).
 
 ### Lookup, Admission, and Persistence Flow in `getCachedIndex`
@@ -76,29 +78,32 @@ Compact JSON (array-of-tuples for `byUuid` and `physicalRecords` with a boolean 
 1. **In-memory lookup (unchanged)**: exact in-memory `indexCache` hit returns immediately (`onCacheState('hit')`); in-flight shared task attaches (`onCacheState('pending')`).
 2. **Inside `createSharedAbortableTask`** (so concurrent callers in the same process coalesce onto a single disk read):
    - When `allowPersistedIndexCache === true` and `snapshotSize >= minSnapshotBytes` and persisted cache is not disabled:
-     - Probe `<cacheDir>/<sha256(filePath)>.v1.json` with `O_RDONLY | O_NOFOLLOW`, verify regular file and size `<= 32 MiB`, parse JSON, and strictly validate all fields and structural invariants (`version === 1`, exact `filePath`, finite non-negative `dev`/`ino`, `0 < snapshotSize`, valid ISO timestamps, valid `executionEngine`, `segment.offset + segment.length <= snapshotSize`, `byUuid.has(leafUuid)`, `byUuid.has(firstRecordUuid)`, valid `runtimeUuids`/`replayUuids`/`navigationTurns`/`branchPointsByAssistantUuid` membership, and valid `incrementalState` if present).
+     - Acquire the process-wide `transcriptBuildSemaphore` around disk lookup and hydration (releasing in `finally` before calling `buildIndex` so `maxConcurrentTranscriptBuilds = 1` cannot self-deadlock), and compute the current process's heap budgets via the same `computeIndexHeapBudgets()` helper `buildIndex` uses.
+     - Open `<cacheDir>/<sha256(filePath)>.v2.json` after `lstat` symlink checks with `O_RDONLY | O_NOFOLLOW`, verify regular file and size `<= 32 MiB`, and read only the first header line (`<= 8 KiB`).
+     - **Header-first short-circuit**: if `(filePath, dev, ino)` do not match, or the on-disk snapshot is neither an exact `(snapshotSize, lastUpdated)` match nor a strictly longer prefix than any resident in-memory `base` (`header.sz > minPrefixSize`), close the fd immediately without reading or parsing Line 2 (eliminating wasted decode work on same-process appends).
+     - **Pre-read & pre-parse heap budget gates**: reject with `SessionTranscriptTooLargeError` (`dimension: 'index'`) before reading Line 2 if OS `st.size > maxHeapGrowthBytes`; otherwise read Line 2, verify its full SHA-256 against `header.sha256` first (so `header.est` is cryptographically authenticated and corrupted files fall back to `buildIndex` rather than false-DoSing), then check `header.est` against `maxIndexBuildBytes` and `maxHeapGrowthBytes` **before** calling `JSON.parse(bodyLine)`. After hydrating, re-verify `estimateIndexCacheBytes(index)` and live `heapUsed` growth against the same budgets.
      - **Exact hit** (`sameFileIdentity && disk.snapshotSize === snapshotSize && disk.lastUpdated === lastUpdated`):
        - Re-verify the live file via `verifiedSnapshotSize(..., allowAppend = true)` (same fail-closed guard as `buildIndex` completion).
        - Call `onCacheState('disk_hit')`.
        - Attach hydrated `IncrementalIndexState` to `pendingIncrementalIndexStates` (when present) and run the exact existing in-memory `indexCache` admission (`resolveAdmissionSizeAndIncrementalState`, class budgets, fit-before-evict reclaim, `pruneCache()`).
        - Return `hydratedIndex` with **zero `buildIndex` scans**.
      - **Extendable prefix hit** (`!inMemoryBase` or `disk.snapshotSize > inMemoryBase.snapshotSize`, `fileIdentity.ino !== 0`, `sameFileIdentity`, `disk.snapshotSize < snapshotSize`, `disk.incrementalState?.endsWithNewline === true`, valid 64-hex `prefixSha256`):
-       - Use `hydratedIndex` (with its `incrementalState`, including `linearMidstate` & `chunkState` when valid) as `base` for `buildIndex`.
-       - Call `onCacheState('miss')` and run `buildIndex({ ..., base })`, which verifies `[0 .. base.snapshotSize)` against `prefixSha256` (using `#19325` parallel verification when `chunkState` is present) before scanning `[base.snapshotSize .. snapshotSize)`.
+       - Use `hydratedIndex` (with its `prefixSha256` incremental state) as `base` for `buildIndex`.
+       - Call `onCacheState('miss')` and run `buildIndex({ ..., base })`, which verifies `[0 .. base.snapshotSize)` against `prefixSha256` before scanning `[base.snapshotSize .. snapshotSize)`.
    - On miss (or when persisted cache is disabled / below threshold): call `onCacheState('miss')` and run `buildIndex({ ..., base })`.
 3. **Persistence after verified `buildIndex`**:
    - Only runs when `allowPersistedIndexCache === true`, `verifiedSize !== undefined`, `value.projectedRecords === undefined`, `value.snapshotSize >= minSnapshotBytes`, and persisted cache is not disabled.
-   - Because #19325 produces `finalizedHash.prefixSha256` (plus `linearMidstate` and `chunkState`) inline during `buildIndex`, the full cache entry including incremental hash state is serialized and written atomically **before `getCachedIndex` resolves** (1–7 ms), eliminating the race window where an immediate follow-up daemon HTTP read arrives before the child finishes persisting.
-   - Monotonic no-clobber guard: before atomic rename, if an existing valid cache file for the same `(dev, ino)` already stores a strictly larger `snapshotSize` that is still `<= verifiedSize`, skip replacing it with the older prefix.
-   - After atomic rename, run best-effort directory pruning (32 files / 128 MiB cap + stale `.tmp-*` cleanup). Any disk write/prune error is non-fatal and logged only at debug level.
+   - Because #19325 produces `finalizedHash.prefixSha256` inline during `buildIndex`, the full cache entry (with `prefixSha256` and `est = estimateIndexCacheBytes(value)`, without midstate tail buffers) is serialized to a temp file outside the lock and published atomically **before `getCachedIndex` resolves** (1–9 ms), eliminating the race window where an immediate follow-up daemon HTTP read arrives before the child finishes persisting.
+   - **Cross-process lock-guarded monotonic publish**: acquire `${targetPath}.lock` (`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`, mode `0o600`, 30 s stale-lock reclaim, 250 ms bounded backoff), re-stat the live transcript file inside the lock to obtain its current `(dev, ino, size)`, read the target file's header line, and skip `rename` if a newer same-inode snapshot (`existing.sz > candidate.sz`) is still live (`liveStats.size >= existing.sz`); genuine truncations (`liveStats.size < existing.sz`) are allowed to replace the unreachable larger snapshot. Release the lock before best-effort directory pruning. Any disk write/lock/prune error is non-fatal and logged only at debug level.
 
 ### Security & Failure-Mode Invariants
 
 1. **Untrusted secondary workspaces**: `SessionTranscriptReader` accepts optional `options?: { allowPersistedIndexCache?: boolean }` (default `true`). All 5 daemon-local reader call sites in `packages/cli/src/serve/routes/session.ts` pass `{ allowPersistedIndexCache: runtime.trusted }`. When `false`, the reader performs zero `stat`/`open`/`mkdir` calls on the persisted cache directory.
-2. **Symlink defense**: Refuse symlinked `cache/`, `cache/transcript-index/`, or target cache files via `lstat` checks on directory components and `O_NOFOLLOW` on both read (`O_RDONLY | O_NOFOLLOW`) and temp-file creation (`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`, mode `0o600`).
-3. **No authorization or payload leakage**: Only physical byte-offset index metadata is written. `validateFirstRecord` continues to run outside the cache on every restore (including `'disk_hit'`), and `assertIndexSnapshotUnchanged` (`allowAppend = false`) continues to run before every restore returns.
-4. **Tampering / corruption fail-closed**: Any malformed JSON, wrong version, mismatched `filePath`/`dev`/`ino`/`snapshotSize`/`lastUpdated`, out-of-bounds segment offset (`offset + length > snapshotSize`), dangling UUID reference, invalid `chunkRoot`, or unreadable file returns `undefined` and transparently falls back to `buildIndex`.
-5. **In-place prefix rewrite defense**: An equal-size in-place rewrite with updated `mtime` misses exact match; an in-place prefix rewrite followed by append fails `prefixSha256` verification inside `buildIndex` and falls back to a full rebuild from offset 0.
+2. **Symlink defense**: Refuse symlinked `cache/`, `cache/transcript-index/`, or target cache files via `lstat`-before-`mkdir` checks, `realpath` containment under `runtimeBaseDir`, `lstat` regular-file checks on reads (covering Windows where `O_NOFOLLOW === 0`), and `O_NOFOLLOW` on both read (`O_RDONLY | O_NOFOLLOW`) and temp/lock file creation (`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`, mode `0o600`).
+3. **No raw transcript text, authorization, or payload leakage**: Only physical byte-offset index metadata and one-way `prefixSha256` digests are written (never SHA-256 midstate tail buffers, message bodies, or decoded Managed projections). `validateFirstRecord` continues to run outside the cache on every restore (including `'disk_hit'`), and `assertIndexSnapshotUnchanged` (`allowAppend = false`) continues to run before every restore returns.
+4. **Tampering / corruption fail-closed**: Full SHA-256 verification over Line 2 catches even type-valid enum flips before `JSON.parse`; any header/body mismatch, wrong version, mismatched `filePath`/`dev`/`ino`/`snapshotSize`/`lastUpdated`/`est`, out-of-bounds segment offset (`offset + length > snapshotSize`), dangling UUID reference, or unreadable file returns `undefined` and transparently falls back to `buildIndex`.
+5. **Process heap & concurrency safety**: Disk cache loads share `transcriptBuildSemaphore` and enforce the exact `maxIndexBuildBytes` / `maxHeapGrowthBytes` limits of `buildIndex` before parsing and after hydration, rejecting oversized allocations with `SessionTranscriptTooLargeError`.
+6. **In-place prefix rewrite defense**: An equal-size in-place rewrite with updated `mtime` misses exact match; an in-place prefix rewrite followed by append fails `prefixSha256` verification inside `buildIndex` and falls back to a full rebuild from offset 0.
 
 ### Telemetry & Test Controls
 
@@ -107,18 +112,21 @@ Compact JSON (array-of-tuples for `byUuid` and `physicalRecords` with a boolean 
   - `setSessionTranscriptPersistedIndexCacheMinBytesForTest(bytes)`
   - `setSessionTranscriptPersistedIndexCacheDisabledForTest(disabled)`
   - `setSessionTranscriptPersistedIndexCacheLimitsForTest({ maxFiles, maxTotalBytes, maxFileBytes })`
+  - `setSessionTranscriptPersistedIndexBodyDecodeHookForTest(hook)`
+  - `setSessionTranscriptPersistedIndexBeforePublishLockHookForTest(hook)`
 
 ## Validation Plan & Acceptance Criteria
 
-1. **Codec lossless round-trip**: `serializePersistedTranscriptIndex` → `parsePersistedTranscriptIndex` produces a `TranscriptIndex` and `IncrementalIndexState` deeply equal to `buildIndex`'s output across full transcripts, rewound branches, branch points, tool-call segments, `deletedTelemetry`, `gaps`, `navigationTurns`, `executionEngine` (both `legacy` and `managed`), `linearMidstate`, and `chunkState`.
-2. **Corruption & security rejection**: Corrupted JSON, wrong version, mismatched `filePath`/`dev`/`ino`/`size`/`mtime`, out-of-bounds segments, dangling UUIDs, oversized cache files (`> maxFileBytes`), and symlinked target/cache-dir paths all fall back cleanly to `buildIndex` with zero uncaught errors.
-3. **Directory bounds & monotonic writes**: Exceeding `maxFiles` or `maxTotalBytes` prunes oldest entries; older prefix completion never clobbers a newer same-inode cache file.
-4. **Untrusted workspace isolation**: `allowPersistedIndexCache: false` creates zero directories/files and never reads pre-existing cache files.
-5. **Cross-process `qwen serve` E2E (real `node dist/cli.js serve`)**:
+1. **Codec lossless round-trip & zero plaintext tail**: `serializePersistedTranscriptIndex` → `parsePersistedTranscriptIndex` produces a `TranscriptIndex` and `prefixSha256`-backed `IncrementalIndexState` deeply equal to `buildIndex`'s output while never writing raw or hex-encoded tail bytes (`linearMidstate`/`chunkState` omitted).
+2. **Integrity & security rejection**: Valid-type enum tampering (e.g. flipping a navigation turn kind from `0` to `1`), corrupted JSON, wrong version, mismatched `filePath`/`dev`/`ino`/`size`/`mtime`, out-of-bounds segments, dangling UUIDs, oversized cache files (`> maxFileBytes`), and symlinked target/parent `cache/` paths all fall back cleanly to `buildIndex` with zero uncaught errors.
+3. **Heap budget & concurrency gating**: Under a constrained heap budget (e.g. 64 KiB on a 401-record transcript), both restore and turn-index reject with retryable `SessionTranscriptTooLargeError` before decoding the cached JSON body; under `maxConcurrentBuilds = 1`, disk-cached loads queue behind active builds.
+4. **Header-first short-circuit & lock-guarded monotonic publish**: Same-process appends with a warm in-memory prefix perform zero disk body decodes; concurrent older/newer writers never regress a newer same-inode cache file, while genuine truncations replace unreachable larger snapshots; exceeding `maxFiles` or `maxTotalBytes` prunes oldest entries and cleans stale `.tmp-*`, `.lock`, and `.v1.json` files.
+5. **Untrusted workspace isolation**: `allowPersistedIndexCache: false` creates zero directories/files and never reads pre-existing cache files.
+6. **Cross-process `qwen serve` E2E (real `node dist/cli.js serve`)**:
    - **Direction 1 (daemon warm → child cold restore)**: `GET /session/:id/turn-index` builds once in daemon and writes persisted cache → cold `POST /session/:id/load` in fresh `--acp` child records `index_cache_state = "disk_hit"`, `0` `buildIndex` runs in child.
    - **Direction 2 (child cold restore → daemon follow-up reads)**: cold `POST /session/:id/load` builds once in child and writes persisted cache → immediate `GET /session/:id/turn-index`, `GET /session/:id/turns/:promptId/hooks`, and `GET /session/:id/transcript` in parent daemon hit disk cache (`index disk cache hit`) then daemon memory cache with `0` `buildIndex` runs in daemon.
    - **Direction 3 (cross-process append)**: after child or daemon persists `(S1, T1)`, appending 1 turn `(S2, T2)` causes the other process to hydrate `S1` from disk and run `mode=incremental startOffset=S1` instead of a full scan from 0.
-6. **All existing gates pass**: `npm run build && npm run bundle`, `npm run typecheck`, `eslint`, `prettier --check`, `scripts/ts-file-size-ratchet.mjs`, `packages/core` and `packages/cli/src/serve` unit suites.
+7. **All existing gates pass**: `npm run build && npm run bundle`, `npm run typecheck`, `eslint`, `prettier --check`, `scripts/ts-file-size-ratchet.mjs`, `packages/core` and `packages/cli/src/serve` unit suites.
 
 ## Follow-Up Work
 
