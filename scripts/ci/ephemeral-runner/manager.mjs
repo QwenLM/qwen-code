@@ -1211,6 +1211,13 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
+  // A lock token is "pid:uuid"; only a live process can own the lock. Empty
+  // or unparseable residue is stale and reclaimable.
+  const isLiveToken = (text) => {
+    const pid = Number(text.split(':')[0]);
+    return Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid);
+  };
+
   // Atomically claim manager.lock with our token. link() is an exclusive
   // create, so at most one manager wins; the settle window re-reads the file
   // to refuse when a concurrent reclaim replaced our freshly linked token.
@@ -1240,10 +1247,23 @@ export function createManager(config, dependencies = {}) {
         }
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
-        // Quarantine the existing lock with rename(), the exclusive step a
-        // read-then-unlink cannot provide: concurrent reclaimers lose the
-        // rename and retry instead of both unlinking and re-linking over one
-        // another, which could hand the lock to two managers at once.
+        // Decide whether the existing lock names a live process before
+        // touching it. Quarantining a live owner would briefly remove its
+        // ownership marker while it is still running.
+        let existing = '';
+        try {
+          existing = (await readFile(lockPath, 'utf8')).trim();
+        } catch {
+          existing = '';
+        }
+        if (isLiveToken(existing)) {
+          throw new Error('Could not acquire manager lock');
+        }
+        // The lock is stale (dead PID or empty/unparseable residue). Quarantine
+        // it with rename(), the exclusive step a read-then-unlink cannot
+        // provide: concurrent reclaimers lose the rename and retry instead of
+        // both unlinking and re-linking over one another, which could hand the
+        // lock to two managers at once.
         const stalePath = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
         try {
           await rename(lockPath, stalePath);
@@ -1251,26 +1271,22 @@ export function createManager(config, dependencies = {}) {
           if (renameError.code === 'ENOENT') continue;
           throw renameError;
         }
-        let existing = '';
+        // Re-read the quarantined file: a concurrent reclaimer may have linked
+        // a fresh token between the read above and this rename. Restore a live
+        // token atomically instead of deleting it.
+        existing = '';
         try {
           existing = (await readFile(stalePath, 'utf8')).trim();
         } catch {
           existing = '';
         }
-        // Only a live process can own the lock. Empty or unparseable residue
-        // is stale and reclaimable.
-        const pid = Number(existing.split(':')[0]);
-        if (Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid)) {
-          // A live owner was quarantined: put its lock back and refuse rather
-          // than evicting a concurrent holder.
-          try {
-            await link(stalePath, lockPath);
-          } catch (restoreError) {
-            if (restoreError.code !== 'EEXIST') throw restoreError;
-          }
-          await rm(stalePath, { force: true });
+        if (isLiveToken(existing)) {
+          // rename() overwrites whatever a racer linked during the window, so a
+          // live owner's token is always put back and never deleted.
+          await rename(stalePath, lockPath);
           throw new Error('Could not acquire manager lock');
         }
+        // Confirmed stale: drop the residue and retry the link.
         await rm(stalePath, { force: true });
       }
     }
