@@ -8410,7 +8410,6 @@ class QwenAgent implements Agent {
             }).merged,
           );
         } catch (error) {
-          firstSyncError ??= error;
           failedForeignSnapshots.add(foreignKey);
           foreignMergedByWorkspace.set(foreignKey, undefined);
           debugLogger.warn(

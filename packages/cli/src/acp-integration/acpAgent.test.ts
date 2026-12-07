@@ -24359,6 +24359,129 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('workspaceChange permissions reload acknowledges when a foreign workspace snapshot throws while still applying removals', async () => {
+    const bootstrapRoot = '/work/project-a';
+    const worktreeB = '/work/project-a/.qwen/worktrees/slug-b';
+    let bootstrapMerged: Record<string, unknown> = {
+      permissions: { allow: ['Bash(python:*)'], ask: [], deny: [] },
+    };
+    const bootstrapSettings = {
+      get merged() {
+        return bootstrapMerged;
+      },
+      reloadScopesFromDiskAtomically: vi.fn(() => {
+        bootstrapMerged = { permissions: { allow: [], ask: [], deny: [] } };
+        return true;
+      }),
+      getSystemHooks: vi.fn().mockReturnValue(undefined),
+      getUserHooks: vi.fn().mockReturnValue({}),
+      getProjectHooks: vi.fn().mockReturnValue({}),
+    } as unknown as LoadedSettings;
+    vi.mocked(loadSettings).mockImplementation((cwd?: string) => {
+      if (cwd === worktreeB) {
+        throw new Error(
+          `Error in ${worktreeB}/.qwen/settings.json: malformed JSON`,
+        );
+      }
+      return bootstrapSettings;
+    });
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const makeAutoPm = (root: string) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => ['Bash(python:*)'],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        getCoreTools: () => undefined,
+        getProjectRoot: () => root,
+        getCwd: () => root,
+        getApprovalMode: () => 'auto',
+      } as unknown as ConstructorParameters<
+        (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+      >[0]);
+      pm.initialize();
+      return pm;
+    };
+    const pmA = makeAutoPm(bootstrapRoot);
+    const pmB = makeAutoPm(worktreeB);
+
+    const agentPromise = runAcpAgent(
+      {
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(bootstrapRoot),
+      } as unknown as Config,
+      bootstrapSettings,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    const sessions = (agent as unknown as { sessions: Map<string, unknown> })
+      .sessions;
+    sessions.set('root-session', {
+      getId: () => 'root-session',
+      isIdle: () => true,
+      cancelPendingPrompt: vi.fn(),
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(bootstrapRoot),
+        storage: { getProjectRoot: () => bootstrapRoot },
+        isTrustedFolder: () => true,
+        getPermissionManager: () => pmA,
+      }),
+    });
+    sessions.set('worktree-session', {
+      getId: () => 'worktree-session',
+      isIdle: () => true,
+      cancelPendingPrompt: vi.fn(),
+      getConfig: () => ({
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(worktreeB),
+        storage: { getProjectRoot: () => worktreeB },
+        isTrustedFolder: () => true,
+        getPermissionManager: () => pmB,
+      }),
+    });
+
+    try {
+      const result = await agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceChange,
+        {
+          v: 1,
+          revision: 1,
+          kind: 'permissions',
+          tightening: true,
+          cwd: bootstrapRoot,
+          scope: 'user',
+        },
+      );
+      expect(result).toEqual({ v: 1, revision: 1, acknowledged: true });
+
+      pmA.restoreDangerousRules();
+      pmB.restoreDangerousRules();
+      expect(
+        await pmA.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('ask');
+      expect(
+        await pmB.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('ask');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('keeps a workspace-scope permission change out of a worktree session', async () => {
     let mergedSettings: Record<string, unknown> = {
       permissions: { allow: [], ask: [], deny: [] },
