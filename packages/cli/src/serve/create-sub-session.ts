@@ -1272,67 +1272,6 @@ export function createSubSessionLauncher(
     }
   };
 
-  const closeUnattachedSpawnedSession = async (
-    bridge: AcpSessionBridge,
-    sessionId: string,
-    timedOut: boolean,
-  ): Promise<void> => {
-    if (typeof bridge.closeSession !== 'function') return;
-    if (!timedOut) {
-      let summary:
-        | ReturnType<AcpSessionBridge['getSessionSummary']>
-        | undefined;
-      try {
-        summary = bridge.getSessionSummary?.(sessionId);
-      } catch {
-        return;
-      }
-      if (
-        summary?.activeWorkState !== 'active' &&
-        summary?.hasRunningBackgroundTasks !== true
-      ) {
-        return;
-      }
-    }
-    let closeTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        bridge.closeSession(sessionId, undefined, {
-          reason: timedOut ? 'sub_session_timeout' : 'sub_session_settled',
-          ...(timedOut ? {} : { closeIfUnheld: true }),
-          requireZeroAttaches: true,
-          agentCloseTimeoutMs: ACTIVE_WORK_CLOSE_TIMEOUT_MS,
-        }),
-        new Promise<never>((_, reject) => {
-          closeTimer = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `Timed out closing unattached sub-session ${sessionId}`,
-                ),
-              ),
-            ACTIVE_WORK_CLOSE_TIMEOUT_MS + ROLLBACK_CLOSE_WATCHDOG_SLACK_MS,
-          );
-          closeTimer.unref();
-        }),
-      ]);
-    } catch (error) {
-      if (
-        error instanceof SessionNotFoundError &&
-        (error.code === 'session_not_found' || error.code === 'session_closing')
-      ) {
-        return;
-      }
-      log.debug(
-        'sub-session: unattached post-turn close failed',
-        sessionId,
-        error,
-      );
-    } finally {
-      clearTimeout(closeTimer);
-    }
-  };
-
   const rollbackChildSession = async (
     bridge: AcpSessionBridge,
     sessionId: string,
@@ -1790,9 +1729,6 @@ export function createSubSessionLauncher(
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
           parentSessionId: info.callerSessionId,
-          ...(!byPerson && !isScheduledTaskRunSource(info)
-            ? { ephemeralSubSession: true }
-            : {}),
           ...(info.sourceType ? { sourceType: info.sourceType } : {}),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
           ...(info.model ? { modelServiceId: info.model } : {}),
@@ -2110,7 +2046,6 @@ export function createSubSessionLauncher(
         const targetStopped = () =>
           remote !== undefined && stopAc.signal.reason === 'workspace_stopped';
         void (async () => {
-          let drainTimedOut = false;
           try {
             let notification:
               | ReturnType<typeof buildSentCompletionNotification>
@@ -2163,7 +2098,6 @@ export function createSubSessionLauncher(
               )
                 return;
               if (completion.stopReason === 'timeout') {
-                drainTimedOut = true;
                 writeStderrLine(
                   `qwen serve: sub-session ${sessionId} drain timed out after ` +
                     `${Math.round(sentModeDrainTimeoutMs / 60_000)}min; releasing its ` +
@@ -2241,26 +2175,6 @@ export function createSubSessionLauncher(
             // free the slot.
             releaseOnce();
             remote?.releaseCompletionSlot?.();
-            // Fire post-turn cleanup off the slot-release path so a slow or
-            // wedged child never blocks subsequent launches. `doSpawn`
-            // registers a synthetic spawn clientId in `entry.clientIds` that
-            // the launcher never detaches, so `maybeCloseIdleSession` skips
-            // `prompt_settled` while `clientIds.size > 0`; firing the
-            // conditional close here tears down orphaned transient shells right
-            // after turn settlement instead of waiting for the idle reaper.
-            if (
-              !reusing &&
-              !standalone &&
-              !byPerson &&
-              !isScheduledTaskRunSource(info) &&
-              !stopAc.signal.aborted
-            ) {
-              void closeUnattachedSpawnedSession(
-                bridge,
-                sessionId,
-                drainTimedOut,
-              );
-            }
           }
         })();
         return {
@@ -2357,19 +2271,6 @@ export function createSubSessionLauncher(
           firstTurn,
           turnError,
         ]);
-        if (
-          !reusing &&
-          !standalone &&
-          !byPerson &&
-          !isScheduledTaskRunSource(info) &&
-          !stopAc.signal.aborted
-        ) {
-          void closeUnattachedSpawnedSession(
-            bridge,
-            sessionId,
-            stopReason === 'timeout',
-          );
-        }
         return {
           sessionId,
           ...(remote ? { workspaceCwd: boundWorkspace } : {}),

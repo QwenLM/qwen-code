@@ -7,6 +7,16 @@
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
+  childHoldsAreFresh as isChildHoldsFresh,
+  entryHasLocalWorkSnapshot,
+  hasNonShellHoldCategories,
+  isOrphanedUnattachedSubSession,
+  isUnattachedSubSession,
+  parseRefusedCloseHolds,
+  persistSubSessionParentLink,
+  recordClosedParentSession,
+} from './sub-session-parent-lifecycle.js';
+import {
   applySessionStartupConfig,
   parseSessionStartupConfig,
   type SessionStartupConfig,
@@ -167,12 +177,10 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
 import {
-  ACTIVE_WORK_ABORT_TRANSIENT_PARAM,
+  ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
-  ACTIVE_WORK_MAX_SESSION_HOLDS,
-  ACTIVE_WORK_STALE_INTERVALS,
   type ActiveWorkHeartbeatCapabilityV1,
   type ActiveWorkHoldCategory,
   type ActiveWorkSnapshotV1,
@@ -257,9 +265,11 @@ import type {
   BridgeConversationDirectoryExpectation,
   ChangeSessionCwdRequest,
   ChangeSessionCwdResult,
+  BridgeAutoMemoryTopic,
   BridgeWorkspaceMemoryDreamResult,
   BridgeWorkspaceMemoryForgetRequest,
   BridgeWorkspaceMemoryForgetResult,
+  BridgeWorkspaceMemoryForgetMatch,
   BridgeWorkspaceMemoryRememberRequest,
   BridgeWorkspaceMemoryRememberResult,
   BridgeSessionTranscriptPage,
@@ -302,11 +312,6 @@ import type {
 import { MCP_RESTART_SERVER_DEADLINE_MS } from './mcpTimeouts.js';
 import { defaultSpawnChannelFactory } from './spawnChannel.js';
 import { writeStderrLine } from './internal/stderrLine.js';
-import {
-  parseWorkspaceMemoryDreamResult,
-  parseWorkspaceMemoryForgetResult,
-  parseWorkspaceMemoryRememberResult,
-} from './workspace-memory-parsers.js';
 import {
   BridgeClient,
   clearGoalTurn,
@@ -762,7 +767,6 @@ interface SessionEntry {
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
   parentSessionId?: string;
-  ephemeralSubSession?: boolean;
   /** Immutable creator attribution, persisted in the transcript when present. */
   sourceType?: string;
   sourceId?: string;
@@ -1197,6 +1201,154 @@ function extractPermissionResponseMetadata(
     metadata['expectedPlanExecutionMode'] = expectedPlanExecutionMode;
   }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
+}
+
+function parseWorkspaceMemoryRememberResult(
+  response: unknown,
+): BridgeWorkspaceMemoryRememberResult {
+  if (
+    response === null ||
+    typeof response !== 'object' ||
+    Array.isArray(response)
+  ) {
+    throw new Error('Malformed workspace memory remember response');
+  }
+  const record = response as Record<string, unknown>;
+  const summary = record['summary'];
+  const filesTouched = record['filesTouched'];
+  const touchedScopes = record['touchedScopes'];
+  if (
+    (summary !== undefined && typeof summary !== 'string') ||
+    !Array.isArray(filesTouched) ||
+    !filesTouched.every((file) => typeof file === 'string') ||
+    !Array.isArray(touchedScopes) ||
+    !touchedScopes.every((scope) => scope === 'user' || scope === 'project')
+  ) {
+    throw new Error('Malformed workspace memory remember response');
+  }
+  return {
+    ...(summary === undefined ? {} : { summary }),
+    filesTouched: filesTouched as string[],
+    touchedScopes: touchedScopes as Array<'user' | 'project'>,
+  };
+}
+
+function isBridgeAutoMemoryTopic(
+  value: unknown,
+): value is BridgeAutoMemoryTopic {
+  return (
+    value === 'user' ||
+    value === 'feedback' ||
+    value === 'project' ||
+    value === 'reference'
+  );
+}
+
+function touchedScopesFromTopics(
+  topics: BridgeAutoMemoryTopic[],
+): Array<'user' | 'project'> {
+  const scopes = new Set<'user' | 'project'>();
+  for (const topic of topics) {
+    scopes.add(topic === 'user' || topic === 'feedback' ? 'user' : 'project');
+  }
+  return (['user', 'project'] as const).filter((scope) => scopes.has(scope));
+}
+
+function isBridgeMemoryScope(value: unknown): value is 'user' | 'project' {
+  return value === 'user' || value === 'project';
+}
+
+function parseWorkspaceMemoryForgetMatch(
+  value: unknown,
+): BridgeWorkspaceMemoryForgetMatch | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    !isBridgeAutoMemoryTopic(record['topic']) ||
+    typeof record['summary'] !== 'string' ||
+    typeof record['filePath'] !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    topic: record['topic'],
+    summary: record['summary'],
+    filePath: record['filePath'],
+  };
+}
+
+function parseWorkspaceMemoryForgetResult(
+  response: unknown,
+): BridgeWorkspaceMemoryForgetResult {
+  if (
+    response === null ||
+    typeof response !== 'object' ||
+    Array.isArray(response)
+  ) {
+    throw new Error('Malformed workspace memory forget response');
+  }
+  const record = response as Record<string, unknown>;
+  const summary = record['summary'];
+  const removedEntries = record['removedEntries'];
+  const touchedTopics = record['touchedTopics'];
+  const touchedScopes = record['touchedScopes'];
+  const parsedRemovedEntries = Array.isArray(removedEntries)
+    ? removedEntries.map(parseWorkspaceMemoryForgetMatch)
+    : [];
+  if (
+    (summary !== undefined && typeof summary !== 'string') ||
+    !Array.isArray(removedEntries) ||
+    parsedRemovedEntries.some((entry) => entry === null) ||
+    !Array.isArray(touchedTopics) ||
+    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
+    (touchedScopes !== undefined &&
+      (!Array.isArray(touchedScopes) ||
+        !touchedScopes.every(isBridgeMemoryScope)))
+  ) {
+    throw new Error('Malformed workspace memory forget response');
+  }
+  const parsedTouchedTopics = touchedTopics as BridgeAutoMemoryTopic[];
+  return {
+    ...(summary === undefined ? {} : { summary }),
+    removedEntries: parsedRemovedEntries as BridgeWorkspaceMemoryForgetMatch[],
+    touchedTopics: parsedTouchedTopics,
+    touchedScopes:
+      touchedScopes === undefined
+        ? touchedScopesFromTopics(parsedTouchedTopics)
+        : (touchedScopes as Array<'user' | 'project'>),
+  };
+}
+
+function parseWorkspaceMemoryDreamResult(
+  response: unknown,
+): BridgeWorkspaceMemoryDreamResult {
+  if (
+    response === null ||
+    typeof response !== 'object' ||
+    Array.isArray(response)
+  ) {
+    throw new Error('Malformed workspace memory dream response');
+  }
+  const record = response as Record<string, unknown>;
+  const summary = record['summary'];
+  const touchedTopics = record['touchedTopics'];
+  const dedupedEntries = record['dedupedEntries'];
+  if (
+    (summary !== undefined && typeof summary !== 'string') ||
+    !Array.isArray(touchedTopics) ||
+    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
+    typeof dedupedEntries !== 'number' ||
+    !Number.isFinite(dedupedEntries)
+  ) {
+    throw new Error('Malformed workspace memory dream response');
+  }
+  return {
+    ...(summary === undefined ? {} : { summary }),
+    touchedTopics: touchedTopics as BridgeAutoMemoryTopic[],
+    dedupedEntries,
+  };
 }
 
 function pickUserInputEchoMeta(meta: unknown): Record<string, unknown> {
@@ -2933,69 +3085,25 @@ export function createSessionControlPlane(
     }
   }
 
-  /**
-   * Daemon-owned facts only: prompts this daemon accepted (queued *or*
-   * dispatched), side requests and notifications in flight to the child.
-   * These never depend on the child reporting anything, which is why they
-   * stay authoritative for a channel that never negotiated.
-   */
-  function entryHasLocalWork(entry: SessionEntry): boolean {
-    return (
-      (entry.mcpAppCalls?.size ?? 0) > 0 ||
-      entry.pendingPromptCount > 0 ||
-      entry.pendingAgentNotificationCount > 0 ||
-      entry.sideRequestCount > 0 ||
-      !!entry.backgroundTurn
-    );
-  }
+  const entryHasLocalWork = (entry: SessionEntry): boolean =>
+    entryHasLocalWorkSnapshot(entry);
 
-  /**
-   * Whether the child's cached hold set is recent enough to be evidence of
-   * anything. Anything older than the grading window is not a report that the
-   * Session is idle, it is the absence of a report.
-   */
-  function childHoldsAreFresh(
+  const childHoldsAreFresh = (
     entry: SessionEntry,
     capability: Pick<ActiveWorkHeartbeatCapabilityV1, 'intervalMs'>,
-  ): boolean {
-    if (entry.childHoldsAt === null) return false;
-    return (
-      Date.now() - entry.childHoldsAt <=
-      capability.intervalMs * ACTIVE_WORK_STALE_INTERVALS
-    );
-  }
+  ): boolean => isChildHoldsFresh(entry.childHoldsAt, capability);
 
-  /**
-   * Whether the child has told us, recently enough to count, that it is
-   * holding work for this Session. Positive knowledge only — a channel that
-   * never negotiated and one that has gone quiet both answer `false` here,
-   * because neither is a report *of work*.
-   */
-  function childReportsHeldWork(entry: SessionEntry): boolean {
+  const childReportsHeldWork = (
+    entry: SessionEntry,
+    nonShellOnly = false,
+  ): boolean => {
     const owner = channelInfoForEntry(entry);
     if (!owner?.harness.activeWork) return false;
     if (!childHoldsAreFresh(entry, owner.harness.activeWork)) return false;
-    return entry.childHolds !== null && entry.childHolds.size > 0;
-  }
-
-  function isEphemeralUnattachedSubSession(entry: SessionEntry): boolean {
-    return (
-      entry.ephemeralSubSession === true &&
-      entry.attachCount === 0 &&
-      !entry.promptActive &&
-      entry.pendingPromptList.length === 0 &&
-      !entry.goalTurnActive &&
-      entry.backgroundTurn === undefined
-    );
-  }
-
-  function childReportsNonTransientHeldWork(entry: SessionEntry): boolean {
-    if (!childReportsHeldWork(entry) || entry.childHolds === null) return false;
-    for (const category of entry.childHolds.values()) {
-      if (category !== 'shell') return true;
-    }
-    return false;
-  }
+    return nonShellOnly
+      ? hasNonShellHoldCategories(entry.childHolds)
+      : entry.childHolds !== null && entry.childHolds.size > 0;
+  };
 
   /**
    * Whether the child's side of this Session's state is currently unknown:
@@ -3113,7 +3221,11 @@ export function createSessionControlPlane(
    */
   function entryIsAutoCloseCandidate(
     entry: SessionEntry,
-    opts?: { allowChannelSubscribers?: boolean },
+    opts?: {
+      allowChannelSubscribers?: boolean;
+      allowShellOnlyHolds?: boolean;
+      ignorePromptSettledGrace?: boolean;
+    },
   ): boolean {
     if (!entryCanStartConditionalClose(entry, true)) return false;
     // A channel worker keeps one SSE pump per cached route open. That pump is
@@ -3156,15 +3268,14 @@ export function createSessionControlPlane(
     // window so a poll-based client can reconnect without forcing a
     // session-rebuild epoch_reset resync.
     if (
+      opts?.ignorePromptSettledGrace !== true &&
       entry.promptSettledAt !== null &&
       sessionPromptSettledCloseGraceMs > 0 &&
       Date.now() - entry.promptSettledAt < sessionPromptSettledCloseGraceMs
     ) {
       return false;
     }
-    return isEphemeralUnattachedSubSession(entry)
-      ? !childReportsNonTransientHeldWork(entry)
-      : !childReportsHeldWork(entry);
+    return !childReportsHeldWork(entry, opts?.allowShellOnlyHolds === true);
   }
 
   /**
@@ -3310,6 +3421,23 @@ export function createSessionControlPlane(
       });
       return;
     }
+    if (isOrphanedUnattachedSubSession(entry, closedParentSessionIds)) {
+      if (
+        !entryIsAutoCloseCandidate(entry, {
+          allowShellOnlyHolds: true,
+          ignorePromptSettledGrace: true,
+        })
+      ) {
+        return;
+      }
+      await closeIfChildUnheld(entry, {
+        trigger: reason,
+        closeReason: 'parent_session_closed',
+        allowCondemnedOwnerClose: true,
+        allowShellOnlyHolds: true,
+      });
+      return;
+    }
     if (!entryIsAutoCloseCandidate(entry)) return;
     if (entry.clientIds.size > 0) return;
     await closeIfChildUnheld(entry, {
@@ -3317,6 +3445,30 @@ export function createSessionControlPlane(
       closeReason: 'last_client_detached',
       allowCondemnedOwnerClose: true,
     });
+  }
+
+  function cascadeParentSessionClosed(parentSessionId: string): void {
+    const children = recordClosedParentSession(
+      closedParentSessionIds,
+      byId,
+      parentSessionId,
+    );
+    for (const child of children) {
+      if (
+        !entryIsAutoCloseCandidate(child, {
+          allowShellOnlyHolds: true,
+          ignorePromptSettledGrace: true,
+        })
+      ) {
+        continue;
+      }
+      void closeIfChildUnheld(child, {
+        trigger: 'parent_closed',
+        closeReason: 'parent_session_closed',
+        allowCondemnedOwnerClose: true,
+        allowShellOnlyHolds: true,
+      });
+    }
   }
 
   /**
@@ -3338,6 +3490,7 @@ export function createSessionControlPlane(
       trigger: string;
       closeReason: string;
       allowCondemnedOwnerClose: boolean;
+      allowShellOnlyHolds?: boolean;
       context?: BridgeClientRequestContext;
       closeOpts?: CloseSessionOpts;
     },
@@ -3348,7 +3501,13 @@ export function createSessionControlPlane(
     }
     entry.activeWorkCloseInFlight = true;
     try {
-      if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
+      if (
+        !(await confirmChildUnheld(
+          entry,
+          opts.allowCondemnedOwnerClose,
+          opts.allowShellOnlyHolds === true,
+        ))
+      ) {
         return;
       }
       // Re-check identity, not just liveness. `closeSessionImpl` re-resolves
@@ -3410,6 +3569,7 @@ export function createSessionControlPlane(
   async function confirmChildUnheld(
     entry: SessionEntry,
     allowCondemnedOwnerClose: boolean,
+    allowShellOnlyHolds = false,
   ): Promise<boolean> {
     const info = channelInfoForEntry(entry);
     if (!info?.harness.activeWork) return true;
@@ -3427,8 +3587,8 @@ export function createSessionControlPlane(
         entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: entry.sessionId,
           [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
-          ...(isEphemeralUnattachedSubSession(entry)
-            ? { [ACTIVE_WORK_ABORT_TRANSIENT_PARAM]: true }
+          ...(allowShellOnlyHolds
+            ? { [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]: true }
             : {}),
           drainTimeoutMs: sessionCloseDrainBudgetMs(
             ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -3449,27 +3609,8 @@ export function createSessionControlPlane(
       }
       // Refused: adopt a bounded hold set so the cache reflects the reason we
       // are backing off rather than the stale set that sent us here.
-      const holds = response['holds'];
-      if (
-        Array.isArray(holds) &&
-        holds.length <= ACTIVE_WORK_MAX_SESSION_HOLDS
-      ) {
-        const adopted = new Map<string, ActiveWorkHoldCategory>();
-        for (const hold of holds) {
-          if (typeof hold !== 'object' || hold === null) continue;
-          const record = hold as Record<string, unknown>;
-          const id = record['id'];
-          const category = record['category'];
-          if (
-            typeof id === 'string' &&
-            typeof category === 'string' &&
-            ACTIVE_WORK_HOLD_CATEGORIES.includes(
-              category as ActiveWorkHoldCategory,
-            )
-          ) {
-            adopted.set(id, category as ActiveWorkHoldCategory);
-          }
-        }
+      const adopted = parseRefusedCloseHolds(response['holds']);
+      if (adopted !== null) {
         entry.childHolds = adopted;
         entry.childHoldsAt = Date.now();
       }
@@ -3552,6 +3693,9 @@ export function createSessionControlPlane(
       const previouslyHeld = entry.childHolds
         ? entry.childHolds.size > 0
         : undefined;
+      const previouslyHadNonShellHolds = hasNonShellHoldCategories(
+        entry.childHolds,
+      );
       const running = report
         ? report.hasRunningBackgroundTasks
         : entry.hasRunningBackgroundTasks === undefined
@@ -3597,16 +3741,11 @@ export function createSessionControlPlane(
         entry.activeWorkCloseFailures = 0;
         entry.activeWorkCloseRetryAt = null;
         if (
-          isEphemeralUnattachedSubSession(entry) &&
-          entry.lastTurnEndedAtMs !== undefined &&
-          entryIsAutoCloseCandidate(entry) &&
-          !childReportsNonTransientHeldWork(entry)
+          previouslyHadNonShellHolds &&
+          !hasNonShellHoldCategories(holds) &&
+          isOrphanedUnattachedSubSession(entry, closedParentSessionIds)
         ) {
-          void closeIfChildUnheld(entry, {
-            trigger: 'child_transient_only',
-            closeReason: 'sub_session_settled',
-            allowCondemnedOwnerClose: true,
-          });
+          void maybeCloseIdleSession(entry, 'child_shell_only');
         }
       }
     }
@@ -4408,9 +4547,11 @@ export function createSessionControlPlane(
         // Shared guards first (`pendingPromptCount` rather than `promptActive`,
         // so queued prompts and the FIFO hand-off gap between two prompts also
         // block the reap), then the reaper's own TTL policy on top.
+        const allowShellOnlyHolds = isUnattachedSubSession(entry);
         if (
           !entryIsAutoCloseCandidate(entry, {
             allowChannelSubscribers: true,
+            allowShellOnlyHolds,
           })
         ) {
           continue;
@@ -4437,6 +4578,7 @@ export function createSessionControlPlane(
           trigger: 'idle_timeout',
           closeReason: 'idle_timeout',
           allowCondemnedOwnerClose: true,
+          allowShellOnlyHolds,
         });
       }
     }, sessionReapIntervalMs);
@@ -4451,6 +4593,7 @@ export function createSessionControlPlane(
   }
 
   const byId = new Map<string, SessionEntry>();
+  const closedParentSessionIds = new Set<string>();
   const forwardRunningPromptCancel = async (
     entry: SessionEntry,
     pending: PendingPromptEntry,
@@ -5318,6 +5461,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      cascadeParentSessionClosed(sid);
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
           `qwen serve: failed to close attachments for closed channel session ${JSON.stringify(sid)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -5666,7 +5810,6 @@ export function createSessionControlPlane(
     selection?: BridgeExecutionSelection,
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
-    ephemeralSubSession?: boolean,
   ): Promise<BridgeSession> {
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
@@ -5974,9 +6117,6 @@ export function createSessionControlPlane(
         undefined,
         {
           parentSessionId,
-          ...(ephemeralSubSession === true
-            ? { ephemeralSubSession: true }
-            : {}),
           sourceType,
           sourceId,
           worktree,
@@ -6018,61 +6158,17 @@ export function createSessionControlPlane(
       // instead. Only sub-sessions carry a parent.
       let parentSessionPersisted: boolean | undefined;
       if (entry.parentSessionId) {
-        const parentDeadline = Date.now() + initTimeoutMs;
-        let lastParentErr: string | undefined;
-        for (
-          let attempt = 1;
-          attempt <= MAX_PARENT_PERSIST_ATTEMPTS;
-          attempt++
-        ) {
-          const remaining = parentDeadline - Date.now();
-          if (remaining <= 0) {
-            parentSessionPersisted = false;
-            lastParentErr = 'deadline exceeded';
-            break;
-          }
-          try {
-            const parentResult = await raceLongLived(
-              withTimeout(
-                entry.connection.extMethod(
-                  SERVE_CONTROL_EXT_METHODS.sessionParent,
-                  {
-                    sessionId: entry.sessionId,
-                    parentSessionId: entry.parentSessionId,
-                  },
-                ),
-                remaining,
-                'sessionParent',
-              ),
-              getTransportClosedReject(entry),
-            );
-            // A reachable child gives a definitive answer — do not retry a
-            // `persisted: false` (recording service off; a retry can't fix it).
-            parentSessionPersisted =
-              (parentResult as { persisted?: boolean } | undefined)
-                ?.persisted === true;
-            break;
-          } catch (err) {
-            lastParentErr = err instanceof Error ? err.message : String(err);
-            const terminal =
-              err instanceof BridgeTimeoutError ||
-              err instanceof BridgeChannelClosedError ||
-              attempt === MAX_PARENT_PERSIST_ATTEMPTS;
-            if (terminal) {
-              parentSessionPersisted = false;
-              break;
-            }
-            // else: immediate transient rejection — retry within the deadline.
-          }
-        }
-        if (parentSessionPersisted === false) {
-          // One diagnostic covering both the cause and the API consequence.
-          writeStderrLine(
-            `qwen serve: parentSessionId for ${entry.sessionId} was not persisted ` +
-              `(${lastParentErr ?? 'unknown'}) — the parent link is live-only ` +
-              `until restart (reported to the caller via parentSessionPersisted=false)`,
-          );
-        }
+        parentSessionPersisted = await persistSubSessionParentLink({
+          sessionId: entry.sessionId,
+          parentSessionId: entry.parentSessionId,
+          connection: entry.connection,
+          initTimeoutMs,
+          maxAttempts: MAX_PARENT_PERSIST_ATTEMPTS,
+          withTimeout,
+          raceLongLived,
+          transportClosedReject: getTransportClosedReject(entry),
+          writeStderrLine,
+        });
       }
 
       let sourcePersisted: boolean | undefined;
@@ -7669,7 +7765,6 @@ export function createSessionControlPlane(
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
       parentSessionId?: string;
-      ephemeralSubSession?: boolean;
       sourceType?: string;
       sourceId?: string;
       worktree?: {
@@ -7692,9 +7787,6 @@ export function createSessionControlPlane(
       createdAt: new Date().toISOString(),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
-        : {}),
-      ...(options.ephemeralSubSession === true
-        ? { ephemeralSubSession: true }
         : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.sourceId !== undefined ? { sourceId: options.sourceId } : {}),
@@ -7780,6 +7872,7 @@ export function createSessionControlPlane(
     }).setLastUserPromptAt(entry.sessionId, undefined);
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
+    closedParentSessionIds.delete(entry.sessionId);
     // A legitimate owner supersedes any abandoned-restore fence on this id.
     // The fence has no TTL by design, and it silently drops session updates,
     // guardrail events, and notifications — so leaving it standing would hand
@@ -8952,7 +9045,6 @@ export function createSessionControlPlane(
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
-      delete existing.ephemeralSubSession;
       const clientId = registerClient(existing, req.clientId);
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
@@ -9697,7 +9789,6 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
-        delete racedEntry.ephemeralSubSession;
         const clientId = registerClient(racedEntry, req.clientId);
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
@@ -10119,9 +10210,6 @@ export function createSessionControlPlane(
       assertRuntimeNotStopping();
     const entry = byId.get(sessionId);
     if (!entry) throw new SessionNotFoundError(sessionId);
-    if (closeOpts?.requireZeroAttaches === true && entry.attachCount > 0) {
-      return;
-    }
     const forDeletion = closeOpts?.forDeletion === true;
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(
@@ -10314,6 +10402,7 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    cascadeParentSessionClosed(sessionId);
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
       type: 'removed',
@@ -11389,7 +11478,6 @@ export function createSessionControlPlane(
           // race is "bump runs before any await inside this
           // microtask," which is what we get here.
           existing.attachCount++;
-          delete existing.ephemeralSubSession;
           const clientId = registerClient(existing, req.clientId);
           recordAttachRef(existing, clientId);
           // If the caller passed a modelServiceId on attach, the session
@@ -11497,7 +11585,6 @@ export function createSessionControlPlane(
           }
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
-          delete attachedEntry.ephemeralSubSession;
           const clientId = registerClient(attachedEntry, req.clientId);
           recordAttachRef(attachedEntry, clientId);
           if (req.modelServiceId) {
@@ -11706,7 +11793,6 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
-        req.ephemeralSubSession === true,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel
@@ -17965,6 +18051,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      cascadeParentSessionClosed(sessionId);
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({
         type: 'removed',

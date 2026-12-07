@@ -46,6 +46,7 @@ import {
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   TRUNCATION_EDIT_REJECTION,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
+  USER_MESSAGE_INTERRUPT_ABORT_REASON,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
@@ -391,6 +392,10 @@ import {
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from '../../runtime/scheduled-task-run.js';
+import {
+  collectSessionActiveWorkHolds,
+  type CollectActiveWorkHoldsOptions,
+} from './active-work-holds.js';
 // Single source of truth shared with the daemon-side answerer (BridgeClient),
 // so a rename can't desync caller and answerer into a silent -32601 latch.
 import {
@@ -626,19 +631,13 @@ import {
   DaemonTodoStopGuard,
   type TodoStopGuardContinuation,
 } from './daemon-todo-stop-guard.js';
-import {
-  getAbortAwareEndTurnStopReason,
-  isControlledPromptAbortReason,
-  isUnattendedRestorePermissionCancel,
-  MID_TURN_SEND_NOW_ABORT_REASON,
-  MOD_TURN_ABORT_REASON,
-  SESSION_DISPOSE_ABORT_REASON,
-} from './session-abort-reasons.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
 const MAX_EXTERNAL_RECORD_KEYS = 1_024;
 const NEW_PROMPT_ABORT_REASON = 'qwen:new-prompt';
+const SESSION_DISPOSE_ABORT_REASON = 'qwen:session-dispose';
+const MOD_TURN_ABORT_REASON = 'qwen:mod-turn-abort';
 // Cuts a streaming model response short so queued user input the user asked
 // to send now reaches the model; the turn itself goes on (see
 // `#openResponseInterrupt`).
@@ -647,6 +646,11 @@ const MID_TURN_INPUT_ABORT_REASON = 'qwen:mid-turn-input';
 // the turn to the session, which goes on to answer the input the round took
 // (see `#openResponseInterrupt`).
 const MID_TURN_INPUT_KEPT_ABORT_REASON = 'qwen:mid-turn-input-kept';
+// Ends a turn whose tool calls keep queued user input the user asked to send
+// now from reaching the model; the host then sends the input as the next
+// prompt. Unlike a user cancel, it leaves cron jobs, background notifications
+// and the Goal running.
+const MID_TURN_SEND_NOW_ABORT_REASON = USER_MESSAGE_INTERRUPT_ABORT_REASON;
 
 interface MovableShell {
   /** The turn whose tool batch runs the shell. */
@@ -807,6 +811,27 @@ type AutoCompressionSendResult =
       stopReason?: never;
     }
   | { responseStream: null; stopReason: PromptResponse['stopReason'] };
+
+function isControlledPromptAbortReason(reason: unknown): boolean {
+  return (
+    reason === USER_CANCEL_ABORT_REASON ||
+    reason === MOD_TURN_ABORT_REASON ||
+    reason === SESSION_DISPOSE_ABORT_REASON ||
+    reason === INTERRUPTED_PROMPT_ABORT_REASON ||
+    reason === MID_TURN_SEND_NOW_ABORT_REASON
+  );
+}
+
+function getAbortAwareEndTurnStopReason(
+  signal: AbortSignal,
+): PromptResponse['stopReason'] {
+  // Parent cancellation wins over a simultaneous terminal path.
+  return signal.aborted ? 'cancelled' : 'end_turn';
+}
+
+function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
+  return reason === 'timeout' || reason === 'session_closed';
+}
 
 type RunToolResult = {
   isCodeModeShell?: true;
@@ -5133,22 +5158,6 @@ export class Session implements SessionContext {
   }
 
   /**
-   * Whether this session currently has an active turn or queued/in-flight shell
-   * completion notifications that must not be discarded by an `abortTransientWork`
-   * conditional close.
-   */
-  hasNonAbortedShellOrTurnWorkForClose(): boolean {
-    return (
-      !this.disposed &&
-      (this.cwdRestorePending ||
-        this.channelTaskCaptures.size > 0 ||
-        this.#hasActiveTurn() ||
-        this.notificationQueue.some((item) => item.kind === 'shell') ||
-        this.currentShellNotificationActive)
-    );
-  }
-
-  /**
    * The Session's current active-work holds, derived on every call.
    *
    * Nothing here is bookkeeping kept in parallel with the real work: agent
@@ -5169,107 +5178,32 @@ export class Session implements SessionContext {
    * the FIFO, which the child cannot see).
    */
   collectActiveWorkHolds(
-    options?:
-      | boolean
-      | {
-          includeDisposed?: boolean;
-          includeScheduledTasks?: boolean;
-        },
+    options?: boolean | CollectActiveWorkHoldsOptions,
   ): ActiveWorkHoldV1[] {
-    const includeDisposed =
-      typeof options === 'boolean'
-        ? options
-        : options?.includeDisposed === true;
-    const includeScheduledTasks =
-      typeof options === 'object' && options.includeScheduledTasks === true;
-    if (this.disposed && !includeDisposed) return [];
-    const holds: ActiveWorkHoldV1[] = [];
-    for (const agentId of this.config
-      .getBackgroundTaskRegistry()
-      .listUnfinalizedBackgroundAgentIds()) {
-      holds.push({ category: 'agent', id: agentId });
-    }
-    const notificationIds = new Set<string>();
-    for (const item of this.notificationQueue) {
-      if (item.kind === 'agent' || item.kind === 'workflow') {
-        notificationIds.add(item.taskId);
-      }
-    }
-    for (const taskId of this.activeNotificationAcceptances) {
-      notificationIds.add(taskId);
-    }
-    if (this.currentAgentNotificationTaskId !== null) {
-      notificationIds.add(this.currentAgentNotificationTaskId);
-    }
-    if (this.currentWorkflowNotificationTaskId !== null) {
-      notificationIds.add(this.currentWorkflowNotificationTaskId);
-    }
-    for (const taskId of notificationIds) {
-      holds.push({ category: 'notification', id: taskId });
-    }
-    const shellActive =
-      this.config.getBackgroundShellRegistry().hasRunningEntries() ||
-      this.notificationQueue.some((item) => item.kind === 'shell') ||
-      this.currentShellNotificationActive;
-    if (shellActive) {
-      holds.push({ category: 'shell', id: 'background-shells' });
-    }
-    const workflowRegistry = this.config.getWorkflowRunRegistry();
-    // A reserved-but-unregistered run (script loading, journal replay)
-    // has no `list()` entry yet, but the registry's hasRunningEntries()
-    // and the delete/cancel liveness gates already count it as live. A
-    // daemon-initiated conditional close that read no hold here would
-    // dispose the session and abort the start under the client that just
-    // asked for it. The hold releases itself: registration takes over
-    // with the entry's running hold, and a failed or cancelled start
-    // drops the reservation via `releaseStart`.
-    for (const runId of workflowRegistry.listStartingRunIds?.() ?? []) {
-      holds.push({ category: 'workflow', id: runId });
-    }
-    for (const task of workflowRegistry.list()) {
-      // Mirror the registry's hasRunningEntries(): a paused run executes
-      // nothing and no backstop would ever release the hold, so it must
-      // not pin the session the way executing work does.
-      if (task.status === 'running' || task.status === 'pausing') {
-        holds.push({ category: 'workflow', id: task.runId });
-      }
-    }
-    if (
-      this.mcpAppCalls.size > 0 ||
-      this.cwdRestorePending ||
-      this.historyMutationActive ||
-      this.goalProcessing ||
-      this.cronProcessing ||
-      this.pendingCronChildren > 0 ||
-      this.cronAbortController ||
-      this.cronCompletion ||
-      this.notificationQueue.some(
-        (item) => item.kind === 'monitor' || item.kind === 'peer',
-      ) ||
-      (this.notificationCompletion &&
-        this.currentAgentNotificationTaskId === null &&
-        this.currentWorkflowNotificationTaskId === null &&
-        !this.currentShellNotificationActive)
-    ) {
-      holds.push({ category: 'session', id: 'session:active-turn' });
-    }
-    // Only conditional close needs this retention; idle/reload and active-work
-    // snapshots must keep their existing meaning. Registered durable tasks are
-    // paused/restored by session archive/unarchive and must not block archiving
-    // an idle session; only active/queued scheduled work holds the close.
-    if (includeScheduledTasks && this.config.isCronEnabled?.() !== false) {
-      const scheduler = this.config.getCronScheduler?.();
-      const hasScheduledWork =
-        this.cronQueue.length > 0 ||
-        this.pendingCronChildren > 0 ||
-        (scheduler !== undefined &&
-          scheduler.disabled !== true &&
-          Boolean(scheduler.hasGatesInFlight?.(this.sessionId)));
-      if (hasScheduledWork) {
-        holds.push({ category: 'session', id: 'scheduled-tasks' });
-      }
-    }
-    return holds;
+    return collectSessionActiveWorkHolds(
+      {
+        sessionId: this.sessionId,
+        disposed: this.disposed,
+        notificationQueue: this.notificationQueue,
+        activeNotificationAcceptances: this.activeNotificationAcceptances,
+        currentAgentNotificationTaskId: this.currentAgentNotificationTaskId,
+        currentWorkflowNotificationTaskId:
+          this.currentWorkflowNotificationTaskId,
+        currentShellNotificationActive: this.currentShellNotificationActive,
+        mcpAppCallsSize: this.mcpAppCalls.size,
+        cwdRestorePending: this.cwdRestorePending,
+        historyMutationActive: this.historyMutationActive,
+        goalProcessing: this.goalProcessing,
+        cronProcessing: this.cronProcessing,
+        pendingCronChildren: this.pendingCronChildren,
+        hasCronAbortController: Boolean(this.cronAbortController),
+        hasCronCompletion: Boolean(this.cronCompletion),
+        hasNotificationCompletion: Boolean(this.notificationCompletion),
+        cronQueueLength: this.cronQueue.length,
+        config: this.config,
+      },
+      options,
+    );
   }
 
   hasStandaloneRelocationBlockers(): boolean {

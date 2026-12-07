@@ -108,6 +108,7 @@ import {
   SESSION_RETIREMENT_RECEIPT_META_KEY,
   ACTIVE_WORK_HOLD_CATEGORIES,
   ACTIVE_WORK_LEGACY_HOLD_CATEGORIES,
+  ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS,
@@ -48849,198 +48850,331 @@ describe('message group deletion', () => {
   });
 });
 
-describe('unattached sub-session cleanup (#19252)', () => {
-  it('requireZeroAttaches skips close when a client is attached and closes when unattached', async () => {
-    const handle = makeChannel();
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    const session = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-      parentSessionId: 'parent-1',
-    });
-    const attached = await bridge.resumeSession({
-      sessionId: session.sessionId,
-      workspaceCwd: WS_A,
-    });
-
-    await bridge.closeSession(session.sessionId, undefined, {
-      reason: 'sub_session_settled',
-      requireZeroAttaches: true,
-    });
-    expect(bridge.getSessionSummary(session.sessionId).sessionId).toBe(
-      session.sessionId,
-    );
-
-    await bridge.detachClient(session.sessionId, attached.clientId);
-    await bridge.closeSession(session.sessionId, undefined, {
-      reason: 'sub_session_settled',
-      requireZeroAttaches: true,
-    });
-    expect(() => bridge.getSessionSummary(session.sessionId)).toThrow(
-      SessionNotFoundError,
-    );
-    await bridge.shutdown();
-  });
-
-  it('forwards abortTransientWork on conditional close of an unattached sub-session', async () => {
-    const closeParams: Array<Record<string, unknown>> = [];
+describe('unattached sub-session shell lifetime (#19252)', () => {
+  it('(a) keeps an unattached sub-session background shell alive across turns while its parent session remains open', async () => {
+    const closeCalls: Array<Record<string, unknown>> = [];
     const handle = makeChannel({
       initializeImpl: () => activeWorkInitializeResponse(),
       extMethodImpl: async (method, params) => {
         if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
-          closeParams.push((params ?? {}) as Record<string, unknown>);
-          return { closed: true };
-        }
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    const session = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-      parentSessionId: 'parent-1',
-      ephemeralSubSession: true,
-    });
-
-    await bridge.closeSession(session.sessionId, undefined, {
-      reason: 'sub_session_settled',
-      closeIfUnheld: true,
-      requireZeroAttaches: true,
-    });
-    expect(closeParams).toContainEqual(
-      expect.objectContaining({
-        sessionId: session.sessionId,
-        onlyIfUnheld: true,
-        abortTransientWork: true,
-      }),
-    );
-    expect(() => bridge.getSessionSummary(session.sessionId)).toThrow(
-      SessionNotFoundError,
-    );
-    await bridge.shutdown();
-  });
-
-  it('auto-closes only ephemeral unattached sub-sessions with shell holds on fresh snapshot, retaining parentless and non-ephemeral parented sessions', async () => {
-    const closeParams: Array<Record<string, unknown>> = [];
-    const handle = makeChannel({
-      initializeImpl: () => activeWorkInitializeResponse(),
-      extMethodImpl: async (method, params) => {
-        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
-          closeParams.push((params ?? {}) as Record<string, unknown>);
+          closeCalls.push(params);
           return { closed: true, holds: [] };
         }
         return {};
       },
     });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const child = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+    });
 
-    const ephemeral = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-      parentSessionId: 'parent-1',
-      ephemeralSubSession: true,
-    });
-    const parentless = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-    });
-    const nonEphemeralParented = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-      parentSessionId: 'parent-1',
-    });
-    const attached = await bridge.resumeSession({
-      sessionId: nonEphemeralParented.sessionId,
-      workspaceCwd: WS_A,
-    });
-    // Drive one completed prompt on `ephemeral` so `lastTurnEndedAtMs` is set,
-    // keeping its synthetic spawn clientId registered (just like
-    // createSubSessionLauncher). Meanwhile, attach and detach on
-    // `attachedThenDetachedEphemeral` so `ephemeralSubSession` is cleared.
-    await bridge.sendPrompt(ephemeral.sessionId, {
-      sessionId: ephemeral.sessionId,
-      prompt: [{ type: 'text', text: 'hello' }],
-    });
-    const attachedThenDetachedEphemeral = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-      parentSessionId: 'parent-1',
-      ephemeralSubSession: true,
-    });
-    const followUpClient = await bridge.resumeSession({
-      sessionId: attachedThenDetachedEphemeral.sessionId,
-      workspaceCwd: WS_A,
-    });
-    await bridge.detachClient(
-      attachedThenDetachedEphemeral.sessionId,
-      followUpClient.clientId,
+    await bridge.sendPrompt(
+      child.sessionId,
+      {
+        sessionId: child.sessionId,
+        prompt: [{ type: 'text', text: 'start dev server in background' }],
+      },
+      undefined,
+      { clientId: child.clientId },
     );
-    // Stamp shell holds BEFORE detaching parentless & nonEphemeralParented so
-    // they stay retained with clientIds.size === 0 and attachCount === 0.
     await sendActiveWorkSnapshot(handle, 1, [
       {
-        sessionId: parentless.sessionId,
+        sessionId: child.sessionId,
         holds: [{ category: 'shell', id: 'background-shells' }],
-      },
-      {
-        sessionId: nonEphemeralParented.sessionId,
-        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
       },
     ]);
-    await bridge.detachClient(parentless.sessionId, parentless.clientId);
-    await bridge.detachClient(
-      nonEphemeralParented.sessionId,
-      nonEphemeralParented.clientId,
-    );
-    await bridge.detachClient(
-      nonEphemeralParented.sessionId,
-      attached.clientId,
-    );
+    await bridge.detachClient(child.sessionId, child.clientId);
+    await new Promise((r) => setTimeout(r, 40));
 
+    expect(
+      bridge
+        .listWorkspaceSessions(WS_A)
+        .some((s) => s.sessionId === child.sessionId),
+    ).toBe(true);
+    expect(closeCalls).toEqual([]);
+    await bridge.shutdown();
+  });
+
+  it('(b) cascades conditional close with allowShellOnlyHolds when the parent session closes', async () => {
+    const closeCalls: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls.push(params);
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 60_000,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const child = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+    });
+
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: child.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+    ]);
+    await bridge.detachClient(child.sessionId, child.clientId);
+
+    await bridge.closeSession(parent.sessionId);
+    await vi.waitFor(() =>
+      expect(
+        bridge
+          .listWorkspaceSessions(WS_A)
+          .some((s) => s.sessionId === child.sessionId),
+      ).toBe(false),
+    );
+    expect(closeCalls).toContainEqual(
+      expect.objectContaining({
+        sessionId: child.sessionId,
+        [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+        [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]: true,
+      }),
+    );
+    await bridge.shutdown();
+  });
+
+  it('(c) defers parent-close cleanup when the child refuses for a queued shell notification, then reaps once it settles', async () => {
+    let refuseForShellNotification = true;
+    let childSessionId = '';
+    const closeCalls: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls.push(params);
+          if (
+            params['sessionId'] === childSessionId &&
+            refuseForShellNotification
+          ) {
+            return {
+              closed: false,
+              holds: [{ category: 'shell', id: 'background-shells' }],
+            };
+          }
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const child = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+    });
+    childSessionId = child.sessionId;
+
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: child.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+    ]);
+    await bridge.detachClient(child.sessionId, child.clientId);
+
+    // Parent closes while child has a queued shell notification -> child refuses.
+    await bridge.closeSession(parent.sessionId);
+    await vi.waitFor(() =>
+      expect(
+        closeCalls.some(
+          (call) =>
+            call['sessionId'] === child.sessionId &&
+            call[ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM] === true,
+        ),
+      ).toBe(true),
+    );
+    expect(
+      bridge
+        .listWorkspaceSessions(WS_A)
+        .some((s) => s.sessionId === child.sessionId),
+    ).toBe(true);
+
+    // Once the continuation notification settles (e.g. snapshot transitions from
+    // non-shell hold back to shell-only), the remembered closed parent reaps it.
     await sendActiveWorkSnapshot(handle, 2, [
       {
-        sessionId: ephemeral.sessionId,
-        holds: [{ category: 'shell', id: 'background-shells' }],
-      },
-      {
-        sessionId: attachedThenDetachedEphemeral.sessionId,
-        holds: [{ category: 'shell', id: 'background-shells' }],
-      },
-      {
-        sessionId: parentless.sessionId,
-        holds: [{ category: 'shell', id: 'background-shells' }],
-      },
-      {
-        sessionId: nonEphemeralParented.sessionId,
-        holds: [{ category: 'shell', id: 'background-shells' }],
+        sessionId: child.sessionId,
+        holds: [
+          { category: 'session', id: 'session:active-turn' },
+          { category: 'shell', id: 'background-shells' },
+        ],
+        hasRunningBackgroundTasks: true,
       },
     ]);
+    refuseForShellNotification = false;
+    await sendActiveWorkSnapshot(handle, 3, [
+      {
+        sessionId: child.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+    ]);
+    await vi.waitFor(() =>
+      expect(
+        bridge
+          .listWorkspaceSessions(WS_A)
+          .some((s) => s.sessionId === child.sessionId),
+      ).toBe(false),
+    );
+    await bridge.shutdown();
+  });
 
-    await vi.waitFor(() => {
-      expect(() => bridge.getSessionSummary(ephemeral.sessionId)).toThrow(
-        SessionNotFoundError,
-      );
+  it('(d) preserves an interactively attached child across parent close, then reaps once the last attached client detaches', async () => {
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: activeWorkCloseImpl,
     });
-    expect(closeParams.filter((p) => p['onlyIfUnheld'] === true)).toEqual([
-      expect.objectContaining({
-        sessionId: ephemeral.sessionId,
-        onlyIfUnheld: true,
-        abortTransientWork: true,
-      }),
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const child = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+    });
+    await bridge.sendPrompt(
+      child.sessionId,
+      {
+        sessionId: child.sessionId,
+        prompt: [{ type: 'text', text: 'complete initial turn' }],
+      },
+      undefined,
+      { clientId: child.clientId },
+    );
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: child.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
     ]);
+    await bridge.detachClient(child.sessionId, child.clientId);
+
+    const attached = await bridge.resumeSession({
+      sessionId: child.sessionId,
+      workspaceCwd: WS_A,
+    });
+
+    await bridge.closeSession(parent.sessionId);
+    await new Promise((r) => setTimeout(r, 40));
     expect(
-      closeParams.every((p) => p['sessionId'] === ephemeral.sessionId),
+      bridge
+        .listWorkspaceSessions(WS_A)
+        .some((s) => s.sessionId === child.sessionId),
     ).toBe(true);
-    expect(
-      bridge.getSessionSummary(attachedThenDetachedEphemeral.sessionId)
-        .sessionId,
-    ).toBe(attachedThenDetachedEphemeral.sessionId);
-    expect(bridge.getSessionSummary(parentless.sessionId).sessionId).toBe(
-      parentless.sessionId,
+
+    await bridge.detachClient(child.sessionId, attached.clientId);
+    await vi.waitFor(() =>
+      expect(
+        bridge
+          .listWorkspaceSessions(WS_A)
+          .some((s) => s.sessionId === child.sessionId),
+      ).toBe(false),
+    );
+    await bridge.shutdown();
+  });
+
+  it('(e) reaps an idle unattached sub-session holding only shell work after sessionIdleTimeoutMs while keeping top-level shell sessions', async () => {
+    const closeCalls: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls.push(params);
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionReapIntervalMs: 25,
+      sessionIdleTimeoutMs: 40,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const child = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+    });
+
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: parent.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+      {
+        sessionId: child.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+    ]);
+    await bridge.detachClient(child.sessionId, child.clientId);
+
+    await vi.waitFor(
+      () =>
+        expect(
+          bridge
+            .listWorkspaceSessions(WS_A)
+            .some((s) => s.sessionId === child.sessionId),
+        ).toBe(false),
+      { timeout: 2000 },
     );
     expect(
-      bridge.getSessionSummary(nonEphemeralParented.sessionId).sessionId,
-    ).toBe(nonEphemeralParented.sessionId);
+      bridge
+        .listWorkspaceSessions(WS_A)
+        .some((s) => s.sessionId === parent.sessionId),
+    ).toBe(true);
+    expect(closeCalls).toContainEqual(
+      expect.objectContaining({
+        sessionId: child.sessionId,
+        [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+        [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]: true,
+      }),
+    );
     await bridge.shutdown();
   });
 });

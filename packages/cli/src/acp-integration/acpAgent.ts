@@ -44,6 +44,7 @@ import {
   findProviderById,
   getAllMemoryFilenames,
   getAutoMemoryRoot,
+  getUserAutoMemoryRoot,
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
   getScopedEnvContents,
@@ -352,7 +353,6 @@ import {
   inactiveExtensionSkillRefs,
   isInactiveExtensionSkill,
 } from './extension-skills.js';
-import { buildAcpLocalReadRoots } from './acp-local-read-roots.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
@@ -536,7 +536,7 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
 } from '../runtime/agent-session-source.js';
 import {
-  ACTIVE_WORK_ABORT_TRANSIENT_PARAM,
+  ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -726,6 +726,8 @@ async function startSessionOwnedWorkflow(
 }
 
 const debugLogger = createDebugLogger('ACP_AGENT');
+const QWEN_ACP_LOCAL_READ_ROOTS_ENV = 'QWEN_ACP_LOCAL_READ_ROOTS';
+const POSIX_TMP_LOCAL_READ_ROOT = '/tmp';
 // Must be less than SESSION_BTW_TIMEOUT_MS (60s) in bridge.ts so the child
 // aborts before the bridge's backstop timer fires.
 const BTW_CHILD_TIMEOUT_MS = 55_000;
@@ -1032,54 +1034,53 @@ async function shutdownSessionConfig(config: Config): Promise<void> {
   }
 }
 
-async function waitForSessionDrain(
-  operation: Promise<void>,
-  timeoutMs: number,
-  kind: 'close' | 'restore',
-  displayTimeoutMs?: number,
-): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new Error(
-            `Session ${kind} timed out after ${displayTimeoutMs ?? timeoutMs}ms`,
-          ),
-        ),
-      timeoutMs,
-    );
-    timer.unref();
-  });
-  try {
-    await Promise.race([operation, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function beginSessionCloseAfterCurrentGate(
-  session: Session,
-  timeoutMs: number,
-): Promise<() => void> {
-  const deadline = Date.now() + timeoutMs;
-  while (true) {
-    const releaseGate = session.beginCloseIfAvailable();
-    if (releaseGate) return releaseGate;
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new Error(`Session close timed out after ${timeoutMs}ms`);
-    }
-    await waitForSessionDrain(
-      session.waitForCloseGateToRelease(),
-      remainingMs,
-      'close',
-    );
-  }
-}
+import {
+  beginSessionCloseAfterCurrentGate,
+  waitForSessionDrain,
+} from './session-close-gate.js';
 
 const logWorkspaceMemoryExtractionError =
   createWorkspaceMemoryExtractionErrorLogger(debugLogger);
+
+function parseAcpLocalReadRootsEnv(
+  raw = process.env[QWEN_ACP_LOCAL_READ_ROOTS_ENV],
+): string[] {
+  if (!raw) return [];
+
+  return raw
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && path.isAbsolute(entry));
+}
+
+function defaultAcpOnlyLocalReadRoots(): string[] {
+  return process.platform === 'win32' ? [] : [POSIX_TMP_LOCAL_READ_ROOT];
+}
+
+function buildAcpLocalReadRoots(config: Config): string[] {
+  return [
+    // SYNC: The first group mirrors ReadFileTool's default allowed local roots,
+    // including auto-memory roots. The ACP-only additions below expand only
+    // local read fallback, not read_file's default permission.
+    config.storage.getProjectTempDir(),
+    path.join(config.storage.getProjectDir(), 'subagents'),
+    path.join(config.getSessionRuntimeBaseDir(), 'tmp'),
+    config.getProjectAutoMemoryRoot?.() ??
+      getAutoMemoryRoot(config.getTargetDir()),
+    getUserAutoMemoryRoot(),
+    ...config.storage.getUserSkillsDirs(),
+    Storage.getUserExtensionsDir(),
+    // Saved plan files (see ReadFileTool.getDefaultPermission for why the
+    // plans dir must be readable without a confirmation prompt).
+    config.getPlansDir(),
+    Storage.getUserWorkflowsDir(),
+    // Workflow run artifacts: resume journals, run snapshots, and persisted
+    // inline scripts named by workflow results and notifications.
+    config.storage.getWorkflowRunsDir(),
+    ...defaultAcpOnlyLocalReadRoots(),
+    ...parseAcpLocalReadRootsEnv(),
+  ];
+}
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -5169,12 +5170,7 @@ class QwenAgent implements Agent {
        * unset and keep their force semantics.
        */
       onlyIfUnheld?: boolean;
-      /**
-       * Companion to `onlyIfUnheld` for unattached spawned sub-sessions: abort
-       * transient `shell` / `monitor` work once active turns settle instead of
-       * refusing close forever.
-       */
-      abortTransientWork?: boolean;
+      allowShellOnlyHolds?: boolean;
       /**
        * Skip the #13004 memory flush — process teardown, where the design
        * record already counts skipped turns as lost. The generation aborts
@@ -5230,20 +5226,12 @@ class QwenAgent implements Agent {
     // prevents new turns, but a turn that was already running can still settle
     // into a new hold while the drain below is in progress, so this early read
     // is an optimization rather than the final authorization.
-    const blockingHolds = (holds: ActiveWorkHoldV1[]): ActiveWorkHoldV1[] =>
-      opts?.abortTransientWork &&
-      !session.hasNonAbortedShellOrTurnWorkForClose?.()
-        ? holds.filter((hold) => hold.category !== 'shell')
-        : holds;
-    const abortTransientSessionWork = (): void => {
-      session.getConfig().getBackgroundShellRegistry?.()?.abortAll?.();
-      session.getConfig().getMonitorRegistry?.()?.abortAll?.({ notify: false });
-    };
     if (opts?.onlyIfUnheld) {
       const holds = session.collectActiveWorkHolds({
         includeScheduledTasks: true,
+        ignoreRunningBackgroundShells: opts.allowShellOnlyHolds === true,
       });
-      if (blockingHolds(holds).length > 0) {
+      if (holds.length > 0) {
         cancelClose();
         return { closed: false, holds };
       }
@@ -5261,8 +5249,9 @@ class QwenAgent implements Agent {
         );
         const holds = session.collectActiveWorkHolds({
           includeScheduledTasks: true,
+          ignoreRunningBackgroundShells: opts.allowShellOnlyHolds === true,
         });
-        if (blockingHolds(holds).length > 0) {
+        if (holds.length > 0) {
           return { closed: false, holds };
         }
       }
@@ -5352,8 +5341,9 @@ class QwenAgent implements Agent {
           if (opts?.onlyIfUnheld) {
             const holds = session.collectActiveWorkHolds({
               includeScheduledTasks: true,
+              ignoreRunningBackgroundShells: opts.allowShellOnlyHolds === true,
             });
-            if (blockingHolds(holds).length > 0) {
+            if (holds.length > 0) {
               return { closed: false, holds };
             }
           }
@@ -5391,9 +5381,6 @@ class QwenAgent implements Agent {
           if (opts?.retirement && closeError !== undefined) throw closeError;
           if (recorder?.hasWriteOwnership()) {
             throw closeError ?? new SessionWriterUnavailableError();
-          }
-          if (opts?.onlyIfUnheld && opts.abortTransientWork) {
-            abortTransientSessionWork();
           }
 
           const cleanupErrors: unknown[] = [];
@@ -13731,13 +13718,15 @@ class QwenAgent implements Agent {
           );
         }
         const operationId = params['retirementOperationId'];
+        const allowShellOnlyHolds =
+          params[ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM] === true;
         if (
           operationId !== undefined &&
           (typeof operationId !== 'string' ||
             operationId.length !== 36 ||
             params['requireFlush'] !== true ||
             params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] !== true ||
-            params[ACTIVE_WORK_ABORT_TRANSIENT_PARAM] === true ||
+            allowShellOnlyHolds ||
             cancelReason !== undefined)
         )
           throw RequestError.invalidParams(
@@ -13749,9 +13738,7 @@ class QwenAgent implements Agent {
           ...(cancelReason === 'user' ? { cancelReason } : {}),
           requireFlush: params['requireFlush'] === true,
           onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
-          ...(params[ACTIVE_WORK_ABORT_TRANSIENT_PARAM] === true
-            ? { abortTransientWork: true }
-            : {}),
+          ...(allowShellOnlyHolds ? { allowShellOnlyHolds: true } : {}),
           ...(typeof rawDrainTimeoutMs === 'number'
             ? { drainTimeoutMs: rawDrainTimeoutMs }
             : {}),
