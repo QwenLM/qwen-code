@@ -4,13 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, writeFile, appendFile, rm } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdtemp, readFile, writeFile, appendFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPostedCommentScanCache,
   extractPostedCommentIds,
+  indexShellCalls,
   issueCommentKey,
   postedCommentIdsForTranscript,
   reviewCommentKey,
@@ -1833,6 +1836,280 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
     expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
     await appendFile(path, `${JSON.stringify({ type: 'ui_telemetry' })}\n`);
     expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+  });
+
+  it('consumes the full length of multi-chunk lines, not just the tail fragment', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    // A marker-carrying line longer than SCAN_CHUNK_BYTES enters the fragments
+    // join path. If consumed bytes counted `tail.length + 1` instead of
+    // `line.length + 1`, the cached offset would regress by ~256 KiB into the
+    // huge line, so the next append scan would re-read the orphan result
+    // against the surviving pending call and wrongly attribute ic:10.
+    const hugeLine = JSON.stringify(
+      shellResult('gh pr view 1', 'x'.repeat(SCAN_CHUNK_BYTES + 2048)),
+    );
+    expect(Buffer.byteLength(hugeLine)).toBeGreaterThan(SCAN_CHUNK_BYTES);
+    const orphan = JSON.stringify(compactShellResult('x', 10));
+    const call = JSON.stringify(shellCall('x', 'gh pr comment 1 --body a'));
+    await writeFile(path, `${hugeLine}\n${orphan}\n${call}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+    await appendFile(path, `${JSON.stringify({ type: 'ui_telemetry' })}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+  });
+
+  it('resets the fragment accumulator after a multi-chunk line so following lines parse cleanly', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        `${'x'.repeat(SCAN_CHUNK_BYTES + 1024)}\nhttps://github.com/o/r/pull/1#issuecomment-30`,
+      ),
+    );
+    expect(Buffer.byteLength(first)).toBeGreaterThan(SCAN_CHUNK_BYTES);
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body b',
+        'https://github.com/o/r/pull/1#issuecomment-31',
+      ),
+    );
+    const third = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body c',
+        'https://github.com/o/r/pull/1#issuecomment-32',
+      ),
+    );
+    await writeFile(path, `${first}\n${second}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+      issueCommentKey('31'),
+    ]);
+    await appendFile(path, `${third}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+      issueCommentKey('31'),
+      issueCommentKey('32'),
+    ]);
+  });
+
+  it('preserves cached ids on read failure (sync throw and mid-stream error) and recovers on the next scan', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const line10 = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-10',
+      ),
+    );
+    const line20 = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body b',
+        'https://github.com/o/r/pull/1#issuecomment-20',
+      ),
+    );
+    const line21 = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body c',
+        'https://github.com/o/r/pull/1#issuecomment-21',
+      ),
+    );
+    await writeFile(path, `${line10}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+    ]);
+
+    await appendFile(path, `${line20}\n`);
+    vi.spyOn(fs, 'createReadStream').mockImplementationOnce(() => {
+      throw new Error('EIO');
+    });
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+    ]);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('20'),
+    ]);
+
+    // A mid-stream error after one complete line has already been parsed must
+    // neither mutate the cached id set nor advance the cached offset.
+    await appendFile(path, `${line21}\n`);
+    vi.spyOn(fs, 'createReadStream').mockImplementationOnce(() => {
+      let emitted = false;
+      const stream = new Readable({
+        read() {
+          if (!emitted) {
+            emitted = true;
+            this.push(Buffer.from(`${line21}\n`));
+          } else {
+            this.destroy(new Error('EIO mid-stream'));
+          }
+        },
+      });
+      return stream as unknown as fs.ReadStream;
+    });
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('20'),
+    ]);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('20'),
+      issueCommentKey('21'),
+    ]);
+  });
+
+  it('rescans only appended bytes from the cached offset instead of re-parsing earlier lines', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body b',
+        'https://github.com/o/r/pull/1#issuecomment-31',
+      ),
+    );
+    await writeFile(path, `${first}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+
+    await appendFile(path, `${second}\n`);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+      issueCommentKey('31'),
+    ]);
+    const parsedLines = parseSpy.mock.calls.map((call) => String(call[0]));
+    expect(parsedLines).not.toContain(first);
+    expect(parsedLines).toContain(second);
+  });
+
+  it('does not open a read stream for an empty file or unchanged cached file', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    await writeFile(path, '');
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+    expect(streamSpy).not.toHaveBeenCalled();
+
+    const line = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    await appendFile(path, `${line}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(streamSpy.mock.calls[0]?.[1]).toMatchObject({
+      start: 0,
+      end: Buffer.byteLength(`${line}\n`) - 1,
+    });
+
+    // Unchanged file hits cache without re-opening the stream.
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches an unfiltered full-line walk on a mixed transcript (parity)', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const escapedCall = JSON.stringify(
+      shellCall('esc', 'gh pr comment 1 --body esc'),
+    ).replace('"functionCall"', '"\\u0066unctionCall"');
+    const escapedResp = JSON.stringify(compactShellResult('esc', 41)).replace(
+      '"functionResponse"',
+      '"\\u0066unctionResponse"',
+    );
+    const nonShellEvict = {
+      type: 'assistant',
+      message: {
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'evicted', name: 'read_file', args: {} } },
+        ],
+      },
+    };
+    const rawLines = [
+      JSON.stringify({ type: 'ui_telemetry', seq: 1, text: 'hello' }),
+      JSON.stringify(shellCall('c1', 'gh pr comment 1 --body a')),
+      JSON.stringify(compactShellResult('c1', 40)),
+      JSON.stringify(
+        shellCall('tc1', 'gh pr comment 1 --body tc', 'tool_call'),
+      ),
+      JSON.stringify(compactShellResult('tc1', 42, { name: 'tool_call' })),
+      JSON.stringify(shellCall('evicted', 'gh pr comment 1 --body ev')),
+      JSON.stringify(nonShellEvict),
+      JSON.stringify(compactShellResult('evicted', 99)),
+      escapedCall,
+      escapedResp,
+      JSON.stringify(
+        shellResult(
+          'gh api repos/o/r/pulls/1/comments -X POST -f body=hi',
+          '{"id":55}',
+        ),
+      ),
+      JSON.stringify(shellResult('gh pr view 1', 'issuecomment-77')),
+      JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body big',
+          `${'z'.repeat(SCAN_CHUNK_BYTES + 128)}\nhttps://github.com/o/r/pull/1#issuecomment-43`,
+        ),
+      ),
+    ];
+    await writeFile(path, `${rawLines.join('\n')}\n`);
+
+    const filtered = [...(await postedCommentIdsForTranscript(path))].sort();
+    // Unfiltered oracle: parse every line and feed both walkers.
+    const text = await readFile(path, 'utf8');
+    const oracleIds = new Set<string>();
+    const oraclePending = new Map<string, string>();
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      const entry: unknown = JSON.parse(line);
+      indexShellCalls(entry, oraclePending);
+      for (const id of extractPostedCommentIds(entry, oraclePending)) {
+        oracleIds.add(id);
+      }
+    }
+    const unfiltered = [...oracleIds].sort();
+    expect(filtered).toEqual(unfiltered);
+    expect(filtered).toEqual(
+      [
+        issueCommentKey('40'),
+        issueCommentKey('41'),
+        issueCommentKey('42'),
+        issueCommentKey('43'),
+        reviewCommentKey('55'),
+      ].sort(),
+    );
+  });
+
+  it('does not split lines on raw U+2028 or U+2029 separators', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const line = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'before\u2028mid\u2029https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    expect(line).toContain('\u2028');
+    expect(line).toContain('\u2029');
+    await writeFile(path, `${line}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
   });
 
   it('attributes entries from CRLF-terminated lines', async () => {

@@ -21,7 +21,7 @@
  * comments, `rc:<id>` for inline pull-request review comments.
  */
 
-import { createReadStream } from 'node:fs';
+import fs from 'node:fs';
 import { stat } from 'node:fs/promises';
 
 /** Canonical identifier for a conversation (issue) comment. */
@@ -863,9 +863,20 @@ function transcriptParts(entry: unknown, type: string): readonly unknown[] {
   return Array.isArray(parts) ? parts : [];
 }
 
-function indexShellCalls(entry: unknown, commands: Map<string, string>): void {
+const FUNCTION_CALL_PART_KEY = 'functionCall';
+const FUNCTION_RESPONSE_PART_KEY = 'functionResponse';
+const ATTRIBUTION_PART_KEYS = [
+  FUNCTION_CALL_PART_KEY,
+  FUNCTION_RESPONSE_PART_KEY,
+] as const;
+
+/** Index pending shell tool calls (and evict non-shell reuses of an id). */
+export function indexShellCalls(
+  entry: unknown,
+  commands: Map<string, string>,
+): void {
   for (const part of transcriptParts(entry, 'assistant')) {
-    const call = asRecord(asRecord(part)?.['functionCall']);
+    const call = asRecord(asRecord(part)?.[FUNCTION_CALL_PART_KEY]);
     const id = call?.['id'];
     const name = call?.['name'];
     if (typeof id !== 'string' || id === '' || typeof name !== 'string')
@@ -894,7 +905,7 @@ export function extractPostedCommentIds(
 ): string[] {
   const ids = new Set<string>();
   for (const part of transcriptParts(entry, 'tool_result')) {
-    const fr = asRecord(asRecord(part)?.['functionResponse']);
+    const fr = asRecord(asRecord(part)?.[FUNCTION_RESPONSE_PART_KEY]);
     const name = fr?.['name'];
     const id = fr?.['id'];
     const linkedCommand =
@@ -1059,8 +1070,9 @@ export function clearPostedCommentScanCache(): void {
 }
 
 /**
- * Streaming chunk size for the transcript scan. Working memory is bounded by
- * one chunk plus the longest line instead of the whole unread range, so a
+ * Streaming chunk size for the transcript scan. Working memory scales with
+ * one chunk plus the longest line (plus transient concat/decode copies for a
+ * single oversized line) instead of the whole unread range, so a
  * multi-hundred-MiB cold scan no longer materializes a ~1 GiB string and
  * transcripts past V8's max string length no longer fail with
  * ERR_STRING_TOO_LONG.
@@ -1068,18 +1080,17 @@ export function clearPostedCommentScanCache(): void {
 export const SCAN_CHUNK_BYTES = 256 * 1024;
 
 /**
- * Byte markers every line that can change attribution must contain: shell
- * calls are indexed (and evicted) from `functionCall` parts, comment ids are
- * extracted (and pending calls evicted) from `functionResponse` parts. ASCII
- * markers cannot occur inside a multi-byte UTF-8 sequence, so searching the
- * raw bytes is exact and skips decoding and JSON.parse for the vast majority
- * of transcript lines (telemetry, prose) that carry neither. `\u` is the escape
- * hatch: a key written with unicode escapes (`\u0066unctionCall`) carries no
- * literal marker, so any line with a `\u` escape is still decoded and parsed.
+ * Byte markers every line that can change attribution must contain, derived
+ * from the same part keys `indexShellCalls` and `extractPostedCommentIds`
+ * read. ASCII markers cannot occur inside a multi-byte UTF-8 sequence, so
+ * searching the raw bytes is exact and skips decoding and JSON.parse for the
+ * vast majority of transcript lines (telemetry, prose) that carry neither.
+ * `\u` is the escape hatch: a key written with unicode escapes
+ * (`\u0066unctionCall`) carries no literal marker, so any line with a `\u`
+ * escape is still decoded and parsed.
  */
 const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
-  Buffer.from('functionCall'),
-  Buffer.from('functionResponse'),
+  ...ATTRIBUTION_PART_KEYS.map((key) => Buffer.from(key)),
   Buffer.from('\\u'),
 ];
 
@@ -1088,8 +1099,9 @@ const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
  * marker-carrying line's decoded text to `onLine`, and return the bytes
  * consumed (up to and including the last complete newline). A trailing
  * partial line is left for the next scan so a mid-write append is never
- * parsed as a broken record. Fragments of a line spanning chunks are copied
- * once each and joined at its end, so a single huge line stays linear-time.
+ * parsed as a broken record. Non-final fragments of a line spanning chunks are
+ * copied once each and joined at its end, so a single huge line stays
+ * linear-time.
  */
 async function scanTranscriptLines(
   path: string,
@@ -1097,10 +1109,10 @@ async function scanTranscriptLines(
   end: number,
   onLine: (line: string) => void,
 ): Promise<number> {
-  if (end <= start) return 0;
+  if (start < 0 || end <= start) return 0;
   let consumed = 0;
   const fragments: Buffer[] = [];
-  const stream = createReadStream(path, {
+  const stream = fs.createReadStream(path, {
     start,
     end: end - 1,
     highWaterMark: SCAN_CHUNK_BYTES,
@@ -1120,7 +1132,7 @@ async function scanTranscriptLines(
       if (fragments.length === 0) {
         line = tail;
       } else {
-        fragments.push(Buffer.from(tail));
+        fragments.push(tail);
         line = Buffer.concat(fragments);
         fragments.length = 0;
       }
