@@ -3314,7 +3314,7 @@ test('concurrent reclaimers of a stale lock leave exactly one holder', async (t)
   assert.match(refused[0], /Could not acquire manager lock/);
 });
 
-test('a live PID-lock owner is never quarantined by a contender', async (t) => {
+test('a second stale-lock reclaimer leaves the lock untouched', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
   process.env.PATH = join(f.config.stateDir, 'empty-bin');
@@ -3323,42 +3323,18 @@ test('a live PID-lock owner is never quarantined by a contender', async (t) => {
   });
 
   const lockFile = join(f.config.stateDir, 'manager.lock');
-  // A live owner holds the lock: this test process's own PID stays alive for
-  // the whole test, so a contender must refuse without reclaiming it.
-  const liveToken = `${process.pid}:live-owner\n`;
-  await writeFile(lockFile, liveToken);
+  const staleToken = '99999999:stale\n';
+  await writeFile(lockFile, staleToken);
+  await mkdir(`${lockFile}.reclaim`);
 
-  // A watcher simulates a fresh claimant winning the race: the instant the
-  // contender quarantines the live lock (rename), it publishes its own token.
-  // The contender must refuse the live owner before any quarantine happens.
-  let raced = false;
-  const watcher = (async () => {
-    for (let i = 0; i < 1000; i += 1) {
-      const entries = await readdir(f.config.stateDir);
-      if (entries.some((name) => name.startsWith('manager.lock.stale.'))) {
-        raced = true;
-        await writeFile(lockFile, `${process.pid}:racer\n`);
-        return;
-      }
-      await new Promise((resolvePoll) => setTimeout(resolvePoll, 1));
-    }
-  })();
-
-  const manager = createManager(f.config, { command: f.command });
-  await assert.rejects(manager.start(), /Could not acquire manager lock/);
-  await watcher;
-
-  assert.equal(raced, false, 'a live owner is never quarantined');
-  assert.equal(
-    await readFile(lockFile, 'utf8'),
-    liveToken,
-    'the live owner token survives the contender',
+  const manager = createManager(f.config, {
+    command: async () => assert.fail('a refused manager must not touch Docker'),
+  });
+  await assert.rejects(
+    manager.start(),
+    /Could not acquire manager lock: reclaim guard exists/,
   );
-  const remaining = await readdir(f.config.stateDir);
-  assert.ok(
-    !remaining.some((name) => name.startsWith('manager.lock.stale.')),
-    'no quarantine residue remains',
-  );
+  assert.equal(await readFile(lockFile, 'utf8'), staleToken);
 });
 
 test('a live foreign PID-lock owner is refused and its token survives', async (t) => {
