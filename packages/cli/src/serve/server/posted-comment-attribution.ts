@@ -23,6 +23,7 @@
 
 import fs from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { getSessionTranscriptMaxLineBytes } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 
 /** Canonical identifier for a conversation (issue) comment. */
 export function issueCommentKey(id: string | number): string {
@@ -1070,12 +1071,12 @@ export function clearPostedCommentScanCache(): void {
 }
 
 /**
- * Streaming chunk size for the transcript scan. Working memory scales with
- * one chunk plus the longest line (plus transient concat/decode copies for a
- * single oversized line) instead of the whole unread range, so a
- * multi-hundred-MiB cold scan no longer materializes a ~1 GiB string and
- * transcripts past V8's max string length no longer fail with
- * ERR_STRING_TOO_LONG.
+ * Streaming chunk size for the transcript scan. Working memory is bounded by
+ * one chunk plus `SESSION_TRANSCRIPT_MAX_LINE_BYTES` (plus transient
+ * concat/decode copies for a single line up to that cap) instead of the whole
+ * unread range, so neither a multi-hundred-MiB transcript nor a single
+ * oversized record past V8's max string length can trigger
+ * `ERR_STRING_TOO_LONG` or stall the cached offset.
  */
 export const SCAN_CHUNK_BYTES = 256 * 1024;
 
@@ -1101,7 +1102,10 @@ const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
  * partial line is left for the next scan so a mid-write append is never
  * parsed as a broken record. Non-final fragments of a line spanning chunks are
  * copied once each and joined at its end, so a single huge line stays
- * linear-time.
+ * linear-time. Any single record exceeding `getSessionTranscriptMaxLineBytes()`
+ * drops its buffered fragments and skips decoding while still counting its
+ * bytes as consumed, so one oversized record never stalls attribution of later
+ * lines.
  */
 async function scanTranscriptLines(
   path: string,
@@ -1109,8 +1113,10 @@ async function scanTranscriptLines(
   end: number,
   onLine: (line: string) => void,
 ): Promise<number> {
-  if (start < 0 || end <= start) return 0;
+  if (end <= start) return 0;
+  const maxLineBytes = getSessionTranscriptMaxLineBytes();
   let consumed = 0;
+  let lineBytes = 0;
   const fragments: Buffer[] = [];
   const stream = fs.createReadStream(path, {
     start,
@@ -1122,24 +1128,36 @@ async function scanTranscriptLines(
     for (;;) {
       const newline = chunk.indexOf(0x0a, lineStart);
       if (newline === -1) {
-        if (lineStart < chunk.length) {
-          fragments.push(Buffer.from(chunk.subarray(lineStart)));
+        const remaining = chunk.length - lineStart;
+        if (remaining > 0) {
+          lineBytes += remaining;
+          if (lineBytes > maxLineBytes) {
+            fragments.length = 0;
+          } else {
+            fragments.push(Buffer.from(chunk.subarray(lineStart)));
+          }
         }
         break;
       }
       const tail = chunk.subarray(lineStart, newline);
-      let line: Buffer;
-      if (fragments.length === 0) {
-        line = tail;
-      } else {
-        fragments.push(tail);
-        line = Buffer.concat(fragments);
+      const totalLength = lineBytes + tail.length;
+      consumed += totalLength + 1;
+      if (totalLength > maxLineBytes) {
         fragments.length = 0;
+      } else {
+        let line: Buffer;
+        if (fragments.length === 0) {
+          line = tail;
+        } else {
+          fragments.push(tail);
+          line = Buffer.concat(fragments, totalLength);
+          fragments.length = 0;
+        }
+        if (ATTRIBUTION_LINE_MARKERS.some((marker) => line.includes(marker))) {
+          onLine(line.toString('utf8'));
+        }
       }
-      consumed += line.length + 1;
-      if (ATTRIBUTION_LINE_MARKERS.some((marker) => line.includes(marker))) {
-        onLine(line.toString('utf8'));
-      }
+      lineBytes = 0;
       lineStart = newline + 1;
     }
   }

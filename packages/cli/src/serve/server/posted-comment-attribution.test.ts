@@ -9,6 +9,7 @@ import { mkdtemp, readFile, writeFile, appendFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { setSessionTranscriptMaxLineBytesForTest } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPostedCommentScanCache,
@@ -1676,6 +1677,7 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
   let dir: string | undefined;
 
   afterEach(async () => {
+    setSessionTranscriptMaxLineBytesForTest(undefined);
     clearPostedCommentScanCache();
     vi.restoreAllMocks();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -2012,6 +2014,7 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
     expect(streamSpy.mock.calls[0]?.[1]).toMatchObject({
       start: 0,
       end: Buffer.byteLength(`${line}\n`) - 1,
+      highWaterMark: SCAN_CHUNK_BYTES,
     });
 
     // Unchanged file hits cache without re-opening the stream.
@@ -2109,6 +2112,155 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
     await writeFile(path, `${line}\n`);
     expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
       issueCommentKey('30'),
+    ]);
+  });
+
+  it('skips records above getSessionTranscriptMaxLineBytes() without stalling later lines or offset accounting', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const cap = SCAN_CHUNK_BYTES + 1024;
+    setSessionTranscriptMaxLineBytesForTest(cap);
+
+    const before = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body before',
+        'https://github.com/o/r/pull/1#issuecomment-10',
+      ),
+    );
+    // Exactly at cap: must still be decoded and attributed.
+    const atCapBase = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body exact',
+        'https://github.com/o/r/pull/1#issuecomment-11',
+      ),
+    );
+    const atCapPad = cap - Buffer.byteLength(atCapBase);
+    expect(atCapPad).toBeGreaterThan(0);
+    const atCap = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body exact',
+        `${'e'.repeat(atCapPad)}https://github.com/o/r/pull/1#issuecomment-11`,
+      ),
+    );
+    expect(Buffer.byteLength(atCap)).toBe(cap);
+
+    // Cross-chunk oversized line that exceeds cap only on its second chunk
+    // (so fragments is non-empty when totalLength > cap triggers).
+    const overOnSecondChunk = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body over1',
+        `${'o'.repeat(cap + 2048)}\nhttps://github.com/o/r/pull/1#issuecomment-12`,
+      ),
+    );
+    expect(Buffer.byteLength(overOnSecondChunk)).toBeGreaterThan(cap);
+
+    // Multi-chunk oversized line spanning >2 chunks so the newline === -1
+    // overflow branch drops buffered fragments mid-line.
+    const overMultiChunk = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body over2',
+        `${'m'.repeat(3 * SCAN_CHUNK_BYTES)}\nhttps://github.com/o/r/pull/1#issuecomment-15`,
+      ),
+    );
+    expect(Buffer.byteLength(overMultiChunk)).toBeGreaterThan(
+      3 * SCAN_CHUNK_BYTES,
+    );
+
+    const after = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body after',
+        'https://github.com/o/r/pull/1#issuecomment-13',
+      ),
+    );
+    const appended = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body appended',
+        'https://github.com/o/r/pull/1#issuecomment-14',
+      ),
+    );
+
+    await writeFile(
+      path,
+      [before, atCap, overMultiChunk, overOnSecondChunk, after].join('\n') +
+        '\n',
+    );
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('11'),
+      issueCommentKey('13'),
+    ]);
+    const parsedTexts = parseSpy.mock.calls.map((call) => String(call[0]));
+    expect(parsedTexts.some((t) => t.includes('issuecomment-12'))).toBe(false);
+    expect(parsedTexts.some((t) => t.includes('issuecomment-15'))).toBe(false);
+
+    // Offset must have advanced past both skipped oversized records.
+    await appendFile(path, `${appended}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('11'),
+      issueCommentKey('13'),
+      issueCommentKey('14'),
+    ]);
+  });
+
+  it('skips a single-chunk record above getSessionTranscriptMaxLineBytes() while attributing neighbors', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const cap = 4 * 1024;
+    setSessionTranscriptMaxLineBytesForTest(cap);
+
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body first',
+        'https://github.com/o/r/pull/1#issuecomment-20',
+      ),
+    );
+    const singleChunkOver = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body over',
+        `${'s'.repeat(cap + 512)}\nhttps://github.com/o/r/pull/1#issuecomment-21`,
+      ),
+    );
+    expect(Buffer.byteLength(singleChunkOver)).toBeGreaterThan(cap);
+    expect(Buffer.byteLength(singleChunkOver)).toBeLessThan(SCAN_CHUNK_BYTES);
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body second',
+        'https://github.com/o/r/pull/1#issuecomment-22',
+      ),
+    );
+
+    await writeFile(path, `${first}\n${singleChunkOver}\n${second}\n`);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('20'),
+      issueCommentKey('22'),
+    ]);
+    const parsedTexts = parseSpy.mock.calls.map((call) => String(call[0]));
+    expect(parsedTexts.some((t) => t.includes('issuecomment-21'))).toBe(false);
+  });
+
+  it('skips malformed JSON lines that carry attribution markers without aborting the scan', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body first',
+        'https://github.com/o/r/pull/1#issuecomment-60',
+      ),
+    );
+    const broken = '{"type":"tool_result","functionResponse": broken-json';
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body second',
+        'https://github.com/o/r/pull/1#issuecomment-61',
+      ),
+    );
+    await writeFile(path, `${first}\n${broken}\n${second}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('60'),
+      issueCommentKey('61'),
     ]);
   });
 
