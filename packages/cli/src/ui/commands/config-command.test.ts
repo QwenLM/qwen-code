@@ -115,6 +115,29 @@ describe('configCommand', () => {
     });
   });
 
+  describe('Goal token budget', () => {
+    it.each([0, -2, 1.5, 300_000_001, 400_000_000])(
+      'rejects %s before writing settings',
+      async (value) => {
+        const { ctx, setValuesMock } = createMockContext({});
+        const result = await configCommand.action!(
+          ctx,
+          `model.goalTokenBudget=${value}`,
+        );
+        expect(result).toMatchObject({ messageType: 'error' });
+        expect(setValuesMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([-1, 1, 300_000_000])('accepts %s', async (value) => {
+      const { ctx, setValuesMock } = createMockContext({});
+      await configCommand.action!(ctx, `model.goalTokenBudget=${value}`);
+      expect(setValuesMock).toHaveBeenCalledWith([
+        { scope: 'User', key: 'model.goalTokenBudget', value },
+      ]);
+    });
+  });
+
   describe('toggle boolean', () => {
     it('toggles a boolean from false to true', async () => {
       const { ctx, setValuesMock } = createMockContext({

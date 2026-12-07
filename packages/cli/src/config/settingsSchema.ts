@@ -22,6 +22,7 @@ import {
   DEFAULT_MAX_SUBAGENT_DEPTH,
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
+  GOAL_TOKEN_BUDGET_CAP,
   DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
   DEFAULT_WEB_SEARCH_TIMEOUT_MS,
   MAX_WEB_SEARCH_MAX_PER_SESSION,
@@ -2072,6 +2073,9 @@ const SETTINGS_SCHEMA = {
         description:
           'Autonomous spend window armed on each new Goal, in tokens as counted by the Goal meter (totalTokenCount summed over Goal-turn model calls, direct foreground subagents, and Goal verifier/checkpoint checks; nested/background agents, other side queries, cron and notification turns are excluded). When a Goal spends its window it gets one wind-down turn to hand off, then stops until you resume it, which arms another window. Unset uses the built-in default of 30,000,000; -1 means unlimited. Zero, values above 300,000,000 (10x the default, a typo guard), other negative, fractional, or non-number values are rejected at startup.',
         showInDialog: false,
+        minimum: -1,
+        maximum: GOAL_TOKEN_BUDGET_CAP,
+        excludedValues: [0],
       },
       goalMaxTurns: {
         type: 'integer',
