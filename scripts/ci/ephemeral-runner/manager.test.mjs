@@ -3292,6 +3292,73 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
   );
 });
 
+test('flock lock and PID fallback exclude each other across protocols', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  await writeFile(join(f.config.stateDir, 'flock'), '#!/bin/sh\nexec cat\n', {
+    mode: 0o755,
+  });
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // First manager acquires through the flock path and holds the lock.
+  const baseCommand = f.command;
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const first = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = first.start();
+  await waitStarted;
+
+  // A second manager without flock on PATH must refuse the live flock holder's
+  // token instead of reclaiming it and double-holding.
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  const second = createManager(f.config, { command: baseCommand });
+  await assert.rejects(second.start(), /Could not acquire manager lock/);
+
+  first.stop();
+  releaseWait();
+  await running;
+
+  const remaining = await readdir(f.config.stateDir);
+  assert.ok(
+    !remaining.includes('manager.lock'),
+    'flock lockfile is removed on clean shutdown',
+  );
+});
+
+test('flock lock refuses a live PID token', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  await writeFile(join(f.config.stateDir, 'flock'), '#!/bin/sh\nexec cat\n', {
+    mode: 0o755,
+  });
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  await writeFile(
+    join(f.config.stateDir, 'manager.lock'),
+    `${process.pid}:foreign\n`,
+  );
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.start(), /Could not acquire manager lock/);
+});
+
 test('remote ssh disk-check failures name the host and diagnostic', async (t) => {
   const f = await fixture(t);
   const command = async (program, args, options) => {

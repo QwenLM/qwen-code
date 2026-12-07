@@ -1270,6 +1270,20 @@ export function createManager(config, dependencies = {}) {
   async function acquireLock() {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await mkdir(logDir, { recursive: true, mode: 0o700 });
+    // Honour the PID fallback's ownership token so the two locking protocols
+    // exclude each other: refuse a live PID holder instead of flock-ing over it.
+    let existing = '';
+    try {
+      existing = (await readFile(lockPath, 'utf8')).trim();
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (existing) {
+      const pid = Number(existing.split(':')[0]);
+      if (Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid)) {
+        throw new Error('Could not acquire manager lock');
+      }
+    }
     const child = spawn('flock', ['-n', lockPath, 'cat'], {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
@@ -1283,7 +1297,22 @@ export function createManager(config, dependencies = {}) {
         child.stdin.on('error', () => {});
         child.stdin.write('locked\n');
       });
-      return { release: () => child.stdin.end() };
+      // Advertise this holder to the PID fallback in the same token shape it
+      // reads, and remove the file on release so a zero-byte residue cannot
+      // let a flock-absent manager reclaim a live flock holder's lock.
+      await writeFile(lockPath, `${process.pid}:${randomUUID()}\n`, {
+        mode: 0o600,
+      });
+      return {
+        release: async () => {
+          child.stdin.end();
+          await new Promise((resolveExit) => {
+            if (child.exitCode !== null) resolveExit();
+            else child.once('exit', resolveExit);
+          });
+          await rm(lockPath, { force: true });
+        },
+      };
     } catch (error) {
       if (error.code === 'ENOENT') return acquirePidLock();
       throw error;
