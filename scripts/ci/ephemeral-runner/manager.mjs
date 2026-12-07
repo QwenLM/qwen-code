@@ -277,6 +277,8 @@ export function createManager(config, dependencies = {}) {
   const remotePollMs = 5000;
   let stopping = false;
   let stopAt = Infinity;
+  let lockToken = null;
+  let lostOwnership = false;
   const stateDir = resolve(config.stateDir);
   const logDir = resolve(config.logDir);
   const lockPath = join(stateDir, 'manager.lock');
@@ -286,6 +288,28 @@ export function createManager(config, dependencies = {}) {
   const flockPath = join(stateDir, 'manager.lock.flock');
   const slotPath = (slot) => join(stateDir, `slot-${slot}.json`);
   const log = (message) => console.log(`[${config.poolId}] ${message}`);
+  // Re-verify lock ownership wherever the manager is about to touch shared
+  // slot state, including mid-cycle. The settle-window check in start() is
+  // one-time, but a single cycle can run for hours while a runner executes a
+  // job, so a manager displaced during that window must stop before its next
+  // container-management or cleanup step, not merely before the next cycle.
+  const assertStillOwner = async () => {
+    if (lockToken === null) return;
+    let current = null;
+    try {
+      current = (await readFile(lockPath, 'utf8')).trim();
+    } catch {
+      current = null;
+    }
+    if (current !== lockToken.trim()) {
+      lostOwnership = true;
+      stopping = true;
+      stopAt = Date.now();
+      const error = new Error('Manager lock ownership lost');
+      error.ownershipLost = true;
+      throw error;
+    }
+  };
   // Time-based, not retry-count-based: with jittered exponential backoff a
   // retry count no longer maps to a fixed wall-clock delay. Half an hour is
   // long enough that a pool-wide rate-limit storm — every slot backing off on
@@ -843,6 +867,7 @@ export function createManager(config, dependencies = {}) {
 
   async function cycle(slot) {
     let earlyExit = false;
+    await assertStillOwner();
     let state = await load(slot);
     if (
       state ||
@@ -1066,6 +1091,7 @@ export function createManager(config, dependencies = {}) {
         let nextStateCheck = 0;
         try {
           while (Date.now() < stopAt) {
+            await assertStillOwner();
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
                 nextStateCheck = Date.now() + remotePollMs;
@@ -1196,7 +1222,10 @@ export function createManager(config, dependencies = {}) {
         }
       }
     } finally {
-      await cleanup(slot, state);
+      // A displaced manager must not clean up: the new owner takes over the
+      // slot, so removing containers, networks or the registration here would
+      // race the owner. Normal shutdown and error paths still clean up.
+      if (!lostOwnership) await cleanup(slot, state);
     }
     return { earlyExit };
   }
@@ -1364,6 +1393,7 @@ export function createManager(config, dependencies = {}) {
 
   async function start() {
     const lock = await acquireLock();
+    lockToken = lock.token;
     try {
       // Re-verify ownership after the settle window: a contender that
       // quarantined our token after we settled must make us exit before we
@@ -1377,23 +1407,6 @@ export function createManager(config, dependencies = {}) {
       if (held !== lock.token.trim()) {
         throw new Error('Could not acquire manager lock');
       }
-      // The settle-window check above is one-time: a reclaimer that wins the
-      // rename race can displace our token after it, and a manager that keeps
-      // running would then drive the pool alongside the new owner. Re-verify
-      // before every cycle and stop the moment the lock no longer names us.
-      const assertStillOwner = async () => {
-        let current = null;
-        try {
-          current = (await readFile(lockPath, 'utf8')).trim();
-        } catch {
-          current = null;
-        }
-        if (current !== lock.token.trim()) {
-          stopping = true;
-          stopAt = Date.now();
-          throw new Error('Manager lock ownership lost');
-        }
-      };
       const slots = (
         await run('docker', [
           'ps',
@@ -1457,6 +1470,9 @@ export function createManager(config, dependencies = {}) {
                 await interruptibleWait(60000);
               }
             } catch (error) {
+              // Ownership loss is fatal, not a retryable slot failure: let it
+              // escape so start() rejects and the supervisor sees it.
+              if (error.ownershipLost) throw error;
               failures = error.message === lastMessage ? failures + 1 : 1;
               if (failures === 1) {
                 stalledSince = Date.now();
@@ -1489,6 +1505,7 @@ export function createManager(config, dependencies = {}) {
       );
     } finally {
       await lock.release();
+      lockToken = null;
     }
   }
   function stop() {

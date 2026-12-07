@@ -3402,14 +3402,13 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
   });
 
   const baseCommand = f.command;
-  let releaseWait;
   const waitStarted = new Promise((resolve) => {
     f.command = (program, args, options) => {
       if (program === 'docker' && args[0] === 'wait') {
         resolve();
-        return new Promise((done) => {
-          releaseWait = () => done('0\n');
-        });
+        // Never exit: keep the cycle in its monitoring loop until the lock is
+        // displaced, so the manager stops mid-cycle instead of finishing.
+        return new Promise(() => {});
       }
       return baseCommand(program, args, options);
     };
@@ -3420,13 +3419,22 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
   const running = manager.start();
   await waitStarted;
 
-  // Simulate another manager taking over the lock before this one shuts down.
+  // A concurrent manager takes over the lock while this one is running.
   const foreign = '12345:foreign-token\n';
   await writeFile(join(f.config.stateDir, 'manager.lock'), foreign);
 
-  manager.stop();
-  releaseWait();
-  await running;
+  await assert.rejects(
+    Promise.race([
+      running,
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error('manager kept running after displacement')),
+          2000,
+        ),
+      ),
+    ]),
+    /Manager lock ownership lost/,
+  );
 
   assert.equal(
     await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
@@ -3435,7 +3443,7 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
   );
 });
 
-test('a displaced manager stops driving the pool instead of running alongside the new owner', async (t) => {
+test("a displaced manager stops mid-cycle without cleaning up the new owner's slot", async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
   process.env.PATH = join(f.config.stateDir, 'empty-bin');
@@ -3443,19 +3451,18 @@ test('a displaced manager stops driving the pool instead of running alongside th
     process.env.PATH = previousPath;
   });
 
-  // Hold the manager at its container wait so its token can be displaced while
-  // it is already running, then finish the cycle and observe the next cycle
-  // re-verify ownership and stop rather than keep replenishing under the
-  // foreign token.
+  // Hold the manager at its container wait so its cycle is still running when
+  // a concurrent reclaimer displaces its token. The ownership re-check must
+  // stop the cycle before any cleanup, not merely before the next
+  // replenishment.
   const baseCommand = f.command;
-  let releaseWait;
   const waitStarted = new Promise((resolve) => {
     f.command = (program, args, options) => {
       if (program === 'docker' && args[0] === 'wait') {
         resolve();
-        return new Promise((done) => {
-          releaseWait = () => done('0\n');
-        });
+        // Never exit: the container stays running so the cycle stays in its
+        // monitoring loop until ownership is displaced.
+        return new Promise(() => {});
       }
       return baseCommand(program, args, options);
     };
@@ -3471,8 +3478,7 @@ test('a displaced manager stops driving the pool instead of running alongside th
     join(f.config.stateDir, 'manager.lock'),
     '99999999:foreign\n',
   );
-
-  releaseWait();
+  const callsBeforeDisplacement = f.calls.length;
 
   await assert.rejects(
     Promise.race([
@@ -3485,6 +3491,24 @@ test('a displaced manager stops driving the pool instead of running alongside th
       ),
     ]),
     /Manager lock ownership lost/,
+  );
+
+  // The displaced manager must stop before touching shared slot state: no
+  // container, network or registration removal after its token was displaced.
+  const cleanupAfterDisplacement = f.calls
+    .slice(callsBeforeDisplacement)
+    .filter(
+      (c) =>
+        (c.program === 'docker' && c.args[0] === 'rm') ||
+        (c.program === 'docker' &&
+          c.args[0] === 'network' &&
+          c.args[1] === 'rm') ||
+        (c.program === 'gh' && c.args.includes('DELETE')),
+    );
+  assert.deepEqual(
+    cleanupAfterDisplacement,
+    [],
+    'no cleanup after displacement',
   );
   assert.equal(
     await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
