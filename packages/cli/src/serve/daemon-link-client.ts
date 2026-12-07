@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { lookup } from 'node:dns';
+import type { Agent } from 'undici';
+import { loadUndici } from '../utils/load-undici.js';
 import { daemonLinkUrl, type DaemonLink } from './daemon-links.js';
+import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
 
 /** The version of the routes another daemon mounts for its link grants. */
 const PROTOCOL_VERSION = 1;
@@ -143,13 +147,15 @@ function refusal(
   );
 }
 
-function post(
+let loopbackDispatcher: Agent | undefined;
+
+async function post(
   link: DaemonLink,
   url: URL,
   body: unknown,
   signal: AbortSignal,
 ): Promise<Response> {
-  return fetch(url, {
+  const init: RequestInit = {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${link.secret}`,
@@ -160,7 +166,39 @@ function post(
     // A redirect would replay the secret to another origin.
     redirect: 'error',
     signal,
+  };
+  if (url.protocol !== 'http:' || !isLoopbackBind(url.hostname)) {
+    return fetch(url, init);
+  }
+
+  // The plaintext loopback exception requires a direct connection.
+  const undici = await loadUndici();
+  loopbackDispatcher ??= new undici.Agent({
+    connect: {
+      lookup(hostname, options, callback) {
+        lookup(hostname, { ...options, all: true }, (error, addresses) => {
+          if (error) return callback(error, '');
+          const loopbacks = addresses.filter(({ address }) =>
+            isLoopbackAddress(address),
+          );
+          const first = loopbacks[0];
+          if (!first) {
+            return callback(
+              new Error(
+                'The link hostname did not resolve to a loopback address.',
+              ),
+              '',
+            );
+          }
+          if (options.all) return callback(null, loopbacks);
+          callback(null, first.address, first.family);
+        });
+      },
+    },
   });
+  const directFetch = undici.fetch as unknown as typeof fetch;
+  const directInit = { ...init, dispatcher: loopbackDispatcher };
+  return directFetch(url, directInit);
 }
 
 const isBinding = (value: Record<string, unknown>): boolean =>
@@ -310,10 +348,10 @@ export async function streamLinkedLaunch(
         { protocolVersion: PROTOCOL_VERSION, ...request },
         AbortSignal.any([signal, idle.signal]),
       );
-    } catch (error) {
+    } catch {
       if (signal.aborted) throw signal.reason;
       // The request may have reached the target before the connection failed.
-      throw idle.signal.aborted ? lost(true) : unreachable(link, error);
+      throw lost(true);
     }
     sent = true;
     if (!response.ok) {

@@ -7,6 +7,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as undiciLoader from '../utils/load-undici.js';
 import {
   DaemonLinkError,
   resolveLinkedWorkspace,
@@ -84,17 +85,71 @@ async function launch(link: DaemonLink, idleMs?: number) {
 }
 
 describe('resolving a workspace on a linked daemon', () => {
-  it('sends the secret and returns the binding', async () => {
-    const link = await serve((_req, res) => {
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ protocolVersion: 1, ...BINDING }));
-    });
-    await expect(resolveLinkedWorkspace(link, 'ws-b')).resolves.toEqual(
-      BINDING,
-    );
-    expect(link.requests).toEqual([
-      'POST /daemon-link/sub-sessions/resolve Bearer secret',
-    ]);
+  it.each(['127.0.0.1', 'localhost'])(
+    'sends the secret and returns the binding via %s',
+    async (hostname) => {
+      const link = await serve((_req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ protocolVersion: 1, ...BINDING }));
+      });
+      const url = new URL(link.url);
+      url.hostname = hostname;
+      await expect(
+        resolveLinkedWorkspace({ ...link, url: url.href }, 'ws-b'),
+      ).resolves.toEqual(BINDING);
+      expect(link.requests).toEqual([
+        'POST /daemon-link/sub-sessions/resolve Bearer secret',
+      ]);
+    },
+  );
+
+  it('uses the same direct dispatcher for resolving and launching over loopback HTTP', async () => {
+    const undici = await undiciLoader.loadUndici();
+    const directFetch = vi
+      .fn<typeof undici.fetch>()
+      .mockImplementationOnce(async () => undici.Response.json(BINDING))
+      .mockImplementationOnce(
+        async () =>
+          new undici.Response(
+            sse('accepted', { sessionId: 'child', ...BINDING }) +
+              sse('settled', { status: 'completed' }),
+          ),
+      );
+    const load = vi
+      .spyOn(undiciLoader, 'loadUndici')
+      .mockResolvedValue({ ...undici, fetch: directFetch });
+    const globalFetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Expected the direct dispatcher'));
+    try {
+      const link = {
+        name: 'devbox',
+        url: 'http://localhost:4170',
+        secret: 'secret',
+        createdAt: '',
+      };
+      await expect(resolveLinkedWorkspace(link, 'ws-b')).resolves.toEqual(
+        BINDING,
+      );
+      await expect(launch(link)).resolves.toMatchObject({
+        error: undefined,
+        events: [
+          expect.objectContaining({ type: 'accepted' }),
+          {
+            type: 'settled',
+            status: 'completed',
+          },
+        ],
+      });
+      expect(globalFetch).not.toHaveBeenCalled();
+      expect(directFetch).toHaveBeenCalledTimes(2);
+      const dispatcher = directFetch.mock.calls[0]?.[1]?.dispatcher;
+      expect(dispatcher).toBeInstanceOf(undici.Agent);
+      expect(directFetch.mock.calls[1]?.[1]?.dispatcher).toBe(dispatcher);
+    } finally {
+      globalFetch.mockRestore();
+      load.mockRestore();
+    }
   });
 
   it("passes on the target's refusal with the workspaces it lists", async () => {
@@ -163,6 +218,33 @@ describe('resolving a workspace on a linked daemon', () => {
 });
 
 describe('following a launch on a linked daemon', () => {
+  it.each(['first-turn', 'sent'] as const)(
+    'reports a failed %s request before response headers as possibly started',
+    async (completion) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new TypeError('fetch failed'));
+      try {
+        await expect(
+          streamLinkedLaunch(
+            {
+              name: 'devbox',
+              url: 'https://devbox.example',
+              secret: 'secret',
+              createdAt: '',
+            },
+            { ...REQUEST, completion },
+            () => undefined,
+            new AbortController().signal,
+          ),
+        ).rejects.toMatchObject({ code: 'lost_contact', mayHaveStarted: true });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
   it('passes events on in order, across keepalives and split chunks', async () => {
     const link = await serve((_req, res) => {
       res.setHeader('Content-Type', 'text/event-stream');
