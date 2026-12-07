@@ -2516,7 +2516,7 @@ describe('WebShellSidebar session tree', () => {
     expect(rowByTitle('Derived session')).toBeNull();
   });
 
-  it('keeps an auto-revealed active derived session visible past the 5-row preview limit', async () => {
+  it('keeps an auto-revealed active derived session visible past the 5-row preview limit without unbounding trailing rows', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;
     active.sessions = [
@@ -2530,6 +2530,8 @@ describe('WebShellSidebar session tree', () => {
         displayName: 'Active derived child',
         parentSessionId: 'root-6',
       }),
+      makeSession('root-7', { displayName: 'Root 7' }),
+      makeSession('root-8', { displayName: 'Root 8' }),
     ];
     active.data = active.sessions;
     connection.sessionId = 'child-6';
@@ -2538,6 +2540,13 @@ describe('WebShellSidebar session tree', () => {
 
     expect(toggleOf('Root 6')?.getAttribute('aria-expanded')).toBe('true');
     expect(rowByTitle('Active derived child')).not.toBeNull();
+    // Trailing rows beyond the active derived child remain behind "Show more"
+    // so an active session past the preview limit does not mount the full list.
+    expect(rowByTitle('Root 7')).toBeNull();
+    expect(rowByTitle('Root 8')).toBeNull();
+    expect(
+      container.querySelector('button[class*="showAllSessions"]'),
+    ).not.toBeNull();
   });
 
   it('preserves child indentation and lets the count badge expand/collapse collapsed parents in selection mode', async () => {

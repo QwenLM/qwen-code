@@ -1015,22 +1015,26 @@ export function WorkspaceSection({
     ),
     visibleSessionCount,
   );
-  // Mirror the rename-row bypass for the active session so an auto-revealed
-  // derived session (or active root past the preview limit) stays visible.
   const activeRowIndex = activeSessionId
     ? directTreeRows.findIndex(
         (row) => row.session.sessionId === activeSessionId,
       )
     : -1;
-  const activeRowBeyondBound = activeRowIndex >= visibleSessionCount;
-  const directSessions =
-    searchActive ||
-    !limitSessions ||
-    editingRowBeyondBound ||
-    activeRowBeyondBound ||
-    directTreeRows.length <= visibleSessionCount
-      ? directTreeRows
-      : directTreeRows.slice(0, visibleSessionCount);
+  // Widen the slice just enough to include the active session (e.g. an
+  // auto-revealed derived child past the 5-row preview) instead of mounting
+  // the entire catalog.
+  const effectiveDirectVisibleCount =
+    activeRowIndex >= 0
+      ? Math.max(visibleSessionCount, activeRowIndex + 1)
+      : visibleSessionCount;
+  const directPreviewLimited =
+    limitSessions &&
+    !searchActive &&
+    !editingRowBeyondBound &&
+    directTreeRows.length > effectiveDirectVisibleCount;
+  const directSessions = directPreviewLimited
+    ? directTreeRows.slice(0, effectiveDirectVisibleCount)
+    : directTreeRows;
 
   const groupedSessions = useMemo(() => {
     // The grouped branch has no trust gate of its own; untrusted secondary
@@ -1111,39 +1115,80 @@ export function WorkspaceSection({
   const rendersSessionBody =
     renderSessions && (expanded || searchActive) && !loadError;
 
+  const resolveGroupVisibleCount = (
+    key: string,
+    items: readonly { sessionId: string }[],
+  ): number => {
+    const base = groupVisibleCounts.get(key) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
+    if (!activeSessionId) return base;
+    const activeIndex = items.findIndex(
+      (session) => session.sessionId === activeSessionId,
+    );
+    return activeIndex >= 0 ? Math.max(base, activeIndex + 1) : base;
+  };
+
   const channelGroupEntries =
     rendersSessionBody && channelSessionGroups
-      ? channelSessionGroups.map((group) => ({
-          group,
-          tree: buildSessionTreeRows(group.sessions),
-          groupLimited:
-            limitSessions &&
-            !searchActive &&
-            !revealsEditingSession(group.sessions),
-        }))
+      ? channelSessionGroups.map((group) => {
+          const tree = buildSessionTreeRows(group.sessions);
+          const effectiveVisibleCount = resolveGroupVisibleCount(
+            group.id,
+            tree.rows.map((row) => row.session),
+          );
+          return {
+            group,
+            tree,
+            visibleCount: effectiveVisibleCount,
+            groupLimited:
+              limitSessions &&
+              !searchActive &&
+              !revealsEditingSession(group.sessions),
+          };
+        })
       : null;
 
   const groupedColorEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
-      ? groupedSessions.colorSections.map(({ id, color, sessions }) => ({
-          id,
-          color,
-          sessions,
-          tree: buildSessionTreeRows(sessions),
-          groupLimited:
-            limitSessions && !searchActive && !revealsEditingSession(sessions),
-        }))
+      ? groupedSessions.colorSections.map(({ id, color, sessions }) => {
+          const tree = buildSessionTreeRows(sessions);
+          const effectiveVisibleCount = resolveGroupVisibleCount(
+            id,
+            tree.rows.map((row) => row.session),
+          );
+          return {
+            id,
+            color,
+            sessions,
+            tree,
+            visibleCount: effectiveVisibleCount,
+            groupLimited:
+              limitSessions &&
+              !searchActive &&
+              !revealsEditingSession(sessions),
+          };
+        })
       : null;
 
   const groupedSectionEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
-      ? groupedSessions.sections.map(({ group, sessions }) => ({
-          group,
-          sessions,
-          tree: buildSessionTreeRows(sessions),
-          groupLimited:
-            limitSessions && !searchActive && !revealsEditingSession(sessions),
-        }))
+      ? groupedSessions.sections.map(({ group, sessions }) => {
+          const groupKey = `group:${group.id}`;
+          const tree = buildSessionTreeRows(sessions);
+          const effectiveVisibleCount = resolveGroupVisibleCount(
+            groupKey,
+            tree.rows.map((row) => row.session),
+          );
+          return {
+            group,
+            sessions,
+            tree,
+            visibleCount: effectiveVisibleCount,
+            groupLimited:
+              limitSessions &&
+              !searchActive &&
+              !revealsEditingSession(sessions),
+          };
+        })
       : null;
 
   const visibleSelectionCandidates = (() => {
@@ -1160,28 +1205,36 @@ export function WorkspaceSection({
       raw = [];
     } else if (channelGroupEntries) {
       const collected: DaemonSessionSummary[] = [];
-      for (const { group, tree, groupLimited } of channelGroupEntries) {
+      for (const {
+        group,
+        tree,
+        visibleCount: limit,
+        groupLimited,
+      } of channelGroupEntries) {
         if (collapsedGroupIds.has(group.id)) continue;
-        const limit =
-          groupVisibleCounts.get(group.id) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
         const rows = groupLimited ? tree.rows.slice(0, limit) : tree.rows;
         for (const row of rows) collected.push(row.session);
       }
       raw = collected;
     } else if (groupedSessions && groupedSectionEntries) {
       const collected: DaemonSessionSummary[] = [];
-      for (const { id, tree, groupLimited } of groupedColorEntries ?? []) {
+      for (const {
+        id,
+        tree,
+        visibleCount: limit,
+        groupLimited,
+      } of groupedColorEntries ?? []) {
         if (collapsedGroupIds.has(id)) continue;
-        const limit =
-          groupVisibleCounts.get(id) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
         const rows = groupLimited ? tree.rows.slice(0, limit) : tree.rows;
         for (const row of rows) collected.push(row.session);
       }
-      for (const { group, tree, groupLimited } of groupedSectionEntries) {
+      for (const {
+        group,
+        tree,
+        visibleCount: limit,
+        groupLimited,
+      } of groupedSectionEntries) {
         if (collapsedGroupIds.has(group.id)) continue;
-        const key = `group:${group.id}`;
-        const limit =
-          groupVisibleCounts.get(key) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
         const rows = groupLimited ? tree.rows.slice(0, limit) : tree.rows;
         for (const row of rows) collected.push(row.session);
       }
@@ -1191,8 +1244,7 @@ export function WorkspaceSection({
           limitSessions &&
           !searchActive &&
           !revealsEditingSession(section.sessions);
-        const limit =
-          groupVisibleCounts.get(section.id) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
+        const limit = resolveGroupVisibleCount(section.id, section.sessions);
         const items = sectionLimited
           ? section.sessions.slice(0, limit)
           : section.sessions;
@@ -1207,8 +1259,10 @@ export function WorkspaceSection({
           limitSessions &&
           !searchActive &&
           !revealsEditingSession(groupedSessions.ungrouped);
-        const limit =
-          groupVisibleCounts.get('ungrouped') ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
+        const limit = resolveGroupVisibleCount(
+          'ungrouped',
+          ungroupedTree.rows.map((row) => row.session),
+        );
         const rows = ungroupedLimited
           ? ungroupedTree.rows.slice(0, limit)
           : ungroupedTree.rows;
@@ -1470,48 +1524,55 @@ export function WorkspaceSection({
               )
             ) : channelGroupEntries ? (
               <>
-                {channelGroupEntries.map(({ group, tree, groupLimited }) => (
-                  <SessionGroupSection
-                    id={group.id}
-                    key={group.id}
-                    label={group.label}
-                    count={tree.rows.length}
-                    limitSessions={groupLimited}
-                    visibleCount={
-                      groupVisibleCounts.get(group.id) ??
-                      SIDEBAR_SESSION_PREVIEW_LIMIT
-                    }
-                    onVisibleCountChange={(next) =>
-                      setGroupVisibleCount(group.id, next)
-                    }
-                    expanded={!collapsedGroupIds.has(group.id)}
-                    onToggle={() => {
-                      setCollapsedGroupIds((current) => {
-                        const next = new Set(current);
-                        if (next.has(group.id)) next.delete(group.id);
-                        else next.add(group.id);
-                        return next;
-                      });
-                    }}
-                  >
-                    {tree.nodes}
-                  </SessionGroupSection>
-                ))}
+                {channelGroupEntries.map(
+                  ({
+                    group,
+                    tree,
+                    visibleCount: groupVisibleCount,
+                    groupLimited,
+                  }) => (
+                    <SessionGroupSection
+                      id={group.id}
+                      key={group.id}
+                      label={group.label}
+                      count={tree.rows.length}
+                      limitSessions={groupLimited}
+                      visibleCount={groupVisibleCount}
+                      onVisibleCountChange={(next) =>
+                        setGroupVisibleCount(group.id, next)
+                      }
+                      expanded={!collapsedGroupIds.has(group.id)}
+                      onToggle={() => {
+                        setCollapsedGroupIds((current) => {
+                          const next = new Set(current);
+                          if (next.has(group.id)) next.delete(group.id);
+                          else next.add(group.id);
+                          return next;
+                        });
+                      }}
+                    >
+                      {tree.nodes}
+                    </SessionGroupSection>
+                  ),
+                )}
               </>
             ) : groupedSessions && groupedSectionEntries ? (
               <>
                 {(groupedColorEntries ?? []).map(
-                  ({ id, color, tree, groupLimited }) => (
+                  ({
+                    id,
+                    color,
+                    tree,
+                    visibleCount: groupVisibleCount,
+                    groupLimited,
+                  }) => (
                     <SessionGroupSection
                       id={id}
                       key={`${id}:${sourceType ?? ''}`}
                       label={t(`sidebar.groupColor.${color}`)}
                       count={tree.rows.length}
                       limitSessions={groupLimited}
-                      visibleCount={
-                        groupVisibleCounts.get(id) ??
-                        SIDEBAR_SESSION_PREVIEW_LIMIT
-                      }
+                      visibleCount={groupVisibleCount}
                       onVisibleCountChange={(next) =>
                         setGroupVisibleCount(id, next)
                       }
@@ -1530,52 +1591,56 @@ export function WorkspaceSection({
                     </SessionGroupSection>
                   ),
                 )}
-                {groupedSectionEntries.map(({ group, tree, groupLimited }) => {
-                  const groupKey = `group:${group.id}`;
-                  return (
-                    <SessionGroupSection
-                      id={groupKey}
-                      key={`${group.id}:${sourceType ?? ''}`}
-                      label={group.name}
-                      count={tree.rows.length}
-                      limitSessions={groupLimited}
-                      visibleCount={
-                        groupVisibleCounts.get(groupKey) ??
-                        SIDEBAR_SESSION_PREVIEW_LIMIT
-                      }
-                      onVisibleCountChange={(next) =>
-                        setGroupVisibleCount(groupKey, next)
-                      }
-                      color={group.color}
-                      expanded={!collapsedGroupIds.has(group.id)}
-                      onToggle={() => {
-                        setCollapsedGroupIds((current) => {
-                          const next = new Set(current);
-                          if (next.has(group.id)) next.delete(group.id);
-                          else next.add(group.id);
-                          return next;
-                        });
-                      }}
-                      onRename={
-                        onRenameGroup
-                          ? () => onRenameGroup(group, workspace.cwd)
-                          : undefined
-                      }
-                      onDelete={
-                        onDeleteGroup
-                          ? () => onDeleteGroup(group, workspace.cwd)
-                          : undefined
-                      }
-                      renameLabel={renameGroupLabel}
-                      deleteLabel={deleteGroupLabel}
-                      actionsDisabled={groupActionsDisabled}
-                      isTouchActions={isTouchActions}
-                      onMenuOpenChange={onGroupMenuOpenChange}
-                    >
-                      {tree.nodes}
-                    </SessionGroupSection>
-                  );
-                })}
+                {groupedSectionEntries.map(
+                  ({
+                    group,
+                    tree,
+                    visibleCount: groupVisibleCount,
+                    groupLimited,
+                  }) => {
+                    const groupKey = `group:${group.id}`;
+                    return (
+                      <SessionGroupSection
+                        id={groupKey}
+                        key={`${group.id}:${sourceType ?? ''}`}
+                        label={group.name}
+                        count={tree.rows.length}
+                        limitSessions={groupLimited}
+                        visibleCount={groupVisibleCount}
+                        onVisibleCountChange={(next) =>
+                          setGroupVisibleCount(groupKey, next)
+                        }
+                        color={group.color}
+                        expanded={!collapsedGroupIds.has(group.id)}
+                        onToggle={() => {
+                          setCollapsedGroupIds((current) => {
+                            const next = new Set(current);
+                            if (next.has(group.id)) next.delete(group.id);
+                            else next.add(group.id);
+                            return next;
+                          });
+                        }}
+                        onRename={
+                          onRenameGroup
+                            ? () => onRenameGroup(group, workspace.cwd)
+                            : undefined
+                        }
+                        onDelete={
+                          onDeleteGroup
+                            ? () => onDeleteGroup(group, workspace.cwd)
+                            : undefined
+                        }
+                        renameLabel={renameGroupLabel}
+                        deleteLabel={deleteGroupLabel}
+                        actionsDisabled={groupActionsDisabled}
+                        isTouchActions={isTouchActions}
+                        onMenuOpenChange={onGroupMenuOpenChange}
+                      >
+                        {tree.nodes}
+                      </SessionGroupSection>
+                    );
+                  },
+                )}
                 {groupedSessions.scheduledSections.map((section) => (
                   <SessionGroupSection
                     id={section.id}
@@ -1587,10 +1652,10 @@ export function WorkspaceSection({
                       !searchActive &&
                       !revealsEditingSession(section.sessions)
                     }
-                    visibleCount={
-                      groupVisibleCounts.get(section.id) ??
-                      SIDEBAR_SESSION_PREVIEW_LIMIT
-                    }
+                    visibleCount={resolveGroupVisibleCount(
+                      section.id,
+                      section.sessions,
+                    )}
                     onVisibleCountChange={(next) =>
                       setGroupVisibleCount(section.id, next)
                     }
@@ -1621,10 +1686,10 @@ export function WorkspaceSection({
                       !searchActive &&
                       !revealsEditingSession(groupedSessions.ungrouped)
                     }
-                    visibleCount={
-                      groupVisibleCounts.get('ungrouped') ??
-                      SIDEBAR_SESSION_PREVIEW_LIMIT
-                    }
+                    visibleCount={resolveGroupVisibleCount(
+                      'ungrouped',
+                      ungroupedTree.rows.map((row) => row.session),
+                    )}
                     onVisibleCountChange={(next) =>
                       setGroupVisibleCount('ungrouped', next)
                     }
@@ -1655,27 +1720,26 @@ export function WorkspaceSection({
                     </Fragment>
                   );
                 })}
-                {limitSessions &&
-                  !searchActive &&
-                  !editingRowBeyondBound &&
-                  directTreeRows.length > visibleSessionCount && (
-                    <button
-                      type="button"
-                      className={sidebarStyles.showAllSessions}
-                      onClick={() =>
-                        setVisibleSessionCount(
-                          (count) => count + SIDEBAR_SESSION_EXPAND_STEP,
-                        )
-                      }
-                    >
-                      {t('sidebar.showMoreSessions', {
-                        count: Math.min(
+                {directPreviewLimited && (
+                  <button
+                    type="button"
+                    className={sidebarStyles.showAllSessions}
+                    onClick={() =>
+                      setVisibleSessionCount(
+                        (count) =>
+                          Math.max(count, effectiveDirectVisibleCount) +
                           SIDEBAR_SESSION_EXPAND_STEP,
-                          directTreeRows.length - visibleSessionCount,
-                        ),
-                      })}
-                    </button>
-                  )}
+                      )
+                    }
+                  >
+                    {t('sidebar.showMoreSessions', {
+                      count: Math.min(
+                        SIDEBAR_SESSION_EXPAND_STEP,
+                        directTreeRows.length - effectiveDirectVisibleCount,
+                      ),
+                    })}
+                  </button>
+                )}
               </>
             )}
           </div>

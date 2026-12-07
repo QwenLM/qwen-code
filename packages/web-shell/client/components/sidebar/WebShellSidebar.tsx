@@ -8246,21 +8246,22 @@ export function WebShellSidebar({
         ),
         projectSessionVisibleCount,
       );
-      // Mirror the rename-row bypass for the active session so an auto-revealed
-      // derived session (or active root past the preview limit) is never cut
-      // off behind "Show more".
+      // Widen the preview slice just enough to include the active session
+      // (e.g. an auto-revealed derived child past the 5-row preview) instead of
+      // mounting the entire catalog.
       const activeRowIndex = connection.sessionId
         ? treeRows.findIndex(
             (row) => row.session.sessionId === connection.sessionId,
           )
         : -1;
-      const activeRowBeyondBound = activeRowIndex >= projectSessionVisibleCount;
+      const effectiveVisibleCount =
+        activeRowIndex >= 0
+          ? Math.max(projectSessionVisibleCount, activeRowIndex + 1)
+          : projectSessionVisibleCount;
       const previewLimited =
-        !editingRowBeyondBound &&
-        !activeRowBeyondBound &&
-        treeRows.length > projectSessionVisibleCount;
+        !editingRowBeyondBound && treeRows.length > effectiveVisibleCount;
       const displayedRows = previewLimited
-        ? treeRows.slice(0, projectSessionVisibleCount)
+        ? treeRows.slice(0, effectiveVisibleCount)
         : treeRows;
       return {
         primaryVisibleSessions: displayedRows.map((row) => row.session),
@@ -8279,14 +8280,16 @@ export function WebShellSidebar({
                 className={styles.showAllSessions}
                 onClick={() =>
                   setProjectSessionVisibleCount(
-                    (count) => count + SIDEBAR_SESSION_EXPAND_STEP,
+                    (count) =>
+                      Math.max(count, effectiveVisibleCount) +
+                      SIDEBAR_SESSION_EXPAND_STEP,
                   )
                 }
               >
                 {t('sidebar.showMoreSessions', {
                   count: Math.min(
                     SIDEBAR_SESSION_EXPAND_STEP,
-                    treeRows.length - projectSessionVisibleCount,
+                    treeRows.length - effectiveVisibleCount,
                   ),
                 })}
               </button>
@@ -8334,7 +8337,7 @@ export function WebShellSidebar({
     ) => {
       const tree = buildSessionTreeRows(sectionSessions);
       const expanded = !collapsedSessionSectionIds.has(sectionId);
-      const visibleCount =
+      const baseVisibleCount =
         primaryGroupVisibleCounts.get(sectionId) ??
         SIDEBAR_SESSION_PREVIEW_LIMIT;
       const activeRowIndex = connection.sessionId
@@ -8342,9 +8345,11 @@ export function WebShellSidebar({
             (row) => row.session.sessionId === connection.sessionId,
           )
         : -1;
-      const limitSection =
-        !editingSessionBeyondPreview(sectionSessions) &&
-        activeRowIndex < visibleCount;
+      const visibleCount =
+        activeRowIndex >= 0
+          ? Math.max(baseVisibleCount, activeRowIndex + 1)
+          : baseVisibleCount;
+      const limitSection = !editingSessionBeyondPreview(sectionSessions);
       if (expanded) {
         const rows = limitSection
           ? tree.rows.slice(0, visibleCount)
