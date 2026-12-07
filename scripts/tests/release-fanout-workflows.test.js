@@ -105,6 +105,55 @@ describe.each(workflows)('$path failure reporting', ({ path, ...meta }) => {
   });
 });
 
+describe('release-vscode-companion install retry', () => {
+  const yml = parse(
+    readFileSync('.github/workflows/release-vscode-companion.yml', 'utf8'),
+  );
+  const installStep = (job) =>
+    yml.jobs[job].steps.find((step) => step.name === 'Install Dependencies');
+  const installingJobs = ['prepare', 'build'];
+
+  it('wraps both install steps in the bounded retry', () => {
+    // Run 47863353815 lost the 0.29.6 publish to a single ConnectTimeoutError
+    // raised while corepack fetched pnpm itself (#19429). Both jobs install and
+    // `build` carries every matrix leg, so a bare install in either is a
+    // release one registry blip can sink. Fragment pins, matching
+    // e2e-workflow.test.js: a formatting-only rewrite stays green, dropping the
+    // loop, the backoff or the failure exit does not.
+    for (const job of installingJobs) {
+      const step = installStep(job);
+      expect(step, job).toBeDefined();
+      expect(step.run, job).toContain('for attempt in 1 2 3; do');
+      expect(step.run, job).toContain(
+        'if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then',
+      );
+      expect(step.run, job).toContain('if [[ "${attempt}" != "1" ]]; then');
+      expect(step.run, job).toContain('echo "::warning::corepack pnpm install');
+      expect(step.run, job).toContain('if [[ "${attempt}" == "3" ]]; then');
+      expect(step.run, job).toContain('exit 1');
+      expect(step.run, job).toContain('sleep $((attempt * 15))');
+      // The defect is a bare install line outside the loop.
+      expect(step.run, job).not.toMatch(/^\s*corepack pnpm install/m);
+    }
+    // `build` aliases `prepare`'s anchored step, so replacing the alias with a
+    // hand-written step cannot quietly drop the retry from the matrix legs.
+    expect(installStep('build')).toEqual(installStep('prepare'));
+  });
+
+  it('runs the loop under bash on every leg', () => {
+    // The build matrix includes windows-latest, whose default shell is pwsh and
+    // which cannot parse this loop. Resolve through the defaults the way the
+    // runner does rather than pinning one spelling of the setting.
+    for (const job of installingJobs) {
+      const shell =
+        installStep(job).shell ??
+        yml.jobs[job].defaults?.run?.shell ??
+        yml.defaults?.run?.shell;
+      expect(shell, job).toBe('bash');
+    }
+  });
+});
+
 describe('reconcile-failure title matching', () => {
   it.skipIf(process.platform === 'win32')(
     'closes only the issue matching the given prefix and version',
