@@ -77,7 +77,6 @@ export function classifyChangedFiles(files) {
 function parseChangedFiles(text) {
   return text
     .split(/\r?\n/)
-    .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
       try {
