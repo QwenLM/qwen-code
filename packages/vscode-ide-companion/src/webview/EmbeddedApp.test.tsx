@@ -2125,6 +2125,47 @@ describe('EmbeddedApp host wiring', () => {
     ).not.toBeNull();
   });
 
+  it('keeps a search error when a raw edit does not change the normalized query', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+    sdkMocks.searchWorkspaceSessions.mockRejectedValue(
+      new sdkMocks.DaemonHttpError(500),
+    );
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await typeSearchQuery(container, 'needle');
+      expect(searchAlert(container)).not.toBeNull();
+
+      // Trailing whitespace leaves the normalized query unchanged, so no new
+      // scan is scheduled and the failure must stay visible.
+      await typeSearchQuery(container, 'needle ');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(searchAlert(container)).not.toBeNull();
+    expect(searchAlert(container)?.textContent).toContain('HTTP 500');
+    expect(sdkMocks.searchWorkspaceSessions).toHaveBeenCalledTimes(1);
+  });
+
   it('clears a search error once a later search succeeds', async () => {
     sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
       sessions: [

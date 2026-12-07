@@ -47,7 +47,7 @@ const MIN_TRANSCRIPT_QUERY_LENGTH = 2;
  * Trims and clamps a transcript query to the route limit, dropping a trailing
  * lead surrogate so the clamp never slices an emoji mid-pair.
  */
-function normalizeTranscriptQuery(query: string): string {
+export function normalizeTranscriptQuery(query: string): string {
   let trimmed = query.trim().slice(0, MAX_TRANSCRIPT_QUERY_LENGTH);
   const lastUnit = trimmed.charCodeAt(trimmed.length - 1);
   if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {

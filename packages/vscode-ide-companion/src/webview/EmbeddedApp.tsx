@@ -26,7 +26,10 @@ import {
 import { ChevronDown, FileText, LoaderCircle, Plus, X } from 'lucide-react';
 import { useVSCode } from './hooks/useVSCode.js';
 import { QwenOnboarding } from './components/QwenOnboarding.js';
-import { SessionHistoryDropdown } from './components/SessionHistoryDropdown.js';
+import {
+  normalizeTranscriptQuery,
+  SessionHistoryDropdown,
+} from './components/SessionHistoryDropdown.js';
 import {
   createChromeStrings,
   readLanguage,
@@ -427,6 +430,7 @@ export function EmbeddedApp() {
   const [sessionListLoading, setSessionListLoading] = useState(false);
   const [sessionListError, setSessionListError] = useState<string>();
   const [sessionSearchError, setSessionSearchError] = useState<string>();
+  const previousTranscriptQueryRef = useRef('');
   const [switchingSessionId, setSwitchingSessionId] = useState<string>();
   const [creatingSession, setCreatingSession] = useState(false);
   const [editingMessage, setEditingMessage] = useState<EditingMessage>();
@@ -744,6 +748,7 @@ export function EmbeddedApp() {
     setSessionHistoryOpen(true);
     setSessionSearchQuery('');
     setSessionSearchError(undefined);
+    previousTranscriptQueryRef.current = '';
     void loadSessionHistory();
   }, [loadSessionHistory]);
 
@@ -1378,7 +1383,14 @@ export function EmbeddedApp() {
           error={sessionListError ?? sessionSearchError}
           onSearchChange={(query) => {
             setSessionSearchQuery(query);
-            setSessionSearchError(undefined);
+            // The transcript scan keys on the normalized query, so a raw edit
+            // that leaves it unchanged (e.g. trailing whitespace) schedules no
+            // new scan and must not invalidate the current search's error.
+            const transcriptQuery = normalizeTranscriptQuery(query);
+            if (transcriptQuery !== previousTranscriptQueryRef.current) {
+              previousTranscriptQueryRef.current = transcriptQuery;
+              setSessionSearchError(undefined);
+            }
           }}
           onClose={closeSessionHistory}
           onSearchTranscripts={searchSessionTranscripts}
