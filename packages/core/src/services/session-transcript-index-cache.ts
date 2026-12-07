@@ -237,6 +237,7 @@ interface PendingReleaseEntry {
 }
 
 const pendingReleaseLocks = new Map<string, PendingReleaseEntry>();
+let activePublishLockSlots = 0;
 
 export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   minSnapshotBytesForTest = undefined;
@@ -256,6 +257,7 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
     }
   }
   pendingReleaseLocks.clear();
+  activePublishLockSlots = 0;
 }
 
 export function setPersistedTranscriptIndexCacheMinBytesForTest(
@@ -1356,9 +1358,24 @@ async function readHeaderFromHandle(
 > {
   const peekLen = Math.min(fileSize, HEADER_PEEK_BYTES);
   const headBuf = Buffer.allocUnsafe(peekLen);
-  const { bytesRead } = await fh.read(headBuf, 0, peekLen, 0);
-  if (bytesRead <= 0) return undefined;
-  const nl = headBuf.subarray(0, bytesRead).indexOf(0x0a);
+  let bytesRead = 0;
+  let nl = -1;
+  while (bytesRead < peekLen) {
+    const { bytesRead: n } = await fh.read(
+      headBuf,
+      bytesRead,
+      peekLen - bytesRead,
+      bytesRead,
+    );
+    if (n <= 0) break;
+    const found = headBuf.subarray(bytesRead, bytesRead + n).indexOf(0x0a);
+    if (found >= 0) {
+      nl = bytesRead + found;
+      bytesRead += n;
+      break;
+    }
+    bytesRead += n;
+  }
   if (nl <= 0) return undefined;
   const header = parseHeaderLine(
     headBuf.subarray(0, nl).toString('utf8'),
@@ -1767,8 +1784,15 @@ async function inspectPublishLock(
     await inspectLockReadHookForTest?.(lockPath);
     fh = await fsp.open(lockPath, getOpenFlags('read'));
     const fstat = await fh.stat();
-    if (!fstat.isFile() || fstat.size > 4096) {
+    if (!fstat.isFile()) {
       return { reclaimable: false, inspected: false };
+    }
+    if (fstat.size > 4096) {
+      return {
+        reclaimable: ageMs > STALE_LOCK_FILE_AGE_MS,
+        inspected: true,
+        raw: `oversized:${fstat.size}`,
+      };
     }
     raw = await fh.readFile({ encoding: 'utf8' });
   } catch {
@@ -1946,10 +1970,14 @@ function schedulePendingReleaseRetry(
     return;
   }
   const delayMs = entry.backoffMs;
-  entry.backoffMs = Math.min(PENDING_RELEASE_RETRY_MAX_MS, entry.backoffMs * 2);
-  entry.bgRetries += 1;
   entry.retryTimer = setTimeout(() => {
     entry.retryTimer = null;
+    if (pendingReleaseLocks.get(lockPath) !== entry) return;
+    entry.bgRetries += 1;
+    entry.backoffMs = Math.min(
+      PENDING_RELEASE_RETRY_MAX_MS,
+      entry.backoffMs * 2,
+    );
     void runPendingRelease(lockPath, 1);
   }, delayMs);
   entry.retryTimer.unref?.();
@@ -1964,15 +1992,8 @@ function recordPendingReleaseLock(
     clearPendingReleaseTimer(existing);
     pendingReleaseLocks.delete(lockPath);
   }
-  if (pendingReleaseLocks.size >= MAX_PENDING_RELEASE_LOCKS) {
-    for (const [key, candidate] of pendingReleaseLocks) {
-      if (candidate.inFlight === null) {
-        clearPendingReleaseTimer(candidate);
-        pendingReleaseLocks.delete(key);
-        break;
-      }
-    }
-  }
+  // Never evict an unreleased lock still owned by this live process; capacity
+  // is enforced before acquiring new publish locks in `acquirePublishLock`.
   const entry: PendingReleaseEntry = {
     handle,
     inFlight: null,
@@ -2042,48 +2063,66 @@ async function acquirePublishLock(
   await drainOtherPendingReleaseLocks(lockPath);
   await runPendingRelease(lockPath, 2);
   if (pendingReleaseLocks.has(lockPath)) return null;
-  const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
-  while (true) {
-    if (pendingReleaseLocks.has(lockPath)) {
-      await runPendingRelease(lockPath, 1);
-      if (pendingReleaseLocks.has(lockPath)) return null;
-      if (Date.now() >= deadline) return null;
-    }
-    const installed = await installPublishLockFile(lockPath, true);
-    if (installed.kind === 'installed') return installed.handle;
-    if (installed.kind === 'error') return null;
+  if (
+    pendingReleaseLocks.size + activePublishLockSlots >=
+    MAX_PENDING_RELEASE_LOCKS
+  ) {
+    return null;
+  }
+  activePublishLockSlots += 1;
+  let handedOff = false;
+  try {
+    const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
+    while (true) {
+      if (pendingReleaseLocks.has(lockPath)) {
+        await runPendingRelease(lockPath, 1);
+        if (pendingReleaseLocks.has(lockPath)) return null;
+        if (Date.now() >= deadline) return null;
+      }
+      const installed = await installPublishLockFile(lockPath, true);
+      if (installed.kind === 'installed') {
+        handedOff = true;
+        return installed.handle;
+      }
+      if (installed.kind === 'error') return null;
 
-    if (Date.now() >= deadline) return null;
-    let st: fs.Stats;
-    try {
-      st = await fsp.lstat(lockPath);
-    } catch (lstatError) {
-      const lstatCode = (lstatError as NodeJS.ErrnoException | undefined)?.code;
-      if (lstatCode !== 'ENOENT') return null;
       if (Date.now() >= deadline) return null;
-      continue;
-    }
-    if (st.isSymbolicLink() || !st.isFile()) return null;
-    const now = Date.now();
-    const lockInfo = await inspectPublishLock(lockPath, st, now);
-    if (lockInfo.reclaimable) {
-      const reclaimed = await tryReclaimPublishLock(
-        lockPath,
-        st,
-        lockInfo,
-        deadline,
-      );
-      if (reclaimed === 'error') return null;
-      if (reclaimed === 'reclaimed' || reclaimed === 'changed') {
+      let st: fs.Stats;
+      try {
+        st = await fsp.lstat(lockPath);
+      } catch (lstatError) {
+        const lstatCode = (lstatError as NodeJS.ErrnoException | undefined)
+          ?.code;
+        if (lstatCode !== 'ENOENT') return null;
         if (Date.now() >= deadline) return null;
         continue;
       }
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      const now = Date.now();
+      const lockInfo = await inspectPublishLock(lockPath, st, now);
+      if (lockInfo.reclaimable) {
+        const reclaimed = await tryReclaimPublishLock(
+          lockPath,
+          st,
+          lockInfo,
+          deadline,
+        );
+        if (reclaimed === 'error') return null;
+        if (reclaimed === 'reclaimed' || reclaimed === 'changed') {
+          if (Date.now() >= deadline) return null;
+          continue;
+        }
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return null;
+      const delayMs = Math.min(remainingMs, 5 + Math.floor(Math.random() * 15));
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      if (Date.now() >= deadline) return null;
     }
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) return null;
-    const delayMs = Math.min(remainingMs, 5 + Math.floor(Math.random() * 15));
-    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-    if (Date.now() >= deadline) return null;
+  } finally {
+    if (!handedOff) {
+      activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
+    }
   }
 }
 
@@ -2176,7 +2215,11 @@ async function prunePersistedIndexCacheDir(
       }
       if (name.endsWith('.lock')) {
         const lockInfo = await inspectPublishLock(fullPath, st, now);
-        if (lockInfo.reclaimable) {
+        if (
+          lockInfo.reclaimable &&
+          pendingReleaseLocks.size + activePublishLockSlots <
+            MAX_PENDING_RELEASE_LOCKS
+        ) {
           await tryReclaimPublishLock(
             fullPath,
             st,
@@ -2308,6 +2351,7 @@ export async function writePersistedTranscriptIndex(params: {
   const lockPath = `${targetPath}.lock`;
   let fh: fsp.FileHandle | undefined;
   let lockHandle: PublishLockHandle | null = null;
+  let acquiredSlot = false;
   let releaseAttempted = false;
   try {
     fh = await fsp.open(tmpPath, getOpenFlags('createExclusive'), 0o600);
@@ -2327,6 +2371,7 @@ export async function writePersistedTranscriptIndex(params: {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;
     }
+    acquiredSlot = true;
 
     await insidePublishLockHookForTest?.(
       params.index.filePath,
@@ -2394,6 +2439,10 @@ export async function writePersistedTranscriptIndex(params: {
     const releaseOutcome = await releasePublishLock(lockPath, lockHandle);
     if (releaseOutcome !== 'transient_error') {
       lockHandle = null;
+      if (acquiredSlot) {
+        acquiredSlot = false;
+        activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
+      }
     }
 
     await prunePersistedIndexCacheDir(
@@ -2425,6 +2474,10 @@ export async function writePersistedTranscriptIndex(params: {
       if (finalOutcome === 'transient_error') {
         recordPendingReleaseLock(lockPath, lockHandle);
       }
+    }
+    if (acquiredSlot) {
+      acquiredSlot = false;
+      activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
     }
   }
 }

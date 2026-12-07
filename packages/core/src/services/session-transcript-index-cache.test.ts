@@ -8,7 +8,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PERSISTED_INDEX_CACHE_VERSION,
   VALID_PERSISTED_UUID_FLAGS_MASK,
@@ -1919,5 +1919,363 @@ describe('session-transcript-index-cache', () => {
     await expect(fs.stat(rootGuard)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fs.stat(liveSuccessorGuard)).resolves.toBeDefined();
     await fs.unlink(liveSuccessorGuard);
+  });
+
+  it('continues reading header chunks after a short FileHandle.read on both publish and lookup (P2-1)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const filePath = path.join(tmpDir, 'short-header-read.jsonl');
+    const s1 = await createBackingFile(filePath, 4111);
+    const idxSmall = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+
+    await fs.appendFile(filePath, Buffer.alloc(1024, 0x66));
+    const s2 = await fs.stat(filePath);
+    const idxLarge = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s2.dev, ino: s2.ino },
+      snapshotSize: s2.size,
+      lastUpdated: new Date(s2.mtimeMs).toISOString(),
+    });
+
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxLarge,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+
+    const cacheFile = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      filePath,
+    );
+    const probeFh = await fs.open(cacheFile, 'r');
+    const fhProto = Object.getPrototypeOf(probeFh) as fs.FileHandle;
+    await probeFh.close();
+
+    const realRead = fhProto.read;
+    let forceShortReadNext = false;
+    let shortReadsInjected = 0;
+    const readSpy = vi.spyOn(fhProto, 'read').mockImplementation(function (
+      this: fs.FileHandle,
+      ...args: unknown[]
+    ) {
+      if (forceShortReadNext && typeof args[2] === 'number' && args[2] > 32) {
+        forceShortReadNext = false;
+        shortReadsInjected += 1;
+        return (realRead as (...a: unknown[]) => Promise<unknown>).call(
+          this,
+          args[0],
+          args[1],
+          32,
+          args[3],
+        ) as ReturnType<fs.FileHandle['read']>;
+      }
+      return (realRead as (...a: unknown[]) => Promise<unknown>).apply(
+        this,
+        args,
+      ) as ReturnType<fs.FileHandle['read']>;
+    });
+
+    try {
+      // Publishing stale smaller snapshot S1 when the first header read returns
+      // only 32 bytes MUST finish reading the full header line and reject S1.
+      forceShortReadNext = true;
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idxSmall,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(false);
+      expect(shortReadsInjected).toBe(1);
+
+      // Lookup MUST also succeed cleanly when the first header read returns 32 bytes.
+      forceShortReadNext = true;
+      const lookup = await lookupPersistedTranscriptIndex({
+        runtimeBaseDir,
+        filePath,
+        fileIdentity: idxLarge.fileIdentity,
+        snapshotSize: idxLarge.snapshotSize,
+        lastUpdated: idxLarge.lastUpdated,
+      });
+      expect(lookup.kind).toBe('exact');
+      expect(shortReadsInjected).toBe(2);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('preserves background retry budget when foreground drains cancel pending timers (P2-2)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const fileA = path.join(tmpDir, 'bg-budget-a.jsonl');
+    const fileB = path.join(tmpDir, 'bg-budget-b.jsonl');
+    const sA = await createBackingFile(fileA, 4111);
+    const idxA = makeSampleIndex(fileA, {
+      fileIdentity: { dev: sA.dev, ino: sA.ino },
+      snapshotSize: sA.size,
+      lastUpdated: sA.lastUpdated,
+    });
+    const lockA = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fileA)}.lock`;
+
+    // Enqueue lockA under EMFILE while leaving fileB unaffected.
+    let failLockA = true;
+    setPersistedTranscriptIndexReleaseReadHookForTest((lp) => {
+      if (lp === lockA && failLockA) {
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxA,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(lockA)).resolves.toBeDefined();
+
+    // Perform 65 foreground publishes on fileB (exceeding MAX_PENDING_RELEASE_BG_RETRIES = 60);
+    // each cancels lockA's pending timer before it fires.
+    let curSize = 4111;
+    await createBackingFile(fileB, curSize);
+    for (let i = 0; i < 65; i++) {
+      await fs.appendFile(fileB, 'a'.repeat(32) + '\n', 'utf8');
+      const stB = await fs.stat(fileB);
+      curSize = stB.size;
+      const idxB = makeSampleIndex(fileB, {
+        fileIdentity: { dev: stB.dev, ino: stB.ino },
+        snapshotSize: curSize,
+        lastUpdated: new Date(stB.mtimeMs).toISOString(),
+      });
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idxB,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+    }
+
+    // Clear EMFILE on lockA and stay completely IDLE: background retry MUST
+    // still have budget remaining and automatically unlink lockA.
+    failLockA = false;
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    const deadline = Date.now() + 1500;
+    let unlinked = false;
+    while (Date.now() < deadline) {
+      try {
+        await fs.stat(lockA);
+        await new Promise((r) => setTimeout(r, 20));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          unlinked = true;
+          break;
+        }
+        throw err;
+      }
+    }
+    expect(unlinked).toBe(true);
+  });
+
+  it('caps concurrent lock acquisition before dropping any live-owned queued lock (P2-3)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 64,
+      maxTotalBytes: 64 * 1024 * 1024,
+      maxFileBytes: 32 * 1024 * 1024,
+    });
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+
+    const files: string[] = [];
+    const indices: PersistedTranscriptIndex[] = [];
+    for (let i = 0; i < 33; i++) {
+      const fp = path.join(tmpDir, `cap-session-${i}.jsonl`);
+      const st = await createBackingFile(fp, 4111 + i);
+      files.push(fp);
+      indices.push(
+        makeSampleIndex(fp, {
+          fileIdentity: { dev: st.dev, ino: st.ino },
+          snapshotSize: st.size,
+          lastUpdated: st.lastUpdated,
+        }),
+      );
+    }
+
+    let emfileActive = true;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      if (emfileActive) {
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+
+    // Launch all 33 concurrent writes while lock release fails with EMFILE.
+    const results = await Promise.all(
+      indices.map((index) =>
+        writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index,
+          estimatedIndexBytes: 20000,
+        }),
+      ),
+    );
+    const succeeded = results.filter(Boolean).length;
+    expect(succeeded).toBe(32);
+
+    // Clear EMFILE and stay idle: ALL 32 held locks MUST auto-release cleanly
+    // with zero stranded locks (including the earliest-enqueued session #0).
+    emfileActive = false;
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    const deadline = Date.now() + 2000;
+    let remainingLocks: string[] = [];
+    while (Date.now() < deadline) {
+      remainingLocks = (await fs.readdir(cacheDir)).filter((f) =>
+        f.includes('.lock'),
+      );
+      if (remainingLocks.length === 0) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(remainingLocks).toEqual([]);
+
+    // Follow-up publish on both the earliest (#0) and capped (#32) sessions succeeds fast.
+    for (const idxPos of [0, 32]) {
+      const fp = files[idxPos]!;
+      await fs.appendFile(fp, Buffer.alloc(128, 0x67));
+      const st = await fs.stat(fp);
+      const nextIdx = makeSampleIndex(fp, {
+        fileIdentity: { dev: st.dev, ino: st.ino },
+        snapshotSize: st.size,
+        lastUpdated: new Date(st.mtimeMs).toISOString(),
+      });
+      const t0 = Date.now();
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: nextIdx,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(200);
+    }
+  });
+
+  it('reclaims aged oversized (>4096B) corrupt lock files and pins cross-host same-inode identity checks', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+
+    // 1. Aged >4096-byte corrupt lock file is reclaimed cleanly instead of wedging publish.
+    const file1 = path.join(tmpDir, 'oversized-corrupt-lock.jsonl');
+    const s1 = await createBackingFile(file1, 4111);
+    const idx1 = makeSampleIndex(file1, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+    const lock1 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file1)}.lock`;
+    await fs.writeFile(lock1, 'x'.repeat(5000), 'utf8');
+    const oldTime = new Date(Date.now() - 60_000);
+    await fs.utimes(lock1, oldTime, oldTime);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx1,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(lock1)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // 2. Cross-host same-inode reuse where fresh.reclaimable is true (aged
+    // remote host): ONLY ownerId (M3a) and legacy raw (M3b) identity checks
+    // prevent unlinking the newer lock.
+    const file2 = path.join(tmpDir, 'cross-host-inode-reuse.jsonl');
+    const lock2 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file2)}.lock`;
+    const deadOwnerRaw = JSON.stringify({
+      ownerId: 'remote-dead-1',
+      pid: 12345,
+      procStart: null,
+      pidNs: null,
+      host: 'remote-other-host',
+    });
+    await fs.writeFile(lock2, `${deadOwnerRaw}\n`, 'utf8');
+    await fs.utimes(lock2, oldTime, oldTime);
+    const staleStat2 = await fs.lstat(lock2);
+
+    const newerRemotePayload = `${JSON.stringify({
+      ownerId: 'remote-new-2',
+      pid: 67890,
+      procStart: null,
+      pidNs: null,
+      host: 'remote-other-host',
+    })}\n`;
+    await fs.writeFile(lock2, newerRemotePayload, 'utf8');
+    await fs.utimes(lock2, oldTime, oldTime);
+    expect((await fs.lstat(lock2)).ino).toBe(staleStat2.ino);
+    expect(
+      await tryReclaimPublishLockForTest(
+        lock2,
+        staleStat2,
+        {
+          reclaimable: true,
+          inspected: true,
+          owner: {
+            ownerId: 'remote-dead-1',
+            pid: 12345,
+            procStart: null,
+            pidNs: null,
+            host: 'remote-other-host',
+          },
+          raw: deadOwnerRaw,
+        },
+        Date.now() + 250,
+      ),
+    ).toBe('changed');
+    expect(await fs.readFile(lock2, 'utf8')).toBe(newerRemotePayload);
+
+    // Same cross-host aged shape for legacy lock lacking ownerId (pins M3b raw check).
+    const legacyOldRaw = JSON.stringify({
+      pid: 12345,
+      procStart: null,
+      pidNs: null,
+      host: 'remote-other-host',
+    });
+    await fs.writeFile(lock2, `${legacyOldRaw}\n`, 'utf8');
+    await fs.utimes(lock2, oldTime, oldTime);
+    const legacyStaleStat2 = await fs.lstat(lock2);
+
+    const legacyNewPayload = `${JSON.stringify({
+      pid: 67890,
+      procStart: null,
+      pidNs: null,
+      host: 'remote-other-host',
+    })}\n`;
+    await fs.writeFile(lock2, legacyNewPayload, 'utf8');
+    await fs.utimes(lock2, oldTime, oldTime);
+    expect((await fs.lstat(lock2)).ino).toBe(legacyStaleStat2.ino);
+    expect(
+      await tryReclaimPublishLockForTest(
+        lock2,
+        legacyStaleStat2,
+        {
+          reclaimable: true,
+          inspected: true,
+          owner: {
+            pid: 12345,
+            procStart: null,
+            pidNs: null,
+            host: 'remote-other-host',
+          },
+          raw: legacyOldRaw,
+        },
+        Date.now() + 250,
+      ),
+    ).toBe('changed');
+    expect(await fs.readFile(lock2, 'utf8')).toBe(legacyNewPayload);
+    await fs.unlink(lock2);
   });
 });
