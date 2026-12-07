@@ -370,6 +370,42 @@ export async function createExportTranscriptDocumentForHtmlAsync(
     policy.records,
     { maxBlocks: EXPORT_TRANSCRIPT_LIMITS_V1.maxBlocks },
   );
+  const holder: { result?: ValidatedExportTranscriptDocumentForHtml } = {};
+  await drainExportStepsAsync(
+    exportPipelineSteps(
+      sessionData,
+      options,
+      schemaVersion,
+      policy,
+      projection,
+      diagnostics,
+      holder,
+    ),
+  );
+  return holder.result!;
+}
+
+// Single source of the export wiring shared by the sync and async builders: the
+// only per-caller differences are the projector and whether the drain yields.
+// A step added here applies to both paths.
+function* exportPipelineSteps(
+  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+  options: CreateExportTranscriptDocumentOptions,
+  schemaVersion: 1 | 2,
+  policy: ReturnType<typeof applyRecordExportPolicy>,
+  projection: {
+    readonly blocks: readonly DaemonTranscriptBlock[];
+    readonly diagnostics: ReadonlyArray<{
+      readonly code: string;
+      readonly severity: 'info' | 'warning' | 'error';
+      readonly affectsCompleteness?: boolean;
+    }>;
+    readonly complete: boolean;
+    readonly truncated: boolean;
+  },
+  diagnostics: DiagnosticCounter,
+  holder: { result?: ValidatedExportTranscriptDocumentForHtml },
+): Generator<ExportStep> {
   addProjectionDiagnostics(projection, diagnostics);
   const budget = new ExportBudget(diagnostics);
   const ids = new OpaqueDocumentIds();
@@ -378,17 +414,15 @@ export async function createExportTranscriptDocumentForHtmlAsync(
     policy.visibleRecordIds,
   );
   const blocks: ExportTranscriptBlockV2[] = [];
-  await drainExportStepsAsync(
-    sanitizeBlockSteps(
-      visibleBlocks,
-      budget,
-      ids,
-      diagnostics,
-      schemaVersion,
-      blocks,
-    ),
+  yield* sanitizeBlockSteps(
+    visibleBlocks,
+    budget,
+    ids,
+    diagnostics,
+    schemaVersion,
+    blocks,
   );
-  const fitted = await finalizeDocumentEnvelopeAsync(
+  const document = buildEnvelopeDocument(
     schemaVersion,
     options,
     sessionData,
@@ -398,15 +432,23 @@ export async function createExportTranscriptDocumentForHtmlAsync(
     budget,
     diagnostics,
   );
-  await validateVersionedTranscriptDocumentAsync(
-    fitted.document,
+  const fitted: { result?: FittedDocumentEnvelope } = {};
+  yield* envelopeFitSteps(document, diagnostics, fitted);
+  const envelope = fitted.result!;
+  const context: InternalValidationContext = {
+    envelopeBytes: envelope.envelopeBytes,
+    verifiedCleanMarkdown: budget.verifiedCleanMarkdown,
+  };
+  yield* validationPrefixSteps(
+    envelope.document,
     exportSchemaForVersion(schemaVersion),
-    {
-      envelopeBytes: fitted.envelopeBytes,
-      verifiedCleanMarkdown: budget.verifiedCleanMarkdown,
-    },
+    context,
   );
-  return { document: fitted.document, escapedJson: fitted.escapedJson };
+  yield* resourceBudgetSteps(envelope.document, budget.verifiedCleanMarkdown);
+  holder.result = {
+    document: envelope.document,
+    escapedJson: envelope.escapedJson,
+  };
 }
 
 function assertExportOptions(
@@ -509,43 +551,19 @@ function createTranscriptDocumentVersionWithEnvelope(
   const projection = projectChatRecordsToDaemonTranscript(policy.records, {
     maxBlocks: EXPORT_TRANSCRIPT_LIMITS_V1.maxBlocks,
   });
-  addProjectionDiagnostics(projection, diagnostics);
-  const budget = new ExportBudget(diagnostics);
-  const ids = new OpaqueDocumentIds();
-  const visibleBlocks = filterVisibleProjectedBlocks(
-    projection.blocks,
-    policy.visibleRecordIds,
-  );
-  const blocks: ExportTranscriptBlockV2[] = [];
+  const holder: { result?: ValidatedExportTranscriptDocumentForHtml } = {};
   drainExportSteps(
-    sanitizeBlockSteps(
-      visibleBlocks,
-      budget,
-      ids,
-      diagnostics,
+    exportPipelineSteps(
+      sessionData,
+      options,
       schemaVersion,
-      blocks,
+      policy,
+      projection,
+      diagnostics,
+      holder,
     ),
   );
-  const fitted = finalizeDocumentEnvelope(
-    schemaVersion,
-    options,
-    sessionData,
-    policy,
-    projection,
-    blocks,
-    budget,
-    diagnostics,
-  );
-  validateVersionedTranscriptDocument(
-    fitted.document,
-    exportSchemaForVersion(schemaVersion),
-    {
-      envelopeBytes: fitted.envelopeBytes,
-      verifiedCleanMarkdown: budget.verifiedCleanMarkdown,
-    },
-  );
-  return { document: fitted.document, escapedJson: fitted.escapedJson };
+  return holder.result!;
 }
 
 function filterVisibleProjectedBlocks(
@@ -592,56 +610,6 @@ function buildEnvelopeDocument(
     diagnostics: diagnostics.toArray(),
     metadata: { ...metadataPresentation, complete: !degraded, truncated },
   };
-}
-
-function finalizeDocumentEnvelope(
-  schemaVersion: 1 | 2,
-  options: CreateExportTranscriptDocumentOptions,
-  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
-  policy: { complete: boolean },
-  projection: { complete: boolean; truncated: boolean },
-  blocks: ExportTranscriptBlockV2[],
-  budget: ExportBudget,
-  diagnostics: DiagnosticCounter,
-): FittedDocumentEnvelope {
-  const document = buildEnvelopeDocument(
-    schemaVersion,
-    options,
-    sessionData,
-    policy,
-    projection,
-    blocks,
-    budget,
-    diagnostics,
-  );
-  const holder: { result?: FittedDocumentEnvelope } = {};
-  drainExportSteps(envelopeFitSteps(document, diagnostics, holder));
-  return holder.result!;
-}
-
-async function finalizeDocumentEnvelopeAsync(
-  schemaVersion: 1 | 2,
-  options: CreateExportTranscriptDocumentOptions,
-  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
-  policy: { complete: boolean },
-  projection: { complete: boolean; truncated: boolean },
-  blocks: ExportTranscriptBlockV2[],
-  budget: ExportBudget,
-  diagnostics: DiagnosticCounter,
-): Promise<FittedDocumentEnvelope> {
-  const document = buildEnvelopeDocument(
-    schemaVersion,
-    options,
-    sessionData,
-    policy,
-    projection,
-    blocks,
-    budget,
-    diagnostics,
-  );
-  const holder: { result?: FittedDocumentEnvelope } = {};
-  await drainExportStepsAsync(envelopeFitSteps(document, diagnostics, holder));
-  return holder.result!;
 }
 
 interface FittedDocumentEnvelope {
@@ -729,6 +697,22 @@ export function assertExportTranscriptDocumentV2(
   validateVersionedTranscriptDocument(value, exportTranscriptDocumentV2Schema);
 }
 
+/**
+ * Async counterpart of {@link assertExportTranscriptDocumentV1} /
+ * {@link assertExportTranscriptDocumentV2}: same asserts in the same order, but
+ * the validation drains on the export slice budget so a large document does not
+ * monopolise the event loop.
+ */
+export async function assertExportTranscriptDocumentAsync(
+  value: unknown,
+  schemaVersion: 1 | 2,
+): Promise<void> {
+  await validateVersionedTranscriptDocumentAsync(
+    value,
+    exportSchemaForVersion(schemaVersion),
+  );
+}
+
 interface InternalValidationContext {
   readonly envelopeBytes?: number;
   readonly verifiedCleanMarkdown?: ReadonlyMap<string, number>;
@@ -768,6 +752,9 @@ function* validationPrefixSteps(
     }
   };
   yield () => {
+    // Ajv validation is atomic: no yield point can exist inside this call without
+    // moving to a per-block validator. On a max-size envelope this single step can
+    // reach a few hundred ms, which is the documented residual of the slice budget.
     const schemaError = SchemaValidator.validateStrict(schema, value);
     if (schemaError) {
       throw new ExportTranscriptDocumentError('schema_validation_failed');

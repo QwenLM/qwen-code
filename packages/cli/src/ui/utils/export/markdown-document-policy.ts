@@ -65,6 +65,79 @@ const MARKDOWN_URL_LITERAL_PATTERN = /www\.|(?:https?|mailto|xmpp):/i;
 // cannot make `.test` re-scan the tail from every offset (quadratic).
 const MARKDOWN_EMAIL_AUTOLINK_PATTERN = /(?<![-.\w+])[-.\w+]+@[-.\w.]*\.[-\w]+/;
 
+// CommonMark HTML block types 1-5 openers, type-6 tag names, and the type 1-5
+// closing tokens that end the block on the line they appear.
+const HTML_BLOCK_TYPE1_PATTERN =
+  /^ {0,3}<(?:script|pre|style|textarea)(?:[\s/>]|$)/i;
+const HTML_BLOCK_TYPE2_5_PATTERN = /^ {0,3}<(?:!--|\?|![A-Z]|!\[CDATA\[)/;
+const HTML_BLOCK_TAG_PATTERN = /^ {0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\s/>]|$)/;
+const HTML_BLOCK_CLOSE_PATTERN =
+  /<\/(?:script|pre|style|textarea)\s*>|-->|\?>|\]\]>/i;
+const HTML_BLOCK_TAG_NAMES = new Set([
+  'address',
+  'article',
+  'aside',
+  'base',
+  'basefont',
+  'blockquote',
+  'body',
+  'caption',
+  'center',
+  'col',
+  'colgroup',
+  'dd',
+  'details',
+  'dialog',
+  'dir',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'frame',
+  'frameset',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'head',
+  'header',
+  'hr',
+  'html',
+  'iframe',
+  'legend',
+  'li',
+  'link',
+  'main',
+  'menu',
+  'menuitem',
+  'nav',
+  'noframes',
+  'ol',
+  'optgroup',
+  'option',
+  'p',
+  'param',
+  'search',
+  'section',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'title',
+  'tr',
+  'track',
+  'ul',
+]);
+
 function mayContainNavigableMarkdown(value: string): boolean {
   return (
     value.includes(']') ||
@@ -132,6 +205,13 @@ function scanMarkdownSourceBudget(value: string): {
     | { character: string; length: number; blockquoteDepth: number }
     | undefined;
   let htmlBlockDepth: number | undefined;
+  // Sound lower bound on the nodes a GFM table alone contributes: one tableRow
+  // per row, one tableCell per cell, and at least one inline node per non-empty
+  // cell. Used to fail closed before paying for a parse that the post-parse
+  // node check would reject anyway.
+  let tableNodeLowerBound = 0;
+  let inTable = false;
+  let pendingHeaderCells: string[] | undefined;
   const blockquoteMarkerPattern = / {0,3}>[ \t]?/y;
   const containerMarkerPattern =
     /[ \t]*(?:>|[+\-*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$))[ \t]?/y;
@@ -175,7 +255,10 @@ function scanMarkdownSourceBudget(value: string): {
     if (
       htmlBlockDepth !== undefined &&
       (blockquoteDepth < htmlBlockDepth ||
-        line.slice(blockquoteOffsets[htmlBlockDepth]).trim() === '')
+        line.slice(blockquoteOffsets[htmlBlockDepth]).trim() === '' ||
+        HTML_BLOCK_CLOSE_PATTERN.test(
+          line.slice(blockquoteOffsets[htmlBlockDepth]),
+        ))
     ) {
       htmlBlockDepth = undefined;
     }
@@ -190,6 +273,8 @@ function scanMarkdownSourceBudget(value: string): {
       const info = fenceText.slice(fenceRun.length);
       if (character !== '`' || !info.includes('`')) {
         fence = { character, length: fenceRun.length, blockquoteDepth };
+        inTable = false;
+        pendingHeaderCells = undefined;
         continue;
       }
     }
@@ -211,7 +296,46 @@ function scanMarkdownSourceBudget(value: string): {
     }
     if (leadingOffset === contentLine.length) {
       paragraphInlineDelimiters = 0;
+      // A blank line ends a GFM table; without this reset, pipe-bearing prose
+      // after the table would keep accruing the table node lower bound.
+      inTable = false;
+      pendingHeaderCells = undefined;
       continue;
+    }
+
+    if (htmlBlockDepth === undefined) {
+      const cells = tableCellsOf(contentLine);
+      if (inTable) {
+        if (cells) {
+          tableNodeLowerBound +=
+            1 +
+            cells.length +
+            cells.filter((cell) => cell.trim() !== '').length;
+        } else {
+          inTable = false;
+          pendingHeaderCells = undefined;
+        }
+      } else if (
+        cells &&
+        pendingHeaderCells &&
+        MARKDOWN_TABLE_DELIMITER_PATTERN.test(contentLine)
+      ) {
+        inTable = true;
+        tableNodeLowerBound +=
+          2 +
+          pendingHeaderCells.length +
+          pendingHeaderCells.filter((cell) => cell.trim() !== '').length;
+        pendingHeaderCells = undefined;
+      } else {
+        pendingHeaderCells = cells;
+      }
+      if (tableNodeLowerBound > MAX_MARKDOWN_AST_NODES) {
+        return {
+          withinBudget: false,
+          astNodeUpperBound,
+          astDepthUpperBound: Number.POSITIVE_INFINITY,
+        };
+      }
     }
 
     let containerMarkers = 0;
@@ -224,18 +348,20 @@ function scanMarkdownSourceBudget(value: string): {
       markerOffset = containerMarkerPattern.lastIndex;
     }
     astNodeUpperBound += containerMarkers * 2;
-    const lineBlockDepth =
-      blockquoteDepth +
-      Math.floor(leadingIndent / 2) * 2 +
-      containerMarkers * 2;
+    // Indentation only nests containers when the line actually carries a marker;
+    // a marker-free line indented up to MAX_MARKDOWN_LEADING_INDENT is a legitimate
+    // shallow indented code block and must not be degraded.
+    const indentDepth =
+      containerMarkers > 0 ? Math.floor(leadingIndent / 2) * 2 : 0;
+    const lineBlockDepth = blockquoteDepth + indentDepth + containerMarkers * 2;
     if (lineBlockDepth > maxBlockDepth) maxBlockDepth = lineBlockDepth;
-    // A single line nesting more list containers than the AST depth ceiling would
-    // otherwise reach the full remark parse only to be rejected afterwards, blocking
-    // the event loop for seconds. Fail closed at the cheap bound instead. Thematic
+    // Nesting past the AST depth ceiling would otherwise reach the full remark
+    // parse only to be rejected afterwards (or overflow its stack), blocking the
+    // event loop for seconds. Fail closed at the cheap bound instead. Thematic
     // breaks (`- - -`, `***`) are exempt: they parse to a shallow node despite many
     // marker characters.
     if (
-      containerMarkers * 2 > MAX_MARKDOWN_AST_DEPTH &&
+      lineBlockDepth > MAX_MARKDOWN_AST_DEPTH &&
       htmlBlockDepth === undefined &&
       !isThematicBreakLine(contentLine)
     ) {
@@ -316,13 +442,36 @@ function isAstGuaranteedWithinBudget(scan: {
 }
 
 function startsConservativeHtmlBlock(line: string): boolean {
-  return /^ {0,3}<(?:\/?[A-Za-z][A-Za-z0-9-]*(?:\s|\/?>|$)|!--|\?|!\[CDATA\[|![A-Z])/.test(
-    line,
-  );
+  // Only CommonMark HTML block types 1-6 may open a block here. Type 7 (a
+  // generic tag such as `<span>`) and incomplete non-block tags cannot interrupt
+  // a paragraph, so treating them as an open block would exempt the following
+  // line from the nesting guard.
+  if (
+    HTML_BLOCK_TYPE1_PATTERN.test(line) ||
+    HTML_BLOCK_TYPE2_5_PATTERN.test(line)
+  ) {
+    return true;
+  }
+  const tag = HTML_BLOCK_TAG_PATTERN.exec(line)?.[1];
+  return tag !== undefined && HTML_BLOCK_TAG_NAMES.has(tag.toLowerCase());
 }
 
 function isThematicBreakLine(line: string): boolean {
   return /^(?:-{3,}|_{3,}|\*{3,})$/.test(line.replace(/[ \t]/g, ''));
+}
+
+// GFM delimiter row, e.g. `| --- | :--: |`. Only a header followed by this row
+// opens a table; pipe-bearing prose must not be counted as table cells.
+const MARKDOWN_TABLE_DELIMITER_PATTERN =
+  /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+function tableCellsOf(line: string): string[] | undefined {
+  if (!line.includes('|')) return undefined;
+  const parts = line.split('|');
+  if (parts.length < 2) return undefined;
+  if (parts[0]!.trim() === '') parts.shift();
+  if (parts.length > 0 && parts[parts.length - 1]!.trim() === '') parts.pop();
+  return parts;
 }
 
 export function walkMarkdown(

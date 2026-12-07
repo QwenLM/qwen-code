@@ -8,6 +8,29 @@ import {
   validateMarkdownDocument,
 } from './markdown-document-policy.js';
 
+// Count real remark parses so the fast path and the pre-parse fail-closed guard
+// are observed directly instead of inferred from a wall-clock bound. The wrapper
+// delegates to the real parser, so every other test keeps its normal behaviour.
+const parseCounter = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('remark-parse', async (importOriginal) => {
+  const actual = (await importOriginal()) as {
+    default: (this: unknown, options?: unknown) => void;
+  };
+  return {
+    default (
+      this: { parser?: (doc: string) => unknown },
+      options?: unknown,
+    ) {
+      actual.default.call(this, options);
+      const inner = this.parser!;
+      this.parser = (doc: string) => {
+        parseCounter.calls += 1;
+        return inner(doc);
+      };
+    },
+  };
+});
+
 const policy = () => ({
   normalizeUrl: (source: string) =>
     source.startsWith('https://') ? source : undefined,
@@ -326,17 +349,134 @@ describe('markdown document policy', () => {
     }
   });
 
-  it('skips the parser for a marker-free in-budget document (R1-18)', () => {
-    // A single long line ending in `]` trips the navigable gate but has no
-    // sanitize target and a tiny AST bound, so the fast path must return it
-    // unchanged without a remark parse. Removing the fast path forces a full
-    // parse of the 250 KB paragraph and reds the time bound.
-    const input = `${'x'.repeat(250_000)}]`;
+  it.each([
+    ['script close token', `<script>\n</script>\n${'- '.repeat(4_000)}x]`],
+    ['pre close token', `<pre>\n</pre>\n${'- '.repeat(4_000)}x]`],
+    ['comment close token', `<!--\n-->\n${'- '.repeat(4_000)}x]`],
+    [
+      'type-7 tag cannot interrupt a paragraph',
+      `hi\n<span>\n${'- '.repeat(4_000)}x]`,
+    ],
+    ['incomplete non-block tag', `hi\n<foo\n${'- '.repeat(4_000)}x]`],
+    [
+      'indentation-only nesting',
+      `${Array.from({ length: 513 }, (_, i) => `${' '.repeat(i)}- x`).join('\n')}]`,
+    ],
+    [
+      'wide GFM table past the node ceiling',
+      [
+        '| a | b |',
+        '| --- | --- |',
+        ...Array.from(
+          { length: 4_000 },
+          (_, i) => `| [l${i}](https://e.com/${i}) | b |`,
+        ),
+      ].join('\n'),
+    ],
+  ])('fails closed before the parse for %s (R2-1)', (_name, input) => {
     const activePolicy = policy();
+    parseCounter.calls = 0;
     const startedAt = performance.now();
+    expect(sanitizeMarkdownDocument(input, activePolicy)).toBe(
+      '[markdown omitted: complexity limit exceeded]',
+    );
+    expect(performance.now() - startedAt).toBeLessThan(250);
+    expect(activePolicy.onComplexityLimit).toHaveBeenCalledOnce();
+    // The whole point of the guard: the expensive parse must never run.
+    expect(parseCounter.calls).toBe(0);
+  });
+
+  it('keeps legitimate content the R2-1 bounds must not degrade', () => {
+    // A genuine type-6 HTML block still opens, a marker-free deeply indented line
+    // is a shallow code block, and a GFM table under the node ceiling exports
+    // unchanged.
+    const controls = [
+      `hi\n<div>\n${'- '.repeat(4_000)}x]`,
+      `${' '.repeat(1_020)}x]`,
+      [
+        '| a | b |',
+        '| --- | --- |',
+        ...Array.from(
+          { length: 500 },
+          (_, i) => `| [l${i}](https://e.com/${i}) | b |`,
+        ),
+      ].join('\n'),
+    ];
+    for (const input of controls) {
+      const activePolicy = policy();
+      expect(sanitizeMarkdownDocument(input, activePolicy)).toBe(input);
+      expect(activePolicy.onComplexityLimit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not count pipe-bearing prose after a table as table rows', () => {
+    // A blank line ends a GFM table. Without that reset the prose below would
+    // accrue the table node lower bound at ~7 nodes/line instead of its real ~2,
+    // degrading a document the real tree budget accepts.
+    const input = [
+      '| a | b |',
+      '| --- | --- |',
+      '| x | y |',
+      '',
+      ...Array.from({ length: 3_000 }, (_, i) => `log ${i} a | b | c`),
+      ']',
+    ].join('\n');
+    const activePolicy = policy();
     expect(sanitizeMarkdownDocument(input, activePolicy)).toBe(input);
-    expect(performance.now() - startedAt).toBeLessThan(300);
     expect(activePolicy.onComplexityLimit).not.toHaveBeenCalled();
+    expect(parseMarkdown(input)).toBeDefined();
+  });
+
+  it('sanitizes a bare URL literal whose only trigger is the URL arm (R2-7)', () => {
+    const stripQuery = {
+      ...policy(),
+      normalizeUrl: (source: string) => {
+        const url = new URL(source);
+        url.search = '';
+        return url.toString();
+      },
+    };
+    const input = 'see https://example.com/a?token=s now';
+    const expected = 'see https://example.com/a now';
+
+    expect(
+      sanitizeAndTransformMarkdownDocument(input, stripQuery, () => true).text,
+    ).toBe(expected);
+    expect(validateMarkdownDocument(input, stripQuery).text).toBe(expected);
+    expect(sanitizeMarkdownDocument(input, stripQuery)).toBe(expected);
+  });
+
+  it.each([
+    ['oracle', (input: string) => sanitizeMarkdownDocument(input, policy())],
+    [
+      'sanitizeAndTransform',
+      (input: string) =>
+        sanitizeAndTransformMarkdownDocument(input, policy(), () => true).text,
+    ],
+    [
+      'validate',
+      (input: string) => validateMarkdownDocument(input, policy()).text,
+    ],
+  ])('skips the parser on the %s fast path (R1-18, R2-8)', (_name, run) => {
+    // A single long line ending in `]` trips the navigable gate but has no
+    // sanitize target and a tiny AST bound. Observed via the parse counter, not
+    // a wall-clock bound: deleting this entry point's early return reds it.
+    const input = `${'x'.repeat(250_000)}]`;
+    parseCounter.calls = 0;
+    const startedAt = performance.now();
+    const produced = run(input);
+    expect(parseCounter.calls).toBe(0);
+    expect(produced).toBe(input);
+    // Generous secondary lag guard only; the counter is the load-bearing pin.
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it('parses when a document does carry a sanitize target', () => {
+    // Positive control for the counter: a stuck-at-zero counter cannot make the
+    // fast-path tests vacuously green.
+    parseCounter.calls = 0;
+    sanitizeMarkdownDocument('see [a](https://example.com) now', policy());
+    expect(parseCounter.calls).toBeGreaterThan(0);
   });
 
   it('never accepts a document on the fast path that the real tree budget rejects', () => {

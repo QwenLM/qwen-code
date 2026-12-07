@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   EXPORT_TRANSCRIPT_LIMITS_V1,
+  assertExportTranscriptDocumentAsync,
   assertExportTranscriptDocumentV1,
   assertExportTranscriptDocumentV2,
   classifyPermissionResolutionForExport,
-  createExportTranscriptDocumentForHtmlAsync,
   createExportTranscriptDocumentV1,
   createExportTranscriptDocumentV2,
 } from './export-transcript-document.js';
@@ -3088,14 +3088,19 @@ describe('ExportTranscriptDocumentV1', () => {
 
   it('does not admit a text-budget-truncated block into the verified-clean markdown cache', () => {
     // The budget fallback constant must only be cached for a block whose own
-    // processed text equals it. A block truncated TO the constant while carrying
-    // blockquoted fences (rich-task count far past the ceiling) must not poison
-    // the cache entry that a verbatim-constant block legitimately owns.
+    // processed text equals it. Block X stays under MAX_MARKDOWN_SOURCE_CHARACTERS
+    // but exceeds maxTextBytes in bytes (multi-byte padding), so it is truncated TO
+    // the constant while carrying ~1,200 blockquoted fences. If the admission
+    // clause is dropped, X poisons the entry that block Y legitimately owns and
+    // validation credits every constant block with X's rich-task count.
     const budgetConstant = '[content omitted: export text budget exceeded]';
+    const padding = '中'.repeat(300);
     const fences = Array.from(
-      { length: 1_500 },
-      () => `> \`\`\`ts\n> ${'x'.repeat(300)}\n> \`\`\``,
+      { length: 1_200 },
+      () => `> \`\`\`ts\n> ${padding}\n> \`\`\``,
     ).join('\n');
+    expect(fences.length).toBeLessThan(400 * 1024);
+    expect(Buffer.byteLength(fences, 'utf8')).toBeGreaterThan(400 * 1024);
     const records = [
       record('y-constant', null, {
         message: { role: 'user', parts: [{ text: budgetConstant }] },
@@ -3109,36 +3114,38 @@ describe('ExportTranscriptDocumentV1', () => {
     ).not.toThrow();
   });
 
-  it('yields to the event loop during async validation of a raster-heavy document', async () => {
-    // Valid base64 (no interior `=`) carrying the PNG signature, large enough
-    // that the per-entry byte-count regex exceeds the 12 ms slice budget.
-    const big = `iVBORw0KGgo${'A'.repeat(7 * 1024 * 1024 + 1)}`;
-    const rasterRecords = [
-      record('raster-1', null, {
+  it('yields per step during the async resource-budget phase, not just the prefix', async () => {
+    // Phase-scoped: the document is built first, then only the async validator is
+    // observed. The clock is driven so every drained step yields deterministically
+    // — the assertion no longer depends on machine speed. Switching the
+    // resource-budget drain to its sync form leaves only the six prefix steps.
+    const raster = `iVBORw0KGgo${'A'.repeat(1025)}`;
+    const rasterRecords = Array.from({ length: 1_000 }, (_, i) =>
+      record(`raster-${i}`, i === 0 ? null : `raster-${i - 1}`, {
         message: {
           role: 'user',
-          parts: [{ inlineData: { mimeType: 'image/png', data: big } }],
+          parts: [{ inlineData: { mimeType: 'image/png', data: raster } }],
         },
       }),
-      record('raster-2', 'raster-1', {
-        message: {
-          role: 'user',
-          parts: [{ inlineData: { mimeType: 'image/png', data: big } }],
-        },
-      }),
-    ];
+    );
+    const document = createExportTranscriptDocumentV2(
+      rasterRecords,
+      sessionData,
+      EXPORT_OPTIONS,
+    );
+
+    let now = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => (now += 20));
     const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+    let yields = 0;
     try {
-      const fitted = await createExportTranscriptDocumentForHtmlAsync(
-        rasterRecords,
-        sessionData,
-        EXPORT_OPTIONS,
-        2,
-      );
-      expect(fitted.document.blocks.length).toBeGreaterThan(0);
-      expect(immediateSpy).toHaveBeenCalled();
+      await assertExportTranscriptDocumentAsync(document, 2);
+      yields = immediateSpy.mock.calls.length;
     } finally {
       immediateSpy.mockRestore();
+      nowSpy.mockRestore();
     }
+    // The walk alone visits thousands of entries; the prefix has six steps.
+    expect(yields).toBeGreaterThan(1_000);
   });
 });

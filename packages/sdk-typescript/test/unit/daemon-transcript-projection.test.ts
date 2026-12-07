@@ -831,16 +831,27 @@ describe('projectChatRecordsToDaemonTranscript', () => {
       );
       parentUuid = id;
     }
+    // Drive the clock instead of relying on it: each Date.now call advances 6 ms,
+    // so a 16-record boundary crosses the 12 ms budget only every other check.
+    // That pins *budgeted* yielding — removing the budget condition yields at
+    // every boundary, and removing the yield itself yields zero.
+    let now = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => (now += 6));
     const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+    let yields = 0;
     try {
       const projection = await projectChatRecordsToDaemonTranscriptAsync(
         records,
         { maxBlocks: 1_000 },
       );
       expect(projection.blocks.length).toBeGreaterThan(0);
-      expect(immediateSpy).toHaveBeenCalled();
+      yields = immediateSpy.mock.calls.length;
     } finally {
       immediateSpy.mockRestore();
+      nowSpy.mockRestore();
     }
+    const boundaries = Math.floor(records.length / 16);
+    expect(yields).toBeGreaterThan(0);
+    expect(yields).toBeLessThan(boundaries);
   });
 });

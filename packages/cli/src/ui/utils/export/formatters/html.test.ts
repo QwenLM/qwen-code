@@ -735,18 +735,24 @@ describe('HTML export formatter', () => {
     ).toThrow('invalid_markdown_url');
   });
 
-  it('keeps sync/async envelope fitting byte-identical and yields on an over-budget export', async () => {
+  it('keeps sync/async envelope fitting byte-identical and slices the fit probes', async () => {
     // Escape-dense text (`<` inflates 6x under script-data escaping) pushes the
     // serialized envelope past maxEnvelopeBytes so the binary-search fit runs.
-    const overRecords = Array.from({ length: 60 }, (_, index) => ({
-      uuid: `over-${index}`,
-      parentUuid: index === 0 ? null : `over-${index - 1}`,
-      sessionId: 'session-secret',
-      timestamp: '2026-08-16T00:00:00.000Z',
-      cwd: '/home/alice/project',
-      type: 'user',
-      message: { role: 'user', parts: [{ text: '<'.repeat(100_000) }] },
-    }));
+    // An under/over yield-count differential cannot isolate the fit: fitting
+    // truncates blocks, which removes downstream steps from the over-budget run.
+    // Instead measure the largest event-loop gap directly — sliced fitting keeps
+    // each gap near one serialization probe, while draining the fit synchronously
+    // chains ~10 whole-document probes into a single multi-second gap.
+    const buildRecords = (textLength: number) =>
+      Array.from({ length: 60 }, (_, index) => ({
+        uuid: `over-${index}`,
+        parentUuid: index === 0 ? null : `over-${index - 1}`,
+        sessionId: 'session-secret',
+        timestamp: '2026-08-16T00:00:00.000Z',
+        cwd: '/home/alice/project',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: '<'.repeat(textLength) }] },
+      }));
     const extractPayload = (html: string): string => {
       const match = html.match(
         /<script[^>]*id="transcript-document"[^>]*>([\s\S]*?)<\/script>/,
@@ -756,20 +762,29 @@ describe('HTML export formatter', () => {
     };
     const maxEnvelopeBytes =
       exportTranscriptDocument.EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes;
+    const overRecords = buildRecords(100_000);
 
-    const syncHtml = toHtml(sessionData, overRecords);
-    const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+    let maxGap = 0;
+    let last = performance.now();
+    const heartbeat = setInterval(() => {
+      const now = performance.now();
+      const gap = now - last - 10;
+      if (gap > maxGap) maxGap = gap;
+      last = now;
+    }, 10);
+    const startedAt = performance.now();
     let asyncHtml: string;
-    let yielded = false;
     try {
       asyncHtml = await toHtmlAsync(sessionData, overRecords);
-      yielded = immediateSpy.mock.calls.length > 0;
     } finally {
-      immediateSpy.mockRestore();
+      clearInterval(heartbeat);
     }
-    // The async pipeline must yield to the event loop while fitting/slicing.
-    expect(yielded).toBe(true);
+    const totalMs = performance.now() - startedAt;
+    // Sliced: the longest stall is one probe, a small fraction of the export.
+    // Unsliced fit: the chained probes dominate the whole call.
+    expect(maxGap).toBeLessThan(totalMs / 2);
 
+    const syncHtml = toHtml(sessionData, overRecords);
     const syncPayload = extractPayload(syncHtml);
     const asyncPayload = extractPayload(asyncHtml);
     expect(asyncPayload).toBe(syncPayload);
@@ -780,5 +795,5 @@ describe('HTML export formatter', () => {
     expect(Buffer.byteLength(asyncPayload, 'utf8')).toBeLessThanOrEqual(
       maxEnvelopeBytes,
     );
-  }, 60_000);
+  }, 120_000);
 });
