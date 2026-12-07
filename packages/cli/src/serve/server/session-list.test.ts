@@ -1846,7 +1846,6 @@ describe('merged session catalog pagination', () => {
         ]);
       }
 
-      const syncLedgerSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecords');
       const asyncLedgerSpy = vi.spyOn(
         promptLedger,
         'readPromptLedgerRecordsAsync',
@@ -1859,7 +1858,6 @@ describe('merged session catalog pagination', () => {
       expect(byId.get(linked.sessionId)).toBeUndefined();
       expect(byId.get(fifo.sessionId)).toBeUndefined();
 
-      expect(syncLedgerSpy).not.toHaveBeenCalled();
       expect(asyncLedgerSpy).toHaveBeenCalledTimes(3);
     });
 

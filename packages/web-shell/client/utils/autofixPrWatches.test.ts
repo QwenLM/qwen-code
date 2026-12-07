@@ -839,4 +839,78 @@ describe('indexAutofixPrWatches and helpers', () => {
       }),
     ).toMatchObject({ kind: 'open', entry: { watch: activeCloneA } });
   });
+
+  it('pins the cwd-equality fallback of unavailable-row owner matching when the two sides do not both carry a clone root', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    // The daemon roots every available list (`buildWatchesView`: root =
+    // worktrees[0]) and emits a root-less view only when unavailable
+    // ({ available: false, watches: [] }). So the cwd-equality tier is reachable
+    // ONE-SIDED in production: the elected entry is rooted while the hovered
+    // session's own workspace list is absent or unavailable. The rooted-pair
+    // cases above never reach this tier.
+    const activeA = watch({ session: 'S' });
+    // Distinct headSha so the open-jump assertion pins the ELECTED owner
+    // (activeA) rather than the hovered session's own clone entry (activeB).
+    const activeB = watch({ session: 'S', headSha: 'b'.repeat(40) });
+    const rootedA = { available: true, root: '/ws/a', watches: [activeA] };
+    const index = indexAutofixPrWatches(
+      new Map([['', rootedA]]),
+      new Map([['', '/ws/a']]),
+    );
+    const elected = [...index.values()][0]!;
+    expect(elected.listRoot).toBe('/ws/a');
+    expect(elected.workspaceCwd).toBe('/ws/a');
+
+    // Daemon-reachable one-sided shape: the session's own list is unavailable
+    // (root-less, no own watch), so the root tier is skipped and cwd equality
+    // decides. Same cwd -> this unavailable row IS the elected owner -> hide.
+    const unavailable = { available: false, watches: [] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/a',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: unavailable,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    // Different cwd -> the elected owner lives in another cwd -> keep the jump.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/b',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: unavailable,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
+
+    // Unit-level isolation of the tier with a root-less session list that still
+    // owns an active watch — a synthetic shape (the daemon roots available
+    // lists), used because this is the direction that kills dropping the cwd
+    // tier: the ownEntry-active branch below would otherwise hide the jump.
+    // activeB's distinct headSha pins that the jump targets the elected owner.
+    const rootlessB = { available: true, watches: [activeB] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/b',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: rootlessB,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
+  });
 });

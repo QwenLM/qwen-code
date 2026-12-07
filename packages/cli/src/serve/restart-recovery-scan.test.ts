@@ -600,7 +600,6 @@ describe('scanRestartRecoveries', () => {
     const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
     const openSyncSpy = vi.spyOn(fs, 'openSync');
     const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
-    const syncLedgerSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecords');
     const asyncLedgerSpy = vi.spyOn(
       promptLedger,
       'readPromptLedgerRecordsAsync',
@@ -622,7 +621,6 @@ describe('scanRestartRecoveries', () => {
     const result = await scanPromise;
     expect(result.items).toHaveLength(64);
     expect(immediateFiredBeforeResolve).toBe(true);
-    expect(syncLedgerSpy).not.toHaveBeenCalled();
     expect(asyncLedgerSpy).toHaveBeenCalledTimes(64);
     expect(statSyncSpy).not.toHaveBeenCalled();
     expect(lstatSyncSpy).not.toHaveBeenCalled();

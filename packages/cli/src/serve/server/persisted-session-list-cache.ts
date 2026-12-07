@@ -530,14 +530,11 @@ export class PersistedSessionListCache {
         const cacheAgeMs = Math.max(0, now - value.completedAt);
         if (cacheAgeMs >= value.ttlMs) {
           this.removeValue(slot);
-          if (slot.inFlight === undefined) {
-            const keepWatcher =
-              options.watchDir !== undefined &&
-              slot.watcher?.dir === options.watchDir &&
-              this.watchedTtlMs > this.ttlMs;
-            if (!keepWatcher) {
-              this.closeWatcher(slot);
-            }
+          if (
+            slot.inFlight === undefined &&
+            !this.canKeepWatcherForDir(slot, options.watchDir)
+          ) {
+            this.closeWatcher(slot);
           }
         } else if (
           !value.watchDir ||
@@ -592,25 +589,20 @@ export class PersistedSessionListCache {
             this.removeValue(slot);
             if (
               slot.inFlight === undefined &&
-              !(
-                options.watchDir !== undefined &&
-                slot.watcher?.dir === options.watchDir &&
-                this.watchedTtlMs > this.ttlMs
-              )
+              !this.canKeepWatcherForDir(slot, options.watchDir)
             ) {
               this.closeWatcher(slot);
             }
           } else if (slot.value === value) {
             this.removeValue(slot);
-            if (slot.inFlight === undefined) {
-              const keepWatcher =
+            if (
+              slot.inFlight === undefined &&
+              !(
                 outcome.freshness !== 'dir_replaced' &&
-                options.watchDir !== undefined &&
-                slot.watcher?.dir === options.watchDir &&
-                this.watchedTtlMs > this.ttlMs;
-              if (!keepWatcher) {
-                this.closeWatcher(slot);
-              }
+                this.canKeepWatcherForDir(slot, options.watchDir)
+              )
+            ) {
+              this.closeWatcher(slot);
             }
           } else {
             // Slot changed while revalidating (invalidated, or another waiter
@@ -682,12 +674,12 @@ export class PersistedSessionListCache {
           };
         }
         slot.generation += 1;
-        const keepWatcher =
-          inFlightFreshness !== 'dir_replaced' &&
-          options.watchDir !== undefined &&
-          slot.watcher?.dir === options.watchDir &&
-          this.watchedTtlMs > this.ttlMs;
-        if (!keepWatcher) {
+        if (
+          !(
+            inFlightFreshness !== 'dir_replaced' &&
+            this.canKeepWatcherForDir(slot, options.watchDir)
+          )
+        ) {
           this.closeWatcher(slot);
         }
       }
@@ -1210,18 +1202,24 @@ export class PersistedSessionListCache {
     );
   }
 
+  private canKeepWatcherForDir(
+    slot: CacheSlot,
+    watchDir: string | undefined,
+  ): boolean {
+    return (
+      watchDir !== undefined &&
+      slot.watcher?.dir === watchDir &&
+      this.watchedTtlMs > this.ttlMs
+    );
+  }
+
   private async canReuseSlotWatcherAsync(
     slot: CacheSlot,
     watchDir: string | undefined,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const watcher = slot.watcher;
-    if (
-      !watcher ||
-      !watchDir ||
-      this.watchedTtlMs <= this.ttlMs ||
-      watcher.dir !== watchDir
-    ) {
+    if (!watcher || !this.canKeepWatcherForDir(slot, watchDir)) {
       return false;
     }
     return this.isSlotWatcherSameDirAsync(watcher, signal);
