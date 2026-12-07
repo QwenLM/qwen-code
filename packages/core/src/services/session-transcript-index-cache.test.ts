@@ -24,7 +24,9 @@ import {
   setPersistedTranscriptIndexCacheDisabledForTest,
   setPersistedTranscriptIndexCacheLimitsForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
+  setPersistedTranscriptIndexHeaderReadHookForTest,
   setPersistedTranscriptIndexInsidePublishLockHookForTest,
+  setPersistedTranscriptIndexInspectLockReadHookForTest,
   setPersistedTranscriptIndexLockWriteHookForTest,
   setPersistedTranscriptIndexReleaseReadHookForTest,
   tryReclaimPublishLockForTest,
@@ -1214,6 +1216,7 @@ describe('session-transcript-index-cache', () => {
         staleStat6,
         {
           reclaimable: true,
+          inspected: true,
           owner: {
             ownerId: 'dead-old',
             pid: 99999999,
@@ -1249,6 +1252,7 @@ describe('session-transcript-index-cache', () => {
         legacyStaleStat,
         {
           reclaimable: true,
+          inspected: true,
           owner: {
             pid: 99999999,
             procStart: null,
@@ -1487,7 +1491,6 @@ describe('session-transcript-index-cache', () => {
         estimatedIndexBytes: 20000,
       }),
     ).toBe(true);
-    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
 
     const beforeForeign = await fs.lstat(lock3);
     const foreignPayload = `${JSON.stringify({
@@ -1497,8 +1500,10 @@ describe('session-transcript-index-cache', () => {
       pidNs: null,
       host: os.hostname(),
     })}\n`;
-    // Overwrite in place to preserve the exact same inode with a different ownerId.
+    // Overwrite in place while EMFILE hook still holds off background retry so
+    // the exact same inode is preserved with a different ownerId.
     await fs.writeFile(lock3, foreignPayload, 'utf8');
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
     const afterForeign = await fs.lstat(lock3);
     expect(afterForeign.ino).toBe(beforeForeign.ino);
 
@@ -1511,5 +1516,408 @@ describe('session-transcript-index-cache', () => {
     ).toBe(false);
     expect(await fs.readFile(lock3, 'utf8')).toBe(foreignPayload);
     await fs.unlink(lock3);
+  });
+
+  it('serializes concurrent pending lock releases single-flight and drains via idle background retry (P2-1 & P2-3)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+
+    // === P2-1: Concurrent target + cross-target drains share one single-flight release ===
+    const fileA = path.join(tmpDir, 'single-flight-a.jsonl');
+    const fileB = path.join(tmpDir, 'single-flight-b.jsonl');
+    const sA1 = await createBackingFile(fileA, 4111);
+    const sB1 = await createBackingFile(fileB, 4111);
+    const idxA1 = makeSampleIndex(fileA, {
+      fileIdentity: { dev: sA1.dev, ino: sA1.ino },
+      snapshotSize: sA1.size,
+      lastUpdated: sA1.lastUpdated,
+    });
+    const idxB1 = makeSampleIndex(fileB, {
+      fileIdentity: { dev: sB1.dev, ino: sB1.ino },
+      snapshotSize: sB1.size,
+      lastUpdated: sB1.lastUpdated,
+    });
+    const lockA = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fileA)}.lock`;
+
+    // Step 1: Fail all 5 release attempts on write #1 so lockA is enqueued.
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxA1,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(lockA)).resolves.toBeDefined();
+
+    // Prepare two snapshots for fileA (larger S2 and older smaller S1) while
+    // keeping lockA queued. Pause the FIRST release read on lockA so a second
+    // concurrent drain targeting lockA AND a sibling publish on fileB (calling
+    // drainOtherPendingReleaseLocks) all collide on the queued entry.
+    await fs.appendFile(fileA, Buffer.alloc(1024, 0x64));
+    const sA2 = await fs.stat(fileA);
+    const idxA2 = makeSampleIndex(fileA, {
+      fileIdentity: { dev: sA2.dev, ino: sA2.ino },
+      snapshotSize: sA2.size,
+      lastUpdated: new Date(sA2.mtimeMs).toISOString(),
+    });
+
+    let queuedDrainReads = 0;
+    let firstDrainEntered!: () => void;
+    const firstDrainEnteredPromise = new Promise<void>((resolve) => {
+      firstDrainEntered = resolve;
+    });
+    let releaseFirstDrain!: () => void;
+    const releaseFirstDrainPromise = new Promise<void>((resolve) => {
+      releaseFirstDrain = resolve;
+    });
+    let activeInLockA = 0;
+    let maxConcurrentInLockA = 0;
+    setPersistedTranscriptIndexInsidePublishLockHookForTest(async (fp) => {
+      if (fp === fileA) {
+        activeInLockA += 1;
+        maxConcurrentInLockA = Math.max(maxConcurrentInLockA, activeInLockA);
+        await new Promise((r) => setTimeout(r, 25));
+        activeInLockA -= 1;
+      }
+    });
+
+    let drainingQueuedLock = true;
+    setPersistedTranscriptIndexReleaseReadHookForTest(async (lp) => {
+      if (lp === lockA && drainingQueuedLock) {
+        queuedDrainReads += 1;
+        if (queuedDrainReads === 1) {
+          firstDrainEntered();
+          await releaseFirstDrainPromise;
+        }
+      }
+    });
+
+    // Launch two concurrent writers on fileA (larger S2 + stale S1) and a
+    // sibling writer on fileB (cross-target drain) simultaneously.
+    const wLarger = writePersistedTranscriptIndex({
+      runtimeBaseDir,
+      index: idxA2,
+      estimatedIndexBytes: 20000,
+    });
+    const wSmaller = writePersistedTranscriptIndex({
+      runtimeBaseDir,
+      index: idxA1,
+      estimatedIndexBytes: 20000,
+    });
+    const wSibling = writePersistedTranscriptIndex({
+      runtimeBaseDir,
+      index: idxB1,
+      estimatedIndexBytes: 20000,
+    });
+
+    await firstDrainEnteredPromise;
+    await new Promise((r) => setTimeout(r, 30));
+    // All three concurrent callers MUST coalesce onto the single in-flight
+    // release instead of running duplicate releasePublishLock calls.
+    expect(queuedDrainReads).toBe(1);
+
+    drainingQueuedLock = false;
+    releaseFirstDrain();
+    const [resLarger, , resSibling] = await Promise.all([
+      wLarger,
+      wSmaller,
+      wSibling,
+    ]);
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    setPersistedTranscriptIndexInsidePublishLockHookForTest(undefined);
+
+    expect(resLarger).toBe(true);
+    expect(resSibling).toBe(true);
+    expect(maxConcurrentInLockA).toBe(1);
+    await expect(fs.stat(lockA)).rejects.toMatchObject({ code: 'ENOENT' });
+    // Disk cache MUST hold the larger snapshot S2 (never regressed to S1).
+    const hitA = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath: fileA,
+      fileIdentity: idxA2.fileIdentity,
+      snapshotSize: idxA2.snapshotSize,
+      lastUpdated: idxA2.lastUpdated,
+    });
+    expect(hitA.kind).toBe('exact');
+
+    // === P2-3: Idle owner releases queued lock automatically via background timer ===
+    const fileC = path.join(tmpDir, 'idle-owner-bg-retry.jsonl');
+    const sC1 = await createBackingFile(fileC, 4111);
+    const idxC1 = makeSampleIndex(fileC, {
+      fileIdentity: { dev: sC1.dev, ino: sC1.ino },
+      snapshotSize: sC1.size,
+      lastUpdated: sC1.lastUpdated,
+    });
+    const lockC = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fileC)}.lock`;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxC1,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(lockC)).resolves.toBeDefined();
+
+    // Clear EMFILE fault and keep the owner completely idle (no further writes).
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    const deadline = Date.now() + 1500;
+    let cleared = false;
+    while (Date.now() < deadline) {
+      try {
+        await fs.stat(lockC);
+        await new Promise((r) => setTimeout(r, 20));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          cleared = true;
+          break;
+        }
+        throw err;
+      }
+    }
+    expect(cleared).toBe(true);
+  });
+
+  it('fails closed and preserves existing larger cache when reading existing header hits EMFILE or EIO (P2-2)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const filePath = path.join(tmpDir, 'header-read-fail-closed.jsonl');
+    const s1 = await createBackingFile(filePath, 4111);
+    const idxSmall = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+
+    await fs.appendFile(filePath, Buffer.alloc(1024, 0x65));
+    const s2 = await fs.stat(filePath);
+    const idxLarge = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s2.dev, ino: s2.ino },
+      snapshotSize: s2.size,
+      lastUpdated: new Date(s2.mtimeMs).toISOString(),
+    });
+
+    // Seed larger snapshot S2 on disk.
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxLarge,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+
+    // Control: without fault, stale smaller snapshot S1 is rejected.
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxSmall,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+
+    // Inject transient EMFILE on existing header open: MUST fail closed and
+    // preserve S2 (never overwrite with S1).
+    let failEmfile = true;
+    setPersistedTranscriptIndexHeaderReadHookForTest(() => {
+      if (failEmfile) {
+        failEmfile = false;
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxSmall,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+    expect(
+      (
+        await lookupPersistedTranscriptIndex({
+          runtimeBaseDir,
+          filePath,
+          fileIdentity: idxLarge.fileIdentity,
+          snapshotSize: idxLarge.snapshotSize,
+          lastUpdated: idxLarge.lastUpdated,
+        })
+      ).kind,
+    ).toBe('exact');
+
+    // Inject EIO on existing header read: MUST also fail closed and preserve S2.
+    let failEio = true;
+    setPersistedTranscriptIndexHeaderReadHookForTest(() => {
+      if (failEio) {
+        failEio = false;
+        throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+      }
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxSmall,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+    setPersistedTranscriptIndexHeaderReadHookForTest(undefined);
+    expect(
+      (
+        await lookupPersistedTranscriptIndex({
+          runtimeBaseDir,
+          filePath,
+          fileIdentity: idxLarge.fileIdentity,
+          snapshotSize: idxLarge.snapshotSize,
+          lastUpdated: idxLarge.lastUpdated,
+        })
+      ).kind,
+    ).toBe('exact');
+
+    // Positive control: genuinely corrupt cache file (readable without I/O
+    // error) still self-heals on write.
+    const cacheFile = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      filePath,
+    );
+    await fs.writeFile(cacheFile, 'not-valid-v2-header\n', 'utf8');
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxLarge,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect(
+      (
+        await lookupPersistedTranscriptIndex({
+          runtimeBaseDir,
+          filePath,
+          fileIdentity: idxLarge.fileIdentity,
+          snapshotSize: idxLarge.snapshotSize,
+          lastUpdated: idxLarge.lastUpdated,
+        })
+      ).kind,
+    ).toBe('exact');
+  });
+
+  it('preserves predecessor reclaim guards during pruning when parent lock read fails with EMFILE or EIO (P2-4)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+
+    const parentFile = path.join(tmpDir, 'prune-guard-parent.jsonl');
+    const siblingFile = path.join(tmpDir, 'prune-guard-sibling.jsonl');
+    const sSibling = await createBackingFile(siblingFile, 4111);
+    const idxSibling = makeSampleIndex(siblingFile, {
+      fileIdentity: { dev: sSibling.dev, ino: sSibling.ino },
+      snapshotSize: sSibling.size,
+      lastUpdated: sSibling.lastUpdated,
+    });
+
+    const parentCache = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      parentFile,
+    );
+    const parentLock = `${parentCache}.lock`;
+    const deadOwnerId = 'dead-parent-owner-1234';
+    const deadGuardOwnerId = 'dead-guard-owner-5678';
+    const rootGuard = `${parentLock}.reclaim.${deadOwnerId}`;
+    const liveSuccessorGuard = `${rootGuard}.${deadGuardOwnerId}`;
+    const oldTime = new Date(Date.now() - 60_000);
+
+    // Plant dead parent lock, dead root predecessor guard, and live successor guard.
+    await fs.writeFile(
+      parentLock,
+      `${JSON.stringify({
+        ownerId: deadOwnerId,
+        pid: 999_999_991,
+        procStart: 'dead-start-parent',
+        pidNs: null,
+        host: os.hostname(),
+      })}\n`,
+      'utf8',
+    );
+    await fs.utimes(parentLock, oldTime, oldTime);
+
+    await fs.writeFile(
+      rootGuard,
+      `${JSON.stringify({
+        ownerId: deadGuardOwnerId,
+        pid: 999_999_992,
+        procStart: 'dead-start-guard',
+        pidNs: null,
+        host: os.hostname(),
+      })}\n`,
+      'utf8',
+    );
+    await fs.utimes(rootGuard, oldTime, oldTime);
+
+    await fs.writeFile(
+      liveSuccessorGuard,
+      `${JSON.stringify({
+        ownerId: 'live-reclaimer-owner-9999',
+        pid: process.pid,
+        procStart: null,
+        pidNs: null,
+        host: os.hostname(),
+      })}\n`,
+      'utf8',
+    );
+    await fs.utimes(liveSuccessorGuard, oldTime, oldTime);
+
+    // 1. EMFILE when inspecting parentLock during sibling publish pruning MUST
+    // preserve the dead predecessor rootGuard (not treat unreadable parent as
+    // legacy inode mismatch and delete it).
+    setPersistedTranscriptIndexInspectLockReadHookForTest((lp) => {
+      if (lp === parentLock) {
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxSibling,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(rootGuard)).resolves.toBeDefined();
+    await expect(fs.stat(liveSuccessorGuard)).resolves.toBeDefined();
+
+    // 2. EIO when inspecting parentLock MUST also preserve rootGuard.
+    setPersistedTranscriptIndexInspectLockReadHookForTest((lp) => {
+      if (lp === parentLock) {
+        throw Object.assign(new Error('i/o error'), { code: 'EIO' });
+      }
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxSibling,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(rootGuard)).resolves.toBeDefined();
+    await expect(fs.stat(liveSuccessorGuard)).resolves.toBeDefined();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(undefined);
+
+    // 3. Positive control: once parentLock is genuinely removed (ENOENT),
+    // pruning cleans up the orphaned dead rootGuard while preserving the live
+    // successor guard.
+    await fs.unlink(parentLock);
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxSibling,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    await expect(fs.stat(rootGuard)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(liveSuccessorGuard)).resolves.toBeDefined();
+    await fs.unlink(liveSuccessorGuard);
   });
 });

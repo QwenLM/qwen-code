@@ -166,6 +166,9 @@ const LOCK_OWNER_GRACE_AGE_MS = 2 * 1000;
 const LOCK_ACQUIRE_TIMEOUT_MS = 250;
 const LOCK_RELEASE_MAX_ATTEMPTS = 4;
 const LOCK_RELEASE_RETRY_BASE_MS = 10;
+const PENDING_RELEASE_RETRY_INITIAL_MS = 50;
+const PENDING_RELEASE_RETRY_MAX_MS = 1000;
+const MAX_PENDING_RELEASE_BG_RETRIES = 60;
 const MAX_PENDING_RELEASE_LOCKS = 32;
 const MAX_RECLAIM_GUARD_HOPS = 32;
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE';
@@ -218,7 +221,22 @@ let lockWriteHookForTest:
 let releaseLockReadHookForTest:
   | ((lockPath: string) => void | Promise<void>)
   | undefined;
-const pendingReleaseLocks = new Map<string, PublishLockHandle>();
+let headerReadHookForTest:
+  | ((cachePath: string) => void | Promise<void>)
+  | undefined;
+let inspectLockReadHookForTest:
+  | ((lockPath: string) => void | Promise<void>)
+  | undefined;
+
+interface PendingReleaseEntry {
+  handle: PublishLockHandle;
+  inFlight: Promise<ReleaseLockOutcome> | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  backoffMs: number;
+  bgRetries: number;
+}
+
+const pendingReleaseLocks = new Map<string, PendingReleaseEntry>();
 
 export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   minSnapshotBytesForTest = undefined;
@@ -229,6 +247,14 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   insidePublishLockHookForTest = undefined;
   lockWriteHookForTest = undefined;
   releaseLockReadHookForTest = undefined;
+  headerReadHookForTest = undefined;
+  inspectLockReadHookForTest = undefined;
+  for (const entry of pendingReleaseLocks.values()) {
+    if (entry.retryTimer !== null) {
+      clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+    }
+  }
   pendingReleaseLocks.clear();
 }
 
@@ -282,6 +308,18 @@ export function setPersistedTranscriptIndexReleaseReadHookForTest(
   hook: ((lockPath: string) => void | Promise<void>) | undefined,
 ): void {
   releaseLockReadHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexHeaderReadHookForTest(
+  hook: ((cachePath: string) => void | Promise<void>) | undefined,
+): void {
+  headerReadHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexInspectLockReadHookForTest(
+  hook: ((lockPath: string) => void | Promise<void>) | undefined,
+): void {
+  inspectLockReadHookForTest = hook;
 }
 
 export function isPersistedTranscriptIndexCacheDisabled(): boolean {
@@ -1553,23 +1591,42 @@ export async function readPersistedTranscriptIndex(params: {
   }
 }
 
+type ExistingCacheHeaderResult =
+  | { kind: 'missing' }
+  | { kind: 'valid'; header: PersistedIndexHeaderV2 }
+  | { kind: 'corrupt' }
+  | { kind: 'unreadable' };
+
 async function readExistingCacheHeader(
   cachePath: string,
   expectedFilePath: string,
   maxFileBytes: number,
-): Promise<PersistedIndexHeaderV2 | undefined> {
-  if (!(await isSafeRegularFileForRead(cachePath))) return undefined;
+): Promise<ExistingCacheHeaderResult> {
+  let lstatSt: fs.Stats;
+  try {
+    lstatSt = await fsp.lstat(cachePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'ENOENT' ? { kind: 'missing' } : { kind: 'unreadable' };
+  }
+  if (lstatSt.isSymbolicLink() || !lstatSt.isFile()) {
+    return { kind: 'unreadable' };
+  }
   let fh: fsp.FileHandle | undefined;
   try {
+    await headerReadHookForTest?.(cachePath);
     fh = await fsp.open(cachePath, getOpenFlags('read'));
     const st = await fh.stat();
-    if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) {
-      return undefined;
+    if (!st.isFile()) return { kind: 'unreadable' };
+    if (st.size <= 0 || st.size > maxFileBytes) {
+      return { kind: 'corrupt' };
     }
     const peek = await readHeaderFromHandle(fh, st.size, expectedFilePath);
-    return peek?.header;
-  } catch {
-    return undefined;
+    return peek ? { kind: 'valid', header: peek.header } : { kind: 'corrupt' };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT') return { kind: 'missing' };
+    return { kind: 'unreadable' };
   } finally {
     await fh?.close().catch(() => {});
   }
@@ -1684,6 +1741,7 @@ function parsePublishLockOwner(
 
 interface PublishLockInspection {
   reclaimable: boolean;
+  inspected: boolean;
   owner?: PublishLockOwnerRecord;
   raw?: string;
 }
@@ -1700,23 +1758,32 @@ async function inspectPublishLock(
   now: number,
 ): Promise<PublishLockInspection> {
   const ageMs = now - st.mtimeMs;
-  if (ageMs < LOCK_OWNER_GRACE_AGE_MS) return { reclaimable: false };
+  if (ageMs < LOCK_OWNER_GRACE_AGE_MS) {
+    return { reclaimable: false, inspected: false };
+  }
   let fh: fsp.FileHandle | undefined;
   let raw: string;
   try {
+    await inspectLockReadHookForTest?.(lockPath);
     fh = await fsp.open(lockPath, getOpenFlags('read'));
     const fstat = await fh.stat();
-    if (!fstat.isFile() || fstat.size > 4096) return { reclaimable: false };
+    if (!fstat.isFile() || fstat.size > 4096) {
+      return { reclaimable: false, inspected: false };
+    }
     raw = await fh.readFile({ encoding: 'utf8' });
   } catch {
-    return { reclaimable: false };
+    return { reclaimable: false, inspected: false };
   } finally {
     await fh?.close().catch(() => {});
   }
   const trimmed = raw.trim();
   const owner = parsePublishLockOwner(trimmed);
   if (!owner) {
-    return { reclaimable: ageMs > STALE_LOCK_FILE_AGE_MS, raw: trimmed };
+    return {
+      reclaimable: ageMs > STALE_LOCK_FILE_AGE_MS,
+      inspected: true,
+      raw: trimmed,
+    };
   }
   const localHost = os.hostname();
   const localPidNs = readPidNamespaceId();
@@ -1726,12 +1793,14 @@ async function inspectPublishLock(
   if (sameNamespace) {
     return {
       reclaimable: !isSameProcess(owner.pid, owner.procStart),
+      inspected: true,
       owner,
       raw: trimmed,
     };
   }
   return {
     reclaimable: ageMs > STALE_LOCK_FILE_AGE_MS,
+    inspected: true,
     owner,
     raw: trimmed,
   };
@@ -1857,71 +1926,134 @@ export { tryReclaimPublishLock as tryReclaimPublishLockForTest };
 
 type ReleaseLockOutcome = 'released' | 'not_owned' | 'transient_error';
 
+function clearPendingReleaseTimer(entry: PendingReleaseEntry): void {
+  if (entry.retryTimer !== null) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+}
+
+function schedulePendingReleaseRetry(
+  lockPath: string,
+  entry: PendingReleaseEntry,
+): void {
+  if (
+    entry.retryTimer !== null ||
+    entry.inFlight !== null ||
+    entry.bgRetries >= MAX_PENDING_RELEASE_BG_RETRIES ||
+    pendingReleaseLocks.get(lockPath) !== entry
+  ) {
+    return;
+  }
+  const delayMs = entry.backoffMs;
+  entry.backoffMs = Math.min(PENDING_RELEASE_RETRY_MAX_MS, entry.backoffMs * 2);
+  entry.bgRetries += 1;
+  entry.retryTimer = setTimeout(() => {
+    entry.retryTimer = null;
+    void runPendingRelease(lockPath, 1);
+  }, delayMs);
+  entry.retryTimer.unref?.();
+}
+
 function recordPendingReleaseLock(
   lockPath: string,
   handle: PublishLockHandle,
 ): void {
-  pendingReleaseLocks.delete(lockPath);
+  const existing = pendingReleaseLocks.get(lockPath);
+  if (existing) {
+    clearPendingReleaseTimer(existing);
+    pendingReleaseLocks.delete(lockPath);
+  }
   if (pendingReleaseLocks.size >= MAX_PENDING_RELEASE_LOCKS) {
-    const oldest = pendingReleaseLocks.keys().next().value;
-    if (oldest !== undefined) {
-      pendingReleaseLocks.delete(oldest);
+    for (const [key, candidate] of pendingReleaseLocks) {
+      if (candidate.inFlight === null) {
+        clearPendingReleaseTimer(candidate);
+        pendingReleaseLocks.delete(key);
+        break;
+      }
     }
   }
-  pendingReleaseLocks.set(lockPath, handle);
+  const entry: PendingReleaseEntry = {
+    handle,
+    inFlight: null,
+    retryTimer: null,
+    backoffMs: PENDING_RELEASE_RETRY_INITIAL_MS,
+    bgRetries: 0,
+  };
+  pendingReleaseLocks.set(lockPath, entry);
+  schedulePendingReleaseRetry(lockPath, entry);
 }
 
-async function drainPendingReleaseLock(
+/**
+ * Single-flight pending release runner shared across target-lock drains,
+ * cross-target drains, and the owner's background retry timer so at most one
+ * `releasePublishLock` execution ever unlinks a queued handle.
+ */
+async function runPendingRelease(
   lockPath: string,
   maxAttempts: number,
 ): Promise<void> {
-  const pending = pendingReleaseLocks.get(lockPath);
-  if (!pending) return;
-  const outcome = await releasePublishLock(lockPath, pending, maxAttempts);
-  if (
-    outcome !== 'transient_error' &&
-    pendingReleaseLocks.get(lockPath) === pending
-  ) {
-    pendingReleaseLocks.delete(lockPath);
+  const entry = pendingReleaseLocks.get(lockPath);
+  if (!entry) return;
+  if (entry.inFlight !== null) {
+    await entry.inFlight;
+    return;
   }
+  clearPendingReleaseTimer(entry);
+  const run = (async (): Promise<ReleaseLockOutcome> => {
+    try {
+      const outcome = await releasePublishLock(
+        lockPath,
+        entry.handle,
+        maxAttempts,
+      );
+      if (outcome !== 'transient_error') {
+        clearPendingReleaseTimer(entry);
+        if (pendingReleaseLocks.get(lockPath) === entry) {
+          pendingReleaseLocks.delete(lockPath);
+        }
+      }
+      return outcome;
+    } finally {
+      entry.inFlight = null;
+      if (pendingReleaseLocks.get(lockPath) === entry) {
+        schedulePendingReleaseRetry(lockPath, entry);
+      }
+    }
+  })();
+  entry.inFlight = run;
+  await run;
 }
 
 async function drainOtherPendingReleaseLocks(
   excludeLockPath: string,
 ): Promise<void> {
   if (pendingReleaseLocks.size === 0) return;
-  const snapshot = Array.from(pendingReleaseLocks.entries());
-  for (const [pendingPath, handle] of snapshot) {
+  const keys = Array.from(pendingReleaseLocks.keys());
+  for (const pendingPath of keys) {
     if (pendingPath === excludeLockPath) continue;
-    const outcome = await releasePublishLock(pendingPath, handle, 1);
-    if (
-      outcome !== 'transient_error' &&
-      pendingReleaseLocks.get(pendingPath) === handle
-    ) {
-      pendingReleaseLocks.delete(pendingPath);
-    }
+    await runPendingRelease(pendingPath, 1);
   }
 }
 
 async function acquirePublishLock(
   lockPath: string,
 ): Promise<PublishLockHandle | null> {
-  await drainPendingReleaseLock(lockPath, 2);
   await drainOtherPendingReleaseLocks(lockPath);
+  await runPendingRelease(lockPath, 2);
+  if (pendingReleaseLocks.has(lockPath)) return null;
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
   while (true) {
+    if (pendingReleaseLocks.has(lockPath)) {
+      await runPendingRelease(lockPath, 1);
+      if (pendingReleaseLocks.has(lockPath)) return null;
+      if (Date.now() >= deadline) return null;
+    }
     const installed = await installPublishLockFile(lockPath, true);
     if (installed.kind === 'installed') return installed.handle;
     if (installed.kind === 'error') return null;
 
     if (Date.now() >= deadline) return null;
-    if (pendingReleaseLocks.has(lockPath)) {
-      await drainPendingReleaseLock(lockPath, 1);
-      if (!pendingReleaseLocks.has(lockPath)) {
-        if (Date.now() >= deadline) return null;
-        continue;
-      }
-    }
     let st: fs.Stats;
     try {
       st = await fsp.lstat(lockPath);
@@ -2065,7 +2197,10 @@ async function prunePersistedIndexCacheDir(
           const targetKey = name
             .slice(reclaimMarkerIdx + '.lock.reclaim.'.length)
             .split('.')[0];
-          let parentStillMatches = false;
+          // Fail closed: keep the guard unless we confirm the parent lock is
+          // gone (ENOENT) or successfully read its contents and confirm its
+          // identity changed.
+          let canRemoveOrphanGuard = false;
           try {
             const parentSt = await fsp.lstat(parentLockPath);
             if (!parentSt.isSymbolicLink() && parentSt.isFile()) {
@@ -2074,25 +2209,25 @@ async function prunePersistedIndexCacheDir(
                 parentSt,
                 now,
               );
-              const parentKey = parentInfo.owner?.ownerId
-                ? encodeURIComponent(parentInfo.owner.ownerId)
-                : String(parentSt.ino);
-              if (
-                parentKey === targetKey ||
-                String(parentSt.ino) === targetKey
-              ) {
-                parentStillMatches = true;
+              if (parentInfo.inspected) {
+                const parentKey = parentInfo.owner?.ownerId
+                  ? encodeURIComponent(parentInfo.owner.ownerId)
+                  : String(parentSt.ino);
+                if (
+                  parentKey !== targetKey &&
+                  String(parentSt.ino) !== targetKey
+                ) {
+                  canRemoveOrphanGuard = true;
+                }
               }
             }
           } catch (error) {
             const code = (error as NodeJS.ErrnoException | undefined)?.code;
-            if (code !== 'ENOENT') {
-              // Fail closed on non-ENOENT errors (e.g. EMFILE): do not remove
-              // the guard when parent lock liveness could not be verified.
-              parentStillMatches = true;
+            if (code === 'ENOENT') {
+              canRemoveOrphanGuard = true;
             }
           }
-          if (!parentStillMatches) {
+          if (canRemoveOrphanGuard) {
             await releasePublishLock(
               fullPath,
               {
@@ -2217,17 +2352,23 @@ export async function writePersistedTranscriptIndex(params: {
       return false;
     }
 
-    const existing = await readExistingCacheHeader(
+    const existingResult = await readExistingCacheHeader(
       targetPath,
       params.index.filePath,
       maxFileBytes,
     );
+    if (existingResult.kind === 'unreadable') {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return false;
+    }
     if (
-      existing &&
-      existing.fileIdentity.dev === params.index.fileIdentity.dev &&
-      existing.fileIdentity.ino === params.index.fileIdentity.ino &&
-      existing.snapshotSize > params.index.snapshotSize &&
-      liveStats.size >= existing.snapshotSize
+      existingResult.kind === 'valid' &&
+      existingResult.header.fileIdentity.dev ===
+        params.index.fileIdentity.dev &&
+      existingResult.header.fileIdentity.ino ===
+        params.index.fileIdentity.ino &&
+      existingResult.header.snapshotSize > params.index.snapshotSize &&
+      liveStats.size >= existingResult.header.snapshotSize
     ) {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;
