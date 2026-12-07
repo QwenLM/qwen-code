@@ -96,22 +96,14 @@ function parseChangedFiles(text) {
     .split(/\r?\n/)
     .filter(Boolean)
     .map((line) => {
-      let entry;
       try {
-        entry = JSON.parse(line);
+        return JSON.parse(line);
       } catch {
-        entry = null;
-      }
-      // The producer emits one `{filename, status, ...}` object per line. A
-      // line that is not valid JSON, or that parses to a non-object shape
-      // (null, a string, a number, an array), is malformed input. Return a
-      // filename-less entry so the classifier fails open instead of treating
-      // the raw value as a path or silently dropping it (either would let a
-      // mixed listing classify as a skip).
-      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        // Invalid JSON (e.g. a truncated line) is malformed input: return a
+        // filename-less entry so the classifier fails open rather than
+        // silently dropping it (which could let a mixed listing skip).
         return {};
       }
-      return entry;
     });
 }
 
