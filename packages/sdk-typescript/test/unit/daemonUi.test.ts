@@ -1570,6 +1570,75 @@ describe('daemon UI normalizer and transcript reducer', () => {
     ]);
   });
 
+  it('preserves option.recommended in ask_user_question previews and renders it cleanly in markdown', async () => {
+    const events = normalizeDaemonEvent({
+      id: 4,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'ask-rec-1',
+          name: 'AskUserQuestion',
+          title: 'Choose database',
+          status: 'completed',
+          rawInput: {
+            questions: [
+              {
+                header: 'DB',
+                question: 'Which DB?',
+                options: [
+                  {
+                    label: 'PostgreSQL (Recommended)',
+                    description: 'Relational',
+                    recommended: true,
+                  },
+                  {
+                    label: 'SQLite',
+                    description: 'Embedded',
+                    recommended: false,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 10 }),
+      events,
+      { now: 10 },
+    );
+    const block = state.blocks[0];
+    expect(block?.kind).toBe('tool');
+    if (block?.kind === 'tool') {
+      expect(block.preview).toMatchObject({
+        kind: 'ask_user_question',
+        questions: [
+          {
+            options: [
+              {
+                label: 'PostgreSQL (Recommended)',
+                description: 'Relational',
+                recommended: true,
+              },
+              { label: 'SQLite', description: 'Embedded' },
+            ],
+          },
+        ],
+      });
+      const { daemonToolPreviewToMarkdown } = await import(
+        '../../src/daemon/ui/render.js'
+      );
+      const md = daemonToolPreviewToMarkdown(block.preview);
+      expect(md).toContain('- PostgreSQL \\(Recommended\\) - Relational');
+      expect(md).not.toContain('Recommended\\) \\(Recommended');
+      expect(md).toContain('- SQLite - Embedded');
+    }
+  });
+
   it('tracks pending and resolved permissions', () => {
     let state = createDaemonTranscriptState({ now: 1 });
     state = reduceDaemonTranscriptEvents(

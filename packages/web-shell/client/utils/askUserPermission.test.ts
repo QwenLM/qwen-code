@@ -89,6 +89,29 @@ describe('formatAskUserQuestions', () => {
     );
   });
 
+  it('marks recommended options only when recommended is strictly true', () => {
+    expect(
+      formatAskUserQuestions({
+        questions: [
+          {
+            question: 'Database?',
+            options: [
+              {
+                label: 'PostgreSQL',
+                description: 'Relational',
+                recommended: true,
+              },
+              { label: 'SQLite', description: 'Embedded', recommended: false },
+              { label: 'MySQL', recommended: 'yes' },
+            ],
+          },
+        ],
+      }),
+    ).toBe(
+      '[1] Database?\n- PostgreSQL [recommended]: Relational\n- SQLite: Embedded\n- MySQL',
+    );
+  });
+
   it('skips malformed entries and renumbers the survivors', () => {
     expect(
       formatAskUserQuestions({

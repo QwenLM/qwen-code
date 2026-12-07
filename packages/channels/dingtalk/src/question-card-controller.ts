@@ -439,7 +439,7 @@ export class QuestionCardController {
             options: [
               ...question.options.map((option) => ({
                 value: option.label,
-                text: option.label,
+                text: this.formatOptionLabel(option.label, option.recommended),
               })),
               { value: OTHER_OPTION_VALUE, text: 'Other' },
             ],
@@ -456,12 +456,26 @@ export class QuestionCardController {
     };
   }
 
+  private formatOptionLabel(label: string, recommended?: boolean): string {
+    if (recommended !== true) return label;
+    const base =
+      label
+        .replace(
+          /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu,
+          '',
+        )
+        .trim() || label;
+    return `${base} (Recommended)`;
+  }
+
   private fallbackText(context: ChannelUserInputRequestContext): string {
     const questions = context.questions
       .map(
         (question) =>
           `- ${question.question}: ${question.options
-            .map((option) => option.label)
+            .map((option) =>
+              this.formatOptionLabel(option.label, option.recommended),
+            )
             .join(', ')}`,
       )
       .join('\n');

@@ -2524,10 +2524,12 @@ describe('ChannelBase', () => {
                     {
                       label: 'Beijing',
                       description: 'Use Beijing staging.',
+                      recommended: true,
                     },
                     {
                       label: 'Shanghai',
                       description: 'Use Shanghai staging.',
+                      recommended: false,
                     },
                   ],
                 },
@@ -2575,6 +2577,7 @@ describe('ChannelBase', () => {
               {
                 label: 'Beijing',
                 description: 'Use Beijing staging.',
+                recommended: true,
               },
               {
                 label: 'Shanghai',

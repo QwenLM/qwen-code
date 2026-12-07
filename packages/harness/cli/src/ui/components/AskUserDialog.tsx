@@ -65,6 +65,15 @@ import {
   type TextBuffer,
 } from './shared/text-buffer.js';
 
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+
+function formatRecommendedLabel(label: string, recommended?: boolean): string {
+  if (recommended !== true) return label;
+  const base = label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
+  return `${base} (Recommended)`;
+}
+
 // ---------------------------------------------------------------------------
 // AskUser-specific input routing
 // ---------------------------------------------------------------------------
@@ -711,7 +720,10 @@ function ChoiceQuestionView({
                   )
                 ) : (
                   <Text color={color} wrap="wrap">
-                    {question.options[index].label}
+                    {formatRecommendedLabel(
+                      question.options[index].label,
+                      question.options[index].recommended,
+                    )}
                   </Text>
                 )}
                 {!multi && selected && (
@@ -958,7 +970,7 @@ const PreviewQuestionView: React.FC<PreviewQuestionViewProps> = ({
                   bold={focused}
                   wrap="wrap"
                 >
-                  {option.label}
+                  {formatRecommendedLabel(option.label, option.recommended)}
                   {selected ? ' ✓' : ''}
                 </Text>
               </Box>

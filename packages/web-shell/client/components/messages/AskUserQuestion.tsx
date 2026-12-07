@@ -20,12 +20,25 @@ interface Question {
   id?: string;
   question: string;
   header: string;
-  options: { id?: string; label: string; description: string }[];
+  options: {
+    id?: string;
+    label: string;
+    description: string;
+    recommended?: boolean;
+  }[];
   multiSelect?: boolean;
   required?: boolean;
   allowText?: boolean;
   maxTextLength?: number;
   multilineText?: boolean;
+}
+
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+
+function displayOptionLabel(label: string, recommended?: boolean): string {
+  if (recommended !== true) return label;
+  return label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
 }
 
 function optionValue(index: number): string {
@@ -1251,7 +1264,19 @@ export function AskUserQuestion({
                         {i + 1}
                       </span>
                       <span className={styles.optionContent}>
-                        <span className={styles.optionLabel}>{opt.label}</span>
+                        <span className={styles.optionLabelRow}>
+                          <span className={styles.optionLabel}>
+                            {displayOptionLabel(opt.label, opt.recommended)}
+                          </span>
+                          {opt.recommended === true && (
+                            <span
+                              className={styles.recommendedBadge}
+                              data-web-shell-recommended-badge
+                            >
+                              {t('askUser.recommended')}
+                            </span>
+                          )}
+                        </span>
                         {opt.description && (
                           <span className={styles.optionDesc}>
                             {opt.description}

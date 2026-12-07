@@ -839,4 +839,71 @@ describe('AskUserTool', () => {
       );
     });
   });
+
+  describe('structured recommended field', () => {
+    it('preserves option.recommended through validation and prefers it in telemetry', () => {
+      const invocation = tool.build({
+        questions: [
+          {
+            question: 'Which database?',
+            header: 'Database',
+            options: [
+              {
+                label: 'PostgreSQL',
+                description: 'Relational database',
+                recommended: true,
+              },
+              {
+                label: 'SQLite (Recommended)',
+                description: 'Embedded database',
+                recommended: false,
+              },
+            ],
+          },
+        ],
+      });
+      expect(invocation.params.questions[0]?.options).toEqual([
+        {
+          label: 'PostgreSQL',
+          description: 'Relational database',
+          recommended: true,
+        },
+        {
+          label: 'SQLite (Recommended)',
+          description: 'Embedded database',
+          recommended: false,
+        },
+      ]);
+
+      expect(
+        describeAskUserSelection({
+          questions: invocation.params.questions,
+          answers: { 'Which database?': 'PostgreSQL' },
+        }),
+      ).toEqual({ selectedOption: '1', selectedIsRecommended: true });
+
+      expect(
+        describeAskUserSelection({
+          questions: invocation.params.questions,
+          answers: { 'Which database?': 'SQLite (Recommended)' },
+        }),
+      ).toEqual({ selectedOption: '2', selectedIsRecommended: false });
+
+      expect(
+        describeAskUserSelection({
+          questions: [
+            {
+              question: '選擇方案？',
+              header: '方案',
+              options: [
+                { label: '方案甲（推薦）', description: '首選方案' },
+                { label: '方案乙', description: '備選方案' },
+              ],
+            },
+          ],
+          answers: { '選擇方案？': '方案甲（推薦）' },
+        }),
+      ).toEqual({ selectedOption: '1', selectedIsRecommended: true });
+    });
+  });
 });

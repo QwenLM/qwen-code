@@ -51,7 +51,10 @@ export function buildQuestionCard(
 
   for (const question of context.questions) {
     const descriptions = question.options
-      .map((option) => `> **${option.label}**: ${option.description}`)
+      .map(
+        (option) =>
+          `> **${formatFeishuOptionLabel(option.label, option.recommended)}**: ${option.description}`,
+      )
       .join('\n');
     elements.push({
       tag: 'markdown',
@@ -62,7 +65,10 @@ export function buildQuestionCard(
       tag: question.multiSelect ? 'multi_select_static' : 'select_static',
       name: question.answerKey,
       options: question.options.map((option) => ({
-        text: { tag: 'plain_text', content: option.label },
+        text: {
+          tag: 'plain_text',
+          content: formatFeishuOptionLabel(option.label, option.recommended),
+        },
         value: option.label,
       })),
     });
@@ -123,6 +129,16 @@ export function buildQuestionTerminalCard(
       ],
     },
   };
+}
+
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+
+function formatFeishuOptionLabel(label: string, recommended?: boolean): string {
+  if (recommended !== true) return label;
+  const base =
+    label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
+  return `${base}（推荐）`;
 }
 
 function escapeQuestionMarkdown(value: string): string {

@@ -37,15 +37,17 @@ export interface AskUserParams {
   metadata?: { source?: string };
 }
 
-/** A recommended-option marker in an option label (caller convention, not a data field). */
-const RECOMMENDED_LABEL_MARKER = /recommended|推荐/i;
+/** Fallback marker in an option label for callers that omit the structured `recommended` field. */
+const RECOMMENDED_LABEL_MARKER =
+  /recommended|推荐|推薦|推奨|empfohlen|recommandé|рекоменду|موصى|recomanat|recomendad/i;
 
 /**
  * Derives telemetry about which option the user picked, without recording any option text.
  *
  * Returns the picked option's position for the first question -- `"1".."N"`, `"other"` for a
  * free-text answer, or `"notes_only"` -- and whether that option was flagged as recommended
- * (a `(Recommended)` / `推荐` marker in its label). Empty when there is no answer to read.
+ * (preferring the structured `recommended` field, falling back to legacy label markers).
+ * Empty when there is no answer to read.
  */
 export function describeAskUserSelection(
   input: Record<string, unknown> | undefined,
@@ -64,9 +66,13 @@ export function describeAskUserSelection(
   }
   const index = (question.options ?? []).findIndex((o) => o.label === primary);
   if (index < 0) return { selectedOption: 'other', selectedIsRecommended: false };
+  const pickedOption = question.options[index];
   return {
     selectedOption: String(index + 1),
-    selectedIsRecommended: RECOMMENDED_LABEL_MARKER.test(question.options[index].label),
+    selectedIsRecommended:
+      typeof pickedOption.recommended === 'boolean'
+        ? pickedOption.recommended
+        : RECOMMENDED_LABEL_MARKER.test(pickedOption.label),
   };
 }
 
@@ -120,6 +126,9 @@ export function projectQuestions(questions: readonly Question[]): Question[] {
       label: option.label,
       description: option.description,
       ...(option.preview === undefined ? {} : { preview: option.preview }),
+      ...(option.recommended === undefined
+        ? {}
+        : { recommended: option.recommended }),
     })),
     multiSelect: question.multiSelect ?? false,
   }));

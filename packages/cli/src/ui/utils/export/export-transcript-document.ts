@@ -86,6 +86,7 @@ type ExportPermissionOptionV1 = Pick<
 interface ExportTranscriptQuestionOptionV1 {
   label: string;
   description?: string;
+  recommended?: boolean;
   raw: null;
 }
 
@@ -757,6 +758,7 @@ function sanitizeToolPreview(
               ...(option.description
                 ? { description: budget.plainText(option.description) }
                 : {}),
+              ...(option.recommended === true ? { recommended: true } : {}),
               raw: null,
             })),
             raw: null,

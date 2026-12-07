@@ -13570,6 +13570,9 @@
           "description": {
             "type": "string",
             "maxLength": 1024
+          },
+          "recommended": {
+            "type": "boolean"
           }
         }
       },
@@ -14952,6 +14955,9 @@
           "description": {
             "type": "string",
             "maxLength": 1024
+          },
+          "recommended": {
+            "type": "boolean"
           }
         }
       },

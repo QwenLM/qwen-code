@@ -2522,9 +2522,16 @@ export default {
   Cancel: 'Cancel',
   'Your answers:': 'Your answers:',
   '(not answered)': '(not answered)',
+  '(Recommended)': '(Recommended)',
   'Ready to submit your answers?': 'Ready to submit your answers?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navigate | Enter: Select | Esc: Cancel',
   'Authenticate using Qwen OAuth': 'Authenticate using Qwen OAuth',

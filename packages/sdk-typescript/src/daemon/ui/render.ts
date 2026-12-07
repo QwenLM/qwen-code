@@ -353,6 +353,9 @@ function markdownFence(language: string, raw: string): string {
   return [`${fence}${language}`, raw, fence].join('\n');
 }
 
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+
 function renderQuestion(
   question: DaemonTranscriptQuestion,
   opts: DaemonRenderOptions,
@@ -361,14 +364,18 @@ function renderQuestion(
     ? `**${escapeMarkdownText(question.header, opts)}**\n\n`
     : '';
   const options = question.options
-    .map(
-      (opt) =>
-        `- ${escapeMarkdownText(opt.label, opts)}${
-          opt.description
-            ? ` - ${escapeMarkdownText(opt.description, opts)}`
-            : ''
-        }`,
-    )
+    .map((opt) => {
+      const displayLabel =
+        opt.recommended === true
+          ? `${
+              opt.label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() ||
+              opt.label
+            } (Recommended)`
+          : opt.label;
+      return `- ${escapeMarkdownText(displayLabel, opts)}${
+        opt.description ? ` - ${escapeMarkdownText(opt.description, opts)}` : ''
+      }`;
+    })
     .join('\n');
   return `${heading}${escapeMarkdownText(question.question, opts)}\n\n${options}`;
 }

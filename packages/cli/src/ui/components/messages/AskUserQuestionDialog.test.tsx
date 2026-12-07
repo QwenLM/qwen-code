@@ -8,10 +8,12 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   AskUserQuestionDialog,
   computeHeaderCap,
+  formatRecommendedOptionLabel,
 } from './AskUserQuestionDialog.js';
 import type { ToolAskUserQuestionConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
 import { renderWithProviders } from '../../../test-utils/render.js';
+import { setLanguageAsync } from '../../../i18n/index.js';
 import stripAnsi from 'strip-ansi';
 
 const wait = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -873,5 +875,102 @@ describe('<AskUserQuestionDialog />', () => {
       expect(onConfirm).not.toHaveBeenCalled();
       unmount();
     });
+  });
+
+  describe('recommended option and localized hints', () => {
+    it('renders localized recommended badge, avoids duplicate suffixes, and submits the raw label', async () => {
+      await setLanguageAsync('zh');
+      try {
+        expect(formatRecommendedOptionLabel('PostgreSQL', true)).toBe(
+          'PostgreSQL（推荐）',
+        );
+        expect(
+          formatRecommendedOptionLabel('PostgreSQL (Recommended)', true),
+        ).toBe('PostgreSQL（推荐）');
+        expect(formatRecommendedOptionLabel('SQLite', false)).toBe('SQLite');
+
+        const onConfirm = vi.fn();
+        const details = createConfirmationDetails({
+          questions: [
+            {
+              question: '选择数据库？',
+              header: '数据库',
+              options: [
+                {
+                  label: 'PostgreSQL (Recommended)',
+                  description: '关系型数据库',
+                  recommended: true,
+                },
+                { label: 'SQLite', description: '嵌入式数据库' },
+              ],
+              multiSelect: false,
+            },
+            {
+              question: '启用哪些功能？',
+              header: '功能',
+              options: [
+                { label: '日志', description: '记录日志', recommended: true },
+                { label: '指标', description: '采集指标' },
+              ],
+              multiSelect: true,
+            },
+          ],
+        });
+
+        const { stdin, lastFrame, unmount } = renderWithProviders(
+          <AskUserQuestionDialog
+            confirmationDetails={details}
+            availableWidth={100}
+            onConfirm={onConfirm}
+          />,
+        );
+        await wait();
+
+        const firstFrame = clean(lastFrame());
+        expect(firstFrame).toContain('1. PostgreSQL（推荐）');
+        expect(firstFrame).not.toContain('(Recommended)');
+        expect(firstFrame).toContain(
+          '↑/↓: 导航 | ←/→: 切换标签页 | Enter: 选择 | Esc: 取消',
+        );
+
+        // Select first option on Q1 (raw label must be preserved on submit)
+        stdin.write('\r');
+        await waitForFrame(() => {
+          const secondFrame = clean(lastFrame());
+          expect(secondFrame).toContain('1. 日志（推荐）');
+          expect(secondFrame).toContain(
+            '↑/↓: 导航 | ←/→: 切换标签页 | Space: 切换 | Enter: 确认 | Esc: 取消',
+          );
+        });
+
+        // Toggle first option on Q2 and confirm to reach Submit tab
+        stdin.write(' ');
+        await waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('[✓] 1. 日志（推荐）');
+        });
+        stdin.write('\r');
+        await waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('准备好提交您的答案了吗？');
+        });
+        // Submit on Submit tab
+        stdin.write('\r');
+        await waitForFrame(() => {
+          expect(onConfirm).toHaveBeenCalledTimes(1);
+        });
+
+        expect(onConfirm).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          {
+            answers: {
+              0: 'PostgreSQL (Recommended)',
+              1: '日志',
+            },
+          },
+        );
+        unmount();
+      } finally {
+        await setLanguageAsync('en');
+      }
+    }, 10000);
   });
 });

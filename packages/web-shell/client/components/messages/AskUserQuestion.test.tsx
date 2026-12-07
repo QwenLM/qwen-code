@@ -2375,4 +2375,79 @@ describe('managed question contract parity', () => {
       ],
     );
   });
+
+  it('renders localized recommended badges, deduplicates legacy suffixes, and submits raw option labels', () => {
+    const onConfirm = vi.fn().mockResolvedValue(true);
+    const onError = vi.fn();
+    const req: PermissionRequest = {
+      id: 'req-recommended',
+      sessionId: 'sess-1',
+      toolCallId: 'tc-rec',
+      toolName: 'ask_user_question',
+      title: '选择数据库？',
+      content: [],
+      options: [
+        { id: 'submit', label: 'Submit', kind: 'allow_once' },
+        { id: 'cancel', label: 'Cancel', kind: 'reject_once' },
+      ],
+      rawInput: {
+        questions: [
+          {
+            question: '选择数据库？',
+            header: '数据库',
+            options: [
+              {
+                label: 'PostgreSQL (Recommended)',
+                description: '关系型数据库',
+                recommended: true,
+              },
+              {
+                label: 'SQLite (Recommended)',
+                description: '嵌入式数据库',
+                recommended: 'no' as unknown as boolean,
+              },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root!.render(
+        <StrictMode>
+          <I18nProvider language="zh-CN">
+            <AskUserQuestion
+              request={req}
+              onConfirm={onConfirm}
+              onError={onError}
+              keyboardActive={false}
+            />
+          </I18nProvider>
+        </StrictMode>,
+      ),
+    );
+
+    const badges = container.querySelectorAll(
+      '[data-web-shell-recommended-badge]',
+    );
+    expect(badges).toHaveLength(1);
+    expect(badges[0]!.textContent).toBe('推荐');
+    const firstOption = optionButtons()[0]!;
+    expect(firstOption.textContent).toContain('PostgreSQL');
+    expect(firstOption.textContent).not.toContain('(Recommended)');
+    // Non-boolean recommended must neither render a badge nor alter the label.
+    const secondOption = optionButtons()[1]!;
+    expect(secondOption.textContent).toContain('SQLite (Recommended)');
+
+    // Submitting keeps the raw option label untouched.
+    act(() => submitButton()!.click());
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+      'req-recommended',
+      'submit',
+      { '0': 'PostgreSQL (Recommended)' },
+    );
+  });
 });

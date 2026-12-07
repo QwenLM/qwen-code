@@ -101,6 +101,18 @@ export function disableAskUserQuestionWithoutElicitation(
   );
 }
 
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+
+function formatAskUserOptionTitle(
+  label: string,
+  recommended?: boolean,
+): string {
+  if (recommended !== true) return label;
+  const base = label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
+  return `${base} (Recommended)`;
+}
+
 export function buildAskUserElicitationRequest(
   sessionId: string,
   toolCallId: string,
@@ -115,7 +127,8 @@ export function buildAskUserElicitationRequest(
     const description = [
       question.question,
       ...question.options.map(
-        (option) => `${option.label}: ${option.description}`,
+        (option) =>
+          `${formatAskUserOptionTitle(option.label, option.recommended)}: ${option.description}`,
       ),
     ].join('\n');
 
@@ -129,7 +142,7 @@ export function buildAskUserElicitationRequest(
           items: {
             anyOf: question.options.map((option) => ({
               const: option.label,
-              title: option.label,
+              title: formatAskUserOptionTitle(option.label, option.recommended),
             })),
           },
         }
@@ -139,7 +152,7 @@ export function buildAskUserElicitationRequest(
           description,
           oneOf: question.options.map((option) => ({
             const: option.label,
-            title: option.label,
+            title: formatAskUserOptionTitle(option.label, option.recommended),
           })),
         };
   });

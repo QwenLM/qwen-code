@@ -1936,9 +1936,11 @@ const BACKGROUND_ROUND_KEYS = [
 
 describe('background rounds catalog parity', () => {
   it('carries all background-round collapse keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
-    for (const key of BACKGROUND_ROUND_KEYS) {
+    for (const key of [...BACKGROUND_ROUND_KEYS, 'askUser.recommended']) {
       const vars =
-        key.endsWith('expand') || key.endsWith('collapse')
+        key === 'askUser.recommended' ||
+        key.endsWith('expand') ||
+        key.endsWith('collapse')
           ? undefined
           : { count: 20 };
       const en = getTranslator('en')(key, vars);

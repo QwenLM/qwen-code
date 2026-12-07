@@ -55,15 +55,17 @@ export function formatAskUserQuestions(
     if (Array.isArray(options)) {
       for (const option of options) {
         if (typeof option !== 'object' || option === null) continue;
-        const { label, description } = option as {
+        const { label, description, recommended } = option as {
           label?: unknown;
           description?: unknown;
+          recommended?: unknown;
         };
         if (typeof label !== 'string' || !label.trim()) continue;
+        const recommendedTag = recommended === true ? ' [recommended]' : '';
         lines.push(
           typeof description === 'string' && description.trim()
-            ? `- ${label.trim()}: ${description.trim()}`
-            : `- ${label.trim()}`,
+            ? `- ${label.trim()}${recommendedTag}: ${description.trim()}`
+            : `- ${label.trim()}${recommendedTag}`,
         );
       }
     }

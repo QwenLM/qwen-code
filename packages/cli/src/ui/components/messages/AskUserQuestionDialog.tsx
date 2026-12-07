@@ -43,6 +43,21 @@ export function computeHeaderCap(
   return Number.MAX_SAFE_INTEGER;
 }
 
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+
+export function formatRecommendedOptionLabel(
+  label: string,
+  recommended?: boolean,
+): string {
+  if (recommended !== true) return label;
+  const base =
+    label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
+  const badge = t('(Recommended)');
+  const separator = badge.startsWith('（') ? '' : ' ';
+  return `${base}${separator}${badge}`;
+}
+
 interface AskUserQuestionDialogProps {
   confirmationDetails: ToolAskUserQuestionConfirmationDetails;
   isFocused?: boolean;
@@ -509,7 +524,8 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
                 >
                   {isSelected ? '❯ ' : '  '}
                   {isMultiSelect ? (isMultiChecked ? '[✓] ' : '[ ] ') : ''}
-                  {index + 1}. {opt.label}
+                  {index + 1}.{' '}
+                  {formatRecommendedOptionLabel(opt.label, opt.recommended)}
                   {isAnswered ? ' ✓' : ''}
                 </Text>
               </Box>

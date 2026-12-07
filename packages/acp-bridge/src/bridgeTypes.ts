@@ -1163,7 +1163,11 @@ export interface BridgePendingUserQuestion {
   answerKey: string;
   header?: string;
   question?: string;
-  options?: Array<{ label?: string; description?: string }>;
+  options?: Array<{
+    label?: string;
+    description?: string;
+    recommended?: boolean;
+  }>;
   multiSelect?: boolean;
   [key: string]: unknown;
 }

@@ -89,7 +89,10 @@ import {
   PROJECT_HOOKS_DIALOG_TITLE,
   ProjectHooksApprovalChoice,
 } from '../components/hooks/ProjectHooksApprovalDialog.js';
-import { computeHeaderCap } from '../components/messages/AskUserQuestionDialog.js';
+import {
+  computeHeaderCap,
+  formatRecommendedOptionLabel,
+} from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import { t } from '../../i18n/index.js';
 
@@ -1179,7 +1182,7 @@ function AskUserQuestionFlow(props: {
               >
                 {(isSelected ? '❯ ' : '  ') +
                   (isMultiSelect ? (isChecked ? '[✓] ' : '[ ] ') : '') +
-                  `${idx + 1}. ${sanitizeTerminalText(option.label)}` +
+                  `${idx + 1}. ${sanitizeTerminalText(formatRecommendedOptionLabel(option.label, option.recommended))}` +
                   (isAnswered ? ' ✓' : '')}
               </text>
               {option.description ? (

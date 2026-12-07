@@ -1864,9 +1864,16 @@ export default {
   Cancel: 'Annuler',
   'Your answers:': 'Vos réponses :',
   '(not answered)': '(sans réponse)',
+  '(Recommended)': '(Recommandé)',
   'Ready to submit your answers?': 'Prêt à soumettre vos réponses ?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Enter : Sélectionner",
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Space : Basculer | Enter : Confirmer | Esc : Annuler",
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Enter : Sélectionner | Esc : Annuler",
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓ : Naviguer | Space : Basculer | Enter : Confirmer | Esc : Annuler',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓ : Naviguer | Enter : Sélectionner | Esc : Annuler',
   'Authenticate using Qwen OAuth': 'Authentifier avec Qwen OAuth',

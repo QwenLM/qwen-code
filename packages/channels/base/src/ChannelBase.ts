@@ -1453,13 +1453,16 @@ export abstract class ChannelBase {
           !isRecord(rawOption) ||
           typeof rawOption['label'] !== 'string' ||
           rawOption['label'].trim().length === 0 ||
-          typeof rawOption['description'] !== 'string'
+          typeof rawOption['description'] !== 'string' ||
+          (rawOption['recommended'] !== undefined &&
+            typeof rawOption['recommended'] !== 'boolean')
         ) {
           return undefined;
         }
         options.push({
           label: rawOption['label'],
           description: rawOption['description'],
+          ...(rawOption['recommended'] === true ? { recommended: true } : {}),
         });
       }
       questions.push({

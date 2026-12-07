@@ -85,6 +85,7 @@ export const NEXT_APPROVAL_MODE: {
 export interface QuestionOption {
   label: string;
   description: string;
+  recommended?: boolean;
 }
 
 export interface Question {

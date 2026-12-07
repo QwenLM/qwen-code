@@ -2265,6 +2265,7 @@ export interface components {
             id: string;
             label: string;
             description?: string;
+            recommended?: boolean;
         };
         WebShellQuestionResponse: {
             /** @constant */
