@@ -2969,19 +2969,15 @@ export class SessionService {
       signal?.throwIfAborted();
       if (headRead.bytesRead !== headLength) return undefined;
 
-      const head = await readCatalogHeadWindow<ChatRecord>({
+      const head = await readCatalogHeadWindow(
         handle,
         filePath,
         buffer,
-        initialSize: initial.size,
-        fits,
-        headLength,
-        maxLines: MAX_PROMPT_SCAN_LINES,
-        chunkSize: LITE_READ_BUF_SIZE,
-        isManagedFirstRecord,
-        hasSufficientHead: (recs) => this.hasSufficientCatalogHead(recs),
+        initial.size,
+        MAX_PROMPT_SCAN_LINES,
+        (recs) => this.hasSufficientCatalogHead(recs),
         signal,
-      });
+      );
       if (head.status === 'empty') return null;
       if (head.status === 'fallback') return undefined;
       const { records, headComplete, headTitleWindow } = head;

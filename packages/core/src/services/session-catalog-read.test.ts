@@ -340,6 +340,60 @@ describe('SessionService catalog transcript reads', () => {
     });
   });
 
+  it('skips continuation reads when prompt and session_source already resolve within the initial 64 KiB', async () => {
+    fs.writeFileSync(
+      transcript,
+      [
+        source('default'),
+        line('system', { subtype: 'session_approval_mode' }),
+        prompt('首 64KiB 已齐备，不触发续读'),
+        line('system', { subtype: 'file_history_snapshot' }),
+        line('system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'a'.repeat(110 * 1024) },
+        }),
+        line('assistant', { padding: 'b'.repeat(70 * 1024) }),
+        title('已命名会话', 'manual'),
+      ].join('\n'),
+    );
+    const size = fs.statSync(transcript).size;
+    expect(size).toBeGreaterThan(128 * 1024);
+
+    const baseline = await service.listSessions();
+    const readCalls: Array<[number | null | undefined, number | undefined]> =
+      [];
+    const realOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...args);
+      const realRead = handle.read.bind(handle);
+      vi.spyOn(handle, 'read').mockImplementation(((
+        buf: NodeJS.ArrayBufferView,
+        offset?: number | null,
+        length?: number | null,
+        position?: number | null,
+      ) => {
+        readCalls.push([position, length ?? undefined]);
+        return realRead(buf, offset, length, position);
+      }) as typeof handle.read);
+      return handle;
+    });
+
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 0 });
+    expect(actual.items[0]).toMatchObject({
+      prompt: '首 64KiB 已齐备，不触发续读',
+      sourceType: 'default',
+      sourceId: 'source-id',
+      customTitle: '已命名会话',
+      titleSource: 'manual',
+    });
+    // Exactly 2 reads: initial 64 KiB head + 64 KiB+1 tail (zero continuation reads at offset 65536).
+    expect(readCalls).toEqual([
+      [0, 64 * 1024],
+      [size - 64 * 1024 - 1, 64 * 1024 + 1],
+    ]);
+  });
+
   it('continues scanning past a large snapshot to extract post-snapshot session_source on the fast path', async () => {
     fs.writeFileSync(
       transcript,
@@ -620,6 +674,35 @@ describe('SessionService catalog transcript reads', () => {
     expect(actual.items[0]).toMatchObject({
       prompt: '粘连大快照',
       sourceType: 'channel',
+    });
+  });
+
+  it('falls back when a glued record appears in the 64-128 KiB fits continuation', async () => {
+    const body = [
+      prompt('fits 区间粘连大快照'),
+      line('system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 'g'.repeat(72 * 1024) },
+      }) +
+        line('system', {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'fits-glued-parent' },
+        }) +
+        source('channel'),
+    ].join('\n');
+    fs.writeFileSync(transcript, body);
+    const size = fs.statSync(transcript).size;
+    expect(size).toBeGreaterThan(64 * 1024);
+    expect(size).toBeLessThanOrEqual(128 * 1024);
+
+    const baseline = await service.listSessions();
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 1 });
+    expect(actual.items[0]).toMatchObject({
+      prompt: 'fits 区间粘连大快照',
+      parentSessionId: 'fits-glued-parent',
+      sourceType: 'channel',
+      sourceId: 'source-id',
     });
   });
 

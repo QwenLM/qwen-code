@@ -706,6 +706,7 @@ describe.skipIf(!hasLocalScanner)(
         lateParentPastCap: '31111111-1111-4111-8111-111111111111',
         over1MiBNoSource: '31111111-1111-4111-8111-111111111112',
         multiFragment200k: '31111111-1111-4111-8111-111111111113',
+        fitsGluedPostSnap: '31111111-1111-4111-8111-111111111114',
       };
 
       // 1. Real issue #19307 shape: parent_session + head title + prompt + 115 KiB
@@ -1134,16 +1135,46 @@ describe.skipIf(!hasLocalScanner)(
         base + 600,
       );
 
+      // 14. `fits` range (64 KiB < size <= 128 KiB) with a glued `}{` record
+      // in the 64-128 KiB remainder -> both Rust and JS fall back and recover
+      // the glued parent_session and session_source.
+      const fitsGluedBody = [
+        makeLine(ids.fitsGluedPostSnap, 'user', {
+          message: {
+            role: 'user',
+            parts: [{ text: 'Fits glued post-snap' }],
+          },
+        }),
+        makeLine(ids.fitsGluedPostSnap, 'system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'g'.repeat(72 * 1024) },
+        }) +
+          makeLine(ids.fitsGluedPostSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'fits-glued-parent' },
+          }) +
+          makeLine(ids.fitsGluedPostSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: {
+              sourceType: 'channel',
+              sourceId: 'fits-glued-chan',
+            },
+          }),
+      ].join('\n');
+      expect(Buffer.byteLength(fitsGluedBody)).toBeGreaterThan(64 * 1024);
+      expect(Buffer.byteLength(fitsGluedBody)).toBeLessThanOrEqual(128 * 1024);
+      writeSession(ids.fitsGluedPostSnap, fitsGluedBody, base + 500);
+
       const jsRes = await listWithMode(false, { size: 100 });
       const rustRes = await listWithMode(true, { size: 100 });
       const baseline = await service.listSessions({ size: 100 });
 
       expect(rustRes).toEqual(jsRes);
       // Only over1MiBSnap, gluedPostSnap, foreignMalformed, lateParentPastCap,
-      // and over1MiBNoSource fall back (5 total); all 8 ordinary large-snapshot
-      // sessions stay on the fast path with 0 fallbacks.
-      expect(rustRes.catalogReadFallbacks).toBe(5);
-      expect(rustRes.items).toHaveLength(12);
+      // over1MiBNoSource, and fitsGluedPostSnap fall back (6 total); all 8
+      // ordinary large-snapshot sessions stay on the fast path with 0 fallbacks.
+      expect(rustRes.catalogReadFallbacks).toBe(6);
+      expect(rustRes.items).toHaveLength(13);
       expect(
         rustRes.items.map((item) => ({ ...item, goalObjective: undefined })),
       ).toEqual(
@@ -1212,6 +1243,12 @@ describe.skipIf(!hasLocalScanner)(
         parentSessionId: 'multi-frag-parent',
         sourceType: 'channel',
         sourceId: 'multi-frag',
+      });
+      expect(byId.get(ids.fitsGluedPostSnap)).toMatchObject({
+        prompt: 'Fits glued post-snap',
+        parentSessionId: 'fits-glued-parent',
+        sourceType: 'channel',
+        sourceId: 'fits-glued-chan',
       });
     });
 
