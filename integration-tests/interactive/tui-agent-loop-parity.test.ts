@@ -37,6 +37,7 @@ import {
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
 import { pickE2eRenderer } from '../renderer-matrix.js';
+import { isStandaloneDateReminder } from '../helpers/date-reminder.js';
 import { IS_CONTAINER_SANDBOX, readDebugLogs } from '../test-helper.js';
 import { InteractiveSession } from './interactive-session.js';
 
@@ -296,9 +297,6 @@ const FOREGROUND_SHELL_VOLATILE: Volatile = {
   keys: SHELL_SIZE_VOLATILE_KEYS,
 };
 
-const DATE_REMINDER =
-  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )[^\n]*\n<\/system-reminder>$/;
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -308,10 +306,6 @@ const userTurns = (messages: JsonObject[]) =>
       message['role'] === 'user' &&
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
-
-const isDateReminder = (part: unknown) =>
-  typeof (part as JsonObject)?.['text'] === 'string' &&
-  DATE_REMINDER.test((part as JsonObject)['text'] as string);
 
 /**
  * `dir` is the workspace; `scratch`, which holds it, is the run's home;
@@ -389,9 +383,11 @@ describe('normalize', () => {
 
   it('preserves startup context when filtering standalone date reminders', () => {
     const startup = startupContext('Wednesday, November 11, 2026');
-    expect(isDateReminder(startup.messages[0].content[0])).toBe(false);
+    expect(isStandaloneDateReminder(startup.messages[0].content[0])).toBe(
+      false,
+    );
     expect(
-      isDateReminder({
+      isStandaloneDateReminder({
         text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\n</system-reminder>",
       }),
     ).toBe(true);
@@ -593,7 +589,9 @@ function modelRequests(
             .map((message) => ({
               ...message,
               content: Array.isArray(message['content'])
-                ? message['content'].filter((part) => !isDateReminder(part))
+                ? message['content'].filter(
+                    (part) => !isStandaloneDateReminder(part),
+                  )
                 : message['content'],
             }))
             .filter(
