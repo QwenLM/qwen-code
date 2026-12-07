@@ -10497,12 +10497,14 @@ fn parse_pr_system_payload(p: &mut JsonParser<'_>) -> Result<(bool, Option<Strin
     let mut raw_command: Option<String> = None;
     let mut seen_mask: u8 = 0;
 
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        return Ok((is_invocation, raw_command));
+    }
+
     loop {
         p.skip_ws();
-        if p.peek() == Some(b'}') {
-            p.i += 1;
-            return Ok((is_invocation, raw_command));
-        }
         let key = p.parse_key()?;
         p.expect_byte(b':')?;
         p.skip_ws();
@@ -10556,12 +10558,14 @@ fn parse_pr_user_first_part(p: &mut JsonParser<'_>) -> Result<Option<String>, ()
     let mut has_truthy_fn_resp = false;
     let mut seen_mask: u8 = 0;
 
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        return Ok(None);
+    }
+
     loop {
         p.skip_ws();
-        if p.peek() == Some(b'}') {
-            p.i += 1;
-            return Ok(if has_truthy_fn_resp { None } else { text });
-        }
         let key = p.parse_key()?;
         p.expect_byte(b':')?;
         p.skip_ws();
@@ -10610,12 +10614,14 @@ fn parse_pr_user_message(p: &mut JsonParser<'_>) -> Result<Option<String>, ()> {
     let mut first_text: Option<String> = None;
     let mut seen_parts = false;
 
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        return Ok(first_text);
+    }
+
     loop {
         p.skip_ws();
-        if p.peek() == Some(b'}') {
-            p.i += 1;
-            return Ok(first_text);
-        }
         let key = p.parse_key()?;
         p.expect_byte(b':')?;
         p.skip_ws();
@@ -10646,6 +10652,10 @@ fn parse_pr_user_message(p: &mut JsonParser<'_>) -> Result<Option<String>, ()> {
                         }
                     }
                 }
+            } else if p.peek() == Some(b'{') {
+                // JS `parts?.[0]` also reads property `"0"` on a JSON object;
+                // escalate to JS fallback rather than silently dropping it.
+                return Err(());
             } else {
                 p.skip_value(2)?;
             }
@@ -10697,71 +10707,72 @@ fn extract_pr_command_prompt(line: &[u8]) -> Result<Option<String>, ()> {
         let mut user_first_text: Option<String> = None;
         let mut seen_mask: u8 = 0;
 
-        loop {
-            p.skip_ws();
-            if p.peek() == Some(b'}') {
-                p.i += 1;
-                break;
-            }
-            let key = p.parse_key()?;
-            p.expect_byte(b':')?;
-            p.skip_ws();
-            match key.as_str() {
-                "type" => {
-                    if seen_mask & 1 != 0 {
-                        return Err(());
+        p.skip_ws();
+        if p.peek() == Some(b'}') {
+            p.i += 1;
+        } else {
+            loop {
+                p.skip_ws();
+                let key = p.parse_key()?;
+                p.expect_byte(b':')?;
+                p.skip_ws();
+                match key.as_str() {
+                    "type" => {
+                        if seen_mask & 1 != 0 {
+                            return Err(());
+                        }
+                        seen_mask |= 1;
+                        if p.peek() == Some(b'"') {
+                            rec_type = match p.parse_string()?.as_str() {
+                                "system" => 1,
+                                "user" => 2,
+                                _ => 3,
+                            };
+                        } else {
+                            p.skip_value(1)?;
+                            rec_type = 3;
+                        }
                     }
-                    seen_mask |= 1;
-                    if p.peek() == Some(b'"') {
-                        rec_type = match p.parse_string()?.as_str() {
-                            "system" => 1,
-                            "user" => 2,
-                            _ => 3,
-                        };
-                    } else {
+                    "subtype" => {
+                        if seen_mask & 2 != 0 {
+                            return Err(());
+                        }
+                        seen_mask |= 2;
+                        if p.peek() == Some(b'"') {
+                            is_slash_command = p.parse_string()? == "slash_command";
+                        } else {
+                            p.skip_value(1)?;
+                        }
+                    }
+                    "systemPayload" => {
+                        if seen_mask & 4 != 0 {
+                            return Err(());
+                        }
+                        seen_mask |= 4;
+                        let (inv, raw_cmd) = parse_pr_system_payload(&mut p)?;
+                        sys_invocation = inv;
+                        sys_raw_command = raw_cmd;
+                    }
+                    "message" => {
+                        if seen_mask & 8 != 0 {
+                            return Err(());
+                        }
+                        seen_mask |= 8;
+                        user_first_text = parse_pr_user_message(&mut p)?;
+                    }
+                    _ => {
                         p.skip_value(1)?;
-                        rec_type = 3;
                     }
                 }
-                "subtype" => {
-                    if seen_mask & 2 != 0 {
-                        return Err(());
+                p.skip_ws();
+                match p.peek() {
+                    Some(b',') => p.i += 1,
+                    Some(b'}') => {
+                        p.i += 1;
+                        break;
                     }
-                    seen_mask |= 2;
-                    if p.peek() == Some(b'"') {
-                        is_slash_command = p.parse_string()? == "slash_command";
-                    } else {
-                        p.skip_value(1)?;
-                    }
+                    _ => return Err(()),
                 }
-                "systemPayload" => {
-                    if seen_mask & 4 != 0 {
-                        return Err(());
-                    }
-                    seen_mask |= 4;
-                    let (inv, raw_cmd) = parse_pr_system_payload(&mut p)?;
-                    sys_invocation = inv;
-                    sys_raw_command = raw_cmd;
-                }
-                "message" => {
-                    if seen_mask & 8 != 0 {
-                        return Err(());
-                    }
-                    seen_mask |= 8;
-                    user_first_text = parse_pr_user_message(&mut p)?;
-                }
-                _ => {
-                    p.skip_value(1)?;
-                }
-            }
-            p.skip_ws();
-            match p.peek() {
-                Some(b',') => p.i += 1,
-                Some(b'}') => {
-                    p.i += 1;
-                    break;
-                }
-                _ => return Err(()),
             }
         }
         p.ensure_eof()?;
@@ -10804,6 +10815,19 @@ fn extract_pr_command_prompt(line: &[u8]) -> Result<Option<String>, ()> {
     }
 }
 
+fn boundary_has_pr_marker(prefix: &[u8], seg: &[u8]) -> bool {
+    if prefix.is_empty() || seg.is_empty() {
+        return false;
+    }
+    let mut boundary = [0u8; PR_CMD_TAIL_OVERLAP * 2];
+    let p_start = prefix.len().saturating_sub(PR_CMD_TAIL_OVERLAP);
+    let p_len = prefix.len() - p_start;
+    let c_len = seg.len().min(PR_CMD_TAIL_OVERLAP);
+    boundary[..p_len].copy_from_slice(&prefix[p_start..]);
+    boundary[p_len..p_len + c_len].copy_from_slice(&seg[..c_len]);
+    contains_pr_command_marker(&boundary[..p_len + c_len])
+}
+
 fn scan_one_pr_command_file(
     idx: usize,
     path_str: &str,
@@ -10822,6 +10846,7 @@ fn scan_one_pr_command_file(
 
     let mut prompts: Vec<String> = Vec::new();
     line_buf.clear();
+    let mut line_has_marker = false;
     let mut discarding_long_line = false;
     let mut overlap_tail: Vec<u8> = Vec::with_capacity(PR_CMD_TAIL_OVERLAP * 2);
 
@@ -10837,30 +10862,22 @@ fn scan_one_pr_command_file(
         let chunk = &read_buf[..n];
         // Fast skip: if neither this 64 KiB chunk nor the 10-byte boundary
         // spanning from the pending line prefix contains `/review` or
-        // `/verify-pr` (and `line_buf` itself has no marker), no line ending
-        // inside `chunk` can match — jump directly past its last `\n`.
-        let mut chunk_may_match = contains_pr_command_marker(chunk);
-        if !chunk_may_match {
-            let prefix_src: &[u8] = if discarding_long_line {
-                &overlap_tail
-            } else {
-                line_buf.as_slice()
-            };
-            if !prefix_src.is_empty() {
-                let mut boundary = [0u8; PR_CMD_TAIL_OVERLAP * 2];
-                let p_start = prefix_src.len().saturating_sub(PR_CMD_TAIL_OVERLAP);
-                let p_len = prefix_src.len() - p_start;
-                let c_len = chunk.len().min(PR_CMD_TAIL_OVERLAP);
-                boundary[..p_len].copy_from_slice(&prefix_src[p_start..]);
-                boundary[p_len..p_len + c_len].copy_from_slice(&chunk[..c_len]);
-                chunk_may_match = contains_pr_command_marker(&boundary[..p_len + c_len]);
-            }
-        }
-        if !chunk_may_match && (discarding_long_line || !contains_pr_command_marker(line_buf)) {
+        // `/verify-pr` (and `line_has_marker` is false), no line ending
+        // inside `chunk` can match — jump directly past its last `\n` in O(1)
+        // with respect to `line_buf.len()`.
+        let prefix_src: &[u8] = if discarding_long_line {
+            &overlap_tail
+        } else {
+            line_buf.as_slice()
+        };
+        let chunk_may_match =
+            contains_pr_command_marker(chunk) || boundary_has_pr_marker(prefix_src, chunk);
+        if !chunk_may_match && (discarding_long_line || !line_has_marker) {
             if let Some(last_nl) = chunk.iter().rposition(|&b| b == b'\n') {
                 discarding_long_line = false;
                 overlap_tail.clear();
                 line_buf.clear();
+                line_has_marker = false;
                 let rem = &chunk[last_nl + 1..];
                 if rem.len() > MAX_PR_CMD_LINE_BYTES {
                     discarding_long_line = true;
@@ -10877,60 +10894,54 @@ fn scan_one_pr_command_file(
             if let Some(rel) = chunk[start..].iter().position(|&b| b == b'\n') {
                 let seg = &chunk[start..start + rel];
                 if discarding_long_line {
-                    if !seg.is_empty() {
-                        let tail_len = overlap_tail.len();
-                        let check_prefix = seg.len().min(PR_CMD_TAIL_OVERLAP);
-                        overlap_tail.extend_from_slice(&seg[..check_prefix]);
-                        if contains_pr_command_marker(&overlap_tail)
-                            || contains_pr_command_marker(seg)
-                        {
-                            return PrCommandFileResult::Fallback { idx };
-                        }
-                        overlap_tail.truncate(tail_len);
+                    if !seg.is_empty()
+                        && chunk_may_match
+                        && (boundary_has_pr_marker(&overlap_tail, seg)
+                            || contains_pr_command_marker(seg))
+                    {
+                        return PrCommandFileResult::Fallback { idx };
                     }
                     discarding_long_line = false;
                     overlap_tail.clear();
                 } else if line_buf.is_empty() {
-                    match extract_pr_command_prompt(seg) {
-                        Ok(Some(prompt)) => prompts.push(prompt),
-                        Ok(None) => {}
-                        Err(()) => return PrCommandFileResult::Fallback { idx },
-                    }
-                } else {
-                    if line_buf.len() + seg.len() > MAX_PR_CMD_LINE_BYTES {
-                        if contains_pr_command_marker(line_buf)
-                            || contains_pr_command_marker(seg)
-                        {
-                            return PrCommandFileResult::Fallback { idx };
-                        }
-                        // Check boundary spanning between line_buf tail and seg head
-                        overlap_tail.clear();
-                        let lb_start = line_buf.len().saturating_sub(PR_CMD_TAIL_OVERLAP);
-                        overlap_tail.extend_from_slice(&line_buf[lb_start..]);
-                        overlap_tail
-                            .extend_from_slice(&seg[..seg.len().min(PR_CMD_TAIL_OVERLAP)]);
-                        if contains_pr_command_marker(&overlap_tail) {
-                            return PrCommandFileResult::Fallback { idx };
-                        }
-                        line_buf.clear();
-                    } else {
-                        line_buf.extend_from_slice(seg);
-                        match extract_pr_command_prompt(line_buf) {
+                    if chunk_may_match {
+                        match extract_pr_command_prompt(seg) {
                             Ok(Some(prompt)) => prompts.push(prompt),
                             Ok(None) => {}
                             Err(()) => return PrCommandFileResult::Fallback { idx },
                         }
+                    }
+                } else {
+                    let matched = line_has_marker
+                        || (chunk_may_match
+                            && (contains_pr_command_marker(seg)
+                                || boundary_has_pr_marker(line_buf, seg)));
+                    if line_buf.len() + seg.len() > MAX_PR_CMD_LINE_BYTES {
+                        if matched {
+                            return PrCommandFileResult::Fallback { idx };
+                        }
                         line_buf.clear();
+                        line_has_marker = false;
+                    } else {
+                        if matched {
+                            line_buf.extend_from_slice(seg);
+                            match extract_pr_command_prompt(line_buf) {
+                                Ok(Some(prompt)) => prompts.push(prompt),
+                                Ok(None) => {}
+                                Err(()) => return PrCommandFileResult::Fallback { idx },
+                            }
+                        }
+                        line_buf.clear();
+                        line_has_marker = false;
                     }
                 }
                 start += rel + 1;
             } else {
                 let seg = &chunk[start..];
                 if discarding_long_line {
-                    let check_prefix = seg.len().min(PR_CMD_TAIL_OVERLAP);
-                    overlap_tail.extend_from_slice(&seg[..check_prefix]);
-                    if contains_pr_command_marker(&overlap_tail)
-                        || contains_pr_command_marker(seg)
+                    if chunk_may_match
+                        && (boundary_has_pr_marker(&overlap_tail, seg)
+                            || contains_pr_command_marker(seg))
                     {
                         return PrCommandFileResult::Fallback { idx };
                     }
@@ -10938,19 +10949,19 @@ fn scan_one_pr_command_file(
                         overlap_tail.clear();
                         overlap_tail
                             .extend_from_slice(&seg[seg.len() - PR_CMD_TAIL_OVERLAP..]);
-                    } else if overlap_tail.len() > PR_CMD_TAIL_OVERLAP {
-                        let drop_n = overlap_tail.len() - PR_CMD_TAIL_OVERLAP;
-                        overlap_tail.drain(..drop_n);
+                    } else {
+                        overlap_tail.extend_from_slice(seg);
+                        if overlap_tail.len() > PR_CMD_TAIL_OVERLAP {
+                            let drop_n = overlap_tail.len() - PR_CMD_TAIL_OVERLAP;
+                            overlap_tail.drain(..drop_n);
+                        }
                     }
                 } else if line_buf.len() + seg.len() > MAX_PR_CMD_LINE_BYTES {
-                    if contains_pr_command_marker(line_buf) || contains_pr_command_marker(seg) {
-                        return PrCommandFileResult::Fallback { idx };
-                    }
-                    overlap_tail.clear();
-                    let lb_start = line_buf.len().saturating_sub(PR_CMD_TAIL_OVERLAP);
-                    overlap_tail.extend_from_slice(&line_buf[lb_start..]);
-                    overlap_tail.extend_from_slice(&seg[..seg.len().min(PR_CMD_TAIL_OVERLAP)]);
-                    if contains_pr_command_marker(&overlap_tail) {
+                    if line_has_marker
+                        || (chunk_may_match
+                            && (contains_pr_command_marker(seg)
+                                || boundary_has_pr_marker(line_buf, seg)))
+                    {
                         return PrCommandFileResult::Fallback { idx };
                     }
                     overlap_tail.clear();
@@ -10964,8 +10975,16 @@ fn scan_one_pr_command_file(
                         overlap_tail.extend_from_slice(seg);
                     }
                     line_buf.clear();
+                    line_has_marker = false;
                     discarding_long_line = true;
                 } else {
+                    if !line_has_marker
+                        && chunk_may_match
+                        && (contains_pr_command_marker(seg)
+                            || boundary_has_pr_marker(line_buf, seg))
+                    {
+                        line_has_marker = true;
+                    }
                     line_buf.extend_from_slice(seg);
                 }
                 break;
@@ -10973,7 +10992,7 @@ fn scan_one_pr_command_file(
         }
     }
 
-    if !discarding_long_line && !line_buf.is_empty() {
+    if !discarding_long_line && !line_buf.is_empty() && line_has_marker {
         match extract_pr_command_prompt(line_buf) {
             Ok(Some(prompt)) => prompts.push(prompt),
             Ok(None) => {}
@@ -11665,6 +11684,38 @@ mod tests {
                 br#"{"type":"assistant","type":"user","message":{"parts":[{"text":"/review 123"}]}}"#
             ),
             Err(())
+        );
+        // message.parts object with "0" key escalates to fail-closed fallback (JS parts?.[0])
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":{"0":{"text":"/review 122"}}}}"#
+            ),
+            Err(())
+        );
+        // trailing commas at every object level are rejected as invalid JSON (Ok(None), matching JSON.parse)
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":[{"text":"/review 123"}]},}"#
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":[{"text":"/review 123"}],}}"#
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":[{"text":"/review 123",}]}}"#
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"system","subtype":"slash_command","systemPayload":{"phase":"invocation","rawCommand":"/review 123",}}"#
+            ),
+            Ok(None)
         );
     }
 }

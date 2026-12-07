@@ -4,24 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { constants as bufferConstants } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
+  MAX_EMPTY_STDOUT_LINES,
+  createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
   resolveSessionScanner,
 } from './session-scanner.js';
 
-const PR_COMMAND_SCAN_INACTIVITY_TIMEOUT_MS = 30_000;
-const MAX_EMPTY_STDOUT_LINES = 1024;
 const MAX_STDOUT_LINE_CHARS = 64 * 1024 * 1024;
 const PR_COMMAND_MAX_LENGTH = 16 * 1024;
 const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr)/;
 
 const STREAM_CHUNK_BYTES = 256 * 1024;
-const MAX_JS_LINE_BYTES = 64 * 1024 * 1024;
+// Match V8's string ceiling (~512 MiB) per individual line so any single line
+// that `fs.readFile(..., 'utf8')` could decode is also decoded here, while
+// multi-hundred-MB files made of normal lines still run in O(chunk) memory.
+const MAX_JS_LINE_BYTES = bufferConstants.MAX_STRING_LENGTH;
 const REVIEW_MARKER = Buffer.from('/review', 'utf8');
 const VERIFY_MARKER = Buffer.from('/verify-pr', 'utf8');
 const TAIL_OVERLAP = VERIFY_MARKER.length;
@@ -48,41 +52,6 @@ function retirePrCommandBinary(binary: string, reason: string): void {
 export type PrCommandScannerSpawn = typeof spawn;
 let spawnImpl: PrCommandScannerSpawn = spawn;
 let resolveBinaryImpl: () => string | undefined = resolveSessionScanner;
-
-function createInactivityWatchdog(
-  child: ReturnType<PrCommandScannerSpawn>,
-  onTimeout: () => void,
-): { reset: () => void; clear: () => void } {
-  let cleared = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const arm = (): void => {
-    timer = setTimeout(() => {
-      if (cleared) return;
-      cleared = true;
-      timer = undefined;
-      debugLogger.warn(
-        `Rust scan-pr-commands stalled for ${PR_COMMAND_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
-      );
-      child.kill('SIGKILL');
-      onTimeout();
-    }, PR_COMMAND_SCAN_INACTIVITY_TIMEOUT_MS);
-  };
-  arm();
-  return {
-    reset: () => {
-      if (cleared) return;
-      if (timer !== undefined) clearTimeout(timer);
-      arm();
-    },
-    clear: () => {
-      cleared = true;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-    },
-  };
-}
 
 export function setPrCommandScannerSpawnForTesting(
   fn: PrCommandScannerSpawn | undefined,
@@ -168,10 +137,27 @@ export async function scanPrCommandsWithRust(
         windowsHide: true,
       });
 
-      const watchdog = createInactivityWatchdog(child, () => {
-        timedOut = true;
-        finish(null);
+      const stderrChunks: string[] = [];
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (chunk: string) => {
+        if (stderrChunks.length < 8) stderrChunks.push(chunk);
       });
+
+      const watchdog = createSessionScanInactivityWatchdog(
+        'scan-pr-commands',
+        child,
+        () => {
+          timedOut = true;
+          const stderrText = stderrChunks.join('').trim();
+          if (stderrText) {
+            debugLogger.debug(
+              `Rust scan-pr-commands timeout stderr: ${stderrText}`,
+            );
+          }
+          finish(null);
+        },
+        debugLogger,
+      );
 
       const finish = (
         value: Map<string, RustPrCommandFileOutcome> | null,
@@ -182,18 +168,16 @@ export async function scanPrCommandsWithRust(
         resolve(value);
       };
 
-      const failProtocol = (): void => {
+      const failProtocol = (reason: string): void => {
         if (protocolError || settled) return;
         protocolError = true;
+        const stderrText = stderrChunks.join('').trim();
+        debugLogger.debug(
+          `Rust scan-pr-commands protocol abort (${reason})${stderrText ? `: ${stderrText}` : ''}; falling back to JS.`,
+        );
         child.kill('SIGKILL');
         finish(null);
       };
-
-      const stderrChunks: string[] = [];
-      child.stderr?.setEncoding('utf8');
-      child.stderr?.on('data', (chunk: string) => {
-        if (stderrChunks.length < 8) stderrChunks.push(chunk);
-      });
 
       child.stdin?.on('error', () => {
         // Child may exit early before consuming stdin; close handler decides outcome.
@@ -206,7 +190,7 @@ export async function scanPrCommandsWithRust(
         if (!line) {
           emptyLineCount += 1;
           if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
-            failProtocol();
+            failProtocol('empty-line flood');
           }
           return;
         }
@@ -214,7 +198,7 @@ export async function scanPrCommandsWithRust(
         try {
           parsed = JSON.parse(line);
         } catch {
-          failProtocol();
+          failProtocol('malformed JSON frame');
           return;
         }
         if (
@@ -222,14 +206,14 @@ export async function scanPrCommandsWithRust(
           parsed === null ||
           Array.isArray(parsed)
         ) {
-          failProtocol();
+          failProtocol('non-object frame');
           return;
         }
         const obj = parsed as Record<string, unknown>;
         const type = obj['type'];
         if (type === 'header') {
           if (sawHeader || sawDone || obj['version'] !== 1) {
-            failProtocol();
+            failProtocol('invalid header frame');
             return;
           }
           sawHeader = true;
@@ -238,7 +222,7 @@ export async function scanPrCommandsWithRust(
         }
         if (type === 'done') {
           if (!sawHeader || sawDone) {
-            failProtocol();
+            failProtocol('unexpected done frame');
             return;
           }
           sawDone = true;
@@ -247,7 +231,7 @@ export async function scanPrCommandsWithRust(
         }
         if (type === 'file') {
           if (!sawHeader || sawDone) {
-            failProtocol();
+            failProtocol('file frame outside header..done');
             return;
           }
           const idx = obj['idx'];
@@ -257,12 +241,12 @@ export async function scanPrCommandsWithRust(
             idx < 0 ||
             idx >= eligible.length
           ) {
-            failProtocol();
+            failProtocol('out-of-range file idx');
             return;
           }
           const filePath = eligible[idx]!;
           if (results.has(filePath)) {
-            failProtocol();
+            failProtocol('duplicate file idx');
             return;
           }
           const status = obj['status'];
@@ -277,17 +261,17 @@ export async function scanPrCommandsWithRust(
               !Array.isArray(prompts) ||
               !prompts.every((item) => typeof item === 'string')
             ) {
-              failProtocol();
+              failProtocol('invalid prompts array');
               return;
             }
             results.set(filePath, { status: 'ok', prompts });
             watchdog.reset();
             return;
           }
-          failProtocol();
+          failProtocol('unknown file status');
           return;
         }
-        failProtocol();
+        failProtocol('unknown frame type');
       };
 
       // Split strictly on `\n` rather than `readline.createInterface` so raw
@@ -310,7 +294,7 @@ export async function scanPrCommandsWithRust(
           stdoutBuf = stdoutBuf.slice(start);
         }
         if (stdoutBuf.length > MAX_STDOUT_LINE_CHARS) {
-          failProtocol();
+          failProtocol('unterminated stdout frame exceeded cap');
         }
       });
       child.stdout?.on('end', () => {
@@ -480,11 +464,26 @@ export async function extractPrCommandPromptsStreaming(
     let pendingBytes = 0;
     let pendingHasMarker = false;
     let discardingLongLine = false;
+    let discardedLineHasMarker = false;
+    let discardedLineBytes = 0;
     let tailOverlap: Buffer = Buffer.alloc(0);
+
+    const warnOversizedLine = (bytes: number): void => {
+      debugLogger.warn(
+        `Skipped oversized PR command transcript line (${bytes} bytes > ${MAX_JS_LINE_BYTES}) in ${filePath}.`,
+      );
+    };
 
     const processLineBuffer = (buf: Buffer): void => {
       if (!bufferHasPrMarker(buf)) return;
-      const prompt = extractPrCommandPromptFromLine(buf.toString('utf8'));
+      let lineStr: string;
+      try {
+        lineStr = buf.toString('utf8');
+      } catch {
+        warnOversizedLine(buf.length);
+        return;
+      }
+      const prompt = extractPrCommandPromptFromLine(lineStr);
       if (prompt !== undefined) {
         prompts.push(prompt);
       }
@@ -500,7 +499,15 @@ export async function extractPrCommandPromptsStreaming(
       if (!chunkMayMatch && (discardingLongLine || !pendingHasMarker)) {
         const lastNl = chunk.lastIndexOf(0x0a);
         if (lastNl !== -1) {
+          if (discardingLongLine && discardedLineHasMarker) {
+            const firstNl = chunk.indexOf(0x0a);
+            warnOversizedLine(
+              discardedLineBytes + (firstNl === -1 ? 0 : firstNl),
+            );
+          }
           discardingLongLine = false;
+          discardedLineHasMarker = false;
+          discardedLineBytes = 0;
           pendingChunks = [];
           pendingBytes = 0;
           pendingHasMarker = false;
@@ -522,21 +529,32 @@ export async function extractPrCommandPromptsStreaming(
         if (nl !== -1) {
           const seg = chunk.subarray(start, nl);
           if (discardingLongLine) {
+            if (
+              discardedLineHasMarker ||
+              bufferHasPrMarker(seg) ||
+              boundaryHasPrMarker(tailOverlap, seg)
+            ) {
+              warnOversizedLine(discardedLineBytes + seg.length);
+            }
             discardingLongLine = false;
+            discardedLineHasMarker = false;
+            discardedLineBytes = 0;
             tailOverlap = Buffer.alloc(0);
           } else if (pendingChunks.length === 0) {
             processLineBuffer(seg);
           } else {
-            if (
-              pendingBytes + seg.length <= MAX_JS_LINE_BYTES &&
-              (pendingHasMarker ||
-                bufferHasPrMarker(seg) ||
-                boundaryHasPrMarker(tailOverlap, seg))
-            ) {
-              pendingChunks.push(Buffer.from(seg));
-              processLineBuffer(
-                Buffer.concat(pendingChunks, pendingBytes + seg.length),
-              );
+            const totalLineBytes = pendingBytes + seg.length;
+            const lineHasMarker =
+              pendingHasMarker ||
+              bufferHasPrMarker(seg) ||
+              boundaryHasPrMarker(tailOverlap, seg);
+            if (totalLineBytes <= MAX_JS_LINE_BYTES) {
+              if (lineHasMarker) {
+                pendingChunks.push(Buffer.from(seg));
+                processLineBuffer(Buffer.concat(pendingChunks, totalLineBytes));
+              }
+            } else if (lineHasMarker) {
+              warnOversizedLine(totalLineBytes);
             }
             pendingChunks = [];
             pendingBytes = 0;
@@ -547,8 +565,20 @@ export async function extractPrCommandPromptsStreaming(
         } else {
           const seg = chunk.subarray(start);
           if (discardingLongLine) {
+            if (
+              !discardedLineHasMarker &&
+              (bufferHasPrMarker(seg) || boundaryHasPrMarker(tailOverlap, seg))
+            ) {
+              discardedLineHasMarker = true;
+            }
+            discardedLineBytes += seg.length;
             tailOverlap = nextTailOverlap(tailOverlap, seg);
           } else if (pendingBytes + seg.length > MAX_JS_LINE_BYTES) {
+            discardedLineHasMarker =
+              pendingHasMarker ||
+              bufferHasPrMarker(seg) ||
+              boundaryHasPrMarker(tailOverlap, seg);
+            discardedLineBytes = pendingBytes + seg.length;
             pendingChunks = [];
             pendingBytes = 0;
             pendingHasMarker = false;
@@ -570,7 +600,13 @@ export async function extractPrCommandPromptsStreaming(
       }
     }
 
-    if (!discardingLongLine && pendingChunks.length > 0 && pendingHasMarker) {
+    if (discardingLongLine && discardedLineHasMarker) {
+      warnOversizedLine(discardedLineBytes);
+    } else if (
+      !discardingLongLine &&
+      pendingChunks.length > 0 &&
+      pendingHasMarker
+    ) {
       processLineBuffer(Buffer.concat(pendingChunks, pendingBytes));
     }
     return prompts;

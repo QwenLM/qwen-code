@@ -23,7 +23,8 @@ import {
 } from './pr-command-scanner.js';
 import { resolveSessionScanner } from './session-scanner.js';
 
-const HAS_RUST_BINARY = resolveSessionScanner() !== undefined;
+const HAS_RUST_BINARY =
+  resolveSessionScanner() !== undefined && !isRustPrCommandScanDisabled();
 const describeWithBinary = HAS_RUST_BINARY ? describe : describe.skip;
 
 function makeFakeChild(): {
@@ -220,6 +221,27 @@ describe('extractPrCommandPromptsStreaming', () => {
     ).toBeUndefined();
   });
 
+  it('parses single marker-bearing records larger than 64 MiB without dropping them', async () => {
+    const filePath = path.join(tmpDir, 'over-64mib-line.jsonl');
+    const pad65MiB = 'q'.repeat(65 * 1024 * 1024);
+    const fd = fs.openSync(filePath, 'w');
+    try {
+      fs.writeSync(
+        fd,
+        `{"type":"user","message":{"parts":[{"text":"/review 42"},{"text":"${pad65MiB}"}]}}\n`,
+      );
+      fs.writeSync(
+        fd,
+        `{"type":"user","pad":"${pad65MiB}","message":{"parts":[{"text":"/verify-pr 43"}]}}\n`,
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const prompts = await extractPrCommandPromptsStreaming(filePath);
+    expect(prompts).toEqual(['/review 42', '/verify-pr 43']);
+  }, 30_000);
+
   it('refuses symlinks, missing files, and POSIX FIFOs without hanging', async () => {
     const outside = path.join(tmpDir, 'outside.jsonl');
     fs.writeFileSync(
@@ -305,6 +327,11 @@ describeWithBinary('scanPrCommandsWithRust parity with streaming JS', () => {
           type: 'user',
           message: { parts: [{ text: '\u0085/review 1008' }] },
         }),
+        // Trailing commas at every object level must be rejected identically to JSON.parse
+        '{"type":"user","message":{"parts":[{"text":"/review 1009"}]},}',
+        '{"type":"user","message":{"parts":[{"text":"/review 1010"}],}}',
+        '{"type":"user","message":{"parts":[{"text":"/review 1011",}]}}',
+        '{"type":"system","subtype":"slash_command","systemPayload":{"phase":"invocation","rawCommand":"/review 1012",}}',
         '{"type":"user","message":{"parts":[{"text":"/review 1007"',
       ].join('\n'),
       'utf8',
@@ -358,7 +385,7 @@ describeWithBinary('scanPrCommandsWithRust parity with streaming JS', () => {
       'utf8',
     );
 
-    // Fail-closed fallback cases: >4 MiB matching line, duplicate key, lone surrogate
+    // Fail-closed fallback cases: >4 MiB matching line, duplicate key, lone surrogate, object-shaped message.parts
     const fBigMatch = path.join(tmpDir, 'big-match.jsonl');
     fs.writeFileSync(
       fBigMatch,
@@ -381,6 +408,12 @@ describeWithBinary('scanPrCommandsWithRust parity with streaming JS', () => {
       '{"type":"user","message":{"parts":[{"text":"/review 3003 \\uD800"}]}}\n',
       'utf8',
     );
+    const fPartsObject = path.join(tmpDir, 'parts-object.jsonl');
+    fs.writeFileSync(
+      fPartsObject,
+      '{"type":"user","message":{"parts":{"0":{"text":"/review 3004"}}}}\n',
+      'utf8',
+    );
 
     // Skip cases: missing, symlink, POSIX FIFO
     const fMissing = path.join(tmpDir, 'missing.jsonl');
@@ -394,6 +427,7 @@ describeWithBinary('scanPrCommandsWithRust parity with streaming JS', () => {
       fBigMatch,
       fDupKey,
       fSurrogate,
+      fPartsObject,
       fMissing,
       fSymlink,
     ];
@@ -422,6 +456,7 @@ describeWithBinary('scanPrCommandsWithRust parity with streaming JS', () => {
       [fBigMatch, '/review 3001'],
       [fDupKey, '/review 3002'],
       [fSurrogate, '/review 3003'],
+      [fPartsObject, '/review 3004'],
     ] as const) {
       expect(rustMap!.get(file)).toEqual({ status: 'fallback' });
       const jsPrompts = await extractPrCommandPromptsStreaming(file);
@@ -624,5 +659,81 @@ describe('scanPrCommandsWithRust resilience (binary-independent)', () => {
       status: 'ok',
       prompts: ['/review 77\u2028and\u2029more'],
     });
+  });
+
+  it('preserves multi-byte UTF-8 characters split across stdout Buffer chunks and frames split across chunks', async () => {
+    const fake = makeFakeChild();
+    setPrCommandScannerSpawnForTesting(
+      vi.fn(() => fake.child) as unknown as PrCommandScannerSpawn,
+    );
+    const p = scanPrCommandsWithRust(['/tmp/split-utf8.jsonl', '/tmp/b.jsonl']);
+    const frame0 = Buffer.from(
+      '{"type":"file","idx":0,"status":"ok","prompts":["/review 77🚀"]}\n',
+      'utf8',
+    );
+    const emojiIdx = frame0.indexOf(Buffer.from('🚀', 'utf8'));
+    expect(emojiIdx).toBeGreaterThan(0);
+    const frame1 = Buffer.from(
+      '{"type":"file","idx":1,"status":"ok","prompts":["/verify-pr 88"]}\n',
+      'utf8',
+    );
+
+    fake.stdout.write(Buffer.from('{"version":1,"type":"header"}\n', 'utf8'));
+    // Split right in the middle of the 4-byte UTF-8 emoji
+    fake.stdout.write(frame0.subarray(0, emojiIdx + 2));
+    fake.stdout.write(
+      Buffer.concat([frame0.subarray(emojiIdx + 2), frame1.subarray(0, 12)]),
+    );
+    fake.stdout.write(frame1.subarray(12));
+    fake.stdout.write(Buffer.from('{"type":"done"}\n', 'utf8'));
+    fake.stdout.end();
+    fake.child.emit('close', 0, null);
+
+    const res = await p;
+    expect(res?.get('/tmp/split-utf8.jsonl')).toEqual({
+      status: 'ok',
+      prompts: ['/review 77🚀'],
+    });
+    expect(res?.get('/tmp/b.jsonl')).toEqual({
+      status: 'ok',
+      prompts: ['/verify-pr 88'],
+    });
+  });
+
+  it('aborts and kills the helper when an unterminated stdout frame exceeds 64 MiB without retiring it', async () => {
+    const fake = makeFakeChild();
+    const okFake = makeFakeChild();
+    const spawnSpy = vi
+      .fn()
+      .mockReturnValueOnce(fake.child)
+      .mockReturnValueOnce(okFake.child);
+    setPrCommandScannerSpawnForTesting(
+      spawnSpy as unknown as PrCommandScannerSpawn,
+    );
+
+    const p = scanPrCommandsWithRust(['/tmp/giant-frame.jsonl']);
+    fake.stdout.write('{"version":1,"type":"header"}\n');
+    const chunk8MiB = Buffer.alloc(8 * 1024 * 1024, 'a');
+    for (let i = 0; i < 9; i++) {
+      fake.stdout.write(chunk8MiB);
+    }
+
+    // Must abort and kill while still streaming, before stdout.end() or close
+    expect(await p).toBeNull();
+    expect(fake.kill).toHaveBeenCalledWith('SIGKILL');
+    fake.stdout.end();
+    fake.child.emit('close', 2, null);
+
+    // Overflow must not retire the binary
+    const p2 = scanPrCommandsWithRust(['/tmp/giant-frame.jsonl']);
+    okFake.stdout.write('{"version":1,"type":"header"}\n');
+    okFake.stdout.write('{"type":"file","idx":0,"status":"skip"}\n');
+    okFake.stdout.write('{"type":"done"}\n');
+    okFake.stdout.end();
+    okFake.child.emit('close', 0, null);
+    expect((await p2)?.get('/tmp/giant-frame.jsonl')).toEqual({
+      status: 'skip',
+    });
+    expect(spawnSpy).toHaveBeenCalledTimes(2);
   });
 });

@@ -28,6 +28,45 @@ const moduleDirectory = resolveBundleDir(import.meta.url);
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
 export const CATALOG_HEAD_WINDOW_BUF_SIZE = LITE_READ_BUF_SIZE * 2;
+export const SESSION_SCAN_INACTIVITY_TIMEOUT_MS = 30_000;
+export const MAX_EMPTY_STDOUT_LINES = 1024;
+
+export function createSessionScanInactivityWatchdog(
+  label: string,
+  child: ReturnType<SessionScannerSpawn>,
+  onTimeout: () => void,
+  logger: Pick<ReturnType<typeof createDebugLogger>, 'warn'> = debugLogger,
+): { reset: () => void; clear: () => void } {
+  let cleared = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (): void => {
+    timer = setTimeout(() => {
+      if (cleared) return;
+      cleared = true;
+      timer = undefined;
+      logger.warn(
+        `Rust ${label} stalled for ${SESSION_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
+      );
+      child.kill('SIGKILL');
+      onTimeout();
+    }, SESSION_SCAN_INACTIVITY_TIMEOUT_MS);
+  };
+  arm();
+  return {
+    reset: () => {
+      if (cleared) return;
+      if (timer !== undefined) clearTimeout(timer);
+      arm();
+    },
+    clear: () => {
+      cleared = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    },
+  };
+}
 /**
  * Maximum head bytes scanned on the fast path before escalating to the legacy
  * fallback reader. Hitting this 1 MiB cap intentionally discards the partial
