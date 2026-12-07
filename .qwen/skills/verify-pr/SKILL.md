@@ -2675,8 +2675,9 @@ inconclusive.
   and what the caller observed — plus that stderr stayed clean.
   For an emulator client of a real `qwen serve`, put the recording
   relay **behind a port mapping and never rewrite headers**. The daemon's
-  loopback Host allowlist includes its own port, so a client pointed at a
-  relay on another port gets `403`. Keep the client addressing the daemon's
+  loopback Host allowlist matches the Host name and ignores the port, so a
+  TCP-only port remap stays allowlisted while a rewritten non-loopback Host
+  still gets `403`. Keep the client addressing the daemon's
   port and move the relay under it with
   `adb reverse tcp:<daemon-port> tcp:<relay-port>`, with the relay forwarding
   to the daemon. Use a TCP-level relay, or explicitly proxy the

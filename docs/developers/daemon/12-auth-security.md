@@ -141,7 +141,7 @@ Loopback-only. Matches the Host **name** through `hostHeaderMatchesLoopbackBind`
 - `localhost`, `127.0.0.1`, `[::1]`, `host.docker.internal`, and the exact bound loopback address. The last form covers the complete supported IPv4 loopback range (`127.0.0.0/8`) without admitting unrelated Hosts.
 - With **any** port, or none (the latter is what RFC 7230 §5.4 default-port omission sends on 80/443).
 
-**The port is deliberately not matched.** It carries no weight in the defense: a browser always sends the authority of the URL it fetched, so an attacker page must already have been served the daemon's port to reach it at all, and a page on `evil.example` rebound to 127.0.0.1 still sends `Host: evil.example` and is still rejected. A non-browser client can spell any Host it likes and always could — the bearer token, not this gate, is what stops it. What matching the port did block was port-forwarding hops, where the client-side port is not the one the daemon bound: `ssh -L 8080:localhost:4170` and a VS Code remote window's `asExternalUri` both produced a pre-auth `403` that no token could clear (#12059).
+**The port is deliberately not matched.** It carries no weight in the DNS-rebinding defense: a browser always sends the authority of the URL it fetched, so a page on `evil.example` rebound to 127.0.0.1 still sends `Host: evil.example` and is still rejected, whatever port it names. What matching the port did block was port-forwarding hops, where the client-side port is not the one the daemon bound: `ssh -L 8080:localhost:4170` and a VS Code remote window's `asExternalUri` both produced a pre-auth `403` that no token could clear (#12059). A non-browser client can always spell any Host it likes — on a token-configured or `--require-auth` bind the bearer stops it; on the default trusted token-less loopback bind every local process that can reach the port already has full operator authority, so this gate was never that boundary.
 
 Host comparison is **case-insensitive** — Express normalizes header names but not values, so Docker proxies that capitalize Hosts (`Localhost:4170`, `HOST.docker.internal`) would 403 with an exact-string compare.
 
@@ -332,7 +332,7 @@ sequenceDiagram
 
 - Bearer token is read at boot and trimmed (newlines from `cat token.txt` would otherwise silently break comparison).
 - The CLI-only `--open-with-auth` mode runs before boot: after deterministic loopback/Web Shell checks, it applies the same option-over-environment selection and fills `ServeOptions.token` with 32 random bytes encoded as base64url only when no non-empty selected token exists. The generated credential has process lifetime, is not written to `process.env` or persisted by the daemon, and reaches the browser through the existing URL fragment. The Web Shell retains its browser copy in per-tab `sessionStorage`. Bare `--open` and direct `runQwenServe()` callers never generate it.
-- Allowed-Host Set is cached per port; rebuilt on port change (ephemeral `0` → real port post-`listen`).
+- The Host allowlist matches names only and does not cache per port; ephemeral `--port 0` no longer needs a post-`listen` rebuild for this gate (the self-origin strip still resolves the real port).
 - Mutation gate constructs `passthrough` and `strictDenier` once per app build; per-route call returns the cached closure (no per-request allocation).
 - Device-flow registry is disposed on `shutdown()` Phase 1 so pending flows resolve as `cancelled` before HTTP teardown.
 

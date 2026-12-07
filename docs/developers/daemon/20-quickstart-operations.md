@@ -291,7 +291,7 @@ commands/serve.ts                  await blockForever()    // block forever unti
 Key facts:
 
 - **`createServeApp` only builds; it does not listen.** It returns an `express()` instance with middleware and routes mounted. Ordinary-only embedders may continue to own `app.listen()`. Embedders that use Live/Conversations must bind the actual Node server to the exported app lifecycle before listening and await that lifecycle during shutdown.
-- **`() => actualPort` is a lazy closure.** `actualPort` is assigned in the `server.listen` callback. The `hostAllowlist` middleware reads it on demand, so ephemeral ports (`--port 0`) still gate the `Host` header correctly.
+- **`() => actualPort` is a lazy closure.** `actualPort` is assigned in the `server.listen` callback. The loopback self-origin strip and other port-keyed middleware read it on demand; the Host allowlist itself matches names only and no longer consults the port.
 - **`await blockForever()` is intentional.** If `yargs.parse()` resolves, the CLI top level falls through into the interactive TUI entrypoint (`llm.tsx`). SIGINT / SIGTERM exit through `runQwenServe`'s `onSignal` path.
 
 ## 10. HTTP route file split

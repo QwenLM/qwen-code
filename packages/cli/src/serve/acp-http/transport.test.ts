@@ -13709,6 +13709,19 @@ describe('ACP WebSocket transport security', () => {
     expect(result.code).toBe(101);
   });
 
+  it('accepts WS upgrade with a forwarded loopback Host port (#12059)', async () => {
+    // Same defense as the REST gate: the WebSocket upgrade must admit a
+    // client-side port that differs from the bound one, or a VS Code /
+    // Cursor remote window stays stuck on a pre-auth 403.
+    await startServer();
+    const result = await wsConnectRaw(
+      '127.0.0.1',
+      `http://127.0.0.1:${port + 1}`,
+      { Host: `127.0.0.1:${port + 1}` },
+    );
+    expect(result.code).toBe(101);
+  });
+
   it('accepts the exact IPv4 loopback Host and Origin the daemon binds', async () => {
     await startServer({ hostname: '127.0.0.2' });
     const result = await wsConnectRaw('127.0.0.1', `http://127.0.0.2:${port}`, {
