@@ -3516,6 +3516,35 @@ describe('ShellTool', () => {
       expect(result.interruptedBeforeCompletion).toBeUndefined();
     });
 
+    it('identifies a rewritten command that started before cancellation', async () => {
+      const command = 'npm run check';
+      const invocation = build(command) as ShellToolInvocation;
+      const result = await settle(
+        invocation.execute(
+          mockAbortSignal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { originalCommand: 'npm test' },
+        ),
+        { output: 'start', exitCode: null, signal: 15, aborted: true },
+      );
+
+      expectText(
+        result.llmContent,
+        [
+          `Executed Command: ${JSON.stringify(command)}`,
+          'Command was cancelled by user before it could complete.',
+          'Below is the output before it was cancelled:\nstart',
+        ],
+        ['npm test'],
+      );
+      expect(result.interruptedBeforeCompletion).toBe(true);
+    });
+
     it('preserves shell wrapper environment and flags during foreground execution', async () => {
       const command = `FOO=bar bash -e -c 'echo "$FOO"; false; echo bad'`;
       await runFg(command);

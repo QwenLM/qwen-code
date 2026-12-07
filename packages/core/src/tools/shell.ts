@@ -3508,7 +3508,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
-    originalCommand?: string | null,
+    { originalCommand }: { originalCommand?: string | null } = {},
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -4347,7 +4347,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     }
 
     if (
-      !result.aborted &&
+      (!result.aborted || pid !== undefined) &&
       !isCodeMode &&
       originalCommand !== undefined &&
       originalCommand !== this.params.command

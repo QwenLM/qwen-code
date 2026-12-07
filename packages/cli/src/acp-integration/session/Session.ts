@@ -20158,7 +20158,7 @@ export class Session implements SessionContext {
                           this.#trackMovableShell(callId, abortSignal, promote),
                         undefined,
                         undefined,
-                        originalShellCommand,
+                        { originalCommand: originalShellCommand },
                       )
                     : invocation.execute(...executionArgs));
                   settle(result);

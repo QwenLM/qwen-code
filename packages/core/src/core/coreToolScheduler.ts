@@ -6984,8 +6984,11 @@ export class CoreToolScheduler {
                 setPromoteAbortControllerCallback,
                 canPromoteForegroundShell,
                 undefined,
-                (scheduledCall.request as SchedulerToolCallRequestInfo)
-                  .originalShellCommand,
+                {
+                  originalCommand: (
+                    scheduledCall.request as SchedulerToolCallRequestInfo
+                  ).originalShellCommand,
+                },
               );
             };
             return scheduledCall.request.name === ToolNames.EXEC
