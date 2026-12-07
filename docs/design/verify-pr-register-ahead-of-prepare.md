@@ -358,7 +358,10 @@ existing dead-round recovery (`--release` for a round that died after
      the caller at plain `--release` to drop only `verify-pr`'s claim while
      preserving the shared cursor for `autofix-pr` — when the cursor's
      `owner/repo` or recorded watch-state `repo` disagrees with `--repo` or
-     recorded state (pointing to plain `--release` and leaving both cursor and
+     recorded state, when repository identity cannot be verified (cursor names a
+     repo with no `--repo` or readable watch-state repo, or watch state is
+     unreadable with no `--repo` while a cursor is present; pointing to
+     `--repo <owner>/<repo>` or plain `--release` and leaving both cursor and
      claim intact), or when the cursor lacks a `verify-pr` claim, enabling
      clean stop teardown and in-place migration of existing `verify-pr` watches
      without allowing cross-consumer or cross-repository cursor removal. All

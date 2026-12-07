@@ -1171,5 +1171,50 @@ describe('resetWatchCursor and --release --reset-cursor', () => {
     expect(corruptMatch.status).toBe(0);
     expect(existsSync(c6.gateFile)).toBe(false);
     expect(existsSync(c6.ownerFile)).toBe(false);
+
+    // Case 7 (R7-1): cursor names a repo, no watch-state file, and caller omits
+    // --repo -> cannot verify repository identity, so exit 3 preserving both.
+    const c7 = setupCase({
+      cursor: JSON.stringify({
+        version: 1,
+        host: 'github.com',
+        owner: 'other',
+        repo: 'widgets',
+        prNumber: 123,
+        headSha: 'deadbeef1234',
+      }),
+    });
+    const unverifiableNoState = runGateCli([
+      '123',
+      '--release',
+      '--reset-cursor',
+      '--state-root',
+      c7.root,
+    ]);
+    expect(unverifiableNoState.status).toBe(3);
+    expect(unverifiableNoState.stderr).toContain('other/widgets');
+    expect(unverifiableNoState.stderr).toContain('--repo <owner>/<repo>');
+    expect(unverifiableNoState.stderr).toContain('plain --release');
+    expect(existsSync(c7.gateFile)).toBe(true);
+    expect(existsSync(c7.ownerFile)).toBe(true);
+
+    // Case 8 (R7-1): corrupt watch-state with omitted --repo is refused (exit 3)
+    // both when the cursor names a repo and when the cursor omits owner/repo.
+    for (const cursor of [cursorPayload, '{"headSha":"abc1234"}']) {
+      const c8 = setupCase({ cursor, stateRaw: '{broken' });
+      const unverifiableCorrupt = runGateCli([
+        '123',
+        '--release',
+        '--reset-cursor',
+        '--state-root',
+        c8.root,
+      ]);
+      expect(unverifiableCorrupt.status).toBe(3);
+      expect(unverifiableCorrupt.stderr).toContain('unreadable');
+      expect(unverifiableCorrupt.stderr).toContain('--repo <owner>/<repo>');
+      expect(unverifiableCorrupt.stderr).toContain('plain --release');
+      expect(readFileSync(c8.gateFile, 'utf8')).toBe(cursor);
+      expect(existsSync(c8.ownerFile)).toBe(true);
+    }
   });
 });

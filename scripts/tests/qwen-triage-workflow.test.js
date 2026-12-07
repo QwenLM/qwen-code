@@ -9907,7 +9907,7 @@ describe('qwen-triage verify hardening round 2', () => {
       .replace(/\s+/g, ' ');
     expect(stopSlice).toContain('cron_delete');
     expect(stopSlice).toContain(
-      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor',
+      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>',
     );
     expect(stopSlice).toContain(
       'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release',
@@ -9925,7 +9925,7 @@ describe('qwen-triage verify hardening round 2', () => {
       .replace(/\s+/g, ' ');
     expect(migrateSlice).toContain('cron_list');
     expect(migrateSlice).toContain(
-      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor',
+      'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>',
     );
     expect(migrateSlice).toContain(
       'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release',

@@ -189,8 +189,11 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   gate's recovery for a dead claim, and `--release --reset-cursor [--repo <owner>/<repo>]`
   unlinks the probe cursor before releasing ownership — reporting its last
   `headSha`, and refusing with exit 3 while pointing the caller at plain
-  `--release` when `autofix-pr` state exists or when the cursor's `owner/repo`
-  or recorded watch-state `repo` disagrees with `--repo` / recorded state —
+  `--release` when `autofix-pr` state exists, when the cursor's `owner/repo`
+  or recorded watch-state `repo` disagrees with `--repo` / recorded state, or
+  when repository identity cannot be verified (cursor names a repo with no
+  `--repo` or readable watch-state repo, or watch state is unreadable with no
+  `--repo` while a cursor is present) —
   when stopping cleanly or migrating an existing watch; all gate verbs (and probe
   child `cwd`) resolve the default root from the script's own clone rather than
   the caller's cwd (requiring an absolute `--state-root`; exiting 2 outside a

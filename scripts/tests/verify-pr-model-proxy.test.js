@@ -1093,7 +1093,9 @@ describe('local container recipe pins', () => {
       if (kind === 'watch-gate') {
         return (
           exact(' <n> --check --claim').test(text) ||
-          exact(' <n> --release(?: --reset-cursor)?').test(text) ||
+          exact(` <n> --release(?: --reset-cursor --repo ${repo})?`).test(
+            text,
+          ) ||
           exact(` <n> --repo ${repo} --cli <absolute-qwen>`).test(text)
         );
       }
@@ -9090,7 +9092,7 @@ describe('local container recipe pins', () => {
       ],
       [
         'watch-gate reset-cursor',
-        'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor',
+        'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>',
       ],
       [
         'trusted capture',

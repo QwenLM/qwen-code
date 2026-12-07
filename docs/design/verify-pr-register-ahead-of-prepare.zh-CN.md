@@ -255,8 +255,10 @@ release 形式都像兄弟恢复形式一样传 `--round <r>`（本轮自己的�
      `autofix-pr-<n>-gate.json` 再移除 `verify-pr` 所有权声明（保证 unlink 失败时
      claim 留存以便重试），并在存在 `autofix-pr-<n>-state.json` 时以 exit 3 拒绝、
      提示调用方改用普通 `--release` 仅释放 `verify-pr` 声明并保留共享游标，或在游标
-     `owner/repo` / watch 状态 `repo` 与调用方 `--repo` / 已记录状态不一致时同样以
-     exit 3 拒绝（保留游标与 claim 并提示改用普通 `--release`），或在游标无
+     `owner/repo` / watch 状态 `repo` 与调用方 `--repo` / 已记录状态不一致，或仓库
+     身份无法核验（游标记录了仓库但未传 `--repo` 且无可读 watch 状态仓库，或存在游
+     标且 watch 状态不可读而未传 `--repo`）时同样以 exit 3 拒绝（保留游标与 claim 并
+     提示补传 `--repo <owner>/<repo>` 或改用普通 `--release`），或在游标无
      `verify-pr` 声明时拒绝，支持干净停止与既有 `verify-pr` watch 的就地迁移，同时
      禁止误删其他消费者或跨仓库同号 PR 的游标；gate 全部动词
      （`--check`/`--claim`/`--release`/`--release --reset-cursor`、探针子进程 `cwd`

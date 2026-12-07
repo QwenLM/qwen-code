@@ -1150,10 +1150,11 @@ Build the task in this order and stop at the first failure:
    `cron_list` (not merely absence of `.qwen/tmp/autofix-pr-<n>-state.json`,
    since `autofix-pr cleanup` deletes the state file while leaving the gate
    cursor behind) to confirm no `autofix-pr` watch is running. Then run
-   `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor`
+   `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>`
    (which unlinks the cursor before releasing the `verify-pr` ownership claim,
    prints the cursor's last `headSha`, and refuses with exit 3 when
-   `.qwen/tmp/autofix-pr-<n>-state.json` exists). If `--release --reset-cursor`
+   `.qwen/tmp/autofix-pr-<n>-state.json` exists or the cursor's repository
+   identity mismatches or cannot be verified). If `--release --reset-cursor`
    exits 3 due to `autofix-pr` state, stop migrating and do **not** remove the
    cursor or re-run steps 3–4 — run
    `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release` to drop only
@@ -1375,7 +1376,7 @@ next round.
 On `action: "stop"` (merged or closed), run `cron_delete` and confirm the
 deletion succeeded before touching any cursor, drop the claim and probe cursor
 with
-`node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor`
+`node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>`
 (so reopening the PR later does not run into a stranded cursor; if it exits 3
 because `.qwen/tmp/autofix-pr-<n>-state.json` exists, drop only this watch's
 claim with `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release` and
@@ -1385,7 +1386,7 @@ still running) with
 `node <clone>/scripts/verify-pr-watch-state.mjs <n> --release --head <dead head> [--round <r>] --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"`
 so reopening the PR later does not stay blocked by `"one round per PR"`, and
 stop watching; when task creation fails, drop the claim with
-`node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor`
+`node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>`
 (falling back to `node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release`
 if `autofix-pr` state causes exit 3). Any other event — a comment, a failed
 check — is data for the round, never a reason to start one.

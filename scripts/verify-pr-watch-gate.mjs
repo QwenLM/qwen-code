@@ -279,8 +279,11 @@ export function releaseOwnership(stateRoot, prNumber) {
  * Unlinks the cursor before releasing the claim so an unlink failure keeps
  * ownership intact for retry, reads the cursor's last `headSha` before
  * unlinking, and refuses when an `autofix-pr` prepared state file exists,
- * when a gate cursor exists without a `verify-pr` claim, or when the cursor's
- * or watch state's repository identity disagrees with `--repo` / recorded state.
+ * when a gate cursor exists without a `verify-pr` claim, when the cursor's
+ * or watch state's repository identity disagrees with `--repo` / recorded
+ * state, or when repository identity cannot be verified (cursor names a repo
+ * with no `--repo` or readable watch-state repo, or watch state is unreadable
+ * with no `--repo` while a cursor is present).
  */
 export function resetWatchCursor(stateRoot, prNumber, repo = null) {
   const tmp = join(stateRoot, '.qwen', 'tmp');
@@ -302,10 +305,12 @@ export function resetWatchCursor(stateRoot, prNumber, repo = null) {
       cursorHead: null,
     };
   }
+  const gateStat = lstatSync(gateFile, { throwIfNoEntry: false });
+  const hasGateFile = gateStat !== undefined;
   let cursorHead = null;
   let cursorRepo = null;
   try {
-    if (lstatSync(gateFile, { throwIfNoEntry: false })?.isFile()) {
+    if (gateStat?.isFile()) {
       const parsed = JSON.parse(readFileSync(gateFile, 'utf8'));
       if (typeof parsed?.headSha === 'string' && parsed.headSha.trim() !== '') {
         cursorHead = parsed.headSha.trim();
@@ -325,15 +330,30 @@ export function resetWatchCursor(stateRoot, prNumber, repo = null) {
   const callerRepo =
     typeof repo === 'string' && repo.trim() !== '' ? repo.trim() : null;
   let stateRepo = null;
+  let stateUnreadable = false;
   try {
     const state = readState(stateRoot, prNumber);
     if (typeof state?.repo === 'string' && state.repo.trim() !== '') {
       stateRepo = state.repo.trim();
     }
   } catch {
-    // Corrupt watch-state file must not crash cursor reset; fall back to callerRepo alone.
+    // Corrupt/unreadable watch state must not crash cursor reset, but remember
+    // it existed so an omitted --repo cannot treat a live cursor as verified.
+    stateUnreadable = true;
   }
   const expectedRepo = callerRepo ?? stateRepo;
+  if (
+    (cursorRepo && !expectedRepo) ||
+    (stateUnreadable && !callerRepo && hasGateFile)
+  ) {
+    return {
+      ok: false,
+      reason: 'repo-unverifiable',
+      conflict: cursorRepo ? gateFile : statePath(stateRoot, prNumber),
+      recordedRepo: cursorRepo,
+      stateUnreadable,
+    };
+  }
   if (cursorRepo && expectedRepo && !sameRepo(cursorRepo, expectedRepo)) {
     return {
       ok: false,
@@ -494,9 +514,13 @@ function main() {
             ? `PR ${args.pr} has prepared autofix-pr state (${res.conflict}); refusing to reset another consumer's cursor (run plain --release to drop only this watch's claim)`
             : res.reason === 'repo-mismatch'
               ? `PR ${args.pr} belongs to ${res.recordedRepo}, not ${res.expectedRepo} (${res.conflict}); refusing to reset another repository's cursor (run plain --release to drop only this watch's claim)`
-              : res.reason === 'cursor-unlink-failed'
-                ? `PR ${args.pr} failed to remove probe cursor (${res.conflict}): ${res.error}`
-                : `PR ${args.pr} has a probe cursor (${res.conflict}) with no verify-pr claim; refusing to reset a cursor this watch did not claim (if a prior plain --release orphaned it, confirm no autofix-pr watch is active and remove ${res.conflict} manually)`;
+              : res.reason === 'repo-unverifiable'
+                ? res.recordedRepo
+                  ? `PR ${args.pr} probe cursor belongs to ${res.recordedRepo} (${res.conflict}), and ${res.stateUnreadable ? 'watch state is unreadable with no --repo supplied' : 'no --repo or watch-state repo was supplied to verify it'}; refusing to reset an unverified cursor (pass --repo <owner>/<repo> to confirm or run plain --release to drop only this watch's claim)`
+                  : `PR ${args.pr} watch state is unreadable (${res.conflict}) and no --repo was supplied; refusing to reset an unverified cursor (pass --repo <owner>/<repo> to confirm or run plain --release to drop only this watch's claim)`
+                : res.reason === 'cursor-unlink-failed'
+                  ? `PR ${args.pr} failed to remove probe cursor (${res.conflict}): ${res.error}`
+                  : `PR ${args.pr} has a probe cursor (${res.conflict}) with no verify-pr claim; refusing to reset a cursor this watch did not claim (if a prior plain --release orphaned it, confirm no autofix-pr watch is active and remove ${res.conflict} manually)`;
         process.stderr.write(`verify-pr watch: ${detail}\n`);
         process.exit(3);
       }
