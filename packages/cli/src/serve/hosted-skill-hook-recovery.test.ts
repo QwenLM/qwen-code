@@ -326,7 +326,7 @@ it('durably refuses an interrupted Skill call before its PreToolUse marker commi
 it.each(['default', 'auto-edit', 'yolo'])(
   'replays the committed byte-limit refusal with its recorded %s mode after the Hook input was stripped',
   async (permissionMode) => {
-    hookCommand = 'x'.repeat(70 * 1024);
+    hookCommand = 'x'.repeat(1050 * 1024);
     await firePreTool({ permission_mode: permissionMode });
     expect(
       hookControl.mock.calls.some(
@@ -364,7 +364,7 @@ it.each([
 ])(
   'rejects a stripped Hook input bound to different fields: %j',
   async (fields) => {
-    hookCommand = 'x'.repeat(70 * 1024);
+    hookCommand = 'x'.repeat(1050 * 1024);
     await firePreTool(fields);
     const controls = hookControl.mock.calls.length;
     await expect(recover()).rejects.toBeInstanceOf(

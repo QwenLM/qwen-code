@@ -20,11 +20,13 @@ import {
   projectManagedSessionRecords,
 } from './managed-session-message-projection.js';
 import {
+  HTTP_MANAGED_SESSION_STORE_CONTRACT,
   ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
   collectNestedResourceRefs,
   createHttpManagedSessionStores,
   describeTransaction,
+  managedSessionInlineResourceBytes,
   readOnlyManagedSessionSnapshot,
   type HttpManagedSessionStores,
 } from './http-managed-session-store.js';
@@ -11400,4 +11402,38 @@ describe('collectNestedResourceRefs', () => {
     const nested = collectNestedResourceRefs(manifestRef, manifest);
     expect(nested).toEqual([pageRef]);
   });
+});
+
+it('allows up to 1 MiB inline for managed-hook-plan and managed-hook-input without externalizing', async () => {
+  expect(managedSessionInlineResourceBytes('managed-hook-plan')).toBe(
+    MANAGED_SESSION_LIMITS.maxEventBytes,
+  );
+  expect(managedSessionInlineResourceBytes('managed-hook-input')).toBe(
+    MANAGED_SESSION_LIMITS.maxEventBytes,
+  );
+  expect(managedSessionInlineResourceBytes('managed-hook-result')).toBe(
+    HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,
+  );
+  const stores = createHttpManagedSessionStores({
+    baseUrl: 'http://127.0.0.1:1',
+    sessionKey: {
+      tenantId: 'tenant-1',
+      workspaceId: 'workspace-1',
+      sessionId: 'session-1',
+    },
+    writerId: 'writer-1',
+  });
+  for (const kind of ['managed-hook-plan', 'managed-hook-input']) {
+    const ref = await stores.resourceStore.publish(
+      kind,
+      Buffer.alloc(70 * 1024, 0x61),
+    );
+    expect(ref.byteLength).toBe(70 * 1024);
+    await expect(
+      stores.resourceStore.publish(
+        kind,
+        Buffer.alloc(MANAGED_SESSION_LIMITS.maxEventBytes + 1, 0x61),
+      ),
+    ).rejects.toThrow(/writer is not active/);
+  }
 });

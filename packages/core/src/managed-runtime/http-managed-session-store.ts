@@ -119,7 +119,11 @@ const MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_SNAPSHOT_PAGE_BYTES = 16 * 1024 * 1024;
 
 export function managedSessionInlineResourceBytes(kind: string): number {
-  if (kind === 'managed-checkpoint')
+  if (
+    kind === 'managed-checkpoint' ||
+    kind === 'managed-hook-plan' ||
+    kind === 'managed-hook-input'
+  )
     return MANAGED_SESSION_LIMITS.maxEventBytes;
   if (kind === 'managed-input') return MAX_ATTACHMENT_INPUT_BYTES;
   if (kind === 'managed-agent-skills') return 2 * 1024 * 1024;

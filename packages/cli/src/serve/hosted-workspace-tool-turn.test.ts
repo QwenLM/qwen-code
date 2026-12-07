@@ -8532,15 +8532,29 @@ it.each<{
                     hookId: eventName,
                     eventName,
                     matcher:
-                      bothEvents || unstartedSibling || cancelledSizePlan
+                      bothEvents || unstartedSibling
                         ? undefined
                         : 'run_shell_command',
                     sequential: bounded ?? false,
                     async: false,
                     failClosed: true,
                     onceKey: null,
-                    config: { type: 'command' as const },
+                    config: { type: 'command' as 'command' | 'function' },
                   };
+                  if (
+                    cancelledSizePlan &&
+                    eventName === HookEventName.PermissionRequest
+                  ) {
+                    return [
+                      hook,
+                      {
+                        ...hook,
+                        hookId: `${eventName}:oversized`,
+                        matcher: calls[1].name,
+                        config: { type: 'function' as const },
+                      },
+                    ];
+                  }
                   return bounded && event === HookEventName.PermissionRequest
                     ? [{ ...hook, hookId: `${eventName}:metadata` }, hook]
                     : [hook];
@@ -8638,13 +8652,19 @@ it.each<{
       },
       hookControl,
     } as unknown as HostedWorkspaceBroker;
-    const makeHooks = () =>
-      new HostedHookSession(
+    const makeHooks = () => {
+      const created = new HostedHookSession(
         { baseUrl: 'http://127.0.0.1:1', token: 'test' },
         session,
         pin,
         hookBroker,
       );
+      if (cancelledSizePlan)
+        created.setMessagesProvider(() => [
+          { text: 'x'.repeat(8 * 1024 * 1024 + 1) },
+        ]);
+      return created;
+    };
     const approval = {
       mode:
         event === HookEventName.PermissionRequest ||
@@ -8662,15 +8682,7 @@ it.each<{
     };
     const batch = denySibling
       ? [{ ...shellCall, callId: 'denied-sibling' }, shellCall]
-      : [
-          shellCall,
-          cancelledSizePlan
-            ? {
-                ...calls[1],
-                args: { ...calls[1].args, new_string: 'x'.repeat(60 * 1024) },
-              }
-            : calls[1],
-        ];
+      : [shellCall, calls[1]];
     if (unstartedSibling || cancelledSizePlan) {
       await hooks.ensureReady();
       const sibling = batch[1];
@@ -8787,11 +8799,9 @@ it.each<{
       );
     else
       expect(responses[1].functionResponse?.response?.['error']).toContain(
-        cancelledSizePlan
-          ? 'Hook data exceeds the 60 KiB'
-          : unstartedSibling
-            ? 'PermissionRequest Hook denied the call.'
-            : 'not executed',
+        cancelledSizePlan || unstartedSibling
+          ? 'PermissionRequest Hook denied the call.'
+          : 'not executed',
       );
     if (bounded) {
       for (const [kind, bytes] of publish!.mock.calls)
@@ -10000,12 +10010,26 @@ it.each([
         hooks.setMessagesProvider(() => [{ text: 'x'.repeat(snapshotBytes) }]);
       return hooks;
     };
+    const batchCalls = snapshotBytes
+      ? calls
+      : Array.from({ length: 19 }, (_, index) => ({
+          ...calls[index % calls.length],
+          callId: `call-${index + 1}`,
+        }));
+    const batchParts: Part[] = batchCalls.map((call) => ({
+      functionCall: { id: call.callId, name: call.name, args: call.args },
+    }));
     broker.execute.mockResolvedValue({
       executionStatus: 'success',
-      responseParts: [{ text: 'x'.repeat(snapshotBytes ? 1024 : 36 * 1024) }],
+      responseParts: [{ text: 'x'.repeat(snapshotBytes ? 1024 : 58 * 1024) }],
     });
     turn = createTurn(false, { mode: 'yolo' }, createHooks());
-    await turn.execute(calls, parts, 'model', new AbortController().signal);
+    await turn.execute(
+      batchCalls,
+      batchParts,
+      'model',
+      new AbortController().signal,
+    );
     expect(turn.hookStopReason).toContain('60 KiB');
     const saved = await checkpoint();
     const history = await session.sink.project();
@@ -10045,15 +10069,16 @@ it.each([
       ),
     ).toEqual(responses);
     expect(restored.hookStopReason).toContain('60 KiB');
-    expect(saved.tools!.items).toEqual([
-      expect.objectContaining({ state: 'settled', consumed: false }),
-      expect.objectContaining({ state: 'settled', consumed: false }),
-    ]);
+    expect(saved.tools!.items).toEqual(
+      batchCalls.map(() =>
+        expect.objectContaining({ state: 'settled', consumed: false }),
+      ),
+    );
     await restored.finish();
     expect((await checkpoint()).continuation.phase).toBe('turn_settled');
     expect((await checkpoint()).tools!.items).toEqual(saved.tools!.items);
     expect(await session.sink.project()).toEqual(history);
-    expect(broker.execute).toHaveBeenCalledTimes(2);
+    expect(broker.execute).toHaveBeenCalledTimes(batchCalls.length);
     expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual([
       'hook-catalog',
     ]);
