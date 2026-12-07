@@ -332,9 +332,9 @@ export async function streamLinkedLaunch(
     timer.unref?.();
   };
   let sent = false;
-  const lost = (started: boolean) =>
+  const lost = (started: boolean, status?: number) =>
     new DaemonLinkError(
-      `Lost contact with daemon "${link.name}".`,
+      `Lost contact with daemon "${link.name}"${status === undefined ? '' : ` (HTTP ${status})`}.`,
       'lost_contact',
       started,
     );
@@ -355,13 +355,19 @@ export async function streamLinkedLaunch(
     }
     sent = true;
     if (!response.ok) {
+      const { status } = response;
+      if (status === 502 || status === 504) {
+        // A gateway response does not tell us whether the target got the POST.
+        await response.body?.cancel().catch(() => undefined);
+        throw lost(true, status);
+      }
       let text = '';
       try {
         text = await readCapped(response, MAX_RESOLVE_BYTES);
       } catch {
         // The status alone still says why.
       }
-      throw refusal(link, response.status, parseJson(text));
+      throw refusal(link, status, parseJson(text));
     }
     const reader = response.body?.getReader();
     if (!reader) throw lost(true);

@@ -305,6 +305,31 @@ describe('following a launch on a linked daemon', () => {
     });
   });
 
+  it.each([502, 504])(
+    'reports HTTP %i from a gateway as possibly started without resending',
+    async (status) => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response('Upstream failure', { status }));
+      try {
+        const { error } = await launch({
+          name: 'devbox',
+          url: 'https://devbox.example',
+          secret: 'secret',
+          createdAt: '',
+        });
+        expect(error).toMatchObject({
+          code: 'lost_contact',
+          mayHaveStarted: true,
+          message: expect.stringContaining(`HTTP ${status}`),
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
   it('reports lost contact when the stream ends before it settles, and never resends', async () => {
     const link = await serve((_req, res) => {
       res.end(sse('accepted', { sessionId: 'child', ...BINDING }));
