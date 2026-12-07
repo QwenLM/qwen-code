@@ -18,9 +18,9 @@ import {
 // auto-fix in commit 7b0db4c3a hoisted the whole block to `import type`
 // (because the same line referenced the `Ignore` and `WriteTextFileOptions`
 // types), which silently erased the value bindings and broke the runtime
-// + 31 tests post-commit. The inline `type` modifiers below tell the
-// `consistent-type-imports` rule per-symbol intent so future autofixes
-// don't repeat the regression.
+// + 31 tests post-commit. The type-only symbols now live in their own
+// `import type` statement so `consistent-type-imports` has nothing to
+// hoist; keep them out of the value blocks below.
 
 import type { Ignore, WriteTextFileOptions } from '@qwen-code/qwen-code-core';
 import {
