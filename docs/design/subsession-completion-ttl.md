@@ -61,9 +61,13 @@ restore.
 
 Only a clean turn end (`stopReason === 'end_turn'`) records a completion
 timestamp. Turns that failed, were cancelled, or ended for other non-clean
-reasons are never removal candidates: their transcripts are diagnostic
-records the user should be able to inspect, so they are kept until the user
-archives or deletes them. The three observer-side stop reasons
+reasons never arm a clock of their own, and their transcripts are
+diagnostic records the user should be able to inspect, so they are kept
+until the user archives or deletes them. One sequence still runs through
+the removal path: a session that completed cleanly and whose revival turn
+then failed keeps the clean clock — at due time the sweep closes its live
+entry, and the on-disk re-judge keeps the diagnostic transcript. The three
+observer-side stop reasons
 (`timeout`, `incomplete`, `shutdown`) mean "the watcher stopped seeing the
 turn", not "the turn ended badly" — they stay non-terminal for the clock,
 and a sub-session whose live entry the idle reaper then closed is still
@@ -114,12 +118,15 @@ caller.
 The completion clocks are process-local, so a daemon restart would orphan
 every previously completed sub-session transcript. To bound that, the first
 sweep performs a one-time disk discovery: it enumerates the active session
-files exhaustively (`SessionService.listAllProjectSessionIds`,
+files (`SessionService.listAllProjectSessionIds`,
 `archiveState: 'active'` — not the paged `listSessions`, whose strict
 `mtime < cursor` filter silently skips rows that share an mtime with a
-page's last entry) and re-arms the rows it can prove finished: the persisted
-creation metadata names a `parentSessionId` (such a row is a sub-session,
-never a primary session), and the transcript's last persisted turn result
+page's last entry; the enumeration stops at the service's 10,000-file
+safety limit, and a capped scan does not re-arm discovery, so rows past the
+cut are not reaped by this path) and re-arms the rows it can prove
+finished: the persisted creation metadata names a `parentSessionId` (such
+a row is a sub-session, never a primary session), and the transcript's last
+persisted turn result
 (`turn_result` record, appended at turn settle) is a clean completion
 (`completed`/`end_turn`) with no turn started after it. A failed or
 cancelled turn keeps its diagnostic transcript. A transcript without a
@@ -157,15 +164,18 @@ live roster. A scan failure re-arms the discovery for the next sweep.
   that bypasses the lane is still caught by the post-close re-validation
   before the transcript is deleted.
 - Discovery runs once per launcher lifetime; transcripts completed during
-  the current process lifetime are tracked in memory and do not need
-  re-scanning.
+  the current process lifetime are tracked in memory only while this
+  launcher observes their completion — a sub-session it never spawned,
+  whose turn settles through a direct client prompt, arms nothing until
+  the next restart's discovery.
 - A positive TTL is retroactive at the first sweep: because each clock arms
   from its transcript's `mtime`, the first sweep (up to five minutes after
   start) removes, in one pass, every persisted clean-completed row already
   older than the TTL — no dry run, no count, and no restore.
 - The `nonCleanTerminal` bookkeeping set is bounded by the number of
-  observed failed/cancelled turns per process lifetime and is never pruned
-  (documented, in-memory only).
+  observed failed/cancelled turns per process lifetime; an entry leaves
+  with the id at the same two terminal points as the completion clock (a
+  user-archived row, a confirmed removal) — in-memory only.
 
 ## Validation plan
 

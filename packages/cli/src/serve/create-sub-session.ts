@@ -209,13 +209,19 @@ const COMPLETION_TTL_SWEEP_INTERVAL_MS = 5 * 60_000;
  * must then treat the row as unclassifiable and keep it, so a bounded tail
  * that cannot reach the record fails toward retention, never toward removal.
  * Scans the tail window from the end; the window's first line may be a
- * fragment of an earlier record, and a fragment fails to parse and is
- * skipped. A turn start (a subtype-less `user` prompt record or a
- * `turn_attempt` system record) met before any turn result means the
- * session's last turn never settled — a revival interrupted before settle
- * leaves such a start at the tail — so the row is unclassifiable: an older
- * result must not classify it clean, or the sweep would remove a transcript
- * with an unfinished turn. */
+ * fragment of a record the bounded tail cut mid-way, and such a fragment
+ * fails to parse and is skipped. Any other unparseable line is a crash
+ * mid-append inside the window — the turn being judged — so the row is
+ * kept. A user-role record met before any turn result means the session's
+ * last turn never settled — a revival, a delivered notification or cron
+ * turn, or a future turn-start shape interrupted before settle leaves such
+ * a record at the tail — so the row is unclassifiable: an older result
+ * must not classify it clean, or the sweep would remove a transcript with
+ * an unfinished turn. The one user-role subtype that is not a turn start is
+ * `agent_message`: an agent envelope does not ask for a reply (the same
+ * exclusion core's interruption detection applies), so a trailing one
+ * leaves the last settled result standing. A `turn_attempt` system record
+ * is a turn start on its own. */
 async function lastPersistedTurnOutcome(
   service: SessionService,
   sessionId: string,
@@ -259,6 +265,10 @@ async function lastPersistedTurnOutcome(
     try {
       record = JSON.parse(line);
     } catch {
+      // Only the window's first line may be a fragment of a record the
+      // bounded tail cut mid-way; any other unparseable line is a crash
+      // mid-append inside the window, and the row is kept.
+      if (i !== 0) return undefined;
       continue;
     }
     if (typeof record !== 'object' || record === null) continue;
@@ -267,10 +277,15 @@ async function lastPersistedTurnOutcome(
       subtype?: unknown;
       systemPayload?: unknown;
     };
-    if (
-      (typed.type === 'user' && typed.subtype === undefined) ||
-      typed.subtype === 'turn_attempt'
-    ) {
+    if (typed.type === 'user') {
+      // A bare prompt and every subtype the sender can turn into work — a
+      // delivered notification or cron turn, a goal or teammate record, and
+      // any future one — can start a turn, so only the reply-free agent
+      // envelope is allowed through; anything else fails toward retention.
+      if (typed.subtype !== 'agent_message') return undefined;
+      continue;
+    }
+    if (typed.subtype === 'turn_attempt') {
       return undefined;
     }
     if (typed.subtype !== 'turn_result') continue;
@@ -1389,6 +1404,15 @@ export function createSubSessionLauncher(
   // kept — these ids never become removal candidates, even once their live
   // entry is idle-reaped.
   const nonCleanTerminal = new Set<string>();
+  // The sessions this launcher spawned in its lifetime — the only ids whose
+  // live summary includes the launcher's own client registration. A
+  // transcript discovered from a previous daemon lifetime, or a target the
+  // launcher only resumed, has no such registration, so a single attached
+  // reader already keeps it live (the sweep's client-count baseline is 0,
+  // not 1). Kept separately from the capped `spawnedSessionIds` gate set:
+  // a FIFO-evicted id must still close under its own registration, and an
+  // id leaves only with a confirmed removal or an archive.
+  const launchedByThisProcess = new Set<string>();
   // Shared AbortController — stop() aborts it, tearing down every active
   // subscription (first-turn awaits AND sent-mode background drains). This
   // prevents shutdown from waiting up to 5 min per in-flight session.
@@ -1408,6 +1432,7 @@ export function createSubSessionLauncher(
 
   const rememberSpawned = (sessionId: string): void => {
     spawnedSessionIds.add(sessionId);
+    launchedByThisProcess.add(sessionId);
     while (spawnedSessionIds.size > MAX_TRACKED_SPAWNED_SESSIONS) {
       const oldest = spawnedSessionIds.values().next().value;
       if (oldest === undefined) break;
@@ -1418,17 +1443,25 @@ export function createSubSessionLauncher(
     }
   };
 
-  /** Record a turn outcome for the completion TTL. A clean completion
-   * (`end_turn`) starts the clock. An observed terminal failure (`error`,
-   * `cancelled`, and any future non-success reason) keeps the diagnostic
-   * transcript: removal is an allowlist, so those transcripts are never
-   * candidates. The first-turn observer's undecided reportings — 'timeout'
-   * (wall-clock ceiling: the turn may still be running), 'incomplete'
-   * (stream closed before the turn ended), 'shutdown' (daemon going away) —
-   * start nothing here; if the reaper later closes the session work-free,
-   * the sweep's unobserved-completion fallback starts the clock. */
-  const recordTurnOutcome = (sessionId: string, stopReason: string): void => {
-    if (completionTtlMs <= 0) return;
+  /** Record a turn outcome for the completion TTL. Only a genuine
+   * `create_sub_session` child may be clocked: a follow-up may name any
+   * session in the workspace, and a reused top-level session — or a
+   * scheduled-task run — is not this launcher's to remove, whatever it
+   * settles to. A clean completion (`end_turn`) starts the clock. An
+   * observed terminal failure (`error`, `cancelled`, and any future
+   * non-success reason) keeps the diagnostic transcript: removal is an
+   * allowlist, so those transcripts are never candidates. The first-turn
+   * observer's undecided reportings — 'timeout' (wall-clock ceiling: the
+   * turn may still be running), 'incomplete' (stream closed before the
+   * turn ended), 'shutdown' (daemon going away) — start nothing here; if
+   * the reaper later closes the session work-free, the sweep's
+   * unobserved-completion fallback starts the clock. */
+  const recordTurnOutcome = (
+    sessionId: string,
+    stopReason: string,
+    isSubSession: boolean,
+  ): void => {
+    if (completionTtlMs <= 0 || !isSubSession) return;
     if (
       stopReason === 'timeout' ||
       stopReason === 'incomplete' ||
@@ -1446,7 +1479,8 @@ export function createSubSessionLauncher(
   /** Remove the persisted transcript/catalog row of a sub-session, resolved
    * under the launcher's runtime base dir when it has one, so the removed row
    * is the one the disk-scan session listing reads. Returns whether the
-   * transcript was removed. Shared by the TTL sweep and the launch rollbacks. */
+   * transcript was removed. Used by the TTL sweep; the launch rollbacks keep
+   * their own teardown, because they remove-with-guard rather than remove. */
   const removeSubSessionTranscript = async (
     sessionId: string,
   ): Promise<boolean> => {
@@ -1601,6 +1635,7 @@ export function createSubSessionLauncher(
       if (persisted.archived === true) {
         completedAt.delete(sessionId);
         nonCleanTerminal.delete(sessionId);
+        launchedByThisProcess.delete(sessionId);
         return;
       }
       if (persisted.archived === undefined) {
@@ -1626,10 +1661,15 @@ export function createSubSessionLauncher(
       }
       if (summary !== undefined) {
         if (!isWorkFree(summary)) return;
-        // The launcher itself holds one registration; a second client
-        // (a reader attached from the roster) keeps the session live —
-        // mirror the launcher's own rollback guard.
-        if ((summary.clientCount ?? 0) > 1) return;
+        // The launcher's own registration counts in the summary only for a
+        // session it spawned this lifetime; a discovered or resumed target
+        // has baseline 0, so any attached reader keeps the session live.
+        if (
+          (summary.clientCount ?? 0) >
+          (launchedByThisProcess.has(sessionId) ? 1 : 0)
+        ) {
+          return;
+        }
         const lastActivity = Date.parse(summary.updatedAt ?? summary.createdAt);
         if (Number.isFinite(lastActivity) && lastActivity > due) {
           completedAt.set(sessionId, lastActivity);
@@ -1677,6 +1717,7 @@ export function createSubSessionLauncher(
       completedAt.delete(sessionId);
       spawnedSessionIds.delete(sessionId);
       nonCleanTerminal.delete(sessionId);
+      launchedByThisProcess.delete(sessionId);
       if (transcriptRemoved) {
         bridge.markSessionCatalogChanged();
         writeStderrLine(
@@ -1716,7 +1757,9 @@ export function createSubSessionLauncher(
    * outlive the configured retention indefinitely. A one-time disk scan
    * re-arms the transcripts it can prove finished: an active catalog row whose
    * persisted creation metadata names a parent session is a sub-session (it
-   * cannot be the daemon's primary session), and its last persisted turn
+   * cannot be the daemon's primary session), except a scheduled-task run,
+   * which carries the same parent linkage with the run source mark and is
+   * the task's to keep. A sub-session's last persisted turn
    * result must be a clean completion (`completed`/`end_turn`) — a failed or
    * cancelled turn keeps its diagnostic transcript, and a transcript without
    * a readable turn result, or whose last turn started but never settled, is
@@ -1739,9 +1782,16 @@ export function createSubSessionLauncher(
       for (const sessionId of sessionIds) {
         if (completedAt.has(sessionId)) continue;
         // Only sub-sessions are TTL candidates: the persisted creation
-        // metadata names a parent session.
-        const parentSessionId = await service.readParentSessionId(sessionId);
-        if (parentSessionId === undefined) continue;
+        // metadata names a parent session. A scheduled-task run carries
+        // the same parent linkage (its bound task session) plus the run
+        // source mark — it is the task's transcript, not a sub-session's.
+        const creation = await service.readCreationMetadata(sessionId);
+        if (
+          creation.parentSessionId === undefined ||
+          isScheduledTaskRunSource(creation)
+        ) {
+          continue;
+        }
         // The restart path reaps only what it can prove clean.
         const outcome = await lastPersistedTurnOutcome(service, sessionId);
         if (
@@ -1803,10 +1853,16 @@ export function createSubSessionLauncher(
       }
       if (summary !== undefined) {
         if (!isWorkFree(summary)) continue; // running — never remove
-        // The launcher holds the first registration; a second client
-        // (a reader attached from the roster) keeps the session live
-        // until it detaches — the removal path checks the same baseline.
-        if ((summary.clientCount ?? 0) > 1) continue;
+        // The launcher's own registration counts in the summary only for a
+        // session it spawned this lifetime; a discovered or resumed target
+        // has baseline 0, so any attached reader keeps it live until it
+        // detaches — the removal path checks the same baseline.
+        if (
+          (summary.clientCount ?? 0) >
+          (launchedByThisProcess.has(sessionId) ? 1 : 0)
+        ) {
+          continue;
+        }
         const lastActivity = Date.parse(summary.updatedAt ?? summary.createdAt);
         if (due !== undefined && Number.isFinite(lastActivity)) {
           if (lastActivity > due) {
@@ -1954,6 +2010,11 @@ export function createSubSessionLauncher(
   ): Promise<{
     session: BridgeSession;
     assertWorktreeReady(sessionId: string): void;
+    /** Whether the target is a genuine `create_sub_session` child and may
+     * therefore start the completion TTL clock. A top-level session keeps
+     * no parent link; a scheduled-task run keeps its task's parent link
+     * plus the run source mark, and its transcript is the task's to keep. */
+    isSubSession: boolean;
   }> => {
     if (sessionId === normalizeSessionIdForLookup(callerSessionId)) {
       throw new Error('A session cannot send a message to itself.');
@@ -2080,7 +2141,13 @@ export function createSubSessionLauncher(
       workspaceCwd: boundWorkspace,
       ...metadata,
     });
-    return { session, assertWorktreeReady };
+    return {
+      session,
+      assertWorktreeReady,
+      isSubSession:
+        metadata.parentSessionId !== undefined &&
+        !isScheduledTaskRunSource(metadata),
+    };
   };
 
   const run = async (
@@ -2141,6 +2208,9 @@ export function createSubSessionLauncher(
         ? undefined
         : normalizeSessionIdForLookup(info.sessionId);
     const reusing = followUpSessionId !== undefined;
+    // A fresh spawn is always a genuine sub-session (its creation metadata
+    // names the caller); a reused target is judged from its own lineage.
+    let targetIsSubSession = true;
     if ((byPerson || reusing) && bridge.permissionPolicy === 'consensus') {
       // The target starts before the side panel is attached, too late to
       // join the approval's fixed voter set. A follow-up also registers a
@@ -2284,6 +2354,7 @@ export function createSubSessionLauncher(
           byPerson,
         );
         sub = resumed.session;
+        targetIsSubSession = resumed.isSubSession;
         assertWorktreeReady = () => resumed.assertWorktreeReady(sub.sessionId);
         // The bridge keys the session by the id it resumed, which can differ
         // in spelling from the one the caller passed.
@@ -2688,7 +2759,11 @@ export function createSubSessionLauncher(
                 );
               }
               settledStatus = sentCompletionStatus(completion.stopReason);
-              recordTurnOutcome(sessionId, completion.stopReason);
+              recordTurnOutcome(
+                sessionId,
+                completion.stopReason,
+                targetIsSubSession,
+              );
               if (notify) {
                 notification = buildSentCompletionNotification(
                   sessionId,
@@ -2865,7 +2940,7 @@ export function createSubSessionLauncher(
           firstTurn,
           turnError,
         ]);
-        recordTurnOutcome(sessionId, stopReason);
+        recordTurnOutcome(sessionId, stopReason, targetIsSubSession);
         return {
           sessionId,
           ...(remote ? { workspaceCwd: boundWorkspace } : {}),

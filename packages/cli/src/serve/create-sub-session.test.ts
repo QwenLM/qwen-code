@@ -5876,12 +5876,15 @@ describe('sub-session completion TTL', () => {
     // A clean result is the session's outcome only while no later turn has
     // started: a send_message revival writes its user prompt (then a
     // turn_attempt), a retry or continuation writes only the turn_attempt,
-    // and a daemon that dies before that turn settles leaves the start at
-    // the tail. Such a row is unclassifiable and must stay. A clean session
+    // a delivered notification or cron turn writes its user entry, and a
+    // daemon that dies before the turn settles leaves the start at the
+    // tail. Such a row is unclassifiable and must stay. A clean session
     // without a parent_session record is not a sub-session at all. Two
     // siblings in the same sweep prove the sweep ran: a plain clean
     // sub-session, and one whose trailing user record is a multi-agent
-    // message (a subtype-bearing user record never starts a turn).
+    // message (the reply-free agent envelope is not a turn start); the
+    // notification and cron siblings prove a turn-start subtype after the
+    // clean result keeps its row.
     const service = new SessionService(ws, { runtimeBaseDir });
     const cleanResult = {
       type: 'system',
@@ -5943,6 +5946,8 @@ describe('sub-session completion TTL', () => {
     const userAfterCleanId = '880e8400-e29b-41d4-a716-446655440004';
     const attemptAfterCleanId = '880e8400-e29b-41d4-a716-446655440005';
     const topLevelId = '880e8400-e29b-41d4-a716-446655440006';
+    const notificationId = '880e8400-e29b-41d4-a716-446655440007';
+    const cronId = '880e8400-e29b-41d4-a716-446655440008';
     writeTranscript(cleanId, true, []);
     writeTranscript(agentMessageId, true, [
       { ...userPrompt('u2'), subtype: 'agent_message' },
@@ -5951,6 +5956,25 @@ describe('sub-session completion TTL', () => {
     writeTranscript(userAfterCleanId, true, [userPrompt('u2')]);
     writeTranscript(attemptAfterCleanId, true, [turnAttempt]);
     writeTranscript(topLevelId, false, []);
+    // The notification turn's own user entry (deliveredTurn) and one of its
+    // assistant records sit after the older clean result: the turn never
+    // settled, so the older result must not classify the row clean.
+    writeTranscript(notificationId, true, [
+      {
+        ...userPrompt('u2'),
+        subtype: 'notification',
+        provenance: 'system',
+        deliveredTurn: true,
+      },
+      {
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'n' }] },
+      },
+    ]);
+    // A cron-fired run carries no deliveredTurn stamp at all.
+    writeTranscript(cronId, true, [
+      { ...userPrompt('u2'), subtype: 'cron', provenance: 'system' },
+    ]);
     for (const id of [
       cleanId,
       agentMessageId,
@@ -5958,6 +5982,8 @@ describe('sub-session completion TTL', () => {
       userAfterCleanId,
       attemptAfterCleanId,
       topLevelId,
+      notificationId,
+      cronId,
     ]) {
       liveSummaries.set(id, null);
     }
@@ -6411,6 +6437,364 @@ describe('sub-session completion TTL', () => {
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
+    } finally {
+      launcher.stop();
+      removeSession.mockRestore();
+    }
+  });
+
+  it('keeps a discovered transcript while a reader is attached, and removes it after the reader detaches', async () => {
+    // A transcript discovered from a previous daemon lifetime is not
+    // registered with this launcher: its client-count baseline is 0, so a
+    // single attached reader (a restore that preserved the pre-TTL activity
+    // stamp, so the freshness restart cannot save it) keeps it live.
+    const service = new SessionService(ws, { runtimeBaseDir });
+    const childId = '990e8400-e29b-41d4-a716-446655440020';
+    const p = service.getSessionTranscriptPath(childId);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const lines = [
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: childId,
+        timestamp: OLD,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'x' }] },
+        cwd: ws,
+        version: '1.0.0',
+      }),
+      JSON.stringify({
+        type: 'system',
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'parent-1' },
+        sessionId: childId,
+        cwd: ws,
+      }),
+      JSON.stringify({
+        type: 'system',
+        subtype: 'turn_result',
+        systemPayload: {
+          promptId: 'p1',
+          state: 'completed',
+          stopReason: 'end_turn',
+          endedAt: Date.parse(OLD),
+        },
+        sessionId: childId,
+        cwd: ws,
+      }),
+    ];
+    fs.writeFileSync(p, lines.map((l) => `${l}\n`).join(''), 'utf8');
+    const aged = (Date.now() - TTL_MS - SWEEP_MS) / 1000;
+    fs.utimesSync(p, aged, aged);
+    liveSummaries.set(childId, {
+      createdAt: OLD,
+      updatedAt: OLD,
+      hasActivePrompt: false,
+      clientCount: 1,
+    });
+    const fake = makeTtlBridge();
+    const removeSession = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockResolvedValue(true);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: ws,
+      runtimeBaseDir,
+      completionTtlMs: TTL_MS,
+    });
+
+    try {
+      // First sweep: discovered and due, but the attached reader keeps it.
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      for (let i = 0; i < 200; i++) {
+        await new Promise((resolve) => realSetImmediate(resolve));
+      }
+      expect(fake.closes).toEqual([]);
+      expect(removeSession).not.toHaveBeenCalled();
+      // The reader detaches: the next sweep closes and removes.
+      liveSummaries.set(childId, {
+        createdAt: OLD,
+        updatedAt: OLD,
+        hasActivePrompt: false,
+        clientCount: 0,
+      });
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await drainRealEvents(() => removeSession.mock.calls.length > 0);
+      expect(fake.closes).toEqual([childId]);
+      expect(removeSession).toHaveBeenCalledWith(childId);
+    } finally {
+      launcher.stop();
+      removeSession.mockRestore();
+    }
+  });
+
+  it('discovers sub-sessions after a restart but never a scheduled-task run', async () => {
+    // A run keeps its task's parent linkage plus the run source mark — the
+    // parent check alone would make the task's transcript a TTL candidate.
+    const service = new SessionService(ws, { runtimeBaseDir });
+    const childId = '880e8400-e29b-41d4-a716-446655440010';
+    const runId = '880e8400-e29b-41d4-a716-446655440011';
+    const writeTranscript = (sessionId: string, isRun: boolean) => {
+      const p = service.getSessionTranscriptPath(sessionId);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      const lines = [
+        JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId,
+          timestamp: OLD,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'x' }] },
+          cwd: ws,
+          version: '1.0.0',
+        }),
+        JSON.stringify({
+          type: 'system',
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: isRun ? 'task-1' : 'parent-1' },
+          sessionId,
+          cwd: ws,
+        }),
+      ];
+      if (isRun) {
+        lines.push(
+          JSON.stringify({
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: {
+              sourceType: 'default',
+              sourceId: 'scheduled_task_run:task-1',
+            },
+            sessionId,
+            cwd: ws,
+          }),
+        );
+      }
+      lines.push(
+        JSON.stringify({
+          type: 'system',
+          subtype: 'turn_result',
+          systemPayload: {
+            promptId: 'p1',
+            state: 'completed',
+            stopReason: 'end_turn',
+            endedAt: Date.parse(OLD),
+          },
+          sessionId,
+          cwd: ws,
+        }),
+      );
+      fs.writeFileSync(p, lines.map((l) => `${l}\n`).join(''), 'utf8');
+      return p;
+    };
+    const aged = (Date.now() - TTL_MS - SWEEP_MS) / 1000;
+    fs.utimesSync(writeTranscript(childId, false), aged, aged);
+    fs.utimesSync(writeTranscript(runId, true), aged, aged);
+    liveSummaries.set(childId, null);
+    liveSummaries.set(runId, null);
+    const fake = makeTtlBridge();
+    const removeSession = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockImplementation(async (id: string) => {
+        if (id === childId) return true;
+        throw new Error(`unexpected removal of ${id}`);
+      });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: ws,
+      runtimeBaseDir,
+      completionTtlMs: TTL_MS,
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await drainRealEvents(() => removeSession.mock.calls.length > 0);
+      expect(fake.closes).toEqual([childId]);
+      expect(removeSession).toHaveBeenCalledTimes(1);
+      expect(removeSession).toHaveBeenCalledWith(childId);
+    } finally {
+      launcher.stop();
+      removeSession.mockRestore();
+    }
+  });
+
+  it('never arms the completion clock for a top-level session reused as a follow-up target', async () => {
+    // A person may send a follow-up to ANY session in the workspace; only a
+    // genuine sub-session child may start the completion clock, or a
+    // top-level session would be closed and deleted at TTL. The aged
+    // sibling child proves the sweep ran in the same window: only it is
+    // reaped, the follow-up target survives.
+    const service = new SessionService(ws, { runtimeBaseDir });
+    const childId = '880e8400-e29b-41d4-a716-446655440021';
+    const p = service.getSessionTranscriptPath(childId);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const lines = [
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: childId,
+        timestamp: OLD,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'x' }] },
+        cwd: ws,
+        version: '1.0.0',
+      }),
+      JSON.stringify({
+        type: 'system',
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'parent-1' },
+        sessionId: childId,
+        cwd: ws,
+      }),
+      JSON.stringify({
+        type: 'system',
+        subtype: 'turn_result',
+        systemPayload: {
+          promptId: 'p1',
+          state: 'completed',
+          stopReason: 'end_turn',
+          endedAt: Date.parse(OLD),
+        },
+        sessionId: childId,
+        cwd: ws,
+      }),
+    ];
+    fs.writeFileSync(p, lines.map((l) => `${l}\n`).join(''), 'utf8');
+    const aged = (Date.now() - TTL_MS - SWEEP_MS) / 1000;
+    fs.utimesSync(p, aged, aged);
+    liveSummaries.set(childId, null);
+    const fake = makeTtlBridge({
+      resumable: ['top-1'],
+      defaultMode: 'default',
+    });
+    liveSummaries.set('top-1', {
+      createdAt: OLD,
+      updatedAt: OLD,
+      hasActivePrompt: false,
+      clientCount: 0,
+    });
+    const removeSession = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockImplementation(async (id: string) => {
+        if (id === childId) return true;
+        throw new Error(`unexpected removal of ${id}`);
+      });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: ws,
+      runtimeBaseDir,
+      completionTtlMs: TTL_MS,
+    });
+
+    try {
+      const res = await launcher.launch({
+        prompt: 'follow-up',
+        completion: 'sent',
+        sessionId: 'top-1',
+        callerSessionId: 'c1',
+      });
+      expect(res.sessionId).toBe('top-1');
+      // Two sweeps: a wrongly armed clock (TTL is 1 min) would have
+      // fired and reaped the follow-up target; the control child is
+      // reaped in the first sweep — proof the sweep ran and decided.
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await drainRealEvents(() => removeSession.mock.calls.length > 0);
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      expect(fake.closes).toEqual([childId]);
+      expect(removeSession).toHaveBeenCalledTimes(1);
+      expect(removeSession).toHaveBeenCalledWith(childId);
+    } finally {
+      launcher.stop();
+      removeSession.mockRestore();
+    }
+  });
+
+  it('never arms the completion clock for a scheduled-task run reused as a follow-up target', async () => {
+    // A scheduled-task run is top-level as far as the TTL is concerned:
+    // its parent is the task, not a session, so a follow-up to it must
+    // not start the completion clock either. Same control shape as the
+    // top-level case.
+    const service = new SessionService(ws, { runtimeBaseDir });
+    const childId = '880e8400-e29b-41d4-a716-446655440022';
+    const p = service.getSessionTranscriptPath(childId);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const lines = [
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: childId,
+        timestamp: OLD,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'x' }] },
+        cwd: ws,
+        version: '1.0.0',
+      }),
+      JSON.stringify({
+        type: 'system',
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'parent-1' },
+        sessionId: childId,
+        cwd: ws,
+      }),
+      JSON.stringify({
+        type: 'system',
+        subtype: 'turn_result',
+        systemPayload: {
+          promptId: 'p1',
+          state: 'completed',
+          stopReason: 'end_turn',
+          endedAt: Date.parse(OLD),
+        },
+        sessionId: childId,
+        cwd: ws,
+      }),
+    ];
+    fs.writeFileSync(p, lines.map((l) => `${l}\n`).join(''), 'utf8');
+    const aged = (Date.now() - TTL_MS - SWEEP_MS) / 1000;
+    fs.utimesSync(p, aged, aged);
+    liveSummaries.set(childId, null);
+    const fake = makeTtlBridge({
+      resumable: ['run-1'],
+      defaultMode: 'default',
+      restoredCallerParents: { 'run-1': 'task-1' },
+      callerSourceTypes: { 'run-1': 'default' },
+      sourceIds: { 'run-1': 'scheduled_task_run:task-1' },
+    });
+    liveSummaries.set('run-1', {
+      createdAt: OLD,
+      updatedAt: OLD,
+      hasActivePrompt: false,
+      clientCount: 0,
+    });
+    const removeSession = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockImplementation(async (id: string) => {
+        if (id === childId) return true;
+        throw new Error(`unexpected removal of ${id}`);
+      });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: ws,
+      runtimeBaseDir,
+      completionTtlMs: TTL_MS,
+    });
+
+    try {
+      const res = await launcher.launch({
+        prompt: 'follow-up',
+        completion: 'sent',
+        sessionId: 'run-1',
+        callerSessionId: 'c1',
+      });
+      expect(res.sessionId).toBe('run-1');
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await drainRealEvents(() => removeSession.mock.calls.length > 0);
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      expect(fake.closes).toEqual([childId]);
+      expect(removeSession).toHaveBeenCalledTimes(1);
+      expect(removeSession).toHaveBeenCalledWith(childId);
     } finally {
       launcher.stop();
       removeSession.mockRestore();
